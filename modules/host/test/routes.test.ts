@@ -117,7 +117,7 @@ test('when the install cannot finish, it answers unavailable and says nothing ab
     const cookie = person.setCookies.at(-1)!.split(';')[0]!;
     const response = await broken.fetch('/api/agent_list', { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: '{}' });
     assert.equal(response.status, 503);
-    assert.deepEqual(await response.json(), { result: 'unavailable', description: 'The install could not finish this now. Nothing was changed.' });
+    assert.deepEqual(await response.json(), { result: 'unavailable', description: 'The install could not finish this now.' });
   } finally {
     await broken.close();
   }
@@ -139,7 +139,7 @@ test('when the install cannot finish a tool call, the agent gets unavailable and
     const database = await broken.database();
     await database.prepare('DROP TABLE activity').run();
 
-    const expected = { result: 'unavailable', description: 'The install could not finish this now. Nothing was changed.' };
+    const expected = { result: 'unavailable', description: 'The install could not finish this now.' };
     assert.deepEqual(await connection.call('agent_set', { agent: 'abc', on: true }), expected);
     assert.deepEqual(await inNewerForm.call('agent_set', { agent: 'abc', on: true }), expected);
 

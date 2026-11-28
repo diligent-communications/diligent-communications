@@ -13,7 +13,7 @@
 // It makes a new random password each run and prints it with the address.
 // The install answers on this PC's own address only. Its database lives in
 // memory and its files in one temporary folder, which is removed when it
-// stops. Stop it with Ctrl+C: the install and the runtime it started stop
+// stops, if it can be. Stop it with Ctrl+C: the install and the runtime it started stop
 // with it, and nothing is left running. It also stops by itself after an
 // hour, so a forgotten one does not keep running.
 import { THIS_PC } from '../../host/src/addresses.ts';

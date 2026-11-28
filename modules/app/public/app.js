@@ -29,7 +29,7 @@ export const ADVICE = {
   invalid_input: 'Check what was typed and try again.',
   request_id_reused: 'Load the page again and repeat the step.',
   changed_since: 'Load the page again to see the change, then repeat the step.',
-  unavailable: 'Try again in a moment. Nothing was changed.',
+  unavailable: 'Try again in a moment.',
   set: 'Every other device needs to sign in again, with the new password.',
   wrong_code: 'Check the set-up code. A code works once. To set the password again, put a new set-up code in the install first.',
   wrong_password: 'Check the password and try again. Too many wrong tries in a row lock the password for a while.',
@@ -262,7 +262,7 @@ async function call(operation, input = {}) {
 }
 
 // Calls a change, and if the install did not answer, sends it once more with
-// the same request ID, so the change is made at most once.
+// the same request ID, which rule 5 of the target map makes safe.
 async function change(operation, input) {
   const sent = { ...input, request_id: crypto.randomUUID() };
   const first = await call(operation, sent);
@@ -1099,7 +1099,7 @@ async function submit(form) {
     .map((element) => ({ name: element.name, value: element.value, kind: element.dataset.kind ?? 'text' }));
   const input = inputOf(fields);
   if ('requestId' in form.dataset) {
-    // The same ID is sent again until an answer arrives, so a repeat is safe.
+    // The same ID is sent again until an answer arrives: rule 5 of the target map.
     form.dataset.requestId ||= crypto.randomUUID();
     input.request_id = form.dataset.requestId;
   }

@@ -66,7 +66,7 @@ After step 1:
 node modules/app/test/look.ts
 ```
 
-It starts a local install that only this PC can reach, loads a made-up Brief straight into its database, has a pretend agent sort a pretend mailbox through the agent connection, and prints the address and a password made for that run. No model is called: each pretend mail says how it is to be sorted. Like the tests, it also lets Cloudflare's tooling build the program in the checkout's `.wrangler/` folder. It keeps nothing: the database is in memory and its files are in one temporary folder, removed when it stops. Stop it with Ctrl+C. It stops by itself after an hour.
+It starts a local install that only this PC can reach, loads a made-up Brief straight into its database, has a pretend agent sort a pretend mailbox through the agent connection, and prints the address and a password made for that run. No model is called: each pretend mail says how it is to be sorted. Like the tests, it also lets Cloudflare's tooling build the program in the checkout's `.wrangler/` folder. Its database is in memory, so no matter or message outlasts the run. Its other files are in one temporary folder, which it removes when it stops if it can: a folder the system still holds open, or one whose run was ended by force, is left in the system's temporary folder. The build in `.wrangler/` stays. Stop it with Ctrl+C. It stops by itself after an hour.
 
 ## Learn more
 

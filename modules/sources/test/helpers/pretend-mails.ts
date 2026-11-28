@@ -8,12 +8,18 @@
 import type { MainAction, MatterKind } from '../../../../contracts/matter.ts';
 import type { Reader, SourceMessage } from '../../../../contracts/source-message.ts';
 
-// The sentence every pretend mail carries deep in its body. No part may
-// store a received mail body, so after any sort this sentence must be nowhere
-// in the database.
+// The sentence every pretend mail carries deep in its body. Rule 2 of the
+// target map says the program stores no received mail body, so after any sort
+// this sentence must be nowhere in the database.
 export const MARKER = 'The heron counted nine blue lanterns behind the quarry before the tide turned.';
 // A few words of it, to search for as well.
 export const MARKER_WORDS = 'nine blue lanterns';
+// The pretend provider returns a sender and a subject as a real one does: the
+// sender's name with an address beside it, and the subject with a reference
+// in it. No pretend sort writes either mark, so a search can tell what the
+// reader returned from the name an agent wrote down.
+export const SENDER_MARK = '@pretend-mail.example';
+export const SUBJECT_MARK = 'ref QH-7731-TIDE';
 
 // How a careful agent would sort one pretend mail. A linked mail names its
 // matter by a label of this file's own, so a later mail can join the matter an
@@ -72,6 +78,16 @@ const PADDING = [
 // the 1,200 a summary may.
 export function bodyOf(mail: PretendMail): string {
   return [mail.says, ...PADDING, ...PADDING, ...PADDING, MARKER, ...PADDING, ...PADDING, `Regards, ${mail.sender}`].join('\n\n');
+}
+
+// The sender and the subject of one pretend mail, as the pretend provider
+// returns them.
+export function senderOf(mail: PretendMail): string {
+  return `${mail.sender} <${mail.label}${SENDER_MARK}>`;
+}
+
+export function subjectOf(mail: PretendMail): string {
+  return `${mail.subject} [${SUBJECT_MARK}]`;
 }
 
 // Eight mails, oldest first: five to the work account and three to the home one.
@@ -307,6 +323,6 @@ export function pretendReader(requests?: SourceMessage[]): Reader {
       return { result: 'not_reachable' };
     }
     const mail = mailOf(message);
-    return mail === undefined ? { result: 'gone' } : { result: 'read', words: { sender: mail.sender, subject: mail.subject, body: bodyOf(mail) } };
+    return mail === undefined ? { result: 'gone' } : { result: 'read', words: { sender: senderOf(mail), subject: subjectOf(mail), body: bodyOf(mail) } };
   };
 }

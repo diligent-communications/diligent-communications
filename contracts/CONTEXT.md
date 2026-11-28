@@ -90,7 +90,7 @@ A provider's ID, a thread's and a label's are letters, digits and the marks `_ .
 
 `source-message.ts`. What one read of a message at its source returns. A `Reader` is the function that makes one.
 
-- `read`, with `words`: the `sender`, the `subject` and the `body`. The words are passed through and never stored.
+- `read`, with `words`: the `sender`, the `subject` and the `body`. The words go to the caller that asked for the read. What the program keeps of a mail is [rule 2](../map/target.md#rules-every-part-keeps).
 - `gone`: the provider no longer has the message.
 - `needs_sign_in`, `not_reachable`, `refused_address`, or `rate_limited` with `wait_seconds`, the wait the provider asked for, or empty when it named none. Each means the message could not be read now, which is never the same as gone.
 

@@ -9,7 +9,7 @@ import type { Receipt, ReceiptCounts } from '../../../contracts/sort-run.ts';
 import type { SourceMessage } from '../../../contracts/source-message.ts';
 import { post } from '../../host/test/helpers/ways.ts';
 import { loadGoneMessage, wholeDatabase } from '../../sources/test/helpers/pretend-mailbox.ts';
-import { AWAY, HOME, LATER, MAILS, MARKER, MARKER_WORDS, WORK, bodyOf } from '../../sources/test/helpers/pretend-mails.ts';
+import { AWAY, HOME, LATER, MAILS, MARKER, SENDER_MARK, SUBJECT_MARK, MARKER_WORDS, WORK, bodyOf } from '../../sources/test/helpers/pretend-mails.ts';
 import { BATCH, HELD_LIMIT, RECORD_LIMITS } from '../src/operations.ts';
 import { GONE_REASON } from '../src/sorting.ts';
 import { newAgent, recordFor, recordOne, sortAll } from './helpers/pretend-agent.ts';
@@ -71,9 +71,11 @@ test('a full sort leaves every message with exactly one outcome, the same record
   const sorted = await sortAll(agent, it.sorter, { requestIdFor });
   const who = `agent:${it.sorterAgent.id}`;
 
-  // Handed over oldest first, each with its words at the `full` level.
+  // Handed over oldest first, each with its words at the `full` level: the
+  // sender, the subject and the body, each carrying its mark.
   assert.deepEqual(sorted.handed.map((handed) => handed.id), MAILS.map((one) => ids[one.label]));
   assert.equal(sorted.handed.every((handed) => handed.words?.body.includes(MARKER)), true);
+  assert.equal(sorted.handed.every((handed) => handed.words?.sender.endsWith(`${SENDER_MARK}>`) && handed.words.subject.endsWith(`[${SUBJECT_MARK}]`)), true);
 
   // The receipt accounts for all eight, and is complete.
   const receipt = sorted.receipt!;
@@ -127,14 +129,21 @@ test('a full sort leaves every message with exactly one outcome, the same record
   assert.deepEqual((await messages(it)).map((row) => row.outcome), rows.map((row) => row.outcome));
   const whole = await wholeDatabase(it.database);
 
-  // The program's own paths keep nothing the reader returned. Every mail's
-  // body went through `sort_next` to the agent, with a marker sentence deep in
-  // it. The marker is in no table, no kept answer and no activity line, which
-  // are all in the database, and in nothing the program logged. This does not
-  // show that no agent could put a mail's words into a field: an agent's own
-  // quote is stored, and the search does find it. The limits are what bound that.
-  assert.equal(it.install.logs().includes(MARKER_WORDS), false);
-  assert.equal(it.install.logs().includes('lanterns'), false);
+  // The program's own paths keep nothing the reader returned. A reader
+  // returns three things, and every mail's went through `sort_next` to the
+  // agent, each with a mark: a sentence deep in the body, an address beside
+  // the sender's name, and a reference in the subject. No mark is in any
+  // table, kept answer or activity line, which are all in the database, or in
+  // anything the program logged. This does not show that no agent could put a
+  // mail's words into a field: an agent's own quote is stored, and so is the
+  // sender's name as the agent wrote it down, and the search finds both. The
+  // limits are what bound that.
+  for (const [where, text] of [['the database', whole], ['what the program logged', it.install.logs()]] as const) {
+    for (const mark of [MARKER, MARKER_WORDS, 'lanterns', SENDER_MARK, 'pretend-mail', SUBJECT_MARK, 'QH-7731']) {
+      assert.equal(text.includes(mark), false, `${mark} is not in ${where}`);
+    }
+  }
+  assert.equal(whole.includes(mail('invoice').sender), true);
   assert.equal(whole.includes(MARKER), false);
   assert.equal(whole.includes(MARKER_WORDS), false);
   assert.equal(whole.includes('lanterns'), false);
@@ -694,12 +703,12 @@ test('a run with no activity for 30 minutes ends as timed out, by Diligent: a Re
 
   // 29 minutes without activity: still open.
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
-  await it.database.prepare('UPDATE sorting_runs SET active_at = ? WHERE id = ?').bind(minutesAgo(29), run).run();
+  await it.database.prepare('UPDATE sorting_runs SET active_at = ?, floor_at = ? WHERE id = ?').bind(minutesAgo(29), minutesAgo(29), run).run();
   assert.equal((await status(it)).run?.id, run);
 
   // 31 minutes: the next sorting operation to look closes it, a read included.
   const quietSince = minutesAgo(31);
-  await it.database.prepare('UPDATE sorting_runs SET active_at = ? WHERE id = ?').bind(quietSince, run).run();
+  await it.database.prepare('UPDATE sorting_runs SET active_at = ?, floor_at = ? WHERE id = ?').bind(quietSince, quietSince, run).run();
   const kept = await it.keptAnswers();
   const activity = await it.activity();
   const [first, second] = await Promise.all([it.reader.call('sort_status'), it.reader.call('sort_status')]);

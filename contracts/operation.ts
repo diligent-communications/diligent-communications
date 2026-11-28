@@ -29,7 +29,7 @@ export const ANY_OPERATION_RESULTS = {
   invalid_input: 'The input is not what this operation takes.',
   request_id_reused: 'This request ID was already used with a different input.',
   changed_since: 'Someone changed this first.',
-  unavailable: 'The install could not finish this now. Nothing was changed.',
+  unavailable: 'The install could not finish this now.',
 } as const;
 
 export type AnyOperationResult = keyof typeof ANY_OPERATION_RESULTS;

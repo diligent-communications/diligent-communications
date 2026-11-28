@@ -21,6 +21,7 @@ import { REPOSITORY, madeUp, startInstall } from '../../host/test/helpers/local-
 import type { Database, Install } from '../../host/test/helpers/local-install.ts';
 import { openDoor } from '../../operations/src/door.ts';
 import type { Door } from '../../operations/src/door.ts';
+import { operationList } from '../../operations/src/list.ts';
 import { loadGoneMessage, loadMails, wholeDatabase } from '../../sources/test/helpers/pretend-mailbox.ts';
 import { LATER, MAILS, WORK, mailOf, pretendReader } from '../../sources/test/helpers/pretend-mails.ts';
 import type { PretendMail } from '../../sources/test/helpers/pretend-mails.ts';
@@ -42,6 +43,7 @@ const you: Caller = { kind: 'you', session: 'ab12' };
 const sorter: Caller = { kind: 'agent', id: 'a1b2c3', name: 'sorter', level: 'prepare', on: true };
 const second: Caller = { kind: 'agent', id: 'd4e5f6', name: 'second-sorter', level: 'prepare', on: true };
 const reader: Caller = { kind: 'agent', id: '0a0b0c', name: 'reader', level: 'read', on: true };
+const nobody: Caller = { kind: 'nobody' };
 
 type Setup = {
   database: Database;
@@ -64,6 +66,8 @@ type Setup = {
   failing: Set<string>;
   // The clock the doors read. A test moves it.
   clock: { now: Date };
+  // The install's set-up code.
+  setupCode: string;
   ids: Record<string, string>;
 };
 
@@ -72,7 +76,8 @@ async function setUp(mails: readonly PretendMail[]): Promise<Setup> {
   installs.push(install);
   const database = await install.database();
   const store = await openStore(database as unknown as D1Database, PART_TABLES);
-  const access = openAccess({ store, setupCode: madeUp('setup-code') });
+  const setupCode = madeUp('setup-code');
+  const access = openAccess({ store, setupCode });
   const requests: SourceMessage[] = [];
   const clock = { now: new Date() };
   const ids = await loadMails(database, mails, clock.now);
@@ -151,6 +156,7 @@ async function setUp(mails: readonly PretendMail[]): Promise<Setup> {
     requests,
     failing,
     clock,
+    setupCode,
     ids,
   };
 }
@@ -165,7 +171,7 @@ function id(): string {
 const runKept = new WeakMap<Door, { run: string | null }>();
 
 async function run(door: Door, caller: Caller, operation: string, input: Record<string, unknown> = {}): Promise<Answer> {
-  const takesId = !['sort_status', 'sort_next', 'sort_receipt', 'held_list', 'settings_get', 'matter_get'].includes(operation);
+  const takesId = operationList.find((one) => one.name === operation)?.request_id === true;
   const memory = runKept.get(door);
   const named = RUN_OPERATIONS.includes(operation) && input.run === undefined ? { run: memory?.run ?? 'norunyet', ...input } : input;
   const answer = (await door.run(caller, operation, takesId ? { request_id: id(), ...named } : named)).answer;
@@ -1073,6 +1079,8 @@ test('a call the door runs twice stays inside the limits: a hand-over reads the 
   assert.ok(twice.queries > once.queries, JSON.stringify({ once, twice }));
   assert.ok(twice.queries < 50, JSON.stringify({ once, twice }));
   assert.ok(twice.queries <= 30, JSON.stringify({ once, twice }));
+  // The numbers the sorting contract states for this case.
+  assert.deepEqual({ once, twice }, { once: { statements: 24, queries: 10 }, twice: { statements: 46, queries: 19 } });
   assert.ok(once.statements < 50, JSON.stringify({ once, twice }));
   await assertOutcomesMatchHistory(setup.database);
 });
@@ -1100,4 +1108,368 @@ test('two records that propose the same new person for one matter at once: one p
   assert.equal((await rows(setup, "SELECT id FROM people WHERE name = 'Wynn Tolliver'")).length, 1);
   assert.equal((await rows(setup, "SELECT id FROM links WHERE matter = ? AND kind = 'message'", matter)).length, 3);
   await assertOutcomesMatchHistory(setup.database);
+});
+
+// ---------------------------------------------------------------------------
+// The floor of a run's end, and the count of changes that moves with it.
+
+test('a hand-over that began before a message was noticed takes it into the run, and the run then ends no earlier than that message was noticed', async () => {
+  const setup = await setUp([mail('invoice')]);
+  const start = setup.clock.now.getTime();
+  const at = (minute: number) => new Date(start + minute * 60_000).toISOString();
+  assert.equal((await run(setup.door, sorter, 'sort_start')).result, 'started');
+
+  // Minute 1: a hand-over begins, and waits just before it reads what waits.
+  minutes(setup, 1);
+  const reading = setup.holdRead('FROM sources_messages WHERE outcome IS NULL');
+  const handing = run(setup.heldRead, sorter, 'sort_next');
+  await reading.reached;
+  // Minute 2: a finish begins. It counts the run as handed nothing, and waits
+  // just before it lands.
+  minutes(setup, 1);
+  const landing = setup.hold();
+  const finishing = run(setup.held, sorter, 'sort_finish');
+  await landing.reached;
+  // Minute 3: a message is noticed.
+  minutes(setup, 1);
+  const { deposit } = await loadMails(setup.database, [mail('deposit')], setup.clock.now);
+  // The hand-over reads on: it finds both messages and lands, dated minute 1.
+  reading.release();
+  const handed = (await handing).messages as Handed[];
+  assert.deepEqual(handed.map((one) => one.id).sort(), [setup.ids.invoice, deposit].sort());
+  assert.deepEqual(await rows(setup, 'SELECT DISTINCT offered_at FROM sorting_offers'), [{ offered_at: at(1) }]);
+  // The finish is made again. It asked at minute 2, and its receipt counts a
+  // message that was noticed at minute 3: so the run ends at minute 3.
+  landing.release();
+  const receipt = (await finishing).receipt as Receipt;
+  assert.deepEqual(receipt.accounts, [{ account: WORK, offered: 2, no_action: 0, linked: 0, held: 0, gone: 0, left_waiting: 2, not_offered: 0 }]);
+  assert.equal(receipt.run.ended_at, at(3));
+  // The run was last used at minute 1: the floor of its end is another time.
+  assert.equal(receipt.run.active_at, at(1));
+  for (const { noticed_at } of await rows<{ noticed_at: string }>(setup, 'SELECT noticed_at FROM sources_messages WHERE id IN (SELECT message FROM sorting_offers)')) {
+    assert.ok(noticed_at <= receipt.run.ended_at!, `${noticed_at} is no later than the end`);
+  }
+  assert.deepEqual((await run(setup.door, reader, 'sort_receipt', { run: receipt.run.id })).receipt, receipt);
+});
+
+test('a held message sent back while a finish waits: the finish is counted again, and the run ends no earlier than the message was sent back', async () => {
+  const setup = await setUp([mail('invoice'), mail('unclear')]);
+  const start = setup.clock.now.getTime();
+  const at = (minute: number) => new Date(start + minute * 60_000).toISOString();
+  const handed = await begin(setup);
+  const unclear = handed.find((one) => one.id === setup.ids.unclear)!;
+  assert.equal((await run(setup.door, sorter, 'sort_record', inputFor(newAgent(), unclear))).outcome, 'held');
+
+  // Minute 1: a finish begins. It counts one message held, and waits just
+  // before it lands.
+  minutes(setup, 1);
+  const landing = setup.hold();
+  const finishing = run(setup.held, sorter, 'sort_finish');
+  await landing.reached;
+  // Minute 5: the person sends the held message back to be sorted.
+  minutes(setup, 4);
+  assert.equal((await run(setup.door, you, 'held_release', { message: unclear.id })).result, 'released');
+  // The finish is made again. Its receipt counts the message as left waiting,
+  // which it was from minute 5 and no earlier: so the run ends at minute 5.
+  landing.release();
+  const receipt = (await finishing).receipt as Receipt;
+  assert.deepEqual(receipt.accounts, [{ account: WORK, offered: 2, no_action: 0, linked: 0, held: 0, gone: 0, left_waiting: 2, not_offered: 0 }]);
+  assert.equal(receipt.run.ended_at, at(5));
+  const [released] = await rows<{ at: string }>(setup, "SELECT at FROM sorting_history WHERE what = 'released'");
+  assert.ok(released!.at <= receipt.run.ended_at!);
+  // Sending a message back is the person's act, not the sorter using the run.
+  assert.equal(receipt.run.active_at, at(0));
+  await assertOutcomesMatchHistory(setup.database);
+});
+
+test('a held message sent back does not keep a quiet run alive: the run times out 30 minutes after its sorter last used it', async () => {
+  const setup = await setUp([mail('invoice'), mail('unclear')]);
+  const start = setup.clock.now.getTime();
+  const at = (minute: number) => new Date(start + minute * 60_000).toISOString();
+  const handed = await begin(setup);
+  const unclear = handed.find((one) => one.id === setup.ids.unclear)!;
+  assert.equal((await run(setup.door, sorter, 'sort_record', inputFor(newAgent(), unclear))).outcome, 'held');
+  // Minute 20: the person sends it back. The floor of the run's end moves,
+  // and when the run was last used does not.
+  minutes(setup, 20);
+  assert.equal((await run(setup.door, you, 'held_release', { message: unclear.id })).result, 'released');
+  assert.deepEqual(await rows(setup, 'SELECT active_at, floor_at FROM sorting_runs'), [{ active_at: at(0), floor_at: at(20) }]);
+  // Minute 29: still open. Minute 31: timed out, as of minute 30.
+  minutes(setup, 9);
+  assert.notEqual((await run(setup.door, reader, 'sort_status')).run, null);
+  minutes(setup, 2);
+  assert.equal((await run(setup.door, reader, 'sort_status')).run, null);
+  assert.deepEqual((await runs(setup)).map((one) => [one.ended, one.ended_by, one.ended_at]), [['timed_out', 'diligent', at(30)]]);
+});
+
+test('a time-out that lands on its second try: the call that found the quiet run goes on to its own work and gives its own answer, and one time-out is stored', async () => {
+  const setup = await setUp([mail('invoice'), mail('deposit')]);
+  const start = setup.clock.now.getTime();
+  const at = (minute: number) => new Date(start + minute * 60_000).toISOString();
+  const handed = await begin(setup);
+  const first = (await runs(setup))[0]!.id;
+
+  // Minute 29: a record begins, inside the run's time, and waits just before
+  // it lands.
+  minutes(setup, 29);
+  const recordLanding = setup.hold();
+  const recording = run(setup.held, sorter, 'sort_record', { message: handed[0]!.id, outcome: 'no_action' });
+  await recordLanding.reached;
+  // Minute 61: another agent starts a sort. It finds the run quiet since
+  // minute 30, counts its receipt, and waits just before the close lands.
+  minutes(setup, 32);
+  const closeLanding = setup.hold();
+  const starting = run(setup.heldInside, second, 'sort_start');
+  await closeLanding.reached;
+  // The record lands, dated minute 29. The run was now last used at minute 29,
+  // which at minute 61 is still more than 30 minutes ago.
+  recordLanding.release();
+  assert.equal((await recording).result, 'recorded');
+  // The first close clashes with the record. The second, counted again, lands.
+  // The call then does what it was asked: it opens a run of its own.
+  closeLanding.release();
+  const started = await starting;
+  assert.equal(started.result, 'started');
+  const mine = (started.run as { id: string }).id;
+  assert.deepEqual((await runs(setup)).map((one) => [one.id, one.ended, one.ended_by, one.ended_at]), [
+    [first, 'timed_out', 'diligent', at(59)],
+    [mine, null, null, null],
+  ]);
+  // The one time-out counts the record that landed before it.
+  const receipt = (await run(setup.door, reader, 'sort_receipt', { run: first })).receipt as Receipt;
+  assert.deepEqual(receipt.accounts, [{ account: WORK, offered: 2, no_action: 1, linked: 0, held: 0, gone: 0, left_waiting: 1, not_offered: 0 }]);
+  await assertOutcomesMatchHistory(setup.database);
+});
+
+type OpenRun = { id: string; seq: number; floor_at: string; active_at: string };
+type Offered = { offers: Map<string, string>; outcomes: Map<string, string>; run: OpenRun | undefined };
+
+// Every row of what any run was offered, the outcome of every message, and
+// the run that is open.
+async function offeredState(setup: Setup): Promise<Offered> {
+  const offers = await rows<{ run: string; message: string }>(setup, 'SELECT run, message, account, offered_at, outcome, unread FROM sorting_offers');
+  const outcomes = await rows<{ id: string }>(setup, 'SELECT id, outcome, reason, outcome_by, outcome_at, run, reachable FROM sources_messages');
+  const [open] = await rows<OpenRun>(setup, 'SELECT id, seq, floor_at, active_at FROM sorting_runs WHERE open = 1');
+  return {
+    offers: new Map(offers.map((row) => [`${row.run}:${row.message}`, JSON.stringify(row)])),
+    outcomes: new Map(outcomes.map((row) => [row.id, JSON.stringify(row)])),
+    run: open,
+  };
+}
+
+// The messages whose offer or outcome differs between two states.
+function touchedBetween(before: Offered, after: Offered): string[] {
+  const touched = new Set<string>();
+  for (const [key, row] of after.offers) {
+    if (before.offers.get(key) !== row) {
+      touched.add(key.split(':')[1]!);
+    }
+  }
+  for (const key of before.offers.keys()) {
+    if (!after.offers.has(key)) {
+      touched.add(key.split(':')[1]!);
+    }
+  }
+  for (const [message, row] of after.outcomes) {
+    if (before.outcomes.get(message) !== row) {
+      touched.add(message);
+    }
+  }
+  return [...touched];
+}
+
+// A sort part of the way through: an open run that was handed five messages,
+// two of them linked to two matters, one held, and two still waiting.
+type Standing = {
+  setup: Setup;
+  run: string;
+  agent: Agent;
+  handed: Record<string, Handed>;
+  fence: string;
+  stone: string;
+  messageLink: string;
+  personLink: string;
+  person: string;
+  made: Record<string, string>;
+};
+
+async function standing(): Promise<Standing> {
+  const setup = await setUp(['deposit', 'invoice', 'unclear', 'reminder', 'sent'].map(mail));
+  const offered = await begin(setup);
+  const handed = Object.fromEntries(Object.entries(setup.ids).map(([label, message]) => [label, offered.find((one) => one.id === message)!]));
+  const agent = newAgent();
+  const deposit = await run(setup.door, sorter, 'sort_record', inputFor(agent, handed.deposit!));
+  const fence = (deposit.matter as Matter).id;
+  agent.matters.set('fence', fence);
+  const invoice = await run(setup.door, sorter, 'sort_record', inputFor(agent, handed.invoice!));
+  const stone = (invoice.matter as Matter).id;
+  agent.matters.set('stone', stone);
+  assert.equal((await run(setup.door, sorter, 'sort_record', inputFor(agent, handed.unclear!))).outcome, 'held');
+  const [onIt] = await rows<{ id: string; person: string }>(setup, "SELECT id, person FROM links WHERE kind = 'person' AND matter = ?", fence);
+  return { setup, run: (await runs(setup))[0]!.id, agent, handed, fence, stone, messageLink: String(deposit.link), personLink: onIt!.id, person: onIt!.person, made: {} };
+}
+
+// One call of one operation, on a standing sort: who makes it, what is done
+// first, what it is given, the answer that shows it did its work, and whether
+// it changes a row of what a run was offered or the outcome of a message.
+type Probe = {
+  operation: string;
+  why?: string;
+  caller?: Caller;
+  // A probe that changes the sort gets a standing sort of its own.
+  own?: true;
+  first?: (it: Standing) => Promise<void>;
+  input?: (it: Standing) => Record<string, unknown> | Promise<Record<string, unknown>>;
+  result: string;
+  changes: boolean;
+};
+
+// The run is stopped, and its sorter opens another.
+async function nextRun(it: Standing): Promise<void> {
+  assert.equal((await run(it.setup.door, you, 'sort_stop')).result, 'receipt');
+  assert.equal((await run(it.setup.door, sorter, 'sort_start')).result, 'started');
+}
+
+const PROBES: readonly Probe[] = [
+  // What is not sorting's, one after another on one standing sort.
+  { operation: 'whoami', result: 'you', changes: false },
+  { operation: 'agent_create', input: () => ({ name: 'another', level: 'read' }), result: 'created', changes: false },
+  { operation: 'agent_list', result: 'listed', changes: false },
+  {
+    operation: 'agent_set',
+    input: async (it) => ({ agent: ((await run(it.setup.door, you, 'agent_list')).agents as { id: string }[])[0]!.id, on: false }),
+    result: 'changed',
+    changes: false,
+  },
+  { operation: 'activity_list', result: 'listed', changes: false },
+  { operation: 'settings_get', result: 'settings', changes: false },
+  { operation: 'settings_set', input: () => ({ handover_level: 'reference' }), result: 'changed', changes: false },
+  { operation: 'brief_list', result: 'brief', changes: false },
+  { operation: 'matter_get', input: (it) => ({ matter: it.fence }), result: 'matter', changes: false },
+  { operation: 'matter_search', input: () => ({ words: 'fence' }), result: 'found', changes: false },
+  {
+    operation: 'matter_edit',
+    input: async (it) => ({ matter: it.fence, version: ((await run(it.setup.door, you, 'matter_get', { matter: it.fence })).matter as Matter).version, notes: 'A note.' }),
+    result: 'changed',
+    changes: false,
+  },
+  { operation: 'matter_set_state', input: (it) => ({ matter: it.fence, to: 'waiting' }), result: 'changed', changes: false },
+  { operation: 'link_move_message', input: (it) => ({ link: it.messageLink, to: it.stone }), result: 'moved', changes: false },
+  { operation: 'link_accept_person', input: (it) => ({ link: it.personLink }), result: 'accepted', changes: false },
+  { operation: 'link_remove_person', input: (it) => ({ link: it.personLink }), result: 'removed', changes: false },
+  { operation: 'person_get', input: (it) => ({ person: it.person }), result: 'person', changes: false },
+  { operation: 'password_set', caller: nobody, input: (it) => ({ code: it.setup.setupCode, password: (it.made.password = madeUp('password')) }), result: 'set', changes: false },
+  { operation: 'sign_in', caller: nobody, input: (it) => ({ password: it.made.password }), result: 'signed_in', changes: false },
+  { operation: 'sign_out', result: 'signed_out', changes: false },
+
+  // Sorting's own, each on a standing sort of its own.
+  { operation: 'sort_status', own: true, caller: reader, result: 'status', changes: false },
+  { operation: 'sort_start', why: 'picked up', own: true, caller: sorter, result: 'resumed', changes: false },
+  {
+    operation: 'sort_next',
+    why: 'handed a message that was noticed after the call began',
+    own: true,
+    caller: sorter,
+    first: async (it) => void (await loadMails(it.setup.database, [LATER.landed], it.setup.clock.now, new Date(it.setup.clock.now.getTime() + 10 * 60_000))),
+    result: 'messages',
+    changes: true,
+  },
+  {
+    operation: 'sort_next',
+    why: 'a message that could not be read',
+    own: true,
+    caller: sorter,
+    first: async (it) => void it.setup.failing.add((await loadMails(it.setup.database, [LATER.landed], it.setup.clock.now)).landed!),
+    result: 'messages',
+    changes: true,
+  },
+  {
+    operation: 'sort_next',
+    why: 'a message found gone',
+    own: true,
+    caller: sorter,
+    first: async (it) => void (await loadGoneMessage(it.setup.database, WORK, it.setup.clock.now)),
+    result: 'messages',
+    changes: true,
+  },
+  {
+    operation: 'sort_next',
+    why: 'nothing left',
+    own: true,
+    caller: sorter,
+    first: async (it) => {
+      for (const label of ['reminder', 'sent']) {
+        assert.equal((await run(it.setup.door, sorter, 'sort_record', { message: it.handed[label]!.id, outcome: 'no_action' })).result, 'recorded');
+      }
+    },
+    result: 'none_left',
+    changes: false,
+  },
+  { operation: 'sort_record', why: 'no action', own: true, caller: sorter, input: (it) => ({ message: it.handed.reminder!.id, outcome: 'no_action' }), result: 'recorded', changes: true },
+  { operation: 'sort_record', why: 'held', own: true, caller: sorter, input: (it) => ({ message: it.handed.reminder!.id, outcome: 'held', reason: 'Not sure.' }), result: 'recorded', changes: true },
+  { operation: 'sort_record', why: 'linked', own: true, caller: sorter, input: (it) => inputFor(it.agent, it.handed.reminder!), result: 'recorded', changes: true },
+  { operation: 'sort_record', why: 'a message the run was not handed', own: true, caller: sorter, input: () => ({ message: 'abcdef0123456789', outcome: 'no_action' }), result: 'not_in_run', changes: false },
+  { operation: 'sort_finish', own: true, caller: sorter, result: 'receipt', changes: false },
+  { operation: 'sort_stop', own: true, result: 'receipt', changes: false },
+  { operation: 'sort_receipt', own: true, caller: reader, first: nextRun, input: (it) => ({ run: it.run }), result: 'receipt', changes: false },
+  { operation: 'held_list', own: true, caller: reader, result: 'listed', changes: false },
+  { operation: 'held_release', why: 'held in the run that is open', own: true, input: (it) => ({ message: it.handed.unclear!.id }), result: 'released', changes: true },
+  { operation: 'held_release', why: 'held in an earlier run', own: true, first: nextRun, input: (it) => ({ message: it.handed.unclear!.id }), result: 'released', changes: true },
+];
+
+test('every operation that changes what a run was offered, or the outcome of a message, moves the open run\'s count of changes and the floor of its end, together', async () => {
+  // Every operation in the list is called here. One added later has to be
+  // added here too, with a call that makes it do its work: then, if it changes
+  // one of those rows without the one write that notes the change, this fails.
+  assert.deepEqual([...new Set(PROBES.map((probe) => probe.operation))].sort(), operationList.map((operation) => operation.name).sort());
+  const changers = new Set<string>();
+  let shared: Standing | undefined;
+  for (const probe of PROBES) {
+    const about = probe.why === undefined ? probe.operation : `${probe.operation}, ${probe.why}`;
+    const it = probe.own ? await standing() : (shared ??= await standing());
+    await probe.first?.(it);
+    minutes(it.setup, 1);
+    const called = it.setup.clock.now.toISOString();
+    const before = await offeredState(it.setup);
+    assert.ok(before.run !== undefined, `${about}: a run is open`);
+    const answer = await run(it.setup.door, probe.caller ?? you, probe.operation, (await probe.input?.(it)) ?? {});
+    assert.equal(answer.result, probe.result, about);
+    const touched = touchedBetween(before, await offeredState(it.setup));
+    assert.equal(touched.length > 0, probe.changes, `${about}: whether it changed a row of what a run was offered, or a message's outcome`);
+    if (touched.length === 0) {
+      continue;
+    }
+    changers.add(probe.operation);
+    const [after] = await rows<OpenRun>(it.setup, 'SELECT id, seq, floor_at, active_at FROM sorting_runs WHERE id = ?', before.run.id);
+    assert.ok(after!.seq > before.run.seq, `${about}: the count of changes moved`);
+    assert.ok(after!.floor_at > before.run.floor_at, `${about}: the floor moved`);
+    assert.ok(after!.floor_at >= called, `${about}: the floor is no earlier than the call`);
+    const noticed = await rows<{ noticed_at: string }>(it.setup, `SELECT noticed_at FROM sources_messages WHERE id IN (${touched.map(() => '?').join(', ')})`, ...touched);
+    assert.equal(noticed.length, touched.length, about);
+    for (const { noticed_at } of noticed) {
+      assert.ok(after!.floor_at >= noticed_at, `${about}: the floor is no earlier than ${noticed_at}, when a message it touched was noticed`);
+    }
+  }
+  // The operations that change those rows today.
+  assert.deepEqual([...changers].sort(), ['held_release', 'sort_next', 'sort_record']);
+});
+
+test('one write notes a change to an open run: its count of changes, the floor of its end and when it was last used are written nowhere else', async () => {
+  const source = (await readFile(path.join(REPOSITORY, 'modules/sorting/src/sorting.ts'), 'utf8')).replaceAll('\r\n', '\n');
+  const helper = source.slice(source.indexOf('function changed('), source.indexOf('// The line of sorting\'s own history'));
+  assert.ok(helper.includes("const sets = ['seq = seq + 1', 'floor_at = MAX(floor_at, ?)'];"));
+  assert.ok(helper.includes("sets.push('active_at = MAX(active_at, ?)');"));
+  for (const column of ['seq = seq', 'floor_at = ', 'active_at = ']) {
+    assert.equal(source.split(column).length - 1, 1, `${column} is written in one place`);
+  }
+  // A run's row is written by that helper, in its two forms, by the write that
+  // opens a run and by the write that ends one.
+  assert.equal(source.split('UPDATE sorting_runs SET').length - 1, 3);
+  assert.equal(source.split('INSERT INTO sorting_runs').length - 1, 1);
+  // And the table refuses a run that ends before its floor.
+  assert.ok(sortingTables.steps[0]!.includes('CHECK (ended_at IS NULL OR ended_at >= floor_at)'));
+  const setup = await setUp([mail('invoice')]);
+  await begin(setup);
+  const early = new Date(setup.clock.now.getTime() - 60_000).toISOString();
+  await assert.rejects(setup.database.prepare("UPDATE sorting_runs SET open = NULL, ended_at = ?, ended = 'stopped', ended_by = 'you', receipt = '{}'").bind(early).run());
 });

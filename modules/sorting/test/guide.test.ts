@@ -94,11 +94,31 @@ test('the sorting guide explains every answer a sort can give, and repeats no li
   for (const operation of operationsIn(line('And you may sort:'))) {
     assert.equal(operation.request_id, operation.name !== 'sort_next', operation.name);
   }
-  // After `unavailable` it promises no kept answer: the call is done afresh.
-  // And it says the one thing that may be written when a call fails.
-  assert.ok(ids.includes('If a call answers `unavailable`') && ids.includes('no answer was kept') && ids.includes('it is done afresh'));
-  assert.ok(ids.includes(`A run that has not been used for ${QUIET_MINUTES} minutes is closed before the work of the call that finds it`));
-  assert.equal(guide.includes('You get the answer the first one got'), false);
+  // After `unavailable` it says what to do, by the kind of call: a change is
+  // sent again with its request ID, and a read, which has none, is called
+  // again. The promise itself is rule 5 of the map's, which it links to, and it
+  // makes none of its own: it does not say what a repeat returns.
+  assert.ok(ids.includes('To send a change again, because you are not sure it arrived or because it answered `unavailable`, use the same `request_id`.'));
+  assert.ok(ids.includes('When a tool that only reads answers `unavailable`, call it again.'));
+  assert.ok(ids.includes('[rule 5 of the target map](../map/target.md#rules-every-part-keeps)'));
+  for (const promise of ['afresh', 'no answer was kept', 'nothing is done twice', 'You get the answer', 'Nothing the call asked for']) {
+    assert.equal(guide.includes(promise), false, promise);
+  }
+  // It says a quiet run may already have been closed when a call fails.
+  assert.ok(ids.includes('A run that had gone quiet may have been closed meanwhile, even by the call that failed'));
+  // `run_ended` is promised for a new call of the four that act on a run, and
+  // not for the receipt or for a change sent again.
+  const ended = guide.slice(guide.indexOf('## If your run ends'), guide.indexOf('## The receipt'));
+  assert.ok(ended.includes('a new `sort_next`, `sort_record`, `sort_finish` or `sort_stop` that names the run answers `run_ended`'));
+  assert.ok(ended.includes('`sort_receipt` returns its receipt, and a change sent again with the `request_id` it had gets the answer it got then.'));
+  assert.equal(/every call that names/.test(guide), false);
+  assert.ok(Object.hasOwn(findOperation('sort_receipt')!.results, 'run_ended') === false);
+  // What is kept of a mail is rule 2 of the map's. The guide gives its advice,
+  // links to the rule, and does not say it again.
+  assert.ok(guide.includes('[rule 2 of the target map](../map/target.md#rules-every-part-keeps)'));
+  for (const restated of ['keeps no copy', 'not kept by Diligent', 'cannot tell whether']) {
+    assert.equal(guide.includes(restated), false, restated);
+  }
   // Every call that acts on a run is told to name it, and each of those
   // operations does take the run and need it.
   for (const name of ['sort_next', 'sort_record', 'sort_finish', 'sort_stop']) {

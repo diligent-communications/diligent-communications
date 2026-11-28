@@ -14,7 +14,7 @@ The list of source messages.
 
 ## What it never does
 
-It never holds a Google sign-in, and it never decides an outcome. It never stores a subject, a sender or a body.
+It never holds a Google sign-in, and it never decides an outcome. Its table has no place for a message's words: step 1 of the process says how.
 
 ## Slice 3: what sorting reads (complete)
 

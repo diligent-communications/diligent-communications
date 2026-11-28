@@ -113,8 +113,8 @@ export function isHandoverLevel(value: unknown): value is HandoverLevel {
   return oneOf(HANDOVER_LEVELS, value);
 }
 
-// The words of one message, as a read returns them. They are passed through
-// and never stored.
+// The words of one message, as a read returns them. They go to the caller
+// that asked. Rule 2 of the target map says what the program keeps of a mail.
 export type MessageWords = { sender: string; subject: string; body: string };
 
 // What one read of a message at its source returns. A failure has one name.

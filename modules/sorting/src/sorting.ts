@@ -23,6 +23,10 @@ import type { LimitedField } from './operations.ts';
 // message's words: a run's row holds counts, and a line of the history holds
 // the outcome's name and its one-line reason. One run is open at a time,
 // which the index holds: `open` is 1 while a run is open and empty after.
+// A run keeps two times apart. `active_at` is when its sorter last used it,
+// which the quiet rule is measured from. `floor_at` is the earliest moment the
+// run may end at, which `changed` below moves, and the table refuses an end
+// before it.
 export const sortingTables: Tables = {
   part: 'sorting',
   steps: [
@@ -31,6 +35,7 @@ export const sortingTables: Tables = {
       owner TEXT NOT NULL,
       started_at TEXT NOT NULL,
       active_at TEXT NOT NULL,
+      floor_at TEXT NOT NULL,
       seq INTEGER NOT NULL,
       open INTEGER CHECK (open = 1),
       ended_at TEXT,
@@ -41,7 +46,9 @@ export const sortingTables: Tables = {
       CHECK ((open IS NULL) = (ended_at IS NOT NULL)),
       CHECK ((ended_at IS NULL) = (ended IS NULL)),
       CHECK ((ended_at IS NULL) = (ended_by IS NULL)),
-      CHECK ((ended_at IS NULL) = (receipt IS NULL))
+      CHECK ((ended_at IS NULL) = (receipt IS NULL)),
+      CHECK (floor_at >= active_at),
+      CHECK (ended_at IS NULL OR ended_at >= floor_at)
     ) STRICT`,
     'CREATE UNIQUE INDEX sorting_one_open_run ON sorting_runs (open)',
     `CREATE TABLE sorting_offers (
@@ -85,6 +92,7 @@ type RunRow = {
   owner: Who;
   started_at: string;
   active_at: string;
+  floor_at: string;
   seq: number;
   ended_at: string | null;
   ended: RunEnd | null;
@@ -93,7 +101,7 @@ type RunRow = {
   unread: string;
 };
 
-const RUN_COLUMNS = 'id, owner, started_at, active_at, seq, ended_at, ended, ended_by, unread';
+const RUN_COLUMNS = 'id, owner, started_at, active_at, floor_at, seq, ended_at, ended, ended_by, unread';
 
 function runOf(row: RunRow): SortRun {
   return { id: row.id, by: row.owner, started_at: row.started_at, active_at: row.active_at, ended_at: row.ended_at, ended: row.ended, ended_by: row.ended_by };
@@ -130,12 +138,37 @@ function later(a: string, b: string): string {
   return a > b ? a : b;
 }
 
-// The write that notes a run was used: its time, and one more on its count of
-// changes, which a receipt rests on. A call is dated when it began, and a
-// call that began earlier can land later, so the run's last-used time is only
-// ever moved forward.
-function used(run: RunRow, at: Date): Write {
-  return { sql: 'UPDATE sorting_runs SET active_at = MAX(active_at, ?), seq = seq + 1 WHERE id = ? AND open = 1', values: [at.toISOString(), run.id] };
+// The one write that notes a change to a run. Every landing that uses a run,
+// or changes what a run was offered or the outcome of something it was
+// offered, includes it, and nothing else writes these columns of an open run.
+//
+// It moves two things together. One is the run's count of changes, which an
+// end rests on: an end counted before the change clashes and is counted again.
+// The other is the floor of the run's end: it is never moved back, and it is
+// left no earlier than the moment the call began and the moment each message
+// the landing touches was noticed. A call is dated when it began and can land
+// later, and it can touch a message noticed after it began, so without the
+// floor a run could end before something its receipt counts.
+//
+// `use` says the run's own sorter used it, which is what the quiet rule is
+// measured from. A person who sends a held message back has not used the run,
+// so that moves the floor and not the last-used time. `run` is the run the
+// call read, or 'open' for whichever run is open when the landing lands.
+function changed(run: Pick<RunRow, 'id'> | 'open', at: Date, touched: readonly Pick<SourceMessage, 'noticed_at'>[], how: { use: boolean; unread?: string }): Write {
+  const floor = touched.reduce((time, message) => later(time, message.noticed_at), at.toISOString());
+  const sets = ['seq = seq + 1', 'floor_at = MAX(floor_at, ?)'];
+  const values: string[] = [floor];
+  if (how.use) {
+    sets.push('active_at = MAX(active_at, ?)');
+    values.push(at.toISOString());
+  }
+  if (how.unread !== undefined) {
+    sets.push('unread = ?');
+    values.push(how.unread);
+  }
+  return run === 'open'
+    ? { sql: `UPDATE sorting_runs SET ${sets.join(', ')} WHERE open = 1`, values }
+    : { sql: `UPDATE sorting_runs SET ${sets.join(', ')} WHERE id = ? AND open = 1`, values: [...values, run.id] };
 }
 
 // The line of sorting's own history for one outcome, or for a release.
@@ -179,12 +212,13 @@ async function openRun(store: Store): Promise<RunRow | undefined> {
 // counted from what the run was offered and from what still waits, so the
 // writes land only while both are as they were counted.
 //
-// The end and the counts tell one story. The run ends no earlier than it was
-// last used, so no activity the receipt counts is later than the end. And
-// only mail noticed by the end is counted as waiting, so mail that arrived
-// after a run's end is never in that run's receipt.
+// The end and the counts tell one story. The run ends no earlier than its
+// floor, which `changed` keeps: so nothing the receipt counts was done, or
+// noticed, after the end. And only mail noticed by the end is counted as
+// waiting, so mail that arrived after a run's end is never in that run's
+// receipt.
 async function endWrites(store: Store, run: RunRow, how: RunEnd, by: Who, asked: Date): Promise<{ receipt: Receipt; writes: Write[] }> {
-  const endedAt = later(asked.toISOString(), run.active_at);
+  const endedAt = later(asked.toISOString(), run.floor_at);
   const handed = await store.rows<Omit<ReceiptCounts, 'not_offered'>>(
     `SELECT account, COUNT(*) AS offered,
       COALESCE(SUM(outcome IS 'no_action'), 0) AS no_action,
@@ -257,8 +291,14 @@ async function endWrites(store: Store, run: RunRow, how: RunEnd, by: Who, asked:
 // read, so two callers at once write it once. What it writes depends on the
 // clock and on the rows alone, never on the caller or on anything it sent.
 // Returns the run that is open now, or null.
+//
+// The close is tried twice, and after each try the run is looked at again. So
+// a close that clashed, because something landed between its count and its
+// landing, is counted again, and when that second close lands the caller goes
+// on to its own work. Only a run still open and quiet after two tries stops
+// the call.
 async function settle(store: Store, now: Date): Promise<RunRow | null> {
-  for (let pass = 0; pass < 2; pass += 1) {
+  for (let closes = 0; ; closes += 1) {
     const run = await openRun(store);
     if (run === undefined) {
       return null;
@@ -267,11 +307,13 @@ async function settle(store: Store, now: Date): Promise<RunRow | null> {
     if (now.getTime() < quietAt) {
       return run;
     }
+    if (closes === 2) {
+      throw new Error('A sort run that has gone quiet could not be closed.');
+    }
     const ending = await endWrites(store, run, 'timed_out', 'diligent', new Date(quietAt));
-    // Landed, or another caller landed first: either way, look again.
+    // Landed, or another landing came first: either way, look again.
     await store.land(ending.writes);
   }
-  throw new Error('A sort run that has gone quiet could not be closed.');
 }
 
 function answer(result: string, description: string, fields: Record<string, unknown> = {}): Outcome {
@@ -440,7 +482,7 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
         return {
           on: `run:${run.id}`,
           answer: { result: 'resumed', description: "The caller's own sort run was still open, and is picked up.", run: { ...runOf(run), active_at: later(run.active_at, now.toISOString()) } },
-          writes: [stillOpen(run), used(run, now)],
+          writes: [stillOpen(run), changed(run, now, [], { use: true })],
         };
       }
       const waiting = (await countsByAccount(store)).reduce((sum, account) => sum + account.waiting, 0);
@@ -453,7 +495,12 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
         answer: { result: 'started', description: `A sort run was opened. Messages waiting to be sorted: ${waiting}.`, run: started, waiting },
         // The index on open runs refuses a second one, so two callers that
         // start at once open one run between them.
-        writes: [{ sql: "INSERT INTO sorting_runs (id, owner, started_at, active_at, seq, open, unread) VALUES (?, ?, ?, ?, 0, 1, '[]')", values: [started.id, who, started.started_at, started.active_at] }],
+        writes: [
+          {
+            sql: "INSERT INTO sorting_runs (id, owner, started_at, active_at, floor_at, seq, open, unread) VALUES (?, ?, ?, ?, ?, 0, 1, '[]')",
+            values: [started.id, who, started.started_at, started.active_at, started.active_at],
+          },
+        ],
       };
     },
 
@@ -470,7 +517,7 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
         const about = unread.length === 0 ? '' : ` Accounts that could not be read, whose messages stay waiting: ${unread.join(', ')}.`;
         return {
           answer: { result: 'none_left', description: `No message is left for this run to hand over.${about}`, run: run.id, unread_accounts: unread },
-          writes: [stillOpen(run), used(run, now)],
+          writes: [stillOpen(run), changed(run, now, [], { use: true })],
         };
       }
 
@@ -530,7 +577,9 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
           },
         );
       }
-      writes.push({ sql: 'UPDATE sorting_runs SET active_at = MAX(active_at, ?), seq = seq + 1, unread = ? WHERE id = ? AND open = 1', values: [when, JSON.stringify(nowUnread), run.id] });
+      // Every message here was offered: handed over, left unread, or found
+      // gone. One of them may have been noticed after this call began.
+      writes.push(changed(run, now, waiting, { use: true, unread: JSON.stringify(nowUnread) }));
 
       const also = [gone.length === 0 ? '' : ` Gone, and recorded as no action: ${gone.length}.`, left.length === 0 ? '' : ` Could not be read, and still waiting: ${left.length}.`].join('');
       return {
@@ -599,7 +648,7 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
         stillTrue('SELECT 1 FROM sorting_offers WHERE run = ? AND message = ? AND outcome IS NULL AND unread IS NULL', [run.id, id]),
         ...recordedWrites(message, { outcome, reason, by: who, at: now, run: run.id }),
         { sql: 'UPDATE sorting_offers SET outcome = ? WHERE run = ? AND message = ? AND outcome IS NULL', values: [outcome, run.id, id] },
-        used(run, now),
+        changed(run, now, [message], { use: true }),
       ];
       if (outcome !== 'linked') {
         const words = outcome === 'held' ? 'The message was held for the person, with its reason.' : 'The message was recorded as no action.';
@@ -750,9 +799,11 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
         writes: [
           ...releasedWrites(message, whoOf(caller)!, now),
           // An open run that held it has it back without an outcome, and its
-          // receipt will count it so.
+          // receipt will count it so. Whichever run is open, one more message
+          // waits than it counted, as of now and no earlier. The person has
+          // not used the run, so its quiet time is not moved.
           { sql: "UPDATE sorting_offers SET outcome = NULL WHERE message = ? AND outcome = 'held' AND run IN (SELECT id FROM sorting_runs WHERE open = 1)", values: [message.id] },
-          { sql: 'UPDATE sorting_runs SET seq = seq + 1 WHERE open = 1', values: [] },
+          changed('open', now, [message], { use: false }),
         ],
       };
     },

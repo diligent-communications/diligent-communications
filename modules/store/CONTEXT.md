@@ -14,7 +14,7 @@ The tables, their upgrades, the activity record and the settings.
 
 ## What it never does
 
-It never calls a model, and it never stores a received mail body.
+It never calls a model. What the program stores of a mail, and what it does not, is [rule 2](../../map/target.md#rules-every-part-keeps).
 
 ## Slices 1 and 3: the door, and the first setting (complete)
 
