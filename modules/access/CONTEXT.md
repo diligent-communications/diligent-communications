@@ -113,5 +113,5 @@ Draft. `device_list` and `device_remove`, and the first-run walk around these op
 
 - What only a real install can show: Cloudflare's free plan allows 10 ms of processor time for a request, and the password hash costs more than that. It runs only in `sign_in` and `password_set`, and it is made before anything is written, so a request cut off there fails whole. Whether the free plan lets it finish, and what to do if it does not, is the owner's decision at the trial.
 - A passkey can be added later. It is not how the person signs in now.
-- Counted as characters divided by four, this contract with its references and working files is about 11,300 tokens, above the 8,000-token guide for one read. Without the working files it is about 4,600.
+- Counted as characters divided by four, this contract with its references and working files is about 12,000 tokens, above the 8,000-token guide for one read. Without the working files it is about 5,300.
 - Rows of sessions that have ended by themselves stay until the clean-out is written.

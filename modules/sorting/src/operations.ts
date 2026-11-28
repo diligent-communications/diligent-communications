@@ -80,7 +80,7 @@ export const sortingOperations: readonly Operation[] = [
   {
     name: 'sort_next',
     part: 'sorting',
-    meaning: `The oldest messages that still have no outcome, at most ${BATCH}, for the caller's open sort run. At the handover level full each comes with its words. At reference each comes with its IDs only. A message handed over before and not yet recorded is handed over again.`,
+    meaning: `The oldest messages that still have no outcome, at most ${BATCH}, for the sort run named. At the handover level full each comes with its words. At reference each comes with its IDs only. A message handed over before and not yet recorded is handed over again.`,
     level: 'prepare',
     changes: false,
     bookkeeping: true,
@@ -96,7 +96,7 @@ export const sortingOperations: readonly Operation[] = [
     name: 'sort_record',
     part: 'sorting',
     meaning:
-      "Record one message's outcome in the caller's open sort run: no_action, held with a reason, or linked to a matter. A linked record makes a matter or updates one's sorted fields, attaches the message with a short quote, and may propose a person or close the matter. A field the person set is left as it is.",
+      "Record one message's outcome in the sort run named: no_action, held with a reason, or linked to a matter. A linked record makes a matter or updates one's sorted fields, attaches the message with a short quote, and may propose a person or close the matter. A field the person set is left as it is.",
     level: 'prepare',
     changes: true,
     request_id: true,
@@ -135,7 +135,7 @@ export const sortingOperations: readonly Operation[] = [
   {
     name: 'sort_finish',
     part: 'sorting',
-    meaning: "Close the caller's open sort run and return its receipt.",
+    meaning: "Close the sort run named, which is the caller's own, and return its receipt.",
     level: 'prepare',
     changes: true,
     request_id: true,
@@ -145,7 +145,7 @@ export const sortingOperations: readonly Operation[] = [
   {
     name: 'sort_stop',
     part: 'sorting',
-    meaning: "Stop the open sort run and return its receipt. The person may stop any run. An agent may stop its own.",
+    meaning: 'Stop the sort run named and return its receipt. The person may stop any run. An agent may stop its own.',
     level: 'prepare',
     changes: true,
     request_id: true,

@@ -1,5 +1,5 @@
 // The order within a group of the Brief: the matter that has waited longest
-// on the Brief this time is first.
+// is first, counted from when it came back onto the Brief.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import type { Matter } from '../../../contracts/matter.ts';
@@ -36,7 +36,7 @@ async function set(label: string, to: string, until?: string): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 5));
 }
 
-test('a matter that comes back onto the Brief has waited since it came back, and a later message does not move one that is already there', async () => {
+test('a matter that comes back onto the Brief has waited since it came back: put back by the person, from that moment, and reopened by a sort, from the message that reopened it; a later message does not move one that is already there', async () => {
   // As made: the one made earliest has waited longest.
   assert.deepEqual(money(await it.onScreen.call('brief_list')), [LUMBER, WATER, DEPOSIT]);
 
@@ -80,7 +80,28 @@ test('a matter that comes back onto the Brief has waited since it came back, and
   });
   assert.equal(recorded.result, 'recorded');
   assert.deepEqual(money(await it.onScreen.call('brief_list')), [DEPOSIT, LUMBER, WATER]);
+
+  // Reopened by a sort: it counts from the message that reopened it, not from
+  // the moment of the record. The water bill is done, as of two hours ago. A
+  // mail that happened 90 minutes ago is linked to it now, which reopens it.
+  // It has waited since that mail: longer than the lumber invoice, which
+  // returned an hour ago. Reopened by the person, above, it came last.
+  await set('water', 'done');
+  await database.prepare('UPDATE brief_matters SET state_as_of = ? WHERE id = ?').bind(new Date(Date.now() - 2 * 3_600_000).toISOString(), it.brief.matters.water).run();
+  const happened = new Date(Date.now() - 90 * 60_000);
+  const later = await loadMails(database, [LATER.settled], new Date(happened.getTime() + LATER.settled.hoursAgo * 3_600_000), new Date());
+  assert.equal((await it.preparer.call('sort_next', { run })).result, 'messages');
+  const reopened = await it.preparer.call('sort_record', {
+    run,
+    message: later.settled,
+    outcome: 'linked',
+    matter: it.brief.matters.water,
+    quote: 'A line from the later mail.',
+    sender: 'Lower Tamsin Water District',
+  });
+  assert.deepEqual([reopened.result, reopened.reopened], ['recorded', true]);
+  assert.deepEqual(money(await it.onScreen.call('brief_list')), [DEPOSIT, WATER, LUMBER]);
   // The same order from every way in.
-  assert.deepEqual(money(await it.atCommandLine.call('brief_list')), [DEPOSIT, LUMBER, WATER]);
-  assert.deepEqual(money(await it.reader.call('brief_list')), [DEPOSIT, LUMBER, WATER]);
+  assert.deepEqual(money(await it.atCommandLine.call('brief_list')), [DEPOSIT, WATER, LUMBER]);
+  assert.deepEqual(money(await it.reader.call('brief_list')), [DEPOSIT, WATER, LUMBER]);
 });

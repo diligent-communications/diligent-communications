@@ -33,12 +33,13 @@ This slice writes the smallest part of this folder that [sorting](../sorting/CON
 
 1. **Rows.** Every source message is one row of one table, in the [Source message](../../contracts/CONTEXT.md#source-message) shape, with a column for each of its fields and no other. So the table has nowhere to put a subject, a sender or a body. It refuses a space in a provider's ID, a thread's ID or the label IDs, and anything over their limits, so none of them can hold a sentence. It refuses a reason over its limit, and an outcome that does not say who, when and in which run. The step holds those limits written out. A message is in the table once: its kind, its account and the provider's ID together are unique.
 2. **Noticing.** `noticeWrite` makes the write for one message that waits to be sorted. It refuses anything that is not exactly a source message, and one that already names an outcome. A message the table already has is not added again. Both times are written the one way a time sorts as text. In this slice only the tests' pretend mailbox calls it; the next slice's mail check will.
-3. **Reads sorting uses.** `waitingMessages` gives the messages with no outcome, oldest first, at most the number asked for, leaving out the accounts named, at most 50 of them. `countsByAccount` gives, for each account that has a message, how many wait and how many are held. `heldMessages` gives the held ones, the longest held first. `messageById` gives one. Each is one query.
+3. **Reads sorting uses.** `waitingMessages` gives the messages with no outcome, oldest first, at most the number asked for, leaving out the accounts named, at most 50 of them. `countsByAccount` gives, for each account that has a message, how many wait and how many are held. Given a time, it counts as waiting only the messages noticed by then. `heldMessages` gives the held ones, the longest held first. `messageById` gives one. Each is one query.
 4. **Writes sorting uses.** This part never decides an outcome: only [sorting](../sorting/CONTEXT.md) calls these, and it writes the line of its own history in the same landing.
    - `outcomeWrites` gives one waiting message its outcome: what, the reason, who, when and in which run. It lands only while the message still waits, so two outcomes for one message never both land.
    - `goneWrites` marks waiting messages the provider no longer has as gone and gives them the outcome named, in two statements however many there are, at most 50. It lands only while every one of them still waits.
    - `releaseWrites` sends a held message back to wait, only while it is held as it was read.
-   - `stillWaiting` makes a landing clash unless exactly that many messages still wait.
+   - `stillWaiting` makes a landing clash unless exactly that many messages still wait or, given a time, that many of the ones noticed by then.
+   - `stillWaitingThese` makes a landing clash unless every one of the messages named still waits, at most 50 of them. `goneWrites` rests on it.
 
    The first two refuse, before anything is written, an outcome whose reason does not fit it or that does not say who and in which run.
 5. **The reader.** A [reader](../../contracts/CONTEXT.md#reading) reads one message's words at its source. This part offers `noReaderYet`, which answers `not_reachable` for every message: nothing can be read, which is never the same as gone. Which reader a running install has is the [host](../host/CONTEXT.md)'s to say.
@@ -60,7 +61,7 @@ This slice writes the smallest part of this folder that [sorting](../sorting/CON
 | A noticed message is refused unless it is exactly a source message with no outcome | "a noticed message is refused" |
 | The table itself refuses a sentence where an ID belongs, an over-long ID, label list or reason, and an outcome that does not say who, when and in which run | the same test |
 | Waiting messages come oldest first, and the accounts named are left out | "waiting messages come oldest first" |
-| An outcome is given only to a message that still waits; gone and release land only while what they read still holds; a count is kept true | the same test |
+| An outcome is given only to a message that still waits; gone and release land only while what they read still holds; a count is kept true, and a count as of a time holds only what was noticed by then; a write that rests on the messages named clashes when one of them has its outcome | the same test |
 | The real entry's reader can read nothing and is fixed in code; no program code names the pretend mailbox or imports from a test folder | "the real entry has a reader that can read nothing" |
 | On a real install a message cannot be read, which is never the same as gone, and it stays waiting | the same test |
 

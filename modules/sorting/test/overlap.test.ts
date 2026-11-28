@@ -693,8 +693,18 @@ test('a later landing never moves a run backward in time, and a run ends no earl
   const quiet = await setUp([mail('invoice')]);
   const began = quiet.clock.now.getTime();
   await begin(quiet);
-  minutes(quiet, 20);
-  assert.equal((await run(quiet.door, sorter, 'sort_next')).result, 'messages');
+  // A hand-over that began at minute 1 is held. At minute 20 the run is
+  // picked up. Then the hand-over lands, dated minute 1, and the run still
+  // says it was last used at minute 20.
+  minutes(quiet, 1);
+  const holding = quiet.hold();
+  const handing = run(quiet.held, sorter, 'sort_next');
+  await holding.reached;
+  minutes(quiet, 19);
+  assert.equal((await run(quiet.door, sorter, 'sort_start')).result, 'resumed');
+  holding.release();
+  assert.equal((await handing).result, 'messages');
+  assert.equal((await runs(quiet))[0]!.active_at, new Date(began + 20 * 60_000).toISOString());
   minutes(quiet, 29);
   assert.notEqual((await run(quiet.door, reader, 'sort_status')).run, null);
   minutes(quiet, 2);
@@ -1064,5 +1074,30 @@ test('a call the door runs twice stays inside the limits: a hand-over reads the 
   assert.ok(twice.queries < 50, JSON.stringify({ once, twice }));
   assert.ok(twice.queries <= 30, JSON.stringify({ once, twice }));
   assert.ok(once.statements < 50, JSON.stringify({ once, twice }));
+  await assertOutcomesMatchHistory(setup.database);
+});
+
+test('two records that propose the same new person for one matter at once: one proposes, the other is made again and finds the person on it', async () => {
+  const setup = await setUp([mail('deposit'), mail('sent'), mail('invoice')]);
+  const offered = await begin(setup);
+  const handed = ['deposit', 'sent', 'invoice'].map((label) => offered.find((one) => one.id === setup.ids[label])!);
+  const made = await run(setup.door, sorter, 'sort_record', inputFor(newAgent(), handed[0]!));
+  const matter = (made.matter as Matter).id;
+  const people = async () => (await rows(setup, "SELECT id FROM links WHERE matter = ? AND kind = 'person'", matter)).length;
+  const before = await people();
+  // Neither record changes a field of the matter, so the matter's version
+  // does not move: what each rests on is the matter's people as it read them.
+  const record = (message: Handed) => ({ message: message.id, outcome: 'linked', matter, quote: 'A quote.', sender: 'A sender', person_name: 'Wynn Tolliver' });
+  const held = setup.hold();
+  const first = run(setup.held, sorter, 'sort_record', record(handed[1]!));
+  await held.reached;
+  const landed = await run(setup.door, sorter, 'sort_record', record(handed[2]!));
+  held.release();
+  const again = await first;
+  assert.deepEqual([landed.result, landed.person], ['recorded', 'proposed']);
+  assert.deepEqual([again.result, again.person, again.person_link], ['recorded', 'already_on', null]);
+  assert.equal(await people(), before + 1);
+  assert.equal((await rows(setup, "SELECT id FROM people WHERE name = 'Wynn Tolliver'")).length, 1);
+  assert.equal((await rows(setup, "SELECT id FROM links WHERE matter = ? AND kind = 'message'", matter)).length, 3);
   await assertOutcomesMatchHistory(setup.database);
 });

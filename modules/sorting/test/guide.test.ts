@@ -23,7 +23,7 @@ const ANSWER_FIELDS = [
 ];
 
 // What the answer's `person` can say to an agent.
-const PERSON_SAID = ['proposed', 'already_on', 'removed_earlier', 'none'];
+const PERSON_SAID = ['proposed', 'already_on', 'removed_earlier', 'matter_full', 'none'];
 
 test('the sorting guide names only operations, inputs, results and values that exist', () => {
   const known = new Set<string>([
@@ -82,6 +82,32 @@ test('the sorting guide explains every answer a sort can give, and repeats no li
   // It says when a request ID is used again and when a new one is needed.
   const ids = guide.slice(guide.indexOf('## Request IDs'), guide.indexOf('## The loop'));
   assert.ok(ids.includes('use the same `request_id`') && ids.includes('For any call that differs, use a new one') && ids.includes('`request_id_reused`'));
+  // What it says of request IDs is what the operations list has: every sorting
+  // call an agent makes that changes something takes one, and no read does,
+  // `sort_next` included.
+  assert.ok(ids.includes('A tool that only reads takes none, and answers `invalid_input` when given one: `sort_next` is one of those.'));
+  const line = (start: string) => guide.split('\n').find((one) => one.startsWith(start)) ?? '';
+  const operationsIn = (text: string) => Array.from(text.matchAll(/`([a-z_]+)`/g), ([, word]) => findOperation(word!)).filter((operation) => operation !== undefined);
+  for (const operation of operationsIn(line('With it you may read:'))) {
+    assert.deepEqual([operation.name, operation.changes, operation.request_id], [operation.name, false, false]);
+  }
+  for (const operation of operationsIn(line('And you may sort:'))) {
+    assert.equal(operation.request_id, operation.name !== 'sort_next', operation.name);
+  }
+  // After `unavailable` it promises no kept answer: the call is done afresh.
+  // And it says the one thing that may be written when a call fails.
+  assert.ok(ids.includes('If a call answers `unavailable`') && ids.includes('no answer was kept') && ids.includes('it is done afresh'));
+  assert.ok(ids.includes(`A run that has not been used for ${QUIET_MINUTES} minutes is closed before the work of the call that finds it`));
+  assert.equal(guide.includes('You get the answer the first one got'), false);
+  // Every call that acts on a run is told to name it, and each of those
+  // operations does take the run and need it.
+  for (const name of ['sort_next', 'sort_record', 'sort_finish', 'sort_stop']) {
+    assert.equal(findOperation(name)!.input.run?.required, true, name);
+    assert.ok(guide.includes(`\`${name}\` with \`run\``), `the guide says to call ${name} with the run`);
+  }
+  assert.ok(guide.includes('Every later call of this run names it, as `run`, and acts on that run and no other.'));
+  // It tells an agent to quote a line, not the message.
+  assert.ok(guide.includes('The quote is one line lifted from the message, not the message.'));
   // Every value the answer's `person` can give an agent is explained.
   for (const said of PERSON_SAID) {
     assert.ok(guide.includes(`\`${said}\``), said);

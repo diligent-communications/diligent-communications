@@ -44,10 +44,10 @@ The operations list is `src/list.ts`. Each part describes its own operations, an
 1. An unknown name answers `invalid_input`.
 2. An agent that is switched off answers `switched_off`. On the agent connection the host has the door refuse every call of one request in one landing, with `refuseSwitchedOff`. What that records is in the [host](../host/CONTEXT.md) contract.
 3. The level check. An operation at the level `none` runs for a caller with no sign-in and for the person, and answers `not_allowed` to an agent. Any other operation answers `not_signed_in` to a caller with no sign-in, and `not_allowed` to a caller whose level does not reach it. What a caller may do depends on its sign-in, never on the way in.
-4. The input is checked against what the operation takes. Anything else answers `invalid_input`, which names the field and never repeats the value.
+4. The input is checked against what the operation takes. Anything else answers `invalid_input`, which names the field and never repeats the value. Only an operation that changes something takes a request ID, so a read refuses one.
 5. For an operation that takes a request ID: a request ID already kept with the same operation, caller and input returns the kept answer, and nothing is changed or recorded again. The same ID with anything different answers `request_id_reused`.
 6. The owning part's work runs and hands back its [work](../../contracts/CONTEXT.md#work). An answer that is not one of the operation's named results, or one any operation can return, is an error and is never returned.
-7. The work's writes, the activity line, and the kept answer land together through store, or none of them do. The kept answer leaves out the fields the operation shows once. A part may add a write that makes the landing clash unless what it read is still true. After a clash the work runs once more, so its answer is about how things are now. If the writes clash twice, the answer is `unavailable`, nothing of the call lands, and the call still leaves its one line, as any refused attempt does.
+7. The work's writes, the activity line, and the kept answer land together through store, or none of them do. The kept answer leaves out the fields the operation shows once. A part may add a write that makes the landing clash unless what it read is still true. After a clash the work runs once more, so its answer is about how things are now. If the writes clash twice, the answer is `unavailable`, nothing of the call lands, and the call still leaves its one line, as any refused attempt does. No answer is kept for it, so the same call sent again, with the same request ID, runs afresh. What a part landed by itself before its work stands: only [sorting](../sorting/CONTEXT.md) does that, to close a sort run that has gone quiet.
 
 What is recorded, one [activity line](../../contracts/CONTEXT.md#activity-line) each:
 
@@ -72,7 +72,8 @@ A read is an operation whose caller asks for no change: the door keeps no answer
 | One door, three ways in: the same call gives the same answer whichever way it comes ([rule 3](../../map/target.md#rules-every-part-keeps)) | `test/three-ways.test.ts` |
 | Every change, and every refused change by a known caller, leaves exactly one line under the right name, and a read leaves none ([rule 4](../../map/target.md#rules-every-part-keeps)) | `test/three-ways.test.ts`. For who a lock is recorded under, [access](../access/CONTEXT.md)'s `test/sign-in.test.ts`: "a wrong password is refused" for a stranger's, and "a lock started by a signed-in caller's wrong try" |
 | A repeat is safe ([rule 5](../../map/target.md#rules-every-part-keeps)) | `test/repeat.test.ts` |
-| A change whose writes clash twice answers `unavailable`, lands nothing of the change, and leaves its one line; a read that clashes twice leaves none | `test/door.test.ts`: "a change whose writes clash twice" |
+| A change whose writes clash twice answers `unavailable`, lands nothing of the change, and leaves its one line; no answer is kept, and the same call with the same request ID then runs afresh; a read that clashes twice leaves no line | `test/door.test.ts`: "a change whose writes clash twice" |
+| A read takes no request ID and refuses one | [sorting](../sorting/CONTEXT.md)'s `test/sorting.test.ts`: "a Stop for a run that has ended" |
 | `sign_in`, `sign_out` and `password_set` take no request ID, so no answer of theirs is kept | `test/door.test.ts`: "the levels, request IDs and named results" |
 | Every answer is a named result with a description that says what was found, never what to do ([rule 9](../../map/target.md#rules-every-part-keeps)) | `test/door.test.ts`: "an answer that is not one of the named results", "a refusal says what was found" |
 | The change and its record land together ([rule 11](../../map/target.md#rules-every-part-keeps)) | `test/door.test.ts`: "the door writes the record in the same landing as the change" |
@@ -86,5 +87,5 @@ Draft. The operations of the parts that are not built yet join the list with the
 
 ### Open
 
-- Counted as characters divided by four, this contract with its references and working files is about 22,700 tokens, above the 8,000-token guide for one read, because it reads the contracts of the six parts whose operations it lists whole.
+- Counted as characters divided by four, this contract with its references and working files is about 24,500 tokens, above the 8,000-token guide for one read, because it reads the contracts of the six parts whose operations it lists whole.
 - A kept answer is kept for 30 days in the plan. Nothing removes one yet: see [store](../store/CONTEXT.md).

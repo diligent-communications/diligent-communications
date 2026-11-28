@@ -10,7 +10,7 @@ import { agentConnection, screen } from '../../host/test/helpers/ways.ts';
 import { openStore } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
 import { PART_TABLES } from '../../host/src/parts.ts';
-import { ACCOUNTS_AT_MOST, countsByAccount, goneWrites, heldMessages, messageById, noReaderYet, noticeWrite, outcomeWrites, releaseWrites, sourcesTables, stillWaiting, waitingMessages } from '../src/sources.ts';
+import { ACCOUNTS_AT_MOST, countsByAccount, goneWrites, heldMessages, messageById, noReaderYet, noticeWrite, outcomeWrites, releaseWrites, sourcesTables, stillWaiting, stillWaitingThese, waitingMessages } from '../src/sources.ts';
 import { loadMails, messageOf } from './helpers/pretend-mailbox.ts';
 import { HOME, MAILS, MARKER, WORK, bodyOf } from './helpers/pretend-mails.ts';
 
@@ -155,6 +155,24 @@ test('waiting messages come oldest first, an outcome is given only to a message 
     assert.equal(counted, 6);
     assert.equal(await mine.land([stillWaiting(counted)]), 'landed');
     assert.equal(await mine.land([stillWaiting(counted - 1)]), 'clash');
+
+    // Counted as of a time: only the messages noticed by then wait. Every
+    // message here was noticed at one moment, so none waited just before it.
+    const waitingBy = async (time: Date) => (await countsByAccount(mine, time.toISOString())).reduce((sum, account) => sum + account.waiting, 0);
+    const justBefore = new Date(now.getTime() - 1);
+    assert.deepEqual([await waitingBy(justBefore), await waitingBy(now)], [0, counted]);
+    assert.equal(await mine.land([stillWaiting(0, justBefore.toISOString())]), 'landed');
+    assert.equal(await mine.land([stillWaiting(counted, justBefore.toISOString())]), 'clash');
+    assert.equal(await mine.land([stillWaiting(counted, now.toISOString())]), 'landed');
+
+    // A write that rests on the messages named lands only while every one of
+    // them still waits: the third was found gone, so it has its outcome.
+    const still = await waitingMessages(mine, 20);
+    assert.equal(still.length, counted);
+    assert.equal(await mine.land([stillWaitingThese(still)]), 'landed');
+    assert.equal(await mine.land([stillWaitingThese([...still, third!])]), 'clash');
+    assert.throws(() => stillWaitingThese([]), RangeError);
+    assert.throws(() => stillWaitingThese(Array.from({ length: ACCOUNTS_AT_MOST + 1 }, () => still[0]!)), RangeError);
   } finally {
     await fresh.close();
   }
