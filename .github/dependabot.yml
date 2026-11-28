@@ -1,18 +1,18 @@
-# Dependency updates: once a week, one pull request for the npm packages
+# Dependency updates: once a month, one pull request for the npm packages
 # and one for the workflow's actions. Each is reviewed and merged by hand.
 version: 2
 updates:
   - package-ecosystem: npm
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       npm-packages:
         patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       workflow-actions:
         patterns: ["*"]
