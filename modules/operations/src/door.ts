@@ -155,7 +155,9 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
           return outcome.session === undefined ? { answer } : { answer, session: outcome.session };
         }
       }
-      return { answer: refusal('unavailable') };
+      // Two clashes in a row: nothing of the call landed. It is a refused
+      // attempt like any other, so it leaves its line.
+      return refuse(operation, who, at, refusal('unavailable'), seen);
     },
   };
 }

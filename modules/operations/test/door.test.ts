@@ -146,6 +146,41 @@ test('when the writes keep clashing the door answers unavailable, and the caller
   assert.equal(store.landed.length, 2);
 });
 
+test('a change whose writes clash twice answers unavailable and still leaves its one line, with nothing of the change', async () => {
+  const store = standIn('clash');
+  const at = new Date('2026-01-02T03:04:05.006Z');
+  const seen = [{ sql: 'UPDATE seen', values: [] }];
+  const door = openDoor({
+    store,
+    now: () => at,
+    work: workFor({
+      agent_set: async () => ({
+        answer: { result: 'changed', description: 'A stand-in answer.' },
+        on: 'agent:abc',
+        writes: [{ sql: 'UPDATE things', values: [1] }],
+      }),
+    }),
+  });
+  const ran = await door.run(you, 'agent_set', { request_id: 'request-0001', agent: 'abc', on: true }, seen);
+  assert.deepEqual(ran, { answer: { result: 'unavailable', description: ANY_OPERATION_RESULTS.unavailable } });
+  // Two tries at the change, then one landing that holds the line and the
+  // note that the caller was seen, and nothing else: no change, no kept answer.
+  assert.equal(store.landed.length, 3);
+  const [line, noted, ...rest] = store.landed[2]!;
+  assert.deepEqual(line?.values, [at.toISOString(), 'you', 'agent_set', null, 'unavailable']);
+  assert.equal(noted?.sql, 'UPDATE seen');
+  assert.deepEqual(rest, []);
+
+  // A read that keeps clashing leaves no line, like any other read.
+  const quiet = standIn('clash');
+  const reading = openDoor({
+    store: quiet,
+    work: workFor({ whoami: async () => ({ answer: { result: 'you', description: 'A stand-in answer.' }, writes: [{ sql: 'UPDATE things', values: [] }] }) }),
+  });
+  assert.equal((await reading.run(you, 'whoami', {})).answer.result, 'unavailable');
+  assert.equal(quiet.landed.length, 2);
+});
+
 test('the door writes the record in the same landing as the change, and none for a read', async () => {
   const store = standIn();
   const at = new Date('2026-01-02T03:04:05.006Z');
