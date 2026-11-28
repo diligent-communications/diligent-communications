@@ -61,7 +61,7 @@ test('the sorting guide tells an agent to use only what the level prepare may ca
     const operation = findOperation(word);
     assert.ok(operation === undefined || operation.level === 'read' || operation.level === 'prepare', `the guide names ${word}, which is the person's`);
   }
-  assert.ok(guide.includes('answers `not_allowed`'));
+  assert.ok(guide.includes("- `not_allowed`: that tool is the person's, or above your level. Leave it. If it is a tool this page says you may use, your sign-in is not at the level `prepare`: stop, and say so to the person."));
 });
 
 test('the sorting guide explains every answer a sort can give, and repeats no limit', () => {
@@ -81,11 +81,12 @@ test('the sorting guide explains every answer a sort can give, and repeats no li
   assert.ok(dismissed.includes('nothing was recorded') && dismissed.includes('on a new matter') && dismissed.includes('`no_action`') && dismissed.includes('Never go looking for a way around the dismissal'));
   // It says when a request ID is used again and when a new one is needed.
   const ids = guide.slice(guide.indexOf('## Request IDs'), guide.indexOf('## The loop'));
-  assert.ok(ids.includes('use the same `request_id`') && ids.includes('For any call that differs, use a new one') && ids.includes('`request_id_reused`'));
+  assert.ok(ids.includes('with the same `request_id`') && ids.includes('For any call that differs, use a new one'));
+  assert.ok(guide.includes('- `request_id_reused`: you used a `request_id` again with a different input. Make up a new one for this call.'));
   // What it says of request IDs is what the operations list has: every sorting
   // call an agent makes that changes something takes one, and no read does,
   // `sort_next` included.
-  assert.ok(ids.includes('A tool that only reads takes none, and answers `invalid_input` when given one: `sort_next` is one of those.'));
+  assert.ok(ids.includes('A tool that only reads takes none, so send none with it: `sort_next` is one of those.'));
   const line = (start: string) => guide.split('\n').find((one) => one.startsWith(start)) ?? '';
   const operationsIn = (text: string) => Array.from(text.matchAll(/`([a-z_]+)`/g), ([, word]) => findOperation(word!)).filter((operation) => operation !== undefined);
   for (const operation of operationsIn(line('With it you may read:'))) {
@@ -98,21 +99,20 @@ test('the sorting guide explains every answer a sort can give, and repeats no li
   // sent again with its request ID, and a read, which has none, is called
   // again. The promise itself is rule 5 of the map's, which it links to, and it
   // makes none of its own: it does not say what a repeat returns.
-  assert.ok(ids.includes('To send a change again, because you are not sure it arrived or because it answered `unavailable`, use the same `request_id`.'));
-  assert.ok(ids.includes('When a tool that only reads answers `unavailable`, call it again.'));
+  assert.ok(ids.includes('On `unavailable` from a change, or when you are not sure a change arrived, send the same call again with the same `request_id`.'));
+  assert.ok(ids.includes('On `unavailable` from a tool that only reads, call it again.'));
   assert.ok(ids.includes('[rule 5 of the target map](../map/target.md#rules-every-part-keeps)'));
   for (const promise of ['afresh', 'no answer was kept', 'nothing is done twice', 'You get the answer', 'Nothing the call asked for']) {
     assert.equal(guide.includes(promise), false, promise);
   }
-  // It says a quiet run may already have been closed when a call fails.
-  assert.ok(ids.includes('A run that had gone quiet may have been closed meanwhile, even by the call that failed'));
-  // `run_ended` is promised for a new call of the four that act on a run, and
-  // not for the receipt or for a change sent again.
+  // It does not say what the call sent again will answer. It says to act on
+  // the answer that comes back.
+  assert.ok(ids.includes('Then act on the answer that comes back, as this page says for that answer.'));
+  // On `run_ended` it says what to do, and links to the one statement of
+  // which calls get that answer.
   const ended = guide.slice(guide.indexOf('## If your run ends'), guide.indexOf('## The receipt'));
-  assert.ok(ended.includes('a new `sort_next`, `sort_record`, `sort_finish` or `sort_stop` that names the run answers `run_ended`'));
-  assert.ok(ended.includes('`sort_receipt` returns its receipt, and a change sent again with the `request_id` it had gets the answer it got then.'));
-  assert.equal(/every call that names/.test(guide), false);
-  assert.ok(Object.hasOwn(findOperation('sort_receipt')!.results, 'run_ended') === false);
+  assert.ok(ended.includes('On `run_ended`, the run you named is over for you.'));
+  assert.ok(ended.includes('The [sorting contract](../modules/sorting/CONTEXT.md) says exactly which calls get that answer.'));
   // What is kept of a mail is rule 2 of the map's. The guide gives its advice,
   // links to the rule, and does not say it again.
   assert.ok(guide.includes('[rule 2 of the target map](../map/target.md#rules-every-part-keeps)'));
@@ -125,7 +125,11 @@ test('the sorting guide explains every answer a sort can give, and repeats no li
     assert.equal(findOperation(name)!.input.run?.required, true, name);
     assert.ok(guide.includes(`\`${name}\` with \`run\``), `the guide says to call ${name} with the run`);
   }
-  assert.ok(guide.includes('Every later call of this run names it, as `run`, and acts on that run and no other.'));
+  assert.ok(guide.includes('Every later call of this run names it, as `run`.'));
+  // It promises nothing about what a call will or will not touch.
+  for (const promise of ['no other', 'does nothing']) {
+    assert.equal(guide.includes(promise), false, promise);
+  }
   // It tells an agent to quote a line, not the message.
   assert.ok(guide.includes('The quote is one line lifted from the message, not the message.'));
   // Every value the answer's `person` can give an agent is explained.
@@ -141,4 +145,36 @@ test('the sorting guide explains every answer a sort can give, and repeats no li
   }
   // It says it adds no rule of the install's, and points to the contract that holds.
   assert.ok(guide.includes("This page adds no rule of the install's.") && guide.includes('](../modules/sorting/CONTEXT.md)'));
+});
+
+test('the sorting guide says what to do and predicts no answer: a named result appears only as an answer in hand', () => {
+  // The results a call can give, apart from the words that also name an input
+  // or a field of an answer, which the guide uses in that sense.
+  const inputs = new Set(operationList.flatMap((operation) => Object.keys(operation.input)));
+  const results = new Set(
+    [...operationList.flatMap((operation) => Object.keys(operation.results)), ...Object.keys(ANY_OPERATION_RESULTS)].filter((word) => !inputs.has(word) && !ANSWER_FIELDS.includes(word)),
+  );
+  // Each one stands at the head of an entry of a list, which then says what to
+  // do on that answer, or straight after "On". Nowhere does the guide say that
+  // a call not yet made will give it.
+  const seen = new Set<string>();
+  for (const text of guide.split('\n')) {
+    for (const match of text.matchAll(/`([a-z_]+)`/g)) {
+      const word = match[1]!;
+      if (!results.has(word)) {
+        continue;
+      }
+      seen.add(word);
+      const before = text.slice(0, match.index);
+      const heads = /^\s*- (`[a-z_]+` or )*$/.test(before);
+      assert.ok(heads || before.endsWith('On '), `\`${word}\` is not an answer in hand in: ${text.trim().slice(0, 120)}`);
+    }
+  }
+  for (const word of ['started', 'resumed', 'run_open_elsewhere', 'nothing_waiting', 'none_left', 'run_ended', 'recorded', 'owner_field', 'not_in_run', 'too_long', 'unavailable', 'not_allowed', 'request_id_reused', 'invalid_input']) {
+    assert.ok(seen.has(word), word);
+  }
+  // And it has no sentence in the words of a prediction.
+  for (const shape of [/\banswer(s|ed)? `/, /\bwill (answer|be handed|hand|return)\b/, /\bthen the answer is\b/, /\bgets? the answer\b/]) {
+    assert.equal(shape.test(guide), false, String(shape));
+  }
 });

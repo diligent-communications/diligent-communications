@@ -42,7 +42,7 @@ The pretend mailbox, also invented, is in `modules/sources/test/helpers/`, and [
 
 Until a piece writes a part's contract together with its code and tests, the [target map](map/target.md) is the plan. When that contract is written, it holds. If it differs from the target map, the map is corrected in the same change.
 
-The program stores no received mail body. What that guarantees, and what it does not, is rule 2 of the [target map](map/target.md#rules-every-part-keeps).
+What the program stores of a received mail, and what it does not, is rule 2 of the [target map](map/target.md#rules-every-part-keeps).
 
 `map/` holds the generated map and the hand-written target. `_tools/` holds the map tools. `guides/` holds recipes. `map/` and `_tools/` carry no contract. Update the [target map](map/target.md) when a part is added or removed or its edges change.
 

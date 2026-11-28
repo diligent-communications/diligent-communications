@@ -731,8 +731,13 @@ export function whoName(who, agents) {
 // under `key` and opens the control again with it. Only Cancel, or a save that
 // was made, lets a draft go. When the matter has changed since the draft was
 // begun, the control says so.
-function editable({ label, shown, control, save, empty, key, version }) {
-  const value = el('p', { class: shown === '' ? 'field-value muted' : 'field-value', text: shown === '' ? empty : shown });
+//
+// `shownAs` holds attributes for the value as it is shown, such as the role
+// of a heading. They are given here and set on the value itself, because a
+// draft that is kept puts the control where the value was: the row this
+// returns may hold no value to find.
+function editable({ label, shown, control, save, empty, key, version, shownAs = {} }) {
+  const value = el('p', { ...shownAs, class: shown === '' ? 'field-value muted' : 'field-value', text: shown === '' ? empty : shown });
   const row = el('div', { class: 'field' });
   const edit = el('button', { type: 'button', class: 'button button-quiet field-button', 'aria-label': `Edit ${label.toLowerCase()}`, text: 'Edit' });
   // One row: the label, the value, and Edit at the right.
@@ -851,10 +856,9 @@ async function renderMatter(id, params) {
     empty: '',
     control: () => el('input', { type: 'text', value: matter.title, maxlength: 200, required: true }),
     save: (value) => save('title', value.trim(), value),
+    shownAs: { role: 'heading', 'aria-level': '1' },
   });
   title.classList.add('field-title');
-  title.querySelector('.field-value').setAttribute('role', 'heading');
-  title.querySelector('.field-value').setAttribute('aria-level', '1');
 
   const kind = editable({
     label: 'Kind',

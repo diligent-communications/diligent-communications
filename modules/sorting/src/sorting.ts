@@ -494,8 +494,13 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
         on: `run:${started.id}`,
         answer: { result: 'started', description: `A sort run was opened. Messages waiting to be sorted: ${waiting}.`, run: started, waiting },
         // The index on open runs refuses a second one, so two callers that
-        // start at once open one run between them.
+        // start at once open one run between them. The index does not see a
+        // run that opened and ended in between: so the run is opened only
+        // while as many messages wait as were counted here. If another sorter
+        // sorted some or all of them meanwhile, this start is made again, and
+        // answers from the count as it then is.
         writes: [
+          stillWaiting(waiting),
           {
             sql: "INSERT INTO sorting_runs (id, owner, started_at, active_at, floor_at, seq, open, unread) VALUES (?, ?, ?, ?, ?, 0, 1, '[]')",
             values: [started.id, who, started.started_at, started.active_at, started.active_at],

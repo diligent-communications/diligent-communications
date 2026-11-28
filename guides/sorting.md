@@ -6,6 +6,8 @@ This page adds no rule of the install's. Every rule here is the [sorting contrac
 
 The limit of each text is in that tool input's description. The larger maximum in an input's schema is not the limit.
 
+Every answer has a result, which is one word, and a description in plain words. This page says what to do on each result.
+
 ## What you are doing
 
 Diligent shows one person a **Brief**: one line for each **matter**, which is one thing that needs them, however many messages are behind it. A **source message** is one mail that came in.
@@ -28,37 +30,37 @@ With it you may read: `brief_list`, `matter_get`, `matter_search`, `person_get`,
 
 And you may sort: `sort_start`, `sort_next`, `sort_record`, `sort_finish`, and `sort_stop` for your own run.
 
-Everything else is the person's and answers `not_allowed`: editing a matter, marking one done or reopening it, accepting or removing a person, moving a message, sending a held message back, changing a setting. `sort_record` is the only way you change a matter. When something is the person's, leave it to them. Do not look for another way to do it.
+Everything else is the person's: editing a matter, marking one done or reopening it, accepting or removing a person, moving a message, sending a held message back, changing a setting. Do not call those tools. `sort_record` is the only way you change a matter. When something is the person's, leave it to them. Do not look for another way to do it.
 
 Nothing you do here sends anything to anyone.
 
 ## Request IDs
 
-Each tool you call that changes something takes a `request_id` that you make up. It belongs to one exact call. A tool that only reads takes none, and answers `invalid_input` when given one: `sort_next` is one of those.
+Each tool you call that changes something takes a `request_id` that you make up. It belongs to one exact call. A tool that only reads takes none, so send none with it: `sort_next` is one of those.
 
-- To send a change again, because you are not sure it arrived or because it answered `unavailable`, use the same `request_id`. That is always safe: [rule 5 of the target map](../map/target.md#rules-every-part-keeps) is the promise.
-- For any call that differs, use a new one: a record you changed after it was refused, a record made again in a new run, a second `sort_start`. The same ID with a different input answers `request_id_reused`.
-- When a tool that only reads answers `unavailable`, call it again.
+- On `unavailable` from a change, or when you are not sure a change arrived, send the same call again with the same `request_id`. That is always safe: [rule 5 of the target map](../map/target.md#rules-every-part-keeps) is the promise.
+- For any call that differs, use a new one: a record you changed after it was refused, a record made again in a new run, a second `sort_start`.
+- On `unavailable` from a tool that only reads, call it again.
 
-Read the answer you then get, whatever it is. A run that had gone quiet may have been closed meanwhile, even by the call that failed, and then the answer is `run_ended`: see "If your run ends" below.
+Then act on the answer that comes back, as this page says for that answer.
 
 ## The loop
 
 1. Call `sort_start`.
-   - `started`: a run is open and it is yours. Keep the `id` of the `run` in the answer. Every later call of this run names it, as `run`, and acts on that run and no other.
+   - `started`: a run is open and it is yours. Keep the `id` of the `run` in the answer. Every later call of this run names it, as `run`.
    - `resumed`: your own earlier run was still open, and `run` is that run. Carry on with it.
    - `run_open_elsewhere`: another caller is sorting. One run is open at a time. Stop, and come back later.
    - `nothing_waiting`: there is nothing to sort. You are done.
 2. Call `sort_next` with `run`. It hands you the oldest messages that have no outcome, a few at a time.
    - `messages`: sort each one in `messages` (step 3), then call `sort_next` again. `gone` and `left` name messages Diligent dealt with itself, or could not read. You cannot record those, and there is nothing for you to do about them.
-   - `none_left`: nothing more will be handed to this run. Go to step 4.
+   - `none_left`: this run has nothing more to hand you. Go to step 4.
    - `run_ended`: see "If your run ends" below.
 3. For each message, decide its outcome and call `sort_record` with `run`.
 4. Call `sort_finish` with `run` and read the receipt.
 
-`sort_next` hands a message over again until it has an outcome. So record every message you were handed before you ask for more, or you will be handed the same ones again.
+Record every message you were handed before you call `sort_next` again. The [sorting contract](../modules/sorting/CONTEXT.md) says what a run is handed, and when.
 
-To give up a run without sorting the rest, call `sort_stop` with `run`. What you recorded stays, and the rest waits for the next run.
+To give up a run without sorting the rest, call `sort_stop` with `run`.
 
 ## Reading a message
 
@@ -75,7 +77,7 @@ If you cannot read a message, do not guess. Hold it, and say that as the reason.
 
 **`linked`.** The message is about something that needs the person, or about a matter that already exists.
 
-1. Look for the matter first. Call `matter_search` with a few words the matter would hold, such as the other party's name or an invoice number. It returns matters in any state, done and dismissed ones included, each with its `id` and `state`. `matter_get` shows one matter with its messages, the people on it and its history.
+1. Look for the matter first. Call `matter_search` with a few words the matter would hold, such as the other party's name or an invoice number. Look at the `state` of each matter it finds: done and dismissed matters are found too. `matter_get` shows one matter with its messages, the people on it and its history.
 2. If the matter exists, give its `id` as `matter`, and give only the fields this message changes. `latest_update` is what this message added.
 3. If it does not, leave `matter` out. A new matter needs `title`, `kind` and `lane`. `kind` is `money`, `do` or `reply`. For `lane`, use one that `brief_list` shows in `lanes` when one fits, and otherwise a short tag of your own.
 4. Always give `quote`, one line lifted from the message and never the whole of it, and `sender`, the sender's name as the message gave it.
@@ -97,33 +99,37 @@ Every message you are handed gets one of the three. When in doubt, hold it.
 - `run_ended`: nothing was recorded. See "If your run ends" below.
 - `invalid_input`: nothing was recorded. The description names the input that is wrong. A `reason` goes with `held` or `no_action`. The matter's fields, `quote`, `sender`, `close` and a person go with `linked` only.
 
-Any tool can also answer `invalid_input`, `request_id_reused`, `not_allowed` or `unavailable`. "Request IDs" above says what follows `unavailable`.
+Any tool can also give one of these:
+
+- `invalid_input`: the description names what is wrong with what you sent. Correct that and call again. A `request_id` sent with a tool that only reads is one such thing.
+- `request_id_reused`: you used a `request_id` again with a different input. Make up a new one for this call.
+- `not_allowed`: that tool is the person's, or above your level. Leave it. If it is a tool this page says you may use, your sign-in is not at the level `prepare`: stop, and say so to the person.
+- `unavailable`: do what "Request IDs" above says.
 
 In the answer of a linked record, `closed` and `reopened` say whether this record changed the matter's state. `person` says what became of your suggestion: `proposed`; `already_on`, when that person was on the matter already; `removed_earlier`, when the person took them off that matter, so they were not suggested again; `matter_full`, when the matter already has as many people as one takes, so yours was not added and the rest of your record still landed; or `none`.
 
 ## Closing and reopening
 
-You may close a matter, with `close`, when the message you are recording shows it is finished. It then leaves the Brief and stays in the history, and the person reopens it with one tap.
+Give `close` as true when the message you are recording shows the matter is finished. You never ask for a reopen: a record may make one by itself.
 
-A linked message reopens a done matter when it happened after the matter was closed: after the moment the person closed it, or after the message whose record closed it. You do not ask for that: it is part of the record, and `reopened` tells you. An earlier message does not reopen it, and a record that asks for a close never reopens.
+After each linked record, read `closed` and `reopened` in its answer to see what your record did to the matter's state, and the description when you asked for a close and `closed` is false. When a record closes or reopens a matter is in the [brief contract](../modules/brief/CONTEXT.md#what-a-sort-writes-on-a-matter).
 
-If a matter came back onto the Brief, by the person or by a reopen, only a message that happened after that can close it again. When a close is not made, the rest of your record still lands, `closed` is false, and the description says why.
-
-Those are the only two changes of state you can make. Waiting, snooze, dismiss and every other reopen are the person's.
+Those are the only two changes of state your record can make. Waiting, snooze, dismiss and every other reopen are the person's.
 
 ## If your run ends
 
 A run ends when you finish it, when you or the person stop it, or by itself when it has not been used for 30 minutes. What uses a run is `sort_start`, `sort_next`, and a `sort_record` that records.
 
-After that, a new `sort_next`, `sort_record`, `sort_finish` or `sort_stop` that names the run answers `run_ended`, and does nothing to a run that opened later. You get the same answer for a run that is not yours. Two calls still work on a run that has ended: `sort_receipt` returns its receipt, and a change sent again with the `request_id` it had gets the answer it got then. The [sorting contract](../modules/sorting/CONTEXT.md) holds the rule.
+On `run_ended`, the run you named is over for you. What you recorded stays recorded. The [sorting contract](../modules/sorting/CONTEXT.md) says exactly which calls get that answer.
 
-What you recorded stays recorded. Call `sort_start`, with a new `request_id`, to open a new run, and name the new run from then on: it is handed only the messages that still have no outcome. Record those with new request IDs.
+- To go on sorting, call `sort_start` with a new `request_id` and act on its answer, as in the loop. Name the run it gives you from then on, and use new request IDs for its records.
+- To read the receipt of the run that ended, call `sort_receipt` with that run's ID.
 
-If you were interrupted and your run is still open, `sort_start` answers `resumed` with that run, and `sort_next` hands you again whatever has no outcome yet. `sort_status` also shows the open run, in `run`.
+If you were interrupted and do not know whether your run is still open, do the same: call `sort_start` and act on its answer. If you lost a run's ID, call `sort_status` and look at `run`.
 
 ## The receipt
 
-`sort_finish` and `sort_stop` answer `receipt`, with the run's receipt. It never changes afterwards. `sort_receipt` returns it again when given the run's ID, which is the `id` of the `run` that `sort_start` answered.
+On `receipt`, from `sort_finish` or `sort_stop`, the run has ended and the answer holds its receipt. To read it again later, call `sort_receipt` with the run's ID, which is the `id` of the `run` that `sort_start` gave you.
 
 For each account it counts what the run was `offered`, and how those ended: `no_action`, `linked`, `held`, `gone`, or `left_waiting`. `not_offered` counts messages that were waiting at the end and were never offered to the run. Mail that arrived after the run ended is not in its receipt. `complete` is true only when nothing was left waiting or not offered.
 

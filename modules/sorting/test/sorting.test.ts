@@ -63,7 +63,7 @@ async function status(it: SortingInstall): Promise<Status> {
   return answer as unknown as Status;
 }
 
-test('a full sort leaves every message with exactly one outcome, the same record twice makes one matter, and nothing the reader returned is kept by the program', async () => {
+test("a full sort leaves every message with exactly one outcome, the same record twice makes one matter, and the body, the sender and the subject the reader returned are not kept by the program's own paths, while what the agent wrote from them is", async () => {
   const it = await fresh();
   const ids = await it.notice(MAILS);
   const agent = newAgent();
@@ -129,8 +129,8 @@ test('a full sort leaves every message with exactly one outcome, the same record
   assert.deepEqual((await messages(it)).map((row) => row.outcome), rows.map((row) => row.outcome));
   const whole = await wholeDatabase(it.database);
 
-  // The program's own paths keep nothing the reader returned. A reader
-  // returns three things, and every mail's went through `sort_next` to the
+  // The program's own paths keep none of the three things a reader returns.
+  // A reader returns a body, a sender and a subject, and every mail's went through `sort_next` to the
   // agent, each with a mark: a sentence deep in the body, an address beside
   // the sender's name, and a reference in the subject. No mark is in any
   // table, kept answer or activity line, which are all in the database, or in

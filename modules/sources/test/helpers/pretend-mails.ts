@@ -8,9 +8,8 @@
 import type { MainAction, MatterKind } from '../../../../contracts/matter.ts';
 import type { Reader, SourceMessage } from '../../../../contracts/source-message.ts';
 
-// The sentence every pretend mail carries deep in its body. Rule 2 of the
-// target map says the program stores no received mail body, so after any sort
-// this sentence must be nowhere in the database.
+// The sentence every pretend mail carries deep in its body, for a test to
+// search the database for after a sort.
 export const MARKER = 'The heron counted nine blue lanterns behind the quarry before the tide turned.';
 // A few words of it, to search for as well.
 export const MARKER_WORDS = 'nine blue lanterns';

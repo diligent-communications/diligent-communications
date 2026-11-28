@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { test } from 'node:test';
 import { ANY_OPERATION_RESULTS, isOperation } from '../../../contracts/operation.ts';
 import type { Work, Write } from '../../../contracts/operation.ts';
@@ -116,6 +118,16 @@ test('the levels, request IDs and named results are the ones the operations tabl
   // door keeps no answer of it and writes no line for it.
   const next = operationList.find((operation) => operation.name === 'sort_next')!;
   assert.deepEqual([next.changes, next.request_id], [false, false]);
+  // The reads that say they may cause bookkeeping to be written are sorting's four.
+  assert.deepEqual(
+    operationList.filter((operation) => operation.bookkeeping === true).map((operation) => [operation.part, operation.name, operation.changes]),
+    [
+      ['sorting', 'sort_status', false],
+      ['sorting', 'sort_next', false],
+      ['sorting', 'sort_receipt', false],
+      ['sorting', 'held_list', false],
+    ],
+  );
   // The three sign-in operations take no request ID, so no answer of theirs is kept.
   for (const name of ['sign_in', 'sign_out', 'password_set']) {
     assert.equal(operationList.find((operation) => operation.name === name)?.request_id, false);
@@ -281,4 +293,35 @@ test('a switched-off agent is refused several calls in one landing: one line for
   await assert.rejects(door.refuseSwitchedOff({ ...off, on: true }, ['agent_set']));
   await assert.rejects(door.refuseSwitchedOff(you, ['agent_set']));
   await assert.rejects(door.refuseSwitchedOff({ kind: 'nobody' }, ['agent_set']));
+});
+
+test('outside the door, a landing is made in two places: access counts a password try, and sorting closes a quiet run', async () => {
+  // A part hands its writes to the door, which lands them with the record of
+  // the call. What a part lands by itself stands when the call then fails, so
+  // each place that does it is named here, and in step 7 of the contract.
+  const modules = path.resolve(import.meta.dirname, '../..');
+  const found: string[] = [];
+  let files = 0;
+  for (const part of await readdir(modules)) {
+    let names: string[];
+    try {
+      names = await readdir(path.join(modules, part, 'src'));
+    } catch {
+      continue;
+    }
+    for (const name of names.filter((file) => file.endsWith('.ts'))) {
+      const file = `${part}/src/${name}`;
+      // The door itself, and the store, which is what lands.
+      if (file === 'operations/src/door.ts' || file === 'store/src/store.ts') {
+        continue;
+      }
+      files += 1;
+      const source = await readFile(path.join(modules, part, 'src', name), 'utf8');
+      for (const [, how] of source.matchAll(/\.(land|landOne)\s*[<(]/g)) {
+        found.push(`${file}: ${how}`);
+      }
+    }
+  }
+  assert.ok(files > 20);
+  assert.deepEqual(found, ['access/src/access.ts: landOne', 'sorting/src/sorting.ts: land']);
 });

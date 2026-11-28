@@ -1,0 +1,185 @@
+// The matter page, drawn by the screen's own script on the screen's own HTML,
+// against a test install. The page is a stand-in for the browser's, in
+// `helpers/stand-in-page.ts`, which says what it is and is not. What is tested
+// here is the redraw itself: the script's `rerender`, run by the script, after
+// something changed underneath an editor that is open.
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { after, before, test } from 'node:test';
+import type { Matter } from '../../../contracts/matter.ts';
+import { startBriefInstall } from '../../brief/test/helpers/brief-install.ts';
+import type { BriefInstall } from '../../brief/test/helpers/brief-install.ts';
+import { findOperation } from '../../operations/src/list.ts';
+import { openPage } from './helpers/stand-in-page.ts';
+import type { PageNode, StandInPage } from './helpers/stand-in-page.ts';
+
+const publicFolder = path.join(import.meta.dirname, '..', 'public');
+let it: BriefInstall;
+let page: StandInPage;
+let matter: string;
+
+before(async () => {
+  it = await startBriefInstall();
+  matter = it.brief.matters.lumber!;
+  page = await openPage({
+    html: await readFile(path.join(publicFolder, 'index.html'), 'utf8'),
+    script: pathToFileURL(path.join(publicFolder, 'app.js')),
+    hash: `#/matter/${matter}`,
+    // What a browser adds to a request from the install's own page: its
+    // origin and the cookie of the person's session.
+    send: (target, init) =>
+      it.install.fetch(target, {
+        ...init,
+        headers: {
+          ...(init.headers as Record<string, string>),
+          origin: it.install.origin,
+          'sec-fetch-site': 'same-origin',
+          cookie: Array.from(it.onScreen.cookies, ([name, value]) => `${name}=${value}`).join('; '),
+        },
+      }),
+  });
+});
+
+after(async () => {
+  page?.close();
+  await it?.close();
+});
+
+// Every field of a matter that is edited in place: what `matter_edit` takes,
+// apart from the matter and the version it names. A field added to that
+// operation is tried here too, and needs its row below.
+const EDITED = Object.keys(findOperation('matter_edit')!.input).filter((name) => name !== 'matter' && name !== 'version');
+
+// For each field: the label of its row on the page, what is typed first, what
+// is typed after that, and what the matter then holds once the first is saved.
+const TYPED: Record<string, { label: string; first: string; more: string; saved?: string }> = {
+  title: { label: 'Title', first: 'A title being typed', more: 'A title being typed, and more' },
+  notes: { label: 'Notes', first: 'A note being typed.', more: 'A note being typed, and more.' },
+  due: { label: 'Due', first: '2027-01-15', more: '2027-01-16' },
+  kind: { label: 'Kind', first: 'do', more: 'reply' },
+  lane: { label: 'Lane', first: 'Garden shed', more: 'Garden shed roof', saved: 'garden-shed' },
+};
+
+const box = (): PageNode => page.document.querySelector('[data-matter]')!;
+
+// The row of one field as the page now shows it, and the control in it if its editor is open.
+function row(label: string): { row: PageNode; control: PageNode | null; note: string | null } {
+  const edit = box().querySelector(`button[aria-label="Edit ${label.toLowerCase()}"]`);
+  assert.ok(edit !== null, `the page has an Edit button for ${label}`);
+  const found = edit.parent!;
+  assert.ok(found.classList.contains('field'));
+  return { row: found, control: found.querySelector(`.field-edit [aria-label="${label}"]`), note: found.querySelector('.field-note')?.textContent ?? null };
+}
+
+// The page as it stands: drawn whole, by a draw that finished.
+function drawn(): PageNode {
+  assert.deepEqual(page.failures, [], 'nothing the script did failed');
+  const first = box().children[0];
+  assert.ok(first !== undefined && typeof first !== 'string', 'the matter is drawn');
+  assert.equal(page.document.querySelector('[data-matter-state]')!.hidden, true);
+  assert.equal(page.document.querySelector('[data-view="matter"]')!.hidden, false);
+  // The title's row comes first, and the page has its History, the last part drawn.
+  assert.ok(first.classList.contains('field-title'));
+  assert.ok(box().querySelector('[id="history-title"]') !== null);
+  return first;
+}
+
+async function current(): Promise<Matter> {
+  return (await it.onScreen.call('matter_get', { matter })).matter as Matter;
+}
+
+// The matter is changed somewhere else: on another device, or by an agent.
+async function changedElsewhere(): Promise<void> {
+  const now = await current();
+  assert.equal((await it.atCommandLine.call('matter_set_state', { matter, to: now.state === 'waiting' ? 'open' : 'waiting' })).result, 'changed');
+}
+
+test('the matter page draws, with a heading and an Edit button for every field that is edited in place', async () => {
+  drawn();
+  assert.deepEqual(Object.keys(TYPED).sort(), [...EDITED].sort(), 'every field matter_edit takes is tried here');
+  for (const field of EDITED) {
+    const shown = row(TYPED[field]!.label);
+    assert.equal(shown.control, null, `${field} is shown, not open`);
+    assert.ok(shown.row.querySelector('.field-value') !== null);
+  }
+  const heading = box().querySelector('.field-title .field-value')!;
+  assert.deepEqual([heading.getAttribute('role'), heading.getAttribute('aria-level'), heading.textContent], ['heading', '1', 'Pellworth Lumber invoice 2093']);
+});
+
+for (const field of EDITED) {
+  test(`${field}: what is typed is kept, and the page still draws, when the matter changes underneath, when a save is refused as changed, and when a save is made while more is typed`, async () => {
+    const typed = TYPED[field];
+    assert.ok(typed !== undefined, `say here what to type into ${field}`);
+    const { label, first, more } = typed;
+    let before = drawn();
+
+    // The editor is opened and something is typed.
+    await row(label).row.querySelector(`button[aria-label="Edit ${label.toLowerCase()}"]`)!.fire('click');
+    let { control } = row(label);
+    assert.ok(control !== null, 'the editor is open');
+    control.value = first;
+    await control.fire('input');
+
+    // 1. The matter changes somewhere else, and the page is drawn again, as
+    // it is when the person follows a link on it. The page draws, the editor
+    // is open with what was typed, and it says the matter changed.
+    await changedElsewhere();
+    await page.go(`#/matter/${matter}?at=messages`);
+    assert.notEqual(drawn(), before, 'the page was drawn again');
+    before = drawn();
+    let shown = row(label);
+    assert.ok(shown.control !== null, 'the editor is still open');
+    assert.equal(shown.control.value, first);
+    assert.equal(shown.note, 'This matter changed while you were typing. What you typed is kept.');
+
+    // 2. The matter changes again, and this time the page is not drawn before
+    // the person saves. The save is refused, the page is drawn again, and what
+    // was typed is still in its editor.
+    await changedElsewhere();
+    await shown.row.querySelector('form')!.fire('submit');
+    await page.settled();
+    assert.equal(page.document.querySelector('[data-notice-text]')!.textContent, 'Someone changed this matter first. What you typed is kept.');
+    assert.notEqual(drawn(), before, 'the page was drawn again');
+    before = drawn();
+    shown = row(label);
+    assert.ok(shown.control !== null, 'the editor is still open');
+    assert.equal(shown.control.value, first);
+    assert.notEqual((await current())[field as keyof Matter], typed.saved ?? first, 'nothing was saved');
+
+    // 3. The person saves, and types more while the save is on its way. The
+    // save is made, the page is drawn again, and the editor is open with what
+    // was typed since.
+    const held = page.hold('matter_edit');
+    await shown.row.querySelector('form')!.fire('submit');
+    await held.reached;
+    ({ control } = row(label));
+    control!.value = more;
+    await control!.fire('input');
+    held.release();
+    await page.settled();
+    assert.equal((await current())[field as keyof Matter], typed.saved ?? first, 'the first save was made');
+    assert.notEqual(drawn(), before, 'the page was drawn again');
+    before = drawn();
+    shown = row(label);
+    assert.ok(shown.control !== null, 'the editor is open again');
+    assert.equal(shown.control.value, more);
+    assert.equal(shown.note, null, 'the save was the page\'s own, so nothing is said to have changed');
+
+    // 4. Cancel lets what was typed go, and the value is shown as it was saved.
+    await shown.row.querySelector('.field-actions button[type="button"]')!.fire('click');
+    await page.go(`#/matter/${matter}`);
+    assert.notEqual(drawn(), before, 'the page was drawn again');
+    shown = row(label);
+    assert.equal(shown.control, null, 'the editor is closed');
+    assert.ok(shown.row.querySelector('.field-value') !== null);
+  });
+}
+
+test('the stand-in page fails on a selector it cannot read, and holds a control\'s value apart from what it was made with', () => {
+  assert.throws(() => page.document.querySelector('p:first-child'), /cannot read the selector/);
+  assert.throws(() => page.document.querySelector('ul > li'), /cannot read the selector/);
+  assert.equal(page.document.querySelector('[data-view="held"]')!.hidden, true);
+  assert.equal(page.document.querySelectorAll('[data-view="settings"] form[data-operation]').length > 10, true);
+});

@@ -48,7 +48,7 @@ It never talks to the database or to Google, and it never calls a model. It neve
 
 ### Check
 
-`npm test` passes, and each hard rule below has a test in `test/screen.test.ts` that fails when the rule is broken. A person also looks at the screen in a browser at phone width; that look is reported with each change, and is not a test.
+`npm test` passes, and each hard rule below has a test that fails when the rule is broken, in `test/screen.test.ts` unless another file is named. `test/page.test.ts` runs the screen's own script on the screen's own HTML, against a test install, on a stand-in for the browser's page: `test/helpers/stand-in-page.ts`, which says what it is and is not. A person also looks at the screen in a browser at phone width; that look is reported with each change, and is not a test.
 
 | Hard rule | Test |
 | --- | --- |
@@ -67,6 +67,7 @@ It never talks to the database or to Google, and it never calls a model. It neve
 | What the person is typing is kept across a redraw, the control says when the matter changed somewhere else, and only Cancel or a save that was made lets it go | "what the person is typing is kept across a redraw" |
 | A save that was made keeps what was typed after it was sent | "a save that was made lets a draft go only when nothing more was typed" |
 | A control with no note shows no stray text | "a control with no note holds no stray text" |
+| A matter's page draws again, and keeps what is typed, with an editor open: when the matter changes underneath, when a save is refused as changed, and when a save is made while more is typed. For every field that is edited in place, taken from what `matter_edit` takes | `test/page.test.ts`: one test for each field, and "the matter page draws" |
 | A name that could not be loaded is not shown as gone | "a name that could not be loaded is not shown as gone" |
 | An agent name the kept list lacks is loaded again once, and if still missing could not be loaded | "an agent name the kept list lacks is loaded again once" |
 | A title link takes a tap at least 44 px tall, and never over the line's controls | "a title link takes a tap" |
@@ -81,7 +82,7 @@ Draft. When mail was last checked, opening the original message, a person's page
 
 ### Open
 
-- Counted as characters divided by four, this contract with its references and working files is about 30,900 tokens, far above the 8,000-token guide for one read, because the screen's own files are large. Without them it is about 9,000.
-- No test runs the page in a browser. The tests send the request the page's script builds, read the page's HTML and script, and call the script's own functions. Those functions decide what the page shows; that the page's drawing code calls them, and draws what they decide, is not tested. What a person sees, the 44-pixel controls, the sheet, Undo, the edits in place, the move, the freshness lines, the held list and typed words kept across a redraw were looked at in a browser at phone width, not tested.
+- Counted as characters divided by four, this contract with its references and working files is about 31,500 tokens, far above the 8,000-token guide for one read, because the screen's own files are large. Without them it is about 9,500.
+- No test runs the page in a browser. The tests send the request the page's script builds, read the page's HTML and script, and call the script's own functions. One view is also drawn by a test: a matter's page, by the script itself, on a stand-in page that keeps nodes, attributes, values and listeners and has no layout, no focus and no real events. For the Brief, the held list, search and settings, that the page's drawing code calls the tested functions, and draws what they decide, is not tested. What a person sees, the 44-pixel controls, the sheet, Undo, the edits in place, the move, the freshness lines, the held list and typed words kept across a redraw were looked at in a browser at phone width, not tested.
 - To look at the screen with the made-up Brief and a sorted pretend mailbox: `node modules/app/test/look.ts` starts a local install that only this PC can reach, with a new password printed for that run. It stops with Ctrl+C, or by itself after an hour.
 - The screen does not ask again by itself: a change an agent makes shows when the person next loads a view or saves.

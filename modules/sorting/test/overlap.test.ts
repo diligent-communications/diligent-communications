@@ -1473,3 +1473,76 @@ test('one write notes a change to an open run: its count of changes, the floor o
   const early = new Date(setup.clock.now.getTime() - 60_000).toISOString();
   await assert.rejects(setup.database.prepare("UPDATE sorting_runs SET open = NULL, ended_at = ?, ended = 'stopped', ended_by = 'you', receipt = '{}'").bind(early).run());
 });
+
+test('a start whose count of waiting mail went stale is made again: after another sorter sorted everything and finished, it opens no run and says nothing waits', async () => {
+  const setup = await setUp([mail('invoice'), mail('survey')]);
+  // The first agent's start finds no run open and two messages waiting, and
+  // waits just before it lands.
+  let landing = setup.hold();
+  let starting = run(setup.held, sorter, 'sort_start');
+  await landing.reached;
+  // Meanwhile another sorter opens a run, records both messages and finishes.
+  for (const handed of await begin(setup, second)) {
+    assert.equal((await run(setup.door, second, 'sort_record', { message: handed.id, outcome: 'no_action' })).result, 'recorded');
+  }
+  const finished = (await run(setup.door, second, 'sort_finish')).receipt as Receipt;
+  assert.equal(finished.complete, true);
+  // No run is open, so the index on open runs would let the first start's run
+  // in. Its count is stale, so it is made again: nothing waits, and no run is opened.
+  landing.release();
+  const answer = await starting;
+  assert.deepEqual([answer.result, answer.run], ['nothing_waiting', undefined]);
+  assert.deepEqual((await runs(setup)).map((one) => [one.id, one.ended]), [[finished.run.id, 'finished']]);
+  assert.equal((await run(setup.door, reader, 'sort_status')).run, null);
+
+  // The same, when the other sorter sorted one of two and stopped: the start
+  // is made again and opens a run, with the count as it then is.
+  const partly = await setUp([mail('invoice'), mail('survey')]);
+  landing = partly.hold();
+  starting = run(partly.held, sorter, 'sort_start');
+  await landing.reached;
+  const [first] = await begin(partly, second);
+  assert.equal((await run(partly.door, second, 'sort_record', { message: first!.id, outcome: 'no_action' })).result, 'recorded');
+  assert.equal((await run(partly.door, second, 'sort_stop')).result, 'receipt');
+  landing.release();
+  const started = await starting;
+  assert.deepEqual([started.result, started.waiting], ['started', 1]);
+  assert.deepEqual((await runs(partly)).map((one) => [one.owner, one.ended]), [['agent:d4e5f6', 'stopped'], ['agent:a1b2c3', null]]);
+  for (const one of [setup, partly]) {
+    await assertOutcomesMatchHistory(one.database);
+  }
+});
+
+test('the close of a quiet run takes at most nine queries of a call: three looks at the run, and two tries of three', async () => {
+  const setup = await setUp([mail('invoice'), mail('survey')]);
+  await begin(setup);
+  // A store that counts what this part asks of it: each read, and each landing.
+  let asked = 0;
+  const counted: Store = {
+    rows: (sql, ...values) => ((asked += 1), setup.store.rows(sql, ...values)),
+    land: (writes) => ((asked += 1), setup.store.land(writes)),
+    landOne: (write) => setup.store.landOne(write),
+  };
+  const door = openDoor({ store: setup.store, work: partsWork(counted, openAccess({ store: setup.store, setupCode: setup.setupCode }), pretendReader()), now: () => setup.clock.now });
+  const status = async () => (await door.run(reader, 'sort_status', {})).answer;
+
+  // A run that is not quiet: one look at it, and the status's own two reads.
+  assert.notEqual((await status()).run, null);
+  assert.equal(asked, 1 + 2);
+
+  // Quiet, and its close cannot be written. Each try is two reads and a
+  // landing. After two tries and a third look the call stops.
+  minutes(setup, 31);
+  await setup.database.prepare("CREATE TRIGGER fail_close BEFORE UPDATE ON sorting_runs BEGIN SELECT RAISE(ABORT, 'forced to fail'); END").run();
+  asked = 0;
+  await assert.rejects(status(), /could not be closed/);
+  assert.equal(asked, 3 + 2 * 3);
+  await setup.database.prepare('DROP TRIGGER fail_close').run();
+
+  // Quiet, and the close lands on its first try: two looks and one try, and
+  // then the status's two reads.
+  asked = 0;
+  assert.equal((await status()).run, null);
+  assert.equal(asked, 2 + 3 + 2);
+  assert.deepEqual((await runs(setup)).map((one) => one.ended), ['timed_out']);
+});
