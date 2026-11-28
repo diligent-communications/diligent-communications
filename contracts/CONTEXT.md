@@ -120,7 +120,8 @@ A provider's ID, a thread's and a label's are letters, digits and the marks `_ .
 
 - `name`, in lowercase and underscores, the `part` that owns it, and its `meaning`.
 - `level`: `read`, `prepare`, `you`, or `none`. `none` means it needs no session, and it is the person's: an agent sign-in is answered `not_allowed`.
-- `changes`: true when it changes something. A read is false.
+- `changes`: true when the caller asks it to change something. A read is false.
+- `bookkeeping`: true for a read that may make the install write bookkeeping of its own when it is called. It is said of a read only. The caller still asks for no change: no line is recorded for the call and no answer of it is kept. Which bookkeeping, and why, is in the contract of the part that owns the operation.
 - `request_id`: true when it takes a request ID and its answer is kept. Only an operation that changes something may.
 - `input`: each input's kind (`text`, `choice`, `yes_no` or `count`), its limits, whether it is required, and whether it is `secret`. A secret is a sign-in the person types. A text may be declared many-lined (`lines: 'many'`).
 - `results`: its own named results, each with its meaning.

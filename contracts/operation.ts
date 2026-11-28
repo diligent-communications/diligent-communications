@@ -54,8 +54,12 @@ export type Operation = {
   part: string;
   meaning: string;
   level: OperationLevel;
-  // True when the operation changes something. A read is false.
+  // True when the caller asks it to change something. A read is false.
   changes: boolean;
+  // True for a read that may make the install write bookkeeping of its own
+  // when it is called. The caller still asks for no change: no line is
+  // recorded for the call and no answer of it is kept.
+  bookkeeping?: true;
   // True when it takes a request ID and its answer is kept, so a repeat is safe.
   request_id: boolean;
   input: Readonly<Record<string, InputField>>;
@@ -88,6 +92,10 @@ export function isOperation(value: unknown): value is Operation {
   }
   // Only an operation that changes something takes a request ID.
   if (value.request_id && !value.changes) {
+    return false;
+  }
+  // Bookkeeping is said of a read only. A change is a change already.
+  if (value.bookkeeping !== undefined && (value.bookkeeping !== true || value.changes)) {
     return false;
   }
   if (!isRecord(value.input) || !isRecord(value.results)) {
