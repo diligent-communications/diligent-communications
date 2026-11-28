@@ -73,8 +73,14 @@ function row(label: string): { row: PageNode; control: PageNode | null; note: st
   return { row: found, control: found.querySelector(`.field-edit [aria-label="${label}"]`), note: found.querySelector('.field-note')?.textContent ?? null };
 }
 
-// The page as it stands: drawn whole, by a draw that finished.
-function drawn(): PageNode {
+// How many times the script has drawn the matter. A drawing is finished when
+// it replaces everything in the matter's box, which is the last thing it does.
+const drawings = (): number => box().replaced;
+
+// Waits for the script to draw the matter once more than `before`, and checks
+// that the page then stands drawn whole. It waits for the drawing itself.
+async function drawnAfter(before: number): Promise<number> {
+  await page.until(() => drawings() > before, 'the matter page to be drawn again');
   assert.deepEqual(page.failures, [], 'nothing the script did failed');
   const first = box().children[0];
   assert.ok(first !== undefined && typeof first !== 'string', 'the matter is drawn');
@@ -83,7 +89,7 @@ function drawn(): PageNode {
   // The title's row comes first, and the page has its History, the last part drawn.
   assert.ok(first.classList.contains('field-title'));
   assert.ok(box().querySelector('[id="history-title"]') !== null);
-  return first;
+  return drawings();
 }
 
 async function current(): Promise<Matter> {
@@ -97,7 +103,7 @@ async function changedElsewhere(): Promise<void> {
 }
 
 test('the matter page draws, with a heading and an Edit button for every field that is edited in place', async () => {
-  drawn();
+  await drawnAfter(0);
   assert.deepEqual(Object.keys(TYPED).sort(), [...EDITED].sort(), 'every field matter_edit takes is tried here');
   for (const field of EDITED) {
     const shown = row(TYPED[field]!.label);
@@ -113,7 +119,7 @@ for (const field of EDITED) {
     const typed = TYPED[field];
     assert.ok(typed !== undefined, `say here what to type into ${field}`);
     const { label, first, more } = typed;
-    let before = drawn();
+    let before = await drawnAfter(0);
 
     // The editor is opened and something is typed.
     await row(label).row.querySelector(`button[aria-label="Edit ${label.toLowerCase()}"]`)!.fire('click');
@@ -126,9 +132,8 @@ for (const field of EDITED) {
     // it is when the person follows a link on it. The page draws, the editor
     // is open with what was typed, and it says the matter changed.
     await changedElsewhere();
-    await page.go(`#/matter/${matter}?at=messages`);
-    assert.notEqual(drawn(), before, 'the page was drawn again');
-    before = drawn();
+    page.go(`#/matter/${matter}?at=messages`);
+    before = await drawnAfter(before);
     let shown = row(label);
     assert.ok(shown.control !== null, 'the editor is still open');
     assert.equal(shown.control.value, first);
@@ -139,10 +144,8 @@ for (const field of EDITED) {
     // was typed is still in its editor.
     await changedElsewhere();
     await shown.row.querySelector('form')!.fire('submit');
-    await page.settled();
+    before = await drawnAfter(before);
     assert.equal(page.document.querySelector('[data-notice-text]')!.textContent, 'Someone changed this matter first. What you typed is kept.');
-    assert.notEqual(drawn(), before, 'the page was drawn again');
-    before = drawn();
     shown = row(label);
     assert.ok(shown.control !== null, 'the editor is still open');
     assert.equal(shown.control.value, first);
@@ -158,10 +161,8 @@ for (const field of EDITED) {
     control!.value = more;
     await control!.fire('input');
     held.release();
-    await page.settled();
+    before = await drawnAfter(before);
     assert.equal((await current())[field as keyof Matter], typed.saved ?? first, 'the first save was made');
-    assert.notEqual(drawn(), before, 'the page was drawn again');
-    before = drawn();
     shown = row(label);
     assert.ok(shown.control !== null, 'the editor is open again');
     assert.equal(shown.control.value, more);
@@ -169,8 +170,8 @@ for (const field of EDITED) {
 
     // 4. Cancel lets what was typed go, and the value is shown as it was saved.
     await shown.row.querySelector('.field-actions button[type="button"]')!.fire('click');
-    await page.go(`#/matter/${matter}`);
-    assert.notEqual(drawn(), before, 'the page was drawn again');
+    page.go(`#/matter/${matter}`);
+    await drawnAfter(before);
     shown = row(label);
     assert.equal(shown.control, null, 'the editor is closed');
     assert.ok(shown.row.querySelector('.field-value') !== null);

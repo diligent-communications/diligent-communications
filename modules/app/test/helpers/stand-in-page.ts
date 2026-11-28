@@ -47,6 +47,9 @@ export class PageNode {
   parent: PageNode | null = null;
   listeners = new Map<string, Listener[]>();
   onclick: Listener | null = null;
+  // How many times this node's children were replaced whole: a view is drawn
+  // by replacing the children of its box, so this counts its drawings.
+  replaced = 0;
   #value: string | undefined;
 
   constructor(tag: string) {
@@ -135,6 +138,7 @@ export class PageNode {
     }
     this.children = [];
     this.append(...items);
+    this.replaced += 1;
   }
 
   // As in a browser, a node that is on no page is replaced by nothing.
@@ -248,10 +252,12 @@ function parse(html: string): PageNode {
 export type StandInPage = {
   document: PageNode;
   // Moves the page to another address after `#`, as a link or the address bar
-  // would, and waits for the script to have drawn.
-  go(hash: string): Promise<void>;
-  // Waits until the script has no request on its way.
-  settled(): Promise<void>;
+  // would. The script then draws by itself: wait for that with `until`.
+  go(hash: string): void;
+  // Waits until `check` holds, looking again every few milliseconds. It waits
+  // for the thing itself and never for a length of time: if the thing has not
+  // come in 60 seconds it fails, saying what it waited for.
+  until(check: () => boolean, what: string): Promise<void>;
   // Makes the answer to the script's next call of `operation` wait.
   hold(operation: string): { reached: Promise<void>; release(): void };
   // What the script threw outside any call the test made, such as a redraw that failed.
@@ -276,7 +282,6 @@ export async function openPage(options: { html: string; script: URL; hash: strin
 
   const hashListeners: (() => unknown)[] = [];
   let hash = options.hash;
-  let inFlight = 0;
   const failures: unknown[] = [];
   const location = {
     get hash() {
@@ -311,19 +316,14 @@ export async function openPage(options: { html: string; script: URL; hash: strin
     if (typeof target !== 'string' || !target.startsWith('/')) {
       return realFetch(target as Parameters<typeof fetch>[0], init);
     }
-    inFlight += 1;
-    try {
-      const response = await options.send(target, init ?? {});
-      const mine = waiting;
-      if (mine !== undefined && target.endsWith(`/${mine.operation}`)) {
-        waiting = undefined;
-        mine.arrive();
-        await mine.gate;
-      }
-      return response;
-    } finally {
-      inFlight -= 1;
+    const response = await options.send(target, init ?? {});
+    const mine = waiting;
+    if (mine !== undefined && target.endsWith(`/${mine.operation}`)) {
+      waiting = undefined;
+      mine.arrive();
+      await mine.gate;
     }
+    return response;
   }) as typeof fetch;
   const onRejection = (reason: unknown): void => void failures.push(reason);
 
@@ -341,27 +341,28 @@ export async function openPage(options: { html: string; script: URL; hash: strin
   }) as typeof setTimeout;
   process.on('unhandledRejection', onRejection);
 
-  // The script asks for one thing after another while it draws, with a moment
-  // between two requests. So it has settled when no request has been on its
-  // way for a little while.
-  async function settled(): Promise<void> {
-    for (let quiet = 0; quiet < 8; ) {
+  async function until(check: () => boolean, what: string): Promise<void> {
+    const started = Date.now();
+    while (!check()) {
+      if (failures.length > 0) {
+        throw new Error(`The script failed while the test waited for ${what}.`, { cause: failures[0] });
+      }
+      if (Date.now() - started > 60_000) {
+        throw new Error(`The stand-in page waited 60 seconds for ${what}.`);
+      }
       await new Promise((resolve) => realSetTimeout(resolve, 5));
-      quiet = inFlight === 0 ? quiet + 1 : 0;
     }
   }
 
   opened += 1;
   await import(`${scriptPath}?page=${opened}`);
-  await settled();
 
   return {
     document,
     failures,
-    settled,
-    async go(next) {
+    until,
+    go(next) {
       location.hash = next;
-      await settled();
     },
     hold(operation) {
       let arrive!: () => void;
