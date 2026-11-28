@@ -20,7 +20,7 @@ Each install belongs to one person. As designed, it runs in that person's own Cl
 - Someone without a sign-in reading or changing what an install holds.
 - An agent doing more than its level allows, or changing something without the change being recorded.
 - A received mail's body being stored, which the [target map](map/target.md#rules-every-part-keeps) forbids.
-- A password, token or set-up code that is shown, kept or logged where it should not be. A new agent's token, shown once to the person who made it, is by design.
+- A password, token or set-up code that is shown, kept or logged where it should not be.
 
 ## Not in scope
 

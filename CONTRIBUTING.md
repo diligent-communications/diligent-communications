@@ -51,7 +51,7 @@ This repository is public. A change adds none of these, in a file, a commit mess
 - local machine paths, or the names of private repositories;
 - the names of private tools or bots;
 - internal process notes;
-- code or text copied from another project.
+- code, text or files copied from another project, images and other assets included.
 
 Tests, fixtures, examples and screenshots use made-up data only. Each statement has one home: say a thing in one file and link to it from the others. The repository guide has the rules for [working across folders](CONTEXT.md#working-across-folders).
 
