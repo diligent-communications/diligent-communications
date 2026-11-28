@@ -1,0 +1,83 @@
+// The sorting guide is words for an agent. These checks hold it to the
+// operations list: it names nothing that does not exist, tells an agent to
+// use nothing above its level, and explains every answer a sort can give.
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { test } from 'node:test';
+import { ANY_OPERATION_RESULTS } from '../../../contracts/operation.ts';
+import { RECEIPT_COUNT_FIELDS } from '../../../contracts/sort-run.ts';
+import { HANDOVER_LEVELS, OUTCOMES } from '../../../contracts/source-message.ts';
+import { MATTER_KINDS } from '../../../contracts/matter.ts';
+import { REPOSITORY } from '../../host/test/helpers/local-install.ts';
+import { findOperation, operationList } from '../../operations/src/list.ts';
+import { QUIET_MINUTES } from '../src/operations.ts';
+
+const guide = await readFile(path.join(REPOSITORY, 'guides', 'sorting.md'), 'utf8');
+const named = [...new Set(Array.from(guide.matchAll(/`([a-z][a-z0-9_]*)`/g), ([, word]) => word!))];
+
+// Fields of the answers and of a handed-over message that the guide names.
+const ANSWER_FIELDS = [
+  'words', 'sender', 'subject', 'body', 'id', 'account', 'provider_id', 'thread', 'happened_at', 'hints', 'handover_level', 'messages', 'gone', 'left',
+  'lanes', 'closed', 'reopened', 'field', 'limit', 'complete', 'request_id',
+];
+
+test('the sorting guide names only operations, inputs, results and values that exist', () => {
+  const known = new Set<string>([
+    ...operationList.map((operation) => operation.name),
+    ...operationList.flatMap((operation) => [...Object.keys(operation.results), ...Object.keys(operation.input)]),
+    ...Object.keys(ANY_OPERATION_RESULTS),
+    ...OUTCOMES,
+    ...HANDOVER_LEVELS,
+    ...MATTER_KINDS,
+    ...RECEIPT_COUNT_FIELDS,
+    ...ANSWER_FIELDS,
+    'prepare',
+  ]);
+  for (const word of named) {
+    assert.ok(known.has(word), `the guide names \`${word}\``);
+  }
+  assert.ok(named.length > 40);
+});
+
+test('the sorting guide tells an agent to use only what the level prepare may call, and names what is the person\'s as not allowed', () => {
+  const line = (start: string) => guide.split('\n').find((one) => one.startsWith(start)) ?? '';
+  const operations = (text: string) => Array.from(text.matchAll(/`([a-z_]+)`/g), ([, word]) => word!).filter((word) => findOperation(word) !== undefined);
+  const mayUse = [...operations(line('With it you may read:')), ...operations(line('And you may sort:')), 'whoami'];
+  assert.ok(mayUse.length >= 13);
+  for (const name of mayUse) {
+    assert.ok(['read', 'prepare'].includes(findOperation(name)!.level), `${name} is within the level prepare`);
+  }
+  // Every sorting operation an agent may call is among them.
+  for (const operation of operationList.filter((one) => one.part === 'sorting' && one.level !== 'you')) {
+    assert.ok(mayUse.includes(operation.name), operation.name);
+  }
+  // No operation that needs the person is named anywhere in the guide.
+  for (const word of named) {
+    const operation = findOperation(word);
+    assert.ok(operation === undefined || operation.level === 'read' || operation.level === 'prepare', `the guide names ${word}, which is the person's`);
+  }
+  assert.ok(guide.includes('answers `not_allowed`'));
+});
+
+test('the sorting guide explains every answer a sort can give, and repeats no limit', () => {
+  for (const name of ['sort_start', 'sort_next', 'sort_record', 'sort_finish']) {
+    for (const result of Object.keys(findOperation(name)!.results)) {
+      assert.ok(guide.includes(`\`${result}\``), `the guide explains ${name}'s ${result}`);
+    }
+  }
+  for (const result of ['invalid_input', 'request_id_reused', 'unavailable', 'not_allowed']) {
+    assert.ok(guide.includes(`\`${result}\``), result);
+  }
+  // `owner_field` is said to be recorded, and the agent is told not to record again.
+  const ownerField = guide.slice(guide.indexOf('- `owner_field`'), guide.indexOf('- `matter_dismissed`'));
+  assert.ok(ownerField.includes('**was** recorded') && ownerField.includes('Do not record the message again'));
+  // `matter_dismissed` says what to do next, and never to go round it.
+  const dismissed = guide.slice(guide.indexOf('- `matter_dismissed`'), guide.indexOf('- `unknown_matter`'));
+  assert.ok(dismissed.includes('nothing was recorded') && dismissed.includes('on a new matter') && dismissed.includes('`no_action`') && dismissed.includes('Never go looking for a way around the dismissal'));
+  // The one number it states is the run's quiet time. Each limit is stated once, by its tool input.
+  const numbers = Array.from(guide.matchAll(/\b\d[\d,]*\b/g), ([number]) => number);
+  assert.deepEqual([...new Set(numbers)].sort(), ['1', '2', '3', '4', '5', '6', String(QUIET_MINUTES)].sort());
+  // It says it adds no rule, and points to the contract that holds.
+  assert.ok(guide.includes('This page adds no rule of its own.') && guide.includes('](../modules/sorting/CONTEXT.md)'));
+});

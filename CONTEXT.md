@@ -34,6 +34,8 @@ A test that needs the running program starts it on Cloudflare's local runtime wi
 
 The made-up Brief, with invented people and businesses only, is `modules/brief/test/helpers/made-up.ts`. A test, or `modules/app/test/look.ts` for looking at the screen, writes it straight into a test install's own database. No operation, route or door loads it, and no program code imports from a `test/` folder.
 
+The pretend mailbox, also invented, is in `modules/sources/test/helpers/`: made-up mail, and a pretend mail provider that hands out its words. A test notices pretend mail by writing rows straight into a test install's database. Where a test needs a mail's words to come out of a running install, it starts the same program from a test-only entry file there, whose reader is the pretend provider. A real install starts from `wrangler.jsonc` as it is, and nothing it can be given swaps the reader: see [sources](modules/sources/CONTEXT.md).
+
 `worker-configuration.d.ts` is generated from `wrangler.jsonc`. After changing that file, run `npx wrangler types --include-runtime=false` and commit the result. A test fails when the two disagree.
 
 ## Working across folders

@@ -45,12 +45,10 @@ export const briefTables: Tables = {
 };
 
 // The order of the matters within a group of the Brief: the one that has
-// waited longest on top. That is the owner's decision ("Longest waiting on
-// top"). It is read here as how long the matter has waited on the Brief this
-// time: since it was made, or since it last came back, by a reopen, from
-// Waiting, or from a snooze, which counts from the snooze's own time. A later
-// message on a matter that is already on the Brief does not move it. That
-// reading is not yet the owner's own word. It is not a ranking.
+// waited longest on top, which is the owner's decision. How that is read is
+// stated once, in step 3 of this part's contract. Here it is the time the
+// matter's state is as of, or the time it was made when its state has never
+// changed, or for a snoozed matter the snooze's own time. It is not a ranking.
 const BRIEF_ORDER = "CASE WHEN state = 'snoozed' THEN snoozed_until ELSE COALESCE(state_as_of, made_at) END ASC, id ASC";
 // What a search finds: the newest made first.
 const SEARCH_ORDER = 'made_at DESC, id DESC';

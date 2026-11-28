@@ -12,15 +12,15 @@ Diligent is an app that gathers what needs a person from their mail, texts and c
 - The person sets a password, signs in, makes a sign-in with its own level for each agent, and sees a list of who did what.
 - The Brief: one line per matter, grouped Money, Do and Reply, with lane and Waiting filters. Each matter has a page where the person edits its details in place, moves a message to another matter, and accepts or removes a person.
 - The person does all of this from the screen or from a command line.
-- An agent, on its own connection, can read the Brief, search it, open a matter or a person, and ask who it is. It is refused everything else listed here. The [target map](map/target.md#rules-every-part-keeps) says how the three ways in share one set of operations.
+- An agent, on its own connection, can read the Brief, search it, open a matter or a person, and ask who it is. Apart from sorting, it is refused everything else listed here. The [target map](map/target.md#rules-every-part-keeps) says how the three ways in share one set of operations.
+- An agent with the level prepare sorts mail into the Brief: it gives every message one outcome, no action, linked to a matter, or held with a reason, and the top of the Brief says how fresh that sorting is. This is proved on a pretend mailbox, which is test code only. The [sorting guide](guides/sorting.md) is what an agent follows.
 - It runs on a PC, on Cloudflare's local runtime. Nothing is deployed and no mailbox is read, so a real install's Brief is empty.
 
 ## Next
 
-1. Sorting a pretend mailbox into the Brief, now in review ([#27](https://github.com/diligent-communications/diligent-communications/issues/27)).
-2. Signing in to Google and reading real mail.
-3. The first-run walk.
-4. A trial.
+1. Signing in to Google and reading real mail.
+2. The first-run walk.
+3. A trial.
 
 The later pieces, in order, are in the [target map](map/target.md#which-piece-first-touches-each-part), and so is the [outside rule](map/target.md#one-outside-rule) that applies before others use Diligent with their mail.
 
@@ -66,7 +66,7 @@ After step 1:
 node modules/app/test/look.ts
 ```
 
-It starts a local install that only this PC can reach, loads a made-up Brief straight into its database, and prints the address and a password made for that run. It keeps nothing: the database is in memory and its files are in one temporary folder, removed when it stops. Stop it with Ctrl+C. It stops by itself after an hour.
+It starts a local install that only this PC can reach, loads a made-up Brief straight into its database, has a pretend agent sort a pretend mailbox through the agent connection, and prints the address and a password made for that run. No model is called: each pretend mail says how it is to be sorted. Like the tests, it also lets Cloudflare's tooling build the program in the checkout's `.wrangler/` folder. It keeps nothing: the database is in memory and its files are in one temporary folder, removed when it stops. Stop it with Ctrl+C. It stops by itself after an hour.
 
 ## Learn more
 

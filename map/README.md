@@ -26,13 +26,22 @@ flowchart TD
     folder14["modules/sorting"]
     folder15["modules/sources"]
     folder16["modules/store"]
+    folder1 --> folder11
+    folder1 --> folder14
     folder10 --> folder11
     folder11 --> folder12
+    folder11 --> folder14
     folder11 --> folder16
     folder11 --> folder2
     folder11 --> folder4
     folder11 --> folder9
     folder12 --> folder16
+    folder14 --> folder12
+    folder14 --> folder15
+    folder14 --> folder16
+    folder14 --> folder4
+    folder14 --> folder9
+    folder15 --> folder16
     folder2 --> folder16
     folder3 --> folder11
     folder3 --> folder8
@@ -43,6 +52,8 @@ flowchart TD
     folder8 --> folder10
     folder8 --> folder11
     folder8 --> folder12
+    folder8 --> folder14
+    folder8 --> folder15
     folder8 --> folder16
     folder8 --> folder2
     folder8 --> folder3
@@ -53,10 +64,10 @@ flowchart TD
 
 | Folder contract | Piece | Contract status | Outputs | Writes to |
 | --- | --- | --- | --- | --- |
-| [guides](../guides/CONTEXT.md) | — | Draft | None | — |
+| [guides](../guides/CONTEXT.md) | — | Draft | The sorting guide | — |
 | [modules/access](../modules/access/CONTEXT.md) | 1 (draft) | Draft | The caller of a request, The person's sign-in and the agent sign-ins | — |
-| [modules/app](../modules/app/CONTEXT.md) | 1 (draft) | Draft | The screen: the Brief, a matter, search and settings | — |
-| [modules/brief](../modules/brief/CONTEXT.md) | 1 (draft) | Draft | The Brief, a matter and a search, A matter's changes: edit in place and its state, A message moved to another matter | — |
+| [modules/app](../modules/app/CONTEXT.md) | 1 (draft) | Draft | The screen: the Brief, a matter, search, the held list and settings | — |
+| [modules/brief](../modules/brief/CONTEXT.md) | 1 (draft) | Draft | The Brief, a matter and a search, A matter's changes: edit in place and its state, A message moved to another matter, What a sort writes on a matter | — |
 | [modules/cli](../modules/cli/CONTEXT.md) | 1 (draft) | Draft | The `diligent` command: one operation per command | — |
 | [modules/connections](../modules/connections/CONTEXT.md) | 1 (draft) | Draft | None | — |
 | [modules/effects](../modules/effects/CONTEXT.md) | 2 (draft) | Draft | None | — |
@@ -66,6 +77,6 @@ flowchart TD
 | [modules/operations](../modules/operations/CONTEXT.md) | 1 (draft) | Draft | The operations list, The door: one answer for one call | — |
 | [modules/people](../modules/people/CONTEXT.md) | 1 (draft) | Draft | A person's name, for a matter | — |
 | [modules/plans](../modules/plans/CONTEXT.md) | 5 (draft) | Draft | None | — |
-| [modules/sorting](../modules/sorting/CONTEXT.md) | 1 (draft) | Draft | None | — |
-| [modules/sources](../modules/sources/CONTEXT.md) | 1 (draft) | Draft | None | — |
-| [modules/store](../modules/store/CONTEXT.md) | 1 (draft) | Draft | A store a part reads its own rows from and lands its writes through, The activity record and `activity_list` | — |
+| [modules/sorting](../modules/sorting/CONTEXT.md) | 1 (draft) | Draft | One outcome for every source message, and its history, Sort runs and their receipts, The freshness numbers at the top of the Brief, The held list, and a held message sent back | — |
+| [modules/sources](../modules/sources/CONTEXT.md) | 1 (draft) | Draft | The list of source messages, The reader a running install has | — |
+| [modules/store](../modules/store/CONTEXT.md) | 1 (draft) | Draft | A store a part reads its own rows from and lands its writes through, The activity record and `activity_list`, The settings, and the one setting so far | — |

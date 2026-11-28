@@ -789,3 +789,105 @@ test('each sorting operation gives the same result from the screen, the command 
     await assertOutcomesMatchHistory(it.database);
   }
 });
+
+test('each sorting change is recorded on what it changed, and an answer that changed nothing names nothing', async () => {
+  const it = await fresh();
+  const ids = await it.notice([mail('invoice'), mail('survey'), mail('unclear')]);
+  const who = `agent:${it.sorterAgent.id}`;
+  const before = (await it.activity()).length;
+  const agent = newAgent();
+
+  // Nothing to stop or finish yet.
+  await it.sorter.call('sort_finish');
+  await it.sorter.call('sort_stop');
+  const started = await it.sorter.call('sort_start');
+  const run = (started.run as { id: string }).id;
+  await it.sorter.call('sort_start');
+  await it.second.call('sort_start');
+  const next = await it.sorter.call('sort_next');
+  for (const handed of next.messages as Handed[]) {
+    await recordOne(agent, it.sorter, handed);
+  }
+  const matter = agent.matters.get('stone')!;
+  await it.sorter.call('sort_record', { message: ids.invoice, outcome: 'no_action' });
+  await it.sorter.call('sort_record', { message: ids.invoice, outcome: 'held' });
+  await it.onScreen.call('held_release', { message: ids.unclear });
+  await it.onScreen.call('held_release', { message: ids.unclear });
+  await it.sorter.call('sort_next');
+  await it.sorter.call('sort_record', { message: ids.unclear, outcome: 'linked', matter: 'abcdef0123456789', quote: 'A quote.', sender: 'Jory Penhale' });
+  await it.sorter.call('sort_record', { message: ids.unclear, outcome: 'linked', matter, quote: 'A quote.', sender: 'Jory Penhale', person: 'abcdef0123456789' });
+  await it.onScreen.call('sort_stop');
+
+  const added = (await it.activity()).slice(0, -before || undefined).reverse();
+  assert.deepEqual(added.map((entry) => [entry.who, entry.operation, entry.on, entry.result]), [
+    [who, 'sort_finish', null, 'run_ended'],
+    [who, 'sort_stop', null, 'run_ended'],
+    [who, 'sort_start', `run:${run}`, 'started'],
+    [who, 'sort_start', `run:${run}`, 'resumed'],
+    [`agent:${it.secondAgent.id}`, 'sort_start', null, 'run_open_elsewhere'],
+    [who, 'sort_record', `matter:${matter}`, 'recorded'],
+    [who, 'sort_record', `message:${ids.survey}`, 'recorded'],
+    [who, 'sort_record', `message:${ids.unclear}`, 'recorded'],
+    [who, 'sort_record', null, 'not_in_run'],
+    [who, 'sort_record', null, 'invalid_input'],
+    ['you', 'held_release', `message:${ids.unclear}`, 'released'],
+    ['you', 'held_release', null, 'not_held'],
+    [who, 'sort_record', null, 'unknown_matter'],
+    [who, 'sort_record', null, 'unknown_person'],
+    ['you', 'sort_stop', `run:${run}`, 'receipt'],
+  ]);
+  // The reads among those calls left no line: `sort_next` is not in the record.
+  assert.equal(added.some((entry) => entry.operation === 'sort_next'), false);
+  await assertOutcomesMatchHistory(it.database);
+});
+
+test('a person the person took off a matter is not proposed for it again, one already on it is not proposed twice, and a person the person names is on it at once', async () => {
+  const it = await fresh();
+  const ids = await it.notice([mail('deposit'), mail('sent'), LATER.landed, mail('invoice'), mail('survey')]);
+  const agent = newAgent();
+  assert.equal((await it.sorter.call('sort_start')).result, 'started');
+  const handed = (await it.sorter.call('sort_next')).messages as Handed[];
+  const byId = (id: string) => handed.find((one) => one.id === id)!;
+  const peopleRows = async () => (await it.database.prepare('SELECT id, name, confirmed FROM people ORDER BY name').all<{ id: string; name: string; confirmed: string }>()).results;
+
+  // The first mail proposes her. She is unconfirmed until the person accepts.
+  const first = await recordOne(agent, it.sorter, byId(ids.deposit!));
+  assert.equal(first.person, 'proposed');
+  const matter = agent.matters.get('fence')!;
+  const proposed = (await page(it, matter)).people;
+  assert.deepEqual(proposed.map((person) => person.state), ['proposed']);
+  assert.deepEqual((await peopleRows()).map((person) => [person.name, person.confirmed]), [['Odalys Ferrant', 'no']]);
+
+  // The person takes her off the matter.
+  assert.equal((await it.onScreen.call('link_remove_person', { link: proposed[0]!.link })).result, 'removed');
+
+  // The next mail names her again: by name, and then by her ID. She is not
+  // proposed again, no second record of her is made, and the rest lands.
+  const again = await recordOne(agent, it.sorter, byId(ids.sent!));
+  assert.deepEqual([again.result, again.person, again.person_link], ['recorded', 'removed_earlier', null]);
+  const byHerId = await it.sorter.call('sort_record', { ...recordFor(agent, LATER.landed, ids.landed!), person: proposed[0]!.person });
+  assert.deepEqual([byHerId.result, byHerId.person], ['recorded', 'removed_earlier']);
+  assert.deepEqual((await page(it, matter)).people, []);
+  assert.equal((await peopleRows()).length, 1);
+  assert.equal((await page(it, matter)).messages.length, 3);
+
+  // Someone else is proposed as usual, and naming them twice proposes them once.
+  const other = { message: ids.invoice, outcome: 'linked', matter, quote: 'Attached is invoice 318.', sender: 'Brannock Stone accounts', person_name: 'Quillon Marsh' };
+  assert.equal((await it.sorter.call('sort_record', other)).person, 'proposed');
+  const receipt = (await it.sorter.call('sort_finish')).receipt as Receipt;
+  assert.equal(receipt.complete, false);
+
+  // The person sorts the last one by hand and names the same person: already
+  // on the matter. A person the person names themself is on it at once.
+  assert.equal((await it.onScreen.call('sort_start')).result, 'started');
+  await it.onScreen.call('sort_next');
+  const byHand = await it.onScreen.call('sort_record', { message: ids.survey, outcome: 'linked', matter, quote: 'Tell us how we did.', sender: 'Tidewell Garden Centre', person_name: 'Quillon Marsh' });
+  assert.deepEqual([byHand.result, byHand.person], ['recorded', 'already_on']);
+  await it.notice([mail('energy')]);
+  const more = ((await it.onScreen.call('sort_next')).messages as Handed[])[0]!;
+  const added = await it.onScreen.call('sort_record', { message: more.id, outcome: 'linked', matter, quote: 'Your November statement is ready.', sender: 'Harrowgate Energy', person_name: 'Wynn Tolliver' });
+  assert.deepEqual([added.result, added.person], ['recorded', 'added']);
+  assert.deepEqual((await page(it, matter)).people.map((person) => person.state).sort(), ['active', 'proposed']);
+  assert.deepEqual((await peopleRows()).map((person) => [person.name, person.confirmed]), [['Odalys Ferrant', 'no'], ['Quillon Marsh', 'no'], ['Wynn Tolliver', 'no']]);
+  await assertOutcomesMatchHistory(it.database);
+});

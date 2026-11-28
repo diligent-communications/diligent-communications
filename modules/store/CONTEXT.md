@@ -1,8 +1,8 @@
 ---
 build_step: 1
 status: draft
-consumes: ["../../contracts/CONTEXT.md#activity-line", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#work"]
-produces: ["A store a part reads its own rows from and lands its writes through", "The activity record and `activity_list`"]
+consumes: ["../../contracts/CONTEXT.md#activity-line", "../../contracts/CONTEXT.md#handover-level", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#work"]
+produces: ["A store a part reads its own rows from and lands its writes through", "The activity record and `activity_list`", "The settings, and the one setting so far"]
 ---
 # store — The database
 
@@ -10,18 +10,19 @@ One job: the database. Only store talks to it.
 
 ## What it owns
 
-The tables, their upgrades, and the activity record.
+The tables, their upgrades, the activity record and the settings.
 
 ## What it never does
 
 It never calls a model, and it never stores a received mail body.
 
-## Slice 1: the door (complete)
+## Slices 1 and 3: the door, and the first setting (complete)
 
 ### Inputs
 
-- Working: `src/store.ts`, `src/activity.ts`, `src/operations.ts`
+- Working: `src/store.ts`, `src/activity.ts`, `src/settings.ts`, `src/operations.ts`
 - Reference: [Activity line](../../contracts/CONTEXT.md#activity-line)
+- Reference: [Handover level](../../contracts/CONTEXT.md#handover-level)
 - Reference: [Operation](../../contracts/CONTEXT.md#operation)
 - Reference: [Work](../../contracts/CONTEXT.md#work)
 
@@ -33,17 +34,21 @@ It never calls a model, and it never stores a received mail body.
 4. `stillTrue` makes a write that changes nothing and makes the whole landing clash unless a query still finds a row. A part adds one when its writes rest on something it read earlier, so a change made in between is never written over.
 5. `landOne` lands one write by itself, at once, and returns the rows it names. The database runs one statement whole, so a write that counts and decides in the same statement cannot be split by another request.
 6. `activityWrite` makes the write for one activity line and refuses anything that is not exactly an [activity line](../../contracts/CONTEXT.md#activity-line). `activityWrites` does the same for many lines at once, at most 20 to a statement.
+7. **Settings.** One setting exists so far: `handover_level`, the [handover level](../../contracts/CONTEXT.md#handover-level), `full` unless changed. A setting the person has changed is one row; one with no row holds its default. `settingsOf` gives the settings as they are, in one query, for a part that needs one: [sorting](../sorting/CONTEXT.md) reads the handover level this way. `settings_get` returns them. `settings_set` changes the one setting. A value the setting already has answers `already_so` and writes nothing. It takes no setting but that one, so any other input, or none, answers `invalid_input`. It is the person's, and the [door](../operations/CONTEXT.md) records it like any change. Its write lands only while the setting is as it was read.
 
-Operation, from the [operations table](../../map/target.md#operations):
+Operations, from the [operations table](../../map/target.md#operations):
 
 | Operation | Input | Level | Named results |
 | --- | --- | --- | --- |
 | `activity_list` | `limit`, 1 to 200, 50 unless given | You | `listed`, with `entries`, newest first |
+| `settings_get` | none | Read | `settings`, with `settings` |
+| `settings_set` | `request_id`, `handover_level` | You | `changed` and `already_so`, each with `settings` |
 
 ### Outputs
 
 - A store a part reads its own rows from and lands its writes through
 - The activity record and `activity_list`
+- The settings, and the one setting so far
 
 ### Check
 
@@ -59,10 +64,13 @@ Operation, from the [operations table](../../map/target.md#operations):
 | Many lines are written in few statements | `test/store.test.ts`: "many activity lines are written in few statements" |
 | No sign-in is in any row | `test/nothing-secret.test.ts`, and [host](../host/CONTEXT.md)'s local-file test for the file on a PC |
 | Reading the record adds no line to it | `test/store.test.ts`: "activity_list returns the newest lines first" |
+| A setting holds its default until the person changes it, and one setting is all there is | `test/settings.test.ts`: "a setting holds its default" |
+| Two changes of one setting at once: one changes it and the other finds it already so | `test/settings.test.ts`: "two changes of one setting sent at once" |
+| `settings_set` is the person's, is recorded whatever the answer, and refuses a setting it does not know; the settings are the same from every way in | [sorting](../sorting/CONTEXT.md)'s `test/sorting.test.ts`: "the handover level is the person's setting" |
 
 ## Still to come in piece one (draft)
 
-Draft. Settings, the export file, the clean-out of rows whose kept period has ended, and their operations are not written. The [target map](../../map/target.md#what-is-stored-and-for-how-long) is the plan for them. Until the clean-out exists, no row is removed for age: the activity record and kept answers only grow.
+Draft. The other settings (lanes, how long each kind is kept, how often mail is checked, how far back a new mailbox is sorted), the export file, the clean-out of rows whose kept period has ended, and their operations are not written. The [target map](../../map/target.md#what-is-stored-and-for-how-long) is the plan for them. Until the clean-out exists, no row is removed for age: the activity record and kept answers only grow.
 
 ### Open
 

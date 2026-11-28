@@ -1,8 +1,8 @@
 ---
 build_step: 1
 status: draft
-consumes: []
-produces: []
+consumes: ["../brief/CONTEXT.md", "../links/CONTEXT.md", "../people/CONTEXT.md", "../sources/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#handover-level", "../../contracts/CONTEXT.md#link", "../../contracts/CONTEXT.md#matter", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#person", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#receipt", "../../contracts/CONTEXT.md#sort-run", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
+produces: ["One outcome for every source message, and its history", "Sort runs and their receipts", "The freshness numbers at the top of the Brief", "The held list, and a held message sent back"]
 ---
 # sorting — One outcome for every message
 
@@ -10,10 +10,151 @@ One job: every source message ends with exactly one outcome.
 
 ## What it owns
 
-Outcomes, sort runs and receipts.
+Outcomes, sort runs and receipts, and the freshness numbers at the top of the Brief.
 
 ## What it never does
 
-It never decides a message, and it never calls a model.
+It never decides a message: the agent or the person decides, and it records. It never calls a model, and it never starts or wakes an agent. It never reaches a mailbox itself: it reads a message only through the reader it is given.
 
-Piece 1 first builds it. Its seam is written together with its code and tests in that piece. Until then the [target map](../../map/target.md) is the plan for it.
+## Slice 3: sorting a pretend mailbox (complete)
+
+### Inputs
+
+- Working: `src/sorting.ts`, `src/operations.ts`
+- Reference: [brief](../brief/CONTEXT.md)
+- Reference: [links](../links/CONTEXT.md)
+- Reference: [people](../people/CONTEXT.md)
+- Reference: [sources](../sources/CONTEXT.md)
+- Reference: [store](../store/CONTEXT.md)
+- Reference: [Source message](../../contracts/CONTEXT.md#source-message)
+- Reference: [Handover level](../../contracts/CONTEXT.md#handover-level)
+- Reference: [Reading](../../contracts/CONTEXT.md#reading)
+- Reference: [Sort run](../../contracts/CONTEXT.md#sort-run)
+- Reference: [Receipt](../../contracts/CONTEXT.md#receipt)
+- Reference: [Matter](../../contracts/CONTEXT.md#matter)
+- Reference: [Link](../../contracts/CONTEXT.md#link)
+- Reference: [Person](../../contracts/CONTEXT.md#person)
+- Reference: [Operation](../../contracts/CONTEXT.md#operation)
+- Reference: [Who did it](../../contracts/CONTEXT.md#who-did-it)
+- Reference: [Work](../../contracts/CONTEXT.md#work)
+
+### Process
+
+Operations, from the [operations table](../../map/target.md#operations). A run is never named in an input: `sort_next`, `sort_record` and `sort_finish` act on the caller's own open run.
+
+| Operation | Input | Level | Named results |
+| --- | --- | --- | --- |
+| `sort_status` | none | Read | `status` with `accounts` and `run` |
+| `sort_start` | `request_id` | Prepare | `started` with `run` and `waiting`; `resumed` with `run`; `run_open_elsewhere` with `run`; `nothing_waiting` |
+| `sort_next` | none | Prepare | `messages` with `run`, `handover_level`, `messages`, `gone` and `left`; `none_left` with `run` and `unread_accounts`; `run_ended` |
+| `sort_record` | `request_id`, `message`, `outcome`, and what step 4 lists | Prepare | `recorded`; `owner_field`; `not_in_run`; `run_ended`; `unknown_matter`; `matter_dismissed`; `unknown_person`; `too_long` with `field` and `limit` |
+| `sort_finish` | `request_id` | Prepare | `receipt` with `receipt`; `run_ended` |
+| `sort_stop` | `request_id` | Prepare, and step 6 | `receipt` with `receipt`; `run_ended` |
+| `sort_receipt` | `run` | Read | `receipt` with `receipt`; `unknown_run` |
+| `held_list` | none | Read | `listed` with `held` |
+| `held_release` | `request_id`, `message` | You | `released` with `message`; `not_held` |
+
+The person holds every level, so the person can sort by hand with the same operations. The numbers named below (10, 30 minutes, 100, 200 characters) were chosen while building, apart from the quote's and the summary's limits, which are the target map's. Each is one constant, in `src/operations.ts` or in [contracts](../../contracts/CONTEXT.md).
+
+1. **Rows.** Four tables: sort runs, what each run was handed, the history of every outcome, and how fresh each account is. None has a column for a message's words: the longest text any of them is given is a reason, one line of at most 200 characters, and a run's receipt, which holds counts. A message's current outcome is on its own row, which [sources](../sources/CONTEXT.md) keeps. That outcome and the newest line of this part's history are one fact in two tables: both are written by one function here, `recordedWrites` (or `goneRecordedWrites`, or `releasedWrites` for a release), and so they always land in the same landing.
+
+2. **Starting.** `sort_start` opens a run for the caller, who owns it, and answers `started`. One run is open at a time, which an index holds: a second run cannot be written while one is open. While another caller's run is open the answer is `run_open_elsewhere`. While the caller's own run is open the answer is `resumed`, and the run is noted as used. With no message waiting the answer is `nothing_waiting`, and no run is opened.
+
+3. **Handing over.** `sort_next` asks [sources](../sources/CONTEXT.md) for the oldest messages that have no outcome, at most 10, and hands them over. A message handed over before and not yet recorded is handed over again, so a call whose answer was lost loses nothing, and no message is skipped. When none is left the answer is `none_left`. The [handover level](../../contracts/CONTEXT.md#handover-level) is read from [store](../store/CONTEXT.md)'s settings on every call, so a change of it holds from the next call, even inside an open run.
+   - At `reference`, each message is handed over as its IDs: `id`, `kind`, `account`, `provider_id`, `thread`, `happened_at` and `hints`. Nothing is read, so no request goes to the mail provider because an agent asked.
+   - At `full`, each message is read through the reader, all at once, and one that was read is handed over with its `words` as well. The words are passed through and never stored.
+   - A message the provider no longer has (`gone`) is recorded by Diligent as no action, with the reason "gone before sorting", and marked gone. Its ID is in `gone`.
+   - A message that could not be read is left waiting and named in `left`, with its account and why. Not reachable is never gone. A reader that fails, or returns something that is not a [reading](../../contracts/CONTEXT.md#reading), could not read it. The run is handed no more messages of that account: they stay waiting, and `none_left` names the account in `unread_accounts`.
+
+   `sort_next` takes no request ID, no answer of it is kept, and no activity line is written for it. What it does write is in step 9.
+
+4. **Recording.** `sort_record` records the outcome of one message the caller's run was handed and that still has none. Any other message answers `not_in_run`. Its inputs:
+   - `message` and `outcome`: `no_action`, `held` or `linked`.
+   - `reason`, one line of at most 200 characters: needed with `held`, allowed with `no_action`.
+   - With `linked` only: `matter`, the ID of an existing matter, or none, which makes a new matter and needs `title`, `kind` and `lane`; the sorted fields `title`, `next_action`, `owed_by`, `summary`, `latest_update`, `timing`, `kind`, `lane` and `main_action`; `quote` and `sender`, both needed; `close`, true when the message shows the matter is finished; and `person`, the ID of a person on record, or `person_name`, the name of one who is not, to propose for the matter.
+
+   An input given with the wrong outcome, or a needed one left out, answers `invalid_input`. A text over its limit answers `too_long` with the `field` and its `limit`, the quote (300) and the summary (1,200) included: those inputs are declared wider than their limits so that such a text reaches this check. With `unknown_matter`, `matter_dismissed`, `unknown_person`, `too_long`, `not_in_run` or `run_ended`, nothing of the record lands, and the message still has no outcome. A new matter that lacks its `title`, `kind` or `lane`, a `lane` that is not a lane, and `person` given together with `person_name` answer `invalid_input` the same way.
+
+   A linked record writes, in one landing: the outcome and its line of history; the matter, as [brief](../brief/CONTEXT.md#what-a-sort-writes-on-a-matter) says, which is also where the two state changes a sort may make are stated; the message's link, in force at once, with the quote, the sender's name and the message's own time; and the person, if one is proposed. A dismissed matter is never changed: the answer is `matter_dismissed`.
+
+   **A field the person set.** A sorted field that the person has set keeps its value, and everything else of the record lands. The answer is then `owner_field`, not `recorded`: its description says the outcome was recorded, and `left` names the fields that were left as they were. A field the person set is left by rule; it is not a failed part of the change, so [rule 11](../../map/target.md#rules-every-part-keeps) holds as written: everything that lands, lands together. A field given the value it already has is not a change, and is not named.
+
+   **A proposed person.** A person an agent names is linked as proposed, and stays unconfirmed until the person accepts. A person the person names themself is on the matter at once. `person_name` makes a new person record, unconfirmed. A person who is already on the matter is not linked twice, and one whom the person took off that matter is not proposed for it again: the answer's `person` says `proposed`, `added`, `already_on`, `removed_earlier` or `none`. For `person_name`, "the same person" means a person linked to that matter whose name is exactly the same.
+
+   The answer of a linked record carries `matter`, the matter as it now is, `made`, `link`, `left`, `closed`, `reopened`, `person` and `person_link`.
+
+5. **A message's history.** Every outcome a message is given adds a line to this part's history: what, the reason, who, when and in which run. A release adds a line too. No line is ever removed, so a message's earlier outcomes stay.
+
+6. **Ending a run.** `sort_finish` ends the caller's own run. `sort_stop` ends the open run when the caller is the person, or when the caller owns it: an agent cannot stop another's run, and is answered `run_ended`. A run that is not used for 30 minutes ends as `timed_out`, by `diligent`, as of the moment its time ran out (step 9). What uses a run is starting it, picking it up, `sort_next`, and a `sort_record` that records.
+
+   Each end gives the run its [receipt](../../contracts/CONTEXT.md#receipt), which is stored with the run and returned as stored by `sort_receipt`, so it never changes. For each account, `offered` counts the messages the run was handed, the ones it could not read and the ones found gone included. `left_waiting` counts those of them with no outcome at the end, and `not_offered` the account's other waiting messages. An account with nothing in either `offered` or `not_offered` is left out. After a stop or a time-out, `sort_start` opens a new run, which is handed only what still waits.
+
+7. **Freshness.** When a run ends, the last attempt is noted for every account that has a message: when, how the run ended, who owned it, and whether the account had nothing left waiting. "Last complete sort" moves for an account only when the run ends with nothing left waiting for that account: then it is the run's end time and its owner. `sort_status` returns, for each account, `waiting` and `held`, counted by [sources](../sources/CONTEXT.md), `last_complete_sort` and `last_attempt`, and the open `run`, if any. A `nothing_waiting` answer ends no run, so it moves nothing.
+
+8. **Held.** `held_list` returns the held messages, the longest held first, at most 100, each with its IDs, its reason, who held it, when and in which run; its description says when there are more. `held_release` sends a held message back to be sorted: it has no outcome again, and its history gains a line. If the run that held it is still open, that run has it back without an outcome, and its receipt counts it as it ends up. A message that is not held, or an ID no message has, answers `not_held`.
+
+9. **Diligent's own bookkeeping.** Three things are written by Diligent itself and are asked for by no caller: closing a run that has gone quiet, recording a message that was gone before sorting, and noting what a run was handed and when it was used. Any sorting operation closes a quiet run when it finds one, the reads `sort_status`, `sort_receipt` and `held_list` included; `sort_next`, which the door also treats as a read, does the other two. What is written never depends on anything the caller sent: the close rests on the clock and the rows, and the rest on the run, the waiting messages and what the reader answered. Each lands whole and is guarded on what was read, so two callers at once write it once. The close lands by itself, before the operation's own work. None of it adds an activity line or keeps an answer, because the [door](../operations/CONTEXT.md) writes those for a call that asks for a change, and this is not one. The rows say who: the run says it ended as `timed_out`, by `diligent`, and when, and the gone message's outcome and its line of history say `diligent`. So a Read agent can change nothing by its own choice, and a read may still cause this bookkeeping to be written. These four reads say so in the operations list, as `bookkeeping`.
+
+10. **Arriving together.** Every write rests on what was read, and is guarded in the same landing.
+    - Two records for one message: each lands only while the message still waits in the run. One is recorded. The other is made again by the [door](../operations/CONTEXT.md) and answers `not_in_run`.
+    - A record and a stop: a record lands only while the run is open, and an end lands only while nothing of the run has changed since its counts were read. Whichever lands first, the other is made again: the record answers `run_ended`, or the receipt counts the record.
+    - A record and the person's edit of the same matter: the record lands only while the matter is at the version read. If the person's edit landed first, the record is made again on the matter as it is, so a field the person just set is left.
+    - Two callers starting: the index lets one run be written. The other is made again and answers `run_open_elsewhere`, or `resumed` for the same caller.
+    - An end also rests on how many messages wait, counted by sources, so a message noticed in between is never missed by a receipt.
+
+11. **Inside the hosting plan's limits.** One `sort_next` hands over at most 10 messages, so at `full` it makes at most 10 reads of the mail provider, one request each, inside the plan's limit on outside requests for one call. The free plan allows [50 database queries for one call](https://developers.cloudflare.com/d1/platform/limits/). No call of a sort comes near it, because the number of statements does not grow with the batch: handing over 10 messages writes one statement for each kind of row, however many messages there are, and no statement takes more than 60 values, under the database's limit of 100. Ending a run writes one statement for each account. The check counts every statement of every call of a whole sort of 10, counting each statement of a landing by itself, which is stricter than the plan counts, and fails at 50.
+
+12. **Who.** The [door](../operations/CONTEXT.md) records the calls that ask for a change, as its contract says. What a line names:
+    - `sort_start`: `run:<id>` for `started` and `resumed`. Its other answers name nothing.
+    - `sort_record`: `matter:<id>` for a linked record, `owner_field` included, and `message:<id>` for `no_action` or `held`. Every other answer names nothing.
+    - `sort_finish` and `sort_stop`: `run:<id>` for `receipt`. `run_ended` names nothing.
+    - `held_release`: `message:<id>` for `released`. `not_held` names nothing.
+    - A refusal the door makes before the work runs, such as `not_allowed`, names nothing.
+
+### Outputs
+
+- One outcome for every source message, and its history
+- Sort runs and their receipts
+- The freshness numbers at the top of the Brief
+- The held list, and a held message sent back
+
+### Check
+
+`npm test` passes, and each hard rule below has a test that fails when the rule is broken. The tests are in `test/sorting.test.ts`, which goes through a running install by the three ways in, unless `test/overlap.test.ts` is named, which opens the parts over a test install's database so that one call can be held while another lands. Both use the pretend mailbox of [sources](../sources/CONTEXT.md), which is test code. Every sorting test ends by checking that each message's outcome and the newest line of its history agree.
+
+| Hard rule | Test |
+| --- | --- |
+| A full sort leaves every message with exactly one outcome, and its receipt accounts for every message handed over | "a full sort leaves every message" |
+| The same record twice with one request ID gives the same answer and makes one matter; the same ID with another outcome is refused | the same test |
+| No mail body is stored: after a full sort the marker sentence is nowhere in the database | the same test |
+| A run stopped after 3 of 8 is handed the other 5 on resume, makes no second matter, and its receipt accounts for all 8; a second agent is told a run is open and can do nothing in it | "a run stopped after 3 of 8" |
+| `sort_next` hands over again what was handed over and not recorded | the same test |
+| A receipt never changes once given | the same test, and "a run with no activity for 30 minutes" |
+| A partial run does not move "last complete sort"; mail that arrives after a complete sort shows as waiting; held is counted apart; it moves account by account | "a run stopped after 3 of 8", "\"last complete sort\" stays honest", "a message gone before sorting" |
+| A Read agent cannot start, hand over, record, finish or stop; a Prepare agent cannot do what is the person's, `held_release` included; a switched-off agent is refused | "a Read agent cannot start" |
+| A quote over 300 characters or a summary over 1,200 is refused, and so is any text over its limit; nothing is recorded | "a quote over 300 characters" |
+| A field the person set is left, the rest of the record lands, and the answer and the record say `owner_field` | "what the person set stays theirs" |
+| An agent's close shows in the history and one operation by the person reopens it; a later message reopens a done matter and an earlier one does not; a close needs a message later than the matter's return to the Brief; a dismissed matter is not changed | "an agent may close a matter" |
+| A held message is listed with its reason, only the person releases it, and its earlier outcomes stay | "a held message is listed" |
+| A message gone before sorting is recorded as no action by Diligent; one that cannot be read is left waiting, counted so, and never called gone | "a message gone before sorting" |
+| `sort_next` leaves no activity line and no kept answer | the same test, and [operations](../operations/CONTEXT.md)' `test/door.test.ts`: "the levels, request IDs and named results" |
+| At `reference` only IDs are handed over, and a change of the level holds from the next call | "the handover level is the person's setting" |
+| At `reference` a full sort makes no request to the pretend mail provider from anything an agent started | `test/overlap.test.ts`: "at the reference level" |
+| A run not used for 30 minutes ends as `timed_out`, by `diligent`: a Read agent's read closes it once, with no activity line and no kept answer | "a run with no activity for 30 minutes", and `test/overlap.test.ts`: "two callers that find a run past its time" |
+| Each sorting operation gives the same result from the screen, the command line and an agent connection | "each sorting operation gives the same result" |
+| Each change is recorded on what it changed, and an answer that changed nothing names nothing | "each sorting change is recorded" |
+| Two records for one message, a record and a stop, a record and the person's edit, and two callers starting: nothing is lost, nothing lands twice, and every answer is true | `test/overlap.test.ts`: the first four tests |
+| One sort batch of 10, and every call of the sort that follows, stays under 50 database queries | `test/overlap.test.ts`: "one sort batch of 10" |
+| A message's outcome and the line of its history are written in one place only | `test/overlap.test.ts`: "a message's outcome and the line of its history" |
+
+## Still to come in piece one (draft)
+
+Draft. Real mail comes with [sources](../sources/CONTEXT.md) and connections in the next slice: then the reader reads a real mailbox, and `sort_status` gains each account's last mail check. A scheduled clean-out of old runs and unlinked messages is [store](../store/CONTEXT.md)'s. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
+
+### Open
+
+- No operation shows a message's earlier outcomes once it is no longer held. They are kept.
+- Nothing checks that the words an agent writes are its own and not copied from the mail. The limits are what keep a mail body out: a quote of 300 characters, a summary of 1,200, and the limits of the other fields.
+- A run times out when a sorting operation next looks, because nothing runs on a schedule yet. Until then a quiet run still reads as open in the database, though no operation treats it so.
+- A record made on its second pass keeps the time its call began, as the [door](../operations/CONTEXT.md) gives the time once per call.
+- Counted as characters divided by four, this contract with its references and working files is about 28,100 tokens, far above the 8,000-token guide for one read, because it reads five other contracts whole. Without the working files it is about 17,700. Its own text is about 5,400.

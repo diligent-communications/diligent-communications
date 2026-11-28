@@ -46,12 +46,13 @@ class MapValidationTests(unittest.TestCase):
         rewrites the copy: the real workspace is refused.
         """
         self.assertNotEqual(root.resolve(), ROOT)
-        for path in sorted((root / "modules").glob("*/CONTEXT.md")):
+        # The guides folder has a contract too, and no build step.
+        for path in [*sorted((root / "modules").glob("*/CONTEXT.md")), root / "guides" / "CONTEXT.md"]:
             lines = path.read_text(encoding="utf-8").splitlines()
-            step = next(line for line in lines if line.startswith("build_step:"))
+            step = next((f"{line}\n" for line in lines if line.startswith("build_step:")), "")
             title = next(line for line in lines if line.startswith("# "))
             path.write_text(
-                f"---\n{step}\nstatus: draft\nconsumes: []\nproduces: []\n---\n{title}\n",
+                f"---\n{step}status: draft\nconsumes: []\nproduces: []\n---\n{title}\n",
                 encoding="utf-8",
             )
 

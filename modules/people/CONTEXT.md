@@ -16,9 +16,9 @@ Person records.
 
 It never becomes the address book, and it reads no other part.
 
-## Slice 2: the Brief, shown from made-up matters (complete)
+## Slices 2 and 3: a name for a matter (complete)
 
-In this slice people holds only what a matter needs to show a name.
+So far people holds only what a matter needs to show a name.
 
 ### Inputs
 
@@ -37,7 +37,7 @@ Operation, from the [operations table](../../map/target.md#operations):
 | `person_get` | `person` | Read | `person` with `person`: its `id`, `name` and `confirmed`; `unknown_person` |
 
 1. Each person is one row in the [Person](../../contracts/CONTEXT.md#person) shape. The table refuses a name over its limit there, written out in the step. No operation in this slice changes or removes one.
-2. `personWrite` makes the write for a new person and refuses anything that is not exactly a person. In this slice only the tests' made-up Brief calls it.
+2. `personWrite` makes the write for a new person and refuses anything that is not exactly a person. [sorting](../sorting/CONTEXT.md)'s `sort_record` calls it for a person named in a record who is not yet on record: that person is unconfirmed. The tests' made-up Brief calls it too. `peopleByIds` gives the people with the IDs asked for, at most 50 to a query.
 3. `person_get` returns one person. A matter's page asks it for the name of each person on the matter.
 
 ### Outputs
@@ -51,6 +51,7 @@ Operation, from the [operations table](../../map/target.md#operations):
 | Hard rule | Test |
 | --- | --- |
 | `person_get` gives the same person from the screen, the command line and an agent at either level, and an unknown ID answers `unknown_person` | [links](../links/CONTEXT.md)' `test/links.test.ts`: "a person on a matter is shown by name" |
+| A person a sort names is made once, unconfirmed, and shown by `person_get` | [sorting](../sorting/CONTEXT.md)'s `test/sorting.test.ts`: "a full sort leaves every message" |
 
 ## Still to come (draft)
 
