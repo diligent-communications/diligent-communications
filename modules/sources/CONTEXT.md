@@ -41,8 +41,8 @@ This slice writes the smallest part of this folder that [sorting](../sorting/CON
    - `stillWaiting` makes a landing clash unless exactly that many messages still wait.
 
    The first two refuse, before anything is written, an outcome whose reason does not fit it or that does not say who and in which run.
-5. **The reader.** A [reader](../../contracts/CONTEXT.md#reading) reads one message's words at its source. Until the part that reaches a mailbox is built, a running install's reader is `noReaderYet`, which answers `not_reachable` for every message: nothing can be read, which is never the same as gone. Which reader an install has is decided in code, by the entry file its settings name, as the [host](../host/CONTEXT.md) contract says.
-6. **The pretend mailbox** is test code, in `test/helpers/`. `pretend-mails.ts` holds made-up mail and a pretend mail provider, a reader that has those mails: a message it does not have is gone, and one account cannot be reached. Every pretend mail carries one marker sentence deep in its body. `pretend-mailbox.ts` notices pretend mail in a test install by writing rows straight into its database with `noticeWrite`. `pretend-entry.ts` is a test-only entry file that starts the same program with the pretend provider as its reader, so that a pretend mail's words can come out of a running install in a test. None of them adds an operation, a route or a door, and no program code imports them.
+5. **The reader.** A [reader](../../contracts/CONTEXT.md#reading) reads one message's words at its source. This part offers `noReaderYet`, which answers `not_reachable` for every message: nothing can be read, which is never the same as gone. Which reader a running install has is the [host](../host/CONTEXT.md)'s to say.
+6. **The pretend mailbox** is test code, in `test/helpers/`. `pretend-mails.ts` holds made-up mail and a pretend mail provider, a reader that has those mails: a message it does not have is gone, and one account cannot be reached. Every pretend mail carries one marker sentence deep in its body. `pretend-mailbox.ts` notices pretend mail in a test install by writing rows straight into its database with `noticeWrite`. `pretend-entry.ts` is the test-only entry file the host contract speaks of, with the pretend provider as its reader. None of them adds an operation, a route or a door, and no program code imports them.
 
 ### Outputs
 
@@ -70,6 +70,6 @@ Draft. Noticing new mail (`mail_check`), reading a real message through connecti
 
 ### Open
 
-- `reachable` is written as `yes` when a message is noticed and as `gone` when a read for a sort finds it gone. Nothing writes `not_reachable` yet: that comes with the live check of a source.
+- `noticeWrite` writes the `reachable` the message carries, and `goneWrites` writes `gone` when a read for a sort finds a message gone. No program code writes `not_reachable` yet: that comes with the live check of a source.
 - Nothing removes a source message for age yet. What decides which unlinked messages may go is settled with [store](../store/CONTEXT.md)'s clean-out.
 - `countsByAccount` reads every source message. It is one query, and its cost grows with the list.

@@ -1,6 +1,6 @@
 # Diligent Communications
 
-This repository plans an app that shows one Brief of what needs the person, built from their mail, texts and calls, without keeping a copy of the mail.
+This repository is building an app that shows one Brief of what needs the person, built from their mail, texts and calls, without keeping a copy of the mail.
 
 - Read the [project overview](README.md).
 - Find a part in the [repository guide](CONTEXT.md). Planned shapes are in the [target map](map/target.md).

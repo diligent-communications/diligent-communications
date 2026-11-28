@@ -12,6 +12,7 @@ import { after, test } from 'node:test';
 import type { Matter } from '../../../contracts/matter.ts';
 import type { Answer, Write } from '../../../contracts/operation.ts';
 import type { Receipt } from '../../../contracts/sort-run.ts';
+import { SOURCE_LIMITS } from '../../../contracts/source-message.ts';
 import type { SourceMessage } from '../../../contracts/source-message.ts';
 import type { Caller } from '../../../contracts/who.ts';
 import { openAccess } from '../../access/src/access.ts';
@@ -26,6 +27,7 @@ import type { PretendMail } from '../../sources/test/helpers/pretend-mails.ts';
 import { openStore } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
 import { BATCH } from '../src/operations.ts';
+import { sortingTables } from '../src/sorting.ts';
 import { newAgent, recordFor } from './helpers/pretend-agent.ts';
 import type { Agent, Handed } from './helpers/pretend-agent.ts';
 import { assertOutcomesMatchHistory } from './helpers/sorting-install.ts';
@@ -194,6 +196,42 @@ test('a record racing a stop: whichever lands first, nothing is lost and every a
   assert.deepEqual((after.receipt as Receipt).accounts, [{ account: WORK, offered: 2, no_action: 0, linked: 1, held: 0, gone: 0, left_waiting: 1, not_offered: 0 }]);
   assert.deepEqual((await run(recorded.door, reader, 'sort_receipt', { run: (after.receipt as Receipt).run.id })).receipt, after.receipt);
   await assertOutcomesMatchHistory(recorded.database);
+  await assertOutcomesMatchHistory(stopped.database);
+});
+
+test('an end read before the run was handed more, or before a message was noticed, is made again and counts both', async () => {
+  // The run is started and has been handed nothing. Its end is read and held,
+  // and then it is handed its two messages. The end is made again on the run
+  // as it is: the receipt counts what it was handed.
+  const handing = await setUp([mail('invoice'), mail('deposit')]);
+  assert.equal((await run(handing.door, sorter, 'sort_start')).result, 'started');
+  let held = handing.hold();
+  let ending = run(handing.held, sorter, 'sort_finish');
+  await held.reached;
+  assert.equal((await run(handing.door, sorter, 'sort_next')).result, 'messages');
+  held.release();
+  let receipt = (await ending).receipt as Receipt;
+  assert.deepEqual(receipt.accounts, [{ account: WORK, offered: 2, no_action: 0, linked: 0, held: 0, gone: 0, left_waiting: 2, not_offered: 0 }]);
+  assert.deepEqual((await run(handing.door, reader, 'sort_receipt', { run: receipt.run.id })).receipt, receipt);
+
+  // Everything is sorted and the end is read as complete, and held. A message
+  // is noticed. The end is made again: the receipt is not complete, and "last
+  // complete sort" does not move for that account.
+  const noticing = await setUp([mail('survey')]);
+  const [only] = await begin(noticing);
+  assert.equal((await run(noticing.door, sorter, 'sort_record', inputFor(newAgent(), only!))).result, 'recorded');
+  held = noticing.hold();
+  ending = run(noticing.held, sorter, 'sort_finish');
+  await held.reached;
+  await loadMails(noticing.database, [mail('energy')], noticing.clock.now);
+  held.release();
+  receipt = (await ending).receipt as Receipt;
+  assert.equal(receipt.complete, false);
+  assert.deepEqual(receipt.accounts, [{ account: 'home', offered: 1, no_action: 1, linked: 0, held: 0, gone: 0, left_waiting: 0, not_offered: 1 }]);
+  const fresh = await rows<{ account: string; complete_at: string | null; attempt_complete: number }>(noticing, 'SELECT account, complete_at, attempt_complete FROM sorting_freshness');
+  assert.deepEqual(fresh, [{ account: 'home', complete_at: null, attempt_complete: 0 }]);
+  await assertOutcomesMatchHistory(handing.database);
+  await assertOutcomesMatchHistory(noticing.database);
 });
 
 test("a record racing the person's edit of the same matter: the person's field is kept, and neither change is lost", async () => {
@@ -258,6 +296,9 @@ test('two agents starting at once: one run is opened, and the other agent is tol
   const twice = await Promise.all([run(same.door, sorter, 'sort_start'), run(same.door, sorter, 'sort_start')]);
   assert.deepEqual(twice.map((one) => one.result).sort(), ['resumed', 'started']);
   assert.equal((await rows(same, 'SELECT id FROM sorting_runs')).length, 1);
+  for (const one of [setup, both, same]) {
+    await assertOutcomesMatchHistory(one.database);
+  }
 });
 
 test('two callers that find a run past its time close it once: the one that lost finds it closed', async () => {
@@ -298,6 +339,8 @@ test('two callers that find a run past its time close it once: the one that lost
   assert.equal((await run(used.door, sorter, 'sort_next')).result, 'run_ended');
   // After a time-out another agent may start.
   assert.equal((await run(used.door, second, 'sort_start')).result, 'started');
+  await assertOutcomesMatchHistory(setup.database);
+  await assertOutcomesMatchHistory(used.database);
 });
 
 // Sorts everything through a door, as the agent `caller`.
@@ -415,6 +458,7 @@ test('one sort batch of 10, and every call of the sort that follows it, stays un
   assert.ok(counts.sort_next! < 50 && counts.sort_record! < 50);
   // Well inside the limit, so there is room for what later pieces add.
   assert.ok(Math.max(...Object.values(counts)) <= 30, JSON.stringify(counts));
+  await assertOutcomesMatchHistory(database);
 });
 
 test("a message's outcome and the line of its history are written in one place only", async () => {
@@ -430,6 +474,10 @@ test("a message's outcome and the line of its history are written in one place o
     assert.ok(start >= 0 && calls[0]!.index > start && calls[0]!.index < end, `${write} is called inside ${inside}`);
     assert.ok(/historyWrite\(|INSERT INTO sorting_history/.test(body.slice(start, end)), `${inside} writes the history line`);
   }
+  // The history's table step holds the reason's limit written out, the same
+  // as the limit in contracts.
+  assert.ok(sortingTables.steps.join(' ').includes(`reason TEXT CHECK (reason IS NULL OR length(reason) BETWEEN 1 AND ${SOURCE_LIMITS.reason})`));
+  assert.equal(source.slice(source.indexOf('steps: ['), source.indexOf('\n  ],', source.indexOf('steps: ['))).includes('${'), false);
   // No other part's code writes a source message's outcome.
   for (const file of ['modules/brief/src/brief.ts', 'modules/links/src/links.ts', 'modules/people/src/people.ts', 'modules/store/src/settings.ts', 'modules/host/src/worker.ts']) {
     const other = await readFile(path.join(REPOSITORY, file), 'utf8');

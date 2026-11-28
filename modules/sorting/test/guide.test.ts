@@ -19,8 +19,11 @@ const named = [...new Set(Array.from(guide.matchAll(/`([a-z][a-z0-9_]*)`/g), ([,
 // Fields of the answers and of a handed-over message that the guide names.
 const ANSWER_FIELDS = [
   'words', 'sender', 'subject', 'body', 'id', 'account', 'provider_id', 'thread', 'happened_at', 'hints', 'handover_level', 'messages', 'gone', 'left',
-  'lanes', 'closed', 'reopened', 'field', 'limit', 'complete', 'request_id',
+  'lanes', 'closed', 'reopened', 'field', 'limit', 'complete', 'request_id', 'state', 'run',
 ];
+
+// What the answer's `person` can say to an agent.
+const PERSON_SAID = ['proposed', 'already_on', 'removed_earlier', 'none'];
 
 test('the sorting guide names only operations, inputs, results and values that exist', () => {
   const known = new Set<string>([
@@ -32,6 +35,7 @@ test('the sorting guide names only operations, inputs, results and values that e
     ...MATTER_KINDS,
     ...RECEIPT_COUNT_FIELDS,
     ...ANSWER_FIELDS,
+    ...PERSON_SAID,
     'prepare',
   ]);
   for (const word of named) {
@@ -75,9 +79,20 @@ test('the sorting guide explains every answer a sort can give, and repeats no li
   // `matter_dismissed` says what to do next, and never to go round it.
   const dismissed = guide.slice(guide.indexOf('- `matter_dismissed`'), guide.indexOf('- `unknown_matter`'));
   assert.ok(dismissed.includes('nothing was recorded') && dismissed.includes('on a new matter') && dismissed.includes('`no_action`') && dismissed.includes('Never go looking for a way around the dismissal'));
-  // The one number it states is the run's quiet time. Each limit is stated once, by its tool input.
+  // It says when a request ID is used again and when a new one is needed.
+  const ids = guide.slice(guide.indexOf('## Request IDs'), guide.indexOf('## The loop'));
+  assert.ok(ids.includes('use the same `request_id`') && ids.includes('For any call that differs, use a new one') && ids.includes('`request_id_reused`'));
+  // Every value the answer's `person` can give an agent is explained.
+  for (const said of PERSON_SAID) {
+    assert.ok(guide.includes(`\`${said}\``), said);
+  }
+  // The one number it states is the run's quiet time. No limit of a text is stated: each tool input states its own.
   const numbers = Array.from(guide.matchAll(/\b\d[\d,]*\b/g), ([number]) => number);
   assert.deepEqual([...new Set(numbers)].sort(), ['1', '2', '3', '4', '5', '6', String(QUIET_MINUTES)].sort());
-  // It says it adds no rule, and points to the contract that holds.
-  assert.ok(guide.includes('This page adds no rule of its own.') && guide.includes('](../modules/sorting/CONTEXT.md)'));
+  // The choices it does state are the ones the code has.
+  for (const choice of [...OUTCOMES, ...MATTER_KINDS, ...HANDOVER_LEVELS]) {
+    assert.ok(guide.includes(`\`${choice}\``), choice);
+  }
+  // It says it adds no rule of the install's, and points to the contract that holds.
+  assert.ok(guide.includes("This page adds no rule of the install's.") && guide.includes('](../modules/sorting/CONTEXT.md)'));
 });

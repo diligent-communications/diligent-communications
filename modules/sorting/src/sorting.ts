@@ -266,7 +266,8 @@ function receiptWords(receipt: Receipt): string {
 }
 
 // What `sort_next` hands over for one message: its IDs, and at the `full`
-// level its words.
+// level its words. A message is offered to a run when `sort_next` names it:
+// handed over, or found gone, or left because it could not be read.
 type Handed = Pick<SourceMessage, 'id' | 'kind' | 'account' | 'provider_id' | 'thread' | 'happened_at' | 'hints'> & { words?: MessageWords };
 
 function idsOf(message: SourceMessage): Handed {
@@ -532,8 +533,10 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       }
 
       const id = String(input.message);
-      const [offer] = await store.rows<{ outcome: string | null }>('SELECT outcome FROM sorting_offers WHERE run = ? AND message = ?', run.id, id);
-      const message = offer === undefined || offer.outcome !== null ? undefined : await messageById(store, id);
+      // Only a message that was handed over can be recorded: one the run was
+      // told it could not read was offered, and not handed over.
+      const [offer] = await store.rows<{ outcome: string | null; unread: string | null }>('SELECT outcome, unread FROM sorting_offers WHERE run = ? AND message = ?', run.id, id);
+      const message = offer === undefined || offer.outcome !== null || offer.unread !== null ? undefined : await messageById(store, id);
       if (message === undefined || message.outcome !== null) {
         return answer('not_in_run', "That message is not waiting in the caller's sort run: the run was not handed it, or it already has its outcome.");
       }
@@ -543,7 +546,7 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       // the run is open and the message still waits in it.
       const recorded: Write[] = [
         stillOpen(run),
-        stillTrue('SELECT 1 FROM sorting_offers WHERE run = ? AND message = ? AND outcome IS NULL', [run.id, id]),
+        stillTrue('SELECT 1 FROM sorting_offers WHERE run = ? AND message = ? AND outcome IS NULL AND unread IS NULL', [run.id, id]),
         ...recordedWrites(message, { outcome, reason, by: who, at: now, run: run.id }),
         { sql: 'UPDATE sorting_offers SET outcome = ? WHERE run = ? AND message = ? AND outcome IS NULL', values: [outcome, run.id, id] },
         used(run, now),

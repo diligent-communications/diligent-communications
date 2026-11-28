@@ -16,7 +16,7 @@ No behaviour of its own. A tool is an operation.
 
 It never holds a Google sign-in, and it never calls a model. It never writes the agent protocol by hand.
 
-## Slice 1: the door (complete)
+## Slices 1 and 3: the door, and the read-only hint (complete)
 
 ### Inputs
 

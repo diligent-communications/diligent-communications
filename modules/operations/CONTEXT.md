@@ -56,7 +56,7 @@ What is recorded, one [activity line](../../contracts/CONTEXT.md#activity-line) 
 - A stranger's wrong try that starts a password lock, as `diligent`: one line for one lock. A stranger's other wrong tries leave no line, so a stranger cannot fill the record. A lock started by a signed-in caller's wrong try, the current password in `password_set` included, has no `diligent` line. It is that caller's refused change, recorded under that caller by the first rule here, as `locked_out`.
 - A read leaves no line. Nor does a repeat that returns a kept answer.
 
-A read is an operation whose caller asks for no change: the door keeps no answer of it and writes no line for it. That is not the same as nothing being written. A part may hand the door writes for a read, or land some itself, when they are the install's own bookkeeping and not the caller's choice, and an operation that may do so says `bookkeeping` in the list. Only [sorting](../sorting/CONTEXT.md) does, and its contract says what and why. So a caller at the level Read can change nothing by its own choice, and a read it makes may still cause that bookkeeping to be written.
+A read is an operation whose caller asks for no change: the door keeps no answer of it and writes no line for it. That is not the same as nothing being written. The door lands whatever writes a read's work hands it, and a read that may cause the install's own bookkeeping to be written says `bookkeeping` in the list. Only [sorting](../sorting/CONTEXT.md)'s reads do, and step 9 of its contract is the one place that says what is written and why.
 
 ### Outputs
 
@@ -86,5 +86,5 @@ Draft. The operations of the parts that are not built yet join the list with the
 
 ### Open
 
-- Counted as characters divided by four, this contract with its references and working files is about 22,300 tokens, above the 8,000-token guide for one read, because it reads the contracts of the six parts whose operations it lists whole.
+- Counted as characters divided by four, this contract with its references and working files is about 22,700 tokens, above the 8,000-token guide for one read, because it reads the contracts of the six parts whose operations it lists whole.
 - A kept answer is kept for 30 days in the plan. Nothing removes one yet: see [store](../store/CONTEXT.md).

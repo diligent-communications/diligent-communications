@@ -102,8 +102,8 @@ A provider's ID, a thread's and a label's are letters, digits and the marks `_ .
 
 `sort-run.ts`. What a sort run that has ended gives: the `run`, `complete` (true or false) and `accounts`, one set of counts for each account, each account once. A receipt holds counts only.
 
-- `offered`: the messages handed to the run. Each of them is in exactly one of `no_action`, `linked`, `held`, `gone` and `left_waiting`, so those five add up to `offered`.
-- `not_offered`: the messages that were waiting when the run ended and were never handed to it.
+- `offered`: the messages offered to the run: handed over to be sorted, or found gone, or left because they could not be read. Each of them is in exactly one of `no_action`, `linked`, `held`, `gone` and `left_waiting`, so those five add up to `offered`.
+- `not_offered`: the messages that were waiting when the run ended and were never offered to it.
 - `complete` is true exactly when `left_waiting` and `not_offered` are zero for every account.
 
 ### Activity line

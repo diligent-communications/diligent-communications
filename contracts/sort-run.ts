@@ -31,9 +31,11 @@ export function isSortRun(value: unknown): value is SortRun {
   return isId(value.id) && isWho(value.by) && isUtcTime(value.started_at) && isUtcTime(value.active_at) && (open || ended);
 }
 
-// A run's counts for one account. Every message the run was offered is in
-// exactly one of the five counts after `offered`. `not_offered` counts the
-// messages that were waiting when the run ended and were never handed to it.
+// A run's counts for one account. A message is offered to a run when it is
+// handed over to be sorted, or found gone, or left because it could not be
+// read. Every message the run was offered is in exactly one of the five
+// counts after `offered`. `not_offered` counts the messages that were waiting
+// when the run ended and were never offered to it.
 export type ReceiptCounts = {
   account: string;
   offered: number;

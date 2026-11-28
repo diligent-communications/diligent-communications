@@ -4,13 +4,13 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { SOURCE_LIMITS, SOURCE_MESSAGE_FIELDS } from '../../../contracts/source-message.ts';
 import type { SourceMessage } from '../../../contracts/source-message.ts';
-import { REPOSITORY, startInstall } from '../../host/test/helpers/local-install.ts';
+import { REPOSITORY, madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Database, Install } from '../../host/test/helpers/local-install.ts';
 import { agentConnection, screen } from '../../host/test/helpers/ways.ts';
 import { openStore } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
 import { PART_TABLES } from '../../host/src/parts.ts';
-import { countsByAccount, goneWrites, heldMessages, messageById, noReaderYet, noticeWrite, outcomeWrites, releaseWrites, sourcesTables, stillWaiting, waitingMessages } from '../src/sources.ts';
+import { ACCOUNTS_AT_MOST, countsByAccount, goneWrites, heldMessages, messageById, noReaderYet, noticeWrite, outcomeWrites, releaseWrites, sourcesTables, stillWaiting, waitingMessages } from '../src/sources.ts';
 import { loadMails, messageOf } from './helpers/pretend-mailbox.ts';
 import { HOME, MAILS, MARKER, WORK, bodyOf } from './helpers/pretend-mails.ts';
 
@@ -120,6 +120,9 @@ test('waiting messages come oldest first, an outcome is given only to a message 
     const waiting = await waitingMessages(mine, 5);
     assert.deepEqual(waiting.map((message) => message.id), MAILS.slice(0, 5).map((one) => ids[one.label]));
     assert.deepEqual((await waitingMessages(mine, 20, [WORK])).map((message) => message.account), [HOME, HOME, HOME]);
+    // A query takes at most 100 values, so at most 50 accounts are left out of one.
+    assert.equal((await waitingMessages(mine, 20, Array.from({ length: ACCOUNTS_AT_MOST }, (_, index) => `acc${index}`))).length, 8);
+    await assert.rejects(waitingMessages(mine, 20, Array.from({ length: ACCOUNTS_AT_MOST + 1 }, (_, index) => `acc${index}`)), RangeError);
     assert.deepEqual(await countsByAccount(mine), [{ account: HOME, waiting: 3, held: 0 }, { account: WORK, waiting: 5, held: 0 }]);
 
     const [first, secondOne, third] = waiting;
@@ -195,7 +198,7 @@ test('the real entry has a reader that can read nothing, fixed in code: no setti
   const real = await startInstall();
   try {
     const person = screen(real);
-    await person.call('password_set', { code: real.setupCode, password: 'a made-up password, long enough' });
+    await person.call('password_set', { code: real.setupCode, password: madeUp('password') });
     const made = await person.call('agent_create', { name: 'sorter', level: 'prepare' });
     const ids = await loadMails(await real.database(), [mail('invoice')]);
     const agent = await agentConnection(real, String(made.token));

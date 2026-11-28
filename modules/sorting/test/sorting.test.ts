@@ -10,7 +10,7 @@ import type { SourceMessage } from '../../../contracts/source-message.ts';
 import { post } from '../../host/test/helpers/ways.ts';
 import { loadGoneMessage, wholeDatabase } from '../../sources/test/helpers/pretend-mailbox.ts';
 import { AWAY, HOME, LATER, MAILS, MARKER, MARKER_WORDS, WORK, bodyOf } from '../../sources/test/helpers/pretend-mails.ts';
-import { BATCH, RECORD_LIMITS } from '../src/operations.ts';
+import { BATCH, HELD_LIMIT, RECORD_LIMITS } from '../src/operations.ts';
 import { GONE_REASON } from '../src/sorting.ts';
 import { newAgent, recordFor, recordOne, sortAll } from './helpers/pretend-agent.ts';
 import type { Handed } from './helpers/pretend-agent.ts';
@@ -265,6 +265,7 @@ test('"last complete sort" stays honest: mail that arrives after a complete sort
   const settled = await status(it);
   assert.equal((await it.sorter.call('sort_start')).result, 'nothing_waiting');
   assert.deepEqual(await status(it), settled);
+  await assertOutcomesMatchHistory(it.database);
 });
 
 test('a Read agent cannot start, record, finish or stop; a Prepare agent cannot do what is the person\'s; a switched-off agent is refused', async () => {
@@ -395,9 +396,13 @@ test('a quote over 300 characters or a summary over 1,200 is refused as too_long
   ]) {
     assert.equal((await it.sorter.call('sort_record', input)).result, 'invalid_input', JSON.stringify(input));
   }
+  // A lane, or an ID, over its length is not what the operation takes at all.
+  assert.equal((await it.sorter.call('sort_record', { ...good, message: waiting, lane: 'a'.repeat(41) })).result, 'invalid_input');
+  assert.equal((await it.sorter.call('sort_record', { ...good, message: waiting, matter: 'a'.repeat(65) })).result, 'invalid_input');
+  await assertOutcomesMatchHistory(it.database);
 });
 
-test('what the person set stays theirs: an agent\'s new title is refused as owner_field, and the rest of the record still lands', async () => {
+test('what the person set stays theirs: an agent\'s new title is left, the rest of the record still lands, and the answer is owner_field', async () => {
   const it = await fresh();
   const ids = await it.notice([mail('invoice'), mail('reminder')]);
   const agent = newAgent();
@@ -503,7 +508,7 @@ test('an agent may close a matter and one operation by the person reopens it; a 
   const open = await page(it, matter);
   assert.equal(open.matter.state, 'open');
   assert.deepEqual({ ...open.history.find((line) => line.what === 'Reopened.' && line.who === who), at: '' }, { at: '', who, what: 'Reopened.' });
-  // A close on that later message is allowed again: state is not the person's field.
+  // The person dismisses it.
   assert.equal((await it.onScreen.call('matter_set_state', { matter, to: 'dismissed' })).result, 'changed');
 
   // A dismissed matter is never changed by an agent: nothing of the record lands.
@@ -595,6 +600,10 @@ test('a message gone before sorting is recorded as no action by Diligent, and on
   const away = rows.find((row) => row.id === ids.away)!;
   assert.deepEqual([away.outcome, away.reachable], [null, 'yes']);
 
+  // A message the run was told it could not read was not handed over: it
+  // cannot be recorded, whatever the agent knows of it.
+  assert.equal((await it.sorter.call('sort_record', { message: ids.away, outcome: 'no_action' })).result, 'not_in_run');
+  assert.equal((await it.sorter.call('sort_record', { message: vanished, outcome: 'held', reason: 'It is gone.' })).result, 'not_in_run');
   await recordOne(newAgent(), it.sorter, (next.messages as Handed[])[0]!);
   // The run is handed no more of the account it could not read.
   const none = await it.sorter.call('sort_next');
@@ -889,5 +898,30 @@ test('a person the person took off a matter is not proposed for it again, one al
   assert.deepEqual([added.result, added.person], ['recorded', 'added']);
   assert.deepEqual((await page(it, matter)).people.map((person) => person.state).sort(), ['active', 'proposed']);
   assert.deepEqual((await peopleRows()).map((person) => [person.name, person.confirmed]), [['Odalys Ferrant', 'no'], ['Quillon Marsh', 'no'], ['Wynn Tolliver', 'no']]);
+  await assertOutcomesMatchHistory(it.database);
+});
+
+test('the held list holds at most 100 messages, the longest held first, and says when there are more', async () => {
+  const it = await fresh();
+  // 101 held messages, written as sorting writes them: the outcome on the
+  // message's row and its line of history.
+  const at = (minute: number) => new Date(Date.UTC(2026, 10, 20, 8, minute)).toISOString();
+  for (let index = 0; index <= HELD_LIMIT; index += 1) {
+    const id = `held${String(index).padStart(4, '0')}`;
+    await it.database
+      .prepare("INSERT INTO sources_messages (id, kind, account, provider_id, thread, happened_at, noticed_at, hints, reachable, outcome, reason, outcome_by, outcome_at, run) VALUES (?, 'mail', 'work', ?, NULL, ?, ?, '[]', 'yes', 'held', 'Not sure.', 'you', ?, 'a1b2c3d4')")
+      .bind(id, `pm-${id}`, at(0), at(0), at(index))
+      .run();
+    await it.database.prepare("INSERT INTO sorting_history (message, what, reason, who, at, run) VALUES (?, 'held', 'Not sure.', 'you', ?, 'a1b2c3d4')").bind(id, at(index)).run();
+  }
+  const listed = await it.reader.call('held_list');
+  const held = listed.held as { id: string }[];
+  assert.equal(held.length, HELD_LIMIT);
+  assert.deepEqual([held[0]!.id, held.at(-1)!.id], ['held0000', 'held0099']);
+  assert.equal(listed.description, `More than ${HELD_LIMIT} messages are held. These are the ${HELD_LIMIT} held longest.`);
+  assert.equal((await status(it)).accounts[0]!.held, HELD_LIMIT + 1);
+  // One fewer, and it says how many.
+  assert.equal((await it.onScreen.call('held_release', { message: 'held0100' })).result, 'released');
+  assert.equal((await it.reader.call('held_list')).description, `Held messages: ${HELD_LIMIT}.`);
   await assertOutcomesMatchHistory(it.database);
 });
