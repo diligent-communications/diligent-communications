@@ -36,7 +36,7 @@ python -I _tools/test_map.py
 
 - `npm test` runs every part's tests. They start the program on Cloudflare's local runtime on this PC, with made-up data. What they write, and where, is in the [repository guide](CONTEXT.md#code-and-tests).
 - `npm run typecheck` checks the TypeScript.
-- `links.py` checks the relative links in the Markdown files. The top of [the script](_tools/links.py) says which links and files it covers.
+- `links.py` runs the link check. The top of [the script](_tools/links.py) says what it covers.
 - `map.py --check` checks that the [generated map](map/README.md) matches the folder contracts.
 - `test_map.py` tests the map tool.
 

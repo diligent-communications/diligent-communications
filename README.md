@@ -70,7 +70,7 @@ It starts a local install that only this PC can reach, loads a made-up Brief str
 
 ## Learn more
 
-- The [target map](map/target.md) is the design of the finished app, and the plan until a piece writes a part's contract.
+- The [target map](map/target.md) is the design of the finished app.
 - The [repository guide](CONTEXT.md) finds the folder and contract for each part. The [generated map](map/README.md) draws them.
 - The [contributing guide](CONTRIBUTING.md) says how to help and how to run the checks.
 - The [security page](SECURITY.md) says how to report a problem privately.
