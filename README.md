@@ -9,18 +9,20 @@ Diligent is an app that gathers what needs a person from their mail, texts and c
 
 ## Works today
 
-- A person sets a password and signs in, and makes a sign-in with its own level for each agent.
-- A list shows who did what.
-- The Brief: one line per matter, grouped Money, Do and Reply, with lane and Waiting filters. Each matter has a page where its details are edited in place, a message is moved to another matter, and a person is accepted or removed.
-- Every one of these is the same operation from the screen, from a command line and from an agent connection. An agent may use only what its level allows.
+- The person sets a password, signs in, makes a sign-in with its own level for each agent, and sees a list of who did what.
+- The Brief: one line per matter, grouped Money, Do and Reply, with lane and Waiting filters. Each matter has a page where the person edits its details in place, moves a message to another matter, and accepts or removes a person.
+- The person does all of this from the screen or from a command line.
+- An agent, on its own connection, can read the Brief, search it, open a matter or a person, and ask who it is. It is refused everything else listed here. The [target map](map/target.md#rules-every-part-keeps) says how the three ways in share one set of operations.
 - It runs on a PC, on Cloudflare's local runtime. Nothing is deployed and no mailbox is read, so a real install's Brief is empty.
 
 ## Next
 
-- Sorting: an agent gives each message one outcome ([#27](https://github.com/diligent-communications/diligent-communications/issues/27)).
-- Reading a real mailbox, which finishes the first piece, mail to the Brief.
-- A review of the mail provider's terms before anyone else uses Diligent with their mail ([#18](https://github.com/diligent-communications/diligent-communications/issues/18)).
-- The later pieces, in order, are in the [target map](map/target.md#which-piece-first-touches-each-part).
+1. Sorting a pretend mailbox into the Brief, now in review ([#27](https://github.com/diligent-communications/diligent-communications/issues/27)).
+2. Signing in to Google and reading real mail.
+3. The first-run walk.
+4. A trial.
+
+The later pieces, in order, are in the [target map](map/target.md#which-piece-first-touches-each-part), and so is the [outside rule](map/target.md#one-outside-rule) that applies before others use Diligent with their mail.
 
 ## Run it on a PC
 

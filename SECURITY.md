@@ -4,7 +4,7 @@
 
 Please do not report a security problem in a public issue or pull request.
 
-Use GitHub's **Report a vulnerability** button instead. It is on this repository's **Security** tab. Only you and the maintainers see the report. GitHub explains the steps in [privately reporting a security vulnerability](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability).
+Report it privately instead: open this repository's security page on GitHub and choose **Report a vulnerability**. A report sent this way is not public. GitHub explains the steps in [privately reporting a security vulnerability](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability).
 
 Say what you found, how to make it happen and what someone could do with it. Show it with made-up data. Please send no real mail, passwords or tokens.
 
@@ -12,7 +12,7 @@ Say what you found, how to make it happen and what someone could do with it. Sho
 
 Diligent is early. It has had no outside security review and makes no security promise.
 
-Each install belongs to one person. It is planned to run in that person's own Cloudflare account or on their PC, and today runs on a PC only. Nobody hosts Diligent for anyone else. The person signs in to their install with a password, and each agent they connect has its own sign-in and a level that limits what it may do.
+Each install belongs to one person. As designed, it runs in that person's own Cloudflare account and is written so it can also run on a PC. Nobody hosts Diligent for anyone else. The person signs in to their install with a password, and each agent they connect has its own sign-in and a level that limits what it may do.
 
 ## In scope
 
@@ -20,7 +20,7 @@ Each install belongs to one person. It is planned to run in that person's own Cl
 - Someone without a sign-in reading or changing what an install holds.
 - An agent doing more than its level allows, or changing something without the change being recorded.
 - A received mail's body being stored, which the [target map](map/target.md#rules-every-part-keeps) forbids.
-- A password, token or set-up code showing in a log, a page, an answer or the database in a form that can be read.
+- A password, token or set-up code that is shown, kept or logged where it should not be. A new agent's token, shown once to the person who made it, is by design.
 
 ## Not in scope
 

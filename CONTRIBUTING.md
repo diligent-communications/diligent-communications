@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for looking. Diligent is early, and this page says what helps now and how changes are made.
+Thank you for looking. This page says what helps now and how changes are made. How far along Diligent is, is at the top of the [README](README.md).
 
 ## What is welcome now
 
@@ -10,7 +10,7 @@ Thank you for looking. Diligent is early, and this page says what helps now and 
 
 ## Before you write code
 
-Open an issue first and say what you want to change. Wait for the owner to agree before you start, so the work fits the plan. The design of the finished app is in the [target map](map/target.md). The [repository guide](CONTEXT.md) shows which folder holds each part and how code and tests are laid out.
+Open an issue first and say what you want to change. The design of the finished app is in the [target map](map/target.md). The [repository guide](CONTEXT.md) shows which folder holds each part and how code and tests are laid out.
 
 ## How work is done here
 
@@ -36,7 +36,7 @@ python -I _tools/test_map.py
 
 - `npm test` runs every part's tests. They start the program on Cloudflare's local runtime on this PC, with made-up data. What they write, and where, is in the [repository guide](CONTEXT.md#code-and-tests).
 - `npm run typecheck` checks the TypeScript.
-- `links.py` checks every relative link in the Markdown files.
+- `links.py` checks the relative links in the Markdown files. The top of [the script](_tools/links.py) says which links and files it covers.
 - `map.py --check` checks that the [generated map](map/README.md) matches the folder contracts.
 - `test_map.py` tests the map tool.
 
@@ -46,12 +46,14 @@ All of them must pass. The same checks run on every pull request, on Linux and W
 
 This repository is public. A change adds none of these, in a file, a commit message, a branch name or a pull request:
 
-- real names, mail addresses, phone numbers, customer data or mail;
+- personal data: real names, mail addresses, phone numbers, customer data or mail;
 - passwords, tokens or other secrets;
-- paths from someone's own computer, or the names of private repositories;
-- code, text or files from another project, unless its licence allows it and the change says where they came from.
+- local machine paths, or the names of private repositories;
+- the names of private tools or bots;
+- internal process notes;
+- code or text copied from another project.
 
-Tests and examples use made-up data. Each statement has one home: say a thing in one file and link to it from the others. The repository guide has the rules for [working across folders](CONTEXT.md#working-across-folders).
+Tests, fixtures, examples and screenshots use made-up data only. Each statement has one home: say a thing in one file and link to it from the others. The repository guide has the rules for [working across folders](CONTEXT.md#working-across-folders).
 
 ## Licence
 
