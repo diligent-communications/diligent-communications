@@ -69,6 +69,43 @@ The limits on the summary and the quote are the target map's proposals. The othe
 
 `person.ts`. As much of a person as a matter needs: `id`, `name` (at most 100 characters) and `confirmed`, `yes` or `no`. The person's page and ways to reach them are added in a later piece.
 
+### Source message
+
+`source-message.ts`. One mail, text or call that came in, as Diligent keeps it. It has no field for a subject, a sender or a body.
+
+- `id`, Diligent's own ID for the message. A [link](#link)'s `message` end is this ID.
+- `kind`: `mail`, `text` or `call`. `account`: this install's ID for the account or phone, never a mail address. `provider_id`: the provider's own ID for the message, and `thread`, its ID for the thread, or empty.
+- `happened_at` and `noticed_at`, both UTC times, and `hints`, at most 50 label IDs from the mail client.
+- `reachable`: `yes`, `gone` or `not_reachable`.
+- `outcome`: empty while the message waits to be sorted, then `no_action`, `linked` or `held`. `reason` is one line of at most 200 characters: needed for `held`, allowed for `no_action`, empty otherwise.
+- `outcome_by`, `outcome_at` and `run`: who recorded the outcome, when, and in which [sort run](#sort-run). All three are empty exactly while the outcome is.
+
+A provider's ID, a thread's and a label's are letters, digits and the marks `_ . : @ + = -`, with no space, so none of them can hold a sentence. The limits here were chosen while building and are proposals. Each is one constant in `source-message.ts`.
+
+### Handover level
+
+`source-message.ts`. How much of a message is handed to an agent that sorts: `full`, the words, or `reference`, only the message's IDs.
+
+### Reading
+
+`source-message.ts`. What one read of a message at its source returns. A `Reader` is the function that makes one.
+
+- `read`, with `words`: the `sender`, the `subject` and the `body`. The words are passed through and never stored.
+- `gone`: the provider no longer has the message.
+- `needs_sign_in`, `not_reachable`, `refused_address`, or `rate_limited` with `wait_seconds`, the wait the provider asked for, or empty when it named none. Each means the message could not be read now, which is never the same as gone.
+
+### Sort run
+
+`sort-run.ts`. `id`, `by` (who owns it), `started_at`, `active_at` (when it was last used), and `ended_at`, `ended` and `ended_by`, all three empty while the run is open. `ended` is `finished`, `stopped` or `timed_out`. `ended_by` is its owner, the person, or `diligent` for a run that timed out.
+
+### Receipt
+
+`sort-run.ts`. What a sort run that has ended gives: the `run`, `complete` (true or false) and `accounts`, one set of counts for each account, each account once. A receipt holds counts only.
+
+- `offered`: the messages handed to the run. Each of them is in exactly one of `no_action`, `linked`, `held`, `gone` and `left_waiting`, so those five add up to `offered`.
+- `not_offered`: the messages that were waiting when the run ended and were never handed to it.
+- `complete` is true exactly when `left_waiting` and `not_offered` are zero for every account.
+
 ### Activity line
 
 `activity.ts`. `at` (a UTC time), `who` (who did it), `operation`, `on` (a kind and an ID such as `agent:4f2a`, or nothing) and `result` (the result's name). It has no field that could hold message content or a secret.
