@@ -162,6 +162,23 @@ test('two records for the same message: one is recorded, the other is told the m
   assert.deepEqual(answers.map((answer) => answer.result).sort(), ['not_in_run', 'recorded']);
   assert.equal((await rows(both, 'SELECT id FROM brief_matters')).length, 1);
   await assertOutcomesMatchHistory(both.database);
+
+  // Two records that make no link, so no index of links stands behind them:
+  // one says no action and is held just before it lands, the other holds the
+  // message. The first is made again and changes nothing. A linked record has
+  // a third thing in its way, the index that keeps a message in force once.
+  const plain = await setUp([mail('survey')]);
+  const [survey] = await begin(plain);
+  const waiting = plain.hold();
+  const noAction = run(plain.held, sorter, 'sort_record', { message: survey!.id, outcome: 'no_action' });
+  await waiting.reached;
+  assert.equal((await run(plain.door, sorter, 'sort_record', { message: survey!.id, outcome: 'held', reason: 'Not sure.' })).result, 'recorded');
+  waiting.release();
+  assert.equal((await noAction).result, 'not_in_run');
+  assert.deepEqual(await rows(plain, 'SELECT outcome, reason FROM sources_messages'), [{ outcome: 'held', reason: 'Not sure.' }]);
+  assert.deepEqual(await rows(plain, 'SELECT what FROM sorting_history'), [{ what: 'held' }]);
+  assert.deepEqual(await rows(plain, 'SELECT outcome FROM sorting_offers'), [{ outcome: 'held' }]);
+  await assertOutcomesMatchHistory(plain.database);
 });
 
 test('a record racing a stop: whichever lands first, nothing is lost and every answer is true', async () => {
