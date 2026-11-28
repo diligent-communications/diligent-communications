@@ -262,7 +262,7 @@ function invalid(about: string): Outcome {
 function receiptWords(receipt: Receipt): string {
   const sum = (field: 'offered' | 'left_waiting' | 'not_offered'): number => receipt.accounts.reduce((total, counts) => total + counts[field], 0);
   const ended = { finished: 'was finished', stopped: 'was stopped', timed_out: 'timed out' }[receipt.run.ended!];
-  return `The sort run ${ended}. It is ${receipt.complete ? 'complete' : 'partial'}: ${sum('offered')} messages were handed to it, ${sum('left_waiting')} of them were left waiting, and ${sum('not_offered')} more were waiting and never handed to it.`;
+  return `The sort run ${ended}. It is ${receipt.complete ? 'complete' : 'partial'}. Messages handed to it: ${sum('offered')}. Of those, left waiting: ${sum('left_waiting')}. Waiting and never handed to it: ${sum('not_offered')}.`;
 }
 
 // What `sort_next` hands over for one message: its IDs, and at the `full`
@@ -379,7 +379,7 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       const held = counts.reduce((sum, account) => sum + account.held, 0);
       return answer(
         'status',
-        `${accounts.length} accounts: ${waiting} messages wait to be sorted and ${held} are held. ${run === null ? 'No sort run is open.' : 'A sort run is open.'}`,
+        `Accounts: ${accounts.length}. Messages waiting to be sorted: ${waiting}. Held: ${held}. ${run === null ? 'No sort run is open.' : 'A sort run is open.'}`,
         { accounts, run: run === null ? null : runOf(run) },
       );
     },
@@ -404,7 +404,7 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       const started: SortRun = { id: newRunId(), by: who, started_at: now.toISOString(), active_at: now.toISOString(), ended_at: null, ended: null, ended_by: null };
       return {
         on: `run:${started.id}`,
-        answer: { result: 'started', description: `A sort run was opened. ${waiting} messages wait to be sorted.`, run: started, waiting },
+        answer: { result: 'started', description: `A sort run was opened. Messages waiting to be sorted: ${waiting}.`, run: started, waiting },
         // The index on open runs refuses a second one, so two callers that
         // start at once open one run between them.
         writes: [{ sql: "INSERT INTO sorting_runs (id, owner, started_at, active_at, seq, open, unread) VALUES (?, ?, ?, ?, 0, 1, '[]')", values: [started.id, who, started.started_at, started.active_at] }],
@@ -421,7 +421,7 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       const unread = JSON.parse(run.unread) as string[];
       const waiting = await waitingMessages(store, BATCH, unread);
       if (waiting.length === 0) {
-        const about = unread.length === 0 ? '' : ` The messages of ${unread.length} accounts could not be read and stay waiting.`;
+        const about = unread.length === 0 ? '' : ` Accounts that could not be read, whose messages stay waiting: ${unread.join(', ')}.`;
         return {
           answer: { result: 'none_left', description: `No message is left for this run to hand over.${about}`, run: run.id, unread_accounts: unread },
           writes: [stillOpen(run), used(run, now)],
@@ -481,11 +481,11 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       }
       writes.push({ sql: 'UPDATE sorting_runs SET active_at = ?, seq = seq + 1, unread = ? WHERE id = ? AND open = 1', values: [when, JSON.stringify(nowUnread), run.id] });
 
-      const also = [gone.length === 0 ? '' : ` ${gone.length} were gone and are recorded as no action.`, left.length === 0 ? '' : ` ${left.length} could not be read and stay waiting.`].join('');
+      const also = [gone.length === 0 ? '' : ` Gone, and recorded as no action: ${gone.length}.`, left.length === 0 ? '' : ` Could not be read, and still waiting: ${left.length}.`].join('');
       return {
         answer: {
           result: 'messages',
-          description: `${handed.length} messages to sort, oldest first, at the handover level ${level}.${also}`,
+          description: `Messages to sort, oldest first, at the handover level ${level}: ${handed.length}.${also}`,
           run: run.id,
           handover_level: level,
           messages: handed,
@@ -674,7 +674,7 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
         held_at: message.outcome_at,
         run: message.run,
       }));
-      const description = found.length > HELD_LIMIT ? `More than ${HELD_LIMIT} messages are held. These are the ${HELD_LIMIT} held longest.` : `${held.length} messages are held.`;
+      const description = found.length > HELD_LIMIT ? `More than ${HELD_LIMIT} messages are held. These are the ${HELD_LIMIT} held longest.` : `Held messages: ${held.length}.`;
       return answer('listed', description, { held });
     },
 

@@ -71,9 +71,9 @@ test('a matter that comes back onto the Brief has waited since it came back, and
     message: ids.landed,
     outcome: 'linked',
     matter: it.brief.matters.deposit,
-    latest_update: 'He asks whether the porch can start a week later.',
-    quote: 'One more thing: can the porch start a week later than we said?',
-    sender: 'Teodor Halvik',
+    latest_update: 'A later mail asks whether the work can start a week later.',
+    quote: 'One more thing: can the fence start a week later than we said?',
+    sender: 'Odalys Ferrant',
   });
   assert.equal(recorded.result, 'recorded');
   assert.deepEqual(money(await it.onScreen.call('brief_list')), [DEPOSIT, LUMBER, WATER]);

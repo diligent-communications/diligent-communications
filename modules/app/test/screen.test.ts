@@ -35,6 +35,7 @@ type ScreenScript = {
   heldLine(message: Record<string, unknown>, agents: Map<string, string> | null): { title: string; reason: string; by: string };
   keepDraft(drafts: Map<string, { value: string; version: number }>, key: string, value: string, version: number): void;
   draftNote(draft: { value: string; version: number } | undefined, version: number): string | null;
+  rebaseDrafts(drafts: Map<string, { value: string; version: number }>, matter: string, from: number, to: number): void;
 };
 
 const publicFolder = path.join(import.meta.dirname, '..', 'public');
@@ -292,6 +293,19 @@ test('what the person is typing is kept across a redraw, and the control says wh
   assert.equal(script.draftNote(drafts.get('m1:title'), 4), 'This matter changed while you were typing. What you typed is kept.');
   assert.equal(script.draftNote(undefined, 4), null);
 
+  // A change the page made itself moves that matter's drafts on with it, so
+  // the control speaks up only for a change made elsewhere: by an agent, or
+  // on another device. A draft that was already behind stays behind.
+  const mine = new Map([
+    ['m1:notes', { value: 'Typing notes', version: 5 }],
+    ['m1:title', { value: 'Begun earlier', version: 4 }],
+    ['m2:notes', { value: 'Another matter', version: 5 }],
+  ]);
+  script.rebaseDrafts(mine, 'm1', 5, 6);
+  assert.deepEqual([...mine.values()].map((draft) => draft.version), [6, 4, 5]);
+  assert.equal(script.draftNote(mine.get('m1:notes'), 6), null);
+  assert.notEqual(script.draftNote(mine.get('m1:title'), 6), null);
+
   // The page's own code: a field's control keeps a draft as it is typed and
   // opens again with it on a redraw, and only Cancel or a save that was made
   // lets it go.
@@ -303,6 +317,7 @@ test('what the person is typing is kept across a redraw, and the control says wh
   const save = source.slice(source.indexOf('async function save(field, value)'), source.indexOf('async function setState('));
   assert.ok(/answer\.result === 'changed_since'\) \{\s+showNotice\('Someone changed this matter first\. What you typed is kept\.'\);/.test(save));
   assert.ok(/\} else \{\s+view\.drafts\.delete\(draftKey\(field\)\);/.test(save));
+  assert.equal(Array.from(source.matchAll(/rebaseDrafts\(view\.drafts, matter\.id, matter\.version, answer\.matter\.version\);/g)).length, 3);
 });
 
 test('a title link takes a tap at least 44 px tall without changing the layout', async () => {

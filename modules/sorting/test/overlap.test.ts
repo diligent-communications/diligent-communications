@@ -202,7 +202,7 @@ test("a record racing the person's edit of the same matter: the person's field i
   const agent = newAgent();
   const made = await run(setup.door, sorter, 'sort_record', inputFor(agent, invoice!));
   const matter = (made.matter as Matter).id;
-  agent.matters.set('lumber', matter);
+  agent.matters.set('stone', matter);
 
   // The agent's record, with a new title, is read and held. The person's edit
   // of the title lands. The record is then made again on the matter as it is.
@@ -228,11 +228,11 @@ test("a record racing the person's edit of the same matter: the person's field i
   const waiting = other.hold();
   const editing = run(other.held, you, 'matter_edit', { matter: target, version: 1, title: 'Edited on the old version' });
   await waiting.reached;
-  assert.equal((await run(other.door, sorter, 'sort_record', { message: b!.id, outcome: 'linked', matter: target, quote: 'A reminder.', sender: 'Pellworth Lumber billing', summary: 'Changed by the sort.' })).result, 'recorded');
+  assert.equal((await run(other.door, sorter, 'sort_record', { message: b!.id, outcome: 'linked', matter: target, quote: 'A reminder.', sender: 'Brannock Stone accounts', summary: 'Changed by the sort.' })).result, 'recorded');
   waiting.release();
   assert.equal((await editing).result, 'changed_since');
   const kept = (await run(other.door, you, 'matter_get', { matter: target })).matter as Matter;
-  assert.deepEqual([kept.title, kept.summary], ['Pellworth Lumber invoice 2093', 'Changed by the sort.']);
+  assert.deepEqual([kept.title, kept.summary], ['Brannock Stone invoice 318', 'Changed by the sort.']);
   await assertOutcomesMatchHistory(setup.database);
 });
 

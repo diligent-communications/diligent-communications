@@ -62,7 +62,9 @@ export function toolOf(operation: Operation): Tool {
     name: operation.name,
     description: `${operation.meaning} ${LEVEL_WORDS[operation.level]} Results: ${Object.keys(operation.results).join(', ')}.`,
     inputSchema: { type: 'object', properties, required, additionalProperties: false },
-    annotations: { readOnlyHint: !operation.changes },
+    // Read-only is said only of a read that writes nothing at all: not of a
+    // change, and not of a read that may cause bookkeeping to be written.
+    annotations: { readOnlyHint: !operation.changes && operation.bookkeeping !== true },
   };
 }
 

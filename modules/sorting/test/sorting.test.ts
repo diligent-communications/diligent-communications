@@ -95,21 +95,21 @@ test('a full sort leaves every message with exactly one outcome, the same record
 
   // Four matters: two mails joined the matter an earlier one made.
   assert.equal(await matterCount(it), 4);
-  const lumber = await page(it, agent.matters.get('lumber')!);
-  assert.equal(lumber.messages.length, 2);
-  assert.equal(lumber.matter.latest_update, 'A reminder came in: it is due this Friday.');
-  assert.equal(lumber.matter.timing, 'by Friday');
-  assert.ok(lumber.history.some((line) => line.who === who && line.what === 'This matter was made.'));
-  assert.ok(lumber.history.some((line) => line.who === who && line.what === 'A sort changed the latest update, timing.'));
+  const stone = await page(it, agent.matters.get('stone')!);
+  assert.equal(stone.messages.length, 2);
+  assert.equal(stone.matter.latest_update, 'A reminder came in: it is due this Friday.');
+  assert.equal(stone.matter.timing, 'by Friday');
+  assert.ok(stone.history.some((line) => line.who === who && line.what === 'This matter was made.'));
+  assert.ok(stone.history.some((line) => line.who === who && line.what === 'A sort changed the latest update, timing.'));
   // A message link made by sorting is in force at once. A proposed person is
   // unconfirmed, and is proposed once however many mails name them.
-  const porch = await page(it, agent.matters.get('porch')!);
-  assert.equal(porch.messages.length, 2);
-  assert.deepEqual(porch.people.map((person) => person.state), ['proposed']);
+  const fence = await page(it, agent.matters.get('fence')!);
+  assert.equal(fence.messages.length, 2);
+  assert.deepEqual(fence.people.map((person) => person.state), ['proposed']);
   assert.equal(agent.answers.get(ids.deposit!)!.person, 'proposed');
   assert.equal(agent.answers.get(ids.sent!)!.person, 'already_on');
-  const named = await it.onScreen.call('person_get', { person: porch.people[0]!.person });
-  assert.deepEqual(named.person, { id: porch.people[0]!.person, name: 'Teodor Halvik', confirmed: 'no' });
+  const named = await it.onScreen.call('person_get', { person: fence.people[0]!.person });
+  assert.deepEqual(named.person, { id: fence.people[0]!.person, name: 'Odalys Ferrant', confirmed: 'no' });
 
   // The same record again with the same request ID: the same answer, and
   // nothing is made twice.
@@ -133,7 +133,7 @@ test('a full sort leaves every message with exactly one outcome, the same record
   assert.equal(whole.includes(MARKER_WORDS), false);
   assert.equal(whole.includes('lanterns'), false);
   assert.equal(whole.includes(bodyOf(mail('invoice'))), false);
-  assert.equal(whole.includes('Attached is invoice 2093 for the cedar decking delivered Tuesday.'), true);
+  assert.equal(whole.includes('Attached is invoice 318 for the flagstone delivered Tuesday.'), true);
 
   // What is recorded: the start, each record and the finish, under the
   // agent, each on what it changed. `sort_next` is a read and leaves no line.
@@ -144,14 +144,14 @@ test('a full sort leaves every message with exactly one outcome, the same record
   assert.equal(activity[0]!.on, `run:${receipt.run.id}`);
   const recordedOn = activity.filter((entry) => entry.operation === 'sort_record').map((entry) => entry.on).reverse();
   assert.deepEqual(recordedOn, [
-    `matter:${agent.matters.get('lumber')}`,
-    `matter:${agent.matters.get('porch')}`,
+    `matter:${agent.matters.get('stone')}`,
+    `matter:${agent.matters.get('fence')}`,
     `message:${ids.survey}`,
-    `matter:${agent.matters.get('lumber')}`,
-    `matter:${agent.matters.get('pickup')}`,
+    `matter:${agent.matters.get('stone')}`,
+    `matter:${agent.matters.get('gala')}`,
     `message:${ids.unclear}`,
-    `matter:${agent.matters.get('water')}`,
-    `matter:${agent.matters.get('porch')}`,
+    `matter:${agent.matters.get('energy')}`,
+    `matter:${agent.matters.get('fence')}`,
   ]);
 });
 
@@ -302,24 +302,24 @@ test('a Read agent cannot start, record, finish or stop; a Prepare agent cannot 
   assert.equal((await it.sorter.call('sort_start')).result, 'started');
   const next = await it.sorter.call('sort_next');
   await recordOne(agent, it.sorter, (next.messages as Handed[])[0]!);
-  const matter = agent.matters.get('lumber')!;
-  const porch = await recordOne(agent, it.sorter, (next.messages as Handed[])[1]!);
+  const matter = agent.matters.get('stone')!;
+  const fence = await recordOne(agent, it.sorter, (next.messages as Handed[])[1]!);
   for (const [operation, input] of [
     ['held_release', { message: ids.invoice }],
     ['settings_set', { handover_level: 'reference' }],
     ['matter_edit', { matter, version: 1, title: 'A title an agent wanted' }],
     ['matter_set_state', { matter, to: 'done' }],
-    ['link_accept_person', { link: porch.person_link }],
-    ['link_remove_person', { link: porch.person_link }],
-    ['link_move_message', { link: porch.link, to: matter }],
+    ['link_accept_person', { link: fence.person_link }],
+    ['link_remove_person', { link: fence.person_link }],
+    ['link_move_message', { link: fence.link, to: matter }],
     ['agent_create', { name: 'another', level: 'prepare' }],
     ['activity_list', {}],
   ] as const) {
     assert.equal((await it.sorter.call(operation, input)).result, 'not_allowed', operation);
   }
   // The proposed person stays unconfirmed: only the person accepts.
-  assert.deepEqual((await page(it, agent.matters.get('porch')!)).people.map((person) => person.state), ['proposed']);
-  assert.equal((await page(it, matter)).matter.title, 'Pellworth Lumber invoice 2093');
+  assert.deepEqual((await page(it, agent.matters.get('fence')!)).people.map((person) => person.state), ['proposed']);
+  assert.equal((await page(it, matter)).matter.title, 'Brannock Stone invoice 318');
 
   // Switched off: refused at once, as slice 1 defines, on the operation's
   // address and on the agent connection. Its open run and its matters stay.
@@ -402,38 +402,38 @@ test('what the person set stays theirs: an agent\'s new title is refused as owne
   const ids = await it.notice([mail('invoice'), mail('reminder')]);
   const agent = newAgent();
   await sortAll(agent, it.sorter, { recordAtMost: 1 });
-  const matter = agent.matters.get('lumber')!;
+  const matter = agent.matters.get('stone')!;
 
   // The person edits the title and the lane.
-  const edited = await it.onScreen.call('matter_edit', { matter, version: 1, title: 'Pay Pellworth for the decking', lane: 'marrow-job' });
+  const edited = await it.onScreen.call('matter_edit', { matter, version: 1, title: 'Pay Brannock for the flagstone', lane: 'ferrant-job' });
   assert.equal(edited.result, 'changed');
 
   // The agent's next record gives a new title and lane, and more besides.
   const before = (await it.activity()).length;
   const answer = await it.sorter.call('sort_record', {
     ...recordFor(agent, mail('reminder'), ids.reminder!),
-    title: 'Pellworth Lumber invoice 2093, reminder',
+    title: 'Brannock Stone invoice 318, reminder',
     lane: 'work',
     kind: 'money',
-    summary: 'Invoice 2093 for the cedar decking. A reminder says it is due Friday.',
+    summary: 'Invoice 318 for the flagstone. A reminder says it is due Friday.',
   });
   assert.equal(answer.result, 'owner_field');
   assert.deepEqual(answer.left, ['title', 'lane']);
   // The description says plainly that the outcome was recorded and what was left.
-  assert.ok(answer.description.startsWith("The message's outcome was recorded: it was linked to the matter \"Pay Pellworth for the decking\"."));
+  assert.ok(answer.description.startsWith("The message's outcome was recorded: it was linked to the matter \"Pay Brannock for the flagstone\"."));
   assert.ok(answer.description.endsWith("These fields are the person's and were left as they were: title, lane."));
 
   // What the person set stays. Everything else of the record landed: the
   // outcome, the link with its quote, and the other sorted fields.
   const now = await page(it, matter);
-  assert.deepEqual([now.matter.title, now.matter.lane], ['Pay Pellworth for the decking', 'marrow-job']);
+  assert.deepEqual([now.matter.title, now.matter.lane], ['Pay Brannock for the flagstone', 'ferrant-job']);
   assert.deepEqual(now.matter.set_by_you, ['title', 'lane']);
-  assert.equal(now.matter.summary, 'Invoice 2093 for the cedar decking. A reminder says it is due Friday.');
+  assert.equal(now.matter.summary, 'Invoice 318 for the flagstone. A reminder says it is due Friday.');
   assert.equal(now.matter.latest_update, 'A reminder came in: it is due this Friday.');
   assert.equal(now.matter.timing, 'by Friday');
   assert.deepEqual(answer.matter, now.matter);
   assert.equal(now.messages.length, 2);
-  assert.equal(now.messages.some((message) => message.message === ids.reminder && message.quote === 'A friendly reminder that invoice 2093 is due this Friday.'), true);
+  assert.equal(now.messages.some((message) => message.message === ids.reminder && message.quote === 'A friendly reminder that invoice 318 is due this Friday.'), true);
   assert.equal((await messages(it)).find((row) => row.id === ids.reminder)!.outcome, 'linked');
   assert.ok(now.history.some((line) => line.what === 'A sort changed the summary, latest update, timing.'));
   assert.equal(now.history.some((line) => line.what.includes('title') && line.who !== 'you'), false);
@@ -446,7 +446,7 @@ test('what the person set stays theirs: an agent\'s new title is refused as owne
   await it.notice([LATER.landed]);
   await it.sorter.call('sort_next');
   const waiting = (await messages(it)).find((row) => row.outcome === null)!;
-  const same = await it.sorter.call('sort_record', { message: waiting.id, outcome: 'linked', matter, title: 'Pay Pellworth for the decking', quote: 'One more thing.', sender: 'Teodor Halvik' });
+  const same = await it.sorter.call('sort_record', { message: waiting.id, outcome: 'linked', matter, title: 'Pay Brannock for the flagstone', quote: 'One more thing.', sender: 'Odalys Ferrant' });
   assert.equal(same.result, 'recorded');
   assert.deepEqual(same.left, []);
   await assertOutcomesMatchHistory(it.database);
@@ -456,11 +456,11 @@ test('an agent may close a matter and one operation by the person reopens it; a 
   const it = await fresh();
   const soon = new Date(Date.now() + 3_600_000);
   const who = `agent:${it.sorterAgent.id}`;
-  // The water bill, and then the mail that says it was paid.
-  const ids = await it.notice([mail('water'), LATER.settled]);
+  // The energy bill, and then the mail that says it was paid.
+  const ids = await it.notice([mail('energy'), LATER.settled]);
   const agent = newAgent();
   await sortAll(agent, it.sorter);
-  const matter = agent.matters.get('water')!;
+  const matter = agent.matters.get('energy')!;
   const closing = agent.answers.get(ids.settled!)!;
   assert.deepEqual([closing.result, closing.closed, closing.reopened], ['recorded', true, false]);
 
@@ -478,10 +478,10 @@ test('an agent may close a matter and one operation by the person reopens it; a 
 
   // A message that happened before the person reopened it cannot close it
   // again. The rest of that record still lands.
-  const older = await it.notice([mail('survey'), mail('carpool')]);
+  const older = await it.notice([mail('survey'), mail('gala')]);
   assert.equal((await it.sorter.call('sort_start')).result, 'started');
   await it.sorter.call('sort_next');
-  const tried = await it.sorter.call('sort_record', { message: older.survey, outcome: 'linked', matter, quote: 'Tell us how we did.', sender: 'Corner Hardware', close: true, latest_update: 'An older mail.' });
+  const tried = await it.sorter.call('sort_record', { message: older.survey, outcome: 'linked', matter, quote: 'Tell us how we did.', sender: 'Tidewell Garden Centre', close: true, latest_update: 'An older mail.' });
   assert.deepEqual([tried.result, tried.closed], ['recorded', false]);
   assert.ok(tried.description.includes('The matter was not closed: it was put back on the Brief after this message happened.'));
   const still = await page(it, matter);
@@ -490,7 +490,7 @@ test('an agent may close a matter and one operation by the person reopens it; a 
   // The person marks it done. A linked message that happened before that
   // does not reopen it.
   assert.equal((await it.atCommandLine.call('matter_set_state', { matter, to: 'done' })).result, 'changed');
-  const earlier = await it.sorter.call('sort_record', { message: older.carpool, outcome: 'linked', matter, quote: 'Pickup moves to 3:15.', sender: 'Carpool group' });
+  const earlier = await it.sorter.call('sort_record', { message: older.gala, outcome: 'linked', matter, quote: 'The gala is on the 14th.', sender: 'Swim club' });
   assert.deepEqual([earlier.result, earlier.reopened], ['recorded', false]);
   assert.equal((await page(it, matter)).matter.state, 'done');
 
@@ -498,7 +498,7 @@ test('an agent may close a matter and one operation by the person reopens it; a 
   // that links it, under its caller.
   const later = await it.notice([LATER.landed, mail('invoice')], soon);
   await it.sorter.call('sort_next');
-  const after = await it.sorter.call('sort_record', { message: later.landed, outcome: 'linked', matter, quote: 'One more thing.', sender: 'Teodor Halvik' });
+  const after = await it.sorter.call('sort_record', { message: later.landed, outcome: 'linked', matter, quote: 'One more thing.', sender: 'Odalys Ferrant' });
   assert.deepEqual([after.result, after.reopened], ['recorded', true]);
   const open = await page(it, matter);
   assert.equal(open.matter.state, 'open');
@@ -508,7 +508,7 @@ test('an agent may close a matter and one operation by the person reopens it; a 
 
   // A dismissed matter is never changed by an agent: nothing of the record lands.
   const dismissed = await page(it, matter);
-  const refused = await it.sorter.call('sort_record', { message: later.invoice, outcome: 'linked', matter, quote: 'Attached is invoice 2093.', sender: 'Pellworth Lumber billing', latest_update: 'A way around.', close: false });
+  const refused = await it.sorter.call('sort_record', { message: later.invoice, outcome: 'linked', matter, quote: 'Attached is invoice 318.', sender: 'Brannock Stone accounts', latest_update: 'A way around.', close: false });
   assert.equal(refused.result, 'matter_dismissed');
   assert.deepEqual(await page(it, matter), dismissed);
   assert.equal((await messages(it)).find((row) => row.id === later.invoice)!.outcome, null);
@@ -648,7 +648,7 @@ test('the handover level is the person\'s setting: at reference only IDs are han
   const handed = first.messages as Handed[];
   assert.equal(handed.length, BATCH);
   assert.deepEqual(Object.keys(handed[0]!), ['id', 'kind', 'account', 'provider_id', 'thread', 'happened_at', 'hints']);
-  assert.deepEqual([handed[0]!.id, handed[0]!.account, handed[0]!.provider_id, handed[0]!.thread], [ids.invoice, WORK, 'pm-work-0001', 'pt-work-lumber']);
+  assert.deepEqual([handed[0]!.id, handed[0]!.account, handed[0]!.provider_id, handed[0]!.thread], [ids.invoice, WORK, 'pm-work-0001', 'pt-work-stone']);
   assert.equal(JSON.stringify(first).includes('lanterns'), false);
   for (const message of handed.slice(0, 4)) {
     await recordOne(agent, it.sorter, message);

@@ -12,10 +12,22 @@ test('the tool list is the operations list: one tool per operation, in the same 
     const expected = [...(operation.request_id ? ['request_id'] : []), ...Object.keys(operation.input)];
     assert.deepEqual(Object.keys(tool.inputSchema.properties), expected, tool.name);
     assert.equal(tool.inputSchema.additionalProperties, false);
-    assert.equal(tool.annotations.readOnlyHint, !operation.changes);
+    assert.equal(tool.annotations.readOnlyHint, !operation.changes && operation.bookkeeping !== true);
     for (const result of Object.keys(operation.results)) {
       assert.ok(tool.description.includes(result), `${tool.name} names ${result}`);
     }
+  }
+});
+
+test('a tool is called read-only only when its operation writes nothing at all', () => {
+  const hint = (name: string) => toolList().find((tool) => tool.name === name)!.annotations.readOnlyHint;
+  // Plain reads.
+  for (const name of ['whoami', 'brief_list', 'matter_get', 'person_get', 'settings_get']) {
+    assert.equal(hint(name), true, name);
+  }
+  // Changes, and the reads of sorting, which may cause its bookkeeping to be written.
+  for (const name of ['matter_edit', 'sort_start', 'sort_record', 'sort_status', 'sort_next', 'sort_receipt', 'held_list']) {
+    assert.equal(hint(name), false, name);
   }
 });
 

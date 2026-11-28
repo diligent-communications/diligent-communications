@@ -204,6 +204,17 @@ export function keepDraft(drafts, key, value, version) {
   drafts.set(key, { value, version: begun === undefined ? version : begun.version });
 }
 
+// After a change this page made itself, the drafts of that matter that were
+// begun on the version the page showed move on to the version the change made.
+// So a control says the matter changed only when someone else changed it.
+export function rebaseDrafts(drafts, matter, from, to) {
+  for (const [key, draft] of drafts) {
+    if (key.startsWith(`${matter}:`) && draft.version === from) {
+      draft.version = to;
+    }
+  }
+}
+
 // What a field's edit says when the matter changed since the draft was begun.
 export function draftNote(draft, version) {
   return draft !== undefined && draft.version !== version ? 'This matter changed while you were typing. What you typed is kept.' : null;
@@ -500,6 +511,7 @@ async function chooseMore(choice) {
     showAnswer(answer);
     return;
   }
+  rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
   await rerender();
   showNotice(words, undoFor(matter, answer, input));
 }
@@ -771,6 +783,7 @@ async function renderMatter(id, params) {
       return;
     } else {
       view.drafts.delete(draftKey(field));
+      rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
     }
     await rerender();
   }
@@ -781,6 +794,7 @@ async function renderMatter(id, params) {
       showAnswer(answer);
       return;
     }
+    rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
     await rerender();
   }
 
