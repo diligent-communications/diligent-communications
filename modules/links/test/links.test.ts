@@ -86,16 +86,27 @@ test('a move to where the message already is, to no matter, or of no message lin
 });
 
 test('the same message moved twice at once is moved once, and is in force on one matter only', async () => {
+  // Three moves of one message, to three matters, sent together. Which one
+  // lands first is chance, so nothing here, and nothing in a later test,
+  // supposes which.
   const link = it.brief.messages.pickup![0]!;
-  const answers = await Promise.all([
-    it.onScreen.call('link_move_message', { link, to: it.brief.matters.lumber }),
-    it.onScreen.call('link_move_message', { link, to: it.brief.matters.water }),
-    it.onScreen.call('link_move_message', { link, to: it.brief.matters.sealant }),
-  ]);
+  const targets = ['lumber', 'water', 'sealant'].map((label) => it.brief.matters[label]!);
+  const rowsBefore = await linkRows();
+  const answers = await Promise.all(targets.map((to) => it.onScreen.call('link_move_message', { link, to })));
+  // Exactly one move lands. The other two are told someone changed it first.
   assert.deepEqual(answers.map((answer) => answer.result).sort(), ['changed_since', 'changed_since', 'moved']);
-  const message = (await linkRows()).find((row) => row.id === link)!.message;
-  const inForce = (await linkRows()).filter((row) => row.message === message && row.state !== 'removed');
+  const landed = answers.find((answer) => answer.result === 'moved')!;
+  // The message is in force on exactly one matter: the one the move that
+  // landed named, which is one of the three.
+  const rowsAfter = await linkRows();
+  const message = rowsAfter.find((row) => row.id === link)!.message;
+  const inForce = rowsAfter.filter((row) => row.message === message && row.state !== 'removed');
   assert.equal(inForce.length, 1);
+  assert.ok(targets.includes(inForce[0]!.matter));
+  assert.deepEqual([inForce[0]!.id, inForce[0]!.matter], [landed.link, landed.to]);
+  // One link was made, and the old one is kept, marked removed.
+  assert.equal(rowsAfter.length, rowsBefore.length + 1);
+  assert.equal(rowsAfter.find((row) => row.id === link)!.state, 'removed');
   // A stale page that moves the old link again is told someone changed it first.
   assert.equal((await it.onScreen.call('link_move_message', { link, to: it.brief.matters.pickup })).result, 'changed_since');
 });
@@ -117,10 +128,6 @@ test('a person an agent proposed shows as unconfirmed until accepted, and accept
 test('removing a person works, leaves a history line, and deletes nothing', async () => {
   const [, second] = it.brief.personLinks.inspection!;
   const rowsBefore = await linkRows();
-  // An earlier test here moves one message three ways at once, and which
-  // move wins is chance. So this counts the water bill's messages before, and
-  // does not suppose a number.
-  const waterBefore = (await page('water')).messages.length;
   const removed = await it.atCommandLine.call('link_remove_person', { link: second });
   assert.equal(removed.result, 'removed');
   const after = await page('inspection');
@@ -134,9 +141,13 @@ test('removing a person works, leaves a history line, and deletes nothing', asyn
   // A removed person cannot be accepted from a stale page.
   assert.equal((await it.onScreen.call('link_accept_person', { link: second })).result, 'changed_since');
   assert.equal((await it.onScreen.call('link_accept_person', { link: 'nosuchlink' })).result, 'unknown_link');
-  // A message link is not a person link.
+  // A message link is not a person link, and the refused call changes
+  // nothing: every link is as it was just before it. An earlier test here
+  // moves one message three ways at once, so how many messages a matter holds
+  // by now is chance, and this supposes no number.
+  const justBefore = await linkRows();
   assert.equal((await it.onScreen.call('link_remove_person', { link: it.brief.messages.water![0] })).result, 'unknown_link');
-  assert.equal((await page('water')).messages.length, waterBefore);
+  assert.deepEqual(await linkRows(), justBefore);
 });
 
 test('accepting and removing one person at once never write over each other', async () => {
