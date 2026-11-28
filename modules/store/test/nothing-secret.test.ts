@@ -135,7 +135,13 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'links',
     'operations_requests',
     'people',
+    'sorting_freshness',
+    'sorting_history',
+    'sorting_offers',
+    'sorting_runs',
+    'sources_messages',
     'store_guard',
+    'store_settings',
     'store_upgrades',
   ]);
   // The guard table never holds a row.

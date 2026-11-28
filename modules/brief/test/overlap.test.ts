@@ -14,6 +14,7 @@ import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { openDoor } from '../../operations/src/door.ts';
 import type { Door } from '../../operations/src/door.ts';
+import { noReaderYet } from '../../sources/src/sources.ts';
 import { openStore } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
 import { loadMadeUpBrief } from './helpers/made-up.ts';
@@ -43,7 +44,7 @@ async function setUp(): Promise<Setup> {
   installs.push(install);
   const database = await install.database();
   const store = await openStore(database as unknown as D1Database, PART_TABLES);
-  const work = partsWork(store, openAccess({ store, setupCode: madeUp('setup-code') }));
+  const work = partsWork(store, openAccess({ store, setupCode: madeUp('setup-code') }), noReaderYet);
   const brief = await loadMadeUpBrief(database, 'diligent');
 
   let waiting: { arrive(): void; gate: Promise<void> } | undefined;

@@ -4,8 +4,10 @@ import { answerAgent } from '../../mcp/src/connection.ts';
 import { toolsCalledIn } from '../../mcp/src/tools.ts';
 import { openDoor, refusal } from '../../operations/src/door.ts';
 import type { Ran } from '../../operations/src/door.ts';
+import { noReaderYet } from '../../sources/src/sources.ts';
 import { openStore } from '../../store/src/store.ts';
 import type { Answer } from '../../../contracts/operation.ts';
+import type { Reader } from '../../../contracts/source-message.ts';
 import { OPERATION_PATH, SESSION_COOKIE, THIS_PC } from './addresses.ts';
 import { BODY_LIMIT, readBody } from './body.ts';
 import { PART_TABLES, partsWork } from './parts.ts';
@@ -82,7 +84,7 @@ async function readInput(request: Request): Promise<unknown> {
   }
 }
 
-async function answer(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+async function answer(request: Request, env: Env, ctx: ExecutionContext, reader: Reader): Promise<Response> {
   const url = new URL(request.url);
   const isAgentConnection = url.pathname === AGENT_CONNECTION_PATH;
   if (!isAgentConnection && !url.pathname.startsWith(OPERATION_PATH)) {
@@ -94,7 +96,7 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext): Promis
 
   const store = await openStore(env.DB, PART_TABLES);
   const access = openAccess({ store, setupCode: env.SETUP_CODE });
-  const door = openDoor({ store, work: partsWork(store, access) });
+  const door = openDoor({ store, work: partsWork(store, access, reader) });
 
   if (isAgentConnection) {
     // The agent connection accepts agent sign-ins only, and a request without
@@ -145,13 +147,23 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext): Promis
   return json(200, ran.answer, ran.session === undefined ? {} : { 'set-cookie': cookieHeader(ran.session, url) });
 }
 
-export default {
-  async fetch(request, env, ctx): Promise<Response> {
-    try {
-      return await answer(request, env, ctx);
-    } catch {
-      // The failure is not logged or returned: it could hold what was sent.
-      return json(503, refusal('unavailable'));
-    }
-  },
-} satisfies ExportedHandler<Env>;
+// The program, built around what reads one message's words at its source.
+// Which reader a running install has is decided here in code, by the entry
+// file its settings name, and by nothing an install can be given: no setting,
+// variable or header chooses it.
+export function program(reader: Reader): ExportedHandler<Env> {
+  return {
+    async fetch(request, env, ctx): Promise<Response> {
+      try {
+        return await answer(request, env, ctx, reader);
+      } catch {
+        // The failure is not logged or returned: it could hold what was sent.
+        return json(503, refusal('unavailable'));
+      }
+    },
+  };
+}
+
+// The real entry. Until the part that reaches a mailbox is built, its reader
+// can read nothing.
+export default program(noReaderYet);

@@ -13,6 +13,7 @@ import { openDoor, operationsTables } from '../../operations/src/door.ts';
 import type { Door } from '../../operations/src/door.ts';
 import { partsWork } from '../../host/src/parts.ts';
 import { storeTables } from '../../store/src/activity.ts';
+import { noReaderYet } from '../../sources/src/sources.ts';
 import { openStore } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
 import { accessTables, openAccess } from '../src/access.ts';
@@ -47,7 +48,7 @@ async function setUp(): Promise<Setup> {
   const store = await openStore((await install.database()) as unknown as D1Database, [storeTables, operationsTables, accessTables]);
   const code = madeUp('setup-code');
   const access = openAccess({ store, setupCode: code });
-  const work = partsWork(store, access);
+  const work = partsWork(store, access, noReaderYet);
 
   let waiting: { arrive(): void; gate: Promise<void> } | undefined;
   const gated: Store = {
@@ -98,7 +99,7 @@ async function firstPassword(setup: Setup, password: string): Promise<Caller> {
 function withNewCode(setup: Setup): { door: Door; code: string } {
   const code = madeUp('setup-code');
   const access = openAccess({ store: setup.store, setupCode: code });
-  return { code, door: openDoor({ store: setup.store, work: partsWork(setup.store, access) }) };
+  return { code, door: openDoor({ store: setup.store, work: partsWork(setup.store, access, noReaderYet) }) };
 }
 
 test('a sign-in that was checking the old password while a reset landed starts no session', async () => {
@@ -296,7 +297,7 @@ test('of many tries sent at once, the password is read and checked for only as m
     landOne: (write) => setup.store.landOne(write),
   };
   const access = openAccess({ store: counting, setupCode: setup.code });
-  const door = openDoor({ store: counting, work: partsWork(counting, access) });
+  const door = openDoor({ store: counting, work: partsWork(counting, access, noReaderYet) });
 
   const sent = WRONG_TRIES * 4;
   const answers = await Promise.all(Array.from({ length: sent }, () => door.run(nobody, 'sign_in', { password: madeUp('guess') })));

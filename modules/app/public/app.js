@@ -42,6 +42,14 @@ export const ADVICE = {
   unknown_link: 'Load the matter again to see what it holds now.',
   unknown_person: 'Load the matter again to see who is on it now.',
   same_matter: 'Pick a different matter to move it to.',
+  run_open_elsewhere: 'Wait for that run to end, or stop it from the Brief.',
+  run_ended: 'Start a sort run first.',
+  not_in_run: 'Ask for the next messages to see what this run still has to sort.',
+  owner_field: 'Nothing more is needed. Do not record the message again.',
+  matter_dismissed: 'Record the message on a new matter if it needs you, or as no action if it does not.',
+  too_long: 'Shorten that text and record the message again.',
+  unknown_run: 'Copy the run ID from the sort status.',
+  not_held: 'Load the held list again to see what is held now.',
 };
 
 // The input of one form: each filled field, as the kind the operation takes.
@@ -66,7 +74,7 @@ export function inputOf(fields) {
 // The operations the Brief and a matter's page call that change something.
 // Each takes a request ID, made up once per change and sent again unchanged
 // if the change is tried again.
-export const CHANGES = ['matter_edit', 'matter_set_state', 'link_move_message', 'link_accept_person', 'link_remove_person'];
+export const CHANGES = ['matter_edit', 'matter_set_state', 'link_move_message', 'link_accept_person', 'link_remove_person', 'held_release', 'sort_stop'];
 
 export const KIND_NAMES = { money: 'Money', do: 'Do', reply: 'Reply' };
 export const MAIN_ACTION_NAMES = { reply: 'Reply', schedule: 'Schedule', contact: 'Contact' };
@@ -130,6 +138,75 @@ export function snoozeOnDay(day) {
 
 function whenName(at) {
   return new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+// How a run ended, in words.
+const RUN_ENDS = { finished: 'finished', stopped: 'was stopped', timed_out: 'timed out' };
+
+// The freshness lines at the top of the Brief, from what `sort_status`
+// returned. They say how fresh the Brief is and never round it up: an account
+// that was never completely sorted says so, and a status that could not be
+// loaded says that, never nothing. `agents` are the agents' names, or null.
+export function freshnessLines(status, agents) {
+  if (status.result !== 'status') {
+    return [{ kind: 'unknown', text: 'How fresh the Brief is could not be loaded.' }];
+  }
+  if (status.accounts.length === 0) {
+    return [{ kind: 'none', text: 'No mail is known to this install yet.' }];
+  }
+  const lines = [];
+  const sorted = (account) => {
+    const last = account.last_complete_sort;
+    return last === null ? 'never completely sorted' : `last complete sort ${whenName(last.at)} (${whoName(last.by, agents)})`;
+  };
+  const each = status.accounts.map(sorted);
+  if (each.every((words) => words === each[0])) {
+    // Every account says the same: one line.
+    lines.push({ kind: 'sorted', text: each[0].charAt(0).toUpperCase() + each[0].slice(1) });
+  } else {
+    for (const [index, account] of status.accounts.entries()) {
+      lines.push({ kind: 'sorted', text: `${laneName(account.account)}: ${each[index]}` });
+    }
+  }
+  const waiting = status.accounts.reduce((sum, account) => sum + account.waiting, 0);
+  const held = status.accounts.reduce((sum, account) => sum + account.held, 0);
+  const where = status.accounts.filter((account) => account.waiting > 0).map((account) => `${laneName(account.account)} ${account.waiting}`);
+  lines.push({ kind: 'counts', text: waiting === 0 ? 'Waiting 0' : `Waiting ${waiting}: ${where.join(', ')}`, held });
+  for (const account of status.accounts) {
+    const attempt = account.last_attempt;
+    // A last attempt that left something waiting is said, so a low count
+    // never looks like a finished sort.
+    if (attempt !== null && !attempt.complete && account.waiting > 0) {
+      lines.push({ kind: 'attempt', text: `${laneName(account.account)}: the last sort ${RUN_ENDS[attempt.ended]} ${whenName(attempt.at)} and left mail waiting` });
+    }
+  }
+  if (status.run !== null) {
+    lines.push({ kind: 'run', text: `A sort is running (${whoName(status.run.by, agents)}), since ${whenName(status.run.started_at)}`, run: status.run.id });
+  }
+  return lines;
+}
+
+// One held message as the held list shows it. A held message has no words of
+// its own here: Diligent keeps its IDs and the reason, not its subject.
+export function heldLine(message, agents) {
+  return {
+    title: `${laneName(message.account)} ${message.kind} from ${whenName(message.happened_at)}`,
+    reason: message.reason,
+    by: `Held by ${whoName(message.held_by, agents)}, ${whenName(message.held_at)}`,
+  };
+}
+
+// What the person is typing into a field of a matter's page, kept while the
+// page is redrawn. The key names the matter and the field. Each draft notes
+// the version of the matter it was begun on.
+export function keepDraft(drafts, key, value, version) {
+  const begun = drafts.get(key);
+  drafts.set(key, { value, version: begun === undefined ? version : begun.version });
+}
+
+// What a field's edit says when the matter changed since the draft was begun.
+export function draftNote(draft, version) {
+  return draft !== undefined && draft.version !== version ? 'This matter changed while you were typing. What you typed is kept.' : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -241,7 +318,7 @@ function showAnswer(answer) {
 // ---------------------------------------------------------------------------
 // The Brief.
 
-const view = { lane: '', waiting: false, lanes: [], agents: null };
+const view = { lane: '', waiting: false, lanes: [], agents: null, drafts: new Map() };
 
 function readRoute() {
   const [path, query = ''] = location.hash.replace(/^#/, '').split('?');
@@ -470,6 +547,7 @@ async function renderBrief() {
   }
   view.lanes = answer.lanes;
   renderChips(answer);
+  await renderFreshness();
   const shown = answer.groups.filter((group) => group.count > 0);
   if (shown.length === 0) {
     state.textContent = emptyLine(view.lane, view.waiting);
@@ -486,6 +564,87 @@ async function renderBrief() {
         el('ul', { class: 'lines' }, ...group.matters.map(lineOf)),
       ),
     ),
+  );
+}
+
+// The freshness lines at the top of the Brief: sorting's own numbers, asked
+// for with `sort_status`. Held opens the held list, and a running sort has
+// its Stop.
+async function renderFreshness() {
+  const box = document.querySelector('[data-freshness]');
+  const status = await call('sort_status');
+  const whos = status.result !== 'status' ? [] : [...status.accounts.map((account) => account.last_complete_sort?.by), status.run?.by].filter((who) => typeof who === 'string');
+  view.agents = await agentNamesFor(whos, view.agents, loadAgents);
+  box.replaceChildren(
+    ...freshnessLines(status, view.agents).map((line) => {
+      const row = el('p', { class: `fresh fresh-${line.kind}` }, el('span', { text: line.text }));
+      if (line.kind === 'counts') {
+        row.append(el('span', { class: 'fresh-dot', 'aria-hidden': 'true', text: '\u00b7' }), line.held === 0 ? el('span', { text: 'Held 0' }) : el('a', { class: 'fresh-link', href: '#/held', text: `Held ${line.held}` }));
+      }
+      if (line.kind === 'run') {
+        row.append(el('button', { type: 'button', class: 'button button-quiet fresh-stop', text: 'Stop', onclick: () => void stopRun() }));
+      }
+      return row;
+    }),
+  );
+}
+
+async function stopRun() {
+  const answer = await change('sort_stop', {});
+  if (answer.result === 'receipt') {
+    showNotice(answer.receipt.complete ? 'The sort was stopped. Nothing was left waiting.' : 'The sort was stopped. What it had not sorted still waits.');
+  } else {
+    showAnswer(answer);
+  }
+  await rerender();
+}
+
+// ---------------------------------------------------------------------------
+// The held list: the messages an agent held for the person, each with its
+// reason, and the way to send one back to be sorted.
+
+async function renderHeld() {
+  const state = document.querySelector('[data-held-state]');
+  const list = document.querySelector('[data-held]');
+  const listed = await call('held_list');
+  if (listed.result === 'not_signed_in') {
+    location.hash = '#/settings?signin=1';
+    return;
+  }
+  if (listed.result !== 'listed') {
+    state.textContent = 'The held list could not be loaded.';
+    state.hidden = false;
+    list.replaceChildren(el('button', { type: 'button', class: 'button', text: 'Try again', onclick: () => void rerender() }));
+    return;
+  }
+  view.agents = await agentNamesFor(listed.held.map((message) => message.held_by), view.agents, loadAgents);
+  state.textContent = listed.held.length === 0 ? 'Nothing is held.' : listed.description;
+  state.hidden = false;
+  list.replaceChildren(
+    ...listed.held.map((message) => {
+      const line = heldLine(message, view.agents);
+      return el(
+        'li',
+        { class: 'held' },
+        el('p', { class: 'held-title', text: line.title }),
+        el('blockquote', { text: line.reason }),
+        el('p', { class: 'muted', text: line.by }),
+        el('button', {
+          type: 'button',
+          class: 'button',
+          text: 'Send back to be sorted',
+          onclick: async () => {
+            const answer = await change('held_release', { message: message.id });
+            if (answer.result === 'released') {
+              showNotice('Sent back. It waits to be sorted again.');
+            } else {
+              showAnswer(answer);
+            }
+            await rerender();
+          },
+        }),
+      );
+    }),
   );
 }
 
@@ -527,30 +686,51 @@ export function whoName(who, agents) {
 
 // One field edited in place: its value, and an Edit button that turns it
 // into a control with Save and Cancel.
-function editable({ label, shown, control, save, empty }) {
+//
+// What is typed is kept while the page is redrawn: a redraw finds the draft
+// under `key` and opens the control again with it. Only Cancel, or a save that
+// was made, lets a draft go. When the matter has changed since the draft was
+// begun, the control says so.
+function editable({ label, shown, control, save, empty, key, version }) {
   const value = el('p', { class: shown === '' ? 'field-value muted' : 'field-value', text: shown === '' ? empty : shown });
   const row = el('div', { class: 'field' });
   const edit = el('button', { type: 'button', class: 'button button-quiet field-button', 'aria-label': `Edit ${label.toLowerCase()}`, text: 'Edit' });
   // One row: the label, the value, and Edit at the right.
   row.append(el('span', { class: 'field-label', text: label }), value, edit);
-  edit.addEventListener('click', () => {
+  const open = (draft) => {
     const form = el('form', { class: 'field-edit' });
     const field = control();
     field.setAttribute('aria-label', label);
+    if (draft !== undefined) {
+      field.value = draft.value;
+    }
+    const note = draftNote(draft, version);
     const cancel = el('button', { type: 'button', class: 'button', text: 'Cancel' });
-    form.append(field, el('div', { class: 'field-actions' }, el('button', { type: 'submit', class: 'button button-main', text: 'Save' }), cancel));
+    form.append(
+      note === null ? null : el('p', { class: 'field-note', role: 'status', text: note }),
+      field,
+      el('div', { class: 'field-actions' }, el('button', { type: 'submit', class: 'button button-main', text: 'Save' }), cancel),
+    );
+    field.addEventListener('input', () => keepDraft(view.drafts, key, field.value, version));
     form.addEventListener('submit', (event) => {
       event.preventDefault();
+      keepDraft(view.drafts, key, field.value, version);
       void save(field.value);
     });
-    cancel.addEventListener('click', () => form.replaceWith(value));
-    value.replaceWith(form);
-    edit.hidden = true;
     cancel.addEventListener('click', () => {
+      view.drafts.delete(key);
+      form.replaceWith(value);
       edit.hidden = false;
     });
-    field.focus();
-  });
+    value.replaceWith(form);
+    edit.hidden = true;
+    return field;
+  };
+  edit.addEventListener('click', () => open(undefined).focus());
+  const kept = view.drafts.get(key);
+  if (kept !== undefined) {
+    open(kept);
+  }
   return row;
 }
 
@@ -577,14 +757,20 @@ async function renderMatter(id, params) {
     Promise.all(got.people.map(async (link) => ({ ...link, found: await call('person_get', { person: link.person }) }))),
   ]);
 
-  // Saves one field, and shows the matter as it now is.
+  const draftKey = (field) => `${matter.id}:${field}`;
+
+  // Saves one field, and shows the matter as it now is. What was typed is let
+  // go only when the save was made. If the matter changed first, the page is
+  // shown as it is now with what was typed still in its control.
   async function save(field, value) {
     const answer = await change('matter_edit', { matter: matter.id, version: matter.version, [field]: value });
     if (answer.result === 'changed_since') {
-      showNotice('Someone changed this matter first. This is how it is now.');
+      showNotice('Someone changed this matter first. What you typed is kept.');
     } else if (answer.result !== 'changed' && answer.result !== 'already_so') {
       showAnswer(answer);
       return;
+    } else {
+      view.drafts.delete(draftKey(field));
     }
     await rerender();
   }
@@ -614,6 +800,8 @@ async function renderMatter(id, params) {
 
   const title = editable({
     label: 'Title',
+    key: draftKey('title'),
+    version: matter.version,
     shown: matter.title,
     empty: '',
     control: () => el('input', { type: 'text', value: matter.title, maxlength: 200, required: true }),
@@ -625,6 +813,8 @@ async function renderMatter(id, params) {
 
   const kind = editable({
     label: 'Kind',
+    key: draftKey('kind'),
+    version: matter.version,
     shown: KIND_NAMES[matter.kind],
     empty: '',
     control: () => {
@@ -638,17 +828,22 @@ async function renderMatter(id, params) {
   });
   const lane = editable({
     label: 'Lane',
+    key: draftKey('lane'),
+    version: matter.version,
     shown: laneName(matter.lane),
     empty: '',
     control: () => {
-      const list = el('datalist', { id: 'lanes-in-use' }, ...view.lanes.map((name) => el('option', { value: laneName(name) })));
-      document.body.append(list);
+      // One list of the lanes in use, made anew each time the control opens.
+      document.getElementById('lanes-in-use')?.remove();
+      document.body.append(el('datalist', { id: 'lanes-in-use' }, ...view.lanes.map((name) => el('option', { value: laneName(name) }))));
       return el('input', { type: 'text', value: laneName(matter.lane), list: 'lanes-in-use', maxlength: 40, required: true, autocomplete: 'off' });
     },
     save: (value) => save('lane', laneOf(value)),
   });
   const due = editable({
     label: 'Due',
+    key: draftKey('due'),
+    version: matter.version,
     shown: matter.due === null ? '' : dayName(matter.due),
     empty: 'No due date',
     control: () => el('input', { type: 'date', value: matter.due ?? '' }),
@@ -656,6 +851,8 @@ async function renderMatter(id, params) {
   });
   const notes = editable({
     label: 'Notes',
+    key: draftKey('notes'),
+    version: matter.version,
     shown: matter.notes,
     empty: 'No notes',
     control: () => {
@@ -892,7 +1089,7 @@ async function submit(form) {
 
 async function rerender() {
   const { path, params } = readRoute();
-  const views = { brief: path === '/', matter: path.startsWith('/matter/'), search: path === '/search', settings: path === '/settings' };
+  const views = { brief: path === '/', matter: path.startsWith('/matter/'), search: path === '/search', held: path === '/held', settings: path === '/settings' };
   if (!Object.values(views).some(Boolean)) {
     location.hash = '#/';
     return;
@@ -908,6 +1105,8 @@ async function rerender() {
     await renderMatter(path.slice('/matter/'.length), params);
   } else if (views.search) {
     await renderSearch(params.get('words') ?? '');
+  } else if (views.held) {
+    await renderHeld();
   } else {
     const state = document.querySelector('[data-settings-state]');
     state.textContent = params.get('signin') === '1' ? 'Sign in to see the Brief.' : '';

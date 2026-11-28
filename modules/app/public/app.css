@@ -335,8 +335,83 @@ h3 {
   font-variant-numeric: tabular-nums;
 }
 
+/* The freshness lines: quiet text under the chips, one line each. A line
+   that holds a control is as tall as the control. */
+
+.freshness {
+  margin: var(--base-size-8) 0 0;
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-sm);
+}
+
 .freshness:empty {
   display: none;
+}
+
+.fresh {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--base-size-6);
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.fresh-attempt,
+.fresh-unknown {
+  color: var(--fgColor-attention);
+}
+
+.fresh-link,
+.fresh-stop {
+  display: inline-flex;
+  align-items: center;
+  min-width: var(--base-size-44);
+  min-height: var(--base-size-44);
+}
+
+.fresh-link {
+  color: var(--fgColor-accent);
+  font-weight: var(--base-text-weight-medium);
+}
+
+/* The held list. */
+
+.held-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.held {
+  padding: var(--base-size-12) 0;
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
+}
+
+.held p {
+  margin: 0;
+}
+
+.held-title {
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.held blockquote {
+  margin: var(--base-size-6) 0 var(--base-size-4);
+  padding-left: var(--base-size-12);
+  border-left: var(--borderWidth-thin) solid var(--borderColor-default);
+}
+
+.held .button {
+  margin-top: var(--base-size-8);
+}
+
+/* What a field's edit says when the matter changed while it was open. */
+
+.field-note {
+  margin: 0;
+  color: var(--fgColor-attention);
+  font-size: var(--base-text-size-sm);
 }
 
 .state-line {

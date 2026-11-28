@@ -2,6 +2,7 @@ import { accessOperations } from '../../access/src/operations.ts';
 import { briefOperations } from '../../brief/src/operations.ts';
 import { linksOperations } from '../../links/src/links.ts';
 import { peopleOperations } from '../../people/src/people.ts';
+import { sortingOperations } from '../../sorting/src/operations.ts';
 import { storeOperations } from '../../store/src/operations.ts';
 import type { Operation } from '../../../contracts/operation.ts';
 
@@ -14,6 +15,7 @@ export const operationList: readonly Operation[] = [
   ...briefOperations,
   ...linksOperations,
   ...peopleOperations,
+  ...sortingOperations,
 ];
 
 export function findOperation(name: string): Operation | undefined {

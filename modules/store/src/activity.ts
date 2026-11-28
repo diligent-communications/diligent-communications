@@ -2,6 +2,7 @@ import { isActivityEntry } from '../../../contracts/activity.ts';
 import type { ActivityEntry } from '../../../contracts/activity.ts';
 import type { Work, Write } from '../../../contracts/operation.ts';
 import { ACTIVITY_LIMIT } from './operations.ts';
+import { SETTINGS_TABLE, settingsWork } from './settings.ts';
 import { GUARD_TABLE } from './store.ts';
 import type { Store, Tables } from './store.ts';
 
@@ -12,6 +13,7 @@ export const storeTables: Tables = {
   steps: [
     'CREATE TABLE activity (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, who TEXT NOT NULL, operation TEXT NOT NULL, on_what TEXT, result TEXT NOT NULL) STRICT',
     GUARD_TABLE,
+    SETTINGS_TABLE,
   ],
 };
 
@@ -46,6 +48,7 @@ export function activityWrites(entries: readonly ActivityEntry[]): Write[] {
 
 export function storeWork(store: Store): Readonly<Record<string, Work>> {
   return {
+    ...settingsWork(store),
     async activity_list({ input }) {
       const limit = typeof input.limit === 'number' ? input.limit : ACTIVITY_LIMIT.default;
       const entries = await store.rows<ActivityEntry>(

@@ -61,7 +61,18 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'links.link_accept_person',
     'links.link_remove_person',
     'people.person_get',
+    'sorting.held_list',
+    'sorting.held_release',
+    'sorting.sort_finish',
+    'sorting.sort_next',
+    'sorting.sort_receipt',
+    'sorting.sort_record',
+    'sorting.sort_start',
+    'sorting.sort_status',
+    'sorting.sort_stop',
     'store.activity_list',
+    'store.settings_get',
+    'store.settings_set',
   ]);
   assert.equal(new Set(operationList.map((operation) => operation.name)).size, operationList.length);
 });
@@ -88,7 +99,23 @@ test('the levels, request IDs and named results are the ones the operations tabl
     link_accept_person: ['you', true, 'accepted already_so unknown_link'],
     link_remove_person: ['you', true, 'already_so removed unknown_link'],
     person_get: ['read', false, 'person unknown_person'],
+    settings_get: ['read', false, 'settings'],
+    settings_set: ['you', true, 'already_so changed'],
+    sort_status: ['read', false, 'status'],
+    sort_start: ['prepare', true, 'nothing_waiting resumed run_open_elsewhere started'],
+    // A read: it takes no request ID, so no answer of it is ever kept.
+    sort_next: ['prepare', false, 'messages none_left run_ended'],
+    sort_record: ['prepare', true, 'matter_dismissed not_in_run owner_field recorded run_ended too_long unknown_matter unknown_person'],
+    sort_finish: ['prepare', true, 'receipt run_ended'],
+    sort_stop: ['prepare', true, 'receipt run_ended'],
+    sort_receipt: ['read', false, 'receipt unknown_run'],
+    held_list: ['read', false, 'listed'],
+    held_release: ['you', true, 'not_held released'],
   });
+  // `sort_next` hands over a message's words and is listed as a read, so the
+  // door keeps no answer of it and writes no line for it.
+  const next = operationList.find((operation) => operation.name === 'sort_next')!;
+  assert.deepEqual([next.changes, next.request_id], [false, false]);
   // The three sign-in operations take no request ID, so no answer of theirs is kept.
   for (const name of ['sign_in', 'sign_out', 'password_set']) {
     assert.equal(operationList.find((operation) => operation.name === name)?.request_id, false);

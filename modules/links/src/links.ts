@@ -87,6 +87,14 @@ export async function linkById(store: Store, id: string): Promise<Link | undefin
   return found;
 }
 
+// A write that changes nothing, and makes the landing clash unless the matter
+// still has exactly `count` links, removed ones included. A part adds it when
+// what it writes rests on the matter's links as it read them. No link is ever
+// deleted, so the count changes exactly when a link is added.
+export function stillLinks(matter: string, count: number): Write {
+  return stillTrue('SELECT 1 WHERE (SELECT COUNT(*) FROM links WHERE matter = ?) = ?', [matter, count]);
+}
+
 // A write that makes the landing clash unless the link is still as it was read.
 function unchanged(link: Link): Write {
   return stillTrue('SELECT 1 FROM links WHERE id = ? AND matter = ? AND state = ?', [link.id, link.matter, link.state]);

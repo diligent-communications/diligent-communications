@@ -81,17 +81,30 @@ export type Install = {
   close(): Promise<void>;
 };
 
+// The test-only entry file that starts the same program with the pretend
+// mail provider as its reader.
+const PRETEND_ENTRY = 'modules/sources/test/helpers/pretend-entry.ts';
+
 // Starts the install from the repository's own settings file, with an empty
 // database. The set-up code always comes from the test, never from a local
 // secrets file. An empty one means "no set-up code".
-export async function startInstall(options: { setupCode?: string } = {}): Promise<Install> {
-  const { createTestHarness } = await import('wrangler');
+//
+// With `pretendMailbox`, the same settings are used with one difference: the
+// entry file is the test-only one, whose reader is the pretend mail provider.
+// That is the only way a pretend mail's words come out of a running install,
+// and it exists for tests alone: a real install starts from the settings file
+// as it is.
+export async function startInstall(options: { setupCode?: string; pretendMailbox?: boolean } = {}): Promise<Install> {
+  const { createTestHarness, experimental_readRawConfig } = await import('wrangler');
   const setupCode = options.setupCode ?? madeUp('setup-code');
-  const settings = (code: string) => ({
-    root: REPOSITORY,
-    workers: [{ configPath: 'wrangler.jsonc', secrets: { SETUP_CODE: code } }],
-  });
-  const server = createTestHarness(settings(setupCode));
+  let settings: (code: string) => { root: string; workers: [Record<string, unknown>] };
+  if (options.pretendMailbox === true) {
+    const { secrets: _secrets, ...own } = experimental_readRawConfig({ config: path.join(REPOSITORY, 'wrangler.jsonc') }).rawConfig;
+    settings = (code) => ({ root: REPOSITORY, workers: [{ config: { ...own, main: PRETEND_ENTRY, vars: { SETUP_CODE: code } } }] });
+  } else {
+    settings = (code) => ({ root: REPOSITORY, workers: [{ configPath: 'wrangler.jsonc', secrets: { SETUP_CODE: code } }] });
+  }
+  const server = createTestHarness(settings(setupCode) as never);
   const { url } = await server.listen();
   const install: Install = {
     origin: url.origin,
@@ -99,7 +112,7 @@ export async function startInstall(options: { setupCode?: string } = {}): Promis
     fetch: (target, init) => fetch(new URL(target, url), init),
     arriveAt: (address, init) => server.fetch(address, init) as unknown as Promise<Response>,
     async changeSetupCode(code) {
-      await server.update(settings(code));
+      await server.update(settings(code) as never);
       install.setupCode = code;
     },
     async database() {

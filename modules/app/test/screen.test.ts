@@ -31,6 +31,10 @@ type ScreenScript = {
   emptyLine(lane: string, waiting: boolean): string;
   personName(found: Record<string, unknown>): string;
   whoName(who: string, agents: Map<string, string> | null): string;
+  freshnessLines(status: Record<string, unknown>, agents: Map<string, string> | null): { kind: string; text: string; held?: number; run?: string }[];
+  heldLine(message: Record<string, unknown>, agents: Map<string, string> | null): { title: string; reason: string; by: string };
+  keepDraft(drafts: Map<string, { value: string; version: number }>, key: string, value: string, version: number): void;
+  draftNote(draft: { value: string; version: number } | undefined, version: number): string | null;
 };
 
 const publicFolder = path.join(import.meta.dirname, '..', 'public');
@@ -223,6 +227,84 @@ test('a name that could not be loaded is not shown as gone', () => {
   assert.equal(script.whoName('you', null), 'You');
 });
 
+test('the freshness lines say how fresh each account is, count held messages apart, and never show a status that could not be loaded as nothing', () => {
+  const agents = new Map([['agent:a1', 'sorter']]);
+  const at = '2026-12-02T14:10:00.000Z';
+  const sorted = { at, by: 'agent:a1', run: 'r1' };
+  const account = (name: string, over: Record<string, unknown> = {}) => ({ account: name, waiting: 0, held: 0, last_complete_sort: sorted, last_attempt: { at, ended: 'finished', complete: true, by: 'agent:a1', run: 'r1' }, ...over });
+  const lines = (accounts: unknown[], run: unknown = null) => script.freshnessLines({ result: 'status', accounts, run }, agents);
+
+  // Every account sorted by the same run: one line, and the counts.
+  const fresh = lines([account('home'), account('work')]);
+  assert.deepEqual(fresh.map((line) => line.kind), ['sorted', 'counts']);
+  assert.match(fresh[0]!.text, /^Last complete sort .+ \(Agent sorter\)$/);
+  assert.deepEqual([fresh[1]!.text, fresh[1]!.held], ['Waiting 0', 0]);
+
+  // Waiting is counted by account, and held is counted apart from it.
+  const waiting = lines([account('home', { waiting: 1 }), account('work', { waiting: 2, held: 1 })]);
+  assert.deepEqual([waiting[1]!.text, waiting[1]!.held], ['Waiting 3: Home 1, Work 2', 1]);
+
+  // Accounts that differ each get a line, and one never completely sorted says so.
+  const mixed = lines([account('home', { last_complete_sort: null, last_attempt: null }), account('work')]);
+  assert.deepEqual(mixed.map((line) => line.kind), ['sorted', 'sorted', 'counts']);
+  assert.equal(mixed[0]!.text, 'Home: never completely sorted');
+  assert.match(mixed[1]!.text, /^Work: last complete sort /);
+  assert.equal(lines([account('home', { last_complete_sort: null })])[0]!.text, 'Never completely sorted');
+
+  // A last attempt that left mail waiting is said, so a partial sort never
+  // reads as a finished one.
+  const partial = lines([account('work', { waiting: 4, last_attempt: { at, ended: 'timed_out', complete: false, by: 'agent:a1', run: 'r2' } })]);
+  assert.deepEqual(partial.map((line) => line.kind), ['sorted', 'counts', 'attempt']);
+  assert.match(partial[2]!.text, /^Work: the last sort timed out .+ and left mail waiting$/);
+  assert.equal(lines([account('work', { last_attempt: { at, ended: 'stopped', complete: false, by: 'you', run: 'r2' } })]).some((line) => line.kind === 'attempt'), false);
+
+  // A running sort is shown, with its run, so it can be stopped.
+  const running = lines([account('work', { waiting: 1 })], { id: 'r3', by: 'agent:a1', started_at: at });
+  assert.deepEqual([running.at(-1)!.kind, running.at(-1)!.run], ['run', 'r3']);
+  assert.match(running.at(-1)!.text, /^A sort is running \(Agent sorter\), since /);
+
+  // No mail yet, and a status that could not be loaded, each say so.
+  assert.deepEqual(lines([]), [{ kind: 'none', text: 'No mail is known to this install yet.' }]);
+  for (const result of ['unavailable', 'not_allowed']) {
+    assert.deepEqual(script.freshnessLines({ result }, agents), [{ kind: 'unknown', text: 'How fresh the Brief is could not be loaded.' }]);
+  }
+});
+
+test('a held message is shown by its account, its time, its reason and who held it', () => {
+  const agents = new Map([['agent:a1', 'sorter']]);
+  const line = script.heldLine({ account: 'work', kind: 'mail', happened_at: '2026-12-02T14:10:00.000Z', reason: 'It does not say which job.', held_by: 'agent:a1', held_at: '2026-12-02T15:00:00.000Z' }, agents);
+  assert.match(line.title, /^Work mail from /);
+  assert.equal(line.reason, 'It does not say which job.');
+  assert.match(line.by, /^Held by Agent sorter, /);
+});
+
+test('what the person is typing is kept across a redraw, and the control says when the matter changed underneath', async () => {
+  const drafts = new Map<string, { value: string; version: number }>();
+  script.keepDraft(drafts, 'm1:title', 'A title half ty', 3);
+  script.keepDraft(drafts, 'm1:title', 'A title half typed', 3);
+  assert.deepEqual(drafts.get('m1:title'), { value: 'A title half typed', version: 3 });
+  // The matter is still at the version the draft was begun on: nothing to say.
+  assert.equal(script.draftNote(drafts.get('m1:title'), 3), null);
+  // The page was redrawn on a newer version. The draft keeps the version it
+  // was begun on, however much more is typed, so the control says so.
+  script.keepDraft(drafts, 'm1:title', 'A title half typed, and more', 4);
+  assert.deepEqual(drafts.get('m1:title'), { value: 'A title half typed, and more', version: 3 });
+  assert.equal(script.draftNote(drafts.get('m1:title'), 4), 'This matter changed while you were typing. What you typed is kept.');
+  assert.equal(script.draftNote(undefined, 4), null);
+
+  // The page's own code: a field's control keeps a draft as it is typed and
+  // opens again with it on a redraw, and only Cancel or a save that was made
+  // lets it go.
+  const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
+  const editable = source.slice(source.indexOf('function editable('), source.indexOf('async function renderMatter('));
+  assert.ok(editable.includes("field.addEventListener('input', () => keepDraft(view.drafts, key, field.value, version));"));
+  assert.ok(editable.includes('const kept = view.drafts.get(key);') && editable.includes('open(kept);'));
+  assert.equal(Array.from(source.matchAll(/view\.drafts\.delete\(/g)).length, 2);
+  const save = source.slice(source.indexOf('async function save(field, value)'), source.indexOf('async function setState('));
+  assert.ok(/answer\.result === 'changed_since'\) \{\s+showNotice\('Someone changed this matter first\. What you typed is kept\.'\);/.test(save));
+  assert.ok(/\} else \{\s+view\.drafts\.delete\(draftKey\(field\)\);/.test(save));
+});
+
 test('a title link takes a tap at least 44 px tall without changing the layout', async () => {
   const css = await readFile(path.join(publicFolder, 'app.css'), 'utf8');
   const rule = css.slice(css.indexOf('.line-title::after {'), css.indexOf('}', css.indexOf('.line-title::after {')));
@@ -302,6 +384,14 @@ test('the advice beside a result is the screen\'s own, and every result that ref
     'unknown_link',
     'unknown_person',
     'same_matter',
+    'run_open_elsewhere',
+    'run_ended',
+    'not_in_run',
+    'owner_field',
+    'matter_dismissed',
+    'too_long',
+    'unknown_run',
+    'not_held',
   ];
   for (const result of needsAdvice) {
     assert.ok(script.ADVICE[result], `${result} has advice`);

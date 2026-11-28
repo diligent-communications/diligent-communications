@@ -7,13 +7,17 @@ import { briefTables, briefWork } from '../../brief/src/brief.ts';
 import { linksTables, linksWork } from '../../links/src/links.ts';
 import { operationsTables } from '../../operations/src/door.ts';
 import { peopleTables, peopleWork } from '../../people/src/people.ts';
+import { sortingTables, sortingWork } from '../../sorting/src/sorting.ts';
+import { sourcesTables } from '../../sources/src/sources.ts';
 import { storeTables, storeWork } from '../../store/src/activity.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 import type { Work } from '../../../contracts/operation.ts';
+import type { Reader } from '../../../contracts/source-message.ts';
 
-export const PART_TABLES: readonly Tables[] = [storeTables, operationsTables, accessTables, briefTables, linksTables, peopleTables];
+export const PART_TABLES: readonly Tables[] = [storeTables, operationsTables, accessTables, briefTables, linksTables, peopleTables, sourcesTables, sortingTables];
 
-// The work of every listed operation, with access's own as given.
-export function partsWork(store: Store, access: Access): Readonly<Record<string, Work>> {
-  return { ...access.work, ...storeWork(store), ...briefWork(store), ...linksWork(store), ...peopleWork(store) };
+// The work of every listed operation, with access's own as given. `reader`
+// is what reads one message's words at its source, for sorting.
+export function partsWork(store: Store, access: Access, reader: Reader): Readonly<Record<string, Work>> {
+  return { ...access.work, ...storeWork(store), ...briefWork(store), ...linksWork(store), ...peopleWork(store), ...sortingWork(store, reader) };
 }

@@ -1,8 +1,14 @@
-// Starts a local install with the made-up Brief, to look at the screen in a
-// browser. It is not a test and not part of the program: run it from the
-// repository root with
+// Starts a local install with the made-up Brief and a sorted pretend mailbox,
+// to look at the screen in a browser. It is not a test and not part of the
+// program: run it from the repository root with
 //
 //   node modules/app/test/look.ts
+//
+// It loads the made-up matters, then notices the pretend mail and has a
+// pretend agent sort it through the agent connection, as a real agent would:
+// so the Brief shows its freshness lines, one message is held, and some
+// matters were made by an agent. One more mail arrives after the sort and
+// waits. No model is called: each pretend mail says how it is to be sorted.
 //
 // It makes a new random password each run and prints it with the address.
 // The install answers on this PC's own address only. Its database lives in
@@ -12,11 +18,16 @@
 // hour, so a forgotten one does not keep running.
 import { THIS_PC } from '../../host/src/addresses.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
-import { screen } from '../../host/test/helpers/ways.ts';
+import { agentConnection, screen } from '../../host/test/helpers/ways.ts';
 import type { Agent } from '../../../contracts/agent.ts';
 import { loadMadeUpBrief } from '../../brief/test/helpers/made-up.ts';
+import { newAgent, sortAll } from '../../sorting/test/helpers/pretend-agent.ts';
+import { loadMails } from '../../sources/test/helpers/pretend-mailbox.ts';
+import { LATER, MAILS } from '../../sources/test/helpers/pretend-mails.ts';
 
-const install = await startInstall();
+// The entry file is the test-only one, whose reader is the pretend mail
+// provider. A real install starts from the settings file as it is.
+const install = await startInstall({ pretendMailbox: true });
 let stopping = false;
 
 async function stop(code: number): Promise<never> {
@@ -45,7 +56,20 @@ try {
   const person = screen(install);
   await person.call('password_set', { code: install.setupCode, password });
   const made = await person.call('agent_create', { name: 'sorter', level: 'prepare' });
-  await loadMadeUpBrief(await install.database(), `agent:${(made.agent as Agent).id}`);
+  const database = await install.database();
+  await loadMadeUpBrief(database, `agent:${(made.agent as Agent).id}`);
+
+  // The pretend mailbox, sorted by the pretend agent on the agent connection.
+  await loadMails(database, MAILS);
+  const connection = await agentConnection(install, String(made.token));
+  try {
+    await sortAll(newAgent(), connection);
+  } finally {
+    await connection.close();
+  }
+  // One more mail arrives after the sort, and waits.
+  await loadMails(database, [LATER.landed]);
+
   process.stdout.write(`The made-up Brief is at ${install.origin}/\nSign in with this password, made for this run only:\n${password}\nStop with Ctrl+C.\n`);
 } catch (error) {
   process.stderr.write(`${error instanceof Error ? error.message : 'The install did not start.'}\n`);

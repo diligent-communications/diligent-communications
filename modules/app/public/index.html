@@ -25,8 +25,8 @@
           <span data-lanes></span>
           <button type="button" class="chip chip-waiting" data-waiting aria-pressed="false">Waiting <span class="count" data-waiting-count></span></button>
         </div>
-        <!-- The freshness lines come from sorting in a later slice. Their place is kept here, empty. -->
-        <div class="freshness" data-freshness></div>
+        <!-- The freshness lines: how fresh the sorting is, from sort_status. -->
+        <div class="freshness" data-freshness role="status" aria-label="How fresh the Brief is"></div>
         <p class="state-line" data-brief-state role="status" hidden></p>
         <button type="button" class="button" data-retry hidden>Try again</button>
         <div data-groups></div>
@@ -52,6 +52,17 @@
         </form>
         <p class="state-line" data-search-state role="status" hidden></p>
         <ul class="found" data-found></ul>
+      </section>
+
+      <section data-view="held" aria-label="Held messages" hidden>
+        <a class="back" href="#/">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          The Brief
+        </a>
+        <h1>Held</h1>
+        <p class="muted">Messages an agent could not place. Each has its reason. Sending one back lets it be sorted again.</p>
+        <p class="state-line" data-held-state role="status" hidden></p>
+        <ul class="held-list" data-held></ul>
       </section>
 
       <section data-view="settings" aria-label="Settings" hidden>
@@ -137,6 +148,130 @@
               </select>
             </label>
             <button type="submit">Change the agent</button>
+            <output></output>
+          </form>
+        </section>
+
+        <section aria-labelledby="sorting">
+          <h2 id="sorting">Sorting</h2>
+          <p class="muted">An agent does these through its own connection. They are here because every operation can be called from the screen.</p>
+
+          <form data-operation="settings_get">
+            <h3>The settings</h3>
+            <button type="submit">Show</button>
+            <output></output>
+          </form>
+
+          <form data-operation="settings_set" data-request-id>
+            <h3>What an agent is handed</h3>
+            <label>Handover level
+              <select name="handover_level">
+                <option value="">leave as it is</option>
+                <option value="full">full: the words of each message</option>
+                <option value="reference">reference: only its IDs</option>
+              </select>
+            </label>
+            <button type="submit">Change the setting</button>
+            <output></output>
+          </form>
+
+          <form data-operation="sort_status">
+            <h3>How fresh the sorting is</h3>
+            <button type="submit">Ask</button>
+            <output></output>
+          </form>
+
+          <form data-operation="sort_start" data-request-id>
+            <h3>Start a sort run</h3>
+            <button type="submit">Start</button>
+            <output></output>
+          </form>
+
+          <form data-operation="sort_next">
+            <h3>The next messages to sort</h3>
+            <button type="submit">Next</button>
+            <output></output>
+          </form>
+
+          <form data-operation="sort_record" data-request-id>
+            <h3>Record one message's outcome</h3>
+            <label>Message ID <input name="message" type="text" autocomplete="off" maxlength="64" required></label>
+            <label>Outcome
+              <select name="outcome" required>
+                <option value="no_action">no_action</option>
+                <option value="linked">linked</option>
+                <option value="held">held</option>
+              </select>
+            </label>
+            <label>Reason, with held or no_action <input name="reason" type="text" autocomplete="off"></label>
+            <label>Matter ID, with linked; empty makes a new matter <input name="matter" type="text" autocomplete="off" maxlength="64"></label>
+            <label>Title <input name="title" type="text" autocomplete="off"></label>
+            <label>Kind
+              <select name="kind">
+                <option value="">leave as it is</option>
+                <option value="money">money</option>
+                <option value="do">do</option>
+                <option value="reply">reply</option>
+              </select>
+            </label>
+            <label>Lane <input name="lane" type="text" autocomplete="off" maxlength="40"></label>
+            <label>Next action <input name="next_action" type="text" autocomplete="off"></label>
+            <label>Who owes it <input name="owed_by" type="text" autocomplete="off"></label>
+            <label>Summary <input name="summary" type="text" autocomplete="off"></label>
+            <label>Latest update <input name="latest_update" type="text" autocomplete="off"></label>
+            <label>Timing <input name="timing" type="text" autocomplete="off"></label>
+            <label>Main action
+              <select name="main_action">
+                <option value="">leave as it is</option>
+                <option value="reply">reply</option>
+                <option value="schedule">schedule</option>
+                <option value="contact">contact</option>
+                <option value="none">none</option>
+              </select>
+            </label>
+            <label>Quote, with linked <input name="quote" type="text" autocomplete="off"></label>
+            <label>Sender's name, with linked <input name="sender" type="text" autocomplete="off"></label>
+            <label>The message shows the matter is finished
+              <select name="close" data-kind="yes_no">
+                <option value="">no</option>
+                <option value="true">yes</option>
+              </select>
+            </label>
+            <label>Person ID to propose <input name="person" type="text" autocomplete="off" maxlength="64"></label>
+            <label>Or a new person's name <input name="person_name" type="text" autocomplete="off"></label>
+            <button type="submit">Record</button>
+            <output></output>
+          </form>
+
+          <form data-operation="sort_finish" data-request-id>
+            <h3>Finish the sort run</h3>
+            <button type="submit">Finish</button>
+            <output></output>
+          </form>
+
+          <form data-operation="sort_stop" data-request-id>
+            <h3>Stop the sort run</h3>
+            <button type="submit">Stop</button>
+            <output></output>
+          </form>
+
+          <form data-operation="sort_receipt">
+            <h3>A run's receipt</h3>
+            <label>Run ID <input name="run" type="text" autocomplete="off" maxlength="64" required></label>
+            <button type="submit">Show</button>
+            <output></output>
+          </form>
+
+          <form data-operation="held_list">
+            <h3>The held messages</h3>
+            <button type="submit">List</button>
+            <output></output>
+          </form>
+
+          <form data-operation="held_release" data-request-id>
+            <h3>Send a held message back to be sorted</h3>
+            <label>Message ID <input name="message" type="text" autocomplete="off" maxlength="64" required></label>
+            <button type="submit">Send back</button>
             <output></output>
           </form>
         </section>

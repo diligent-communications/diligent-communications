@@ -1,5 +1,5 @@
-import { MATTER_KINDS, isDate, isHistoryLine, isLane, isMatter } from '../../../contracts/matter.ts';
-import type { HistoryLine, Matter, MatterKind, MatterState, PersonField } from '../../../contracts/matter.ts';
+import { MAIN_ACTIONS, MATTER_KINDS, isDate, isHistoryLine, isLane, isMatter } from '../../../contracts/matter.ts';
+import type { HistoryLine, MainAction, Matter, MatterKind, MatterState, PersonField } from '../../../contracts/matter.ts';
 import type { Answer, Outcome, Work, Write } from '../../../contracts/operation.ts';
 import { isUtcTime } from '../../../contracts/record-fields.ts';
 import { whoOf } from '../../../contracts/who.ts';
@@ -39,13 +39,19 @@ export const briefTables: Tables = {
     ) STRICT`,
     `CREATE TABLE brief_history (id INTEGER PRIMARY KEY AUTOINCREMENT, matter TEXT NOT NULL, at TEXT NOT NULL, who TEXT NOT NULL, what TEXT NOT NULL CHECK (length(what) BETWEEN 1 AND 300)) STRICT`,
     'CREATE INDEX brief_history_by_matter ON brief_history (matter)',
+    // The time a matter's state is as of: empty until its state first changes.
+    'ALTER TABLE brief_matters ADD COLUMN state_as_of TEXT',
   ],
 };
 
 // The order of the matters within a group of the Brief: the one that has
-// waited longest on top. That is the owner's decision. In this slice a
-// matter has waited since it was made. It is not a ranking.
-const BRIEF_ORDER = 'made_at ASC, id ASC';
+// waited longest on top. That is the owner's decision ("Longest waiting on
+// top"). It is read here as how long the matter has waited on the Brief this
+// time: since it was made, or since it last came back, by a reopen, from
+// Waiting, or from a snooze, which counts from the snooze's own time. A later
+// message on a matter that is already on the Brief does not move it. That
+// reading is not yet the owner's own word. It is not a ranking.
+const BRIEF_ORDER = "CASE WHEN state = 'snoozed' THEN snoozed_until ELSE COALESCE(state_as_of, made_at) END ASC, id ASC";
 // What a search finds: the newest made first.
 const SEARCH_ORDER = 'made_at DESC, id DESC';
 
@@ -332,8 +338,9 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
         writes: [
           stillAt(matter),
           {
-            sql: 'UPDATE brief_matters SET version = ?, state = ?, snoozed_until = ? WHERE id = ? AND version = ?',
-            values: [after.version, to, until, matter.id, matter.version],
+            // The person set this state now, so it is as of now.
+            sql: 'UPDATE brief_matters SET version = ?, state = ?, snoozed_until = ?, state_as_of = ? WHERE id = ? AND version = ?',
+            values: [after.version, to, until, now.toISOString(), matter.id, matter.version],
           },
           historyWrite(matter.id, { at: now.toISOString(), who, what: stateLine(matter.state, to, until) }),
         ],
@@ -370,4 +377,209 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
       return { on, answer: moved, writes: [stillTrue('SELECT 1 FROM brief_matters WHERE id = ?', [target.id]), ...writes] };
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// What a sort writes on a matter. Only sorting calls this, as part of
+// recording a message as linked.
+
+// The fields a sort may write.
+export const SORTED_FIELDS = ['title', 'next_action', 'owed_by', 'summary', 'latest_update', 'timing', 'kind', 'lane', 'main_action'] as const;
+export type SortedField = (typeof SORTED_FIELDS)[number];
+
+const SORTED_NAMES: Record<SortedField, string> = {
+  title: 'title',
+  next_action: 'next action',
+  owed_by: 'who owes it',
+  summary: 'summary',
+  latest_update: 'latest update',
+  timing: 'timing',
+  kind: 'kind',
+  lane: 'lane',
+  main_action: 'main action',
+};
+
+export type Sorted = {
+  // The matter the message is linked to. Left out, a new matter is made.
+  matter: string | undefined;
+  // The sorted fields given. One left out is left as it is.
+  fields: Partial<Record<SortedField, string>>;
+  // Whether the message shows the matter is finished.
+  close: boolean;
+  // When the linked message happened.
+  messageAt: string;
+};
+
+export type SortedMatter =
+  | { found: 'unknown_matter' }
+  // The person dismissed it. A sort never changes it, so there are no writes.
+  | { found: 'dismissed'; matter: Matter }
+  | { found: 'invalid'; about: string }
+  | {
+      found: 'matter';
+      // The matter as it is once the writes land.
+      matter: Matter;
+      made: boolean;
+      // Fields given that the person had set, each left as it was.
+      left: SortedField[];
+      closed: boolean;
+      reopened: boolean;
+      // Why a close that was asked for was not made, or null.
+      notClosed: string | null;
+      writes: Write[];
+    };
+
+function oneOf<T extends string>(choices: readonly T[], value: unknown): value is T {
+  return choices.some((choice) => choice === value);
+}
+
+// The writes for one message linked to a matter: a new matter, or an existing
+// one's sorted fields and, under the two rules below, its state. A field the
+// person set is never overwritten: it is named in `left` and the rest still
+// lands. The writes land only while the matter is at the version read here.
+//
+// The two state changes a sort may make, and no others. A close, to done,
+// from open, waiting or snoozed. And a reopen, from done to open, when the
+// message happened after the time the matter's state is as of. A matter that
+// was put back to open may be closed only by a message later than that. The
+// state a sort sets is as of the message's own time. The state the person
+// sets is as of the moment they set it.
+export async function sortedMatter(store: Store, sorted: Sorted, who: Who, at: Date): Promise<SortedMatter> {
+  const { fields } = sorted;
+  if (fields.kind !== undefined && !oneOf(MATTER_KINDS, fields.kind)) {
+    return { found: 'invalid', about: '`kind` must be money, do or reply.' };
+  }
+  if (fields.main_action !== undefined && !oneOf(MAIN_ACTIONS, fields.main_action)) {
+    return { found: 'invalid', about: '`main_action` must be reply, schedule, contact or none.' };
+  }
+  if (fields.lane !== undefined && !isLane(fields.lane)) {
+    return { found: 'invalid', about: '`lane` must be lowercase letters, digits and dashes.' };
+  }
+  const messageAt = new Date(sorted.messageAt);
+  const when = at.toISOString();
+
+  if (sorted.matter === undefined) {
+    if (fields.title === undefined || fields.kind === undefined || fields.lane === undefined) {
+      return { found: 'invalid', about: 'A new matter needs `title`, `kind` and `lane`.' };
+    }
+    const made: Matter = {
+      id: newMatterId(),
+      version: 1,
+      kind: fields.kind as MatterKind,
+      lane: fields.lane,
+      title: fields.title,
+      next_action: fields.next_action ?? '',
+      owed_by: fields.owed_by ?? '',
+      summary: fields.summary ?? '',
+      latest_update: fields.latest_update ?? '',
+      timing: fields.timing ?? '',
+      state: 'open',
+      snoozed_until: null,
+      main_action: (fields.main_action ?? 'none') as MainAction,
+      notes: '',
+      due: null,
+      set_by_you: [],
+    };
+    if (!isMatter(made)) {
+      return { found: 'invalid', about: 'A field of the matter is not within its rule.' };
+    }
+    const writes = newMatterWrites(made, who, at);
+    if (!sorted.close) {
+      return { found: 'matter', matter: made, made: true, left: [], closed: false, reopened: false, notClosed: null, writes };
+    }
+    const done: Matter = { ...made, version: 2, state: 'done' };
+    writes.push(
+      { sql: "UPDATE brief_matters SET version = 2, state = 'done', state_as_of = ? WHERE id = ? AND version = 1", values: [messageAt.toISOString(), made.id] },
+      historyWrite(made.id, { at: when, who, what: stateLine('open', 'done', null) }),
+    );
+    return { found: 'matter', matter: done, made: true, left: [], closed: true, reopened: false, notClosed: null, writes };
+  }
+
+  const [row] = await store.rows<MatterRow & { state_as_of: string | null; made_at: string }>(
+    `SELECT ${COLUMNS}, state_as_of, made_at FROM brief_matters WHERE id = ?`,
+    sorted.matter,
+  );
+  if (row === undefined) {
+    return { found: 'unknown_matter' };
+  }
+  const { state_as_of: asOf, made_at: madeAt, ...own } = row;
+  const matter = matterOf(own);
+  if (matter.state === 'dismissed') {
+    return { found: 'dismissed', matter };
+  }
+
+  const after: Matter = { ...matter };
+  const changed: SortedField[] = [];
+  const left: SortedField[] = [];
+  for (const field of SORTED_FIELDS) {
+    const value = fields[field];
+    if (value === undefined || matter[field] === value) {
+      continue;
+    }
+    if ((matter.set_by_you as readonly string[]).includes(field)) {
+      // What the person set stays theirs.
+      left.push(field);
+      continue;
+    }
+    (after as Record<SortedField, string>)[field] = value;
+    changed.push(field);
+  }
+
+  let closed = false;
+  let reopened = false;
+  let notClosed: string | null = null;
+  if (sorted.close) {
+    if (matter.state === 'done') {
+      notClosed = 'The matter was already done.';
+    } else if (matter.state === 'open' && asOf !== null && messageAt.getTime() <= new Date(asOf).getTime()) {
+      notClosed = 'The matter was not closed: it was put back on the Brief after this message happened.';
+    } else {
+      after.state = 'done';
+      after.snoozed_until = null;
+      closed = true;
+    }
+  } else if (matter.state === 'done' && messageAt.getTime() > new Date(asOf ?? madeAt).getTime()) {
+    after.state = 'open';
+    reopened = true;
+  }
+
+  if (changed.length === 0 && !closed && !reopened) {
+    // Nothing of the matter's own changes. The link still rests on the matter
+    // being as it was read: not dismissed since.
+    return { found: 'matter', matter, made: false, left, closed, reopened, notClosed, writes: [stillAt(matter)] };
+  }
+  after.version = matter.version + 1;
+  if (!isMatter(after)) {
+    return { found: 'invalid', about: 'A field of the matter is not within its rule.' };
+  }
+  const writes: Write[] = [
+    stillAt(matter),
+    {
+      sql: 'UPDATE brief_matters SET version = ?, kind = ?, lane = ?, title = ?, next_action = ?, owed_by = ?, summary = ?, latest_update = ?, timing = ?, main_action = ?, state = ?, snoozed_until = ?, state_as_of = ? WHERE id = ? AND version = ?',
+      values: [
+        after.version,
+        after.kind,
+        after.lane,
+        after.title,
+        after.next_action,
+        after.owed_by,
+        after.summary,
+        after.latest_update,
+        after.timing,
+        after.main_action,
+        after.state,
+        after.snoozed_until,
+        closed || reopened ? messageAt.toISOString() : asOf,
+        matter.id,
+        matter.version,
+      ],
+    },
+  ];
+  if (changed.length > 0) {
+    writes.push(historyWrite(matter.id, { at: when, who, what: `A sort changed the ${changed.map((field) => SORTED_NAMES[field]).join(', ')}.` }));
+  }
+  if (closed || reopened) {
+    writes.push(historyWrite(matter.id, { at: when, who, what: stateLine(matter.state, after.state, null) }));
+  }
+  return { found: 'matter', matter: after, made: false, left, closed, reopened, notClosed, writes };
 }
