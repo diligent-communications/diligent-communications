@@ -125,7 +125,8 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
             if (kept[0].fingerprint !== fingerprint) {
               return refuse(operation, who, at, refusal('request_id_reused'), seen);
             }
-            // The repeat: the same answer, and nothing is changed or recorded twice.
+            // The repeat: the same answer. The change is not made again and no
+            // line is written for it. That the caller was seen is still noted.
             await store.land(seen);
             return { answer: JSON.parse(kept[0].answer) as Answer };
           }

@@ -58,4 +58,4 @@ Draft. The set-up walk in words and a recipe for each agent come with the slice 
 
 ### Open
 
-- Counted as characters divided by four, this contract with its references and the guide is about 16,000 tokens, above the 8,000-token guide for one read, because it reads the sorting contract whole. The guide by itself is about 3,000.
+- Counted as characters divided by four, this contract with its references and the guide is about 16,500 tokens, above the 8,000-token guide for one read, because it reads the sorting contract whole. The guide by itself is about 3,000.

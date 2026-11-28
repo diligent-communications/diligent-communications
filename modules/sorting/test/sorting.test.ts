@@ -701,8 +701,11 @@ test('a run with no activity for 30 minutes ends as timed out, by Diligent: a Re
   const interrupted = await sortAll(agent, it.sorter, { recordAtMost: 1 });
   const run = (interrupted.started.run as { id: string }).id;
 
-  // 29 minutes without activity: still open.
+  // Time is moved on by moving what is stored back, as if it had all happened
+  // that much earlier: when the mail was noticed, and then the run's own times.
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  await it.database.prepare('UPDATE sources_messages SET noticed_at = ?').bind(minutesAgo(40)).run();
+  // 29 minutes without activity: still open.
   await it.database.prepare('UPDATE sorting_runs SET active_at = ?, floor_at = ? WHERE id = ?').bind(minutesAgo(29), minutesAgo(29), run).run();
   assert.equal((await status(it)).run?.id, run);
 

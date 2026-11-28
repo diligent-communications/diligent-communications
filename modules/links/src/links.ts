@@ -94,11 +94,17 @@ export async function personLinksOfMatter(store: Store, matter: string, limit: n
 }
 
 // A write that changes nothing, and makes the landing clash unless the matter
-// still has exactly `count` person links, removed ones included. A part adds
-// it when what it writes rests on the matter's people as it read them. No
-// link is ever deleted, so the count changes exactly when a person is added.
-export function stillPersonLinks(matter: string, count: number): Write {
-  return stillTrue("SELECT 1 WHERE (SELECT COUNT(*) FROM links WHERE matter = ? AND kind = 'person') = ?", [matter, count]);
+// still has exactly `count` person links, removed ones included, and exactly
+// `inForce` of them not removed. A part adds it when what it writes rests on
+// the matter's people as it read them. No link is ever deleted, so the count
+// changes exactly when a person is added. A removed link never comes back, so
+// with the count as it was, the number in force changes exactly when a person
+// is taken off.
+export function stillPersonLinks(matter: string, count: number, inForce: number): Write {
+  return stillTrue(
+    "SELECT 1 WHERE (SELECT COUNT(*) FROM links WHERE matter = ? AND kind = 'person') = ? AND (SELECT COUNT(*) FROM links WHERE matter = ? AND kind = 'person' AND state <> 'removed') = ?",
+    [matter, count, matter, inForce],
+  );
 }
 
 // A write that makes the landing clash unless the link is still as it was read.

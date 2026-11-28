@@ -12,7 +12,7 @@ import type { Matter } from '../../../contracts/matter.ts';
 import { startBriefInstall } from '../../brief/test/helpers/brief-install.ts';
 import type { BriefInstall } from '../../brief/test/helpers/brief-install.ts';
 import { findOperation } from '../../operations/src/list.ts';
-import { openPage } from './helpers/stand-in-page.ts';
+import { openPage, ownRequest } from './helpers/stand-in-page.ts';
 import type { PageNode, StandInPage } from './helpers/stand-in-page.ts';
 
 const publicFolder = path.join(import.meta.dirname, '..', 'public');
@@ -27,18 +27,15 @@ before(async () => {
     html: await readFile(path.join(publicFolder, 'index.html'), 'utf8'),
     script: pathToFileURL(path.join(publicFolder, 'app.js')),
     hash: `#/matter/${matter}`,
+    // The one install this page may reach.
+    origin: it.install.origin,
     // What a browser adds to a request from the install's own page: its
     // origin and the cookie of the person's session.
-    send: (target, init) =>
-      it.install.fetch(target, {
-        ...init,
-        headers: {
-          ...(init.headers as Record<string, string>),
-          origin: it.install.origin,
-          'sec-fetch-site': 'same-origin',
-          cookie: Array.from(it.onScreen.cookies, ([name, value]) => `${name}=${value}`).join('; '),
-        },
-      }),
+    headers: () => ({
+      origin: it.install.origin,
+      'sec-fetch-site': 'same-origin',
+      cookie: Array.from(it.onScreen.cookies, ([name, value]) => `${name}=${value}`).join('; '),
+    }),
   });
 });
 
@@ -82,6 +79,7 @@ const drawings = (): number => box().replaced;
 async function drawnAfter(before: number): Promise<number> {
   await page.until(() => drawings() > before, 'the matter page to be drawn again');
   assert.deepEqual(page.failures, [], 'nothing the script did failed');
+  assert.deepEqual(page.refused, [], 'every request was for the test install');
   const first = box().children[0];
   assert.ok(first !== undefined && typeof first !== 'string', 'the matter is drawn');
   assert.equal(page.document.querySelector('[data-matter-state]')!.hidden, true);
@@ -178,9 +176,85 @@ for (const field of EDITED) {
   });
 }
 
-test('the stand-in page fails on a selector it cannot read, and holds a control\'s value apart from what it was made with', () => {
+test('the stand-in page fails on a selector it cannot read, and on an empty one, which would match every node', () => {
   assert.throws(() => page.document.querySelector('p:first-child'), /cannot read the selector/);
   assert.throws(() => page.document.querySelector('ul > li'), /cannot read the selector/);
+  for (const empty of ['', '   ']) {
+    assert.throws(() => page.document.querySelector(empty), /empty selector/);
+    assert.throws(() => page.document.querySelectorAll(empty), /empty selector/);
+  }
   assert.equal(page.document.querySelector('[data-view="held"]')!.hidden, true);
   assert.equal(page.document.querySelectorAll('[data-view="settings"] form[data-operation]').length > 10, true);
+});
+
+// These three tests make no request outside the test install. The addresses
+// they name are under `.example`, which no one can register, and the stand-in
+// refuses each before anything is sent: the count of requests sent stays as
+// it was.
+const ELSEWHERE = 'https://elsewhere.example';
+
+test('where a request goes is decided before it is sent: only an address of the test install is let through', () => {
+  const { origin } = it.install;
+  // What the screen's script sends, and what the test's own ways send.
+  assert.equal(ownRequest('/api/whoami', origin).href, `${origin}/api/whoami`);
+  assert.equal(ownRequest(`${origin}/api/whoami`, origin).href, `${origin}/api/whoami`);
+  assert.equal(ownRequest(new URL('/mcp', origin), origin).href, `${origin}/mcp`);
+  assert.equal(ownRequest(new Request(`${origin}/api/whoami`), origin).href, `${origin}/api/whoami`);
+  // Everything else: another host by its address in full, as a URL, or as a
+  // Request; a path that resolves to another host; the same host on another
+  // port or by another scheme; and something that is not an address at all.
+  const port = Number(new URL(origin).port);
+  for (const target of [
+    `${ELSEWHERE}/api/whoami`,
+    new URL(`${ELSEWHERE}/api/whoami`),
+    new Request(`${ELSEWHERE}/api/whoami`, { method: 'POST', body: '{}' }),
+    '//elsewhere.example/api/whoami',
+    '/\\elsewhere.example/api/whoami',
+    '\\\\elsewhere.example/api/whoami',
+    `http://127.0.0.1:${port + 1}/api/whoami`,
+    `https://127.0.0.1:${port}/api/whoami`,
+    `${origin}@elsewhere.example/api/whoami`,
+    'file:///etc/hosts',
+    'data:text/plain,hello',
+    undefined,
+    { url: `${origin}/api/whoami` },
+  ]) {
+    assert.throws(() => ownRequest(target, origin), /refused a request to .*: it sends only to the test install at /, String(target instanceof Request ? target.url : target));
+  }
+});
+
+test('a request for anywhere but the test install is refused before it is sent, whoever makes it, and the page is marked so the test fails', async () => {
+  const sentBefore = page.sent();
+  // As the script would make it, with the person's session to be added: a
+  // path that resolves to another host. And as any code in the test might.
+  for (const target of ['//elsewhere.example/api/whoami', `${ELSEWHERE}/api/whoami`, new Request(`${ELSEWHERE}/api/whoami`)]) {
+    await assert.rejects(fetch(target as Parameters<typeof fetch>[0], { method: 'POST', body: '{}' }), /refused a request to .*elsewhere\.example/);
+  }
+  assert.equal(page.sent(), sentBefore, 'nothing was sent');
+  assert.equal(page.refused.length, 3);
+  assert.ok(page.refused.every((message) => message.includes('elsewhere.example') && message.includes(it.install.origin)));
+  // A test that then waits for the page fails at once, with what was refused.
+  await assert.rejects(page.until(() => false, 'something that never comes'), /refused a request to "\/\/elsewhere\.example\/api\/whoami".*The test was waiting for something that never comes/);
+  // A request to the test install still goes.
+  const answer = await fetch(`${it.install.origin}/api/whoami`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(answer.status, 200);
+  assert.equal(page.sent(), sentBefore + 1);
+  // The refusals were made on purpose: they are taken away so the page stands as it was.
+  page.refused.length = 0;
+});
+
+test('the wait for a held answer has a deadline: when no such call is answered, it fails saying what it waited for, and holds nothing afterwards', async () => {
+  const sentBefore = page.sent();
+  const held = page.hold('matter_edit', 50);
+  await assert.rejects(held.reached, /waited 50 milliseconds for the answer to matter_edit/);
+  assert.equal(page.sent(), sentBefore);
+  // The hold is gone: an edit made now is answered without waiting.
+  const now = (await it.onScreen.call('matter_get', { matter })).matter as Matter;
+  const before = drawings();
+  await row('Notes').row.querySelector('button[aria-label="Edit notes"]')!.fire('click');
+  const { control } = row('Notes');
+  control!.value = `${now.notes} Once more.`.trim();
+  await row('Notes').row.querySelector('form')!.fire('submit');
+  await drawnAfter(before);
+  assert.equal(((await it.onScreen.call('matter_get', { matter })).matter as Matter).notes, `${now.notes} Once more.`.trim());
 });

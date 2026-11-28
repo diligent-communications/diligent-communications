@@ -763,7 +763,7 @@ test('an end whose two counts were read either side of a record is made again, a
   const [one] = await begin(setup);
   // The finish has read what the run was handed. Its read of what still
   // waits is held, and a record lands in between.
-  const reading = setup.holdRead('FROM sources_messages GROUP BY account');
+  const reading = setup.holdRead('GROUP BY account ORDER BY account');
   const finishing = run(setup.heldRead, sorter, 'sort_finish');
   await reading.reached;
   assert.equal((await run(setup.door, sorter, 'sort_record', inputFor(newAgent(), one!))).result, 'recorded');
@@ -1545,4 +1545,78 @@ test('the close of a quiet run takes at most nine queries of a call: three looks
   assert.equal((await status()).run, null);
   assert.equal(asked, 2 + 3 + 2);
   assert.deepEqual((await runs(setup)).map((one) => one.ended), ['timed_out']);
+});
+
+test('a person read as on a matter and taken off before the record lands: the record is made again and says the person was taken off earlier', async () => {
+  // Once with the person named by name, and once by the ID of their record.
+  for (const by of ['name', 'id'] as const) {
+    const setup = await setUp([mail('deposit'), mail('sent')]);
+    const offered = await begin(setup);
+    const [deposit, sent] = ['deposit', 'sent'].map((label) => offered.find((one) => one.id === setup.ids[label])!);
+    const made = await run(setup.door, sorter, 'sort_record', inputFor(newAgent(), deposit!));
+    assert.equal(made.person, 'proposed');
+    const matter = (made.matter as Matter).id;
+    const [on] = await rows<{ id: string; person: string }>(setup, "SELECT id, person FROM links WHERE matter = ? AND kind = 'person'", matter);
+    // A record for the same matter names the same person. It changes no field
+    // of the matter, so the matter's version does not move. It reads the
+    // person as on the matter, and waits just before it lands.
+    const named = by === 'name' ? { person_name: 'Odalys Ferrant' } : { person: on!.person };
+    const landing = setup.hold();
+    const recording = run(setup.held, sorter, 'sort_record', { message: sent!.id, outcome: 'linked', matter, quote: 'A quote.', sender: 'A sender', ...named });
+    await landing.reached;
+    // The person takes them off the matter. The matter has as many person
+    // links as before: the link is kept, marked removed.
+    assert.equal((await run(setup.door, you, 'link_remove_person', { link: on!.id })).result, 'removed');
+    landing.release();
+    const answer = await recording;
+    assert.deepEqual([answer.result, answer.person, answer.person_link], ['recorded', 'removed_earlier', null], by);
+    assert.deepEqual(await rows(setup, "SELECT state FROM links WHERE matter = ? AND kind = 'person'", matter), [{ state: 'removed' }]);
+    assert.equal((await rows(setup, "SELECT id FROM links WHERE matter = ? AND kind = 'message'", matter)).length, 2);
+    await assertOutcomesMatchHistory(setup.database);
+  }
+
+  // Accepted in between, the person is still on the matter, and the record lands as it read.
+  const setup = await setUp([mail('deposit'), mail('sent')]);
+  const offered = await begin(setup);
+  const [deposit, sent] = ['deposit', 'sent'].map((label) => offered.find((one) => one.id === setup.ids[label])!);
+  const made = await run(setup.door, sorter, 'sort_record', inputFor(newAgent(), deposit!));
+  const matter = (made.matter as Matter).id;
+  const landing = setup.hold();
+  const recording = run(setup.held, sorter, 'sort_record', { message: sent!.id, outcome: 'linked', matter, quote: 'A quote.', sender: 'A sender', person_name: 'Odalys Ferrant' });
+  await landing.reached;
+  assert.equal((await run(setup.door, you, 'link_accept_person', { link: String(made.person_link) })).result, 'accepted');
+  landing.release();
+  assert.deepEqual([(await recording).result, (await recording).person], ['recorded', 'already_on']);
+});
+
+test('an account is part of a run\'s end only when it has a message noticed by the end: mail for a new account that is noticed later gets nothing from that end, whenever the end reads it', async () => {
+  for (const noticed of ['before the end counts the accounts', 'after the end counted them, before it lands'] as const) {
+    const setup = await setUp([mail('invoice')]);
+    const start = setup.clock.now.getTime();
+    const at = (minute: number) => new Date(start + minute * 60_000).toISOString();
+    const [only] = await begin(setup);
+    assert.equal((await run(setup.door, sorter, 'sort_record', { message: only!.id, outcome: 'no_action' })).result, 'recorded');
+
+    // Minute 2: a finish begins, and is made to wait: at its count of the
+    // accounts, or just before it lands. Minute 5: the first mail of another
+    // account is noticed. Then the finish goes on.
+    minutes(setup, 2);
+    const waits = noticed === 'before the end counts the accounts' ? setup.holdRead('GROUP BY account ORDER BY account') : setup.hold();
+    const finishing = run(noticed === 'before the end counts the accounts' ? setup.heldRead : setup.held, sorter, 'sort_finish');
+    await waits.reached;
+    minutes(setup, 3);
+    await loadMails(setup.database, [mail('survey')], setup.clock.now);
+    waits.release();
+    const receipt = (await finishing).receipt as Receipt;
+
+    // The run ended at minute 2, complete. The other account's mail was
+    // noticed at minute 5: it is not in the receipt, and the account gets no
+    // attempt and no "last complete sort" from this run, either way round.
+    assert.deepEqual([receipt.run.ended_at, receipt.complete], [at(2), true], noticed);
+    assert.deepEqual(receipt.accounts.map((counts) => counts.account), [WORK], noticed);
+    assert.deepEqual(await rows(setup, 'SELECT account, attempt_complete, complete_at FROM sorting_freshness'), [{ account: WORK, attempt_complete: 1, complete_at: at(2) }], noticed);
+    const status = (await run(setup.door, reader, 'sort_status')).accounts as { account: string; waiting: number; last_complete_sort: unknown; last_attempt: unknown }[];
+    assert.deepEqual(status.find((one) => one.account === 'home'), { account: 'home', waiting: 1, held: 0, last_complete_sort: null, last_attempt: null }, noticed);
+    await assertOutcomesMatchHistory(setup.database);
+  }
 });

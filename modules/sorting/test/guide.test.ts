@@ -65,7 +65,9 @@ test('the sorting guide tells an agent to use only what the level prepare may ca
 });
 
 test('the sorting guide explains every answer a sort can give, and repeats no limit', () => {
-  for (const name of ['sort_start', 'sort_next', 'sort_record', 'sort_finish']) {
+  // Every sorting operation the guide tells an agent to call, the one that
+  // reads a receipt included.
+  for (const name of ['sort_start', 'sort_next', 'sort_record', 'sort_finish', 'sort_stop', 'sort_receipt']) {
     for (const result of Object.keys(findOperation(name)!.results)) {
       assert.ok(guide.includes(`\`${result}\``), `the guide explains ${name}'s ${result}`);
     }
@@ -82,7 +84,11 @@ test('the sorting guide explains every answer a sort can give, and repeats no li
   // It says when a request ID is used again and when a new one is needed.
   const ids = guide.slice(guide.indexOf('## Request IDs'), guide.indexOf('## The loop'));
   assert.ok(ids.includes('with the same `request_id`') && ids.includes('For any call that differs, use a new one'));
-  assert.ok(guide.includes('- `request_id_reused`: you used a `request_id` again with a different input. Make up a new one for this call.'));
+  // A request ID is one call's: of one input, one tool and one sign-in, which
+  // is what the door's fingerprint of a call is made from.
+  assert.ok(guide.includes('- `request_id_reused`: that `request_id` was used before for something else: a different input, a different tool, or under a different sign-in. Send this call with a new one.'));
+  // What to do when a receipt is asked for and there is none.
+  assert.ok(guide.includes('On `unknown_run`, from `sort_receipt`, no run that has ended has the ID you gave.'));
   // What it says of request IDs is what the operations list has: every sorting
   // call an agent makes that changes something takes one, and no read does,
   // `sort_next` included.
@@ -113,6 +119,10 @@ test('the sorting guide explains every answer a sort can give, and repeats no li
   const ended = guide.slice(guide.indexOf('## If your run ends'), guide.indexOf('## The receipt'));
   assert.ok(ended.includes('On `run_ended`, the run you named is over for you.'));
   assert.ok(ended.includes('The [sorting contract](../modules/sorting/CONTEXT.md) says exactly which calls get that answer.'));
+  // A start does not always give a run of the caller's own. The guide says to
+  // name a run only when the answer opens or picks up one of theirs.
+  assert.ok(ended.includes('When that answer opens a run for you, or picks one of yours up, name that run from then on'));
+  assert.equal(/Name the run (it gives you|in its answer) from then on/.test(guide), false);
   // What is kept of a mail is rule 2 of the map's. The guide gives its advice,
   // links to the rule, and does not say it again.
   assert.ok(guide.includes('[rule 2 of the target map](../map/target.md#rules-every-part-keeps)'));
@@ -174,7 +184,15 @@ test('the sorting guide says what to do and predicts no answer: a named result a
     assert.ok(seen.has(word), word);
   }
   // And it has no sentence in the words of a prediction.
-  for (const shape of [/\banswer(s|ed)? `/, /\bwill (answer|be handed|hand|return)\b/, /\bthen the answer is\b/, /\bgets? the answer\b/]) {
+  for (const shape of [/\banswer(s|ed)? `/, /\bwill (answer|be handed|hand|return)\b/, /\bthen the answer is\b/, /\bgets? the answer\b/, /\bIt (hands|gives|returns|shows|tells)\b/]) {
     assert.equal(shape.test(guide), false, String(shape));
   }
+  // No tool is the subject of a sentence about what it hands over, gives,
+  // returns, shows, tells or says: the guide says to make the call and act on
+  // its answer.
+  for (const operation of operationList) {
+    const told = new RegExp(`\`${operation.name}\` (hands|gives|returns|shows|tells|says)\\b`);
+    assert.equal(told.test(guide), false, `the guide says what ${operation.name} does before it is called`);
+  }
+  assert.ok(guide.includes('2. Call `sort_next` with `run`, and act on its answer.'));
 });

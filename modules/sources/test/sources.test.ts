@@ -161,6 +161,9 @@ test('waiting messages come oldest first, an outcome is given only to a message 
     const waitingBy = async (time: Date) => (await countsByAccount(mine, time.toISOString())).reduce((sum, account) => sum + account.waiting, 0);
     const justBefore = new Date(now.getTime() - 1);
     assert.deepEqual([await waitingBy(justBefore), await waitingBy(now)], [0, counted]);
+    // An account with no message noticed by then is not in the answer at all.
+    assert.deepEqual(await countsByAccount(mine, justBefore.toISOString()), []);
+    assert.deepEqual((await countsByAccount(mine, now.toISOString())).map((counts) => counts.account), [HOME, WORK]);
     assert.equal(await mine.land([stillWaiting(0, justBefore.toISOString())]), 'landed');
     assert.equal(await mine.land([stillWaiting(counted, justBefore.toISOString())]), 'clash');
     assert.equal(await mine.land([stillWaiting(counted, now.toISOString())]), 'landed');

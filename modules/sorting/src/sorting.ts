@@ -381,10 +381,11 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
     // the limit is asked for, to know when a matter is over it.
     const links = made ? [] : await personLinksOfMatter(store, matter, PEOPLE_ON_MATTER + 1);
     const full = links.length >= PEOPLE_ON_MATTER;
-    // What is decided here rests on the matter's people as they were read. A
-    // person another record added since changes that, and the record is made
-    // again on the matter as it is then.
-    const guard = made ? [] : [stillPersonLinks(matter, links.length)];
+    // What is decided here rests on the matter's people as they were read:
+    // who is linked, and whose link is in force. A person another record added
+    // since, or one the person took off since, changes that, and the record is
+    // made again on the matter as it is then.
+    const guard = made ? [] : [stillPersonLinks(matter, links.length, links.filter((link) => link.state !== 'removed').length)];
     let same: Link[];
     if (byId !== null) {
       same = links.filter((link) => link.person === byId);

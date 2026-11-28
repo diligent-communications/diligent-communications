@@ -4,10 +4,18 @@
 // listeners, and it answers the few forms of selector the script uses. It has
 // no layout, no focus and no real events. A selector it does not know makes it
 // fail, so it never answers "no such node" for a question it cannot read.
+// It does not apply the browser's own checks on a form, such as refusing to
+// send one whose required field is empty, so what an empty required field
+// does is not covered by a test that uses it.
 //
 // The script runs as it runs in a browser: this sets `document`, `window`,
 // `location` and `fetch` for it, imports it, and the script then draws by
-// itself. Its requests go where the test sends them.
+// itself.
+//
+// While a page is open, every request made through `fetch` in this process
+// goes to the one test install the page was opened for, or is refused before
+// anything is sent. The page's own requests carry the person's session, so
+// this is what keeps that session from leaving the test install.
 
 type Listener = (event: PageEvent) => unknown;
 export type PageEvent = { type: string; target: PageNode; preventDefault(): void };
@@ -17,6 +25,10 @@ const VOID = new Set(['meta', 'link', 'input', 'br', 'hr', 'img']);
 type Compound = { tag: string | null; classes: string[]; attributes: [string, string | null][] };
 
 function compoundOf(text: string): Compound {
+  // A selector with nothing in it would match every node. It is an error.
+  if (text === '') {
+    throw new Error('The stand-in page was given an empty selector.');
+  }
   const compound: Compound = { tag: null, classes: [], attributes: [] };
   let rest = text;
   const tag = /^[a-zA-Z][a-zA-Z0-9-]*/.exec(rest);
@@ -258,19 +270,50 @@ export type StandInPage = {
   // for the thing itself and never for a length of time: if the thing has not
   // come in 60 seconds it fails, saying what it waited for.
   until(check: () => boolean, what: string): Promise<void>;
-  // Makes the answer to the script's next call of `operation` wait.
-  hold(operation: string): { reached: Promise<void>; release(): void };
+  // Makes the answer to the script's next call of `operation` wait. `reached`
+  // settles when that answer has arrived and is waiting. If no such call is
+  // answered within `within` milliseconds, 60 seconds unless given, `reached`
+  // fails, saying what it waited for, and nothing is held any more.
+  hold(operation: string, within?: number): { reached: Promise<void>; release(): void };
   // What the script threw outside any call the test made, such as a redraw that failed.
   failures: unknown[];
+  // Each request that was refused because it was not for the test install.
+  // A test that waits with `until` fails as soon as there is one.
+  refused: string[];
+  // How many requests were sent on to the test install.
+  sent(): number;
   close(): void;
 };
 
 let opened = 0;
 
-// Opens the page: the screen's HTML, with the screen's script run on it. The
-// script's requests are handed to `send`, with the path and what the script
-// built, as a browser would send them to the page's own install.
-export async function openPage(options: { html: string; script: URL; hash: string; send(path: string, init: RequestInit): Promise<Response> }): Promise<StandInPage> {
+// Where a request goes, when it goes to the install at `origin`: the address
+// in full. Anything else is refused here, before a request is made. A request
+// may be a path, as the screen's script sends, an address in full, a URL, or a
+// `Request`. What counts is where it resolves, so a path that resolves to
+// another host, such as one that starts with two slashes, is refused too.
+export function ownRequest(target: unknown, origin: string): URL {
+  const given = typeof target === 'string' ? target : target instanceof URL ? target.href : target instanceof Request ? target.url : null;
+  let url: URL | null = null;
+  if (given !== null) {
+    try {
+      url = new URL(given, origin);
+    } catch {
+      url = null;
+    }
+  }
+  if (url === null || url.origin !== new URL(origin).origin || !['http:', 'https:'].includes(url.protocol)) {
+    throw new Error(`The stand-in page refused a request to ${given === null ? 'something that is not an address' : JSON.stringify(given)}: it sends only to the test install at ${origin}.`);
+  }
+  return url;
+}
+
+// Opens the page: the screen's HTML, with the screen's script run on it,
+// against the test install at `origin`. A request the script makes is a path.
+// It is sent to that install with `headers` added, which is what a browser
+// adds to a request from the install's own page: its origin and the cookie of
+// the person's session.
+export async function openPage(options: { html: string; script: URL; hash: string; origin: string; headers(): Record<string, string> }): Promise<StandInPage> {
   const root = parse(options.html);
   const body = root.querySelector('body')!;
   const document = Object.assign(root, {
@@ -311,12 +354,26 @@ export async function openPage(options: { html: string; script: URL; hash: strin
   const realSetTimeout = globalThis.setTimeout;
   const timers: ReturnType<typeof setTimeout>[] = [];
   const scriptPath = options.script.href;
+  const refused: string[] = [];
+  let sent = 0;
   const pageFetch = (async (target: unknown, init?: RequestInit) => {
-    // Only the page's own requests, which are paths. Anything else is not the script's.
+    // Every request goes to the test install or is refused, before anything
+    // is sent. The script takes a failed request as an install that did not
+    // answer, so a refusal is also noted, for the test to fail on.
+    let url: URL;
+    try {
+      url = ownRequest(target, options.origin);
+    } catch (refusal) {
+      refused.push((refusal as Error).message);
+      throw refusal;
+    }
+    sent += 1;
+    // A request that is not a path is the test's own, to the same install:
+    // it goes as it is, with what the test gave it.
     if (typeof target !== 'string' || !target.startsWith('/')) {
       return realFetch(target as Parameters<typeof fetch>[0], init);
     }
-    const response = await options.send(target, init ?? {});
+    const response = await realFetch(url, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), ...options.headers() } });
     const mine = waiting;
     if (mine !== undefined && target.endsWith(`/${mine.operation}`)) {
       waiting = undefined;
@@ -344,6 +401,9 @@ export async function openPage(options: { html: string; script: URL; hash: strin
   async function until(check: () => boolean, what: string): Promise<void> {
     const started = Date.now();
     while (!check()) {
+      if (refused.length > 0) {
+        throw new Error(`${refused[0]} The test was waiting for ${what}.`);
+      }
       if (failures.length > 0) {
         throw new Error(`The script failed while the test waited for ${what}.`, { cause: failures[0] });
       }
@@ -360,16 +420,33 @@ export async function openPage(options: { html: string; script: URL; hash: strin
   return {
     document,
     failures,
+    refused,
+    sent: () => sent,
     until,
     go(next) {
       location.hash = next;
     },
-    hold(operation) {
+    hold(operation, within = 60_000) {
       let arrive!: () => void;
       let release!: () => void;
-      const reached = new Promise<void>((resolve) => (arrive = resolve));
+      const arrived = new Promise<void>((resolve) => (arrive = resolve));
       const gate = new Promise<void>((resolve) => (release = resolve));
-      waiting = { operation, arrive, gate };
+      const mine = { operation, arrive, gate };
+      waiting = mine;
+      // The wait has a deadline. When it passes, the hold is taken away, so a
+      // later call is not held by a wait that has already failed.
+      const reached = new Promise<void>((resolve, reject) => {
+        const deadline = realSetTimeout(() => {
+          if (waiting === mine) {
+            waiting = undefined;
+          }
+          reject(new Error(`The stand-in page waited ${within} milliseconds for the answer to ${operation}.`));
+        }, within);
+        void arrived.then(() => {
+          clearTimeout(deadline);
+          resolve();
+        });
+      });
       return { reached, release };
     },
     close() {

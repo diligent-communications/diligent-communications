@@ -106,9 +106,10 @@ export async function waitingMessages(store: Store, limit: number, except: reado
 export type AccountCounts = { account: string; waiting: number; held: number };
 
 // For every account that has a message: how many wait and how many are held.
-// With `noticedBy`, a waiting message counts only when it was noticed at or
-// before that time, so a count as of a past moment leaves out mail that
-// arrived after it. One query.
+// With `noticedBy`, only the messages noticed at or before that time are
+// looked at. So a count as of a past moment leaves out mail that arrived
+// after it, and an account whose first message arrived after it is not in
+// the answer at all. One query.
 export async function countsByAccount(store: Store, noticedBy?: string): Promise<AccountCounts[]> {
   if (noticedBy === undefined) {
     return store.rows<AccountCounts>(
@@ -116,7 +117,7 @@ export async function countsByAccount(store: Store, noticedBy?: string): Promise
     );
   }
   return store.rows<AccountCounts>(
-    "SELECT account, COALESCE(SUM(outcome IS NULL AND noticed_at <= ?), 0) AS waiting, COALESCE(SUM(outcome IS 'held'), 0) AS held FROM sources_messages GROUP BY account ORDER BY account",
+    "SELECT account, COALESCE(SUM(outcome IS NULL), 0) AS waiting, COALESCE(SUM(outcome IS 'held'), 0) AS held FROM sources_messages WHERE noticed_at <= ? GROUP BY account ORDER BY account",
     noticedBy,
   );
 }
@@ -178,7 +179,7 @@ export function goneWrites(messages: readonly SourceMessage[], given: Given): Wr
 }
 
 // The writes that send a held message back to be sorted. They land only
-// while it is still held as it was read.
+// while it is still held, with the same time of holding as was read.
 export function releaseWrites(message: SourceMessage): Write[] {
   if (message.outcome !== 'held') {
     throw new TypeError('Only a held message can be sent back to be sorted.');

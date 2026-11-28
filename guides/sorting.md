@@ -24,7 +24,7 @@ Diligent stores what you write in a record, so write no more of a mail than the 
 
 ## What you may do
 
-You need a sign-in at the level `prepare`. `whoami` tells you your level.
+You need a sign-in at the level `prepare`. Call `whoami` to check your level.
 
 With it you may read: `brief_list`, `matter_get`, `matter_search`, `person_get`, `sort_status`, `sort_receipt`, `held_list`, `settings_get`.
 
@@ -51,8 +51,8 @@ Then act on the answer that comes back, as this page says for that answer.
    - `resumed`: your own earlier run was still open, and `run` is that run. Carry on with it.
    - `run_open_elsewhere`: another caller is sorting. One run is open at a time. Stop, and come back later.
    - `nothing_waiting`: there is nothing to sort. You are done.
-2. Call `sort_next` with `run`. It hands you the oldest messages that have no outcome, a few at a time.
-   - `messages`: sort each one in `messages` (step 3), then call `sort_next` again. `gone` and `left` name messages Diligent dealt with itself, or could not read. You cannot record those, and there is nothing for you to do about them.
+2. Call `sort_next` with `run`, and act on its answer.
+   - `messages`: sort each one in `messages` (step 3), then call `sort_next` again. `gone` and `left` name messages Diligent dealt with itself, or could not read. Do not record those: there is nothing for you to do about them.
    - `none_left`: this run has nothing more to hand you. Go to step 4.
    - `run_ended`: see "If your run ends" below.
 3. For each message, decide its outcome and call `sort_record` with `run`.
@@ -64,10 +64,10 @@ To give up a run without sorting the rest, call `sort_stop` with `run`.
 
 ## Reading a message
 
-`sort_next` says in `handover_level` how much it hands you. At either level each message has `id`, which is Diligent's ID for it and the one `sort_record` takes, its `account`, the mail provider's own `provider_id` and `thread`, `happened_at`, and `hints`, the label IDs the mail client gave it.
+In the answer of `sort_next`, `handover_level` is how much you were handed. At either level each message has `id`, which is Diligent's ID for it and the one `sort_record` takes, its `account`, the mail provider's own `provider_id` and `thread`, `happened_at`, and `hints`, the label IDs the mail client gave it.
 
-- `full`: each message also comes with `words`: its `sender`, `subject` and `body`. Read them.
-- `reference`: the IDs are all you get. Diligent makes no request to the mail provider for you. Read the message yourself, through your own connection to the mail provider, by its `provider_id` in that `account`.
+- `full`: each message also has `words`: its `sender`, `subject` and `body`. Read them.
+- `reference`: the IDs are all you were handed. Read the message yourself, through your own connection to the mail provider, by its `provider_id` in that `account`.
 
 If you cannot read a message, do not guess. Hold it, and say that as the reason.
 
@@ -77,11 +77,11 @@ If you cannot read a message, do not guess. Hold it, and say that as the reason.
 
 **`linked`.** The message is about something that needs the person, or about a matter that already exists.
 
-1. Look for the matter first. Call `matter_search` with a few words the matter would hold, such as the other party's name or an invoice number. Look at the `state` of each matter it finds: done and dismissed matters are found too. `matter_get` shows one matter with its messages, the people on it and its history.
+1. Look for the matter first. Call `matter_search` with a few words the matter would hold, such as the other party's name or an invoice number. Look at the `state` of each matter in its answer: done and dismissed matters are found too. To look at one matter, with its messages, the people on it and its history, call `matter_get`.
 2. If the matter exists, give its `id` as `matter`, and give only the fields this message changes. `latest_update` is what this message added.
-3. If it does not, leave `matter` out. A new matter needs `title`, `kind` and `lane`. `kind` is `money`, `do` or `reply`. For `lane`, use one that `brief_list` shows in `lanes` when one fits, and otherwise a short tag of your own.
+3. If it does not, leave `matter` out. A new matter needs `title`, `kind` and `lane`. `kind` is `money`, `do` or `reply`. For `lane`, call `brief_list` and use one of the `lanes` in its answer when one fits, and otherwise a short tag of your own.
 4. Always give `quote`, one line lifted from the message and never the whole of it, and `sender`, the sender's name as the message gave it.
-5. To suggest who the matter is with, give `person_name`, or `person` when you know the ID of that person's record: `matter_get` shows the ID of each person on a matter. The person sees your suggestion as unconfirmed and accepts it or removes it.
+5. To suggest who the matter is with, give `person_name`, or `person` when you know the ID of that person's record, from the people in an answer of `matter_get`. The person sees your suggestion as unconfirmed and accepts it or removes it.
 6. Give `close` as true only when this message shows the matter is finished.
 
 **`held`.** You cannot tell what the message is about, or which matter it belongs to. Give the `reason` in one line. The person sees the held messages and may send one back to be sorted.
@@ -102,7 +102,7 @@ Every message you are handed gets one of the three. When in doubt, hold it.
 Any tool can also give one of these:
 
 - `invalid_input`: the description names what is wrong with what you sent. Correct that and call again. A `request_id` sent with a tool that only reads is one such thing.
-- `request_id_reused`: you used a `request_id` again with a different input. Make up a new one for this call.
+- `request_id_reused`: that `request_id` was used before for something else: a different input, a different tool, or under a different sign-in. Send this call with a new one.
 - `not_allowed`: that tool is the person's, or above your level. Leave it. If it is a tool this page says you may use, your sign-in is not at the level `prepare`: stop, and say so to the person.
 - `unavailable`: do what "Request IDs" above says.
 
@@ -122,7 +122,7 @@ A run ends when you finish it, when you or the person stop it, or by itself when
 
 On `run_ended`, the run you named is over for you. What you recorded stays recorded. The [sorting contract](../modules/sorting/CONTEXT.md) says exactly which calls get that answer.
 
-- To go on sorting, call `sort_start` with a new `request_id` and act on its answer, as in the loop. Name the run it gives you from then on, and use new request IDs for its records.
+- To go on sorting, call `sort_start` with a new `request_id` and act on its answer, as step 1 of the loop says. When that answer opens a run for you, or picks one of yours up, name that run from then on, and use new request IDs for its records.
 - To read the receipt of the run that ended, call `sort_receipt` with that run's ID.
 
 If you were interrupted and do not know whether your run is still open, do the same: call `sort_start` and act on its answer. If you lost a run's ID, call `sort_status` and look at `run`.
@@ -130,6 +130,8 @@ If you were interrupted and do not know whether your run is still open, do the s
 ## The receipt
 
 On `receipt`, from `sort_finish` or `sort_stop`, the run has ended and the answer holds its receipt. To read it again later, call `sort_receipt` with the run's ID, which is the `id` of the `run` that `sort_start` gave you.
+
+On `unknown_run`, from `sort_receipt`, no run that has ended has the ID you gave. Check the ID. A run that is still open has no receipt yet: finish or stop it first.
 
 For each account it counts what the run was `offered`, and how those ended: `no_action`, `linked`, `held`, `gone`, or `left_waiting`. `not_offered` counts messages that were waiting at the end and were never offered to the run. Mail that arrived after the run ended is not in its receipt. `complete` is true only when nothing was left waiting or not offered.
 

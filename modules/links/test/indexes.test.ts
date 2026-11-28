@@ -97,8 +97,10 @@ test('the table itself refuses a second link in force for one person on one matt
 
 test('a write that rests on how many people a matter has lands only while it has that many, and they are read in one query whatever else the matter holds', async () => {
   const count = async (matter: string) => (await database.prepare("SELECT COUNT(*) AS links FROM links WHERE matter = ? AND kind = 'person'").bind(matter).all<{ links: number }>()).results[0]!.links;
-  const lands = async (matter: string, links: number) => {
-    const guard = stillPersonLinks(matter, links);
+  const inForce = async (matter: string) =>
+    (await database.prepare("SELECT COUNT(*) AS links FROM links WHERE matter = ? AND kind = 'person' AND state <> 'removed'").bind(matter).all<{ links: number }>()).results[0]!.links;
+  const lands = async (matter: string, links: number, notRemoved?: number) => {
+    const guard = stillPersonLinks(matter, links, notRemoved ?? (await inForce(matter)));
     try {
       await database.prepare(guard.sql).bind(...guard.values).run();
       return true;
@@ -111,7 +113,12 @@ test('a write that rests on how many people a matter has lands only while it has
   assert.equal(await lands('matter6', now), true);
   assert.equal(await lands('matter6', now + 1), false);
   // A link marked removed is still counted, because no link is ever deleted.
+  // But it is no longer in force: a write that read the person as on the
+  // matter does not land once the person has been taken off.
+  const wasInForce = await inForce('matter6');
   await database.prepare("UPDATE links SET state = 'removed', removed_by = 'you', removed_at = ? WHERE matter = 'matter6'").bind(at).run();
+  assert.equal(await lands('matter6', now, wasInForce), false);
+  assert.equal(await lands('matter6', now, wasInForce - 1), true);
   assert.equal(await lands('matter6', now), true);
   assert.equal(await written(personLink('matter6', 'person1')), true);
   assert.equal(await lands('matter6', now), false);
