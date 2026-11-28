@@ -479,7 +479,10 @@ test('one sort batch of 10, and every call of the sort that follows it, stays un
 });
 
 test("a message's outcome and the line of its history are written in one place only", async () => {
-  const source = await readFile(path.join(REPOSITORY, 'modules', 'sorting', 'src', 'sorting.ts'), 'utf8');
+  // Read with plain line ends, whatever a checkout gave the file.
+  const source = (await readFile(path.join(REPOSITORY, 'modules', 'sorting', 'src', 'sorting.ts'), 'utf8')).replaceAll('
+', '
+');
   const body = source.slice(source.indexOf('export const sortingTables'));
   // Each write sources offers for an outcome is called once, inside the one
   // function that also writes the history line.

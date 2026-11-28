@@ -117,6 +117,10 @@ test('a person an agent proposed shows as unconfirmed until accepted, and accept
 test('removing a person works, leaves a history line, and deletes nothing', async () => {
   const [, second] = it.brief.personLinks.inspection!;
   const rowsBefore = await linkRows();
+  // An earlier test here moves one message three ways at once, and which
+  // move wins is chance. So this counts the water bill's messages before, and
+  // does not suppose a number.
+  const waterBefore = (await page('water')).messages.length;
   const removed = await it.atCommandLine.call('link_remove_person', { link: second });
   assert.equal(removed.result, 'removed');
   const after = await page('inspection');
@@ -132,7 +136,7 @@ test('removing a person works, leaves a history line, and deletes nothing', asyn
   assert.equal((await it.onScreen.call('link_accept_person', { link: 'nosuchlink' })).result, 'unknown_link');
   // A message link is not a person link.
   assert.equal((await it.onScreen.call('link_remove_person', { link: it.brief.messages.water![0] })).result, 'unknown_link');
-  assert.equal((await page('water')).messages.length, 1);
+  assert.equal((await page('water')).messages.length, waterBefore);
 });
 
 test('accepting and removing one person at once never write over each other', async () => {
