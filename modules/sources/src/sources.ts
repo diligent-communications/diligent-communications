@@ -106,10 +106,18 @@ export async function waitingMessages(store: Store, limit: number, except: reado
 export type AccountCounts = { account: string; waiting: number; held: number };
 
 // For every account that has a message: how many wait and how many are held.
-// One query.
-export async function countsByAccount(store: Store): Promise<AccountCounts[]> {
+// With `noticedBy`, a waiting message counts only when it was noticed at or
+// before that time, so a count as of a past moment leaves out mail that
+// arrived after it. One query.
+export async function countsByAccount(store: Store, noticedBy?: string): Promise<AccountCounts[]> {
+  if (noticedBy === undefined) {
+    return store.rows<AccountCounts>(
+      "SELECT account, COALESCE(SUM(outcome IS NULL), 0) AS waiting, COALESCE(SUM(outcome IS 'held'), 0) AS held FROM sources_messages GROUP BY account ORDER BY account",
+    );
+  }
   return store.rows<AccountCounts>(
-    "SELECT account, COALESCE(SUM(outcome IS NULL), 0) AS waiting, COALESCE(SUM(outcome IS 'held'), 0) AS held FROM sources_messages GROUP BY account ORDER BY account",
+    "SELECT account, COALESCE(SUM(outcome IS NULL AND noticed_at <= ?), 0) AS waiting, COALESCE(SUM(outcome IS 'held'), 0) AS held FROM sources_messages GROUP BY account ORDER BY account",
+    noticedBy,
   );
 }
 
@@ -161,7 +169,7 @@ export function goneWrites(messages: readonly SourceMessage[], given: Given): Wr
   const ids = messages.map((message) => message.id);
   const marks = ids.map(() => '?').join(', ');
   return [
-    stillTrue(`SELECT 1 WHERE (SELECT COUNT(*) FROM sources_messages WHERE outcome IS NULL AND id IN (${marks})) = ?`, [...ids, ids.length]),
+    stillWaitingThese(messages),
     {
       sql: `UPDATE sources_messages SET reachable = 'gone', outcome = ?, reason = ?, outcome_by = ?, outcome_at = ?, run = ? WHERE outcome IS NULL AND id IN (${marks})`,
       values: [given.outcome, given.reason, given.by, given.at.toISOString(), given.run, ...ids],
@@ -185,10 +193,24 @@ export function releaseWrites(message: SourceMessage): Write[] {
 }
 
 // A write that changes nothing, and makes the landing clash unless exactly
-// `waiting` messages still wait. A part adds it when what it writes rests on
-// that count.
-export function stillWaiting(waiting: number): Write {
-  return stillTrue('SELECT 1 WHERE (SELECT COUNT(*) FROM sources_messages WHERE outcome IS NULL) = ?', [waiting]);
+// `waiting` messages still wait, counted as `countsByAccount` counts them:
+// all of them, or with `noticedBy` those noticed at or before that time. A
+// part adds it when what it writes rests on that count.
+export function stillWaiting(waiting: number, noticedBy?: string): Write {
+  return noticedBy === undefined
+    ? stillTrue('SELECT 1 WHERE (SELECT COUNT(*) FROM sources_messages WHERE outcome IS NULL) = ?', [waiting])
+    : stillTrue('SELECT 1 WHERE (SELECT COUNT(*) FROM sources_messages WHERE outcome IS NULL AND noticed_at <= ?) = ?', [noticedBy, waiting]);
+}
+
+// A write that changes nothing, and makes the landing clash unless every one
+// of these messages still waits. A part adds it when what it writes, or what
+// it answers, rests on having read them as waiting. At most 50 at once.
+export function stillWaitingThese(messages: readonly Pick<SourceMessage, 'id'>[]): Write {
+  if (messages.length === 0 || messages.length > ACCOUNTS_AT_MOST) {
+    throw new RangeError(`Between 1 and ${ACCOUNTS_AT_MOST} messages can be guarded at once.`);
+  }
+  const ids = messages.map((message) => message.id);
+  return stillTrue(`SELECT 1 WHERE (SELECT COUNT(*) FROM sources_messages WHERE outcome IS NULL AND id IN (${ids.map(() => '?').join(', ')})) = ?`, [...ids, ids.length]);
 }
 
 // The reader of an install that has no way to reach a mailbox yet: nothing

@@ -203,8 +203,9 @@ test('the real entry has a reader that can read nothing, fixed in code: no setti
     const ids = await loadMails(await real.database(), [mail('invoice')]);
     const agent = await agentConnection(real, String(made.token));
     try {
-      assert.equal((await agent.call('sort_start')).result, 'started');
-      const next = await agent.call('sort_next');
+      const started = await agent.call('sort_start');
+      assert.equal(started.result, 'started');
+      const next = await agent.call('sort_next', { run: (started.run as { id: string }).id });
       assert.deepEqual([next.messages, next.gone, next.left], [[], [], [{ message: ids.invoice, account: WORK, why: 'not_reachable' }]]);
       assert.equal(JSON.stringify(next).includes(MARKER), false);
       const rows = (await (await real.database()).prepare('SELECT outcome, reachable FROM sources_messages').all()).results;

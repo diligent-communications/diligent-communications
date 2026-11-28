@@ -31,11 +31,12 @@ type ScreenScript = {
   emptyLine(lane: string, waiting: boolean): string;
   personName(found: Record<string, unknown>): string;
   whoName(who: string, agents: Map<string, string> | null): string;
-  freshnessLines(status: Record<string, unknown>, agents: Map<string, string> | null): { kind: string; text: string; held?: number; run?: string }[];
+  freshnessLines(status: Record<string, unknown>, agents: Map<string, string> | null): { kind: string; text: string; held?: number; heldText?: string; run?: string }[];
   heldLine(message: Record<string, unknown>, agents: Map<string, string> | null): { title: string; reason: string; by: string };
   keepDraft(drafts: Map<string, { value: string; version: number }>, key: string, value: string, version: number): void;
   draftNote(draft: { value: string; version: number } | undefined, version: number): string | null;
   rebaseDrafts(drafts: Map<string, { value: string; version: number }>, matter: string, from: number, to: number): void;
+  settleDraft(drafts: Map<string, { value: string; version: number }>, key: string, sent: string, version: number): void;
 };
 
 const publicFolder = path.join(import.meta.dirname, '..', 'public');
@@ -228,22 +229,27 @@ test('a name that could not be loaded is not shown as gone', () => {
   assert.equal(script.whoName('you', null), 'You');
 });
 
-test('the freshness lines say how fresh each account is, count held messages apart, and never show a status that could not be loaded as nothing', () => {
+test('the freshness lines say how fresh each account is, count to sort and held by account, and never show a status that could not be loaded as nothing', () => {
   const agents = new Map([['agent:a1', 'sorter']]);
   const at = '2026-12-02T14:10:00.000Z';
   const sorted = { at, by: 'agent:a1', run: 'r1' };
   const account = (name: string, over: Record<string, unknown> = {}) => ({ account: name, waiting: 0, held: 0, last_complete_sort: sorted, last_attempt: { at, ended: 'finished', complete: true, by: 'agent:a1', run: 'r1' }, ...over });
   const lines = (accounts: unknown[], run: unknown = null) => script.freshnessLines({ result: 'status', accounts, run }, agents);
 
-  // Every account sorted by the same run: one line, and the counts.
+  // Every account was last sorted by the same run: one line, and the counts.
   const fresh = lines([account('home'), account('work')]);
   assert.deepEqual(fresh.map((line) => line.kind), ['sorted', 'counts']);
   assert.match(fresh[0]!.text, /^Last complete sort .+ \(Agent sorter\)$/);
-  assert.deepEqual([fresh[1]!.text, fresh[1]!.held], ['Waiting 0', 0]);
+  assert.deepEqual([fresh[1]!.text, fresh[1]!.held, fresh[1]!.heldText], ['To sort 0', 0, 'Held 0']);
 
-  // Waiting is counted by account, and held is counted apart from it.
-  const waiting = lines([account('home', { waiting: 1 }), account('work', { waiting: 2, held: 1 })]);
-  assert.deepEqual([waiting[1]!.text, waiting[1]!.held], ['Waiting 3: Home 1, Work 2', 1]);
+  // What is still to sort is counted by account, and so is what is held.
+  // The word is "To sort": Waiting is the chip above, for matters the person
+  // marked waiting.
+  const counted = lines([account('home', { waiting: 1, held: 2 }), account('work', { waiting: 2, held: 1 })]);
+  assert.deepEqual([counted[1]!.text, counted[1]!.held, counted[1]!.heldText], ['To sort 3: Home 1, Work 2', 3, 'Held 3: Home 2, Work 1']);
+  const oneSide = lines([account('home', { held: 1 }), account('work', { waiting: 2 })]);
+  assert.deepEqual([oneSide[1]!.text, oneSide[1]!.heldText], ['To sort 2: Work 2', 'Held 1: Home 1']);
+  assert.equal(fresh.concat(counted, oneSide).some((line) => /Waiting/.test(`${line.text} ${line.heldText ?? ''}`)), false);
 
   // Accounts that differ each get a line, and one never completely sorted says so.
   const mixed = lines([account('home', { last_complete_sort: null, last_attempt: null }), account('work')]);
@@ -251,15 +257,28 @@ test('the freshness lines say how fresh each account is, count held messages apa
   assert.equal(mixed[0]!.text, 'Home: never completely sorted');
   assert.match(mixed[1]!.text, /^Work: last complete sort /);
   assert.equal(lines([account('home', { last_complete_sort: null })])[0]!.text, 'Never completely sorted');
+  assert.deepEqual(lines([account('home', { last_complete_sort: null }), account('work', { last_complete_sort: null })]).map((line) => line.kind), ['sorted', 'counts']);
 
-  // A last attempt that left mail waiting is said, so a partial sort never
+  // Two accounts share a line only when it is the same sort. Two different
+  // sorts whose times print alike, to the minute, keep a line each: a later
+  // run in the same minute, another caller, or another run at the same time.
+  const sameMinute = { at: '2026-12-02T14:10:40.000Z', by: 'agent:a1', run: 'r2' };
+  assert.equal(script.freshnessLines({ result: 'status', accounts: [account('home')], run: null }, agents)[0]!.text.replace(/^Last/, 'last'), script.freshnessLines({ result: 'status', accounts: [account('home', { last_complete_sort: sameMinute })], run: null }, agents)[0]!.text.replace(/^Last/, 'last'));
+  for (const other of [sameMinute, { ...sorted, run: 'r9' }, { ...sorted, by: 'you' }]) {
+    const apart = lines([account('home'), account('work', { last_complete_sort: other })]);
+    assert.deepEqual(apart.map((line) => line.kind), ['sorted', 'sorted', 'counts'], JSON.stringify(other));
+    assert.match(apart[0]!.text, /^Home: last complete sort /);
+    assert.match(apart[1]!.text, /^Work: last complete sort /);
+  }
+
+  // A last attempt that left mail to sort is said, so a partial sort never
   // reads as a finished one.
   const partial = lines([account('work', { waiting: 4, last_attempt: { at, ended: 'timed_out', complete: false, by: 'agent:a1', run: 'r2' } })]);
   assert.deepEqual(partial.map((line) => line.kind), ['sorted', 'counts', 'attempt']);
-  assert.match(partial[2]!.text, /^Work: the last sort timed out .+ and left mail waiting$/);
+  assert.match(partial[2]!.text, /^Work: the last sort timed out .+ and left mail to sort$/);
   assert.equal(lines([account('work', { last_attempt: { at, ended: 'stopped', complete: false, by: 'you', run: 'r2' } })]).some((line) => line.kind === 'attempt'), false);
 
-  // A running sort is shown, with its run, so it can be stopped.
+  // A running sort is shown, with its run, so that Stop stops that run and no other.
   const running = lines([account('work', { waiting: 1 })], { id: 'r3', by: 'agent:a1', started_at: at });
   assert.deepEqual([running.at(-1)!.kind, running.at(-1)!.run], ['run', 'r3']);
   assert.match(running.at(-1)!.text, /^A sort is running \(Agent sorter\), since /);
@@ -269,6 +288,19 @@ test('the freshness lines say how fresh each account is, count held messages apa
   for (const result of ['unavailable', 'not_allowed']) {
     assert.deepEqual(script.freshnessLines({ result }, agents), [{ kind: 'unknown', text: 'How fresh the Brief is could not be loaded.' }]);
   }
+});
+
+test('Stop names the run its line showed, so a stale Stop can never stop a later run', async () => {
+  const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
+  // The button is made with the run of the line it stands on, and the call
+  // sends that run and nothing kept from elsewhere.
+  assert.ok(source.includes("onclick: () => void stopRun(line.run) }));"));
+  const stop = source.slice(source.indexOf('async function stopRun(run) {'), source.indexOf('// The held list:'));
+  assert.ok(stop.includes("const answer = await change('sort_stop', { run });"));
+  assert.equal(Array.from(source.matchAll(/'sort_stop'/g)).length, 2, 'sort_stop is called in one place, and listed once among the changes');
+  // The operation takes the run, and needs it.
+  const operation = operationList.find((one) => one.name === 'sort_stop')!;
+  assert.deepEqual([Object.keys(operation.input), operation.input.run!.required], [['run'], true]);
 });
 
 test('a held message is shown by its account, its time, its reason and who held it', () => {
@@ -307,17 +339,58 @@ test('what the person is typing is kept across a redraw, and the control says wh
   assert.notEqual(script.draftNote(mine.get('m1:title'), 6), null);
 
   // The page's own code: a field's control keeps a draft as it is typed and
-  // opens again with it on a redraw, and only Cancel or a save that was made
-  // lets it go.
-  const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
+  // opens again with it on a redraw, and Cancel lets it go.
+  const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
   const editable = source.slice(source.indexOf('function editable('), source.indexOf('async function renderMatter('));
   assert.ok(editable.includes("field.addEventListener('input', () => keepDraft(view.drafts, key, field.value, version));"));
   assert.ok(editable.includes('const kept = view.drafts.get(key);') && editable.includes('open(kept);'));
-  assert.equal(Array.from(source.matchAll(/view\.drafts\.delete\(/g)).length, 2);
-  const save = source.slice(source.indexOf('async function save(field, value)'), source.indexOf('async function setState('));
+  // The one place a draft is dropped outright is Cancel.
+  assert.equal(Array.from(source.matchAll(/view\.drafts\.delete\(/g)).length, 1);
+  assert.ok(/cancel\.addEventListener\('click', \(\) => \{\s+view\.drafts\.delete\(key\);/.test(editable));
+  const save = source.slice(source.indexOf('async function save(field, value, typed)'), source.indexOf('async function setState('));
   assert.ok(/answer\.result === 'changed_since'\) \{\s+showNotice\('Someone changed this matter first\. What you typed is kept\.'\);/.test(save));
-  assert.ok(/\} else \{\s+view\.drafts\.delete\(draftKey\(field\)\);/.test(save));
   assert.equal(Array.from(source.matchAll(/rebaseDrafts\(view\.drafts, matter\.id, matter\.version, answer\.matter\.version\);/g)).length, 3);
+});
+
+test('a save that was made lets a draft go only when nothing more was typed while it was on its way', async () => {
+  // The control stays open while a save is on its way. The person types more.
+  const drafts = new Map<string, { value: string; version: number }>();
+  script.keepDraft(drafts, 'm1:notes', 'Ring her', 3);
+  const sent = drafts.get('m1:notes')!.value;
+  script.keepDraft(drafts, 'm1:notes', 'Ring her before Friday', 3);
+  // The save of "Ring her" comes back, made, as version 4. What was typed
+  // since is kept, and counts as begun on the version the save made, so the
+  // control does not say the matter changed elsewhere.
+  script.settleDraft(drafts, 'm1:notes', sent, 4);
+  assert.deepEqual(drafts.get('m1:notes'), { value: 'Ring her before Friday', version: 4 });
+  assert.equal(script.draftNote(drafts.get('m1:notes'), 4), null);
+  // Saved again with nothing typed since: now it is let go.
+  script.settleDraft(drafts, 'm1:notes', 'Ring her before Friday', 5);
+  assert.equal(drafts.has('m1:notes'), false);
+  // A save with no draft at all changes nothing.
+  script.settleDraft(drafts, 'm1:notes', 'anything', 6);
+  assert.equal(drafts.size, 0);
+
+  // The page's own code: a save that was made settles the draft against what
+  // the control held when the save was sent, and each field hands that over.
+  const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
+  const save = source.slice(source.indexOf('async function save(field, value, typed)'), source.indexOf('async function setState('));
+  assert.ok(/\} else \{\s+settleDraft\(view\.drafts, draftKey\(field\), typed, answer\.matter\.version\);/.test(save));
+  assert.equal(save.includes('view.drafts.delete'), false);
+  assert.equal(Array.from(source.matchAll(/save: \(value\) => save\('(title|kind|lane|due|notes)', [^)]*\)?, value\),/g)).length, 5);
+  const editable = source.slice(source.indexOf('function editable('), source.indexOf('async function renderMatter('));
+  assert.ok(/keepDraft\(view\.drafts, key, field\.value, version\);\s+void save\(field\.value\);/.test(editable));
+});
+
+test('a control with no note holds no stray text', async () => {
+  // A native append turns a null into the word "null". The note is appended
+  // only when there is one.
+  const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
+  const editable = source.slice(source.indexOf('function editable('), source.indexOf('async function renderMatter('));
+  assert.ok(editable.includes("...(note === null ? [] : [el('p', { class: 'field-note', role: 'status', text: note })]),"));
+  for (const [, call] of source.matchAll(/\.(?:append|prepend|replaceChildren)\(([^;]*?)\);/gs)) {
+    assert.equal(/\? null :|: null[,)]/.test(call!), false, `a native call is handed a null: ${call!.slice(0, 80)}`);
+  }
 });
 
 test('a title link takes a tap at least 44 px tall without changing the layout', async () => {

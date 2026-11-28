@@ -87,12 +87,18 @@ export async function linkById(store: Store, id: string): Promise<Link | undefin
   return found;
 }
 
+// The person links of one matter, removed ones included, oldest first, at
+// most `limit` of them. One query, whatever else the matter holds.
+export async function personLinksOfMatter(store: Store, matter: string, limit: number): Promise<Link[]> {
+  return store.rows<Link>(`SELECT ${COLUMNS} FROM links WHERE matter = ? AND kind = 'person' ORDER BY made_at, rowid LIMIT ?`, matter, limit);
+}
+
 // A write that changes nothing, and makes the landing clash unless the matter
-// still has exactly `count` links, removed ones included. A part adds it when
-// what it writes rests on the matter's links as it read them. No link is ever
-// deleted, so the count changes exactly when a link is added.
-export function stillLinks(matter: string, count: number): Write {
-  return stillTrue('SELECT 1 WHERE (SELECT COUNT(*) FROM links WHERE matter = ?) = ?', [matter, count]);
+// still has exactly `count` person links, removed ones included. A part adds
+// it when what it writes rests on the matter's people as it read them. No
+// link is ever deleted, so the count changes exactly when a person is added.
+export function stillPersonLinks(matter: string, count: number): Write {
+  return stillTrue("SELECT 1 WHERE (SELECT COUNT(*) FROM links WHERE matter = ? AND kind = 'person') = ?", [matter, count]);
 }
 
 // A write that makes the landing clash unless the link is still as it was read.

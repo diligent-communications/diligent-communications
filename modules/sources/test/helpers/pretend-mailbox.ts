@@ -12,7 +12,7 @@ import type { PretendMail } from './pretend-mails.ts';
 
 // The source message a pretend mail is noticed as: its IDs, times and label
 // IDs, and none of its words.
-export function messageOf(mail: PretendMail, now: Date, id: string = newMessageId()): SourceMessage {
+export function messageOf(mail: PretendMail, now: Date, id: string = newMessageId(), noticed: Date = now): SourceMessage {
   return {
     id,
     kind: 'mail',
@@ -20,7 +20,7 @@ export function messageOf(mail: PretendMail, now: Date, id: string = newMessageI
     provider_id: mail.provider_id,
     thread: mail.thread,
     happened_at: new Date(now.getTime() - mail.hoursAgo * 3_600_000).toISOString(),
-    noticed_at: now.toISOString(),
+    noticed_at: noticed.toISOString(),
     hints: mail.hints,
     reachable: 'yes',
     outcome: null,
@@ -32,12 +32,13 @@ export function messageOf(mail: PretendMail, now: Date, id: string = newMessageI
 }
 
 // Notices these mails in a test install. Returns Diligent's ID for each, by
-// the mail's label. The install's tables are made by its first request, so
-// the caller makes one first.
-export async function loadMails(database: Database, mails: readonly PretendMail[], now: Date = new Date()): Promise<Record<string, string>> {
+// the mail's label. Each mail happened its own number of hours before `now`
+// and is noticed at `noticed`, which is `now` unless given. The install's
+// tables are made by its first request, so the caller makes one first.
+export async function loadMails(database: Database, mails: readonly PretendMail[], now: Date = new Date(), noticed: Date = now): Promise<Record<string, string>> {
   const ids: Record<string, string> = {};
   for (const mail of mails) {
-    const message = messageOf(mail, now);
+    const message = messageOf(mail, now, undefined, noticed);
     const write = noticeWrite(message);
     await database.prepare(write.sql).bind(...write.values).run();
     ids[mail.label] = message.id;

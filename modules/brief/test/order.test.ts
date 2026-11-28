@@ -65,9 +65,12 @@ test('a matter that comes back onto the Brief has waited since it came back, and
   // it. An agent links one to the first matter in the group and changes it.
   assert.equal((await it.onScreen.call('settings_set', { handover_level: 'reference' })).result, 'changed');
   const ids = await loadMails(database, [LATER.landed]);
-  assert.equal((await it.preparer.call('sort_start')).result, 'started');
-  assert.equal((await it.preparer.call('sort_next')).result, 'messages');
+  const started = await it.preparer.call('sort_start');
+  assert.equal(started.result, 'started');
+  const run = (started.run as { id: string }).id;
+  assert.equal((await it.preparer.call('sort_next', { run })).result, 'messages');
   const recorded = await it.preparer.call('sort_record', {
+    run,
     message: ids.landed,
     outcome: 'linked',
     matter: it.brief.matters.deposit,

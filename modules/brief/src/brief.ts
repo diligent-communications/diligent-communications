@@ -41,14 +41,25 @@ export const briefTables: Tables = {
     'CREATE INDEX brief_history_by_matter ON brief_history (matter)',
     // The time a matter's state is as of: empty until its state first changes.
     'ALTER TABLE brief_matters ADD COLUMN state_as_of TEXT',
+    // A matter whose state changed before that column existed keeps the date
+    // of its last change of state, which its own history holds: the newest
+    // line that says a state was set. Until now only the person set a state,
+    // so each such date is the moment the person set it.
+    `UPDATE brief_matters SET state_as_of = (
+      SELECT h.at FROM brief_history h
+      WHERE h.matter = brief_matters.id
+        AND (h.what IN ('Marked done.', 'Marked waiting.', 'Dismissed.', 'Reopened.', 'Back on the Brief.') OR substr(h.what, 1, 14) = 'Snoozed until ')
+      ORDER BY h.id DESC LIMIT 1
+    ) WHERE state_as_of IS NULL`,
   ],
 };
 
 // The order of the matters within a group of the Brief: the one that has
-// waited longest on top, which is the owner's decision. How that is read is
-// stated once, in step 3 of this part's contract. Here it is the time the
-// matter's state is as of, or the time it was made when its state has never
-// changed, or for a snoozed matter the snooze's own time. It is not a ranking.
+// waited longest on top, counted from when it came back onto the Brief. Both
+// are the owner's decisions, stated once in step 3 of this part's contract.
+// Here that is the time the matter's state is as of, or the time it was made
+// when its state has never changed, or for a snoozed matter the snooze's own
+// time. It is not a ranking.
 const BRIEF_ORDER = "CASE WHEN state = 'snoozed' THEN snoozed_until ELSE COALESCE(state_as_of, made_at) END ASC, id ASC";
 // What a search finds: the newest made first.
 const SEARCH_ORDER = 'made_at DESC, id DESC';

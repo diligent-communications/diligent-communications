@@ -78,6 +78,8 @@ export type Install = {
   // The database itself, for a test to read every row or to move a stored
   // time into the past. Nothing but a test reaches it this way.
   database(): Promise<Database>;
+  // Everything the running program has logged so far, as one text.
+  logs(): string;
   close(): Promise<void>;
 };
 
@@ -119,6 +121,7 @@ export async function startInstall(options: { setupCode?: string; pretendMailbox
       const env = await server.getWorker<{ DB: Database }>().getEnv();
       return env.DB;
     },
+    logs: () => JSON.stringify(server.getLogs()),
     close: () => server.close(),
   };
   return install;

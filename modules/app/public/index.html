@@ -189,12 +189,14 @@
 
           <form data-operation="sort_next">
             <h3>The next messages to sort</h3>
+            <label>Run ID <input name="run" type="text" autocomplete="off" maxlength="64" required></label>
             <button type="submit">Next</button>
             <output></output>
           </form>
 
           <form data-operation="sort_record" data-request-id>
             <h3>Record one message's outcome</h3>
+            <label>Run ID <input name="run" type="text" autocomplete="off" maxlength="64" required></label>
             <label>Message ID <input name="message" type="text" autocomplete="off" maxlength="64" required></label>
             <label>Outcome
               <select name="outcome" required>
@@ -245,12 +247,14 @@
 
           <form data-operation="sort_finish" data-request-id>
             <h3>Finish the sort run</h3>
+            <label>Run ID <input name="run" type="text" autocomplete="off" maxlength="64" required></label>
             <button type="submit">Finish</button>
             <output></output>
           </form>
 
           <form data-operation="sort_stop" data-request-id>
             <h3>Stop the sort run</h3>
+            <label>Run ID <input name="run" type="text" autocomplete="off" maxlength="64" required></label>
             <button type="submit">Stop</button>
             <output></output>
           </form>

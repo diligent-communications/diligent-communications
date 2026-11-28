@@ -198,6 +198,22 @@ test('a change whose writes clash twice answers unavailable and still leaves its
   assert.equal(noted?.sql, 'UPDATE seen');
   assert.deepEqual(rest, []);
 
+  // The `unavailable` answer is not kept. The same call again, with the same
+  // request ID, is not answered from memory: it runs afresh, and lands.
+  let tries = 0;
+  const twice = standIn();
+  const flaky: Store & { landed: Write[][] } = { ...twice, land: async (writes) => ((tries += 1) <= 2 && writes.some((write) => write.sql === 'UPDATE things') ? 'clash' : twice.land(writes)) };
+  const retried = openDoor({
+    store: flaky,
+    now: () => at,
+    work: workFor({ agent_set: async () => ({ answer: { result: 'changed', description: 'A stand-in answer.' }, writes: [{ sql: 'UPDATE things', values: [1] }] }) }),
+  });
+  const input = { request_id: 'request-0002', agent: 'abc', on: true };
+  assert.equal((await retried.run(you, 'agent_set', input)).answer.result, 'unavailable');
+  assert.equal(twice.landed.flat().some((write) => write.sql.startsWith('INSERT INTO operations_requests')), false, 'no answer was kept');
+  assert.equal((await retried.run(you, 'agent_set', input)).answer.result, 'changed');
+  assert.equal(twice.landed.flat().filter((write) => write.sql.startsWith('INSERT INTO operations_requests')).length, 1);
+
   // A read that keeps clashing leaves no line, like any other read.
   const quiet = standIn('clash');
   const reading = openDoor({

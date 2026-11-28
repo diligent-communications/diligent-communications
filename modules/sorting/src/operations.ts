@@ -12,6 +12,10 @@ export const BATCH = 10;
 export const QUIET_MINUTES = 30;
 // How many held messages `held_list` returns at most.
 export const HELD_LIMIT = 100;
+// How many person links one matter takes, removed ones included. Past it a
+// record's person is not added. It keeps what a record reads about a matter's
+// people to one query of each kind, however long the matter has lived.
+export const PEOPLE_ON_MATTER = 50;
 
 // The most characters each text of a record may hold. A longer one answers
 // `too_long`. The quote and the summary are the target map's proposals.
@@ -39,7 +43,11 @@ function limited(field: LimitedField, meaning: string, min = 0): Operation['inpu
   return { kind: 'text', meaning: `${meaning} At most ${RECORD_LIMITS[field].toLocaleString('en-US')} characters, on one line.`, required: false, min, max: WIDE };
 }
 
-const noRun = 'The caller has no open sort run.';
+const noRun = "The run named is not an open sort run of the caller's.";
+
+// The run a call acts on. Every call names its run, so it acts on that run
+// and no other, whatever opened or ended while the call was on its way.
+const run = { kind: 'text', meaning: 'The ID of the sort run, as sort_start gave it.', required: true, max: 64 } as const;
 
 // The operations sorting offers, as the operations list shows them.
 export const sortingOperations: readonly Operation[] = [
@@ -77,7 +85,7 @@ export const sortingOperations: readonly Operation[] = [
     changes: false,
     bookkeeping: true,
     request_id: false,
-    input: {},
+    input: { run },
     results: {
       messages: 'The next messages to sort, oldest first.',
       none_left: 'No message is left for this run to hand over.',
@@ -93,6 +101,7 @@ export const sortingOperations: readonly Operation[] = [
     changes: true,
     request_id: true,
     input: {
+      run,
       message: { kind: 'text', meaning: 'The ID of the message, as sort_next gave it.', required: true, max: 64 },
       outcome: { kind: 'choice', meaning: 'no_action, linked to a matter, or held for the person with a reason.', required: true, choices: OUTCOMES },
       reason: limited('reason', 'Why, in one line. Needed with held, allowed with no_action.', 1),
@@ -130,7 +139,7 @@ export const sortingOperations: readonly Operation[] = [
     level: 'prepare',
     changes: true,
     request_id: true,
-    input: {},
+    input: { run },
     results: { receipt: "The run has ended. This is its receipt.", run_ended: noRun },
   },
   {
@@ -140,8 +149,8 @@ export const sortingOperations: readonly Operation[] = [
     level: 'prepare',
     changes: true,
     request_id: true,
-    input: {},
-    results: { receipt: 'The run was stopped. This is its receipt.', run_ended: 'No sort run is open that the caller may stop.' },
+    input: { run },
+    results: { receipt: 'The run was stopped. This is its receipt.', run_ended: 'The run named is not open, or is not one the caller may stop.' },
   },
   {
     name: 'sort_receipt',

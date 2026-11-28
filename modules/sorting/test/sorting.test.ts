@@ -63,7 +63,7 @@ async function status(it: SortingInstall): Promise<Status> {
   return answer as unknown as Status;
 }
 
-test('a full sort leaves every message with exactly one outcome, the same record twice makes one matter, and no mail body is stored', async () => {
+test('a full sort leaves every message with exactly one outcome, the same record twice makes one matter, and nothing the reader returned is kept by the program', async () => {
   const it = await fresh();
   const ids = await it.notice(MAILS);
   const agent = newAgent();
@@ -127,8 +127,14 @@ test('a full sort leaves every message with exactly one outcome, the same record
   assert.deepEqual((await messages(it)).map((row) => row.outcome), rows.map((row) => row.outcome));
   const whole = await wholeDatabase(it.database);
 
-  // No mail body is stored: the marker sentence is nowhere in the database,
-  // though the search does find a quote, which is stored.
+  // The program's own paths keep nothing the reader returned. Every mail's
+  // body went through `sort_next` to the agent, with a marker sentence deep in
+  // it. The marker is in no table, no kept answer and no activity line, which
+  // are all in the database, and in nothing the program logged. This does not
+  // show that no agent could put a mail's words into a field: an agent's own
+  // quote is stored, and the search does find it. The limits are what bound that.
+  assert.equal(it.install.logs().includes(MARKER_WORDS), false);
+  assert.equal(it.install.logs().includes('lanterns'), false);
   assert.equal(whole.includes(MARKER), false);
   assert.equal(whole.includes(MARKER_WORDS), false);
   assert.equal(whole.includes('lanterns'), false);
@@ -501,7 +507,9 @@ test('an agent may close a matter and one operation by the person reopens it; a 
 
   // One that happened after it was closed reopens it, as part of the record
   // that links it, under its caller.
-  const later = await it.notice([LATER.landed, mail('invoice')], soon);
+  // These two happened an hour from now, later than any close so far. They
+  // are noticed now, as mail is.
+  const later = await it.notice([LATER.landed, mail('invoice')], soon, new Date());
   await it.sorter.call('sort_next');
   const after = await it.sorter.call('sort_record', { message: later.landed, outcome: 'linked', matter, quote: 'One more thing.', sender: 'Odalys Ferrant' });
   assert.deepEqual([after.result, after.reopened], ['recorded', true]);
@@ -753,6 +761,11 @@ async function walk(it: SortingInstall, way: 'screen' | 'commandLine' | 'agent')
   await call('sort_stop');
   await call('sort_receipt', { run: (started.run as { id: string }).id });
   await call('sort_status');
+  // A second run, stopped by the caller that owns it.
+  await it.notice([LATER.landed]);
+  await call('sort_start');
+  await call('sort_stop');
+  await call('sort_status');
   // What is the person's: an agent is refused, the same from every way in.
   await call('held_release', { message: ids.unclear });
   await call('settings_set', { handover_level: 'reference' });
@@ -783,7 +796,7 @@ test('each sorting operation gives the same result from the screen, the command 
   for (const expected of [
     'settings_get:settings', 'sort_status:status', 'sort_start:started', 'sort_start:resumed', 'sort_next:messages', 'sort_next:none_left',
     'sort_record:recorded', 'sort_record:not_in_run', 'held_list:listed', 'sort_finish:receipt', 'sort_finish:run_ended', 'sort_stop:run_ended',
-    'sort_receipt:receipt', 'held_release:released', 'settings_set:changed',
+    'sort_receipt:receipt', 'sort_stop:receipt', 'held_release:released', 'settings_set:changed',
   ]) {
     assert.ok(met.has(expected), expected);
   }
@@ -793,7 +806,7 @@ test('each sorting operation gives the same result from the screen, the command 
     assert.deepEqual([...new Set(lines.map((entry) => entry.who))], [who]);
     assert.deepEqual(lines.map((entry) => `${entry.operation}:${entry.result}`).reverse(), [
       'sort_start:started', 'sort_start:resumed', 'sort_record:recorded', 'sort_record:recorded', 'sort_record:recorded', 'sort_record:not_in_run',
-      'sort_finish:receipt', 'sort_finish:run_ended', 'sort_stop:run_ended',
+      'sort_finish:receipt', 'sort_finish:run_ended', 'sort_stop:run_ended', 'sort_start:started', 'sort_stop:receipt',
     ]);
     await assertOutcomesMatchHistory(it.database);
   }
@@ -923,5 +936,50 @@ test('the held list holds at most 100 messages, the longest held first, and says
   // One fewer, and it says how many.
   assert.equal((await it.onScreen.call('held_release', { message: 'held0100' })).result, 'released');
   assert.equal((await it.reader.call('held_list')).description, `Held messages: ${HELD_LIMIT}.`);
+  await assertOutcomesMatchHistory(it.database);
+});
+
+test('a Stop for a run that has ended stops nothing, even when another run has opened since; a call names its run, and a read takes no request ID', async () => {
+  const it = await fresh();
+  await it.notice([mail('invoice'), mail('survey')]);
+  // The person's screen shows run A.
+  const first = ((await it.sorter.call('sort_start')).run as { id: string }).id;
+  assert.equal(((await it.onScreen.call('sort_status')).run as { id: string }).id, first);
+  // The agent finishes A and, with more mail in, opens run B.
+  await it.sorter.call('sort_next', { run: first });
+  assert.equal((await it.sorter.call('sort_finish', { run: first })).result, 'receipt');
+  const second = ((await it.sorter.call('sort_start')).run as { id: string }).id;
+  assert.notEqual(second, first);
+
+  // The Stop the screen still shows names A. It stops nothing, from the
+  // screen or the command line, and run B stays open.
+  for (const way of [it.onScreen, it.atCommandLine]) {
+    const stale = await way.call('sort_stop', { run: first });
+    assert.equal(stale.result, 'run_ended');
+    assert.equal(((await it.reader.call('sort_status')).run as { id: string }).id, second);
+  }
+  // The agent's own late calls for A do nothing in B either.
+  assert.equal((await it.sorter.call('sort_next', { run: first })).result, 'run_ended');
+  assert.equal((await it.sorter.call('sort_record', { run: first, message: 'abcdef0123456789', outcome: 'no_action' })).result, 'run_ended');
+  assert.equal((await it.sorter.call('sort_finish', { run: first })).result, 'run_ended');
+  // Another agent cannot stop B, though it names it.
+  assert.equal((await it.second.call('sort_stop', { run: second })).result, 'run_ended');
+  // A call that names no run is not what the operation takes.
+  const bearer = { authorization: `Bearer ${it.tokens.sorter}` };
+  for (const operation of ['sort_next', 'sort_finish', 'sort_stop']) {
+    const input = operation === 'sort_next' ? {} : { request_id: crypto.randomUUID() };
+    assert.equal((await post(it.install, operation, input, bearer)).answer.result, 'invalid_input', operation);
+  }
+  // A read takes no request ID: `sort_next` refuses one, and keeps no answer.
+  const kept = await it.keptAnswers();
+  assert.equal((await post(it.install, 'sort_next', { run: second, request_id: 'request-0001' }, bearer)).answer.result, 'invalid_input');
+  assert.equal((await post(it.install, 'sort_next', { run: second }, bearer)).answer.result, 'messages');
+  assert.equal(await it.keptAnswers(), kept);
+  assert.equal(((await it.reader.call('sort_status')).run as { id: string }).id, second);
+
+  // Named rightly, the person's Stop stops B.
+  const stopped = await it.onScreen.call('sort_stop', { run: second });
+  assert.deepEqual([stopped.result, (stopped.receipt as Receipt).run.id, (stopped.receipt as Receipt).run.ended_by], ['receipt', second, 'you']);
+  assert.equal((await it.reader.call('sort_status')).run, null);
   await assertOutcomesMatchHistory(it.database);
 });

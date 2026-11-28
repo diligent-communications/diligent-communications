@@ -43,7 +43,7 @@ export const ADVICE = {
   unknown_person: 'Load the matter again to see who is on it now.',
   same_matter: 'Pick a different matter to move it to.',
   run_open_elsewhere: 'Wait for that run to end, or stop it from the Brief.',
-  run_ended: 'Start a sort run first.',
+  run_ended: 'That run is not open now. Ask for the sort status to see what is.',
   not_in_run: 'Ask for the next messages to see what this run still has to sort.',
   owner_field: 'Nothing more is needed. Do not record the message again.',
   matter_dismissed: 'Record the message on a new matter if it needs you, or as no action if it does not.',
@@ -159,25 +159,35 @@ export function freshnessLines(status, agents) {
     const last = account.last_complete_sort;
     return last === null ? 'never completely sorted' : `last complete sort ${whenName(last.at)} (${whoName(last.by, agents)})`;
   };
-  const each = status.accounts.map(sorted);
-  if (each.every((words) => words === each[0])) {
-    // Every account says the same: one line.
-    lines.push({ kind: 'sorted', text: each[0].charAt(0).toUpperCase() + each[0].slice(1) });
+  // Two accounts share a line only when their last complete sort is the same
+  // one: the same run at the same time by the same caller, or none for both.
+  // Two different sorts that happen to print alike keep a line each.
+  const same = (a, b) => (a === null || b === null ? a === b : a.run === b.run && a.at === b.at && a.by === b.by);
+  const first = status.accounts[0].last_complete_sort;
+  if (status.accounts.every((account) => same(account.last_complete_sort, first))) {
+    const words = sorted(status.accounts[0]);
+    lines.push({ kind: 'sorted', text: words.charAt(0).toUpperCase() + words.slice(1) });
   } else {
-    for (const [index, account] of status.accounts.entries()) {
-      lines.push({ kind: 'sorted', text: `${laneName(account.account)}: ${each[index]}` });
+    for (const account of status.accounts) {
+      lines.push({ kind: 'sorted', text: `${laneName(account.account)}: ${sorted(account)}` });
     }
   }
-  const waiting = status.accounts.reduce((sum, account) => sum + account.waiting, 0);
+  // How many messages are still to sort, and how many are held, each by
+  // account. "To sort" is the word for messages with no outcome yet: Waiting
+  // is a state the person gives a matter, and is the chip above.
+  const byAccount = (label, field) => {
+    const total = status.accounts.reduce((sum, account) => sum + account[field], 0);
+    const where = status.accounts.filter((account) => account[field] > 0).map((account) => `${laneName(account.account)} ${account[field]}`);
+    return total === 0 ? `${label} 0` : `${label} ${total}: ${where.join(', ')}`;
+  };
   const held = status.accounts.reduce((sum, account) => sum + account.held, 0);
-  const where = status.accounts.filter((account) => account.waiting > 0).map((account) => `${laneName(account.account)} ${account.waiting}`);
-  lines.push({ kind: 'counts', text: waiting === 0 ? 'Waiting 0' : `Waiting ${waiting}: ${where.join(', ')}`, held });
+  lines.push({ kind: 'counts', text: byAccount('To sort', 'waiting'), held, heldText: byAccount('Held', 'held') });
   for (const account of status.accounts) {
     const attempt = account.last_attempt;
-    // A last attempt that left something waiting is said, so a low count
+    // A last attempt that left something unsorted is said, so a low count
     // never looks like a finished sort.
     if (attempt !== null && !attempt.complete && account.waiting > 0) {
-      lines.push({ kind: 'attempt', text: `${laneName(account.account)}: the last sort ${RUN_ENDS[attempt.ended]} ${whenName(attempt.at)} and left mail waiting` });
+      lines.push({ kind: 'attempt', text: `${laneName(account.account)}: the last sort ${RUN_ENDS[attempt.ended]} ${whenName(attempt.at)} and left mail to sort` });
     }
   }
   if (status.run !== null) {
@@ -212,6 +222,22 @@ export function rebaseDrafts(drafts, matter, from, to) {
     if (key.startsWith(`${matter}:`) && draft.version === from) {
       draft.version = to;
     }
+  }
+}
+
+// After a save that was made. The draft is let go only when it still holds
+// what was sent. The control stays open while a save is on its way, so the
+// person may have typed more since: then the draft is kept, and counts as
+// begun on the version the save made.
+export function settleDraft(drafts, key, sent, version) {
+  const draft = drafts.get(key);
+  if (draft === undefined) {
+    return;
+  }
+  if (draft.value === sent) {
+    drafts.delete(key);
+  } else {
+    draft.version = version;
   }
 }
 
@@ -591,20 +617,22 @@ async function renderFreshness() {
     ...freshnessLines(status, view.agents).map((line) => {
       const row = el('p', { class: `fresh fresh-${line.kind}` }, el('span', { text: line.text }));
       if (line.kind === 'counts') {
-        row.append(el('span', { class: 'fresh-dot', 'aria-hidden': 'true', text: '\u00b7' }), line.held === 0 ? el('span', { text: 'Held 0' }) : el('a', { class: 'fresh-link', href: '#/held', text: `Held ${line.held}` }));
+        row.append(el('span', { class: 'fresh-dot', 'aria-hidden': 'true', text: '\u00b7' }), line.held === 0 ? el('span', { text: line.heldText }) : el('a', { class: 'fresh-link', href: '#/held', text: line.heldText }));
       }
       if (line.kind === 'run') {
-        row.append(el('button', { type: 'button', class: 'button button-quiet fresh-stop', text: 'Stop', onclick: () => void stopRun() }));
+        // Stop names the run this line shows. If that run has ended since, and
+        // another has opened, Stop stops nothing.
+        row.append(el('button', { type: 'button', class: 'button button-quiet fresh-stop', text: 'Stop', onclick: () => void stopRun(line.run) }));
       }
       return row;
     }),
   );
 }
 
-async function stopRun() {
-  const answer = await change('sort_stop', {});
+async function stopRun(run) {
+  const answer = await change('sort_stop', { run });
   if (answer.result === 'receipt') {
-    showNotice(answer.receipt.complete ? 'The sort was stopped. Nothing was left waiting.' : 'The sort was stopped. What it had not sorted still waits.');
+    showNotice(answer.receipt.complete ? 'The sort was stopped. Nothing was left to sort.' : 'The sort was stopped. What it had not sorted is still to sort.');
   } else {
     showAnswer(answer);
   }
@@ -648,7 +676,7 @@ async function renderHeld() {
           onclick: async () => {
             const answer = await change('held_release', { message: message.id });
             if (answer.result === 'released') {
-              showNotice('Sent back. It waits to be sorted again.');
+              showNotice('Sent back. It will be sorted again.');
             } else {
               showAnswer(answer);
             }
@@ -718,8 +746,9 @@ function editable({ label, shown, control, save, empty, key, version }) {
     }
     const note = draftNote(draft, version);
     const cancel = el('button', { type: 'button', class: 'button', text: 'Cancel' });
+    // The note is there only when there is one: nothing is appended in its place.
     form.append(
-      note === null ? null : el('p', { class: 'field-note', role: 'status', text: note }),
+      ...(note === null ? [] : [el('p', { class: 'field-note', role: 'status', text: note })]),
       field,
       el('div', { class: 'field-actions' }, el('button', { type: 'submit', class: 'button button-main', text: 'Save' }), cancel),
     );
@@ -771,10 +800,12 @@ async function renderMatter(id, params) {
 
   const draftKey = (field) => `${matter.id}:${field}`;
 
-  // Saves one field, and shows the matter as it now is. What was typed is let
-  // go only when the save was made. If the matter changed first, the page is
-  // shown as it is now with what was typed still in its control.
-  async function save(field, value) {
+  // Saves one field, and shows the matter as it now is. `typed` is what the
+  // control held when the save was sent. What was typed is let go only when
+  // the save was made and nothing more was typed while it was on its way. If
+  // the matter changed first, the page is shown as it is now with what was
+  // typed still in its control.
+  async function save(field, value, typed) {
     const answer = await change('matter_edit', { matter: matter.id, version: matter.version, [field]: value });
     if (answer.result === 'changed_since') {
       showNotice('Someone changed this matter first. What you typed is kept.');
@@ -782,7 +813,7 @@ async function renderMatter(id, params) {
       showAnswer(answer);
       return;
     } else {
-      view.drafts.delete(draftKey(field));
+      settleDraft(view.drafts, draftKey(field), typed, answer.matter.version);
       rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
     }
     await rerender();
@@ -819,7 +850,7 @@ async function renderMatter(id, params) {
     shown: matter.title,
     empty: '',
     control: () => el('input', { type: 'text', value: matter.title, maxlength: 200, required: true }),
-    save: (value) => save('title', value.trim()),
+    save: (value) => save('title', value.trim(), value),
   });
   title.classList.add('field-title');
   title.querySelector('.field-value').setAttribute('role', 'heading');
@@ -838,7 +869,7 @@ async function renderMatter(id, params) {
       }
       return select;
     },
-    save: (value) => save('kind', value),
+    save: (value) => save('kind', value, value),
   });
   const lane = editable({
     label: 'Lane',
@@ -852,7 +883,7 @@ async function renderMatter(id, params) {
       document.body.append(el('datalist', { id: 'lanes-in-use' }, ...view.lanes.map((name) => el('option', { value: laneName(name) }))));
       return el('input', { type: 'text', value: laneName(matter.lane), list: 'lanes-in-use', maxlength: 40, required: true, autocomplete: 'off' });
     },
-    save: (value) => save('lane', laneOf(value)),
+    save: (value) => save('lane', laneOf(value), value),
   });
   const due = editable({
     label: 'Due',
@@ -861,7 +892,7 @@ async function renderMatter(id, params) {
     shown: matter.due === null ? '' : dayName(matter.due),
     empty: 'No due date',
     control: () => el('input', { type: 'date', value: matter.due ?? '' }),
-    save: (value) => save('due', value),
+    save: (value) => save('due', value, value),
   });
   const notes = editable({
     label: 'Notes',
@@ -874,7 +905,7 @@ async function renderMatter(id, params) {
       area.value = matter.notes;
       return area;
     },
-    save: (value) => save('notes', value.trim()),
+    save: (value) => save('notes', value.trim(), value),
   });
 
   const whoList = el(

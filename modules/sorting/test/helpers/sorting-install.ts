@@ -10,6 +10,7 @@ import type { Database, Install } from '../../../host/test/helpers/local-install
 import { agentConnection, commandLine, screen } from '../../../host/test/helpers/ways.ts';
 import type { AgentConnection, CommandLine, Screen } from '../../../host/test/helpers/ways.ts';
 import { loadMails } from '../../../sources/test/helpers/pretend-mailbox.ts';
+import { keepsRun } from './pretend-agent.ts';
 import type { PretendMail } from '../../../sources/test/helpers/pretend-mails.ts';
 
 export type SortingInstall = {
@@ -27,7 +28,8 @@ export type SortingInstall = {
   secondAgent: Agent;
   readerAgent: Agent;
   tokens: { sorter: string; second: string; reader: string };
-  notice(mails: readonly PretendMail[], now?: Date): Promise<Record<string, string>>;
+  // Notices pretend mail. Each happened its hours before `now`, and is noticed at `noticed`.
+  notice(mails: readonly PretendMail[], now?: Date, noticed?: Date): Promise<Record<string, string>>;
   activity(): Promise<ActivityEntry[]>;
   // How many answers are kept for a repeat.
   keptAnswers(): Promise<number>;
@@ -47,16 +49,19 @@ export async function startSortingInstall(): Promise<SortingInstall> {
     reader: await onScreen.call('agent_create', { name: 'reader', level: 'read' }),
   };
   const tokens = { sorter: String(made.sorter.token), second: String(made.second.token), reader: String(made.reader.token) };
-  const sorter = await agentConnection(install, tokens.sorter, 'newer');
-  const second = await agentConnection(install, tokens.second);
-  const reader = await agentConnection(install, tokens.reader);
+  // Each way in keeps the run it was last told of and names it, as the
+  // sorting guide tells an agent to and as the screen does.
+  const memory = { run: null };
+  const sorter = keepsRun(await agentConnection(install, tokens.sorter, 'newer'), memory);
+  const second = keepsRun(await agentConnection(install, tokens.second), memory);
+  const reader = keepsRun(await agentConnection(install, tokens.reader), memory);
   // The install's tables are made by its first request, which has been made.
   const database = await install.database();
   return {
     install,
     database,
-    onScreen,
-    atCommandLine,
+    onScreen: keepsRun(onScreen, memory),
+    atCommandLine: keepsRun(atCommandLine, memory),
     sorter,
     second,
     reader,
@@ -64,7 +69,7 @@ export async function startSortingInstall(): Promise<SortingInstall> {
     secondAgent: made.second.agent as Agent,
     readerAgent: made.reader.agent as Agent,
     tokens,
-    notice: (mails, now) => loadMails(database, mails, now),
+    notice: (mails, now, noticed) => loadMails(database, mails, now, noticed),
     async activity() {
       return (await onScreen.call('activity_list', { limit: 200 })).entries as ActivityEntry[];
     },

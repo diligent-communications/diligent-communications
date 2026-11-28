@@ -8,14 +8,14 @@ import { whoOf } from '../../../contracts/who.ts';
 import type { Who } from '../../../contracts/who.ts';
 import { SORTED_FIELDS, sortedMatter } from '../../brief/src/brief.ts';
 import type { SortedField } from '../../brief/src/brief.ts';
-import { linkWrite, linksOfMatter, newLinkId, stillLinks } from '../../links/src/links.ts';
+import { linkWrite, newLinkId, personLinksOfMatter, stillPersonLinks } from '../../links/src/links.ts';
 import { newPersonId, peopleByIds, personWrite } from '../../people/src/people.ts';
-import { countsByAccount, goneWrites, heldMessages, messageById, outcomeWrites, releaseWrites, stillWaiting, waitingMessages } from '../../sources/src/sources.ts';
+import { countsByAccount, goneWrites, heldMessages, messageById, outcomeWrites, releaseWrites, stillWaiting, stillWaitingThese, waitingMessages } from '../../sources/src/sources.ts';
 import type { Given } from '../../sources/src/sources.ts';
 import { settingsOf } from '../../store/src/settings.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
-import { BATCH, HELD_LIMIT, QUIET_MINUTES, RECORD_LIMITS } from './operations.ts';
+import { BATCH, HELD_LIMIT, PEOPLE_ON_MATTER, QUIET_MINUTES, RECORD_LIMITS } from './operations.ts';
 import type { LimitedField } from './operations.ts';
 
 // Sort runs, what each run was handed, every outcome ever recorded, and how
@@ -124,10 +124,18 @@ function stillOpen(run: RunRow): Write {
   return stillTrue('SELECT 1 FROM sorting_runs WHERE id = ? AND open = 1', [run.id]);
 }
 
+// The later of two times, as text. Every time here is written the one way a
+// time sorts as text.
+function later(a: string, b: string): string {
+  return a > b ? a : b;
+}
+
 // The write that notes a run was used: its time, and one more on its count of
-// changes, which a receipt rests on.
+// changes, which a receipt rests on. A call is dated when it began, and a
+// call that began earlier can land later, so the run's last-used time is only
+// ever moved forward.
 function used(run: RunRow, at: Date): Write {
-  return { sql: 'UPDATE sorting_runs SET active_at = ?, seq = seq + 1 WHERE id = ? AND open = 1', values: [at.toISOString(), run.id] };
+  return { sql: 'UPDATE sorting_runs SET active_at = MAX(active_at, ?), seq = seq + 1 WHERE id = ? AND open = 1', values: [at.toISOString(), run.id] };
 }
 
 // The line of sorting's own history for one outcome, or for a release.
@@ -168,9 +176,15 @@ async function openRun(store: Store): Promise<RunRow | undefined> {
 }
 
 // The writes that end a run, and the receipt they give it. The receipt is
-// counted from what the run was handed and from what still waits, so the
+// counted from what the run was offered and from what still waits, so the
 // writes land only while both are as they were counted.
-async function endWrites(store: Store, run: RunRow, how: RunEnd, by: Who, at: Date): Promise<{ receipt: Receipt; writes: Write[] }> {
+//
+// The end and the counts tell one story. The run ends no earlier than it was
+// last used, so no activity the receipt counts is later than the end. And
+// only mail noticed by the end is counted as waiting, so mail that arrived
+// after a run's end is never in that run's receipt.
+async function endWrites(store: Store, run: RunRow, how: RunEnd, by: Who, asked: Date): Promise<{ receipt: Receipt; writes: Write[] }> {
+  const endedAt = later(asked.toISOString(), run.active_at);
   const handed = await store.rows<Omit<ReceiptCounts, 'not_offered'>>(
     `SELECT account, COUNT(*) AS offered,
       COALESCE(SUM(outcome IS 'no_action'), 0) AS no_action,
@@ -181,32 +195,41 @@ async function endWrites(store: Store, run: RunRow, how: RunEnd, by: Who, at: Da
     FROM sorting_offers WHERE run = ? GROUP BY account`,
     run.id,
   );
-  const known = await countsByAccount(store);
+  const known = await countsByAccount(store, endedAt);
   const waiting = new Map(known.map((counts) => [counts.account, counts.waiting]));
   const accounts: ReceiptCounts[] = [];
+  const nothingLeft = new Map<string, boolean>();
   for (const account of [...new Set([...handed.map((counts) => counts.account), ...waiting.keys()])].sort()) {
     const mine = handed.find((counts) => counts.account === account) ?? { account, offered: 0, no_action: 0, linked: 0, held: 0, gone: 0, left_waiting: 0 };
-    const counts: ReceiptCounts = { ...mine, not_offered: (waiting.get(account) ?? 0) - mine.left_waiting };
+    // The two counts are read one after the other. If a record landed in
+    // between, fewer wait than the run's own note says were left, and this
+    // would go below zero. It is held at zero, and nothing wrong lands: such a
+    // record moved the run's count of changes, so the guard below makes the
+    // landing clash and the end is counted again.
+    const counts: ReceiptCounts = { ...mine, not_offered: Math.max(0, (waiting.get(account) ?? 0) - mine.left_waiting) };
+    nothingLeft.set(account, nothingWaiting(counts));
     if (counts.offered > 0 || counts.not_offered > 0) {
       accounts.push(counts);
     }
   }
-  const ended: SortRun = { ...runOf(run), ended_at: at.toISOString(), ended: how, ended_by: by };
+  const ended: SortRun = { ...runOf(run), ended_at: endedAt, ended: how, ended_by: by };
   const receipt: Receipt = { run: ended, complete: accounts.every(nothingWaiting), accounts };
   if (!isReceipt(receipt)) {
     throw new Error('The counts of a sort run do not add up.');
   }
   const writes: Write[] = [
     stillTrue('SELECT 1 FROM sorting_runs WHERE id = ? AND seq = ? AND open = 1', [run.id, run.seq]),
-    stillWaiting(known.reduce((sum, counts) => sum + counts.waiting, 0)),
+    stillWaiting(known.reduce((sum, counts) => sum + counts.waiting, 0), endedAt),
     {
       sql: 'UPDATE sorting_runs SET open = NULL, ended_at = ?, ended = ?, ended_by = ?, receipt = ? WHERE id = ? AND open = 1',
       values: [ended.ended_at, how, by, JSON.stringify(receipt), run.id],
     },
   ];
   // "Last complete sort" moves for an account only when the run ends with
-  // nothing left waiting for that account. The last attempt always moves.
-  for (const { account, waiting: left } of known) {
+  // nothing left waiting for that account, by the receipt's own counts. The
+  // last attempt always moves.
+  for (const { account } of known) {
+    const left = nothingLeft.get(account) === true ? 0 : 1;
     const attempt = [ended.ended_at, how, left === 0 ? 1 : 0, run.owner, run.id];
     writes.push(
       left === 0
@@ -278,7 +301,7 @@ function idsOf(message: SourceMessage): Handed {
 // The inputs of `sort_record` that are given only with a linked outcome.
 const LINKED_ONLY = ['matter', ...SORTED_FIELDS, 'quote', 'sender', 'close', 'person', 'person_name'] as const;
 
-type PersonSaid = 'none' | 'proposed' | 'added' | 'already_on' | 'removed_earlier';
+type PersonSaid = 'none' | 'proposed' | 'added' | 'already_on' | 'removed_earlier' | 'matter_full';
 
 export function sortingWork(store: Store, reader: Reader): Readonly<Record<string, Work>> {
   // One read of one message. A reader that fails, or returns something that
@@ -310,24 +333,34 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
     if (byId !== null && (await peopleByIds(store, [byId])).length === 0) {
       return { unknown: true };
     }
-    const all = made ? [] : await linksOfMatter(store, matter);
-    const links = all.filter((link) => link.kind === 'person');
+    // The matter's person links, removed ones included. A matter takes at
+    // most PEOPLE_ON_MATTER of them, so this is one query of links and, for a
+    // name, one of people, however long the matter has lived. One more than
+    // the limit is asked for, to know when a matter is over it.
+    const links = made ? [] : await personLinksOfMatter(store, matter, PEOPLE_ON_MATTER + 1);
+    const full = links.length >= PEOPLE_ON_MATTER;
+    // What is decided here rests on the matter's people as they were read. A
+    // person another record added since changes that, and the record is made
+    // again on the matter as it is then.
+    const guard = made ? [] : [stillPersonLinks(matter, links.length)];
     let same: Link[];
     if (byId !== null) {
       same = links.filter((link) => link.person === byId);
+    } else if (links.length > PEOPLE_ON_MATTER) {
+      // Over the limit, which no record can bring about: no names are read.
+      return { unknown: false, said: 'matter_full', link: null, writes: guard };
     } else {
       const named = new Set((await peopleByIds(store, links.map((link) => link.person!))).filter((person) => person.name === byName).map((person) => person.id));
       same = links.filter((link) => named.has(link.person!));
     }
-    // What is decided here rests on the matter's links as they were read. A
-    // link another record added since changes that, and the record is made
-    // again on the matter as it is then.
-    const guard = made ? [] : [stillLinks(matter, all.length)];
     if (same.some((link) => link.state !== 'removed')) {
       return { unknown: false, said: 'already_on', link: null, writes: guard };
     }
     if (same.length > 0) {
       return { unknown: false, said: 'removed_earlier', link: null, writes: guard };
+    }
+    if (full) {
+      return { unknown: false, said: 'matter_full', link: null, writes: guard };
     }
     const writes: Write[] = [...guard];
     const person = byId ?? newPersonId();
@@ -358,7 +391,19 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
     return { unknown: false, said: mine ? 'added' : 'proposed', link: link.id, writes };
   }
 
-  const noRun = (): Outcome => answer('run_ended', 'The caller has no open sort run.');
+  const noRun = (): Outcome => answer('run_ended', "The run named is not an open sort run of the caller's.");
+
+  // The run a call names, when it is open and the caller's own, or for a stop
+  // by the person any open run. A call acts on the run it names and on no
+  // other: when that run has ended, the call finds no run, even if another
+  // run has opened since, on this pass or on a later one.
+  async function runNamed(input: Record<string, unknown>, who: Who, now: Date, anyOwner = false): Promise<RunRow | null> {
+    const open = await settle(store, now);
+    if (open === null || open.id !== input.run) {
+      return null;
+    }
+    return open.owner === who || (anyOwner && who === 'you') ? open : null;
+  }
 
   return {
     async sort_status({ now }) {
@@ -394,7 +439,7 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
         }
         return {
           on: `run:${run.id}`,
-          answer: { result: 'resumed', description: "The caller's own sort run was still open, and is picked up.", run: { ...runOf(run), active_at: now.toISOString() } },
+          answer: { result: 'resumed', description: "The caller's own sort run was still open, and is picked up.", run: { ...runOf(run), active_at: later(run.active_at, now.toISOString()) } },
           writes: [stillOpen(run), used(run, now)],
         };
       }
@@ -412,10 +457,10 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       };
     },
 
-    async sort_next({ caller, now }) {
+    async sort_next({ caller, input, now }) {
       const who = whoOf(caller)!;
-      const run = await settle(store, now);
-      if (run === null || run.owner !== who) {
+      const run = await runNamed(input, who, now);
+      if (run === null) {
         return noRun();
       }
       const { handover_level: level } = await settingsOf(store);
@@ -455,6 +500,11 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       const writes: Write[] = [
         // The list of unread accounts is written from the one read here.
         stillTrue('SELECT 1 FROM sorting_runs WHERE id = ? AND open = 1 AND unread = ?', [run.id, run.unread]),
+        // Every message here was read as waiting. If one was recorded while
+        // this call was reading the mail, nothing of this hand-over lands and
+        // it is made again: so a message that has its outcome is never handed
+        // over, and never noted as unread.
+        stillWaitingThese(waiting),
       ];
       if (handed.length > 0) {
         const mine = waiting.filter((message) => handed.some((one) => one.id === message.id));
@@ -465,7 +515,7 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       }
       if (left.length > 0) {
         writes.push({
-          sql: `INSERT INTO sorting_offers (run, message, account, offered_at, unread) VALUES ${marks(left.length, '(?, ?, ?, ?, ?)')} ON CONFLICT (run, message) DO UPDATE SET unread = excluded.unread`,
+          sql: `INSERT INTO sorting_offers (run, message, account, offered_at, unread) VALUES ${marks(left.length, '(?, ?, ?, ?, ?)')} ON CONFLICT (run, message) DO UPDATE SET unread = excluded.unread WHERE sorting_offers.outcome IS NULL`,
           values: left.flatMap(({ message, why }) => [run.id, message.id, message.account, when, why]),
         });
       }
@@ -480,7 +530,7 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
           },
         );
       }
-      writes.push({ sql: 'UPDATE sorting_runs SET active_at = ?, seq = seq + 1, unread = ? WHERE id = ? AND open = 1', values: [when, JSON.stringify(nowUnread), run.id] });
+      writes.push({ sql: 'UPDATE sorting_runs SET active_at = MAX(active_at, ?), seq = seq + 1, unread = ? WHERE id = ? AND open = 1', values: [when, JSON.stringify(nowUnread), run.id] });
 
       const also = [gone.length === 0 ? '' : ` Gone, and recorded as no action: ${gone.length}.`, left.length === 0 ? '' : ` Could not be read, and still waiting: ${left.length}.`].join('');
       return {
@@ -499,8 +549,8 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
 
     async sort_record({ caller, input, now }) {
       const who = whoOf(caller)!;
-      const run = await settle(store, now);
-      if (run === null || run.owner !== who) {
+      const run = await runNamed(input, who, now);
+      if (run === null) {
         return noRun();
       }
       const outcome = input.outcome as MessageOutcome;
@@ -538,7 +588,7 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       const [offer] = await store.rows<{ outcome: string | null; unread: string | null }>('SELECT outcome, unread FROM sorting_offers WHERE run = ? AND message = ?', run.id, id);
       const message = offer === undefined || offer.outcome !== null || offer.unread !== null ? undefined : await messageById(store, id);
       if (message === undefined || message.outcome !== null) {
-        return answer('not_in_run', "That message is not waiting in the caller's sort run: the run was not handed it, or it already has its outcome.");
+        return answer('not_in_run', 'That message is not waiting in the run named: the run was not handed it, or it already has its outcome.');
       }
 
       // What every record writes: the outcome with its line of history, the
@@ -606,7 +656,14 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
         sorted.closed ? ' The matter was marked done.' : '',
         sorted.reopened ? ' The matter was reopened.' : '',
         sorted.notClosed === null ? '' : ` ${sorted.notClosed}`,
-        { none: '', proposed: ' A person was proposed for it.', added: ' A person was added to it.', already_on: ' The person named was already on it.', removed_earlier: ' The person named was taken off it earlier and was not proposed again.' }[person.said],
+        {
+          none: '',
+          proposed: ' A person was proposed for it.',
+          added: ' A person was added to it.',
+          already_on: ' The person named was already on it.',
+          removed_earlier: ' The person named was taken off it earlier and was not proposed again.',
+          matter_full: ` The person named was not added: the matter already has ${PEOPLE_ON_MATTER} people, which is the most one takes.`,
+        }[person.said],
       ].join('');
       const left = sorted.left;
       return {
@@ -636,22 +693,22 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       };
     },
 
-    async sort_finish({ caller, now }) {
+    async sort_finish({ caller, input, now }) {
       const who = whoOf(caller)!;
-      const run = await settle(store, now);
-      if (run === null || run.owner !== who) {
+      const run = await runNamed(input, who, now);
+      if (run === null) {
         return noRun();
       }
       const { receipt, writes } = await endWrites(store, run, 'finished', who, now);
       return { on: `run:${run.id}`, answer: { result: 'receipt', description: receiptWords(receipt), receipt }, writes };
     },
 
-    async sort_stop({ caller, now }) {
+    async sort_stop({ caller, input, now }) {
       const who = whoOf(caller)!;
-      const run = await settle(store, now);
       // The person may stop any run. An agent may stop its own.
-      if (run === null || (who !== 'you' && run.owner !== who)) {
-        return answer('run_ended', 'No sort run is open that the caller may stop.');
+      const run = await runNamed(input, who, now, true);
+      if (run === null) {
+        return answer('run_ended', 'The run named is not open, or is not one the caller may stop.');
       }
       const { receipt, writes } = await endWrites(store, run, 'stopped', who, now);
       return { on: `run:${run.id}`, answer: { result: 'receipt', description: receiptWords(receipt), receipt }, writes };

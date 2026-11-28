@@ -7,7 +7,9 @@ import { after, before, test } from 'node:test';
 import type { Link } from '../../../contracts/link.ts';
 import { startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Database, Install } from '../../host/test/helpers/local-install.ts';
-import { linkWrite, linksTables, newLinkId, stillLinks } from '../src/links.ts';
+import { PART_TABLES } from '../../host/src/parts.ts';
+import { openStore } from '../../store/src/store.ts';
+import { linkWrite, linksTables, newLinkId, personLinksOfMatter, stillPersonLinks } from '../src/links.ts';
 
 let install: Install;
 let database: Database;
@@ -93,10 +95,10 @@ test('the table itself refuses a second link in force for one person on one matt
   assert.equal(await written(personLink('matter4', 'person1')), true);
 });
 
-test('a write that rests on how many links a matter has lands only while it has that many', async () => {
-  const count = async (matter: string) => (await database.prepare('SELECT COUNT(*) AS links FROM links WHERE matter = ?').bind(matter).all<{ links: number }>()).results[0]!.links;
+test('a write that rests on how many people a matter has lands only while it has that many, and they are read in one query whatever else the matter holds', async () => {
+  const count = async (matter: string) => (await database.prepare("SELECT COUNT(*) AS links FROM links WHERE matter = ? AND kind = 'person'").bind(matter).all<{ links: number }>()).results[0]!.links;
   const lands = async (matter: string, links: number) => {
-    const guard = stillLinks(matter, links);
+    const guard = stillPersonLinks(matter, links);
     try {
       await database.prepare(guard.sql).bind(...guard.values).run();
       return true;
@@ -113,4 +115,14 @@ test('a write that rests on how many links a matter has lands only while it has 
   assert.equal(await lands('matter6', now), true);
   assert.equal(await written(personLink('matter6', 'person1')), true);
   assert.equal(await lands('matter6', now), false);
+
+  // A message link is not counted, and is not read with the people.
+  assert.equal(await written(messageLink('matter6', 'message6')), true);
+  assert.equal(await lands('matter6', now + 1), true);
+  let queries = 0;
+  const store = await openStore(database as unknown as D1Database, PART_TABLES);
+  const counted = { ...store, rows: <Row>(sql: string, ...values: (string | number | null)[]) => ((queries += 1), store.rows<Row>(sql, ...values)) };
+  const people = await personLinksOfMatter(counted, 'matter6', 10);
+  assert.deepEqual([queries, people.length, people.every((link) => link.kind === 'person')], [1, 2, true]);
+  assert.equal((await personLinksOfMatter(counted, 'matter6', 1)).length, 1);
 });

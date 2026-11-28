@@ -40,10 +40,32 @@ export function recordFor(agent: Agent, mail: PretendMail, message: string): Rec
   return { message, outcome, sender: mail.sender, ...rest, ...(known === undefined ? {} : { matter: known }) };
 }
 
+// The operations that act on a run, each of which names it.
+export const RUN_OPERATIONS = ['sort_next', 'sort_record', 'sort_finish', 'sort_stop'];
+
+// A way in that keeps the run it was last told of, as an agent keeps the run
+// `sort_start` gave it and the screen keeps the run it showed, and names that
+// run in each call that acts on one. A call that names a run itself is sent
+// as it is. `memory` may be shared by several ways into one install.
+export function keepsRun<W extends Way>(way: W, memory: { run: string | null } = { run: null }): W {
+  return {
+    ...way,
+    async call(operation: string, input: Record<string, unknown> = {}) {
+      const named = RUN_OPERATIONS.includes(operation) && input.run === undefined ? { run: memory.run ?? 'norunyet', ...input } : input;
+      const answer = await way.call(operation, named);
+      const told = (answer.run as { id?: unknown } | null | undefined)?.id;
+      if ((operation === 'sort_start' || operation === 'sort_status') && typeof told === 'string') {
+        memory.run = told;
+      }
+      return answer;
+    },
+  };
+}
+
 // Records one handed message. At the `full` level the words came with it. At
 // `reference` the agent reads them through its own connection to the
-// provider, which is noted in `ownReads`.
-export async function recordOne(agent: Agent, way: Way, handed: Handed, requestId?: string): Promise<Answer> {
+// provider, which is noted in `ownReads`. With `run`, the record names it.
+export async function recordOne(agent: Agent, way: Way, handed: Handed, requestId?: string, run?: string): Promise<Answer> {
   const mail = mailOf(handed);
   assert.ok(mail, `the pretend provider has ${handed.provider_id}`);
   if (handed.words === undefined) {
@@ -52,7 +74,7 @@ export async function recordOne(agent: Agent, way: Way, handed: Handed, requestI
     assert.equal(handed.words.body, bodyOf(mail));
     assert.ok(handed.words.body.includes(MARKER));
   }
-  const input = recordFor(agent, mail, handed.id);
+  const input = { ...recordFor(agent, mail, handed.id), ...(run === undefined ? {} : { run }) };
   const answer = await way.call('sort_record', requestId === undefined ? input : { ...input, request_id: requestId });
   agent.answers.set(handed.id, answer);
   if (mail.sort.outcome === 'linked' && (answer.result === 'recorded' || answer.result === 'owner_field')) {
@@ -75,12 +97,14 @@ export type Sorted = {
 export async function sortAll(agent: Agent, way: Way, options: { recordAtMost?: number; requestIdFor?: (message: string) => string } = {}): Promise<Sorted> {
   const started = await way.call('sort_start');
   assert.ok(started.result === 'started' || started.result === 'resumed', `sort_start answered ${started.result}`);
+  // The agent keeps the run it was given and names it in every call.
+  const run = (started.run as { id: string }).id;
   const handed: Handed[] = [];
   let recorded = 0;
   for (let batch = 0; batch < 100; batch += 1) {
-    const next = await way.call('sort_next');
+    const next = await way.call('sort_next', { run });
     if (next.result === 'none_left') {
-      const finished = await way.call('sort_finish');
+      const finished = await way.call('sort_finish', { run });
       assert.equal(finished.result, 'receipt');
       return { started, handed, receipt: finished.receipt as Receipt };
     }
@@ -92,7 +116,7 @@ export async function sortAll(agent: Agent, way: Way, options: { recordAtMost?: 
       if (options.recordAtMost !== undefined && recorded >= options.recordAtMost) {
         continue;
       }
-      const answer = await recordOne(agent, way, message, options.requestIdFor?.(message.id));
+      const answer = await recordOne(agent, way, message, options.requestIdFor?.(message.id), run);
       assert.ok(answer.result === 'recorded' || answer.result === 'owner_field', `sort_record answered ${answer.result}: ${answer.description}`);
       recorded += 1;
     }
