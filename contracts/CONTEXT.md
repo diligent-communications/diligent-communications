@@ -65,6 +65,14 @@ The limits on the summary and the quote are the target map's proposals. The othe
 - `made_by` and `made_at`, `accepted_by` and `accepted_at`, `removed_by` and `removed_at`. Each pair is both filled or both empty, and a link is removed exactly when it says who removed it.
 - A message link carries a short `quote` (at most 300 characters), the `sender`'s name (at most 100) and `sent_at`, the UTC time the message happened. A person link carries none of them.
 
+### Brief line
+
+`brief-line.ts`. What the Brief shows of one matter beside the matter's own fields. It holds no word of a message.
+
+- `since`: the UTC time the Brief orders the matter by, so how long it has waited is counted from the same time as its place.
+- `from`: where it came from, the `kind` (`mail`, `text` or `call`) of the matter's newest message in force and this install's ID for that message's `account`, never a mail address. Empty when the matter has no message in force.
+- `person`: who it is with, the matter's first person in force, an accepted one before a proposed one: the person's `id` and `name` (at most 100 characters), the link's `state` (`active` or `proposed`), and `more`, how many other people are in force on the matter. Empty when there is none. It is never a sender's name.
+
 ### Person
 
 `person.ts`. As much of a person as a matter needs: `id`, `name` (at most 100 characters) and `confirmed`, `yes` or `no`. The person's page and ways to reach them are added in a later piece.
