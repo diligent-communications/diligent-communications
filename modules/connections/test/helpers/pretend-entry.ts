@@ -1,18 +1,20 @@
-// A test-only entry file: the same program, with the pretend mail provider as
-// its reader and the pretend Google as its way to Google, its sign-in and its
-// mail, and with the pretend Google page on the install itself. The pretend
-// Gmail behind it holds the pretend mailbox's mail for each of the two pretend
-// accounts, and three it leaves out: an old one, spam and a draft. It answers
-// each message whole, its subject, sender and body included, and ignores
-// `fields`, so a mail's words reach the program and a search can show none is
-// kept. A test, or the script that shows the screen,
-// names this file as the entry. The real entry is modules/host/src/worker.ts,
+// A test-only entry file: the same program, with the real Gmail reader and the
+// pretend Google as its way to Google, its sign-in and its mail, and with the
+// pretend Google page on the install itself. The pretend Gmail behind it holds
+// the pretend mailbox's mail, with its words, for the work and home pretend
+// accounts, and three it leaves out: an old one, spam and a draft. The third
+// pretend account holds one message of each shape the body's rule names. It
+// answers each message whole, its subject, sender and body included, and
+// ignores `fields`, so a mail's words reach the program and a search can show
+// none is kept. A test, or the script that shows the screen, names this file
+// as the entry. The real entry is modules/host/src/worker.ts,
 // which the settings file at the root names, and nothing a running install can
 // be given swaps one for the other.
 import { RETURN_PATH } from '../../../host/src/addresses.ts';
 import { program } from '../../../host/src/worker.ts';
-import { HOME, MAILS, WORK, pretendReader } from '../../../sources/test/helpers/pretend-mails.ts';
-import { pretendGmail } from './pretend-gmail.ts';
+import { gmailReader } from '../../../sources/src/reader.ts';
+import { HOME, MAILS, WORK, bodyOf, senderOf, subjectOf } from '../../../sources/test/helpers/pretend-mails.ts';
+import { WORDS, pretendGmail } from './pretend-gmail.ts';
 import type { PretendMailbox } from './pretend-gmail.ts';
 import { PRETEND_ACCOUNTS, PRETEND_PAGE, pretendGoogle, pretendPage } from './pretend-google.ts';
 
@@ -30,14 +32,27 @@ function fill(): void {
   const now = Date.now();
   const boxes: Record<string, PretendMailbox> = { [WORK]: gmail.mailbox(PRETEND_ACCOUNTS.work), [HOME]: gmail.mailbox(PRETEND_ACCOUNTS.home) };
   for (const mail of MAILS) {
-    boxes[mail.account]?.add({ id: mail.provider_id, ...(mail.thread === null ? {} : { thread: mail.thread }), labels: mail.hints, at: now - mail.hoursAgo * hour, says: mail.says });
+    const words = { sender: senderOf(mail), subject: subjectOf(mail), body: bodyOf(mail) };
+    boxes[mail.account]?.add({ id: mail.provider_id, ...(mail.thread === null ? {} : { thread: mail.thread }), labels: mail.hints, at: now - mail.hoursAgo * hour, says: mail.says, words });
   }
   boxes[WORK]!.add({ id: 'pw-old-0001', at: now - 20 * 24 * hour, says: 'An old quote from last month.' });
   boxes[WORK]!.add({ id: 'pw-spam-0001', at: now - 2 * hour, labels: ['SPAM'], says: 'You have won a cruise.' });
   boxes[HOME]!.add({ id: 'ph-draft-0001', at: now - 1 * hour, labels: ['DRAFT'], says: 'A note not yet sent.' });
+  // One message of each shape the body's rule names, in a mailbox of its own.
+  const shapes = gmail.mailbox(PRETEND_ACCOUNTS.shapes);
+  const sender = `Ines Varga <ines@${WORDS.sender}>`;
+  for (const [index, [id, body, text]] of ([
+    ['ps-both', 'both', `The lime delivery is on Tuesday. ${WORDS.body}`],
+    ['ps-html', 'html', 'Bring the ladder.\n\nThe gate code is 4471.'],
+    ['ps-none', 'neither', 'No words at all.'],
+    ['ps-latin', 'latin1', 'Café crème, à côté du dépôt.'],
+    ['ps-huge', 'huge', 'The price list is below.'],
+  ] as const).entries()) {
+    shapes.add({ id, at: now - (3 + index) * hour, body, words: { sender, subject: `Yard note ${index} ${WORDS.subject}`, body: text }, says: "Here's the price list you asked for, with this year's rates." });
+  }
 }
 
-const inner = program(pretendReader(), pretendGoogle({ gmail }));
+const inner = program(gmailReader, pretendGoogle({ gmail }));
 
 export default {
   async fetch(request, env, ctx): Promise<Response> {

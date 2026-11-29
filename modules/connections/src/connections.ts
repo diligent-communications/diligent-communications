@@ -4,6 +4,7 @@ import type { Account, AccountState } from '../../../contracts/account.ts';
 import type { Outcome, Work, Write } from '../../../contracts/operation.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
+import { originalAddress } from './google.ts';
 import type { Google, MailAnswer, MailCall } from './google.ts';
 import { randomValue, seal, sha256, unseal } from './seal.ts';
 
@@ -92,10 +93,14 @@ export type SignIn =
 // made with a short-lived sign-in its caller never sees. `stillConnected` is
 // a write that changes nothing and makes a landing clash unless the account is
 // still connected with the sign-in this was opened with, so a disconnect or a
-// sign-in again that lands first wins.
+// sign-in again that lands first wins. `original` is where the person opens
+// one of its messages in Gmail's own web mail, built from the mailbox's
+// address and Gmail's ID for the message only, or null when the ID is not of
+// its form.
 export type Mailbox = {
   ask(request: MailCall): Promise<MailAnswer>;
   stillConnected: Write;
+  original(id: string): string | null;
 };
 
 // What opening a mailbox came to, and how many database queries it took.
@@ -487,12 +492,12 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
   // A renewal of one account's sign-in, with the version of the row it was
   // handed over at. A sign-in is handed over only while the row is still
   // connected at the version read.
-  async function renewal(id: string, at: Date, on: Store = store): Promise<{ answer: SignIn; version: number }> {
+  async function renewal(id: string, at: Date, on: Store = store): Promise<{ answer: SignIn; version: number; address: string }> {
     const row = await accountRow(id, on);
     if (row === undefined) {
-      return { answer: { kind: 'unknown_account' }, version: 0 };
+      return { answer: { kind: 'unknown_account' }, version: 0, address: '' };
     }
-    const now = (answer: SignIn): { answer: SignIn; version: number } => ({ answer, version: row.version });
+    const now = (answer: SignIn): { answer: SignIn; version: number; address: string } => ({ answer, version: row.version, address: row.address });
     if (row.state === 'disconnected') {
       return now({ kind: 'disconnected' });
     }
@@ -527,7 +532,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       });
       // When the mark landed, the row's version is the one after it: what the
       // caller records of this try stands on that version.
-      return changed.length === 1 ? { answer: { kind: 'needs_sign_in' }, version: row.version + 1 } : now(await asItIsNow(row.id, on));
+      return changed.length === 1 ? { answer: { kind: 'needs_sign_in' }, version: row.version + 1, address: row.address } : now(await asItIsNow(row.id, on));
     }
     if (reply.kind !== 'answered') {
       // Not reachable, or an answer that asked to be sent elsewhere: nothing changes.
@@ -560,7 +565,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       land: (writes) => ((queries += 1), store.land(writes)),
       landOne: (write) => ((queries += 1), store.landOne(write)),
     };
-    const { answer, version } = await renewal(id, new Date(), counted);
+    const { answer, version, address } = await renewal(id, new Date(), counted);
     if (answer.kind !== 'ready') {
       const stillAsRead = answer.kind === 'unknown_account' ? null : stillTrue('SELECT 1 FROM connections_accounts WHERE id = ? AND version = ?', [id, version]);
       return { kind: answer.kind, stillAsRead, queries };
@@ -573,6 +578,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         // The short-lived sign-in stays in this closure, for these requests only.
         ask: (request) => google.mail(bearer, request),
         stillConnected: stillTrue("SELECT 1 FROM connections_accounts WHERE id = ? AND version = ? AND state = 'connected'", [id, version]),
+        original: (message) => originalAddress(address, message),
       },
     };
   }

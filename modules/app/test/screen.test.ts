@@ -677,6 +677,8 @@ test('the advice beside a result is the screen\'s own, and every result that ref
     'too_long',
     'unknown_run',
     'not_held',
+    'unknown_message',
+    'not_reachable',
   ];
   for (const result of needsAdvice) {
     assert.ok(script.ADVICE[result], `${result} has advice`);

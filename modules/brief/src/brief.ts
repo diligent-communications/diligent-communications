@@ -5,6 +5,7 @@ import { isUtcTime } from '../../../contracts/record-fields.ts';
 import { whoOf } from '../../../contracts/who.ts';
 import type { Who } from '../../../contracts/who.ts';
 import { linkById, linkHistory, linksOfMatter, moveWrites, newLinkId } from '../../links/src/links.ts';
+import { reachableOf } from '../../sources/src/sources.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 import { SEARCH_LIMIT } from './operations.ts';
@@ -230,10 +231,13 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
       // time, then turned round: newest first.
       const history = [...own, ...linkHistory(links)].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)).reverse();
       // The messages, newest first.
-      const messages = links
+      const inForce = links
         .filter((link) => link.kind === 'message' && link.state !== 'removed')
-        .sort((a, b) => (a.sent_at! < b.sent_at! ? 1 : a.sent_at! > b.sent_at! ? -1 : 0))
-        .map(({ id, message, quote, sender, sent_at }) => ({ link: id, message, quote, sender, sent_at }));
+        .sort((a, b) => (a.sent_at! < b.sent_at! ? 1 : a.sent_at! > b.sent_at! ? -1 : 0));
+      // Whether each can still be found at its source, as sources keeps it.
+      // Only a message its source said it no longer has is gone.
+      const reachable = await reachableOf(store, inForce.map((link) => link.message!));
+      const messages = inForce.map(({ id, message, quote, sender, sent_at }) => ({ link: id, message, quote, sender, sent_at, reachable: reachable.get(message!) === 'gone' ? 'gone' : 'yes' }));
       const people = links
         .filter((link) => link.kind === 'person' && link.state !== 'removed')
         .map(({ id, person, state }) => ({ link: id, person, state }));

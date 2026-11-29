@@ -77,6 +77,7 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'sorting.sort_status',
     'sorting.sort_stop',
     'sources.mail_check',
+    'sources.source_open',
     'store.activity_list',
     'store.settings_get',
     'store.settings_set',
@@ -121,6 +122,8 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // Each entry of its answer has its own result: see the sources contract.
     // No request ID: each account's check lands by itself, so no answer is kept.
     mail_check: ['you', false, 'checked unknown_account'],
+    // A read that may mark a message gone: no request ID and no kept answer.
+    source_open: ['you', false, 'gone not_reachable open_this unknown_message'],
     // Neither takes a request ID: start's answer carries the one-time value,
     // and finish is Google's return.
     account_connect_start: ['you', false, 'no_google_setup no_key open_this'],
@@ -132,7 +135,8 @@ test('the levels, request IDs and named results are the ones the operations tabl
   // door keeps no answer of it and writes no line for it.
   const next = operationList.find((operation) => operation.name === 'sort_next')!;
   assert.deepEqual([next.changes, next.request_id], [false, false]);
-  // The reads that say they may cause bookkeeping to be written are sorting's four.
+  // The reads that say they may cause bookkeeping to be written are sorting's
+  // four, and source_open, which may mark a message gone.
   assert.deepEqual(
     operationList.filter((operation) => operation.bookkeeping === true).map((operation) => [operation.part, operation.name, operation.changes]),
     [
@@ -140,6 +144,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
       ['sorting', 'sort_next', false],
       ['sorting', 'sort_receipt', false],
       ['sorting', 'held_list', false],
+      ['sources', 'source_open', false],
     ],
   );
   // The three sign-in operations, and the two that connect a mailbox, take no

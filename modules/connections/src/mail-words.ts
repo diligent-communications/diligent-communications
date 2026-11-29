@@ -1,0 +1,201 @@
+// The words of one message, from Gmail's answer in the `full` format, or in
+// the `metadata` format for a message too large to read whole. A fixed rule,
+// applied to the parts and the character sets Gmail reports: nothing in a mail
+// changes where a request goes or makes the program fetch anything more. The
+// rule is the connections contract's, step 10.
+import type { MessageWords } from '../../../contracts/source-message.ts';
+
+// The most of each word that is handed on, counted as the rest of the program
+// counts length. The body's limit is the owner's issue; the other two are
+// proposals made while building.
+export const WORD_LIMITS = { sender: 500, subject: 500, body: 6_000 } as const;
+
+// How far the walk of a message's parts goes: at most this deep, and at most
+// this many parts looked at, so a message of open length has a bound.
+// Proposals made while building.
+export const PART_WALK = { depth: 10, parts: 100 } as const;
+
+// The tags that become a line break when HTML is turned into text, and the
+// ones whose contents are dropped with them.
+const BREAKS = new Set(['br', 'p', 'div', 'li', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'table', 'blockquote']);
+const DROPPED = new Set(['script', 'style', 'head']);
+
+const NAMED: Readonly<Record<string, string>> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+
+function isFields(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// A text cut at `limit`, one fewer when the cut would split a surrogate pair.
+// Nothing is added.
+export function cutText(text: string, limit: number): string {
+  if (text.length <= limit) {
+    return text;
+  }
+  const last = text.charCodeAt(limit - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+}
+
+// The five entities of XML, `&nbsp;`, and numeric ones. Any other is left as written.
+export function decodeEntities(text: string): string {
+  return text.replace(/&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z]{2,4});/g, (whole, name: string) => {
+    if (name[0] === '#') {
+      const code = name[1] === 'x' || name[1] === 'X' ? Number.parseInt(name.slice(2), 16) : Number(name.slice(1));
+      return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : whole;
+    }
+    return NAMED[name] ?? whole;
+  });
+}
+
+// The value of the first header of that name, in any case, or empty.
+function headerOf(headers: unknown, name: string): string {
+  if (!Array.isArray(headers)) {
+    return '';
+  }
+  for (const header of headers) {
+    if (isFields(header) && typeof header.name === 'string' && header.name.toLowerCase() === name && typeof header.value === 'string') {
+      return header.value;
+    }
+  }
+  return '';
+}
+
+// The character set a part's own Content-Type header names, or null.
+function charsetOf(headers: unknown): string | null {
+  const type = headerOf(headers, 'content-type');
+  const match = /;\s*charset\s*=\s*"?([A-Za-z0-9_.:+-]{1,40})/i.exec(type);
+  return match === null ? null : match[1]!;
+}
+
+// A part's data, base64url, as text in the character set named: UTF-8 when
+// none is named or the runtime does not know the name. A byte that does not
+// fit becomes the replacement character. Null when the data is not base64url.
+function textOf(data: string, charset: string | null): string | null {
+  const clean = data.replace(/=+$/, '').replaceAll('-', '+').replaceAll('_', '/');
+  let binary: string;
+  try {
+    binary = atob(clean + '='.repeat((4 - (clean.length % 4)) % 4));
+  } catch {
+    return null;
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  let decoder: TextDecoder;
+  try {
+    decoder = new TextDecoder(charset ?? 'utf-8');
+  } catch {
+    decoder = new TextDecoder('utf-8');
+  }
+  return decoder.decode(bytes).replaceAll('\r\n', '\n');
+}
+
+const DATA = /^[A-Za-z0-9_-]*={0,2}$/;
+
+// HTML turned into text in one pass over it: comments, and the contents of
+// `script`, `style` and `head`, are dropped; the tags in BREAKS become a line
+// break; every other tag is removed; entities are decoded; runs of spaces
+// become one, each line is trimmed, and there is at most one blank line in a
+// row. It is not a rendering of the page.
+export function htmlToText(html: string): string {
+  // Lowercase for A to Z only, so every position is the same in both.
+  const lower = html.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+  let text = '';
+  let at = 0;
+  while (at < html.length) {
+    const open = html.indexOf('<', at);
+    if (open === -1) {
+      text += html.slice(at);
+      break;
+    }
+    text += html.slice(at, open);
+    if (lower.startsWith('<!--', open)) {
+      const end = html.indexOf('-->', open + 4);
+      at = end === -1 ? html.length : end + 3;
+      continue;
+    }
+    const close = html.indexOf('>', open + 1);
+    if (close === -1) {
+      break;
+    }
+    const name = /^\/?([a-z][a-z0-9]{0,9})/.exec(lower.slice(open + 1, Math.min(close, open + 12)));
+    at = close + 1;
+    if (name === null) {
+      continue;
+    }
+    const tag = name[1]!;
+    const closing = name[0].startsWith('/');
+    if (!closing && DROPPED.has(tag)) {
+      const end = lower.indexOf(`</${tag}`, at);
+      const after = end === -1 ? -1 : html.indexOf('>', end);
+      at = after === -1 ? html.length : after + 1;
+      continue;
+    }
+    if (BREAKS.has(tag)) {
+      text += '\n';
+    }
+  }
+  return decodeEntities(text.replaceAll('\r\n', '\n'))
+    .replace(/[ \t\f\v ]+/g, ' ')
+    .split('\n')
+    .map((line) => line.trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+// The body of a message: the first part, in order, that is plain text and
+// has data, else the first that is HTML, turned into text, else nothing. A
+// part with a file name or an attachment ID is an attachment and is passed
+// over, its own parts included. The walk stops at the bounds in PART_WALK.
+function bodyOf(payload: unknown): string {
+  let html: { data: string; charset: string | null } | null = null;
+  const stack: { part: unknown; depth: number }[] = [{ part: payload, depth: 1 }];
+  let looked = 0;
+  while (stack.length > 0 && looked < PART_WALK.parts) {
+    const { part, depth } = stack.pop()!;
+    looked += 1;
+    if (!isFields(part) || (typeof part.filename === 'string' && part.filename !== '')) {
+      continue;
+    }
+    const body = isFields(part.body) ? part.body : {};
+    const type = typeof part.mimeType === 'string' ? part.mimeType.toLowerCase() : '';
+    const data = body.attachmentId === undefined && typeof body.data === 'string' && body.data !== '' && DATA.test(body.data) ? body.data : null;
+    const plain = data !== null && type === 'text/plain' ? textOf(data, charsetOf(part.headers)) : null;
+    if (plain !== null) {
+      return cutText(plain, WORD_LIMITS.body);
+    }
+    if (data !== null && type === 'text/html' && html === null) {
+      html = { data, charset: charsetOf(part.headers) };
+    }
+    if (Array.isArray(part.parts) && depth < PART_WALK.depth) {
+      for (let index = part.parts.length - 1; index >= 0; index -= 1) {
+        stack.push({ part: part.parts[index], depth: depth + 1 });
+      }
+    }
+  }
+  const text = html === null ? null : textOf(html.data, html.charset);
+  return text === null ? '' : cutText(htmlToText(text), WORD_LIMITS.body);
+}
+
+// The words of a message in the `full` format.
+export function wordsOfFull(payload: unknown): MessageWords {
+  const headers = isFields(payload) ? payload.headers : undefined;
+  return {
+    sender: cutText(headerOf(headers, 'from'), WORD_LIMITS.sender),
+    subject: cutText(headerOf(headers, 'subject'), WORD_LIMITS.subject),
+    body: bodyOf(payload),
+  };
+}
+
+// The words of a message too large to read whole: its two headers, from the
+// `metadata` format, and Gmail's own snippet as the body when it gave one.
+export function wordsOfHeaders(payload: unknown, snippet: unknown): MessageWords {
+  const headers = isFields(payload) ? payload.headers : undefined;
+  return {
+    sender: cutText(headerOf(headers, 'from'), WORD_LIMITS.sender),
+    subject: cutText(headerOf(headers, 'subject'), WORD_LIMITS.subject),
+    body: typeof snippet === 'string' ? cutText(decodeEntities(snippet), WORD_LIMITS.body) : '',
+  };
+}

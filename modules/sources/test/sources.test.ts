@@ -181,7 +181,7 @@ test('waiting messages come oldest first, an outcome is given only to a message 
   }
 });
 
-test('the real entry has a reader that can read nothing, fixed in code: no setting, variable or header gives an install another', async () => {
+test("the real entry's reader is the Gmail reader, fixed in code: no setting, variable or header gives an install another", async () => {
   // The settings file names the real entry, and binds the program to the
   // database and the one secret only.
   const settings = await readFile(path.join(REPOSITORY, 'wrangler.jsonc'), 'utf8');
@@ -189,7 +189,7 @@ test('the real entry has a reader that can read nothing, fixed in code: no setti
   assert.equal(/"vars"|"services"|"kv_namespaces"|"r2_buckets"/.test(settings), false);
   // The real entry's reader is written there, and the program is built from it alone.
   const worker = await readFile(path.join(REPOSITORY, 'modules', 'host', 'src', 'worker.ts'), 'utf8');
-  assert.ok(worker.includes('export default program(noReaderYet, googleSignIn((request) => fetch(request)));'));
+  assert.ok(worker.includes('export default program(gmailReader, googleSignIn((request) => fetch(request)));'));
   assert.equal(Array.from(worker.matchAll(/\bprogram\(/g)).length, 2, 'the program is declared once and built once');
   assert.equal(/reader\s*=|env\.[A-Z_]*READER|headers\.get\([^)]*reader/i.test(worker), false);
   // No program code names the pretend mailbox or imports from a test folder.
@@ -214,8 +214,9 @@ test('the real entry has a reader that can read nothing, fixed in code: no setti
   assert.ok(files > 20);
   assert.deepEqual(await noReaderYet(messageOf(mail('invoice'), now)), { result: 'not_reachable' });
 
-  // A real install, started from the settings file as it is: a message it is
-  // given cannot be read, which is never the same as gone. It stays waiting.
+  // A real install, started from the settings file as it is, has no key and
+  // no mailbox connected: a message it is given cannot be read, which is
+  // never the same as gone. It stays waiting.
   const real = await startInstall();
   try {
     const person = screen(real);

@@ -1471,6 +1471,9 @@ const PROBES: readonly Probe[] = [
   // No mailbox is connected here, so a check looks at none. That a check
   // notices mail and changes no run is sources' test of a check racing a sort.
   { operation: 'mail_check', result: 'checked', changes: false, why: 'with no mailbox connected' },
+  // This install has no key, so the message's mailbox cannot be opened. That
+  // marking a message gone changes no run is sources' own test of a mark.
+  { operation: 'source_open', input: (it) => ({ message: it.handed.reminder!.id }), result: 'not_reachable', changes: false, why: 'with no way to reach its mailbox' },
 ];
 
 test('every operation that changes what a run was offered, or the outcome of a message, moves the open run\'s count of changes and the floor of its end, together', async () => {

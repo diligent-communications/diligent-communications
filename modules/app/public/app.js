@@ -50,6 +50,8 @@ export const ADVICE = {
   too_long: 'Shorten that text and record the message again.',
   unknown_run: 'Copy the run ID from the sort status.',
   not_held: 'Load the held list again to see what is held now.',
+  unknown_message: "Copy the message ID from a matter's messages.",
+  not_reachable: 'Try again later. Mailboxes says whether the mailbox needs anything.',
   no_google_setup: 'Fill in the client ID and the client secret of your own Google set-up, then continue.',
   no_key: "Whoever controls the install's hosting account adds the secret SIGN_IN_KEY to it. Then connect the mailbox again.",
   refused: 'Start again from Mailboxes.',

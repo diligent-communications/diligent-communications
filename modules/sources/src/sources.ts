@@ -1,6 +1,6 @@
 import type { Write } from '../../../contracts/operation.ts';
 import { isReason, isSourceMessage } from '../../../contracts/source-message.ts';
-import type { MessageOutcome, Reader, SourceMessage } from '../../../contracts/source-message.ts';
+import type { MessageOutcome, Reachable, Reader, SourceMessage } from '../../../contracts/source-message.ts';
 import { isId, isWho } from '../../../contracts/who.ts';
 import type { Who } from '../../../contracts/who.ts';
 import { stillTrue } from '../../store/src/store.ts';
@@ -241,6 +241,24 @@ export function stillWaitingThese(messages: readonly Pick<SourceMessage, 'id'>[]
   return stillTrue(`SELECT 1 WHERE (SELECT COUNT(*) FROM sources_messages WHERE outcome IS NULL AND id IN (${ids.map(() => '?').join(', ')})) = ?`, [...ids, ids.length]);
 }
 
-// The reader of an install that has no way to reach a mailbox yet: nothing
-// can be read, which is never the same as gone.
+// A reader that can read nothing, for parts opened with no way to reach a
+// mailbox: nothing can be read, which is never the same as gone.
 export const noReaderYet: Reader = async () => ({ result: 'not_reachable' });
+
+// The write that marks one message as gone from its source: the provider said
+// it no longer has it. It writes only while the message is not yet marked, so
+// it is recorded once, and nothing writes the mark back. It touches no outcome.
+export function goneMarkWrite(id: string): Write {
+  return { sql: "UPDATE sources_messages SET reachable = 'gone' WHERE id = ? AND reachable <> 'gone'", values: [id] };
+}
+
+// Whether each of these messages can still be found at its source, `yes` or
+// `gone`, by Diligent's own ID. One query however many there are: the IDs go
+// as one value. A message the list does not have is left out.
+export async function reachableOf(store: Store, ids: readonly string[]): Promise<Map<string, Reachable>> {
+  if (ids.length === 0) {
+    return new Map();
+  }
+  const rows = await store.rows<{ id: string; reachable: Reachable }>('SELECT id, reachable FROM sources_messages WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(ids));
+  return new Map(rows.map((row) => [row.id, row.reachable]));
+}

@@ -1,5 +1,6 @@
 import { openAccess } from '../../access/src/access.ts';
 import { openConnections } from '../../connections/src/connections.ts';
+import type { Connections } from '../../connections/src/connections.ts';
 import { googleSignIn, noGoogleYet } from '../../connections/src/google.ts';
 import type { Google } from '../../connections/src/google.ts';
 import { readKey } from '../../connections/src/seal.ts';
@@ -9,7 +10,7 @@ import { toolsCalledIn } from '../../mcp/src/tools.ts';
 import { openDoor, refusal } from '../../operations/src/door.ts';
 import type { Ran } from '../../operations/src/door.ts';
 import { scheduledMailCheck } from '../../sources/src/mail-check.ts';
-import { noReaderYet } from '../../sources/src/sources.ts';
+import { gmailReader } from '../../sources/src/reader.ts';
 import { openStore } from '../../store/src/store.ts';
 import type { Answer } from '../../../contracts/operation.ts';
 import type { Reader } from '../../../contracts/source-message.ts';
@@ -112,7 +113,7 @@ function returned(result: string): Response {
   });
 }
 
-async function answer(request: Request, env: Env, ctx: ExecutionContext, reader: Reader, google: Google): Promise<Response> {
+async function answer(request: Request, env: Env, ctx: ExecutionContext, readerFor: ReaderFor, google: Google): Promise<Response> {
   const url = new URL(request.url);
   const isAgentConnection = url.pathname === AGENT_CONNECTION_PATH;
   // Google's return is a page Google's own site sends the browser to, so it
@@ -134,7 +135,7 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, reader:
   const store = await openStore(env.DB, PART_TABLES);
   const access = openAccess({ store, setupCode: env.SETUP_CODE });
   const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google, returnTo: `${url.origin}${RETURN_PATH}` });
-  const door = openDoor({ store, work: partsWork(store, access, reader, connections) });
+  const door = openDoor({ store, work: partsWork(store, access, readerFor(connections), connections) });
 
   if (isReturn) {
     // The return carries no session: the session cookie is never sent with a
@@ -198,16 +199,20 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, reader:
   return json(200, ran.answer, ran.session === undefined ? {} : { 'set-cookie': cookieHeader(ran.session, url) });
 }
 
-// The program, built around what reads one message's words at its source and
-// the way it reaches Google, its sign-in and its mail. Which reader and which Google a running
-// install has is decided here in code, by the entry file its settings name,
-// and by nothing an install can be given: no setting, variable or header
-// chooses them. An entry that names no Google has none.
-export function program(reader: Reader, google: Google = noGoogleYet): ExportedHandler<Env> {
+// What makes the reader for one request, from that request's connections.
+export type ReaderFor = (connections: Connections) => Reader;
+
+// The program, built around what makes the reader of a message's words at its
+// source for each request, and the way it reaches Google, its sign-in and its
+// mail. Which reader and which Google a running install has is decided here in
+// code, by the entry file its settings name, and by nothing an install can be
+// given: no setting, variable or header chooses them. An entry that names no
+// Google has none.
+export function program(readerFor: ReaderFor, google: Google = noGoogleYet): ExportedHandler<Env> {
   return {
     async fetch(request, env, ctx): Promise<Response> {
       try {
-        return await answer(request, env, ctx, reader, google);
+        return await answer(request, env, ctx, readerFor, google);
       } catch {
         // The failure is not logged or returned: it could hold what was sent.
         // Google's return that fails still ends the way every return does.
@@ -233,7 +238,7 @@ export function program(reader: Reader, google: Google = noGoogleYet): ExportedH
   };
 }
 
-// The real entry. Until the part that reads a message's words is built, its
-// reader can read nothing. It reaches Google, its sign-in and its mail, with
-// the runtime's own fetch, and this is the only place that hands it one.
-export default program(noReaderYet, googleSignIn((request) => fetch(request)));
+// The real entry. Its reader reads each message from Gmail through that
+// request's connections. It reaches Google, its sign-in and its mail, with the
+// runtime's own fetch, and this is the only place that hands it one.
+export default program(gmailReader, googleSignIn((request) => fetch(request)));

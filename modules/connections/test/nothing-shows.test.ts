@@ -155,13 +155,14 @@ test('after connecting, renewing and listing, no sign-in, set-up secret, one-tim
         }
       }
     }
-    // The mailboxes' addresses are in no activity line and no kept answer.
+    // The two mailboxes connected here: their addresses are in no activity line
+    // and no kept answer.
     const db = await running.database();
     const records = JSON.stringify([
       (await db.prepare('SELECT * FROM activity').all()).results,
       (await db.prepare('SELECT * FROM operations_requests').all()).results,
     ]);
-    for (const address of Object.values(PRETEND_ADDRESSES)) {
+    for (const address of [PRETEND_ACCOUNTS.work, PRETEND_ACCOUNTS.home].map((account) => PRETEND_ADDRESSES[account]!)) {
       assert.equal(database.includes(address), true, 'the address is kept on its account');
       assert.equal(records.includes(address), false, 'an address is in an activity line or a kept answer');
       assert.equal(logs.includes(address), false, 'an address is in the program logs');

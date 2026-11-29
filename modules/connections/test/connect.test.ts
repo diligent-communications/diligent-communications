@@ -286,7 +286,7 @@ test("a return that carries Google's error is refused before storage is opened o
   // The program itself, in this process, with a pretend Google whose every
   // request is counted, and storage that fails if it is touched.
   const google = pretendGoogle();
-  const handler = program(noReaderYet, google);
+  const handler = program(() => noReaderYet, google);
   let touched = 0;
   const storage = new Proxy({}, {
     get() {

@@ -5,7 +5,10 @@
 // and never passes on what Google wrote. Every request it sends goes through
 // `askGoogle`, the one place that holds the wait, the size limit and the
 // refusal of a redirect.
+import { isAccountAddress } from '../../../contracts/account.ts';
 import { SOURCE_LIMITS, isProviderId } from '../../../contracts/source-message.ts';
+import type { MessageWords } from '../../../contracts/source-message.ts';
+import { wordsOfFull, wordsOfHeaders } from './mail-words.ts';
 
 // Google's sign-in page, where the person allows the permission, and the
 // address a sign-in is fetched and renewed at.
@@ -13,12 +16,17 @@ export const SIGN_IN_PAGE = 'https://accounts.google.com/o/oauth2/v2/auth';
 export const TOKEN_ADDRESS = 'https://oauth2.googleapis.com/token';
 // Where mail is read: the signed-in person's own mailbox, and nowhere else.
 export const GMAIL_ADDRESS = 'https://gmail.googleapis.com/gmail/v1/users/me/';
+// Gmail's own web mail, where the person opens the original of a message.
+export const GMAIL_WEB = 'https://mail.google.com/mail/';
 
 // The most of Google's answer that is read: of the token address, and of
 // Gmail, whose list of 500 IDs, or page of history, is longer. Anything longer
 // is not read on.
 export const ANSWER_LIMIT = 16_384;
 export const GMAIL_ANSWER_LIMIT = 65_536;
+// The most of one message in the `full` format that is read (a proposal).
+// Over it, the message is too large, and nothing of the answer is parsed.
+export const GMAIL_FULL_LIMIT = 262_144;
 
 // How long one request to Google may take, its answer included, in
 // milliseconds (a proposal). After that it is not reachable.
@@ -48,12 +56,16 @@ export type TokenAnswer =
 // `after` and before `before`, both in whole seconds since 1970. `history` is
 // what was added to the mailbox since the history ID `start`. `page` is a page
 // token Gmail gave, or null for the first page. `message` is one message, by
-// Gmail's ID.
+// Gmail's ID, in the `minimal` format. `full` is one message's words, in the
+// `full` format. `headers` is one message's From and Subject and its snippet,
+// in the `metadata` format, for a message too large to read whole.
 export type MailCall =
   | { call: 'profile' }
   | { call: 'list'; after: number; before: number; page: string | null }
   | { call: 'history'; start: string; page: string | null }
-  | { call: 'message'; id: string };
+  | { call: 'message'; id: string }
+  | { call: 'full'; id: string }
+  | { call: 'headers'; id: string };
 
 // A message as a list or the history names it. Google's pages say both carry
 // the message's ID and its thread's. The thread is null when it is not of its form.
@@ -67,12 +79,16 @@ export type Listed = { id: string; thread: string | null };
 // Gmail. `rate_limited` carries the wait Gmail asked for, in seconds, or null.
 // Of one message, Google's page on formats promises only its ID and labels for
 // `minimal`: its thread and when it happened are null when Gmail leaves them
-// out. `labels` holds every label Gmail returned.
+// out. `labels` holds every label Gmail returned. `words` is one message's
+// words, by the rule in mail-words.ts. `too_large` is a message in the `full`
+// format whose answer was over GMAIL_FULL_LIMIT.
 export type MailAnswer =
   | { kind: 'profile'; history_id: string }
   | { kind: 'list'; messages: Listed[]; next: string | null }
   | { kind: 'history'; messages: Listed[]; next: string | null; history_id: string }
   | { kind: 'message'; id: string; thread: string | null; labels: string[]; happened_at: number | null }
+  | { kind: 'words'; id: string; words: MessageWords }
+  | { kind: 'too_large' }
   | { kind: 'gone' }
   | { kind: 'too_old' }
   | { kind: 'page_refused' }
@@ -148,10 +164,20 @@ export function gmailAddress(request: MailCall): URL | null {
       return null;
     }
     path = `messages/${encodeURIComponent(request.id)}`;
-    query.set('format', 'minimal');
-    query.set('fields', 'id,threadId,labelIds,internalDate');
+    if (request.call === 'message') {
+      query.set('format', 'minimal');
+      query.set('fields', 'id,threadId,labelIds,internalDate');
+    } else if (request.call === 'full') {
+      query.set('format', 'full');
+      query.set('fields', 'id,payload');
+    } else {
+      query.set('format', 'metadata');
+      query.append('metadataHeaders', 'From');
+      query.append('metadataHeaders', 'Subject');
+      query.set('fields', 'id,snippet,payload/headers');
+    }
   }
-  if (request.call !== 'profile' && request.call !== 'message' && request.page !== null) {
+  if ((request.call === 'list' || request.call === 'history') && request.page !== null) {
     query.set('pageToken', request.page);
   }
   const base = onGoogle(GMAIL_ADDRESS, [GMAIL_ADDRESS]);
@@ -168,9 +194,12 @@ export function gmailAddress(request: MailCall): URL | null {
 
 export type Send = (request: Request) => Promise<Response>;
 
-// Reads an answer's body up to the limit and no further, or null. When the
+// What an answer whose body is over the limit reads as.
+const OVER = Symbol('over the limit');
+
+// Reads an answer's body up to the limit and no further, or OVER. When the
 // wait runs out, the read stops.
-async function readCapped(response: Response, limit: number, signal: AbortSignal): Promise<string | null> {
+async function readCapped(response: Response, limit: number, signal: AbortSignal): Promise<string | typeof OVER> {
   if (response.body === null) {
     return '';
   }
@@ -188,7 +217,7 @@ async function readCapped(response: Response, limit: number, signal: AbortSignal
     if (received > limit) {
       // The rest is let go without waiting for it to be.
       void reader.cancel().catch(() => undefined);
-      return null;
+      return OVER;
     }
     text += decoder.decode(value, { stream: true });
   }
@@ -199,8 +228,13 @@ function isFields(value: unknown): value is Record<string, unknown> {
 }
 
 // What one request came to: Google's status, the wait it asked for if it gave
-// one, and its answer's fields when the answer was JSON.
-type Asked = { kind: 'answer'; status: number; retry_after: number | null; fields: Record<string, unknown> | null } | { kind: 'not_reachable' } | { kind: 'refused_address' };
+// one, and its answer's fields when the answer was JSON. `too_large` is an
+// answer whose body was over the limit, of which nothing is parsed.
+type Asked =
+  | { kind: 'answer'; status: number; retry_after: number | null; fields: Record<string, unknown> | null }
+  | { kind: 'too_large' }
+  | { kind: 'not_reachable' }
+  | { kind: 'refused_address' };
 
 // Sends one request and reads its answer, for every request the client makes.
 // The request and the reading of its answer stop when the wait runs out. Once
@@ -226,6 +260,9 @@ async function askGoogle(send: Send, waitMs: number, limit: number, address: URL
   const text = await Promise.race([readCapped(response, limit, signal), ranOut]).catch(() => null);
   if (signal.aborted) {
     return { kind: 'not_reachable' };
+  }
+  if (text === OVER) {
+    return { kind: 'too_large' };
   }
   let fields: unknown = null;
   try {
@@ -317,6 +354,14 @@ function goodMailAnswer(request: MailCall, fields: Record<string, unknown>): Mai
     }
     return { kind: 'history', messages: messages.filter((message) => message !== null), next, history_id: fields.historyId };
   }
+  if (request.call === 'full' || request.call === 'headers') {
+    // Only the ID is required. The words are read from what is there, by the
+    // rule in mail-words.ts, and nothing else of the answer is handed on.
+    if (fields.id !== request.id) {
+      return null;
+    }
+    return { kind: 'words', id: request.id, words: request.call === 'full' ? wordsOfFull(fields.payload) : wordsOfHeaders(fields.payload, fields.snippet) };
+  }
   // Only the ID and the labels are promised. The thread and the date are
   // handed on when they are there and of their form, and are null otherwise.
   const labels = fields.labelIds ?? [];
@@ -337,6 +382,11 @@ function reasonsOf(fields: Record<string, unknown> | null): string[] {
 
 // What Gmail's answer means, from its page on errors and nothing guessed.
 function mailAnswerOf(request: MailCall, asked: Asked): MailAnswer {
+  if (asked.kind === 'too_large') {
+    // Only one message in the `full` format can be too large to read. Any
+    // other answer over its limit is not reachable.
+    return request.call === 'full' ? { kind: 'too_large' } : { kind: 'not_reachable' };
+  }
   if (asked.kind !== 'answer') {
     return { kind: asked.kind };
   }
@@ -351,7 +401,7 @@ function mailAnswerOf(request: MailCall, asked: Asked): MailAnswer {
   if (status === 403 && reasons.includes('domainPolicy')) {
     return { kind: 'domain_policy' };
   }
-  if (status === 404 && request.call === 'message') {
+  if (status === 404 && (request.call === 'message' || request.call === 'full' || request.call === 'headers')) {
     return { kind: 'gone' };
   }
   if (status === 404 && request.call === 'history') {
@@ -363,6 +413,20 @@ function mailAnswerOf(request: MailCall, asked: Asked): MailAnswer {
   // A 401 after a fresh renewal, any other refusal, a failure on Google's
   // side and anything unclear change nothing.
   return { kind: 'not_reachable' };
+}
+
+// Where the person opens the original of one message in Gmail's own web
+// mail, built from the mailbox's address as Google gave it and Gmail's ID for
+// the message, and nothing else. No page of Gmail's gives this form: see the
+// contract, under Open. Null when either is not of its form.
+export function originalAddress(mailbox: string, id: string): string | null {
+  if (!isAccountAddress(mailbox) || !MESSAGE_ID.test(id)) {
+    return null;
+  }
+  const url = new URL(GMAIL_WEB);
+  url.searchParams.set('authuser', mailbox);
+  url.hash = `all/${id}`;
+  return url.href;
 }
 
 // Google, as a real install reaches it. `send` is how a request is sent. It has
@@ -389,6 +453,9 @@ export function googleSignIn(send: Send, waitMs: number = REQUEST_WAIT_MS): Goog
         headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
         body: new URLSearchParams(form).toString(),
       });
+      if (asked.kind === 'too_large') {
+        return { kind: 'not_reachable' };
+      }
       if (asked.kind !== 'answer') {
         return { kind: asked.kind };
       }
@@ -420,7 +487,7 @@ export function googleSignIn(send: Send, waitMs: number = REQUEST_WAIT_MS): Goog
       if (address === null) {
         return { kind: 'refused_address' };
       }
-      const asked = await askGoogle(send, waitMs, GMAIL_ANSWER_LIMIT, address, {
+      const asked = await askGoogle(send, waitMs, request.call === 'full' ? GMAIL_FULL_LIMIT : GMAIL_ANSWER_LIMIT, address, {
         method: 'GET',
         headers: { authorization: `Bearer ${bearer}`, accept: 'application/json' },
       });

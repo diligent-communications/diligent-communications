@@ -2,6 +2,7 @@ import type { Operation, Work } from '../../../contracts/operation.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import type { Store } from '../../store/src/store.ts';
 import { checkMail } from './mail-check.ts';
+import { goneMarkWrite, messageById } from './sources.ts';
 import type { Entry, EntryResult } from './mail-check.ts';
 
 // The operations sources offers in this slice, as the operations list shows them.
@@ -24,6 +25,27 @@ export const sourcesOperations: readonly Operation[] = [
     results: {
       checked: 'The mailboxes were looked at. Each entry says what was found for one of them.',
       unknown_account: 'No account has that ID.',
+    },
+  },
+  {
+    name: 'source_open',
+    part: 'sources',
+    meaning:
+      "Where to open the original of one message, checked live at its source. A message Gmail no longer has is marked gone: its matter keeps its summary, quote and history. The address is in Gmail's own web mail.",
+    level: 'you',
+    // A read: it takes no request ID and keeps no answer. It may mark a
+    // message gone, which is Diligent's own bookkeeping.
+    changes: false,
+    bookkeeping: true,
+    request_id: false,
+    input: {
+      message: { kind: 'text', meaning: "The ID of the message, as a matter's messages give it.", required: true, max: 64 },
+    },
+    results: {
+      open_this: "The message is still at its source. The address opens it in Gmail's own web mail.",
+      gone: 'The source no longer has the message.',
+      not_reachable: 'The source could not be asked about the message now.',
+      unknown_message: 'No message has that ID.',
     },
   },
 ];
@@ -70,6 +92,37 @@ export function sourcesWork(store: Store, connections: Connections): Readonly<Re
         answer: { result: 'checked', description: sentence(checked), entries: checked },
         ...(account === undefined ? {} : { on: `account:${account}` }),
       };
+    },
+
+    async source_open({ input }) {
+      const message = await messageById(store, String(input.message));
+      if (message === undefined) {
+        return { answer: { result: 'unknown_message', description: 'No message has that ID.' } };
+      }
+      const gone = { answer: { result: 'gone', description: `The source no longer has the message ${message.id}.` } };
+      // Gone is final: a message marked gone is not asked about again.
+      if (message.reachable === 'gone') {
+        return gone;
+      }
+      const notReachable = { answer: { result: 'not_reachable', description: `The source of the message ${message.id} could not be asked about it now.` } };
+      if (message.kind !== 'mail') {
+        return notReachable;
+      }
+      const opened = await connections.openMailbox(message.account);
+      if (opened.kind !== 'ready') {
+        return notReachable;
+      }
+      const found = await opened.mailbox.ask({ call: 'message', id: message.provider_id });
+      if (found.kind === 'gone') {
+        // Only Gmail's own answer that it does not have the message marks it
+        // gone, once, and only while the mailbox is still as it was opened.
+        return { ...gone, writes: [opened.mailbox.stillConnected, goneMarkWrite(message.id)] };
+      }
+      const address = found.kind === 'message' ? opened.mailbox.original(message.provider_id) : null;
+      if (address === null) {
+        return notReachable;
+      }
+      return { answer: { result: 'open_this', description: `The message ${message.id} is still at its source.`, address } };
     },
   };
 }

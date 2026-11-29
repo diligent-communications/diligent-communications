@@ -6,4 +6,6 @@
 import { program } from '../../../host/src/worker.ts';
 import { pretendReader } from './pretend-mails.ts';
 
-export default program(pretendReader());
+const reader = pretendReader();
+
+export default program(() => reader);

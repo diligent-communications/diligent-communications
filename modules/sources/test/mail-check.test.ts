@@ -3,14 +3,13 @@
 // each point, a busy mailbox, a mailbox that cannot be checked, and two
 // accounts. The parts run in this process over a test install's database;
 // the pretend Google and Gmail are functions, and nothing is sent anywhere.
-import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { isSourceMessage } from '../../../contracts/source-message.ts';
 import type { SourceMessage } from '../../../contracts/source-message.ts';
 import { hoursAgo, mailSetUp, newSub, you } from './helpers/mail-install.ts';
 import type { MailSetup } from './helpers/mail-install.ts';
-import { WORDS } from '../../connections/test/helpers/pretend-gmail.ts';
+import { WORDS, readableOf } from '../../connections/test/helpers/pretend-gmail.ts';
 import { wholeDatabase } from './helpers/pretend-mailbox.ts';
 import { checkMail } from '../src/mail-check.ts';
 
@@ -909,12 +908,9 @@ test('a message whose words reach the program: the snippet, subject, sender and 
     answers.push(await it.run(you, 'sort_status'));
     // First: the words did reach the client, in Gmail's answers.
     // Gmail sends a body as base64url, so it is read the way a client reads it.
-    const bodies = it.gmail.answered.flatMap((text) => {
-      const data = (JSON.parse(text) as { payload?: { body?: { data?: string } } }).payload?.body?.data;
-      return data === undefined ? [] : [Buffer.from(data, 'base64url').toString('utf8')];
-    });
-    const received = [...it.gmail.answered, ...bodies].join('\n');
-    for (const [kind, marker] of Object.entries(WORDS).filter(([kind]) => kind !== 'address')) {
+    // These mails' bodies are plain text, so there is no HTML for its marker.
+    const received = it.gmail.answered.map(readableOf).join('\n');
+    for (const [kind, marker] of Object.entries(WORDS).filter(([kind]) => kind !== 'address' && kind !== 'html')) {
       assert.ok(received.includes(marker), `the ${kind} reached the client`);
     }
     // Then: none of them is anywhere the program keeps or says anything.

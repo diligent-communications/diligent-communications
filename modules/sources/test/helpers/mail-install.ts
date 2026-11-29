@@ -1,7 +1,9 @@
 // The parts opened in the test's own process over a test install's database,
 // with the pretend Google and the pretend Gmail, for the tests of the mail
-// check. A test can count every request the pretend Google and Gmail are sent
-// and every query the database is sent, hold a request, and make one fail.
+// check and the reader. Their reader is the real one, through connections, as
+// a running install's is. A test can count every request the pretend Google
+// and Gmail are sent and every query the database is sent, hold a request,
+// and make one fail.
 // Nothing is sent anywhere: the pretend Google and Gmail are functions.
 import type { Answer } from '../../../../contracts/operation.ts';
 import type { Caller } from '../../../../contracts/who.ts';
@@ -21,7 +23,7 @@ import { findOperation } from '../../../operations/src/list.ts';
 import type { Door } from '../../../operations/src/door.ts';
 import { openStore } from '../../../store/src/store.ts';
 import type { Store } from '../../../store/src/store.ts';
-import { noReaderYet } from '../../src/sources.ts';
+import { gmailReader } from '../../src/reader.ts';
 
 export const you: Caller = { kind: 'you', session: 'ab12' };
 export const nobody: Caller = { kind: 'nobody' };
@@ -54,6 +56,8 @@ export type MailSetup = {
   google: PretendGoogle;
   gmail: PretendGmail;
   connections: Connections;
+  // Connections over another store, such as one that counts, with this install's key.
+  connectionsOn(on: Store): Connections;
   door: Door;
   // Connects a pretend Google account, by its lasting ID, and returns this install's ID for it.
   connect(sub: string, label?: string): Promise<string>;
@@ -84,13 +88,15 @@ export async function mailSetUp(options: { waitMs?: number; key?: string; minima
   const setupCode = madeUp('setup-code');
   const open = (on: Store) => {
     const connections = openConnections({ store: on, key, google, returnTo });
-    return { connections, door: openDoor({ store: on, work: partsWork(on, openAccess({ store: on, setupCode }), noReaderYet, connections) }) };
+    return { connections, door: openDoor({ store: on, work: partsWork(on, openAccess({ store: on, setupCode }), gmailReader(connections), connections) }) };
   };
   const { connections, door } = open(store);
   let session: string | null = null;
   const run = async (caller: Caller, operation: string, input: Record<string, unknown> = {}): Promise<Answer> => {
     const takes = findOperation(operation)?.request_id === true;
-    return (await door.run(caller, operation, takes && input.request_id === undefined ? { request_id: crypto.randomUUID(), ...input } : input)).answer;
+    // Each call has parts of its own, as each request to an install does, so
+    // what its reader remembers lasts that call only.
+    return (await open(store).door.run(caller, operation, takes && input.request_id === undefined ? { request_id: crypto.randomUUID(), ...input } : input)).answer;
   };
   return {
     install,
@@ -99,6 +105,7 @@ export async function mailSetUp(options: { waitMs?: number; key?: string; minima
     google,
     gmail,
     connections,
+    connectionsOn: (on) => openConnections({ store: on, key, google, returnTo }),
     door,
     async connect(sub, label = `Box ${sub.slice(-4)}`) {
       const start = await run(you, 'account_connect_start', { label, ...pretendSetup(madeUp('secret')) });
@@ -126,7 +133,7 @@ export async function mailSetUp(options: { waitMs?: number; key?: string; minima
       const access = openAccess({ store: on, setupCode });
       const { caller, seen } = await access.identify({ session, token: null });
       const connectionsOn = openConnections({ store: on, key, google, returnTo });
-      const countedDoor = openDoor({ store: on, work: partsWork(on, access, noReaderYet, connectionsOn) });
+      const countedDoor = openDoor({ store: on, work: partsWork(on, access, gmailReader(connectionsOn), connectionsOn) });
       const takes = findOperation(operation)?.request_id === true;
       const answer = (await countedDoor.run(caller, operation, takes ? { request_id: crypto.randomUUID(), ...input } : input, seen)).answer;
       return { answer, requests: gmail.requests.length + google.forms.length - before, queries: counter.queries() };

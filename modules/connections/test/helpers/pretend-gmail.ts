@@ -27,7 +27,12 @@ export const WORDS = {
   body: 'PRETENDBODYMARK',
   snippet: 'PRETENDSNIPPETMARK',
   address: 'pretend-profile-mark.example',
+  html: 'PRETENDHTMLMARK',
+  attachment: 'pretend-attachment-mark',
 } as const;
+
+// The line only the HTML part of a `both` message holds.
+export const HTML_ONLY = 'Seen in the HTML part only.';
 
 const GMAIL_ORIGIN = 'https://gmail.googleapis.com';
 const MAILBOX_PATH = '/gmail/v1/users/me/';
@@ -35,9 +40,22 @@ const MAILBOX_PATH = '/gmail/v1/users/me/';
 // One message in a pretend mailbox. `at` is Gmail's internal date, in
 // milliseconds since 1970. `history` is the ID of the history record that
 // added it: several messages added together share one record.
-export type PretendMessage = { id: string; thread: string; labels: string[]; at: number; says: string; history: number; deleted: boolean };
+// `words` are its sender, subject and body, or null for the pretend Gmail's
+// own, which carry the markers. `body` is how its body is sent: see BodyShape.
+export type PretendMessage = { id: string; thread: string; labels: string[]; at: number; says: string; words: PretendWords | null; body: BodyShape; history: number; deleted: boolean };
 
-type NewMessage = { id: string; thread?: string; labels?: string[]; at: number; says?: string };
+export type PretendWords = { sender: string; subject: string; body: string };
+
+// How a message's body is sent in the `full` format, always inside a
+// multipart/mixed with an attachment whose file name carries a marker and whose
+// data is not in the answer: `plain`, one text/plain part in UTF-8; `both`, a
+// multipart/alternative of text/plain and text/html, the HTML holding one more
+// line; `html`, text/html only; `neither`, no text at all, only an image;
+// `latin1`, text/plain in ISO-8859-1, which its Content-Type names; `huge`,
+// `both` with an HTML part long enough to put the answer over 256 KB.
+export type BodyShape = 'plain' | 'both' | 'html' | 'neither' | 'latin1' | 'huge';
+
+type NewMessage = { id: string; thread?: string; labels?: string[]; at: number; says?: string; words?: PretendWords; body?: BodyShape };
 
 export type PretendMailbox = {
   messages: PretendMessage[];
@@ -97,6 +115,95 @@ function base64url(text: string): string {
   return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
 
+// One answer the pretend Gmail gave, with the data of every part it holds
+// decoded as UTF-8 beside it, the way a client reads it: for a test that
+// first shows a mail's words reached the client.
+export function readableOf(answer: string): string {
+  const decoded: string[] = [];
+  const walk = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      value.forEach(walk);
+    } else if (typeof value === 'object' && value !== null) {
+      for (const [name, inner] of Object.entries(value)) {
+        if ((name === 'data' || name === 'raw') && typeof inner === 'string') {
+          decoded.push(new TextDecoder().decode(Uint8Array.from(atob(inner.replaceAll('-', '+').replaceAll('_', '/')), (character) => character.charCodeAt(0))));
+        } else {
+          walk(inner);
+        }
+      }
+    }
+  };
+  walk(JSON.parse(answer));
+  return [answer, ...decoded].join('\n');
+}
+
+// Bytes as base64url, as Gmail sends a part's data.
+function bytesBase64url(bytes: Uint8Array): string {
+  let binary = '';
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
+function escaped(text: string): string {
+  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+}
+
+// A message's body as an HTML page: its head, a comment and a script each hold
+// the HTML marker, which turning it into text drops. Each paragraph of the
+// text is one `p`, and `extra` adds lines of its own.
+function htmlOf(text: string, extra: readonly string[]): string {
+  const paragraphs = [...text.split('\n\n'), ...extra].map((paragraph) => `<p>${escaped(paragraph).replaceAll('\n', '<br>')}</p>`);
+  return `<html><head><title>${WORDS.html}</title><style>p { color: #333 } /* ${WORDS.html} */</style></head><body>\r\n${paragraphs.join('\r\n')}\r\n<!-- ${WORDS.html} --><script>var mark = "${WORDS.html}";</script></body></html>`;
+}
+
+function textPart(partId: string, type: string, charset: string, data: string, size: number): Record<string, unknown> {
+  return { partId, mimeType: type, filename: '', headers: [{ name: 'Content-Type', value: `${type}; charset="${charset}"` }], body: { size, data } };
+}
+
+// The parts of a message in the `full` format, by its body's shape, with an
+// attachment whose data is not in the answer.
+function partsOf(message: PretendMessage, body: string, full: boolean): Record<string, unknown>[] {
+  const utf8 = new TextEncoder().encode(body);
+  const plain = textPart('0.0', 'text/plain', 'UTF-8', base64url(body), utf8.length);
+  const html = (extra: readonly string[]) => {
+    const page = htmlOf(body, extra);
+    return textPart('0.1', 'text/html', 'UTF-8', base64url(page), new TextEncoder().encode(page).length);
+  };
+  const file = (name: string, type: string) => ({
+    partId: '1',
+    mimeType: type,
+    filename: name,
+    headers: [
+      { name: 'Content-Type', value: `${type}; name="${name}"` },
+      { name: 'Content-Disposition', value: `attachment; filename="${name}"` },
+    ],
+    body: { attachmentId: `pretend-attachment-${message.id}`, size: 48_213 },
+  });
+  const attachment = file(`quote-${WORDS.attachment}.pdf`, 'application/pdf');
+  const alternative = (extra: readonly string[]) => ({ partId: '0', mimeType: 'multipart/alternative', filename: '', headers: [{ name: 'Content-Type', value: 'multipart/alternative; boundary="pretend-b2"' }], body: { size: 0 }, parts: [plain, html(extra)] });
+  // A huge message answered whole to a request in another format, as the
+  // option 'everything' does, is not huge: no answer but a full one is that long.
+  switch (message.body === 'huge' && !full ? 'both' : message.body) {
+    case 'both':
+      return [alternative([HTML_ONLY]), attachment];
+    case 'huge':
+      // Enough paragraphs to put the answer over 256 KB.
+      return [alternative(Array.from({ length: 4_000 }, (_, index) => `Line ${index} of the price list, kept in the HTML part only.`)), attachment];
+    case 'html':
+      return [{ ...html([HTML_ONLY]), partId: '0' }, attachment];
+    case 'neither':
+      return [file(`photo-${WORDS.attachment}.png`, 'image/png')];
+    case 'latin1': {
+      const bytes = Uint8Array.from(body, (character) => character.charCodeAt(0));
+      return [textPart('0', 'text/plain', 'ISO-8859-1', bytesBase64url(bytes), bytes.length), attachment];
+    }
+    default:
+      return [{ ...plain, partId: '0' }, attachment];
+  }
+}
+
 // A page token of the pretend Gmail: where the next page starts, counted in
 // what the listing finds now, as a listing with no snapshot does. One it did
 // not make is refused, as Gmail refuses one.
@@ -115,6 +222,8 @@ function newMailbox(): PretendMailbox {
     labels: message.labels ?? ['INBOX', 'UNREAD'],
     at: message.at,
     says: message.says ?? 'Could you send the measurements for the porch steps before Friday?',
+    words: message.words ?? null,
+    body: message.body ?? 'plain',
     history,
     deleted: false,
   });
@@ -192,6 +301,12 @@ function fieldsOf(text: string): Fields | null {
         at += 1;
         inner = list();
         at += 1;
+      } else if (text[at] === '/') {
+        // `a/b` is `a(b)`, as the page on partial answers writes a path.
+        at += 1;
+        const path = /^[A-Za-z0-9_/]+/.exec(text.slice(at))![0];
+        at += path.length;
+        inner = fieldsOf(path.split('/').reduceRight((nested, part) => (nested === '' ? part : `${part}(${nested})`), ''));
       }
       fields.set(name, inner);
       if (text[at] === ',') {
@@ -259,25 +374,37 @@ export function pretendGmail(
       }
       return { ...promised, threadId: message.thread, snippet: `${message.says.slice(0, 60)} ${WORDS.snippet}`, historyId: String(message.history), internalDate: String(message.at), sizeEstimate: 900 };
     }
-    const subject = `Porch steps, ${message.id} ${WORDS.subject}`;
-    const sender = `Hollis Brandt <hollis@${WORDS.sender}>`;
-    const body = `${message.says}\n\nThanks, Hollis. ${WORDS.body}`;
-    return {
+    const words = message.words ?? {
+      subject: `Porch steps, ${message.id} ${WORDS.subject}`,
+      sender: `Hollis Brandt <hollis@${WORDS.sender}>`,
+      body: `${message.says}\n\nThanks, Hollis. ${WORDS.body}`,
+    };
+    const around = {
       id: message.id,
       threadId: message.thread,
       labelIds: message.labels,
-      snippet: `${message.says.slice(0, 60)} ${WORDS.snippet}`,
+      // Gmail's snippet is seen to write some characters as HTML entities.
+      snippet: `${escaped(message.says.slice(0, 60))} ${WORDS.snippet}`,
       historyId: String(message.history),
       internalDate: String(message.at),
-      sizeEstimate: body.length + 400,
-      payload: {
-        mimeType: 'text/plain',
-        headers: [
-          { name: 'Subject', value: subject },
-          { name: 'From', value: sender },
-        ],
-        body: { size: body.length, data: base64url(body) },
-      },
+      sizeEstimate: words.body.length + 900,
+    };
+    const top = [
+      { name: 'From', value: words.sender },
+      { name: 'To', value: `Robin Ames <robin@${WORDS.address}>` },
+      { name: 'Subject', value: words.subject },
+      { name: 'Date', value: new Date(message.at).toUTCString() },
+    ];
+    if (format === 'metadata') {
+      // Only the headers asked for, as Google's page says of `metadataHeaders`.
+      return { ...around, payload: { headers: top.filter((header) => ['From', 'Subject'].includes(header.name)) } };
+    }
+    return {
+      ...around,
+      payload: { partId: '', mimeType: 'multipart/mixed', filename: '', headers: [...top, { name: 'Content-Type', value: 'multipart/mixed; boundary="pretend-b1"' }], body: { size: 0 }, parts: partsOf(message, words.body, format === 'full') },
+      // More than the `full` format gives, for a test that has `fields` ignored.
+      raw: base64url(`From: ${words.sender}\r\nSubject: ${words.subject}\r\n\r\n${words.body}`),
+      classificationLabelValues: [{ labelId: 'pretend-label', fields: [] }],
     };
   }
 

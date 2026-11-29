@@ -140,6 +140,7 @@ test('every operation is offered as a tool on the agent connection, in either fo
     'sort_start',
     'sort_status',
     'sort_stop',
+    'source_open',
     'whoami',
   ]);
 });
