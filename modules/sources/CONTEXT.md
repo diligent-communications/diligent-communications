@@ -114,6 +114,7 @@ Every write, the read it rests on, and the guard that keeps it whole when two ar
 | A first check notices the last 14 days, sent mail included, and not Spam, Trash, drafts or chats, and asks Gmail exactly what is written in the test: the profile, then one-day slices that overlap, newest first, 500 a page, IDs only, and each new message in the minimal format | `test/mail-check.test.ts`: "a first check notices the last 14 days" |
 | A message answered with only its ID and labels is noticed, its thread from the list or history, and its time the time it was noticed | the same file: "a message Gmail answers with only its ID and labels" |
 | A look back cut off between calls while the list changes, a message it noticed deleted, misses nothing | the same file: "a look back cut off between calls while the list changes" |
+| A slice in which something new was found is listed again before it is done, so a message the list moved while it was read is found | the same file: "a slice in which something new was found is listed again" |
 | One listed entry whose ID is not of its form does not hold the pass back | the same file: "one entry Gmail lists with an ID that is not of its form" |
 | Being left out is read from every label, before the hints are cut to fifty | the same file: "whether a message is left out is read from every label" |
 | The setting changes the reach | the same file: "changing the setting changes how far back" |
