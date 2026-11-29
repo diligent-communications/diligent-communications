@@ -9,6 +9,8 @@ import { isSourceMessage } from '../../../contracts/source-message.ts';
 import type { SourceMessage } from '../../../contracts/source-message.ts';
 import { hoursAgo, mailSetUp, newSub, you } from './helpers/mail-install.ts';
 import type { MailSetup } from './helpers/mail-install.ts';
+import { WORDS } from '../../connections/test/helpers/pretend-gmail.ts';
+import { wholeDatabase } from './helpers/pretend-mailbox.ts';
 
 let it: MailSetup;
 
@@ -486,4 +488,12 @@ test('Gmail that does not answer is not reachable once the wait has run out, and
   } finally {
     await quick.close();
   }
+});
+
+test('after every kind of check in this file, cut off, refused and complete, no word of a pretend mail is anywhere in the database', async () => {
+  const everything = await wholeDatabase(it.database);
+  for (const [kind, marker] of Object.entries(WORDS)) {
+    assert.equal(everything.includes(marker), false, `the ${kind} marker`);
+  }
+  assert.ok(everything.includes('new0001'), 'the checks did notice mail');
 });

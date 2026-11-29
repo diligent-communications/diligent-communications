@@ -126,7 +126,7 @@ Every write, the read it rests on, and the guard that keeps it whole when two ar
 | Only the host's scheduled handler calls the schedule's check | `test/mail-overlap.test.ts`: "only the host's scheduled handler calls" |
 | At reference nothing an agent starts makes a request to Google, and an agent is refused `mail_check` | the same file: "at reference, nothing an agent starts" |
 | The person checks from the screen and the command line; an agent is refused on its connection; a Read agent sees the last check | `test/mail-ways.test.ts`: "the person checks mail from the screen and the command line" |
-| No word of a pretend mail, its snippet, subject, sender, body or the mailbox's address, is in the database, an answer, the activity record or the logs | `test/mail-ways.test.ts`: "after checks of every kind, no word of a pretend mail" |
+| No word of a pretend mail, its snippet, subject, sender, body or the mailbox's address, is in the database, an answer, the activity record or the logs | `test/mail-ways.test.ts`: "after checks of every kind, no word of a pretend mail". `test/mail-check.test.ts`, after the checks that were cut off or refused: "after every kind of check in this file" |
 
 ## Still to come in piece one (draft)
 
