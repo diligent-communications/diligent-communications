@@ -4,7 +4,7 @@
 // test can hold one request while another call lands. Nothing is sent
 // anywhere: the pretend Google and Gmail are functions.
 import assert from 'node:assert/strict';
-import { after, before, test } from 'node:test';
+import { after, afterEach, before, test } from 'node:test';
 import { inspect } from 'node:util';
 import type { Answer } from '../../../contracts/operation.ts';
 import type { Reading, SourceMessage } from '../../../contracts/source-message.ts';
@@ -37,7 +37,12 @@ function written(parts: readonly unknown[]): string {
 const FALLBACK_ERROR = 'PRETENDFALLBACKERRORMARK';
 
 before(async () => {
-  it = await mailSetUp({ waitMs: 1_500 });
+  // The install's own wait on a request to Google, ten seconds. Tests here
+  // hold an answer while other calls land, and a slow machine can take longer
+  // than a short wait to land them: the held request would then run out of
+  // time before the test lets it go. The one case that needs the wait to run
+  // out has an install of its own, with a short one.
+  it = await mailSetUp();
   for (const kind of kinds) {
     console[kind] = (...parts: unknown[]) => void logged.push(written(parts));
   }
@@ -90,6 +95,25 @@ async function start(): Promise<string> {
   assert.equal(started.result, 'started', JSON.stringify(started));
   return (started.run as { id: string }).id;
 }
+
+// After each test, whatever it left: Gmail and Google answer as they would
+// again, a run still open is ended by the caller that owns it, and every
+// message still waiting is given an outcome. A test
+// here ends its run and sorts what it noticed, so this changes nothing after
+// one that passed; after one that failed part way, its failure stays its own
+// and is not every later test's too.
+afterEach(async () => {
+  it.gmailBehaves(() => 'answer');
+  it.tokenBehaves(() => 'answer');
+  const open = (await it.run(you, 'sort_status')).run as { id: string; by: string } | null;
+  if (open !== null) {
+    await it.run(open.by === 'you' ? you : sorter, 'sort_stop', { run: open.id });
+  }
+  await it.database
+    .prepare("UPDATE sources_messages SET outcome = 'no_action', reason = 'Left waiting by a test before.', outcome_by = 'diligent', outcome_at = ?, run = '0000000000000000' WHERE outcome IS NULL")
+    .bind(new Date().toISOString())
+    .run();
+});
 
 // Records every handed message as no action, and finishes the run.
 async function finish(run: string, handed: readonly Handed[]): Promise<Answer> {
@@ -191,7 +215,6 @@ test('a waiting message deleted in Gmail is recorded gone and the run goes on; n
   // A refusal whose body is over the limit of a whole message.
   const oversized = (status: number, headers: Record<string, string> = {}): GmailBehaviour => ({ status, headers, body: { error: { code: status, message: 'x'.repeat(300_000) } } });
   const cases: { name: string; gmail?: GmailBehaviour; token?: 'reject' | 'reject_setup'; why: string; wait?: number }[] = [
-    { name: 'Gmail does not answer', gmail: 'no_answer', why: 'not_reachable' },
     { name: 'a failure on Gmail side', gmail: { status: 503 }, why: 'not_reachable' },
     { name: 'a rate limit', gmail: { status: 429, headers: { 'retry-after': '30' } }, why: 'rate_limited' },
     { name: 'a failure on Gmail side, its body over the limit', gmail: oversized(503), why: 'not_reachable' },
@@ -228,6 +251,31 @@ test('a waiting message deleted in Gmail is recorded gone and the run goes on; n
   const read = await it.run(sorter, 'sort_next', { run: again });
   assert.deepEqual((read.messages as Handed[]).map((one) => one.provider_id), ['fl0001']);
   await finish(again, read.messages as Handed[]);
+});
+
+test('Gmail that does not answer reads not_reachable once the wait has run out, is never read from less, and marks nothing gone', async () => {
+  // An install of its own, whose wait on a request to Google is short.
+  const shared = it;
+  it = await mailSetUp({ waitMs: 300 });
+  try {
+    const failing = await mailbox([{ id: 'fl0001' }]);
+    const message = await row(failing.account, 'fl0001');
+    it.gmailBehaves((_, url) => (url.pathname.endsWith('/messages/fl0001') ? 'no_answer' : 'answer'));
+    const metadataBefore = it.gmail.requests.filter((request) => request.url.includes('format=metadata')).length;
+    const run = await start();
+    const failed = await it.run(sorter, 'sort_next', { run });
+    answers.push(failed);
+    assert.deepEqual([failed.messages, failed.gone, failed.left], [[], [], [{ message: message.id, account: failing.account, why: 'not_reachable' }]]);
+    assert.equal(it.gmail.requests.filter((request) => request.url.includes('format=metadata')).length, metadataBefore);
+    assert.equal((await call(you, 'source_open', { message: message.id })).result, 'not_reachable');
+    assert.equal((await call(sorter, 'sort_stop', { run })).result, 'receipt');
+    const now = await row(failing.account, 'fl0001');
+    assert.deepEqual([now.reachable, now.outcome], ['yes', null]);
+    it.gmailBehaves(() => 'answer');
+  } finally {
+    await it.close();
+    it = shared;
+  }
 });
 
 test('a message too large to read whole whose second read fails reads as that failure, with its wait, and nothing of the failure is kept', async () => {
