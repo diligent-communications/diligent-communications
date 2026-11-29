@@ -306,10 +306,12 @@ export const LATER: Readonly<Record<'landed' | 'settled' | 'away', PretendMail>>
 
 const EVERY: readonly PretendMail[] = [...MAILS, ...Object.values(LATER)];
 
-// The mail a source message names, as the pretend provider has it. A message
-// the provider does not have is not here.
+// The mail a source message names, as the pretend provider has it, found by
+// the provider's ID, which no two pretend mails share. So a pretend mail
+// noticed under a connected mailbox's own ID is found too. A message the
+// provider does not have is not here.
 export function mailOf(message: Pick<SourceMessage, 'account' | 'provider_id'>): PretendMail | undefined {
-  return EVERY.find((mail) => mail.account === message.account && mail.provider_id === message.provider_id);
+  return EVERY.find((mail) => mail.provider_id === message.provider_id);
 }
 
 // The pretend mail provider, as a reader. It has every mail in this file. A

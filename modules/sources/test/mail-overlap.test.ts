@@ -158,7 +158,14 @@ test('the schedule checks every connected account as diligent, with no activity 
     // 10:15 is, by the time it was scheduled for, even when the run arrives later.
     const checked = await scheduledMailCheck(it.store, it.connections, new Date('2026-11-29T10:15:00.000Z'));
     assert.deepEqual(checked!.map((entry) => [entry.account, entry.result]).sort(), [[one, 'checked'], [two, 'checked']].sort());
-    const rows = (await it.database.prepare('SELECT account, checked_by, tried_by FROM sources_mail_checks ORDER BY account').all<{ account: string; checked_by: string; tried_by: string }>()).results;
+    // Later runs on the interval carry each look back on to its end.
+    const rowsNow = async () =>
+      (await it.database.prepare('SELECT account, checked_by, tried_by FROM sources_mail_checks ORDER BY account').all<{ account: string; checked_by: string | null; tried_by: string }>()).results;
+    for (let run = 2; (await rowsNow()).some((row) => row.checked_by === null); run += 1) {
+      assert.ok(run < 10, 'the look backs reach their end');
+      await scheduledMailCheck(it.store, it.connections, new Date(Date.parse('2026-11-29T10:00:00.000Z') + run * 15 * 60_000));
+    }
+    const rows = await rowsNow();
     assert.deepEqual(rows.map((row) => [row.checked_by, row.tried_by]), [['diligent', 'diligent'], ['diligent', 'diligent']]);
     const lines = (await it.run(you, 'activity_list', { limit: 200 })).entries as { operation: string }[];
     assert.equal(lines.length, linesBefore, 'no activity line');
@@ -229,4 +236,59 @@ test('at reference, nothing an agent starts makes a request to Google, and an ag
     await it.close();
     it = shared;
   }
+});
+
+test('mail_check takes no request ID: two calls at once each get a true answer and a line of their own, and nothing is kept for either', async () => {
+  const sub = newSub();
+  it.gmail.mailbox(sub).add({ id: 'idl00001', at: hoursAgo(2) });
+  const account = await it.connect(sub);
+  const linesBefore = ((await it.run(you, 'activity_list', { limit: 200 })).entries as { operation: string }[]).filter((line) => line.operation === 'mail_check').length;
+  const hold = holdGmail((url) => url.pathname.endsWith('/profile'));
+  const first = it.run(you, 'mail_check', { account });
+  await hold.reached;
+  const second = await it.run(you, 'mail_check', { account });
+  hold.release();
+  const firstAnswer = await first;
+  it.gmailBehaves(() => 'answer');
+  assert.deepEqual((firstAnswer.entries as Entry[]).map((entry) => [entry.result, entry.noticed]), [['checked', 1]]);
+  assert.deepEqual((second.entries as Entry[]).map((entry) => entry.result), ['already_checking']);
+  // A request ID is refused, and no answer of a check is kept.
+  assert.equal((await it.run(you, 'mail_check', { account, request_id: crypto.randomUUID() })).result, 'invalid_input');
+  const kept = (await it.database.prepare('SELECT answer FROM operations_requests').all<{ answer: string }>()).results;
+  assert.equal(kept.some((row) => row.answer.includes('"entries"')), false);
+  const lines = ((await it.run(you, 'activity_list', { limit: 200 })).entries as { operation: string; result: string }[]).filter((line) => line.operation === 'mail_check');
+  assert.equal(lines.length - linesBefore, 3);
+});
+
+test('a result found before a sign-in again is never kept against the new one: a renewal held while the person signs in again', async () => {
+  const sub = newSub();
+  it.gmail.mailbox(sub).add({ id: 'ren00001', at: hoursAgo(2) });
+  const account = await it.connect(sub);
+  // The next renewal is held, and then answered with the set-up refused.
+  let arrive!: () => void;
+  let release!: () => void;
+  const reached = new Promise<void>((resolve) => (arrive = resolve));
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let held = false;
+  it.tokenBehaves(async (form) => {
+    if (!held && form.grant_type === 'refresh_token') {
+      held = true;
+      arrive();
+      await gate;
+      return 'reject_setup';
+    }
+    return 'answer';
+  });
+  const checking = it.run(you, 'mail_check', { account });
+  await reached;
+  // Meanwhile the person signs the mailbox in again.
+  assert.equal(await it.connect(sub), account);
+  release();
+  const answer = await checking;
+  it.tokenBehaves(() => 'answer');
+  assert.equal((answer.entries as Entry[])[0]!.result, 'later', 'the old failure is dropped: the mailbox was not checked this time');
+  const row = (await it.database.prepare('SELECT tried, claim FROM sources_mail_checks WHERE account = ?').bind(account).all<{ tried: string | null; claim: string | null }>()).results[0]!;
+  assert.deepEqual(row, { tried: null, claim: null }, 'nothing was recorded for that try, and its claim was let go');
+  const status = (await it.run(you, 'sort_status')).accounts as { account: string; last_mail_attempt: unknown }[];
+  assert.equal(status.find((one) => one.account === account)?.last_mail_attempt ?? null, null);
 });

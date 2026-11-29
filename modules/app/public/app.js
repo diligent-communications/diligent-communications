@@ -79,7 +79,7 @@ export function inputOf(fields) {
 // The operations the Brief and a matter's page call that change something.
 // Each takes a request ID, made up once per change and sent again unchanged
 // if the change is tried again.
-export const CHANGES = ['matter_edit', 'matter_set_state', 'link_move_message', 'link_accept_person', 'link_remove_person', 'held_release', 'sort_stop', 'account_disconnect', 'mail_check'];
+export const CHANGES = ['matter_edit', 'matter_set_state', 'link_move_message', 'link_accept_person', 'link_remove_person', 'held_release', 'sort_stop', 'account_disconnect'];
 
 export const KIND_NAMES = { money: 'Money', do: 'Do', reply: 'Reply' };
 export const MAIN_ACTION_NAMES = { reply: 'Reply', schedule: 'Schedule', contact: 'Contact' };
@@ -1167,7 +1167,15 @@ export function mailCheckNotice(answer, labels) {
     return [answer.description, ADVICE[answer.result]].filter(Boolean).join(' ');
   }
   const noticed = answer.entries.reduce((sum, entry) => sum + entry.noticed, 0);
-  const parts = [answer.entries.length === 0 ? 'No mailbox is connected.' : `Mail checked. New messages: ${noticed}.`];
+  const checked = answer.entries.filter((entry) => entry.result === 'checked').length;
+  const total = answer.entries.length;
+  const said =
+    total === 0
+      ? 'No mailbox is connected.'
+      : checked === 0
+        ? `No mailbox could be checked, of ${total}.`
+        : `${checked === total ? (total === 1 ? 'The mailbox was checked.' : `All ${total} mailboxes were checked.`) : `${checked} of ${total} mailboxes were checked.`} New messages: ${noticed}.`;
+  const parts = [said];
   for (const entry of answer.entries) {
     if (entry.result === 'checked' && entry.complete) {
       continue;
@@ -1181,11 +1189,13 @@ export function mailCheckNotice(answer, labels) {
 }
 
 // What one mailbox's line says, and which controls it has: Disconnect while
-// it holds a sign-in, and Sign in again when it has no working one.
+// it holds a sign-in, and Sign in again when it has no working one, or when
+// its last try found its Google set-up refused or its sign-in would not open.
 export function accountLine(account, check) {
+  const signInAgain = account.state === 'connected' && ['setup_refused', 'unreadable'].includes(unfinishedTry(check)?.result);
   const controls =
     {
-      connected: ['disconnect'],
+      connected: signInAgain ? ['sign_in_again', 'disconnect'] : ['disconnect'],
       'needs-sign-in': ['sign_in_again', 'disconnect'],
       disconnected: ['sign_in_again'],
     }[account.state] ?? [];
@@ -1273,7 +1283,8 @@ async function renderAccounts(params) {
   checkNow.onclick = async () => {
     checkNow.disabled = true;
     try {
-      const answer = await change('mail_check', {});
+      // A check takes no request ID: one sent again is a new check.
+      const answer = await call('mail_check', {});
       await rerender();
       showNotice(mailCheckNotice(answer, labels));
     } finally {

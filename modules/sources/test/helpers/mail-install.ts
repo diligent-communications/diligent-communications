@@ -71,13 +71,13 @@ export type MailSetup = {
   close(): Promise<void>;
 };
 
-export async function mailSetUp(options: { waitMs?: number; key?: string } = {}): Promise<MailSetup> {
+export async function mailSetUp(options: { waitMs?: number; key?: string; minimal?: 'seen' | 'documented' } = {}): Promise<MailSetup> {
   const install = await startInstall();
   const database = await install.database();
   const store = await openStore(database as unknown as D1Database, PART_TABLES);
   let gmailBehaviour: (request: SeenRequest, url: URL) => GmailBehaviour | Promise<GmailBehaviour> = () => 'answer';
   let tokenBehaviour: (form: Readonly<Record<string, string>>) => Behaviour | Promise<Behaviour> = () => 'answer';
-  const gmail = pretendGmail({ behave: (request, url) => gmailBehaviour(request, url) });
+  const gmail = pretendGmail({ behave: (request, url) => gmailBehaviour(request, url), ...(options.minimal === undefined ? {} : { minimal: options.minimal }) });
   const google = pretendGoogle({ gmail, behave: (form) => tokenBehaviour(form), ...(options.waitMs === undefined ? {} : { waitMs: options.waitMs }) });
   const key = await readKey(options.key ?? madeUpKey());
   const returnTo = `${install.origin}/connect/google`;
@@ -87,6 +87,7 @@ export async function mailSetUp(options: { waitMs?: number; key?: string } = {})
     return { connections, door: openDoor({ store: on, work: partsWork(on, openAccess({ store: on, setupCode }), noReaderYet, connections) }) };
   };
   const { connections, door } = open(store);
+  let session: string | null = null;
   const run = async (caller: Caller, operation: string, input: Record<string, unknown> = {}): Promise<Answer> => {
     const takes = findOperation(operation)?.request_id === true;
     return (await door.run(caller, operation, takes && input.request_id === undefined ? { request_id: crypto.randomUUID(), ...input } : input)).answer;
@@ -112,11 +113,22 @@ export async function mailSetUp(options: { waitMs?: number; key?: string } = {})
     },
     run,
     async counted(operation, input = {}) {
+      // The person's session, made once, as the screen's would be.
+      if (session === null) {
+        const set = await door.run(nobody, 'password_set', { code: setupCode, password: madeUp('password') });
+        session = set.session !== undefined && 'begin' in set.session ? set.session.begin : null;
+      }
+      // One request, counted whole, as the host makes it: the tables are
+      // checked, the caller is identified from its session, and the door runs it.
       const counter = counting(database);
       const before = gmail.requests.length + google.forms.length;
       const on = await openStore(counter.database, PART_TABLES);
-      const { door: countedDoor } = open(on);
-      const answer = (await countedDoor.run(you, operation, { request_id: crypto.randomUUID(), ...input })).answer;
+      const access = openAccess({ store: on, setupCode });
+      const { caller, seen } = await access.identify({ session, token: null });
+      const connectionsOn = openConnections({ store: on, key, google, returnTo });
+      const countedDoor = openDoor({ store: on, work: partsWork(on, access, noReaderYet, connectionsOn) });
+      const takes = findOperation(operation)?.request_id === true;
+      const answer = (await countedDoor.run(caller, operation, takes ? { request_id: crypto.randomUUID(), ...input } : input, seen)).answer;
       return { answer, requests: gmail.requests.length + google.forms.length - before, queries: counter.queries() };
     },
     gmailBehaves(behave) {

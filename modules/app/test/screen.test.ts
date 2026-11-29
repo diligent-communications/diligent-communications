@@ -200,6 +200,16 @@ test('a mailbox that cannot be checked says why on the Mailboxes screen, with th
   assert.match(shown('needs_sign_in')!, /^Last try .+: Google rejected its sign-in\. Sign it in again\.$/);
   assert.match(shown('domain_policy')!, /organisation does not let Diligent reach Gmail\. Ask the organisation's administrator/);
   assert.match(shown('checked')!, /^Last try .+: checked in part, with more to come\.$/);
+  // A mailbox whose set-up was refused, or whose sign-in will not open, is
+  // told to sign in again, and so is given Sign in again.
+  const controlsAfter = (result: string) => script.accountLine(connected, check({ at: later, result, complete: false, by: 'diligent' })).controls;
+  assert.deepEqual(controlsAfter('setup_refused'), ['sign_in_again', 'disconnect']);
+  assert.deepEqual(controlsAfter('unreadable'), ['sign_in_again', 'disconnect']);
+  for (const result of ['not_reachable', 'rate_limited', 'domain_policy', 'checked']) {
+    assert.deepEqual(controlsAfter(result), ['disconnect'], result);
+  }
+  // Once a later check finished, the control goes with the try.
+  assert.deepEqual(script.accountLine(connected, check({ at, result: 'setup_refused', complete: false, by: 'you' }, { at: later, by: 'you' })).controls, ['disconnect']);
   // A try older than the last complete check is not shown.
   assert.equal(script.accountLine(connected, check({ at, result: 'not_reachable', complete: false, by: 'you' }, { at: later, by: 'you' })).tried, null);
   // Never checked, and a disconnected mailbox, which is not checked.
@@ -224,14 +234,19 @@ test('a mailbox that cannot be checked says why on the Mailboxes screen, with th
   assert.deepEqual(script.mailLines(status([]), []), []);
 });
 
-test('what Check now says afterwards: how many new messages, and what was found for each mailbox not checked to the end', () => {
+test('what Check now says afterwards: how many mailboxes were checked and how many could not be, the new messages, and what was found for each one not checked to the end', () => {
   const labels = new Map([['a1', 'Work'], ['a2', 'Home'], ['a3', 'Shop']]);
   const entry = (account: string, result: string, over: Record<string, unknown> = {}) => ({ account, result, noticed: 0, complete: false, wait_seconds: null, ...over });
-  assert.equal(script.mailCheckNotice({ result: 'checked', entries: [entry('a1', 'checked', { noticed: 3, complete: true })] }, labels), 'Mail checked. New messages: 3.');
+  assert.equal(script.mailCheckNotice({ result: 'checked', entries: [entry('a1', 'checked', { noticed: 3, complete: true })] }, labels), 'The mailbox was checked. New messages: 3.');
   assert.equal(
     script.mailCheckNotice({ result: 'checked', entries: [entry('a1', 'checked', { noticed: 2, complete: true }), entry('a2', 'rate_limited', { wait_seconds: 40 }), entry('a3', 'checked', { noticed: 17 })] }, labels),
-    'Mail checked. New messages: 19. Home: Gmail asked for a wait. It asked for 40 seconds. The next check tries again. Shop: checked in part, with more to come on the next check.',
+    '2 of 3 mailboxes were checked. New messages: 19. Home: Gmail asked for a wait. It asked for 40 seconds. The next check tries again. Shop: checked in part, with more to come on the next check.',
   );
+  assert.equal(script.mailCheckNotice({ result: 'checked', entries: [entry('a1', 'checked', { complete: true }), entry('a3', 'checked', { complete: true })] }, labels), 'All 2 mailboxes were checked. New messages: 0.');
+  // When none was checked, it never says mail was checked.
+  const none = script.mailCheckNotice({ result: 'checked', entries: [entry('a1', 'not_reachable'), entry('a2', 'setup_refused')] }, labels);
+  assert.match(none, /^No mailbox could be checked, of 2\. Work: Gmail could not be reached\. /);
+  assert.doesNotMatch(none, /were checked|was checked|New messages/);
   assert.equal(script.mailCheckNotice({ result: 'checked', entries: [] }, labels), 'No mailbox is connected.');
   assert.match(script.mailCheckNotice({ result: 'unavailable', description: 'The install did not answer.' }, labels), /^The install did not answer\. Try again in a moment\.$/);
 });
@@ -242,7 +257,9 @@ test('the Mailboxes screen has one Check now, for every mailbox, and the Brief h
   assert.ok(accounts.includes('data-check-now'), 'it is on the Mailboxes screen');
   const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
   // Its one call checks every mailbox: no account is named.
-  assert.deepEqual(source.match(/change\('mail_check', [^)]*\)/g), ["change('mail_check', {})"]);
+  assert.deepEqual(source.match(/(?:call|change)\('mail_check'[^)]*\)/g), ["call('mail_check', {})"]);
+  // It takes no request ID, so the script makes up none for it.
+  assert.equal(script.CHANGES.includes('mail_check'), false);
 });
 
 test('after Google\'s return, the address picks one line from a fixed set and never the words', () => {

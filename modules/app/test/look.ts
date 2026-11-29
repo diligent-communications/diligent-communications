@@ -4,16 +4,16 @@
 //
 //   node modules/app/test/look.ts
 //
-// It loads the made-up matters, then notices the pretend mail and has a
-// pretend agent sort it through the agent connection, as a real agent would:
-// so the Brief shows its freshness lines, one message is held, and some
-// matters were made by an agent. One more mail arrives after the sort and
-// waits. No model is called: each pretend mail says how it is to be sorted.
-// Two pretend mailboxes are connected through the pretend Google, whose page
-// is on the install itself, and their mail is checked once against the pretend
-// Gmail. Then a check of the first finds its Google set-up refused, and the
-// pretend Google rejects the second one's sign-in, so Mailboxes shows a
-// mailbox that could not be checked and one that needs a sign-in.
+// It loads the made-up matters. Two pretend mailboxes are connected through
+// the pretend Google, whose page is on the install itself, and a mail check
+// notices their mail in the pretend Gmail. A pretend agent sorts it through
+// the agent connection, as a real agent would: so the Brief shows its
+// freshness lines, one message is held, and some matters were made by an
+// agent. One more mail arrives after the sort and waits. No model is called:
+// each pretend mail says how it is to be sorted. Then a check of the first
+// mailbox finds its Google set-up refused, and the pretend Google rejects the
+// second one's sign-in, so Mailboxes shows a mailbox that could not be
+// checked and one that needs a sign-in.
 //
 // It makes a new random password each run and prints it with the address.
 // The install answers on this PC's own address only. Its database lives in
@@ -36,7 +36,7 @@ import { loadMadeUpBrief } from '../../brief/test/helpers/made-up.ts';
 import { newAgent, sortAll } from '../../sorting/test/helpers/pretend-agent.ts';
 import { checkMail } from '../../sources/src/mail-check.ts';
 import { loadMails } from '../../sources/test/helpers/pretend-mailbox.ts';
-import { LATER, MAILS } from '../../sources/test/helpers/pretend-mails.ts';
+import { LATER } from '../../sources/test/helpers/pretend-mails.ts';
 
 // The entry file is the test-only one, whose reader is the pretend mail
 // provider and whose Google is the pretend Google. A real install starts from
@@ -73,25 +73,26 @@ try {
   const database = await install.database();
   await loadMadeUpBrief(database, `agent:${(made.agent as Agent).id}`);
 
-  // The pretend mailbox, sorted by the pretend agent on the agent connection.
-  await loadMails(database, MAILS);
+  // Two pretend mailboxes, connected as the person would, and their mail
+  // noticed by a check of the pretend Gmail.
+  await connect(install, person, { label: 'Work', ...pretendSetup('look') }, PRETEND_ACCOUNTS.work);
+  await connect(install, person, { label: 'Home', ...pretendSetup('look') }, PRETEND_ACCOUNTS.home);
+  await person.call('mail_check');
+  const listed = (await person.call('account_list')).accounts as Account[];
+  const [work, home] = ['Work', 'Home'].map((label) => listed.find((account) => account.label === label)!);
+
+  // The mail, sorted by the pretend agent on the agent connection.
   const connection = await agentConnection(install, String(made.token));
   try {
     await sortAll(newAgent(), connection);
   } finally {
     await connection.close();
   }
-  // One more mail arrives after the sort, and waits.
-  await loadMails(database, [LATER.landed]);
+  // One more mail arrives at the work mailbox after the sort, and waits.
+  await loadMails(database, [{ ...LATER.landed, account: work!.id }]);
 
-  // Two pretend mailboxes, connected as the person would, and their mail
-  // checked once. Then a check of the first finds its Google set-up refused,
-  // and the pretend Google rejects the second one's sign-in when it is renewed.
-  await connect(install, person, { label: 'Work', ...pretendSetup('look') }, PRETEND_ACCOUNTS.work);
-  await connect(install, person, { label: 'Home', ...pretendSetup('look') }, PRETEND_ACCOUNTS.home);
-  await person.call('mail_check', { request_id: crypto.randomUUID() });
-  const listed = (await person.call('account_list')).accounts as Account[];
-  const [work, home] = ['Work', 'Home'].map((label) => listed.find((account) => account.label === label)!);
+  // Then a check of the work mailbox finds its Google set-up refused, and the
+  // pretend Google rejects the home one's sign-in when it is renewed.
   const store = await openStore(database as unknown as D1Database, PART_TABLES);
   const key = await readKey(install.signInKey!);
   const returnTo = `${install.origin}${RETURN_PATH}`;

@@ -254,13 +254,16 @@ function codeOnly(text: string): string {
       const end = text.indexOf('*/', at + 2);
       at = end === -1 ? text.length : end + 2;
     } else if (char === "'" || char === '"') {
+      const start = at;
       for (at += 1; at < text.length && text[at] !== char; at += 1) {
         if (text[at] === '\\') {
           at += 1;
         }
       }
       at += 1;
-      code += `${char}${char}`;
+      // A string that is exactly the name is kept, so a member written with
+      // brackets, such as globalThis['fetch'], is still seen.
+      code += text.slice(start + 1, at - 1) === NAME ? `${char}${NAME}${char}` : `${char}${char}`;
     } else if (char === '/' && BEFORE_VALUE.test(code.slice(-40))) {
       // A regular expression, up to the slash that ends it outside a class.
       let inClass = false;
@@ -301,7 +304,9 @@ const NAME = 'fetch';
 const METHOD = new RegExp(`^\\s*(async\\s+)?${NAME}\\s*\\([^)]*\\)\\s*(:[^{\\n]*)?\\{`, 'gm');
 const OF_TYPE = new RegExp(`typeof\\s+${NAME}\\b`, 'g');
 const KEY = new RegExp(`(?<![.\\w$])${NAME}\\s*\\??:(?!:)`, 'g');
-const REACHED = new RegExp(`(?<![.\\w$])(?:(?:globalThis|window|self)\\s*\\.\\s*)?${NAME}(?![\\w$])`, 'g');
+// The bare name, or a member of `globalThis`, `window` or `self` written with a
+// dot or with brackets. A name inside a string is the name only in brackets.
+const REACHED = new RegExp(`(?<![.\\w$'"\`])(?:(?:globalThis|window|self)\\s*(?:\\.\\s*|\\[\\s*['"\`]))?${NAME}(?![\\w$])`, 'g');
 
 function runtimeFetches(text: string): string[] {
   const code = codeOnly(text).replace(METHOD, '').replace(OF_TYPE, '').replace(KEY, '');
@@ -329,10 +334,10 @@ test('no test sends a request with a fetch of its own, except the files listed w
   assert.deepEqual(reaching.sort(), Object.keys(OWN_FETCH).sort());
   // The check finds each way a file could reach the runtime's fetch, and none
   // of the ways that are not it.
-  for (const reaches of ['await fetch(url)', 'return fetch(url, init);', 'fetch: fetch,', '{ fetch }', 'globalThis.fetch(url)', 'const send = fetch;', 'transport({ fetch: window.fetch })', 'const text = `${await fetch(url)}`;']) {
+  for (const reaches of ['await fetch(url)', 'return fetch(url, init);', 'fetch: fetch,', '{ fetch }', 'globalThis.fetch(url)', 'const send = fetch;', 'transport({ fetch: window.fetch })', 'const text = `${await fetch(url)}`;', "globalThis['fetch'](url)", 'const send = self["fetch"];', "window[ 'fetch' ](url)"]) {
     assert.notDeepEqual(runtimeFetches(reaches), [], reaches);
   }
-  for (const not of ['install.fetch(path)', 'fetch: (url, init) => sendHere(url, init),', 'fetch?: typeof fetch', '// fetch(url)', "'fetch(url)'", 'async fetch(request, env) {', "headers: { 'sec-fetch-site': 'none' }", "const said = /fetch('x')/.test(text);", 'const text = `${install.fetch(path)}`;']) {
+  for (const not of ['install.fetch(path)', 'fetch: (url, init) => sendHere(url, init),', 'fetch?: typeof fetch', '// fetch(url)', "'fetch(url)'", 'async fetch(request, env) {', "headers: { 'sec-fetch-site': 'none' }", "const said = /fetch('x')/.test(text);", 'const text = `${install.fetch(path)}`;', "install['fetch'](path)", "headers.get('fetch')", "const name = 'fetch';"]) {
     assert.deepEqual(runtimeFetches(not), [], not);
   }
 });

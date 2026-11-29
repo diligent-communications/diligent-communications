@@ -98,7 +98,12 @@ export type Mailbox = {
   stillConnected: Write;
 };
 
-export type MailboxOpened = { kind: 'ready'; mailbox: Mailbox } | { kind: Exclude<SignIn['kind'], 'ready'> };
+// What opening a mailbox came to, and how many database queries it took.
+// When the sign-in could not be used, `stillAsRead` is a write that changes
+// nothing and makes a landing clash unless the account is still at the version
+// that renewal read, so that what was found is never kept against a sign-in
+// made since. It is null when there was no account to read.
+export type MailboxOpened = ({ kind: 'ready'; mailbox: Mailbox } | { kind: Exclude<SignIn['kind'], 'ready'>; stillAsRead: Write | null }) & { queries: number };
 
 export type Connections = {
   work: Readonly<Record<string, Work>>;
@@ -193,8 +198,8 @@ function invalid(about: string): Outcome {
 export function openConnections(options: { store: Store; key: CryptoKey | null; google: Google; returnTo: string | null }): Connections {
   const { store, key, google, returnTo } = options;
 
-  async function accountRow(id: string): Promise<AccountRow | undefined> {
-    return (await store.rows<AccountRow>(`SELECT ${ACCOUNT_COLUMNS} FROM connections_accounts WHERE id = ?`, id))[0];
+  async function accountRow(id: string, on: Store = store): Promise<AccountRow | undefined> {
+    return (await on.rows<AccountRow>(`SELECT ${ACCOUNT_COLUMNS} FROM connections_accounts WHERE id = ?`, id))[0];
   }
 
   async function sealedJson(value: unknown, at: string): Promise<string> {
@@ -467,8 +472,8 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
   };
 
   // What an account is now, as the answer to a sign-in that could not be used.
-  async function asItIsNow(id: string): Promise<SignIn> {
-    const row = await accountRow(id);
+  async function asItIsNow(id: string, on: Store = store): Promise<SignIn> {
+    const row = await accountRow(id, on);
     if (row === undefined) {
       return { kind: 'unknown_account' };
     }
@@ -481,8 +486,8 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
   // A renewal of one account's sign-in, with the version of the row it was
   // handed over at. A sign-in is handed over only while the row is still
   // connected at the version read.
-  async function renewal(id: string, at: Date): Promise<{ answer: SignIn; version: number }> {
-    const row = await accountRow(id);
+  async function renewal(id: string, at: Date, on: Store = store): Promise<{ answer: SignIn; version: number }> {
+    const row = await accountRow(id, on);
     if (row === undefined) {
       return { answer: { kind: 'unknown_account' }, version: 0 };
     }
@@ -515,11 +520,11 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       // The dead sign-in is erased in the same statement, and the set-up kept.
       // It lands only while the row is still connected at the version read.
       // Its time is read when it is written.
-      const changed = await store.landOne<{ id: string }>({
+      const changed = await on.landOne<{ id: string }>({
         sql: "UPDATE connections_accounts SET state = 'needs-sign-in', state_at = MAX(state_at, ?), sign_in = NULL, version = version + 1 WHERE id = ? AND version = ? AND state = 'connected' RETURNING id",
         values: [new Date(Math.max(at.getTime(), Date.now())).toISOString(), row.id, row.version],
       });
-      return now(changed.length === 1 ? { kind: 'needs_sign_in' } : await asItIsNow(row.id));
+      return now(changed.length === 1 ? { kind: 'needs_sign_in' } : await asItIsNow(row.id, on));
     }
     if (reply.kind !== 'answered') {
       // Not reachable, or an answer that asked to be sent elsewhere: nothing changes.
@@ -536,8 +541,8 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
     }
     // A sign-in is handed over only while the account is still as it was
     // read: a disconnect or a new sign-in that landed meanwhile wins.
-    const still = await store.rows('SELECT 1 FROM connections_accounts WHERE id = ? AND version = ? AND state = ?', row.id, row.version, 'connected');
-    return now(still.length === 1 ? { kind: 'ready', bearer } : await asItIsNow(row.id));
+    const still = await on.rows('SELECT 1 FROM connections_accounts WHERE id = ? AND version = ? AND state = ?', row.id, row.version, 'connected');
+    return now(still.length === 1 ? { kind: 'ready', bearer } : await asItIsNow(row.id, on));
   }
 
   async function signIn(id: string, at: Date = new Date()): Promise<SignIn> {
@@ -545,12 +550,21 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
   }
 
   async function openMailbox(id: string): Promise<MailboxOpened> {
-    const { answer, version } = await renewal(id, new Date());
+    // Every query the renewal makes is counted, for the caller's own limit.
+    let queries = 0;
+    const counted: Store = {
+      rows: (sql, ...values) => ((queries += 1), store.rows(sql, ...values)),
+      land: (writes) => ((queries += 1), store.land(writes)),
+      landOne: (write) => ((queries += 1), store.landOne(write)),
+    };
+    const { answer, version } = await renewal(id, new Date(), counted);
     if (answer.kind !== 'ready') {
-      return { kind: answer.kind };
+      const stillAsRead = answer.kind === 'unknown_account' ? null : stillTrue('SELECT 1 FROM connections_accounts WHERE id = ? AND version = ?', [id, version]);
+      return { kind: answer.kind, stillAsRead, queries };
     }
     const { bearer } = answer;
     return {
+      queries,
       kind: 'ready',
       mailbox: {
         // The short-lived sign-in stays in this closure, for these requests only.

@@ -119,7 +119,8 @@ test('the levels, request IDs and named results are the ones the operations tabl
     held_list: ['read', false, 'listed'],
     held_release: ['you', true, 'not_held released'],
     // Each entry of its answer has its own result: see the sources contract.
-    mail_check: ['you', true, 'checked unknown_account'],
+    // No request ID: each account's check lands by itself, so no answer is kept.
+    mail_check: ['you', false, 'checked unknown_account'],
     // Neither takes a request ID: start's answer carries the one-time value,
     // and finish is Google's return.
     account_connect_start: ['you', false, 'no_google_setup no_key open_this'],
@@ -337,12 +338,18 @@ test("outside the door, a landing is made in four places: access counts a passwo
     }
   }
   assert.ok(files > 20);
-  // The mail check: the claim, letting a claim go (twice), and the landing
-  // of one account's check.
+  // In connections, the mark of a rejected sign-in, then a store that counts
+  // its queries and hands each landing on, unchanged. In the mail check, the
+  // same counting store first, then its own: the claim, letting a claim go
+  // (twice), and the landing of one account's check.
   assert.deepEqual(found, [
     'access/src/access.ts: landOne',
     'connections/src/connections.ts: landOne',
+    'connections/src/connections.ts: land',
+    'connections/src/connections.ts: landOne',
     'sorting/src/sorting.ts: land',
+    'sources/src/mail-check.ts: land',
+    'sources/src/mail-check.ts: landOne',
     'sources/src/mail-check.ts: landOne',
     'sources/src/mail-check.ts: landOne',
     'sources/src/mail-check.ts: land',

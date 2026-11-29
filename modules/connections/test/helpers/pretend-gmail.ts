@@ -7,9 +7,13 @@
 // function as its way of sending, so the client's wait, size limit, refusal of
 // a redirect and reading of answers all run against it.
 //
-// Like Gmail, it answers with more than was asked for: each message comes with
-// a snippet, its subject, its sender and its body, and the profile with the
-// mailbox's address. Each of those words carries a marker, for a test to
+// It answers one message by the format asked for. For `minimal`, Google's page
+// on formats promises only the ID and the labels; by default the pretend Gmail
+// also gives the thread, the date and a snippet, as Gmail is seen to, and a
+// test can have it give only what is promised. It cuts every answer down to
+// the `fields` asked for, as Google's page on partial answers says, and a
+// test can have it ignore them. Each word of a message, its snippet, subject,
+// sender and body, and the profile's address carry a marker, for a test to
 // search the whole install for after a check.
 //
 // This file is test code: no program code imports it. It imports nothing that
@@ -29,8 +33,11 @@ const GMAIL_ORIGIN = 'https://gmail.googleapis.com';
 const MAILBOX_PATH = '/gmail/v1/users/me/';
 
 // One message in a pretend mailbox. `at` is Gmail's internal date, in
-// milliseconds since 1970. `history` is the history ID at which it was added.
+// milliseconds since 1970. `history` is the ID of the history record that
+// added it: several messages added together share one record.
 export type PretendMessage = { id: string; thread: string; labels: string[]; at: number; says: string; history: number; deleted: boolean };
+
+type NewMessage = { id: string; thread?: string; labels?: string[]; at: number; says?: string };
 
 export type PretendMailbox = {
   messages: PretendMessage[];
@@ -38,8 +45,10 @@ export type PretendMailbox = {
   history: number;
   // The oldest history ID Gmail still keeps history from. A start before it is answered 404.
   kept_from: number;
-  // Adds a message, as mail arriving or sent, and returns it.
-  add(message: { id: string; thread?: string; labels?: string[]; at: number; says?: string }): PretendMessage;
+  // Adds a message, as mail arriving or sent, in a history record of its own, and returns it.
+  add(message: NewMessage): PretendMessage;
+  // Adds many messages in one history record, as one change can.
+  addTogether(messages: readonly NewMessage[]): PretendMessage[];
   // Takes a message away, as deleting it for good does.
   remove(id: string): void;
   // Gmail stops keeping history up to now: a history request from any ID before now is answered 404.
@@ -86,7 +95,8 @@ function base64url(text: string): string {
   return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
 
-// A page token of the pretend Gmail: where the next page starts. One it did
+// A page token of the pretend Gmail: where the next page starts, counted in
+// what the listing finds now, as a listing with no snapshot does. One it did
 // not make is refused, as Gmail refuses one.
 function pageOf(token: string | null): number | null {
   if (token === null) {
@@ -97,22 +107,26 @@ function pageOf(token: string | null): number | null {
 }
 
 function newMailbox(): PretendMailbox {
+  const made = (message: NewMessage, history: number): PretendMessage => ({
+    id: message.id,
+    thread: message.thread ?? `t${message.id}`,
+    labels: message.labels ?? ['INBOX', 'UNREAD'],
+    at: message.at,
+    says: message.says ?? 'Could you send the measurements for the porch steps before Friday?',
+    history,
+    deleted: false,
+  });
   const mailbox: PretendMailbox = {
     messages: [],
     history: 1000,
     kept_from: 0,
     add(message) {
+      return mailbox.addTogether([message])[0]!;
+    },
+    addTogether(messages) {
       mailbox.history += 7;
-      const added: PretendMessage = {
-        id: message.id,
-        thread: message.thread ?? `t${message.id}`,
-        labels: message.labels ?? ['INBOX', 'UNREAD'],
-        at: message.at,
-        says: message.says ?? 'Could you send the measurements for the porch steps before Friday?',
-        history: mailbox.history,
-        deleted: false,
-      };
-      mailbox.messages.push(added);
+      const added = messages.map((message) => made(message, mailbox.history));
+      mailbox.messages.push(...added);
       return added;
     },
     remove(id) {
@@ -134,16 +148,20 @@ function newMailbox(): PretendMailbox {
 // The labels that the search words of the look back leave out.
 const LEFT_OUT: Readonly<Record<string, string>> = { spam: 'SPAM', trash: 'TRASH', drafts: 'DRAFT', chats: 'CHAT' };
 
-// Gmail's search words, as far as the pretend Gmail reads them: `after:` in
-// seconds, and `-in:` a label. A word it does not know is refused.
+// Gmail's search words, as far as the pretend Gmail reads them: `after:` and
+// `before:` in seconds, and `-in:` a label. A word it does not know is refused.
 function searchOf(q: string): ((message: PretendMessage) => boolean) | null {
   const tests: ((message: PretendMessage) => boolean)[] = [];
   for (const word of q.split(' ').filter((part) => part !== '')) {
     const after = /^after:([0-9]{1,12})$/.exec(word);
+    const before = /^before:([0-9]{1,12})$/.exec(word);
     const out = /^-in:([a-z]+)$/.exec(word);
     if (after !== null) {
       const seconds = Number(after[1]);
       tests.push((message) => Math.floor(message.at / 1000) > seconds);
+    } else if (before !== null) {
+      const seconds = Number(before[1]);
+      tests.push((message) => Math.floor(message.at / 1000) < seconds);
     } else if (out !== null && Object.hasOwn(LEFT_OUT, out[1]!)) {
       const label = LEFT_OUT[out[1]!]!;
       tests.push((message) => !message.labels.includes(label));
@@ -155,9 +173,66 @@ function searchOf(q: string): ((message: PretendMessage) => boolean) | null {
   return (message) => !message.labels.includes('SPAM') && !message.labels.includes('TRASH') && tests.every((test) => test(message));
 }
 
+// The `fields` of a partial answer, read as Google's page on partial answers
+// writes them: names separated by commas, each with its own fields in
+// brackets. Null for all of an answer.
+type Fields = Map<string, Fields | null>;
+
+function fieldsOf(text: string): Fields | null {
+  let at = 0;
+  const list = (): Fields => {
+    const fields: Fields = new Map();
+    while (at < text.length && text[at] !== ')') {
+      const name = /^[A-Za-z0-9_]+/.exec(text.slice(at))![0];
+      at += name.length;
+      let inner: Fields | null = null;
+      if (text[at] === '(') {
+        at += 1;
+        inner = list();
+        at += 1;
+      }
+      fields.set(name, inner);
+      if (text[at] === ',') {
+        at += 1;
+      }
+    }
+    return fields;
+  };
+  return text === '' ? null : list();
+}
+
+function cut(value: unknown, fields: Fields | null): unknown {
+  if (fields === null) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((one) => cut(one, fields));
+  }
+  if (typeof value !== 'object' || value === null) {
+    return value;
+  }
+  const kept: Record<string, unknown> = {};
+  for (const [name, inner] of fields) {
+    if (Object.hasOwn(value, name)) {
+      kept[name] = cut((value as Record<string, unknown>)[name], inner);
+    }
+  }
+  return kept;
+}
+
 // The pretend Gmail. `behave` decides each answer: by default every request is
-// answered as Gmail would.
-export function pretendGmail(options: { behave?: (request: SeenRequest, url: URL) => GmailBehaviour | Promise<GmailBehaviour> } = {}): PretendGmail {
+// answered as Gmail would. `minimal` is what one message's `minimal` format
+// gives: 'seen', the default, the ID, labels, thread, date and a snippet, as
+// Gmail is seen to; or 'documented', the ID and labels only, which is all
+// Google's page promises. `fields` is 'honoured', the default, or 'ignored',
+// for a test that has Gmail send more than was asked for.
+export function pretendGmail(
+  options: {
+    behave?: (request: SeenRequest, url: URL) => GmailBehaviour | Promise<GmailBehaviour>;
+    minimal?: 'seen' | 'documented';
+    fields?: 'honoured' | 'ignored';
+  } = {},
+): PretendGmail {
   const mailboxes = new Map<string, PretendMailbox>();
   const requests: SeenRequest[] = [];
   const behave = options.behave ?? (() => 'answer');
@@ -171,7 +246,14 @@ export function pretendGmail(options: { behave?: (request: SeenRequest, url: URL
     return found;
   }
 
-  function messageOf(message: PretendMessage): Record<string, unknown> {
+  function messageOf(message: PretendMessage, format: string): Record<string, unknown> {
+    if (format === 'minimal') {
+      const promised = { id: message.id, labelIds: message.labels };
+      if (options.minimal === 'documented') {
+        return promised;
+      }
+      return { ...promised, threadId: message.thread, snippet: `${message.says.slice(0, 60)} ${WORDS.snippet}`, historyId: String(message.history), internalDate: String(message.at), sizeEstimate: 900 };
+    }
     const subject = `Porch steps, ${message.id} ${WORDS.subject}`;
     const sender = `Hollis Brandt <hollis@${WORDS.sender}>`;
     const body = `${message.says}\n\nThanks, Hollis. ${WORDS.body}`;
@@ -194,12 +276,12 @@ export function pretendGmail(options: { behave?: (request: SeenRequest, url: URL
     };
   }
 
-  function answer(url: URL, account: string): Response {
+  function found(url: URL, account: string): unknown {
     const box = mailbox(account);
     const path = url.pathname.slice(MAILBOX_PATH.length);
     const max = Math.min(500, Math.max(1, Number(url.searchParams.get('maxResults') ?? '100')));
     if (path === 'profile') {
-      return json(200, { emailAddress: `robin@${WORDS.address}`, messagesTotal: box.messages.length, threadsTotal: box.messages.length, historyId: String(box.history) });
+      return { emailAddress: `robin@${WORDS.address}`, messagesTotal: box.messages.length, threadsTotal: box.messages.length, historyId: String(box.history) };
     }
     if (path === 'messages') {
       const search = searchOf(url.searchParams.get('q') ?? '');
@@ -207,11 +289,11 @@ export function pretendGmail(options: { behave?: (request: SeenRequest, url: URL
       if (search === null || start === null) {
         return error(400, 'badRequest', 'Invalid value');
       }
-      // Newest first, as Gmail lists.
-      const found = box.messages.filter((message) => !message.deleted && search(message)).sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : -1));
-      const page = found.slice(start, start + max);
-      const next = start + max < found.length ? { nextPageToken: `pretend-page-${start + max}` } : {};
-      return json(200, { messages: page.map((message) => ({ id: message.id, threadId: message.thread })), ...next, resultSizeEstimate: found.length });
+      // Newest first, as Gmail lists, counted in what is there now.
+      const listed = box.messages.filter((message) => !message.deleted && search(message)).sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : -1));
+      const page = listed.slice(start, start + max);
+      const next = start + max < listed.length ? { nextPageToken: `pretend-page-${start + max}` } : {};
+      return { messages: page.map((message) => ({ id: message.id, threadId: message.thread })), ...next, resultSizeEstimate: listed.length };
     }
     if (path === 'history') {
       const from = Number(url.searchParams.get('startHistoryId') ?? 'x');
@@ -222,21 +304,28 @@ export function pretendGmail(options: { behave?: (request: SeenRequest, url: URL
       if (from < box.kept_from) {
         return error(404, 'notFound', 'Requested entity was not found.');
       }
-      // Every message added after the start, in the order it was added,
-      // drafts, chats and spam included: the history leaves nothing out.
-      const added = box.messages.filter((message) => message.history > from).sort((a, b) => a.history - b.history);
-      const page = added.slice(start, start + max);
-      const next = start + max < added.length ? { nextPageToken: `pretend-page-${start + max}` } : {};
-      return json(200, {
-        history: page.map((message) => ({ id: String(message.history), messages: [{ id: message.id, threadId: message.thread }], messagesAdded: [{ message: { id: message.id, threadId: message.thread, labelIds: message.labels } }] })),
+      // Every record after the start, in order, each with every message it
+      // added: drafts, chats and spam included, for the history leaves nothing out.
+      const records = [...new Set(box.messages.filter((message) => message.history > from).map((message) => message.history))].sort((a, b) => a - b);
+      const page = records.slice(start, start + max);
+      const next = start + max < records.length ? { nextPageToken: `pretend-page-${start + max}` } : {};
+      return {
+        history: page.map((record) => {
+          const added = box.messages.filter((message) => message.history === record);
+          return {
+            id: String(record),
+            messages: added.map((message) => ({ id: message.id, threadId: message.thread })),
+            messagesAdded: added.map((message) => ({ message: { id: message.id, threadId: message.thread, labelIds: message.labels } })),
+          };
+        }),
         ...next,
         historyId: String(box.history),
-      });
+      };
     }
     const one = /^messages\/([A-Za-z0-9_-]+)$/.exec(path);
     if (one !== null) {
       const message = box.messages.find((candidate) => candidate.id === one[1] && !candidate.deleted);
-      return message === undefined ? error(404, 'notFound', 'Requested entity was not found.') : json(200, messageOf(message));
+      return message === undefined ? error(404, 'notFound', 'Requested entity was not found.') : messageOf(message, url.searchParams.get('format') ?? 'full');
     }
     return error(404, 'notFound', 'Not Found');
   }
@@ -262,7 +351,11 @@ export function pretendGmail(options: { behave?: (request: SeenRequest, url: URL
       if (account === null) {
         return error(401, 'authError', 'Invalid Credentials');
       }
-      return answer(url, account);
+      const answer = found(url, account);
+      if (answer instanceof Response) {
+        return answer;
+      }
+      return json(200, options.fields === 'ignored' ? answer : cut(answer, fieldsOf(url.searchParams.get('fields') ?? '')));
     },
   };
 }

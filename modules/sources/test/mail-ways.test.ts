@@ -45,16 +45,26 @@ test('the person checks mail from the screen and the command line; an agent is r
   const accounts = (await person.call('account_list')).accounts as { id: string; label: string }[];
   const [work, home] = ['Work', 'Home'].map((label) => accounts.find((account) => account.label === label)!.id);
 
-  // From the screen: the work mailbox has a mail from 30 hours ago and one
-  // sent 6 hours ago; an old one and spam are not noticed. The home mailbox has
-  // one, and a draft that is not noticed.
-  const onScreen = await kept(person.call('mail_check'));
-  assert.equal(onScreen.result, 'checked');
-  const entries = onScreen.entries as Entry[];
-  assert.deepEqual(
-    [work, home].map((account) => { const entry = entries.find((one) => one.account === account)!; return [entry.result, entry.noticed, entry.complete]; }),
-    [['checked', 2, true], ['checked', 1, true]],
-  );
+  // From the screen, until each mailbox's look back reaches its end: the work
+  // mailbox has five pretend mails, and an old one and spam that are not
+  // noticed; the home mailbox has three, and a draft that is not noticed.
+  const noticed = new Map([[work, 0], [home, 0]]);
+  const done = new Set<string>();
+  let screenCalls = 0;
+  while (done.size < 2) {
+    screenCalls += 1;
+    assert.ok(screenCalls <= 6, 'the look backs reach their end');
+    const onScreen = await kept(person.call('mail_check'));
+    assert.equal(onScreen.result, 'checked');
+    for (const entry of onScreen.entries as Entry[]) {
+      assert.equal(entry.result, 'checked');
+      noticed.set(entry.account, noticed.get(entry.account)! + entry.noticed);
+      if (entry.complete) {
+        done.add(entry.account);
+      }
+    }
+  }
+  assert.deepEqual([noticed.get(work), noticed.get(home)], [5, 3]);
 
   // From the command line, signed in as the person: nothing new.
   const cli = commandLine(install);
@@ -86,7 +96,7 @@ test('the person checks mail from the screen and the command line; an agent is r
   const lines = (await person.call('activity_list', { limit: 200 })).entries as { who: string; operation: string; result: string; on: string | null }[];
   assert.deepEqual(
     lines.filter((line) => line.operation === 'mail_check').map((line) => [line.who.startsWith('agent:') ? 'agent' : line.who, line.result, line.on]).reverse(),
-    [['you', 'checked', null], ['you', 'checked', `account:${work}`], ['agent', 'not_allowed', null], ['agent', 'not_allowed', null]],
+    [...Array.from({ length: screenCalls }, () => ['you', 'checked', null]), ['you', 'checked', `account:${work}`], ['agent', 'not_allowed', null], ['agent', 'not_allowed', null]],
   );
 });
 
@@ -114,7 +124,8 @@ test('after checks of every kind, no word of a pretend mail is in the database, 
     assert.equal(everything.includes(marker), false, `the ${kind} marker`);
   }
   // The check did run, and noticed mail by its IDs.
-  assert.ok(everything.includes('pw00000001') && everything.includes('ph00000001'));
-  assert.equal(everything.includes('pw00000004'), false, 'spam is not noticed');
-  assert.equal(everything.includes('ph00000002'), false, 'a draft is not noticed');
+  assert.ok(everything.includes('pm-work-0001') && everything.includes('pm-home-0001'));
+  assert.equal(everything.includes('pw-spam-0001'), false, 'spam is not noticed');
+  assert.equal(everything.includes('ph-draft-0001'), false, 'a draft is not noticed');
+  assert.equal(everything.includes('pw-old-0001'), false, 'mail older than the reach is not noticed');
 });

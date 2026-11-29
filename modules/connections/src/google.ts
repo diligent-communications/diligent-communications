@@ -14,15 +14,20 @@ export const TOKEN_ADDRESS = 'https://oauth2.googleapis.com/token';
 // Where mail is read: the signed-in person's own mailbox, and nowhere else.
 export const GMAIL_ADDRESS = 'https://gmail.googleapis.com/gmail/v1/users/me/';
 
-// The most of Google's answer that is read. Anything longer is not read on.
+// The most of Google's answer that is read: of the token address, and of
+// Gmail, whose list of 500 IDs, or page of history, is longer. Anything longer
+// is not read on.
 export const ANSWER_LIMIT = 16_384;
+export const GMAIL_ANSWER_LIMIT = 65_536;
 
 // How long one request to Google may take, its answer included, in
 // milliseconds (a proposal). After that it is not reachable.
 export const REQUEST_WAIT_MS = 10_000;
 
-// How many message IDs one page of a list or of the history asks for.
-export const PAGE_SIZE = 15;
+// How many records one page of the history asks for, and how many message IDs
+// one page of a list asks for: the most Gmail gives.
+export const HISTORY_PAGE_SIZE = 15;
+export const LIST_PAGE_SIZE = 500;
 
 // What one request to Google's token address came to. `answered` holds the
 // fields of Google's answer, which the caller reads only for what it needs.
@@ -39,18 +44,20 @@ export type TokenAnswer =
   | { kind: 'not_reachable' }
   | { kind: 'refused_address' };
 
-// One request to Gmail. `list` is the look back: the messages since `after`,
-// in whole seconds since 1970. `history` is what was added to the mailbox
-// since the history ID `start`. `page` is a page token Gmail gave, or null for
-// the first page. `message` is one message, by Gmail's ID.
+// One request to Gmail. `list` is part of the look back: the messages after
+// `after` and before `before`, both in whole seconds since 1970. `history` is
+// what was added to the mailbox since the history ID `start`. `page` is a page
+// token Gmail gave, or null for the first page. `message` is one message, by
+// Gmail's ID.
 export type MailCall =
   | { call: 'profile' }
-  | { call: 'list'; after: number; page: string | null }
+  | { call: 'list'; after: number; before: number; page: string | null }
   | { call: 'history'; start: string; page: string | null }
   | { call: 'message'; id: string };
 
-// A message as a list or the history names it.
-export type Listed = { id: string; thread: string };
+// A message as a list or the history names it. Google's pages say both carry
+// the message's ID and its thread's. The thread is null when it is not of its form.
+export type Listed = { id: string; thread: string | null };
 
 // What one request to Gmail came to. Only these fields of Gmail's answer are
 // handed on, each checked for its form. `gone` is a message Gmail no longer
@@ -58,11 +65,14 @@ export type Listed = { id: string; thread: string };
 // `page_refused` is a page token Gmail would not take. `domain_policy` is the
 // administrator of the mailbox's organisation not letting this app reach
 // Gmail. `rate_limited` carries the wait Gmail asked for, in seconds, or null.
+// Of one message, Google's page on formats promises only its ID and labels for
+// `minimal`: its thread and when it happened are null when Gmail leaves them
+// out. `labels` holds every label Gmail returned.
 export type MailAnswer =
   | { kind: 'profile'; history_id: string }
   | { kind: 'list'; messages: Listed[]; next: string | null }
   | { kind: 'history'; messages: Listed[]; next: string | null; history_id: string }
-  | { kind: 'message'; id: string; thread: string; labels: string[]; happened_at: number }
+  | { kind: 'message'; id: string; thread: string | null; labels: string[]; happened_at: number | null }
   | { kind: 'gone' }
   | { kind: 'too_old' }
   | { kind: 'page_refused' }
@@ -117,12 +127,12 @@ export function gmailAddress(request: MailCall): URL | null {
     path = 'profile';
     query.set('fields', 'historyId');
   } else if (request.call === 'list') {
-    if (!Number.isSafeInteger(request.after) || request.after < 0) {
+    if (!Number.isSafeInteger(request.after) || !Number.isSafeInteger(request.before) || request.after < 0 || request.before <= request.after) {
       return null;
     }
     path = 'messages';
-    query.set('q', `after:${request.after} -in:spam -in:trash -in:drafts -in:chats`);
-    query.set('maxResults', String(PAGE_SIZE));
+    query.set('q', `after:${request.after} before:${request.before} -in:spam -in:trash -in:drafts -in:chats`);
+    query.set('maxResults', String(LIST_PAGE_SIZE));
     query.set('fields', 'messages(id,threadId),nextPageToken');
   } else if (request.call === 'history') {
     if (!/^[0-9]{1,30}$/.test(request.start)) {
@@ -131,7 +141,7 @@ export function gmailAddress(request: MailCall): URL | null {
     path = 'history';
     query.set('startHistoryId', request.start);
     query.set('historyTypes', 'messageAdded');
-    query.set('maxResults', String(PAGE_SIZE));
+    query.set('maxResults', String(HISTORY_PAGE_SIZE));
     query.set('fields', 'history(messagesAdded(message(id,threadId))),nextPageToken,historyId');
   } else {
     if (!MESSAGE_ID.test(request.id)) {
@@ -189,7 +199,7 @@ function isFields(value: unknown): value is Record<string, unknown> {
 }
 
 // What one request came to: Google's status, the wait it asked for if it gave
-// one in whole seconds, and its answer's fields when the answer was JSON.
+// one, and its answer's fields when the answer was JSON.
 type Asked = { kind: 'answer'; status: number; retry_after: number | null; fields: Record<string, unknown> | null } | { kind: 'not_reachable' } | { kind: 'refused_address' };
 
 // Sends one request and reads its answer, for every request the client makes.
@@ -197,7 +207,7 @@ type Asked = { kind: 'answer'; status: number; retry_after: number | null; field
 // it has, the answer is not reachable, whatever was read: nothing read before
 // or after the stop is parsed. A redirect is never followed, so nothing is sent
 // to another address and nothing is attached to one.
-async function askGoogle(send: Send, waitMs: number, address: URL, init: { method: string; headers: Record<string, string>; body?: string }): Promise<Asked> {
+async function askGoogle(send: Send, waitMs: number, limit: number, address: URL, init: { method: string; headers: Record<string, string>; body?: string }): Promise<Asked> {
   const signal = AbortSignal.timeout(waitMs);
   const ranOut = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
   ranOut.catch(() => undefined);
@@ -213,7 +223,7 @@ async function askGoogle(send: Send, waitMs: number, address: URL, init: { metho
     void response.body?.cancel().catch(() => undefined);
     return { kind: 'refused_address' };
   }
-  const text = await Promise.race([readCapped(response, ANSWER_LIMIT, signal), ranOut]).catch(() => null);
+  const text = await Promise.race([readCapped(response, limit, signal), ranOut]).catch(() => null);
   if (signal.aborted) {
     return { kind: 'not_reachable' };
   }
@@ -223,13 +233,27 @@ async function askGoogle(send: Send, waitMs: number, address: URL, init: { metho
   } catch {
     fields = null;
   }
-  const wait = response.headers.get('retry-after');
   return {
     kind: 'answer',
     status: response.status,
-    retry_after: wait !== null && /^[0-9]{1,6}$/.test(wait.trim()) ? Number(wait.trim()) : null,
+    retry_after: waitOf(response.headers.get('retry-after')),
     fields: isFields(fields) ? fields : null,
   };
+}
+
+// The wait a `Retry-After` header asks for, in whole seconds: a number of
+// seconds, or a date, read against the clock now. A date already past is a
+// wait of nothing. Anything else is no wait given.
+export function waitOf(header: string | null): number | null {
+  if (header === null) {
+    return null;
+  }
+  const text = header.trim();
+  if (/^[0-9]{1,9}$/.test(text)) {
+    return Number(text);
+  }
+  const at = /[A-Za-z]/.test(text) ? Date.parse(text) : Number.NaN;
+  return Number.isFinite(at) ? Math.max(0, Math.ceil((at - Date.now()) / 1000)) : null;
 }
 
 const HISTORY_ID = /^[0-9]{1,30}$/;
@@ -240,11 +264,14 @@ const MESSAGE_ID = /^[A-Za-z0-9_-]{1,200}$/;
 const PAGE_TOKEN = /^[\x21-\x7e]{1,512}$/;
 export const PAGE_TOKEN_LIMIT = 512;
 
+// One entry of a list or of the history, or null for an entry whose message
+// ID is not of its form. Such an entry is passed over, and the rest of the
+// page is used, so one entry can never hold a pass back.
 function listedOf(value: unknown): Listed | null {
-  if (!isFields(value) || typeof value.id !== 'string' || !MESSAGE_ID.test(value.id) || !isProviderId(value.threadId)) {
+  if (!isFields(value) || typeof value.id !== 'string' || !MESSAGE_ID.test(value.id)) {
     return null;
   }
-  return { id: value.id, thread: value.threadId };
+  return { id: value.id, thread: isProviderId(value.threadId) ? value.threadId : null };
 }
 
 function nextOf(value: unknown): string | null | undefined {
@@ -267,8 +294,7 @@ function goodMailAnswer(request: MailCall, fields: Record<string, unknown>): Mai
     if (!Array.isArray(raw) || next === undefined) {
       return null;
     }
-    const messages = raw.map(listedOf);
-    return messages.every((message) => message !== null) ? { kind: 'list', messages: messages as Listed[], next } : null;
+    return { kind: 'list', messages: raw.map(listedOf).filter((message) => message !== null), next };
   }
   if (request.call === 'history') {
     const records = fields.history ?? [];
@@ -289,17 +315,17 @@ function goodMailAnswer(request: MailCall, fields: Record<string, unknown>): Mai
         messages.push(isFields(entry) ? listedOf(entry.message) : null);
       }
     }
-    return messages.every((message) => message !== null) ? { kind: 'history', messages: messages as Listed[], next, history_id: fields.historyId } : null;
+    return { kind: 'history', messages: messages.filter((message) => message !== null), next, history_id: fields.historyId };
   }
-  const listed = listedOf(fields);
+  // Only the ID and the labels are promised. The thread and the date are
+  // handed on when they are there and of their form, and are null otherwise.
   const labels = fields.labelIds ?? [];
-  const at = typeof fields.internalDate === 'string' && /^[0-9]{1,16}$/.test(fields.internalDate) ? Number(fields.internalDate) : null;
-  if (listed === null || listed.id !== request.id || !Array.isArray(labels) || at === null || !Number.isFinite(new Date(at).getTime())) {
+  if (fields.id !== request.id || !Array.isArray(labels) || !labels.every((label) => typeof label === 'string')) {
     return null;
   }
-  // Label IDs are kept as hints, as many as a source message holds.
-  const hints = labels.filter((label): label is string => isProviderId(label, SOURCE_LIMITS.hint)).slice(0, SOURCE_LIMITS.hints);
-  return { kind: 'message', id: listed.id, thread: listed.thread, labels: hints, happened_at: at };
+  const thread = isProviderId(fields.threadId) ? fields.threadId : null;
+  const at = typeof fields.internalDate === 'string' && /^[0-9]{1,16}$/.test(fields.internalDate) ? Number(fields.internalDate) : null;
+  return { kind: 'message', id: request.id, thread, labels: labels as string[], happened_at: at !== null && Number.isFinite(new Date(at).getTime()) ? at : null };
 }
 
 // The reasons a refusal from Gmail gives, as its page on errors shows them.
@@ -358,7 +384,7 @@ export function googleSignIn(send: Send, waitMs: number = REQUEST_WAIT_MS): Goog
       if (address === null) {
         return { kind: 'refused_address' };
       }
-      const asked = await askGoogle(send, waitMs, address, {
+      const asked = await askGoogle(send, waitMs, ANSWER_LIMIT, address, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
         body: new URLSearchParams(form).toString(),
@@ -394,7 +420,7 @@ export function googleSignIn(send: Send, waitMs: number = REQUEST_WAIT_MS): Goog
       if (address === null) {
         return { kind: 'refused_address' };
       }
-      const asked = await askGoogle(send, waitMs, address, {
+      const asked = await askGoogle(send, waitMs, GMAIL_ANSWER_LIMIT, address, {
         method: 'GET',
         headers: { authorization: `Bearer ${bearer}`, accept: 'application/json' },
       });

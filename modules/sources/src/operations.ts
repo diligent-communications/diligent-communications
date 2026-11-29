@@ -12,8 +12,12 @@ export const sourcesOperations: readonly Operation[] = [
     meaning:
       'Look for new mail in one mailbox, or in every mailbox that is not disconnected. New messages are noticed, by their IDs only, to wait to be sorted. A first check looks back as far as mail_look_back_days says.',
     level: 'you',
+    // It takes no request ID and keeps no answer: each account's check lands
+    // by itself, apart from the door, so a kept answer could disagree with the
+    // work. A check is safe to repeat by itself, because a message is noticed
+    // once and one check of an account runs at a time.
     changes: true,
-    request_id: true,
+    request_id: false,
     input: {
       account: { kind: 'text', meaning: 'The ID of one mailbox to check. Every mailbox that is not disconnected, when not given.', required: false, max: 64 },
     },
