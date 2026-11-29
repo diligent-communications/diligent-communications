@@ -53,9 +53,22 @@ test('the upgrade adds the new columns to the mail checks there are, with their 
   assert.equal(await earlier.land([{ sql: `INSERT INTO sources_mail_checks (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`, values: Object.values(row) }]), 'landed');
   const upgraded = await openStore(database, PART_TABLES);
   const [after] = await upgraded.rows<Record<string, unknown>>('SELECT * FROM sources_mail_checks');
-  assert.deepEqual(after, { ...row, look_page: null, look_page_done: 0, look_found: 0, look_size: 500, history_size: 15, turn_at: null });
+  assert.deepEqual(after, {
+    ...row,
+    look_page: null,
+    look_page_done: 0,
+    look_found: 0,
+    look_size: 500,
+    history_size: 15,
+    turn_at: null,
+    bookmark_at: null,
+    history_end_at: null,
+    look_watch: null,
+    look_shifted: 0,
+    look_settle: 0,
+  });
   // The new columns keep to their bounds.
-  for (const [column, value] of [['look_size', 0], ['look_size', 501], ['history_size', 16], ['look_found', 2], ['look_page_done', -1], ['look_page', 'a b']] as const) {
+  for (const [column, value] of [['look_size', 0], ['look_size', 501], ['history_size', 16], ['look_found', 2], ['look_page_done', -1], ['look_page', 'a b'], ['look_watch', '12x'], ['look_shifted', 2], ['look_settle', 4]] as const) {
     await assert.rejects(database.prepare(`UPDATE sources_mail_checks SET ${column} = ?`).bind(value).run(), /CHECK/, column);
   }
   // Opening again applies no step twice.
@@ -84,14 +97,38 @@ test('a look back that was under way in slices carries on as a listing: its reac
   for (let call = 0; ; call += 1) {
     assert.ok(call < 10, 'the look back reaches its end');
     await it.run(you, 'mail_check', { account });
+    await it.passReachEnds();
     const row = (await it.database.prepare('SELECT look_after, look_before FROM sources_mail_checks WHERE account = ?').bind(account).all<{ look_after: string | null; look_before: string | null }>()).results[0]!;
     if (row.look_before === null) {
       break;
     }
-    assert.deepEqual(row, reach, 'the reach is kept');
+    // Its start is kept; only its end is moved, as the hour passing would.
+    assert.equal(row.look_after, reach.look_after, 'the reach is kept');
   }
   const noticed = (await it.database.prepare('SELECT provider_id FROM sources_messages WHERE account = ? ORDER BY provider_id').bind(account).all<{ provider_id: string }>()).results.map((one) => one.provider_id);
   assert.deepEqual(noticed, [...ids].sort());
   // What the slice had set aside was not asked for again.
   assert.equal(it.gmail.requests.slice(from).some((request) => request.url.includes('/messages/upgspam1?')), false);
+});
+
+test('a listing under way on a row from before the watch was kept cannot end the look back: a new, watched listing follows it', async () => {
+  const it: MailSetup = await mailSetUp();
+  installs.push(it);
+  const sub = newSub();
+  it.gmail.mailbox(sub).addTogether(Array.from({ length: 3 }, (_, one) => ({ id: `wch${one}`, at: hoursAgo(2) - one * 60_000 })));
+  const account = await it.connect(sub);
+  await it.run(you, 'mail_check', { account });
+  // As the upgrade leaves such a row: part way down its listing's first page,
+  // its reach's end passed, walking, with no watch.
+  await it.database
+    .prepare('UPDATE sources_mail_checks SET look_page = NULL, look_page_done = 1, look_found = 0, look_watch = NULL, look_shifted = 0, look_settle = 0, look_before = ?, look_lower = ? WHERE account = ?')
+    .bind(new Date(Date.now() - 1000).toISOString(), new Date(Date.now() - 1000).toISOString(), account)
+    .run();
+  const from = it.gmail.requests.length;
+  await it.run(you, 'mail_check', { account });
+  const kinds = it.gmail.requests.slice(from).map((request) => new URL(request.url).pathname.split('/').at(-1));
+  // Its listing ends noticing nothing, and is not watched: a watched one follows, then a later pass.
+  assert.deepEqual(kinds, ['history', 'messages', 'messages', 'history']);
+  const row = (await it.database.prepare('SELECT look_before FROM sources_mail_checks WHERE account = ?').bind(account).all<{ look_before: string | null }>()).results[0]!;
+  assert.equal(row.look_before, null);
 });

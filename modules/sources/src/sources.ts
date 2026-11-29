@@ -75,6 +75,15 @@ export const sourcesTables: Tables = {
     'ALTER TABLE sources_mail_checks ADD COLUMN look_size INTEGER NOT NULL DEFAULT 500 CHECK (look_size BETWEEN 1 AND 500)',
     'ALTER TABLE sources_mail_checks ADD COLUMN history_size INTEGER NOT NULL DEFAULT 15 CHECK (history_size BETWEEN 1 AND 15)',
     'ALTER TABLE sources_mail_checks ADD COLUMN turn_at TEXT',
+    // When the bookmark was known good, and when the later pass under way read
+    // the end it will move the bookmark to; the bookmark the look back's
+    // listing is watched from, whether a shift was seen, and which of its four
+    // states the look back is in. See mail-check.ts.
+    'ALTER TABLE sources_mail_checks ADD COLUMN bookmark_at TEXT',
+    'ALTER TABLE sources_mail_checks ADD COLUMN history_end_at TEXT',
+    "ALTER TABLE sources_mail_checks ADD COLUMN look_watch TEXT CHECK (look_watch IS NULL OR (length(look_watch) BETWEEN 1 AND 30 AND look_watch NOT GLOB '*[^0-9]*'))",
+    'ALTER TABLE sources_mail_checks ADD COLUMN look_shifted INTEGER NOT NULL DEFAULT 0 CHECK (look_shifted IN (0, 1))',
+    'ALTER TABLE sources_mail_checks ADD COLUMN look_settle INTEGER NOT NULL DEFAULT 0 CHECK (look_settle IN (0, 1, 2, 3))',
   ],
 };
 

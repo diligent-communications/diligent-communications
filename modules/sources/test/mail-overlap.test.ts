@@ -132,6 +132,56 @@ test('a check whose landing reaches the database after its claim ran out lands n
   assert.deepEqual((await check(account)).map((one) => [one.result, one.noticed]), [['checked', 1]]);
 });
 
+test('a disconnect or a sign-in again while the look back waits: the refused landing keeps nothing, and the state is as the last landing left it', async () => {
+  for (const what of ['a sign-in again', 'a disconnect'] as const) {
+    const sub = newSub();
+    const box = it.gmail.mailbox(sub);
+    box.addTogether(Array.from({ length: 3 }, (_, one) => ({ id: `wt${what.length}${one}`, at: hoursAgo(2) - one * 60_000 })));
+    const account = await it.connect(sub);
+    await check(account);
+    await it.passReachEnds();
+    // The later pass begun after the clean listing is left part way: twenty
+    // messages arrive while the listing is asked for, and its second page fails.
+    let arrived = false;
+    it.gmailBehaves((_, url) => {
+      if (url.pathname.endsWith('/messages') && !arrived) {
+        arrived = true;
+        for (let one = 0; one < 20; one += 1) {
+          box.add({ id: `wt${what.length}n${one}`, at: Date.now() });
+        }
+      }
+      return url.pathname.endsWith('/history') && url.searchParams.has('pageToken') ? { status: 503 } : 'answer';
+    });
+    await check(account);
+    it.gmailBehaves(() => 'answer');
+    const rowOf = async () => (await it.database.prepare('SELECT bookmark, page, history_end, look_before, look_settle, look_shifted, look_watch, tried_at FROM sources_mail_checks WHERE account = ?').bind(account).all<Record<string, unknown>>()).results[0]!;
+    const waiting = await rowOf();
+    assert.equal(waiting.look_settle, 3, what);
+    // The check that would finish that pass, and end the look back, is held;
+    // meanwhile the mailbox is signed in again, or disconnected.
+    const hold = holdGmail((url) => url.pathname.endsWith('/history'));
+    const checking = check(account);
+    await hold.reached;
+    if (what === 'a sign-in again') {
+      assert.equal(await it.connect(sub), account);
+    } else {
+      assert.equal((await it.run(you, 'account_disconnect', { account })).result, 'disconnected');
+    }
+    hold.release();
+    const [entry] = await checking;
+    it.gmailBehaves(() => 'answer');
+    assert.equal(entry!.result, what === 'a sign-in again' ? 'later' : 'disconnected', what);
+    assert.deepEqual(await rowOf(), waiting, `${what}: nothing of that call was kept`);
+    if (what === 'a disconnect') {
+      assert.equal(await it.connect(sub), account);
+    }
+    // The next check carries on from the state the last landing left, and ends it.
+    const [next] = await check(account);
+    assert.deepEqual([next!.result, next!.complete], ['checked', true], what);
+    assert.equal((await rowOf()).look_before, null, `${what}: the look back ended`);
+  }
+});
+
 test('a check racing a disconnect: nothing is noticed for the mailbox after its disconnect has landed, and no sign-in comes back', async () => {
   const sub = newSub();
   for (const id of ['dis00001', 'dis00002', 'dis00003']) {
@@ -218,6 +268,7 @@ test('the schedule checks every connected account as diligent, with no activity 
     const rowsNow = async () =>
       (await it.database.prepare('SELECT account, checked_by, tried_by FROM sources_mail_checks ORDER BY account').all<{ account: string; checked_by: string | null; tried_by: string }>()).results;
     for (let run = 2; (await rowsNow()).some((row) => row.checked_by === null); run += 1) {
+      await it.passReachEnds();
       assert.ok(run < 10, 'the look backs reach their end');
       await scheduledMailCheck(it.store, it.connections, new Date(Date.parse('2026-11-29T10:00:00.000Z') + run * 15 * 60_000));
     }
@@ -264,6 +315,7 @@ test('the schedule checks a mailbox whose look back is under way on every wake, 
     const done = await it.connect(quiet);
     for (let call = 0; call < 3; call += 1) {
       await it.run(you, 'mail_check', { account: done });
+      await it.passReachEnds();
     }
     await it.run(you, 'mail_check', { account: looking });
     const lookBack = async (account: string) => (await it.database.prepare('SELECT look_before FROM sources_mail_checks WHERE account = ?').bind(account).all<{ look_before: string | null }>()).results[0]!.look_before;
@@ -280,6 +332,7 @@ test('the schedule checks a mailbox whose look back is under way on every wake, 
     // Every wake carries it on to its end; then a wake off the interval checks nothing.
     for (let wake = 2; (await lookBack(looking)) !== null; wake += 1) {
       assert.ok(wake < 12, 'the look back reaches its end');
+      await it.passReachEnds();
       await scheduledMailCheck(it.store, it.connections, new Date(Date.parse('2026-11-29T10:00:00.000Z') + wake * 5 * 60_000));
     }
     const sentAfter = it.sent();
@@ -298,9 +351,11 @@ test('off the interval, a mailbox is claimed only while its look back is still u
   const shared = it;
   it = await mailSetUp();
   try {
-    // An empty mailbox: its look back ends at its second check.
+    // An empty mailbox whose reach's end has passed: its look back ends at its
+    // second check.
     const account = await it.connect(newSub());
     await it.run(you, 'mail_check', { account });
+    await it.passReachEnds();
     const rowOf = async () => (await it.database.prepare('SELECT look_before, tried_by, tried_at, turn_at, claim FROM sources_mail_checks WHERE account = ?').bind(account).all<Record<string, unknown>>()).results[0]!;
     assert.notEqual((await rowOf()).look_before, null);
     // The schedule chooses it as looking back; then, before it takes its

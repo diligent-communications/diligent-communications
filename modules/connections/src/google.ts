@@ -80,6 +80,15 @@ export type Listed = { id: string; thread: string | null };
 // digits, or null when the record gave none or one not of that form.
 export type Added = Listed & { record: string | null };
 
+// A change the history names that can take a message out of the look back's
+// listing, `removed`, or bring one into it, `returned`: a message deleted, or
+// given or freed of SPAM or TRASH. With the ID of its record, as for Added.
+export type Changed = { id: string; record: string | null; change: 'removed' | 'returned' };
+
+// The labels whose coming or going takes a message out of a listing that
+// leaves out Spam and Trash, or brings one into it.
+const LISTING_LABELS = new Set(['SPAM', 'TRASH']);
+
 // What one request to Gmail came to. Only these fields of Gmail's answer are
 // handed on, each checked for its form. `gone` is a message Gmail no longer
 // has. `too_old` is a history ID Gmail no longer keeps history from.
@@ -98,7 +107,7 @@ export type Added = Listed & { record: string | null };
 export type MailAnswer =
   | { kind: 'profile'; history_id: string }
   | { kind: 'list'; messages: Listed[]; next: string | null }
-  | { kind: 'history'; messages: Added[]; next: string | null; history_id: string }
+  | { kind: 'history'; messages: Added[]; changes: Changed[]; next: string | null; history_id: string }
   | { kind: 'message'; id: string; thread: string | null; labels: string[]; happened_at: number | null }
   | { kind: 'words'; id: string; words: MessageWords }
   | { kind: 'too_large' }
@@ -179,9 +188,11 @@ export function gmailAddress(request: MailCall): URL | null {
     }
     path = 'history';
     query.set('startHistoryId', request.start);
-    query.set('historyTypes', 'messageAdded');
+    for (const type of ['messageAdded', 'messageDeleted', 'labelAdded', 'labelRemoved']) {
+      query.append('historyTypes', type);
+    }
     query.set('maxResults', String(request.size));
-    query.set('fields', 'history(id,messagesAdded(message(id,threadId))),nextPageToken,historyId');
+    query.set('fields', 'history(id,messagesAdded(message(id,threadId)),messagesDeleted(message(id)),labelsAdded(message(id),labelIds),labelsRemoved(message(id),labelIds)),nextPageToken,historyId');
   } else {
     if (!MESSAGE_ID.test(request.id)) {
       return null;
@@ -366,23 +377,39 @@ function goodMailAnswer(request: MailCall, fields: Record<string, unknown>): Mai
       return null;
     }
     const messages: Added[] = [];
+    const changes: Changed[] = [];
     for (const record of records) {
       if (!isFields(record)) {
         return null;
       }
-      const added = record.messagesAdded ?? [];
-      if (!Array.isArray(added)) {
+      const lists = [record.messagesAdded, record.messagesDeleted, record.labelsAdded, record.labelsRemoved].map((list) => list ?? []);
+      if (!lists.every(Array.isArray)) {
         return null;
       }
+      const [added, deleted, labelled, unlabelled] = lists as unknown[][];
       const id = typeof record.id === 'string' && HISTORY_ID.test(record.id) ? record.id : null;
-      for (const entry of added) {
+      for (const entry of added!) {
         const listed = isFields(entry) ? listedOf(entry.message) : null;
         if (listed !== null) {
           messages.push({ ...listed, record: id });
         }
       }
+      // A change whose message ID is not of its form is passed over, as an
+      // entry is; one whose labels are not a list of names names none.
+      const changed = (entries: unknown[], change: Changed['change'], byLabel: boolean) => {
+        for (const entry of entries) {
+          const listed = isFields(entry) ? listedOf(entry.message) : null;
+          const labels = isFields(entry) && Array.isArray(entry.labelIds) ? entry.labelIds : [];
+          if (listed !== null && (!byLabel || labels.some((label) => typeof label === 'string' && LISTING_LABELS.has(label)))) {
+            changes.push({ id: listed.id, record: id, change });
+          }
+        }
+      };
+      changed(deleted!, 'removed', false);
+      changed(labelled!, 'removed', true);
+      changed(unlabelled!, 'returned', true);
     }
-    return { kind: 'history', messages, next, history_id: fields.historyId };
+    return { kind: 'history', messages, changes, next, history_id: fields.historyId };
   }
   if (request.call === 'full' || request.call === 'headers') {
     // Only the ID is required. The words are read from what is there, by the

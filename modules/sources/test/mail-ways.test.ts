@@ -12,6 +12,7 @@ import { PRETEND_ACCOUNTS, pretendSetup } from '../../connections/test/helpers/p
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { agentConnection, commandLine, screen } from '../../host/test/helpers/ways.ts';
+import { passReachEnds } from './helpers/mail-install.ts';
 import type { Screen } from '../../host/test/helpers/ways.ts';
 import { wholeDatabase } from './helpers/pretend-mailbox.ts';
 
@@ -55,6 +56,8 @@ test('the person checks mail from the screen and the command line; an agent is r
     screenCalls += 1;
     assert.ok(screenCalls <= 6, 'the look backs reach their end');
     const onScreen = await kept(person.call('mail_check'));
+    // An hour passing, for a look back that waits for its reach's end.
+    await passReachEnds(await install.database());
     assert.equal(onScreen.result, 'checked');
     for (const entry of onScreen.entries as Entry[]) {
       assert.equal(entry.result, 'checked');

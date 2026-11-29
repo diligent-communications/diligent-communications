@@ -76,8 +76,21 @@ export type MailSetup = {
   tokenBehaves(behave: (form: Readonly<Record<string, string>>) => Behaviour | Promise<Behaviour>): void;
   // Every request sent to Google so far: token forms and Gmail requests.
   sent(): number;
+  // Moves the reach's end of every look back that waits for it into the past,
+  // as the hour after the look back began passing would: the test's own clock
+  // runs for seconds. Its reach keeps its start; only `before:` moves.
+  passReachEnds(): Promise<void>;
   close(): Promise<void>;
 };
+
+// What `passReachEnds` does to a database, for a test that has one of its own.
+export async function passReachEnds(database: Database): Promise<void> {
+  const ended = new Date(Date.now() - 1000).toISOString();
+  await (database as unknown as D1Database)
+    .prepare('UPDATE sources_mail_checks SET look_before = ?, look_lower = CASE WHEN look_lower > ? THEN ? ELSE look_lower END WHERE look_settle = 1')
+    .bind(ended, ended, ended)
+    .run();
+}
 
 export async function mailSetUp(options: { waitMs?: number; key?: string; minimal?: 'seen' | 'documented' | 'everything'; fields?: 'honoured' | 'ignored' } = {}): Promise<MailSetup> {
   const install = await startInstall();
@@ -151,6 +164,7 @@ export async function mailSetUp(options: { waitMs?: number; key?: string; minima
       tokenBehaviour = behave;
     },
     sent: () => gmail.requests.length + google.forms.length,
+    passReachEnds: () => passReachEnds(database),
     close: () => install.close(),
   };
 }

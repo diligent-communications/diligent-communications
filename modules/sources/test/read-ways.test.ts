@@ -12,6 +12,7 @@ import { PRETEND_ACCOUNTS, PRETEND_ADDRESSES, pretendSetup } from '../../connect
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { agentConnection, commandLine, screen } from '../../host/test/helpers/ways.ts';
+import { passReachEnds } from './helpers/mail-install.ts';
 import type { Screen } from '../../host/test/helpers/ways.ts';
 import { newAgent, sortAll } from '../../sorting/test/helpers/pretend-agent.ts';
 import { MARKER, SENDER_MARK, SUBJECT_MARK, bodyOf, mailOf, senderOf, subjectOf } from './helpers/pretend-mails.ts';
@@ -47,6 +48,8 @@ async function connected(label: string, sub: string): Promise<string> {
   const account = ((await kept(person.call('account_list'))).accounts as { id: string; label: string }[]).find((one) => one.label === label)!.id;
   for (let times = 0; times < 6; times += 1) {
     await kept(person.call('mail_check', { account }));
+    // An hour passing, for a look back that waits for its reach's end.
+    await passReachEnds(await install.database());
     const status = (await kept(person.call('sort_status'))).accounts as { account: string; look_back: unknown; last_mail_attempt: { complete: boolean } | null }[];
     const mine = status.find((one) => one.account === account);
     if (mine?.look_back === null && mine.last_mail_attempt?.complete === true) {

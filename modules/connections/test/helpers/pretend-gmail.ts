@@ -63,8 +63,14 @@ export type BodyShape = 'plain' | 'both' | 'html' | 'neither' | 'latin1' | 'huge
 
 type NewMessage = { id: string; thread?: string; labels?: string[]; at: number; says?: string; words?: PretendWords; body?: BodyShape; snippet?: boolean; date?: string | null };
 
+// A change the history records besides an added message: a message deleted
+// for good, or labels added to or removed from one, each in a record of its own.
+export type PretendChange = { history: number; id: string; kind: 'deleted' | 'labelAdded' | 'labelRemoved'; labels: string[] };
+
 export type PretendMailbox = {
   messages: PretendMessage[];
+  // Every deletion and change of labels, in the order they were made.
+  changes: PretendChange[];
   // The mailbox's current history ID.
   history: number;
   // The oldest history ID Gmail still keeps history from. A start before it is answered 404.
@@ -73,8 +79,11 @@ export type PretendMailbox = {
   add(message: NewMessage): PretendMessage;
   // Adds many messages in one history record, as one change can.
   addTogether(messages: readonly NewMessage[]): PretendMessage[];
-  // Takes a message away, as deleting it for good does.
+  // Takes a message away, as deleting it for good does, in a history record of its own.
   remove(id: string): void;
+  // Adds and removes labels of a message, as moving it to Trash or Spam, or
+  // back, does, in a history record of its own.
+  relabel(id: string, add: readonly string[], remove?: readonly string[]): void;
   // Gmail stops keeping history up to now: a history request from any ID before now is answered 404.
   forgetHistory(): void;
 };
@@ -237,6 +246,7 @@ function newMailbox(): PretendMailbox {
   });
   const mailbox: PretendMailbox = {
     messages: [],
+    changes: [],
     history: 1000,
     kept_from: 0,
     add(message) {
@@ -255,6 +265,21 @@ function newMailbox(): PretendMailbox {
         }
       }
       mailbox.history += 3;
+      mailbox.changes.push({ history: mailbox.history, id, kind: 'deleted', labels: [] });
+    },
+    relabel(id, add, remove = []) {
+      const message = mailbox.messages.find((one) => one.id === id && !one.deleted);
+      if (message === undefined) {
+        return;
+      }
+      mailbox.history += 2;
+      message.labels = [...message.labels.filter((label) => !remove.includes(label)), ...add.filter((label) => !message.labels.includes(label))];
+      if (add.length > 0) {
+        mailbox.changes.push({ history: mailbox.history, id, kind: 'labelAdded', labels: [...add] });
+      }
+      if (remove.length > 0) {
+        mailbox.changes.push({ history: mailbox.history, id, kind: 'labelRemoved', labels: [...remove] });
+      }
     },
     forgetHistory() {
       mailbox.history += 5;
@@ -451,18 +476,28 @@ export function pretendGmail(
       if (from < box.kept_from) {
         return error(404, 'notFound', 'Requested entity was not found.');
       }
-      // Every record after the start, in order, each with every message it
-      // added: drafts, chats and spam included, for the history leaves nothing out.
-      const records = [...new Set(box.messages.filter((message) => message.history > from).map((message) => message.history))].sort((a, b) => a - b);
+      // Every record after the start of the types asked for, in order, each
+      // with every message it added, deleted or changed the labels of:
+      // drafts, chats and spam included, for the history leaves nothing out.
+      // With no type asked for, every type, as Gmail gives.
+      const asked = url.searchParams.getAll('historyTypes');
+      const wants = (type: string) => asked.length === 0 || asked.includes(type);
+      const added = wants('messageAdded') ? box.messages.filter((message) => message.history > from) : [];
+      const changes = box.changes.filter((change) => change.history > from && wants({ deleted: 'messageDeleted', labelAdded: 'labelAdded', labelRemoved: 'labelRemoved' }[change.kind]));
+      const records = [...new Set([...added.map((message) => message.history), ...changes.map((change) => change.history)])].sort((a, b) => a - b);
       const page = records.slice(start, start + max);
       const next = start + max < records.length ? { nextPageToken: `pretend-page-${start + max}` } : {};
       return {
         history: page.map((record) => {
-          const added = box.messages.filter((message) => message.history === record);
+          const these = added.filter((message) => message.history === record);
+          const changed = (kind: PretendChange['kind']) => changes.filter((change) => change.history === record && change.kind === kind);
           return {
             id: String(record),
-            messages: added.map((message) => ({ id: message.id, threadId: message.thread })),
-            messagesAdded: added.map((message) => ({ message: { id: message.id, threadId: message.thread, labelIds: message.labels } })),
+            messages: [...these.map((message) => ({ id: message.id, threadId: message.thread })), ...changes.filter((change) => change.history === record).map((change) => ({ id: change.id }))],
+            ...(these.length > 0 ? { messagesAdded: these.map((message) => ({ message: { id: message.id, threadId: message.thread, labelIds: message.labels } })) } : {}),
+            ...(changed('deleted').length > 0 ? { messagesDeleted: changed('deleted').map((change) => ({ message: { id: change.id } })) } : {}),
+            ...(changed('labelAdded').length > 0 ? { labelsAdded: changed('labelAdded').map((change) => ({ message: { id: change.id }, labelIds: change.labels })) } : {}),
+            ...(changed('labelRemoved').length > 0 ? { labelsRemoved: changed('labelRemoved').map((change) => ({ message: { id: change.id }, labelIds: change.labels })) } : {}),
           };
         }),
         ...next,

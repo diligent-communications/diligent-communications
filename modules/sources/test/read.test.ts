@@ -75,6 +75,7 @@ async function mailbox(messages: readonly { id: string; body?: BodyShape; words?
   const account = await it.connect(sub);
   for (let times = 0; times < 6; times += 1) {
     await call(you, 'mail_check', { account });
+    await it.passReachEnds();
     const status = (await call(you, 'sort_status')).accounts as { account: string; waiting: number; look_back: unknown; last_mail_attempt: { complete: boolean } | null }[];
     const mine = status.find((one) => one.account === account);
     if (mine?.look_back === null && mine.last_mail_attempt?.complete === true) {

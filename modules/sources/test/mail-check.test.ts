@@ -47,6 +47,11 @@ type CheckRow = {
   look_before: string | null;
   look_page: string | null;
   look_size: number;
+  look_watch: string | null;
+  look_shifted: number;
+  look_settle: number;
+  bookmark_at: string | null;
+  history_end_at: string | null;
   checked_at: string | null;
   checked_by: string | null;
   tried_at: string | null;
@@ -60,12 +65,14 @@ async function rowOf(account: string): Promise<CheckRow | undefined> {
 }
 
 // Checks one account until a check of it completes its later pass and no
-// look back is under way, at most `times` calls.
+// look back is under way, at most `times` calls. A look back waiting for its
+// reach's end has that end moved into the past, as an hour passing would.
 async function checkToTheEnd(account: string, times = 20): Promise<Entry[]> {
   const seen: Entry[] = [];
   for (let call = 0; call < times; call += 1) {
     const [entry] = await check(account);
     seen.push(entry!);
+    await it.passReachEnds();
     if (entry!.result === 'checked' && entry!.complete && (await rowOf(account))?.look_before === null) {
       return seen;
     }
@@ -122,14 +129,15 @@ test('a first check notices the last 14 days of mail, sent mail included, and no
     } else if (one !== null) {
       fetched.push(one[1]!);
     } else {
-      assert.match(url, /^https:\/\/gmail\.googleapis\.com\/gmail\/v1\/users\/me\/history\?startHistoryId=[0-9]+&historyTypes=messageAdded&maxResults=15&fields=history%28id%2CmessagesAdded%28message%28id%2CthreadId%29%29%29%2CnextPageToken%2ChistoryId$/);
+      assert.match(url, /^https:\/\/gmail\.googleapis\.com\/gmail\/v1\/users\/me\/history\?startHistoryId=[0-9]+&historyTypes=messageAdded&historyTypes=messageDeleted&historyTypes=labelAdded&historyTypes=labelRemoved&maxResults=15&fields=history%28id%2CmessagesAdded%28message%28id%2CthreadId%29%29%2CmessagesDeleted%28message%28id%29%29%2ClabelsAdded%28message%28id%29%2ClabelIds%29%2ClabelsRemoved%28message%28id%29%2ClabelIds%29%29%2CnextPageToken%2ChistoryId$/);
     }
   }
   assert.ok(sent[1]!.includes('/history?'), 'the later pass comes before the look back');
   assert.deepEqual(fetched.sort(), ['chat001', 'draft01', 'new0001', 'new0002'], 'each listed message once, and no Spam or Trash');
-  // One reach, the same on every call: 14 days back and an hour ahead.
-  assert.equal(reaches.size, 1, [...reaches].join(' | '));
+  // One reach, the same on every call: 14 days back and an hour ahead, until
+  // the test moves its end into the past, as the hour passing would.
   const [after, before] = [...reaches][0]!.split(' ').map(Number) as [number, number];
+  assert.ok([...reaches].every((reach) => reach.startsWith(`${after} `)), [...reaches].join(' | '));
   const start = startedAt / 1000;
   assert.ok(Math.abs(after - (start - 14 * 86_400)) < 60, 'the reach starts 14 days back');
   assert.ok(Math.abs(before - (start + 3600)) < 60, 'the reach ends an hour past the start');
@@ -183,7 +191,7 @@ test('a later check notices what arrived since, once, and a check with nothing n
   assert.deepEqual([later!.result, later!.noticed, later!.complete], ['checked', 2, true]);
   assert.equal(
     gmailSince(from)[0],
-    `https://gmail.googleapis.com/gmail/v1/users/me/history?startHistoryId=${first.bookmark}&historyTypes=messageAdded&maxResults=15&fields=history%28id%2CmessagesAdded%28message%28id%2CthreadId%29%29%29%2CnextPageToken%2ChistoryId`,
+    `https://gmail.googleapis.com/gmail/v1/users/me/history?startHistoryId=${first.bookmark}&historyTypes=messageAdded&historyTypes=messageDeleted&historyTypes=labelAdded&historyTypes=labelRemoved&maxResults=15&fields=history%28id%2CmessagesAdded%28message%28id%2CthreadId%29%29%2CmessagesDeleted%28message%28id%29%29%2ClabelsAdded%28message%28id%29%2ClabelIds%29%2ClabelsRemoved%28message%28id%29%2ClabelIds%29%29%2CnextPageToken%2ChistoryId`,
   );
   assert.deepEqual((await messagesOf(account)).map((message) => message.provider_id), ['a000001', 'a000002', 'a000003']);
   const second = (await rowOf(account))!;
@@ -380,6 +388,7 @@ test('a busy mailbox: no call makes over 45 requests to Google or 50 database qu
     assert.ok(requests <= 45, `call ${calls}: ${requests} requests to Google`);
     assert.ok(queries < 50, `call ${calls}: ${queries} database queries`);
     const [entry] = answer.entries as Entry[];
+    await it.passReachEnds();
     if (calls === 1) {
       // A mailbox checked alone spends the whole 45: a renewal, the profile,
       // the later pass and one listing, and 41 messages.
@@ -715,6 +724,296 @@ test('a single history record too large to read starts a look back: a new bookma
   await checkToTheEnd(account);
   it.gmailBehaves(() => 'answer');
   assert.deepEqual((await messagesOf(account)).map((message) => message.provider_id), ['one00000', ...ids].sort());
+});
+
+// A mailbox of `count` messages a minute apart, checked once and its reach's
+// end then passed: its next check walks the listing that may confirm the look
+// back, and then a later pass begun after it.
+async function readyToConfirm(prefix: string, count = 3): Promise<{ sub: string; account: string; ids: string[] }> {
+  const sub = newSub();
+  const ids = it.gmail.mailbox(sub).addTogether(Array.from({ length: count }, (_, one) => ({ id: `${prefix}${String(one).padStart(4, '0')}`, at: hoursAgo(2) - one * 60_000 }))).map((message) => message.id);
+  const account = await it.connect(sub);
+  await check(account);
+  assert.equal((await rowOf(account))!.look_settle, 1, 'it waits for its reach\'s end');
+  await it.passReachEnds();
+  return { sub, account, ids };
+}
+
+// The kinds of the Gmail requests since `from`: the last part of each address,
+// with whether it carried a page token.
+function kindsSince(from: number): string[] {
+  return gmailSince(from).map((url) => {
+    const address = new URL(url);
+    const kind = address.pathname.split('/').at(-1)!;
+    return ['history', 'messages'].includes(kind) && address.searchParams.has('pageToken') ? `${kind}+page` : ['history', 'messages', 'profile'].includes(kind) ? kind : 'message';
+  });
+}
+
+// Has the `index`-th history request from now on answered with a failure on
+// Google's side when it carries a page token, and calls `then` before the
+// `at`-th history request is answered, if given.
+function historyBehaves(options: { failPaged?: number; at?: number; then?: () => void }): void {
+  let histories = 0;
+  it.gmailBehaves((_, url) => {
+    if (!url.pathname.endsWith('/history')) {
+      return 'answer';
+    }
+    histories += 1;
+    if (options.at === histories) {
+      options.then?.();
+    }
+    if (options.failPaged === histories && url.searchParams.has('pageToken')) {
+      return { status: 503 };
+    }
+    return 'answer';
+  });
+}
+
+test('a look back ends only after a later pass begun after its clean listing completes with no shift, and that pass may span two calls', async () => {
+  const { sub, account } = await readyToConfirm('cfa');
+  const box = it.gmail.mailbox(sub);
+  // While the confirming listing is asked for, twenty messages arrive, after
+  // the reach's end: the later pass begun after the listing has two pages,
+  // and its second fails once.
+  let arrived: string[] = [];
+  it.gmailBehaves((_, url) => {
+    if (url.pathname.endsWith('/messages') && arrived.length === 0) {
+      arrived = Array.from({ length: 20 }, (_, one) => box.add({ id: `cfanew${String(one).padStart(3, '0')}`, at: Date.now() }).id);
+    }
+    if (url.pathname.endsWith('/history') && url.searchParams.has('pageToken')) {
+      return { status: 503 };
+    }
+    return 'answer';
+  });
+  const from = it.gmail.requests.length;
+  const [first] = await check(account);
+  it.gmailBehaves(() => 'answer');
+  assert.equal(first!.result, 'not_reachable');
+  assert.deepEqual(kindsSince(from).filter((kind) => kind !== 'message'), ['history', 'messages', 'history', 'history+page']);
+  const between = (await rowOf(account))!;
+  // Left part way across calls: that pass is under way, and the look back too.
+  assert.deepEqual([between.look_settle, between.look_shifted, between.look_before !== null, between.page !== null], [3, 0, true, true]);
+  // The next call finishes that pass, which saw no shift: the look back ends.
+  const fromNext = it.gmail.requests.length;
+  const [second] = await check(account);
+  assert.deepEqual([second!.result, second!.complete], ['checked', true]);
+  assert.deepEqual(kindsSince(fromNext).filter((kind) => kind !== 'message'), ['history+page']);
+  assert.equal((await rowOf(account))!.look_before, null);
+  const noticed = (await messagesOf(account)).map((message) => message.provider_id);
+  assert.ok(arrived.every((id) => noticed.includes(id)));
+});
+
+test('a later pass already part way when the clean listing ended does not end the look back, however it finishes: a new one begins, and it sees the shift', async () => {
+  const { sub, account, ids } = await readyToConfirm('cfb');
+  const box = it.gmail.mailbox(sub);
+  // As in the test above, the pass begun after the listing is left part way.
+  let arrived = false;
+  it.gmailBehaves((_, url) => {
+    if (url.pathname.endsWith('/messages') && !arrived) {
+      arrived = true;
+      for (let one = 0; one < 20; one += 1) {
+        box.add({ id: `cfbnew${String(one).padStart(3, '0')}`, at: Date.now() });
+      }
+    }
+    return url.pathname.endsWith('/history') && url.searchParams.has('pageToken') ? { status: 503 } : 'answer';
+  });
+  await check(account);
+  it.gmailBehaves(() => 'answer');
+  assert.equal((await rowOf(account))!.look_settle, 3);
+  // Now say that pass was already under way when the listing ended: the look
+  // back still waits for a new one to begin. And a known message is deleted,
+  // after the end that pass fixed: only a pass begun later sees it.
+  await it.database.prepare('UPDATE sources_mail_checks SET look_settle = 2 WHERE account = ?').bind(account).run();
+  box.remove(ids[0]!);
+  const from = it.gmail.requests.length;
+  await check(account);
+  // That pass finished, and did not count. A new pass began, saw the shift,
+  // and a new listing followed, confirmed by another pass.
+  assert.deepEqual(kindsSince(from).filter((kind) => kind !== 'message'), ['history+page', 'history', 'messages', 'history']);
+  assert.equal((await rowOf(account))!.look_before, null);
+});
+
+test('a shift found by a later pass left part way across calls starts a new listing when that pass completes', async () => {
+  const { sub, account, ids } = await readyToConfirm('cfc');
+  const box = it.gmail.mailbox(sub);
+  // While the pass begun after the clean listing is asked for, a known message
+  // is deleted and twenty new ones arrive: its first page holds the shift, and
+  // its second fails once.
+  historyBehaves({
+    at: 2,
+    then: () => {
+      box.remove(ids[1]!);
+      for (let one = 0; one < 20; one += 1) {
+        box.add({ id: `cfcnew${String(one).padStart(3, '0')}`, at: Date.now() });
+      }
+    },
+    failPaged: 3,
+  });
+  await check(account);
+  it.gmailBehaves(() => 'answer');
+  const between = (await rowOf(account))!;
+  assert.deepEqual([between.look_settle, between.look_shifted, between.look_before !== null], [3, 1, true], 'the shift is kept with the pass left part way');
+  // When that pass completes, a new listing starts, and a later pass confirms it.
+  const from = it.gmail.requests.length;
+  await check(account);
+  assert.deepEqual(kindsSince(from).filter((kind) => kind !== 'message'), ['history+page', 'messages', 'history']);
+  assert.equal((await rowOf(account))!.look_before, null);
+});
+
+test('a change that can move the listing restarts it: a known message deleted, Trash added to a known message, Spam removed from an unknown one; an unknown message deleted for good does not', async () => {
+  const fill = async (account: string) => {
+    // A set-aside list as full as it may be.
+    const full = JSON.stringify(Array.from({ length: 2_000 }, (_, at) => `full${String(at).padStart(12, '0')}`));
+    await it.database.prepare('UPDATE sources_mail_checks SET look_skipped = ? WHERE account = ?').bind(full, account).run();
+  };
+  type Box = ReturnType<typeof it.gmail.mailbox>;
+  const cases: { name: string; prefix: string; change(box: Box, ids: string[]): void; listings: number; noticed?: string; prepare?: (account: string, box: Box) => Promise<void> }[] = [
+    {
+      name: 'a message the same call noticed, deleted',
+      prefix: 'chm',
+      // Mail dated inside the reach arrives: that call's later pass notices it, before the listing.
+      prepare: async (_, box) => void box.add({ id: 'chmlate1', at: hoursAgo(1) }),
+      change: (box) => box.remove('chmlate1'),
+      listings: 2,
+    },
+    { name: 'a draft the look back set aside, deleted', prefix: 'chx', change: (box) => box.remove('chxdraft1'), listings: 2 },
+    { name: 'an unknown message deleted while the set-aside list is full', prefix: 'chf', change: (box) => box.remove('chfspam1'), listings: 2, prepare: fill },
+    { name: 'a known message deleted', prefix: 'chd', change: (box, ids) => box.remove(ids[0]!), listings: 2 },
+    { name: 'Trash added to a known message', prefix: 'cht', change: (box, ids) => box.relabel(ids[0]!, ['TRASH']), listings: 2 },
+    { name: 'Spam removed from an unknown message', prefix: 'chs', change: (box) => box.relabel('chsspam1', [], ['SPAM']), listings: 3, noticed: 'chsspam1' },
+    { name: 'an unknown message in Spam deleted for good', prefix: 'chn', change: (box) => box.remove('chnspam1'), listings: 1 },
+  ];
+  for (const one of cases) {
+    const sub = newSub();
+    const box = it.gmail.mailbox(sub);
+    // A message in Spam inside the reach, which the listing leaves out, and a
+    // draft, which it lists and the look back sets aside.
+    box.add({ id: `${one.prefix}spam1`, at: hoursAgo(3), labels: ['SPAM'] });
+    box.add({ id: `${one.prefix}draft1`, at: hoursAgo(3), labels: ['DRAFT'] });
+    const ids = Array.from({ length: 3 }, (_, at) => box.add({ id: `${one.prefix}${at}`, at: hoursAgo(2) - at * 60_000 }).id);
+    const account = await it.connect(sub);
+    await check(account);
+    await it.passReachEnds();
+    await one.prepare?.(account, box);
+    // The change lands while the later pass begun after the clean listing is
+    // asked for, after that listing was answered.
+    historyBehaves({ at: 2, then: () => one.change(box, ids) });
+    const from = it.gmail.requests.length;
+    await check(account);
+    it.gmailBehaves(() => 'answer');
+    assert.equal(kindsSince(from).filter((kind) => kind === 'messages').length, one.listings, one.name);
+    assert.equal((await rowOf(account))!.look_before, null, `${one.name}: the look back ended`);
+    if (one.noticed !== undefined) {
+      assert.ok((await messagesOf(account)).some((message) => message.provider_id === one.noticed), `${one.name}: the message come back is noticed`);
+    }
+  }
+});
+
+test('a change in a history record with no ID of digits counts as above the watch', async () => {
+  const { sub, account, ids } = await readyToConfirm('nid');
+  const box = it.gmail.mailbox(sub);
+  // The later pass begun after the clean listing is answered with a record
+  // that deletes a known message and gives no ID.
+  let histories = 0;
+  it.gmailBehaves((_, url) => {
+    if (url.pathname.endsWith('/history') && ++histories === 2) {
+      box.remove(ids[0]!);
+      return { status: 200, body: { history: [{ messagesDeleted: [{ message: { id: ids[0] } }] }], historyId: String(box.history) } };
+    }
+    return 'answer';
+  });
+  const from = it.gmail.requests.length;
+  await check(account);
+  it.gmailBehaves(() => 'answer');
+  assert.equal(kindsSince(from).filter((kind) => kind === 'messages').length, 2, 'a new listing followed the shift');
+  assert.equal((await rowOf(account))!.look_before, null);
+});
+
+test('a full sync while the look back waits for a new pass starts it walking again over a reach that takes over the one under way', async () => {
+  const { sub, account } = await readyToConfirm('fsw');
+  const box = it.gmail.mailbox(sub);
+  const before = (await rowOf(account))!;
+  // While the pass begun after the clean listing is asked for, Gmail stops
+  // keeping history from the bookmark.
+  historyBehaves({ at: 2, then: () => box.forgetHistory() });
+  await check(account);
+  it.gmailBehaves(() => 'answer');
+  const after = (await rowOf(account))!;
+  // A new look back, walking, then waiting for its own reach's end: it did not end.
+  assert.notEqual(after.look_before, null, 'the look back did not end');
+  assert.equal(after.look_settle, 1);
+  assert.ok(after.look_after! <= before.look_after!, 'its reach takes over the one under way');
+  assert.equal(after.bookmark, String(box.history));
+});
+
+test("a full sync's reach covers the gap: a 20-day gap under a 14-day setting, a look back under way taken over, and never more than 90 days back", async () => {
+  const day = 86_400_000;
+  const known = async (prefix: string) => {
+    const sub = newSub();
+    const box = it.gmail.mailbox(sub);
+    box.add({ id: `${prefix}0000`, at: hoursAgo(5) });
+    const account = await it.connect(sub);
+    await checkToTheEnd(account);
+    return { sub, box, account };
+  };
+  // A gap of 20 days: the bookmark was known good then, and a message of 18
+  // days ago is named only by the history Gmail no longer keeps.
+  const gap = await known('gap');
+  await it.database.prepare('UPDATE sources_mail_checks SET bookmark_at = ? WHERE account = ?').bind(new Date(Date.now() - 20 * day).toISOString(), gap.account).run();
+  gap.box.add({ id: 'gap18day', at: Date.now() - 18 * day });
+  gap.box.forgetHistory();
+  await check(gap.account);
+  const reach = Date.parse((await rowOf(gap.account))!.look_after!);
+  assert.ok(Math.abs(reach - (Date.now() - 20 * day - 3_600_000)) < 60_000, 'the reach starts an hour before the bookmark was known good');
+  await checkToTheEnd(gap.account);
+  assert.ok((await messagesOf(gap.account)).some((message) => message.provider_id === 'gap18day'), 'the gap\'s message is noticed');
+
+  // A look back under way that reaches 25 days back is taken over, not narrowed.
+  const over = await known('ovr');
+  const reaches = new Date(Date.now() - 25 * day).toISOString();
+  await it.database.prepare('UPDATE sources_mail_checks SET look_after = ?, look_before = ?, look_lower = ? WHERE account = ?').bind(reaches, new Date(Date.now() + 3_000_000).toISOString(), new Date(Date.now() + 3_000_000).toISOString(), over.account).run();
+  over.box.add({ id: 'ovr24day', at: Date.now() - 24 * day });
+  over.box.forgetHistory();
+  await check(over.account);
+  assert.equal((await rowOf(over.account))!.look_after, reaches);
+  await checkToTheEnd(over.account);
+  assert.ok((await messagesOf(over.account)).some((message) => message.provider_id === 'ovr24day'));
+
+  // A row from before the bookmark's time was kept: its last complete check, less the hour.
+  const older = await known('old');
+  await it.database.prepare('UPDATE sources_mail_checks SET bookmark_at = NULL, checked_at = ? WHERE account = ?').bind(new Date(Date.now() - 30 * day).toISOString(), older.account).run();
+  older.box.forgetHistory();
+  await check(older.account);
+  const fromCheck = Date.parse((await rowOf(older.account))!.look_after!);
+  assert.ok(Math.abs(fromCheck - (Date.now() - 30 * day - 3_600_000)) < 60_000, 'an hour before the last complete check');
+
+  // A gap of 120 days reaches 90 days back, no further.
+  const long = await known('lng');
+  await it.database.prepare('UPDATE sources_mail_checks SET bookmark_at = ? WHERE account = ?').bind(new Date(Date.now() - 120 * day).toISOString(), long.account).run();
+  long.box.forgetHistory();
+  await check(long.account);
+  const capped = Date.parse((await rowOf(long.account))!.look_after!);
+  assert.ok(Math.abs(capped - (Date.now() - 90 * day)) < 60_000, 'ninety days back');
+});
+
+test('the bookmark is known good from before the first page of the pass that fixed it, even when that pass spans calls', async () => {
+  const sub = newSub();
+  const box = it.gmail.mailbox(sub);
+  box.add({ id: 'kng00000', at: hoursAgo(5) });
+  const account = await it.connect(sub);
+  await checkToTheEnd(account);
+  filled(sub, 'kngx', 20, 0.5);
+  const startedAt = new Date().toISOString();
+  historyBehaves({ failPaged: 2 });
+  await check(account);
+  it.gmailBehaves(() => 'answer');
+  const between = (await rowOf(account))!;
+  assert.notEqual(between.history_end, null, 'the pass is part way');
+  const secondAt = new Date().toISOString();
+  await check(account);
+  const row = (await rowOf(account))!;
+  assert.equal(row.history_end, null);
+  assert.ok(row.bookmark_at! >= startedAt && row.bookmark_at! < secondAt, `${row.bookmark_at} is from the first call`);
 });
 
 test('a message gone by the time it is fetched is not noticed and does not hold the page back', async () => {
@@ -1088,6 +1387,7 @@ test('a look back lists its reach once and confirms it: every message in one sec
     lastFrom = it.gmail.requests.length;
     const [entry] = await check(account);
     calls.push(entry!);
+    await it.passReachEnds();
     const row = (await rowOf(account))!;
     if (row.look_before === null) {
       break;
@@ -1105,12 +1405,13 @@ test('a look back lists its reach once and confirms it: every message in one sec
   assert.equal(new Set(noticed).size, noticed.length, 'nothing twice');
   assert.deepEqual(ids.filter((id) => !noticed.includes(id)), [], 'every message noticed');
   // The look back ended after the call it began in, and only once a whole
-  // listing, all three of its pages from the first, asked for no message.
+  // listing, all three of its pages from the first, asked for no message,
+  // and a later pass begun after it saw no shift.
   assert.ok(calls.length >= 3);
   const last = gmailSince(lastFrom);
   const lastListing = last.findLastIndex((url) => new URL(url).pathname.endsWith('/messages') && !new URL(url).searchParams.has('pageToken'));
   const after = last.slice(lastListing).map((url) => new URL(url));
-  assert.deepEqual(after.map((url) => [url.pathname.split('/').at(-1), url.searchParams.has('pageToken')]), [['messages', false], ['messages', true], ['messages', true]]);
+  assert.deepEqual(after.map((url) => [url.pathname.split('/').at(-1), url.searchParams.has('pageToken')]), [['messages', false], ['messages', true], ['messages', true], ['history', false]]);
 });
 
 test("a look back's reach is the same whole seconds on every call, however its start falls inside a second", async () => {
@@ -1118,9 +1419,10 @@ test("a look back's reach is the same whole seconds on every call, however its s
   filled(sub, 'sec', 120);
   const account = await it.connect(sub);
   await check(account);
-  // The edges as a look back that began seven and a half seconds ago, half
-  // way through a second, keeps them: not the clock now.
-  const began = Math.floor(Date.now() / 1000) * 1000 - 7_000 + 500;
+  // The edges as a look back that began an hour and seven and a half seconds
+  // ago, half way through a second, keeps them: not the clock now. Its
+  // reach's end has passed, so its listings may confirm it.
+  const began = Math.floor(Date.now() / 1000) * 1000 - 3_600_000 - 7_000 + 500;
   const after = began - 14 * 86_400_000;
   const before = began + 3_600_000;
   await it.database.prepare('UPDATE sources_mail_checks SET look_after = ?, look_before = ?, look_lower = ? WHERE account = ?').bind(new Date(after).toISOString(), new Date(before).toISOString(), new Date(before).toISOString(), account).run();
@@ -1134,17 +1436,28 @@ test("a look back's reach is the same whole seconds on every call, however its s
   }
 });
 
-test('a look back over an empty mailbox ends at the second check', async () => {
+test("a confirming listing waits for the reach's end: an empty mailbox's look back asks for no listing until then, and ends after it", async () => {
   const sub = newSub();
   const account = await it.connect(sub);
   const from = it.gmail.requests.length;
+  const asked = () => gmailSince(from).map((url) => new URL(url).pathname.split('/').at(-1));
+  // Its first listing notices nothing before the reach's end: it waits.
   await check(account);
-  assert.notEqual((await rowOf(account))!.look_before, null, 'the first check lists once, and lists again in a later call');
-  const [second] = await check(account);
-  assert.deepEqual([second!.result, second!.complete], ['checked', true]);
+  assert.equal((await rowOf(account))!.look_settle, 1);
+  assert.deepEqual(asked(), ['profile', 'history', 'messages']);
+  // While it waits, a check asks only for the history.
+  for (let call = 0; call < 2; call += 1) {
+    const [entry] = await check(account);
+    assert.deepEqual([entry!.result, entry!.complete], ['checked', true]);
+  }
+  assert.deepEqual(asked(), ['profile', 'history', 'messages', 'history', 'history']);
+  assert.notEqual((await rowOf(account))!.look_before, null, 'still under way');
+  // Once the reach's end has passed: a listing, which notices nothing, a later
+  // pass begun after it, and the look back ends.
+  await it.passReachEnds();
+  await check(account);
+  assert.deepEqual(asked().slice(5), ['history', 'messages', 'history']);
   assert.equal((await rowOf(account))!.look_before, null);
-  const asked = gmailSince(from).map((url) => new URL(url).pathname.split('/').at(-1));
-  assert.deepEqual(asked, ['profile', 'history', 'messages', 'history', 'messages']);
 });
 
 test("a page token Gmail refuses starts the look back's listing again from its first page, and nothing is noticed twice", async () => {
