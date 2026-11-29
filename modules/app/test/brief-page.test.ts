@@ -10,22 +10,35 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { after, before, test } from 'node:test';
+import type { BriefLine } from '../../../contracts/brief-line.ts';
+import type { Link } from '../../../contracts/link.ts';
 import type { Matter } from '../../../contracts/matter.ts';
+import type { Answer } from '../../../contracts/operation.ts';
 import { startBriefInstall } from '../../brief/test/helpers/brief-install.ts';
 import type { BriefInstall } from '../../brief/test/helpers/brief-install.ts';
+import { connect } from '../../connections/test/helpers/connect.ts';
+import { PRETEND_ACCOUNTS, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
+import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
+import { agentConnection, commandLine, screen } from '../../host/test/helpers/ways.ts';
+import { linkWrite, newLinkId } from '../../links/src/links.ts';
+import { newAgent, sortAll } from '../../sorting/test/helpers/pretend-agent.ts';
+import { loadMails } from '../../sources/test/helpers/pretend-mailbox.ts';
+import { LATER } from '../../sources/test/helpers/pretend-mails.ts';
 import { openPage } from './helpers/stand-in-page.ts';
-import type { PageNode, StandInPage } from './helpers/stand-in-page.ts';
+import type { PageEvent, PageNode, StandInPage } from './helpers/stand-in-page.ts';
 
 const publicFolder = path.join(import.meta.dirname, '..', 'public');
 const script = pathToFileURL(path.join(publicFolder, 'app.js'));
 let it: BriefInstall;
 let html: string;
 let limit: number;
+let screenScript: { GRID_START_LIMIT: number; waitWords(since: string, now: Date): string; SOURCE_WORDS: Record<string, string> };
 
 before(async () => {
   it = await startBriefInstall();
   html = await readFile(path.join(publicFolder, 'index.html'), 'utf8');
-  limit = ((await import(script.href)) as { GRID_START_LIMIT: number }).GRID_START_LIMIT;
+  screenScript = (await import(script.href)) as typeof screenScript;
+  limit = screenScript.GRID_START_LIMIT;
 });
 
 after(async () => {
@@ -40,13 +53,16 @@ after(async () => {
 // A row is drawn with its matter's cell and its Done. It draws the rows when
 // it is handed them, or, with `late`, only when `render` calls `paint`.
 // `drawn` keeps the titles of the rows each render was handed.
-type Behaviour = { mount(): unknown; render(paint: () => void): unknown; late?: boolean };
-type Row = { nodes: { matter: PageNode[]; done: PageNode[] } };
+// `seen`, when given, is told each set of rows the grid is handed, with the
+// options it was made with. `rows` keeps the last set handed to it.
+type Behaviour = { mount(): unknown; render(paint: () => void): unknown; late?: boolean; seen?(rows: Record<string, Row[]>, options: GridOptions): void };
+type Row = { id: string; values: Record<string, string>; nodes: Record<string, PageNode[]> & { matter: PageNode[]; done: PageNode[] } };
+type GridOptions = { savedLayout: { load(): unknown; save(layout: unknown): void }; columns: { key: string }[] };
 
 function stubGrid(behaviour: Behaviour) {
-  const made = { created: 0, destroyed: 0, rendered: 0, drawn: [] as string[][] };
+  const made = { created: 0, destroyed: 0, rendered: 0, drawn: [] as string[][], rows: {} as Record<string, Row[]> };
   const component = {
-    create(document: PageNode & { createElement(tag: string): PageNode }) {
+    create(document: PageNode & { createElement(tag: string): PageNode }, options: GridOptions) {
       made.created += 1;
       return {
         mount() {
@@ -63,6 +79,8 @@ function stubGrid(behaviour: Behaviour) {
         },
         render(rows: Record<string, Row[]>) {
           made.rendered += 1;
+          made.rows = rows;
+          behaviour.seen?.(rows, options);
           made.drawn.push(Object.values(rows).flatMap((list) => list.map((row) => row.nodes.matter[0]!.querySelector('.row-title')!.textContent)));
           const paint = (): void => {
             for (const [kind, list] of Object.entries(rows)) {
@@ -96,7 +114,13 @@ const WORKS: Behaviour = { mount: () => Promise.resolve(true), render: () => Pro
 // with the stand-in grid or with none, runs `body`, and closes the page.
 // A test that signs out gives an install of its own, as `on`, so the others
 // keep their session.
-async function withPage(hash: string, options: { wide: boolean; grid?: ReturnType<typeof stubGrid>; on?: BriefInstall }, body: (page: StandInPage) => Promise<void>): Promise<void> {
+type OnPage = Pick<BriefInstall, 'install' | 'onScreen'>;
+
+async function withPage(
+  hash: string,
+  options: { wide: boolean; grid?: ReturnType<typeof stubGrid>; on?: OnPage; window?: Record<string, unknown> },
+  body: (page: StandInPage) => Promise<void>,
+): Promise<void> {
   const on = options.on ?? it;
   const page = await openPage({
     html,
@@ -109,13 +133,26 @@ async function withPage(hash: string, options: { wide: boolean; grid?: ReturnTyp
       cookie: Array.from(on.onScreen.cookies, ([name, value]) => `${name}=${value}`).join('; '),
     }),
     media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
-    window: options.grid === undefined ? {} : { DilliGrid: options.grid.component },
+    window: { ...(options.grid === undefined ? {} : { DilliGrid: options.grid.component }), ...options.window },
   });
+  // A failure of the test's own is the one reported, even when closing the
+  // page then fails too.
+  let failed: { error: unknown } | null = null;
   try {
     await body(page);
     assert.deepEqual(page.failures, [], 'nothing the script did failed');
-  } finally {
+  } catch (error) {
+    failed = { error };
+  }
+  try {
     await page.close();
+  } catch (closing) {
+    if (failed === null) {
+      throw closing;
+    }
+  }
+  if (failed !== null) {
+    throw failed.error;
   }
 }
 
@@ -456,6 +493,620 @@ test("an answer still on its way when the person signs out writes nothing: a new
     });
   } finally {
     await own.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Signing out, or an answer that no one is signed in, leaves nothing open,
+// typed or pending.
+
+const sheetOf = (page: StandInPage): PageNode => q(page, '[id="more"]');
+
+// Every control of a form in Settings and Mailboxes, buttons left out.
+const formControls = (page: StandInPage): PageNode[] =>
+  [...page.document.querySelectorAll('[data-view="settings"] form'), ...page.document.querySelectorAll('[data-view="accounts"] form')].flatMap((form) => form.elements.filter((control) => control.tag !== 'button'));
+
+// What the sheet of "more" does with a tap on one of its choices, as the
+// browser hands it the tap: the sheet's own listener, with the choice as
+// where the tap landed. The stand-in page has no `closest`, so the event says
+// which choice it was.
+async function chooseInSheet(page: StandInPage, choice: string): Promise<void> {
+  const sheet = sheetOf(page);
+  const item = sheet.querySelector(`[data-more="${choice}"]`)!;
+  const target = { closest: (selector: string) => (selector === '[data-more]' ? item : null) } as unknown as PageNode;
+  const event: PageEvent = { type: 'click', target, preventDefault: () => {} };
+  await Promise.all((sheet.listeners.get('click') ?? []).map((listener) => listener(event)));
+}
+
+for (const [how, end] of [
+  [
+    'the person signs out',
+    async (page: StandInPage): Promise<void> => {
+      const form = q(page, 'form[data-operation="sign_out"]');
+      await form.fire('submit');
+      await page.until(() => form.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out answered');
+    },
+  ],
+  [
+    'the install answers that no one is signed in here',
+    async (page: StandInPage, own: BriefInstall): Promise<void> => {
+      // The session the page uses ends, as it would from another tab.
+      assert.equal((await own.onScreen.call('sign_out')).result, 'signed_out');
+      page.go('#/?again=1');
+      await page.until(() => !q(page, '[data-view="settings"]').hidden, 'the settings view, to sign in');
+    },
+  ],
+] as const) {
+  test(`when ${how}, no sheet is left open, nothing typed into Settings or Mailboxes is kept, and no form keeps a request ID`, async () => {
+    const own = await startBriefInstall();
+    try {
+      const id = own.brief.matters.lumber!;
+      await withPage(`#/matter/${id}`, { wide: true, on: own }, async (page) => {
+        const panel = q(page, '[data-panel-matter]');
+        await page.until(() => panel.getAttribute('data-shows') === id, 'the matter beside the grid');
+        // "More" is open on the matter beside the grid, with a day picked.
+        await panel.querySelector('button[aria-label="More for this matter"]')!.fire('click');
+        const sheet = sheetOf(page);
+        assert.equal(sheet.popoverOpen, true, 'the sheet is open');
+        assert.equal(q(page, '[data-more-title]').textContent, 'Pellworth Lumber invoice 2093');
+        q(page, '[data-more-day]').value = '2026-12-24';
+
+        // Something typed into every field of every form in Settings and on
+        // Mailboxes, and another choice picked in every list.
+        const atLoad = formControls(page).map((control) => control.value);
+        assert.ok(formControls(page).some((control) => control.name === 'quote'), "sort_record's fields are among them");
+        assert.ok(formControls(page).some((control) => control.name === 'label'), "the connect form's label is among them");
+        for (const control of formControls(page)) {
+          if (control.tag !== 'select') {
+            assert.equal(control.value, control.defaultValue, `${control.name} holds what the page loaded with`);
+          }
+          const options = control.querySelectorAll('option');
+          control.value = control.tag === 'select' ? options.at(-1)!.getAttribute('value')! : `MARK-${control.name}`;
+        }
+        // A new agent, its answer still on its way: its form holds its request ID.
+        const held = page.hold('agent_create');
+        const agent = q(page, 'form[data-operation="agent_create"]');
+        agent.querySelector('input[name="name"]')!.value = 'MARK-agent';
+        await agent.fire('submit');
+        await held.reached;
+        assert.ok((agent.getAttribute('data-request-id') ?? '').length > 0, 'the form holds its request ID while its answer is on its way');
+
+        await end(page, own);
+
+        const nothingKept = (when: string): void => {
+          assert.equal(sheet.popoverOpen, false, `${when}: the sheet is closed`);
+          assert.equal(q(page, '[data-more-title]').textContent, '', `${when}: the sheet names no matter`);
+          assert.equal(q(page, '[data-more-day]').value, '', `${when}: the sheet holds no day`);
+          assert.deepEqual(
+            formControls(page).map((control) => control.value),
+            atLoad,
+            `${when}: every field holds what the page loaded with`,
+          );
+          for (const form of page.document.querySelectorAll('form')) {
+            if (form.hasAttribute('data-request-id')) {
+              assert.equal(form.getAttribute('data-request-id'), '', `${when}: ${form.getAttribute('data-operation')} keeps no request ID`);
+            }
+          }
+          assert.equal(page.document.textContent.includes('MARK-'), false, `${when}: no word typed is on the screen`);
+          assert.equal(formControls(page).some((control) => control.value.includes('MARK-')), false, `${when}: no field holds what was typed`);
+        };
+        try {
+          nothingKept('at once');
+        } finally {
+          held.release();
+        }
+        await page.idle();
+        nothingKept('after the late answer');
+        assert.equal(agent.querySelector('output')!.children.length, 0, "the new agent's late answer is not shown");
+      });
+    } finally {
+      await own.close();
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// A change made on this page moves a draft on only across that one version.
+
+const NOTE = 'This matter changed while you were typing. What you typed is kept.';
+
+async function typeNotes(box: PageNode, words: string): Promise<void> {
+  await box.querySelector('button[aria-label="Edit notes"]')!.fire('click');
+  const control = box.querySelector('.field-edit [aria-label="Notes"]')!;
+  control.value = words;
+  await control.fire('input');
+}
+
+const noteOf = (box: PageNode): string | null => box.querySelector('.field-note')?.textContent ?? null;
+
+test('a change made on this page moves a draft on only across that one version: grid Done, Done on the page, More, Reopen and a save, each after someone else changed the matter', async () => {
+  const own = await startBriefInstall();
+  const now = async (id: string): Promise<Matter> => (await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter;
+  // Someone else changes the matter: its title, at the command line.
+  const elsewhere = async (id: string): Promise<void> => {
+    const matter = await now(id);
+    assert.equal((await own.atCommandLine.call('matter_edit', { matter: id, version: matter.version, title: `${matter.title}, edited elsewhere` })).result, 'changed');
+  };
+  try {
+    // Done in a row of the grid, with the matter open beside it.
+    {
+      const id = own.brief.matters.lumber!;
+      const grid = stubGrid(WORKS);
+      await withPage(`#/matter/${id}`, { wide: true, grid, on: own }, async (page) => {
+        const panel = q(page, '[data-panel-matter]');
+        await page.until(() => panel.getAttribute('data-shows') === id && page.document.querySelectorAll('.stub-row').length > 0, 'the matter beside the grid');
+        const shown = (await now(id)).version;
+        await typeNotes(panel, 'Ring the yard first');
+        await elsewhere(id);
+        const row = page.document.querySelectorAll('.stub-row').find((one) => one.querySelector('.row-title')!.textContent === 'Pellworth Lumber invoice 2093')!;
+        await row.querySelector('button')!.fire('click');
+        await page.until(() => q(page, '[data-notice-text]').textContent.startsWith('Done:'), 'the Done notice');
+        await page.idle();
+        assert.equal((await now(id)).version, shown + 2, 'Done landed after the other change');
+        assert.equal(noteOf(panel), NOTE, 'grid Done: the Notes control says the matter changed');
+      });
+    }
+    // Done on the matter's own page, on a phone.
+    {
+      const id = own.brief.matters.water!;
+      await withPage(`#/matter/${id}`, { wide: false, on: own }, async (page) => {
+        const box = q(page, '[data-matter]');
+        await page.until(() => box.getAttribute('data-shows') === id, "the matter's page");
+        await typeNotes(box, 'Pay from the house account');
+        await elsewhere(id);
+        await box.querySelector('.state-row button')!.fire('click');
+        await page.until(() => q(page, '[data-notice-text]').textContent.startsWith('Done:'), 'the Done notice');
+        await page.idle();
+        assert.equal((await now(id)).state, 'done');
+        assert.equal(noteOf(box), NOTE, "Done on the page: the Notes control says the matter changed");
+      });
+    }
+    // A choice in "more": Mark waiting.
+    {
+      const id = own.brief.matters.registration!;
+      await withPage(`#/matter/${id}`, { wide: false, on: own }, async (page) => {
+        const box = q(page, '[data-matter]');
+        await page.until(() => box.getAttribute('data-shows') === id, "the matter's page");
+        await typeNotes(box, 'The plate number is on the old form');
+        await elsewhere(id);
+        await box.querySelector('button[aria-label="More for this matter"]')!.fire('click');
+        await chooseInSheet(page, 'waiting');
+        await page.until(() => q(page, '[data-notice-text]').textContent.startsWith('Marked waiting:'), 'the notice');
+        await page.idle();
+        assert.equal((await now(id)).state, 'waiting');
+        assert.equal(noteOf(box), NOTE, 'More: the Notes control says the matter changed');
+      });
+    }
+    // A choice in "more" that someone else had already made: nothing this page
+    // made moved the matter on.
+    {
+      const id = own.brief.matters.deposit!;
+      await withPage(`#/matter/${id}`, { wide: false, on: own }, async (page) => {
+        const box = q(page, '[data-matter]');
+        await page.until(() => box.getAttribute('data-shows') === id, "the matter's page");
+        await typeNotes(box, 'Ask for half now');
+        assert.equal((await own.atCommandLine.call('matter_set_state', { matter: id, to: 'waiting' })).result, 'changed');
+        await box.querySelector('button[aria-label="More for this matter"]')!.fire('click');
+        await chooseInSheet(page, 'waiting');
+        await page.until(() => q(page, '[data-notice-text]').textContent.startsWith('Marked waiting:'), 'the notice');
+        await page.idle();
+        assert.equal(noteOf(box), NOTE, 'More, already so: the Notes control says the matter changed');
+      });
+    }
+    // Reopen, on a matter that is done.
+    {
+      const id = own.brief.matters.permit!;
+      await withPage(`#/matter/${id}`, { wide: false, on: own }, async (page) => {
+        const box = q(page, '[data-matter]');
+        await page.until(() => box.getAttribute('data-shows') === id, "the matter's page");
+        await typeNotes(box, 'Keep the receipt with the plans');
+        await elsewhere(id);
+        const reopen = box.querySelector('.state-row button')!;
+        assert.equal(reopen.textContent, 'Reopen');
+        await reopen.fire('click');
+        await page.until(() => box.querySelector('.state-row button')?.textContent !== 'Reopen', 'the matter reopened');
+        await page.idle();
+        assert.equal((await now(id)).state, 'open');
+        assert.equal(noteOf(box), NOTE, 'Reopen: the Notes control says the matter changed');
+      });
+    }
+    // A save: the page's own save moves the other draft on, and says nothing;
+    // after someone else's change, the next save is refused and the control says so.
+    {
+      const id = own.brief.matters.sealant!;
+      await withPage(`#/matter/${id}`, { wide: false, on: own }, async (page) => {
+        const box = q(page, '[data-matter]');
+        await page.until(() => box.getAttribute('data-shows') === id, "the matter's page");
+        await typeNotes(box, 'Two gallons of clear');
+        await box.querySelector('button[aria-label="Edit title"]')!.fire('click');
+        const title = box.querySelector('.field-edit [aria-label="Title"]')!;
+        title.value = 'Order clear sealant for the Marrow deck';
+        await title.fire('input');
+        await title.parent!.fire('submit');
+        await page.until(() => box.querySelector('.field-title .field-value')?.textContent === 'Order clear sealant for the Marrow deck', 'the title saved');
+        await page.idle();
+        assert.equal(noteOf(box), null, "the page's own save: no note");
+        await elsewhere(id);
+        await box.querySelector('.field-edit [aria-label="Notes"]')!.parent!.fire('submit');
+        await page.until(() => q(page, '[data-notice-text]').textContent === 'Someone changed this matter first. What you typed is kept.', 'the save refused');
+        await page.idle();
+        assert.equal(noteOf(box), NOTE, 'a save after another change: the Notes control says the matter changed');
+      });
+    }
+  } finally {
+    await own.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// What the running screen writes to the browser's storage.
+
+// A stand-in for the browser's storage that keeps every write.
+function recordingStorage(): { storage: Record<string, unknown>; writes: { op: string; key: string; value?: string }[]; kept: Map<string, string> } {
+  const kept = new Map<string, string>();
+  const writes: { op: string; key: string; value?: string }[] = [];
+  const storage = {
+    getItem: (key: string) => kept.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      writes.push({ op: 'set', key: String(key), value: String(value) });
+      kept.set(String(key), String(value));
+    },
+    removeItem: (key: string) => {
+      writes.push({ op: 'remove', key: String(key) });
+      kept.delete(String(key));
+    },
+    clear: () => {
+      writes.push({ op: 'clear', key: '' });
+      kept.clear();
+    },
+    key: (index: number) => [...kept.keys()][index] ?? null,
+    get length() {
+      return kept.size;
+    },
+  };
+  return { storage, writes, kept };
+}
+
+test('what the screen writes to browser storage is the layout only: no row, no word an operation returned, nothing about the install', async () => {
+  const own = await startBriefInstall();
+  try {
+    // A matter an agent sorted, with a mark in every field an agent writes.
+    assert.equal((await own.onScreen.call('settings_set', { handover_level: 'reference' })).result, 'changed');
+    const ids = await loadMails(await own.install.database(), [LATER.landed]);
+    const started = await own.preparer.call('sort_start');
+    const run = (started.run as { id: string }).id;
+    assert.equal((await own.preparer.call('sort_next', { run })).result, 'messages');
+    const recorded = await own.preparer.call('sort_record', {
+      run,
+      message: ids.landed,
+      outcome: 'linked',
+      title: 'MARK-title',
+      kind: 'money',
+      lane: 'mark-lane',
+      next_action: 'MARK-next',
+      owed_by: 'MARK-owes',
+      summary: 'MARK-summary',
+      latest_update: 'MARK-latest',
+      timing: 'MARK-timing',
+      main_action: 'reply',
+      quote: 'MARK-quote',
+      sender: 'MARK-sender',
+      person_name: 'MARK-person',
+    });
+    assert.equal(recorded.result, 'recorded');
+    const marked = (recorded.matter as Matter).id;
+
+    const local = recordingStorage();
+    const session = recordingStorage();
+    // The grid hands the screen a layout made from what it drew, as the
+    // component's own does, with every row's words and marks added: then the
+    // first layout, by Reset layout, and a layout again.
+    // Each page's grid hands one layout over, once, as a person's change would.
+    const handing = (): Behaviour => {
+      let handed = false;
+      return {
+      ...WORKS,
+      seen(rows, options) {
+        if (handed) {
+          return;
+        }
+        handed = true;
+        const all = Object.values(rows).flat();
+        const words: Record<string, string>[] = all.map((row) => ({ ...row.values, id: row.id }));
+        options.savedLayout.save({
+          columns: options.columns.map((column) => ({ key: column.key, width: 120, label: words[0]?.matter ?? 'MARK-none', words })),
+          sort: [{ key: 'wait', dir: 'asc', value: words[0]?.matter }],
+          group: `MARK-group-${words[0]?.lane ?? ''}`,
+          filters: [{ key: 'matter', value: 'MARK-title' }],
+          search: 'MARK-filter',
+          rows: words,
+        });
+        options.savedLayout.save(null);
+        options.savedLayout.save({ columns: options.columns.map((column) => ({ key: column.key, width: 140, label: 'MARK-title' })), sort: [{ key: 'person', dir: 'desc' }], group: 'from', rows: words });
+      },
+      };
+    };
+    for (const wide of [true, false]) {
+      await withPage(wide ? `#/matter/${marked}` : '#/', { wide, grid: stubGrid(handing()), on: own, window: { localStorage: local.storage, sessionStorage: session.storage } }, async (page) => {
+        await page.until(() => page.document.querySelectorAll('.stub-row').length > 0, 'the rows drawn in the grid');
+        assert.ok(page.document.querySelectorAll('.stub-row .row-title').some((title) => title.textContent === 'MARK-title'), 'the marked matter is drawn');
+        if (wide) {
+          const panel = q(page, '[data-panel-matter]');
+          await page.until(() => panel.getAttribute('data-shows') === marked, 'the marked matter beside the grid');
+          await typeNotes(panel, 'MARK-draft');
+        }
+        const filter = q(page, '[data-filter]');
+        filter.value = 'MARK-filter';
+        await filter.fire('input');
+        await page.idle();
+      });
+    }
+    // Read back: only the two layouts were written, each under its own name,
+    // each exactly the kept shape, and none holds a mark or the matter's ID.
+    assert.ok(local.writes.length >= 6, 'the layouts were written');
+    for (const write of local.writes) {
+      assert.match(write.key, /^diligent-brief-layout-(wide|narrow)$/, write.key);
+      assert.notEqual(write.op, 'clear');
+    }
+    assert.deepEqual([...local.kept.keys()].sort(), ['diligent-brief-layout-narrow', 'diligent-brief-layout-wide']);
+    for (const write of local.writes.filter((one) => one.op === 'set')) {
+      const value = write.value!;
+      assert.equal(value.toLowerCase().includes('mark-'), false, `${write.key} holds a mark`);
+      assert.equal(value.includes(marked), false, `${write.key} holds the matter's ID`);
+      const layout = JSON.parse(value) as Record<string, unknown>;
+      assert.deepEqual(Object.keys(layout), ['columns', 'sort', 'group', 'filters']);
+      for (const column of layout.columns as Record<string, unknown>[]) {
+        assert.ok(Object.keys(column).every((key) => ['key', 'width', 'hidden', 'pin'].includes(key)), JSON.stringify(column));
+      }
+    }
+    assert.deepEqual(JSON.parse(local.kept.get('diligent-brief-layout-wide')!).group, 'from');
+    assert.deepEqual(session.writes, [], 'nothing is written to the session storage');
+  } finally {
+    await own.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// A Brief from connected pretend mailboxes, sorted by a pretend agent: its
+// rows' Person, From and Wait, and each message's Source. Everything stays on
+// this PC: the pretend Google and Gmail are functions inside the test install.
+
+type MailBrief = OnPage & { atCommandLine: ReturnType<typeof commandLine>; accounts: { id: string; label: string }[]; close(): Promise<void> };
+
+async function mailBrief(): Promise<MailBrief> {
+  const install = await startInstall({ pretendGoogle: true });
+  const password = madeUp('password');
+  const onScreen = screen(install);
+  const atCommandLine = commandLine(install);
+  try {
+    assert.equal((await onScreen.call('password_set', { code: install.setupCode, password })).result, 'set');
+    assert.equal((await onScreen.call('sign_in', { password })).result, 'signed_in');
+    assert.equal((await atCommandLine.call('sign_in', { password })).result, 'signed_in');
+    await connect(install, onScreen, { label: 'Work', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.work);
+    await connect(install, onScreen, { label: 'Home', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.home);
+    for (let times = 0; times < 10; times += 1) {
+      await onScreen.call('mail_check');
+      const status = (await onScreen.call('sort_status')).accounts as { last_mail_attempt: { complete: boolean } | null; look_back: unknown }[];
+      if (status.every((one) => one.last_mail_attempt?.complete === true && one.look_back === null)) {
+        break;
+      }
+    }
+    const made = await onScreen.call('agent_create', { name: 'sorter', level: 'prepare' });
+    const agent = await agentConnection(install, String(made.token));
+    try {
+      assert.equal((await sortAll(newAgent(), agent)).receipt?.complete, true);
+    } finally {
+      await agent.close();
+    }
+    const accounts = (await onScreen.call('account_list')).accounts as { id: string; label: string }[];
+    return { install, onScreen, atCommandLine, accounts, close: () => install.close() };
+  } catch (error) {
+    await install.close();
+    throw error;
+  }
+}
+
+type Shown = { matter: Matter; line: BriefLine };
+
+async function briefNow(on: MailBrief): Promise<Shown[]> {
+  const listed = await on.atCommandLine.call('brief_list');
+  const lines = listed.lines as Record<string, BriefLine>;
+  return (listed.groups as { matters: Matter[] }[]).flatMap((group) => group.matters.map((matter) => ({ matter, line: lines[matter.id]! })));
+}
+
+const cellText = (row: Row, key: string): string => row.nodes[key]!.map((node) => node.textContent).join('');
+
+test("the Brief's rows say who each matter is with, where it came from and how long it has waited, on a wide screen and on a phone", async () => {
+  const mail = await mailBrief();
+  try {
+    const shown = await briefNow(mail);
+    const labels = new Map(mail.accounts.map((account) => [account.id, account.label]));
+    const fence = shown.find((one) => one.matter.title === 'Deposit for the Ferrant fence')!;
+    assert.ok(fence !== undefined, 'the fence matter is on the Brief');
+    assert.deepEqual([fence.line.person?.name, fence.line.person?.state, fence.line.from?.kind, labels.get(fence.line.from!.account)], ['Odalys Ferrant', 'proposed', 'mail', 'Work']);
+
+    const grid = stubGrid(WORKS);
+    await withPage('#/', { wide: true, grid, on: mail }, async (page) => {
+      await page.until(() => page.document.querySelectorAll('.stub-row').length > 0, 'the rows drawn in the grid');
+      await page.idle();
+      const rows = Object.values(grid.made.rows).flat();
+      assert.equal(rows.length, shown.length, 'a row for each matter');
+      for (const { matter, line } of shown) {
+        const row = rows.find((one) => one.id === matter.id)!;
+        const from = line.from === null ? '' : `Mail · ${labels.get(line.from.account)}`;
+        const person = line.person === null ? '' : line.person.more > 0 ? `${line.person.name} +${line.person.more}` : line.person.name;
+        const wait = screenScript.waitWords(line.since, new Date());
+        assert.equal(cellText(row, 'from'), from, `${matter.title}: From`);
+        assert.equal(cellText(row, 'wait'), wait, `${matter.title}: Wait`);
+        assert.equal(cellText(row, 'person'), person + (line.person?.state === 'proposed' ? ' (unconfirmed)' : ''), `${matter.title}: Person`);
+        assert.deepEqual([row.values.person, row.values.from, row.values.wait], [line.person?.name ?? '', from, line.since], `${matter.title}: what it sorts and groups by`);
+      }
+      // A proposed person is shown muted, and said to be unconfirmed.
+      const fenceRow = rows.find((one) => one.id === fence.matter.id)!;
+      assert.equal(fenceRow.nodes.person![0]!.querySelector('.person-proposed')!.textContent, 'Odalys Ferrant');
+      assert.equal(fenceRow.nodes.person![0]!.querySelector('.visually-hidden')!.textContent, ' (unconfirmed)');
+    });
+
+    const phone = stubGrid(WORKS);
+    await withPage('#/', { wide: false, grid: phone, on: mail }, async (page) => {
+      await page.until(() => page.document.querySelectorAll('.stub-row').length > 0, 'the rows drawn in the grid');
+      await page.idle();
+      const row = Object.values(phone.made.rows).flat().find((one) => one.id === fence.matter.id)!;
+      const wait = screenScript.waitWords(fence.line.since, new Date());
+      // The second line: the wait, who it is with, the lane, and where it came from.
+      assert.equal(row.nodes.matter[0]!.querySelector('.row-narrow')!.textContent, `${wait} · Odalys Ferrant · Work · Mail · Work`);
+    });
+  } finally {
+    await mail.close();
+  }
+});
+
+test("a message's Source checks the source when pressed and offers Open in Gmail, a link to Gmail's own address, beside the grid and on a phone", async () => {
+  const mail = await mailBrief();
+  try {
+    const fence = (await briefNow(mail)).find((one) => one.matter.title === 'Deposit for the Ferrant fence')!;
+    const got = await mail.atCommandLine.call('matter_get', { matter: fence.matter.id });
+    const message = (got.messages as { message: string; sender: string }[])[0]!;
+    const opened = await mail.atCommandLine.call('source_open', { message: message.message });
+    assert.equal(opened.result, 'open_this');
+    for (const [wide, hash, selector] of [
+      [true, `#/matter/${fence.matter.id}`, '[data-panel-matter]'],
+      [false, `#/matter/${fence.matter.id}`, '[data-matter]'],
+    ] as const) {
+      await withPage(hash, { wide, on: mail }, async (page) => {
+        const box = q(page, selector);
+        await page.until(() => box.getAttribute('data-shows') === fence.matter.id, 'the matter');
+        const source = box.querySelector('[data-message-source] button')!;
+        assert.deepEqual([source.textContent, source.getAttribute('aria-label')], ['Source', `Source: message from ${message.sender}`]);
+        // Nothing is asked of the source until Source is pressed.
+        assert.equal(box.querySelector('[data-message-source] a'), null);
+        await source.fire('click');
+        await page.until(() => box.querySelector('[data-message-source] a') !== null, 'Open in Gmail');
+        const link = box.querySelector('[data-message-source] a')!;
+        assert.deepEqual(
+          [link.textContent, link.getAttribute('href'), link.getAttribute('target'), link.getAttribute('rel'), link.getAttribute('referrerpolicy')],
+          ['Open in Gmail', opened.address, '_blank', 'noopener noreferrer', 'no-referrer'],
+        );
+        await page.idle();
+      });
+    }
+    // The page opens nothing by itself: there is no pop-up.
+    const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
+    assert.equal(/window\.open\b/.test(source), false, 'no window is opened by the script');
+  } finally {
+    await mail.close();
+  }
+});
+
+test("a message's Source says what the check found: gone, kept so after a reload; not reachable, with the button kept; no longer on the matter; and a late answer writes nothing", async () => {
+  const mail = await mailBrief();
+  try {
+    const shown = await briefNow(mail);
+    const withMessages: { matter: Matter; got: Answer }[] = [];
+    for (const { matter } of shown) {
+      withMessages.push({ matter, got: await mail.atCommandLine.call('matter_get', { matter: matter.id }) });
+    }
+    const [first, second] = withMessages.filter(({ got }) => (got.messages as unknown[]).length > 0);
+    const database = await mail.install.database();
+    const sourceOf = (box: PageNode): PageNode => box.querySelector('[data-message-source]')!;
+    // A Source of one of the matter's real messages, not of the one added below.
+    const realSource = (button: PageNode): boolean => {
+      const label = button.getAttribute('aria-label') ?? '';
+      return label.startsWith('Source: message from ') && label !== 'Source: message from Wren Abernathy';
+    };
+
+    // Gone: the source no longer has the message. Pressed, Source draws the
+    // matter again, and the message says so, as it does after a reload.
+    const gone = (first!.got.messages as { message: string }[])[0]!;
+    await withPage(`#/matter/${first!.matter.id}`, { wide: false, on: mail }, async (page) => {
+      const box = q(page, '[data-matter]');
+      await page.until(() => box.getAttribute('data-shows') === first!.matter.id, 'the matter');
+      await database.prepare("UPDATE sources_messages SET reachable = 'gone' WHERE id = ?").bind(gone.message).run();
+      await sourceOf(box).querySelector('button')!.fire('click');
+      await page.until(() => sourceOf(box).textContent === screenScript.SOURCE_WORDS.gone, 'Source no longer available');
+      await page.until(() => q(page, '[data-notice-text]').textContent === screenScript.SOURCE_WORDS.gone_now, 'the notice');
+      assert.equal(sourceOf(box).querySelector('button'), null, 'no Source is offered');
+      // The matter keeps its summary and its quote.
+      assert.ok(box.textContent.includes(first!.matter.summary));
+      await page.idle();
+    });
+    await withPage(`#/matter/${first!.matter.id}`, { wide: true, on: mail }, async (page) => {
+      const box = q(page, '[data-panel-matter]');
+      await page.until(() => box.getAttribute('data-shows') === first!.matter.id, 'the matter, loaded again');
+      assert.equal(sourceOf(box).textContent, screenScript.SOURCE_WORDS.gone);
+      await page.idle();
+    });
+
+    // Not reachable: the mailbox is disconnected, so its source cannot be asked.
+    for (const account of mail.accounts) {
+      assert.equal((await mail.onScreen.call('account_disconnect', { account: account.id })).result, 'disconnected');
+    }
+    await withPage(`#/matter/${second!.matter.id}`, { wide: false, on: mail }, async (page) => {
+      const box = q(page, '[data-matter]');
+      await page.until(() => box.getAttribute('data-shows') === second!.matter.id, 'the matter');
+      const button = box.querySelectorAll('[data-message-source] button').find((one) => realSource(one))!;
+      await button.fire('click');
+      const line = (): string => button.parent!.querySelector('.message-source-line')!.textContent;
+      await page.until(() => line() !== '', 'the line for a source that cannot be asked');
+      assert.match(line(), /^The source of the message [0-9a-f]+ could not be asked about it now\. Try again later\. Mailboxes says whether the mailbox needs anything\.$/);
+      assert.equal(button.parent!.querySelector('button'), button, 'Source is still there to try again');
+      await page.idle();
+    });
+
+    // No longer on the matter: a message the list of messages does not have.
+    const stray: Link = {
+      id: newLinkId(),
+      kind: 'message',
+      matter: second!.matter.id,
+      message: newLinkId(),
+      person: null,
+      state: 'active',
+      made_by: 'you',
+      made_at: new Date().toISOString(),
+      accepted_by: null,
+      accepted_at: null,
+      removed_by: null,
+      removed_at: null,
+      quote: 'A line from a message no list has.',
+      sender: 'Wren Abernathy',
+      sent_at: new Date().toISOString(),
+    };
+    const write = linkWrite(stray);
+    await database.prepare(write.sql).bind(...write.values).run();
+    await withPage(`#/matter/${second!.matter.id}`, { wide: true, on: mail }, async (page) => {
+      const box = q(page, '[data-panel-matter]');
+      await page.until(() => box.getAttribute('data-shows') === second!.matter.id, 'the matter');
+      const strayed = box.querySelector('[data-message-source] button[aria-label="Source: message from Wren Abernathy"]')!;
+      await strayed.fire('click');
+      const line = (): string => strayed.parent!.querySelector('.message-source-line')!.textContent;
+      await page.until(() => line().startsWith(screenScript.SOURCE_WORDS.unknown_message), 'the line for a message no longer on the matter');
+      assert.ok(strayed.parent!.querySelector('.message-source-line button') !== null, 'with a way to load the matter again');
+
+      // A late answer: Source pressed, its answer held while another matter
+      // is selected. The answer is that the source no longer has the message,
+      // which would draw the matter again and give a notice. It is let go:
+      // nothing is drawn and no notice is given.
+      const held = page.hold('source_open');
+      const real = box.querySelectorAll('[data-message-source] button').find((one) => realSource(one))!;
+      // Its answer is held, so the tap is not waited for here.
+      const pressed = real.fire('click');
+      await held.reached;
+      for (const one of second!.got.messages as { message: string }[]) {
+        await database.prepare("UPDATE sources_messages SET reachable = 'gone' WHERE id = ?").bind(one.message).run();
+      }
+      page.go(`#/matter/${first!.matter.id}`);
+      await page.until(() => box.getAttribute('data-shows') === first!.matter.id, 'the other matter beside the grid');
+      const drawings = box.replaced;
+      held.release();
+      await pressed;
+      await page.idle();
+      assert.equal(box.replaced, drawings, 'the late answer drew nothing');
+      assert.equal(q(page, '[data-notice]').hidden, true, 'the late answer gave no notice');
+      assert.equal(page.document.querySelectorAll('[data-message-source] a').length, 0, 'the late answer opened nothing');
+      assert.equal(box.getAttribute('data-shows'), first!.matter.id);
+    });
+  } finally {
+    await mail.close();
   }
 });
 

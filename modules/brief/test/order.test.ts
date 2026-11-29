@@ -2,7 +2,9 @@
 // is first, counted from when it came back onto the Brief.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import type { BriefLine } from '../../../contracts/brief-line.ts';
 import type { Matter } from '../../../contracts/matter.ts';
+import { isUtcTime } from '../../../contracts/record-fields.ts';
 import type { Answer } from '../../../contracts/operation.ts';
 import { loadMails } from '../../sources/test/helpers/pretend-mailbox.ts';
 import { LATER } from '../../sources/test/helpers/pretend-mails.ts';
@@ -19,10 +21,22 @@ after(async () => {
   await it?.close();
 });
 
+// The titles of the money group, in order. Every group of the answer is also
+// checked: the time each matter's line says it has waited since goes up, in
+// the order the group gives, so its place and its wait never disagree.
 function money(listed: Answer): string[] {
-  const group = (listed.groups as { kind: string; matters: Matter[] }[]).find((one) => one.kind === 'money')!;
+  const groups = listed.groups as { kind: string; matters: Matter[] }[];
+  const lines = listed.lines as Record<string, BriefLine>;
+  for (const { kind, matters } of groups) {
+    const since = matters.map((matter) => lines[matter.id]!.since);
+    assert.ok(since.every((at) => isUtcTime(at)), kind);
+    assert.deepEqual(since, [...since].sort(), `${kind}: the wait goes up in the order of the group`);
+  }
+  const group = groups.find((one) => one.kind === 'money')!;
   return group.matters.map((matter) => matter.title);
 }
+
+const sinceOf = (listed: Answer, label: string): string => (listed.lines as Record<string, BriefLine>)[it.brief.matters[label]!]!.since;
 
 const LUMBER = 'Pellworth Lumber invoice 2093';
 const WATER = 'Water bill for November';
@@ -59,7 +73,10 @@ test('a matter that comes back onto the Brief has waited since it came back: put
   await database.prepare('UPDATE brief_matters SET snoozed_until = ? WHERE id = ?').bind(returned, it.brief.matters.lumber).run();
   // It returned an hour ago: after the deposit was made, and before the water
   // bill was reopened.
-  assert.deepEqual(money(await it.onScreen.call('brief_list')), [DEPOSIT, LUMBER, WATER]);
+  const back = await it.onScreen.call('brief_list');
+  assert.deepEqual(money(back), [DEPOSIT, LUMBER, WATER]);
+  // Its line says it has waited since the snooze's own time.
+  assert.equal(sinceOf(back, 'lumber'), returned);
 
   // A later message on a matter that is already on the Brief does not move
   // it. An agent links one to the first matter in the group and changes it.
@@ -100,7 +117,10 @@ test('a matter that comes back onto the Brief has waited since it came back: put
     sender: 'Lower Tamsin Water District',
   });
   assert.deepEqual([reopened.result, reopened.reopened], ['recorded', true]);
-  assert.deepEqual(money(await it.onScreen.call('brief_list')), [DEPOSIT, WATER, LUMBER]);
+  const reopenedBrief = await it.onScreen.call('brief_list');
+  assert.deepEqual(money(reopenedBrief), [DEPOSIT, WATER, LUMBER]);
+  // Its line says it has waited since that mail happened.
+  assert.equal(sinceOf(reopenedBrief, 'water'), happened.toISOString());
   // The same order from every way in.
   assert.deepEqual(money(await it.atCommandLine.call('brief_list')), [DEPOSIT, WATER, LUMBER]);
   assert.deepEqual(money(await it.reader.call('brief_list')), [DEPOSIT, WATER, LUMBER]);

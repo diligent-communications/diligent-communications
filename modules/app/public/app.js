@@ -51,6 +51,7 @@ export const ADVICE = {
   unknown_run: 'Copy the run ID from the sort status.',
   not_held: 'Load the held list again to see what is held now.',
   unknown_message: "Copy the message ID from a matter's messages.",
+  gone: 'Its matter keeps its summary, quote and history.',
   not_reachable: 'Try again later. Mailboxes says whether the mailbox needs anything.',
   no_google_setup: 'Fill in the client ID and the client secret of your own Google set-up, then continue.',
   no_key: "Whoever controls the install's hosting account adds the secret SIGN_IN_KEY to it. Then connect the mailbox again.",
@@ -110,23 +111,68 @@ function dayName(date) {
   return new Date(year, month - 1, day).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+// How long a matter has waited, from the time the Brief orders it by: the
+// days between the midnight of that day and the midnight of today, both in the
+// person's own time, so an hour that a change of clocks adds or takes away
+// cannot move it. "Today", "1 day", "2 days".
+export function waitWords(since, now) {
+  const start = new Date(since);
+  if (Number.isNaN(start.getTime())) {
+    return '';
+  }
+  const from = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+  const to = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const days = Math.round((to.getTime() - from.getTime()) / 86_400_000);
+  return days <= 0 ? 'Today' : days === 1 ? '1 day' : `${days} days`;
+}
+
+export const FROM_NAMES = { mail: 'Mail', text: 'Text', call: 'Call' };
+
+// Where a matter came from, in words: the kind of its newest message, and for
+// mail the mailbox's label when the install knows more than one mailbox.
+// `labels` names each mailbox by its ID; one with no label is shown by its
+// ID, with a capital. Empty when nothing is known of where it came from.
+export function fromWords(from, labels = new Map()) {
+  if (from === null || from === undefined || !Object.hasOwn(FROM_NAMES, from.kind)) {
+    return '';
+  }
+  const kind = FROM_NAMES[from.kind];
+  return from.kind === 'mail' && labels.size > 1 ? `${kind} · ${labels.get(from.account) ?? laneName(from.account)}` : kind;
+}
+
 // The words of one matter's row on the Brief: its title with the next action
-// under it, its timing (the due date when the person set one, read the way a
-// timing is), who owes it, and its lane. A narrow row puts the timing, who
-// owes it and the lane on its second line. Its main action is one of three,
-// or none. An empty part is left out, never shown as a mark.
-export function rowWords(matter) {
+// under it, who it is with, where it came from, how long it has waited, its
+// timing (the due date when the person set one, read the way a timing is),
+// who owes it, and its lane. A narrow row puts the wait, who it is with, the
+// lane and where it came from on its second line. Its main action is one of
+// three, or none. An empty part is left out, never shown as a mark. `line` is
+// what brief_list gave beside the matter, and `seen` holds the time now and
+// the mailboxes' labels.
+export function rowWords(matter, line = null, seen = {}) {
+  const now = seen.now ?? new Date();
   const timing = matter.due !== null ? `due ${dayName(matter.due)}` : matter.timing;
   const owes = matter.owed_by === '' ? '' : matter.owed_by === 'you' ? 'you' : `waiting on ${matter.owed_by}`;
   const lane = laneName(matter.lane);
+  const person = line?.person ?? null;
+  const name = person === null ? '' : person.name;
+  const withWho = person === null ? '' : person.more > 0 ? `${name} +${person.more}` : name;
+  const since = typeof line?.since === 'string' ? line.since : '';
+  const wait = since === '' ? '' : waitWords(since, now);
+  const from = fromWords(line?.from ?? null, seen.labels);
   return {
     id: matter.id,
     title: matter.title,
     next: matter.next_action,
+    person: withWho,
+    personName: name,
+    proposed: person !== null && person.state === 'proposed',
+    from,
+    wait,
+    since,
     timing,
     owes,
     lane,
-    narrow: [timing, owes, lane].filter((part) => part !== '').join(' · '),
+    narrow: [wait, withWho, lane, from].filter((part) => part !== '').join(' · '),
     main: Object.hasOwn(MAIN_ACTION_NAMES, matter.main_action) ? matter.main_action : null,
   };
 }
@@ -241,7 +287,14 @@ export function keepDraft(drafts, key, value, version) {
 // After a change this page made itself, the drafts of that matter that were
 // begun on the version the page showed move on to the version the change made.
 // So a control says the matter changed only when someone else changed it.
+// A change moves a draft on only across that one change: from the version the
+// page showed to the very next one. An answer further on, or one that changed
+// nothing, means someone else changed the matter in between, or nothing moved
+// it on: the draft keeps the version it was begun on, so its control says so.
 export function rebaseDrafts(drafts, matter, from, to) {
+  if (to !== from + 1) {
+    return;
+  }
   for (const [key, draft] of drafts) {
     if (key.startsWith(`${matter}:`) && draft.version === from) {
       draft.version = to;
@@ -399,8 +452,8 @@ function showAnswer(answer) {
 // What the screen holds between draws: whether the Brief shows the matters
 // marked waiting, the lanes in use, the agents' names, what is being typed,
 // the words in the filter, the rows and matters brief_list last gave, and the
-// matter open beside the grid.
-const view = { waiting: false, lanes: [], agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null };
+// matter open beside the grid, and the mailboxes' labels.
+const view = { waiting: false, lanes: [], agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null, labels: new Map() };
 
 // Which draw of the screen is the latest, and which session. Each draw of a
 // view takes the next number, and so does signing out. What a draw loaded is
@@ -415,15 +468,35 @@ function latest(token) {
 
 // Everything the session showed is taken off the screen and forgotten: the
 // counts, the rows, the grid, the matter open beside it or on its own page,
-// the filter, the held list, what was found, the mailboxes and what was being
-// typed. Any answer still on its way is let go. This is done when the person
+// the sheet of "more", the filter, the held list, what was found, the
+// mailboxes, and what was being typed, in a matter's fields and in the forms
+// of Settings and Mailboxes, with any request ID a form kept. Any answer
+// still on its way is let go. This is done when the person
 // signs out, and when the install answers that no one is signed in here.
 function forgetSession() {
   drawn.latest += 1;
   drawn.session += 1;
-  Object.assign(view, { lanes: [], agents: null, filter: '', brief: null, matters: new Map(), open: null });
+  Object.assign(view, { lanes: [], agents: null, filter: '', brief: null, matters: new Map(), open: null, labels: new Map() });
   view.drafts.clear();
   moreFor = null;
+  // The sheet of "more" is closed, and holds no title and no day.
+  const sheet = document.getElementById('more');
+  try {
+    sheet.hidePopover();
+  } catch {
+    // It was not open.
+  }
+  sheet.querySelector('[data-more-title]').textContent = '';
+  sheet.querySelector('[data-more-day]').value = '';
+  // What was typed into a form of Settings or Mailboxes goes back to what the
+  // form holds when the page loads, and no form keeps a request ID: one kept
+  // would be sent again with what is typed after the next sign-in.
+  for (const form of [...document.querySelectorAll('[data-view="settings"] form'), ...document.querySelectorAll('[data-view="accounts"] form')]) {
+    form.reset();
+    if ('requestId' in form.dataset) {
+      form.dataset.requestId = '';
+    }
+  }
   takeDownGrid(false);
   document.querySelector('[data-filter]').value = '';
   document.getElementById('search-words').value = '';
@@ -479,7 +552,10 @@ async function markDone(matter) {
     showAnswer(answer);
     return;
   }
-  rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
+  // Only a change this page made moves a draft on: `already_so` made none.
+  if (answer.result === 'changed') {
+    rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
+  }
   await rerender();
   if (session !== drawn.session) {
     return;
@@ -566,7 +642,7 @@ function openMore(matter) {
   sheet.querySelector('[data-more-title]').textContent = matter.title;
   // A matter that is off the Brief is offered the way back instead.
   const back = pageState(matter, new Date()).offerBack;
-  const waiting = sheet.querySelector('[data-more="waiting"], [data-more="open"]');
+  const waiting = sheet.querySelector('[data-more-state]');
   waiting.dataset.more = back ? 'open' : 'waiting';
   waiting.textContent = back ? 'Back on the Brief' : 'Mark waiting';
   const day = sheet.querySelector('[data-more-day]');
@@ -610,7 +686,9 @@ async function chooseMore(choice) {
     showAnswer(answer);
     return;
   }
-  rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
+  if (answer.result === 'changed') {
+    rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
+  }
   await rerender();
   if (session !== drawn.session) {
     return;
@@ -630,12 +708,14 @@ async function chooseMore(choice) {
 export const KIND_ORDER = ['money', 'do', 'reply'];
 
 // The rows of the Brief by kind, in the order brief_list gave them: within a
-// kind, the matter that has waited longest is first.
-export function briefRows(answer) {
+// kind, the matter that has waited longest is first. Each row has the line
+// brief_list gave beside its matter. `seen` is as for rowWords.
+export function briefRows(answer, seen = {}) {
   const rows = { money: [], do: [], reply: [] };
+  const lines = answer.lines !== null && typeof answer.lines === 'object' ? answer.lines : {};
   for (const group of answer.groups) {
     if (KIND_ORDER.includes(group.kind)) {
-      rows[group.kind] = group.matters.map(rowWords);
+      rows[group.kind] = group.matters.map((matter) => rowWords(matter, Object.hasOwn(lines, matter.id) ? lines[matter.id] : null, seen));
     }
   }
   return rows;
@@ -663,6 +743,9 @@ export function filterLine(shown, total) {
 // the controls, do not sort.
 export const GRID_COLUMNS = [
   { key: 'matter', title: 'Matter', type: 'text', width: 300, binding: { mode: 'source', summary: "the matter's title, with its next action under it" } },
+  { key: 'person', title: 'Person', type: 'text', width: 150, binding: { mode: 'source', summary: 'who the matter is with, from its people' } },
+  { key: 'from', title: 'From', type: 'text', width: 120, binding: { mode: 'source', summary: 'where its newest message came from' } },
+  { key: 'wait', title: 'Wait', type: 'text', width: 76, binding: { mode: 'source', summary: 'how long it has waited, as the Brief orders it' } },
   { key: 'lane', title: 'Lane', type: 'text', width: 104, binding: { mode: 'source', summary: "the matter's lane" } },
   { key: 'timing', title: 'Timing', type: 'text', width: 124, sortable: false, binding: { mode: 'source', summary: 'its timing, or the due date you set' } },
   { key: 'owes', title: 'Owes', type: 'text', width: 156, binding: { mode: 'source', summary: 'who owes the next step' } },
@@ -675,11 +758,15 @@ export const GRID_COLUMNS = [
 export const GRID_GROUPS = [
   { key: 'lane', label: 'lane', empty: 'No lane' },
   { key: 'owes', label: 'who owes it', empty: 'No one' },
+  { key: 'person', label: 'person', empty: 'No one' },
+  { key: 'from', label: 'where it came from', empty: 'Not recorded' },
 ];
 
-// The values a row sorts and groups by: its own words.
+// The values a row sorts and groups by: its own words. Who it is with is the
+// person's name alone, and its wait is the time the Brief orders it by, which
+// sorts as text in the order of time: the one that has waited longest first.
 export function gridValues(words) {
-  return { matter: words.title, lane: words.lane, timing: words.timing, owes: words.owes };
+  return { matter: words.title, person: words.personName, from: words.from, wait: words.since, lane: words.lane, timing: words.timing, owes: words.owes };
 }
 
 // How the grid opens on each kind of screen. Wide: every column. Narrow: the
@@ -844,6 +931,9 @@ function rowNodes(words) {
   );
   return {
     matter: [matter],
+    person: [cell('cell-text', words.person === '' ? null : el('span', { class: words.proposed ? 'person-proposed' : null, text: words.person }), words.proposed ? el('span', { class: 'visually-hidden', text: ' (unconfirmed)' }) : null)],
+    from: [cell('cell-text', el('span', { text: words.from }))],
+    wait: [cell('cell-text', el('span', { text: words.wait }))],
     lane: [cell('cell-lane', words.lane === '' ? null : el('span', { class: 'lane', text: words.lane }))],
     timing: [cell('cell-text', el('span', { text: words.timing }))],
     owes: [cell('cell-text', el('span', { text: words.owes }))],
@@ -993,7 +1083,7 @@ async function renderBrief(token) {
   if (!latest(token)) {
     return;
   }
-  view.brief = briefRows(answer);
+  view.brief = briefRows(answer, { now: new Date(), labels: view.labels });
   view.matters = new Map(answer.groups.flatMap((group) => group.matters).map((matter) => [matter.id, matter]));
   await drawBrief();
 }
@@ -1060,9 +1150,10 @@ async function renderFreshness(token) {
   }
   view.agents = agents;
   const mailboxes = listed.result === 'listed' ? listed.accounts : null;
+  view.labels = new Map((mailboxes ?? []).map((mailbox) => [mailbox.id, mailbox.label]));
   box.replaceChildren(
     ...mailLines(status, mailboxes).map((line) => el('p', { class: `fresh fresh-${line.kind}` }, el('span', { text: line.text }))),
-    ...freshnessLines(status, view.agents, new Map((mailboxes ?? []).map((mailbox) => [mailbox.id, mailbox.label]))).map((line) => {
+    ...freshnessLines(status, view.agents, view.labels).map((line) => {
       const row = el('p', { class: `fresh fresh-${line.kind}` }, el('span', { text: line.text }));
       if (line.kind === 'counts') {
         row.append(el('span', { class: 'fresh-dot', 'aria-hidden': 'true', text: '\u00b7' }), line.held === 0 ? el('span', { text: line.heldText }) : el('a', { class: 'fresh-link', href: '#/held', text: line.heldText }));
@@ -1307,7 +1398,9 @@ async function renderMatter(id, params, box, state, token) {
       showAnswer(answer);
       return;
     }
-    rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
+    if (answer.result === 'changed') {
+      rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
+    }
     await rerender();
   }
 
@@ -1452,6 +1545,7 @@ async function renderMatter(id, params, box, state, token) {
         { class: 'message' },
         el('p', { class: 'message-head' }, el('span', { class: 'message-sender', text: message.sender }), el('time', { datetime: message.sent_at, text: whenName(message.sent_at) })),
         el('blockquote', { text: message.quote }),
+        messageSource(message, matter, box),
       );
       const move = el('button', { type: 'button', class: 'button button-quiet', text: 'Move to another matter' });
       move.addEventListener('click', () => {
@@ -1506,6 +1600,97 @@ async function renderMatter(id, params, box, state, token) {
   if (params.get('at') === 'messages') {
     document.getElementById('messages').scrollIntoView();
   }
+}
+
+// What a message offers to open its original. A message its source said it no
+// longer has says so, in the screen's own words. Any other has Source, which
+// asks `source_open` at the moment it is pressed: the source is checked live.
+// The answer is used only while the session is the same and the box still
+// shows this matter. An address is opened only when it is Gmail's own address
+// for an original message, as a link the person follows, never a pop-up.
+function messageSource(message, matter, box) {
+  if (message.reachable === 'gone') {
+    return el('p', { class: 'message-source muted', 'data-message-source': '', text: SOURCE_WORDS.gone });
+  }
+  const line = el('p', { class: 'message-source-line', role: 'status', hidden: true });
+  const button = el('button', { type: 'button', class: 'button button-quiet', 'aria-label': `Source: message from ${message.sender}`, text: 'Source' });
+  const place = el('div', { class: 'message-source', 'data-message-source': '' }, button, line);
+  const tell = (words) => {
+    line.textContent = words;
+    line.hidden = words === '';
+  };
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    tell('');
+    const answer = await call('source_open', { message: message.message });
+    button.disabled = false;
+    if (endedAnswer(answer) || box.getAttribute('data-shows') !== matter.id) {
+      return;
+    }
+    if (answer.result === 'not_signed_in') {
+      signInFirst();
+      return;
+    }
+    if (answer.result === 'open_this') {
+      const address = gmailOriginal(answer.address);
+      if (address === null) {
+        tell(SOURCE_WORDS.not_gmail);
+        return;
+      }
+      button.replaceWith(el('a', { class: 'button button-quiet', href: address, target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer', text: 'Open in Gmail' }));
+      return;
+    }
+    if (answer.result === 'gone') {
+      // The source said it no longer has the message, and it is marked so:
+      // the matter is drawn again, and the message says so.
+      const session = drawn.session;
+      await rerender();
+      if (session === drawn.session) {
+        showNotice(SOURCE_WORDS.gone_now);
+      }
+      return;
+    }
+    if (answer.result === 'unknown_message') {
+      tell(SOURCE_WORDS.unknown_message);
+      line.append(' ', el('button', { type: 'button', class: 'button button-quiet', text: 'Load the matter again', onclick: () => void rerender() }));
+      return;
+    }
+    tell([answer.description, ADVICE[answer.result]].filter(Boolean).join(' '));
+  });
+  return place;
+}
+
+// The screen's own words for a message's Source.
+export const SOURCE_WORDS = {
+  gone: 'Source no longer available',
+  gone_now: 'Gmail no longer has this message. The matter keeps its summary, quote and history.',
+  not_gmail: "The install answered with an address that is not Gmail's. Nothing was opened.",
+  unknown_message: 'This message is no longer on this matter.',
+};
+
+// The address of a message's original from an answer, only when it is
+// Gmail's own web mail address for one message: https, Gmail's own host, the
+// path /mail/, no user name or password, exactly one search parameter, the
+// account, and a hash naming one message. Anything else is never opened.
+export function gmailOriginal(address) {
+  let url;
+  try {
+    url = new URL(address);
+  } catch {
+    return null;
+  }
+  const params = [...url.searchParams.keys()];
+  const gmail =
+    url.protocol === 'https:' &&
+    url.origin === 'https://mail.google.com' &&
+    url.pathname === '/mail/' &&
+    url.username === '' &&
+    url.password === '' &&
+    params.length === 1 &&
+    params[0] === 'authuser' &&
+    url.searchParams.get('authuser') !== '' &&
+    /^#all\/[A-Za-z0-9_-]{1,200}$/.test(url.hash);
+  return gmail ? url.href : null;
 }
 
 // The other matters a message can move to: those on the Brief and those

@@ -944,6 +944,26 @@ form.setup-again input {
   margin-left: calc(var(--base-size-12) * -1);
 }
 
+/* A message's Source, and what its check found, under the quote. */
+.message-source {
+  margin: 0;
+  font-size: var(--base-text-size-sm);
+}
+
+p.message-source {
+  padding: var(--base-size-8) 0;
+}
+
+.message-source-line {
+  margin: 0 0 var(--base-size-4);
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-sm);
+}
+
+.message-source-line .button-quiet {
+  margin-left: 0;
+}
+
 .history li {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -1200,7 +1220,35 @@ main > section:not(.brief) {
   min-height: var(--base-size-44);
 }
 
+/* A group's band opens and closes from Tabulator's toggle, which holds only
+   its small arrow, and a column that sorts sorts from its whole header cell.
+   Each is a 44 px target to a thumb. */
+[data-grid-host] .tabulator-row.tabulator-group .tabulator-group-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: var(--base-size-44);
+  min-height: var(--base-size-44);
+}
+
+[data-grid-host] .tabulator-row.tabulator-group .tabulator-arrow {
+  margin-right: 0;
+}
+
+[data-grid-host] .tabulator .tabulator-header .tabulator-col.tabulator-sortable {
+  box-sizing: border-box;
+  min-width: var(--base-size-44);
+  min-height: var(--base-size-44);
+}
+
 @media (min-width: 601px) and (pointer: fine) {
+  [data-grid-host] .tabulator-row.tabulator-group .tabulator-group-toggle,
+  [data-grid-host] .tabulator .tabulator-header .tabulator-col.tabulator-sortable {
+    min-width: 0;
+    min-height: 0;
+  }
+
   [data-grid-toolbar] .dg-toolbar select,
   [data-grid-toolbar] .dg-mini,
   [data-grid-toolbar] .dg-tab,
@@ -1262,6 +1310,21 @@ main > section:not(.brief) {
 [data-grid-host] .tabulator .tabulator-header {
   color: var(--fgColor-muted);
   font-size: var(--base-text-size-xs);
+}
+
+/* A person proposed by an agent, and not yet accepted, is shown muted. */
+.person-proposed {
+  color: var(--fgColor-muted);
+}
+
+/* Words for a screen reader only. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* A row: its cells are this program's nodes. */

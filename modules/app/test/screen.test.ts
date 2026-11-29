@@ -45,6 +45,7 @@ type ScreenScript = {
   MAIL_ADVICE: Record<string, string>;
   returnedLine(name: string): string | null;
   googlePage(address: string, here: string): string | null;
+  gmailOriginal(address: unknown): string | null;
 };
 
 const publicFolder = path.join(import.meta.dirname, '..', 'public');
@@ -279,6 +280,51 @@ test('after Google\'s return, the address picks one line from a fixed set and ne
   for (const name of ['', 'Your mailbox is connected', '<b>x</b>', 'toString', '__proto__', 'constructor']) {
     assert.equal(script.returnedLine(name), null, name);
   }
+});
+
+test("a message's original is opened only at Gmail's own address for one message", () => {
+  const real = 'https://mail.google.com/mail/?authuser=box123456%40harbour-joinery.example#all/opn0001';
+  assert.equal(script.gmailOriginal(real), real);
+  assert.equal(script.gmailOriginal('https://mail.google.com:443/mail/?authuser=a%40b.example#all/A-b_9'), 'https://mail.google.com/mail/?authuser=a%40b.example#all/A-b_9');
+  for (const address of [
+    'http://mail.google.com/mail/?authuser=a%40b.example#all/opn0001',
+    'https://mail.google.com.evil.example/mail/?authuser=a%40b.example#all/opn0001',
+    'https://evil.example/mail/?authuser=a%40b.example#all/opn0001',
+    'https://mail.google.com:8443/mail/?authuser=a%40b.example#all/opn0001',
+    'https://someone@mail.google.com/mail/?authuser=a%40b.example#all/opn0001',
+    'https://someone:secret@mail.google.com/mail/?authuser=a%40b.example#all/opn0001',
+    'https://mail.google.com/mail/u/0/?authuser=a%40b.example#all/opn0001',
+    'https://mail.google.com/mail?authuser=a%40b.example#all/opn0001',
+    'https://mail.google.com/mail/?authuser=a%40b.example&next=https://evil.example#all/opn0001',
+    'https://mail.google.com/mail/?authuser=a%40b.example&authuser=c%40d.example#all/opn0001',
+    'https://mail.google.com/mail/?authuser=#all/opn0001',
+    'https://mail.google.com/mail/?other=a#all/opn0001',
+    'https://mail.google.com/mail/#all/opn0001',
+    'https://mail.google.com/mail/?authuser=a%40b.example',
+    'https://mail.google.com/mail/?authuser=a%40b.example#inbox/opn0001',
+    'https://mail.google.com/mail/?authuser=a%40b.example#all/opn0001/more',
+    'https://mail.google.com/mail/?authuser=a%40b.example#all/opn%200001',
+    `https://mail.google.com/mail/?authuser=a%40b.example#all/${'a'.repeat(201)}`,
+    'javascript:alert(1)//https://mail.google.com/mail/?authuser=a#all/x',
+    'data:text/html,<p>x</p>',
+    '/mail/?authuser=a%40b.example#all/opn0001',
+    '',
+    null,
+    7,
+  ]) {
+    assert.equal(script.gmailOriginal(address), null, String(address));
+  }
+});
+
+test("a message's Source opens only what gmailOriginal accepted, as a link, and never a window", async () => {
+  const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
+  const messageSource = source.slice(source.indexOf('function messageSource('), source.indexOf('export const SOURCE_WORDS'));
+  // The answer's address is read once, through the check, and the link is made only from what it gave.
+  assert.deepEqual(Array.from(messageSource.matchAll(/answer\.address/g), ([found]) => found), ['answer.address']);
+  assert.ok(messageSource.includes('const address = gmailOriginal(answer.address);\n      if (address === null) {'));
+  assert.deepEqual(Array.from(messageSource.matchAll(/href: ([a-z.]+)/g), ([, value]) => value), ['address']);
+  assert.ok(messageSource.includes("target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer'"));
+  assert.equal(/window\.open\b|location\.(assign|href|replace)/.test(messageSource), false);
 });
 
 test('only Google\'s own permission page, or a page of this install, is opened', () => {
@@ -524,6 +570,17 @@ test('what the person is typing is kept across a redraw, and the control says wh
     ['m1:title', { value: 'Begun earlier', version: 4 }],
     ['m2:notes', { value: 'Another matter', version: 5 }],
   ]);
+  // A change that landed further on than the next version, such as Done
+  // made after someone else's edit, or one that changed nothing on a matter
+  // that moved on, moves no draft: the control says the matter changed.
+  script.rebaseDrafts(mine, 'm1', 5, 7);
+  assert.deepEqual([...mine.values()].map((draft) => draft.version), [5, 4, 5]);
+  assert.equal(script.draftNote(mine.get('m1:notes'), 7), 'This matter changed while you were typing. What you typed is kept.');
+  script.rebaseDrafts(mine, 'm1', 5, 5);
+  assert.deepEqual([...mine.values()].map((draft) => draft.version), [5, 4, 5]);
+  script.rebaseDrafts(mine, 'm1', 5, 4);
+  assert.deepEqual([...mine.values()].map((draft) => draft.version), [5, 4, 5]);
+  // Across exactly the one change the page made, it moves on.
   script.rebaseDrafts(mine, 'm1', 5, 6);
   assert.deepEqual([...mine.values()].map((draft) => draft.version), [6, 4, 5]);
   assert.equal(script.draftNote(mine.get('m1:notes'), 6), null);
@@ -684,6 +741,7 @@ test('the advice beside a result is the screen\'s own, and every result that ref
     'not_held',
     'unknown_message',
     'not_reachable',
+    'gone',
   ];
   for (const result of needsAdvice) {
     assert.ok(script.ADVICE[result], `${result} has advice`);

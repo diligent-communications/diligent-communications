@@ -4,7 +4,10 @@ import type { Answer, Outcome, Work, Write } from '../../../contracts/operation.
 import { isUtcTime } from '../../../contracts/record-fields.ts';
 import { whoOf } from '../../../contracts/who.ts';
 import type { Who } from '../../../contracts/who.ts';
-import { linkById, linkHistory, linksOfMatter, moveWrites, newLinkId } from '../../links/src/links.ts';
+import type { BriefLine, BriefLinePerson } from '../../../contracts/brief-line.ts';
+import { linkById, linkHistory, linksInForceOf, linksOfMatter, moveWrites, newLinkId } from '../../links/src/links.ts';
+import { peopleByIds } from '../../people/src/people.ts';
+import { originOf } from '../../sources/src/origin.ts';
 import { reachableOf } from '../../sources/src/sources.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
@@ -60,8 +63,11 @@ export const briefTables: Tables = {
 // are the owner's decisions, stated once in step 3 of this part's contract.
 // Here that is the time the matter's state is as of, or the time it was made
 // when its state has never changed, or for a snoozed matter the snooze's own
-// time. It is not a ranking.
-const BRIEF_ORDER = "CASE WHEN state = 'snoozed' THEN snoozed_until ELSE COALESCE(state_as_of, made_at) END ASC, id ASC";
+// time. It is not a ranking. `since` is that time, which is also what a
+// matter's line says it has waited since, so its place and its wait are read
+// from the one expression and cannot disagree.
+const SINCE = "CASE WHEN state = 'snoozed' THEN snoozed_until ELSE COALESCE(state_as_of, made_at) END";
+const BRIEF_ORDER = `${SINCE} ASC, id ASC`;
 // What a search finds: the newest made first.
 const SEARCH_ORDER = 'made_at DESC, id DESC';
 
@@ -174,6 +180,33 @@ function stateLine(from: MatterState, to: MatterState, until: string | null): st
   }
 }
 
+// The line of each matter shown, by its ID: since when it has waited, the
+// time the Brief orders it by; where it came from, the kind and account of
+// its newest message in force that sources knows; and who it is with, its
+// first person in force, accepted before proposed, oldest first, with how
+// many more there are. Never a sender's name. Three reads however many
+// matters there are, each from the part that owns what it reads.
+async function briefLines(store: Store, shown: readonly { id: string; since: string }[]): Promise<Record<string, BriefLine>> {
+  const links = await linksInForceOf(store, shown.map((matter) => matter.id));
+  const messages = links.filter((link) => link.kind === 'message');
+  const persons = links.filter((link) => link.kind === 'person');
+  const [origins, people] = await Promise.all([originOf(store, messages.map((link) => link.message!)), peopleByIds(store, persons.map((link) => link.person!))]);
+  const names = new Map(people.map((person) => [person.id, person.name]));
+  const lines: Record<string, BriefLine> = {};
+  for (const { id, since } of shown) {
+    // Newest first, by when the message happened.
+    const newest = messages
+      .filter((link) => link.matter === id && origins.has(link.message!))
+      .sort((a, b) => (a.sent_at! < b.sent_at! ? 1 : a.sent_at! > b.sent_at! ? -1 : 0))[0];
+    const own = persons.filter((link) => link.matter === id);
+    const first = [...own.filter((link) => link.state === 'active'), ...own.filter((link) => link.state === 'proposed')].find((link) => names.has(link.person!));
+    const person: BriefLinePerson | null =
+      first === undefined ? null : { id: first.person!, name: names.get(first.person!)!, state: first.state === 'active' ? 'active' : 'proposed', more: own.length - 1 };
+    lines[id] = { since, from: newest === undefined ? null : origins.get(newest.message!)!, person };
+  }
+  return lines;
+}
+
 export function briefWork(store: Store): Readonly<Record<string, Work>> {
   return {
     async brief_list({ input, now }) {
@@ -189,8 +222,8 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
       const laneValues = lane === null ? [when] : [when, lane];
       // Every statement here names ?1, the time now, so each takes the same values.
       const which = show === 'brief' ? onBrief : "(state = 'waiting' AND ?1 IS NOT NULL)";
-      const shown = await store.rows<MatterRow>(
-        `SELECT ${COLUMNS} FROM brief_matters WHERE ${which}${inLane} ORDER BY ${BRIEF_ORDER}`,
+      const shown = await store.rows<MatterRow & { since: string }>(
+        `SELECT ${COLUMNS}, ${SINCE} AS since FROM brief_matters WHERE ${which}${inLane} ORDER BY ${BRIEF_ORDER}`,
         ...laneValues,
       );
       const [counts] = await store.rows<{ brief: number; waiting: number }>(
@@ -201,7 +234,8 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
         `SELECT DISTINCT lane FROM brief_matters WHERE ${onBrief} OR state = 'waiting' ORDER BY lane`,
         when,
       );
-      const matters = shown.map(matterOf);
+      const matters = shown.map(({ since: _since, ...row }) => matterOf(row));
+      const lines = await briefLines(store, shown);
       const groups = MATTER_KINDS.map((kind) => {
         const inGroup = matters.filter((matter) => matter.kind === kind);
         return { kind, count: inGroup.length, matters: inGroup };
@@ -214,6 +248,7 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
           show,
           lane,
           groups,
+          lines,
           lanes: lanes.map((row) => row.lane),
           counts: { brief: counts?.brief ?? 0, waiting: counts?.waiting ?? 0 },
         },

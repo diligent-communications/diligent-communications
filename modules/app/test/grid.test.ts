@@ -9,15 +9,34 @@ import { before, test } from 'node:test';
 // kept for a device. Every expected value is written here, from a made-up
 // Brief of invented people and businesses.
 
-type Words = { id: string; title: string; next: string; timing: string; owes: string; lane: string; narrow: string; main: string | null };
+type Words = {
+  id: string;
+  title: string;
+  next: string;
+  person: string;
+  personName: string;
+  proposed: boolean;
+  from: string;
+  wait: string;
+  since: string;
+  timing: string;
+  owes: string;
+  lane: string;
+  narrow: string;
+  main: string | null;
+};
+type Line = { since: string; from: { kind: string; account: string } | null; person: { id: string; name: string; state: string; more: number } | null };
+type Seen = { now?: Date; labels?: Map<string, string> };
 type Column = { key: string; title: string; type: string; width: number; sortable?: boolean; binding: { mode: string; summary: string } };
 type View = { columns: { key: string; width?: number }[]; sort: unknown[]; group: string };
 
 type GridScript = {
   KIND_ORDER: string[];
-  rowWords(matter: Record<string, unknown>): Words;
+  rowWords(matter: Record<string, unknown>, line?: Line | null, seen?: Seen): Words;
+  waitWords(since: string, now: Date): string;
+  fromWords(from: Line['from'], labels?: Map<string, string>): string;
   rowControls(words: Words): { main: { text: string; href: string } | null; done: { text: string; label: string }; source: { text: string; label: string; href: string } };
-  briefRows(answer: Record<string, unknown>): Record<string, Words[]>;
+  briefRows(answer: Record<string, unknown>, seen?: Seen): Record<string, Words[]>;
   filterRows(rows: Words[], words: string): Words[];
   filterLine(shown: number, total: number): string;
   GRID_COLUMNS: Column[];
@@ -62,7 +81,14 @@ function matter(id: string, over: Record<string, unknown> = {}): Record<string, 
   };
 }
 
-// A made-up answer of brief_list: three kinds, each in the order it gave.
+// The time now for these tests, in the person's own time: the morning of 29
+// November 2026. Each matter's wait is counted from a time written the same way.
+const NOW = new Date(2026, 10, 29, 10);
+const daysBefore = (days: number, hour = 9): string => new Date(2026, 10, 29 - days, hour).toISOString();
+const SEEN: Seen = { now: NOW, labels: new Map([['acc1', 'Work'], ['acc2', 'Home']]) };
+
+// A made-up answer of brief_list: three kinds, each in the order it gave, and
+// the line beside each matter.
 const ANSWER = {
   result: 'brief',
   groups: [
@@ -77,6 +103,12 @@ const ANSWER = {
     { kind: 'do', count: 1, matters: [matter('d1', { kind: 'do', title: 'Renew the van insurance', due: '2026-12-12', timing: 'soon', main_action: 'schedule', lane: 'home' })] },
     { kind: 'reply', count: 1, matters: [matter('r1', { kind: 'reply', title: 'Which tile for the Varga bathroom?', owed_by: 'you', lane: 'work' })] },
   ],
+  lines: {
+    m1: { since: daysBefore(9), from: { kind: 'mail', account: 'acc1' }, person: null },
+    m2: { since: daysBefore(1, 22), from: { kind: 'mail', account: 'acc2' }, person: { id: 'p1', name: 'Ada Okonkwo', state: 'active', more: 1 } },
+    d1: { since: daysBefore(0, 7), from: { kind: 'text', account: 'phone1' }, person: { id: 'p2', name: 'Ines Varga', state: 'proposed', more: 0 } },
+    r1: { since: daysBefore(30), from: null, person: null },
+  },
   lanes: ['home', 'job-12', 'work'],
   counts: { brief: 4, waiting: 0 },
 };
@@ -94,24 +126,37 @@ test('the Brief as a grid: its rows, their kinds and their order are what brief_
   assert.deepEqual(script.briefRows({ ...ANSWER, groups: [ANSWER.groups[2]] }), { money: [], do: [], reply: [rows.reply![0]] });
 });
 
-test("each row's words: the title with the next action under it, the timing or due date, who owes it, and the lane", () => {
-  const rows = script.briefRows(ANSWER);
+test("each row's words: the title with the next action under it, who it is with, where it came from, its wait, the timing or due date, who owes it, and the lane", () => {
+  const rows = script.briefRows(ANSWER, SEEN);
   assert.deepEqual(rows.money![0], {
     id: 'm1',
     title: 'Brightwater Timber invoice 77',
     next: 'Pay the invoice',
+    person: '',
+    personName: '',
+    proposed: false,
+    from: 'Mail · Work',
+    wait: '9 days',
+    since: ANSWER.lines.m1.since,
     timing: 'by Friday',
     owes: 'you',
     lane: 'Job 12',
-    narrow: 'by Friday · you · Job 12',
+    narrow: '9 days · Job 12 · Mail · Work',
     main: 'reply',
   });
   assert.deepEqual(rows.money![1]!.owes, 'waiting on Ada Okonkwo');
+  // Who it is with is the matter's person, with how many more; a proposed one is marked so.
+  assert.deepEqual([rows.money![1]!.person, rows.money![1]!.personName, rows.money![1]!.proposed, rows.money![1]!.wait], ['Ada Okonkwo +1', 'Ada Okonkwo', false, '1 day']);
+  assert.deepEqual([rows.do![0]!.person, rows.do![0]!.proposed, rows.do![0]!.from, rows.do![0]!.wait], ['Ines Varga', true, 'Text', 'Today']);
+  // A matter with no line from brief_list shows none of those, and no mark in their place.
+  assert.deepEqual([rows.reply![0]!.from, rows.reply![0]!.person, rows.reply![0]!.wait], ['', '', '30 days']);
+  const bare = script.rowWords(matter('x'));
+  assert.deepEqual([bare.person, bare.from, bare.wait, bare.since], ['', '', '', '']);
   // The due date the person set is shown in place of the timing, read the way a timing is.
   assert.match(rows.do![0]!.timing, /^due /);
   assert.notEqual(rows.do![0]!.timing, 'soon');
   // An empty part is left out, never shown as a mark.
-  assert.deepEqual([rows.reply![0]!.next, rows.reply![0]!.timing, rows.reply![0]!.narrow, rows.reply![0]!.main], ['', '', 'you · Work', null]);
+  assert.deepEqual([rows.reply![0]!.next, rows.reply![0]!.timing, rows.reply![0]!.narrow, rows.reply![0]!.main], ['', '', '30 days · Work', null]);
   assert.equal(script.rowWords(matter('x')).narrow, 'Work');
   assert.equal(script.rowWords(matter('x', { lane: 'home-office' })).lane, 'Home office');
 });
@@ -131,19 +176,22 @@ test("each row's controls: its one main action when it has one, then Done and So
   // The script builds one row's cells: every control is named here, and no
   // other way to act on a matter, or on several at once, is added.
   const cells = source.slice(source.indexOf('function rowNodes('), source.indexOf('function gridRow('));
-  assert.deepEqual(Array.from(cells.matchAll(/^ {4}([a-z]+): \[/gm), ([, key]) => key), ['matter', 'lane', 'timing', 'owes', 'next', 'done', 'source']);
+  assert.deepEqual(Array.from(cells.matchAll(/^ {4}([a-z]+): \[/gm), ([, key]) => key), ['matter', 'person', 'from', 'wait', 'lane', 'timing', 'owes', 'next', 'done', 'source']);
   assert.deepEqual(Array.from(cells.matchAll(/el\('(button|a)'/g), ([, tag]) => tag), ['a', 'a', 'button', 'a']);
   assert.equal(/selectable|getSelected|selectRow/i.test(source), false, 'no row is selected for acting on several at once');
 });
 
-test('a narrow row: the matter on the first line; the timing, who owes it and the lane on the second; its one action on the right', () => {
+test('a narrow row: the matter on the first line; its wait, who it is with, the lane and where it came from on the second; its one action on the right', () => {
   const view = script.defaultView('narrow', 358);
   assert.deepEqual(view, { columns: [{ key: 'matter', width: 358 - script.NEXT_WIDTH - 2 }, { key: 'next', width: script.NEXT_WIDTH }], sort: [], group: '' });
   assert.equal(script.NEXT_WIDTH, 112);
   // A very narrow screen still gives the matter room.
   assert.equal(script.defaultView('narrow', 200).columns[0]!.width, 160);
-  const words = script.rowWords(matter('m9', { title: 'Order the Halloran flashing', timing: 'tomorrow', owed_by: 'Corrin Supply', lane: 'job-7', main_action: 'contact' }));
-  assert.deepEqual([words.title, words.narrow, script.rowControls(words).main?.text], ['Order the Halloran flashing', 'tomorrow · waiting on Corrin Supply · Job 7', 'Contact']);
+  const line: Line = { since: daysBefore(3), from: { kind: 'mail', account: 'acc2' }, person: { id: 'p9', name: 'Corrin Halloran', state: 'active', more: 0 } };
+  const words = script.rowWords(matter('m9', { title: 'Order the Halloran flashing', timing: 'tomorrow', owed_by: 'Corrin Supply', lane: 'job-7', main_action: 'contact' }), line, SEEN);
+  assert.deepEqual([words.title, words.narrow, script.rowControls(words).main?.text], ['Order the Halloran flashing', '3 days · Corrin Halloran · Job 7 · Mail · Home', 'Contact']);
+  // With one mailbox, where it came from is the kind alone.
+  assert.equal(script.rowWords(matter('m9', { lane: 'job-7' }), line, { now: NOW, labels: new Map([['acc2', 'Home']]) }).narrow, '3 days · Corrin Halloran · Job 7 · Mail');
   // The matter's cell holds both second lines; the stylesheet shows the
   // next action on a wide screen and the narrow line on a narrow one.
   assert.match(css, /@media \(max-width: 600px\) \{\s+\.row-next \{\s+display: none;\s+\}\s+\.row-narrow \{\s+display: block;/);
@@ -155,6 +203,9 @@ test("the grid's columns and groups, and how it opens on a wide screen", () => {
     script.GRID_COLUMNS.map((column) => [column.key, column.title, column.sortable !== false]),
     [
       ['matter', 'Matter', true],
+      ['person', 'Person', true],
+      ['from', 'From', true],
+      ['wait', 'Wait', true],
       ['lane', 'Lane', true],
       ['timing', 'Timing', false],
       ['owes', 'Owes', true],
@@ -167,14 +218,84 @@ test("the grid's columns and groups, and how it opens on a wide screen", () => {
   for (const column of script.GRID_COLUMNS) {
     assert.ok(column.binding.summary.length > 0, column.key);
   }
-  assert.deepEqual(script.GRID_GROUPS.map((group) => group.key), ['lane', 'owes']);
+  assert.deepEqual(script.GRID_GROUPS.map((group) => [group.key, group.empty]), [['lane', 'No lane'], ['owes', 'No one'], ['person', 'No one'], ['from', 'Not recorded']]);
   const wide = script.defaultView('wide', 1200);
-  assert.deepEqual(wide.columns.map((column) => column.key), ['matter', 'lane', 'timing', 'owes', 'next', 'done', 'source']);
+  assert.deepEqual(wide.columns.map((column) => column.key), ['matter', 'person', 'from', 'wait', 'lane', 'timing', 'owes', 'next', 'done', 'source']);
   // It opens in the order brief_list gave, with no sort and no grouping.
   assert.deepEqual([wide.sort, wide.group], [[], '']);
-  // A row sorts and groups by its own words.
-  const words = script.briefRows(ANSWER).money![1]!;
-  assert.deepEqual(script.gridValues(words), { matter: 'Deposit for the Okonkwo shed', lane: 'Work', timing: 'this week', owes: 'waiting on Ada Okonkwo' });
+  // A row sorts and groups by its own words: who it is with by the person's
+  // name alone, and its wait by the time the Brief orders it by.
+  const rows = script.briefRows(ANSWER, SEEN);
+  const words = rows.money![1]!;
+  assert.deepEqual(script.gridValues(words), {
+    matter: 'Deposit for the Okonkwo shed',
+    person: 'Ada Okonkwo',
+    from: 'Mail · Home',
+    wait: ANSWER.lines.m2.since,
+    lane: 'Work',
+    timing: 'this week',
+    owes: 'waiting on Ada Okonkwo',
+  });
+  // Sorted by Wait, longest waiting first, the rows come in brief_list's own order.
+  const all = Object.values(rows).flat();
+  const byWait = [...all].sort((a, b) => (script.gridValues(a).wait! < script.gridValues(b).wait! ? -1 : 1)).map((row) => row.id);
+  assert.deepEqual(byWait, ['r1', 'm1', 'm2', 'd1']);
+  assert.deepEqual(
+    Object.entries(ANSWER.lines).sort(([, a], [, b]) => (a.since < b.since ? -1 : 1)).map(([id]) => id),
+    byWait,
+  );
+});
+
+test("a matter's wait is counted in whole days of the person's own calendar, across a month's end and a change of clocks", () => {
+  const was = process.env.TZ;
+  try {
+    for (const zone of ['America/New_York', 'Europe/London', 'Australia/Sydney', 'UTC']) {
+      process.env.TZ = zone;
+      const at = (year: number, month: number, day: number, hour: number, minute = 0): Date => new Date(year, month, day, hour, minute);
+      // The same day, however early it began: today.
+      assert.equal(script.waitWords(at(2026, 10, 29, 0, 1).toISOString(), at(2026, 10, 29, 23, 59)), 'Today', zone);
+      // Late one evening, read early the next morning: one day.
+      assert.equal(script.waitWords(at(2026, 10, 28, 23, 50).toISOString(), at(2026, 10, 29, 0, 10)), '1 day', zone);
+      // Across the end of a month and a year.
+      assert.equal(script.waitWords(at(2026, 9, 30, 12).toISOString(), at(2026, 10, 2, 8)), '3 days', zone);
+      assert.equal(script.waitWords(at(2026, 11, 31, 18).toISOString(), at(2027, 0, 1, 6)), '1 day', zone);
+      // Across a change of clocks in spring and in autumn, in either half of the world.
+      for (const [from, to, days] of [
+        [at(2026, 2, 7, 12), at(2026, 2, 9, 12), '2 days'],
+        [at(2026, 2, 28, 0, 30), at(2026, 2, 30, 0, 30), '2 days'],
+        [at(2026, 9, 31, 23), at(2026, 10, 2, 1), '2 days'],
+        [at(2026, 3, 4, 1), at(2026, 3, 6, 23), '2 days'],
+        [at(2026, 9, 3, 1), at(2026, 9, 5, 23), '2 days'],
+      ] as const) {
+        assert.equal(script.waitWords(from.toISOString(), to), days, `${zone}: ${from.toISOString()} to ${to.toISOString()}`);
+      }
+      // A time still to come, such as a snooze's, has waited no time yet.
+      assert.equal(script.waitWords(at(2026, 11, 2, 8).toISOString(), at(2026, 10, 29, 10)), 'Today', zone);
+    }
+    // The zones were really changed: New York's clocks moved on 8 March 2026.
+    process.env.TZ = 'America/New_York';
+    assert.notEqual(new Date(2026, 2, 7, 12).getTimezoneOffset(), new Date(2026, 2, 9, 12).getTimezoneOffset());
+  } finally {
+    if (was === undefined) {
+      delete process.env.TZ;
+    } else {
+      process.env.TZ = was;
+    }
+  }
+  assert.equal(script.waitWords('not a time', NOW), '');
+});
+
+test('where a matter came from is its kind, with the mailbox when there is more than one, and nothing when nothing is known', () => {
+  const two = new Map([['acc1', 'Work'], ['acc2', 'Home']]);
+  assert.equal(script.fromWords({ kind: 'mail', account: 'acc1' }, two), 'Mail · Work');
+  assert.equal(script.fromWords({ kind: 'mail', account: 'acc1' }, new Map([['acc1', 'Work']])), 'Mail');
+  assert.equal(script.fromWords({ kind: 'mail', account: 'acc1' }), 'Mail');
+  // A mailbox the list does not name is shown by its ID, with a capital.
+  assert.equal(script.fromWords({ kind: 'mail', account: 'acc9' }, two), 'Mail · Acc9');
+  assert.equal(script.fromWords({ kind: 'text', account: 'phone1' }, two), 'Text');
+  assert.equal(script.fromWords({ kind: 'call', account: 'phone1' }, two), 'Call');
+  assert.equal(script.fromWords(null, two), '');
+  assert.equal(script.fromWords({ kind: 'toString', account: 'acc1' }, two), '');
 });
 
 test('the filter narrows only what brief_list returned, and the count beside it is of that', () => {
@@ -201,7 +322,7 @@ test('markup in what an operation returns is kept as words, for the cells to set
   assert.deepEqual([words.title, words.next, words.owes, words.timing], ['<b>Not bold</b>', '<i>x</i>', 'waiting on <u>Kestrel & Sons</u>', '<img>']);
   // Every word in a cell is set with `text:`, which sets textContent.
   const cells = source.slice(source.indexOf('function rowNodes('), source.indexOf('function gridRow('));
-  for (const word of ['words.title', 'words.next', 'words.narrow', 'words.lane', 'words.timing', 'words.owes']) {
+  for (const word of ['words.title', 'words.next', 'words.narrow', 'words.person', 'words.from', 'words.wait', 'words.lane', 'words.timing', 'words.owes']) {
     assert.ok(cells.includes(`text: ${word} `) || cells.includes(`text: ${word})`) || cells.includes(`text: ${word} }`), `${word} is set as text`);
   }
   assert.ok(source.includes("if (name === 'text') {\n      node.textContent = value;"));
@@ -220,7 +341,7 @@ test("the component's own drawing: titles and group labels reach Tabulator escap
   assert.ok(component.includes("(row.nodes[key] || []).forEach(function (n) { wrap.append(n); });") || component.includes('else if (row.nodes && row.nodes[key]) row.nodes[key].forEach(function (n) { wrap.append(n); });'));
   // Plain mode with presentation makes no request.
   assert.ok(component.includes("if (PRESENT) return Promise.resolve({ ok: false, status: 0, code: 'grid_presentation_only' });"));
-  // The grid is made in that mode, as one grid for each kind.
+  // The grid is made in that mode, as one grid with a table of its own for each kind.
   const made = source.slice(source.indexOf('made = window.DilliGrid.create(document, {'), source.indexOf('mounted = (await within(made.mount('));
   assert.ok(made.includes('presentation: true,'));
   assert.ok(made.includes('sections: KIND_ORDER.map((kind) => ({ name: kind, placeholder: \'\' })),'));
@@ -458,7 +579,7 @@ test('the stylesheet reader fails at once on a block or a comment left open, and
   );
 });
 
-test("the grid's own controls take a thumb's tap of at least 44 by 44 px: Group, Columns, Reset layout, each row of the Columns menu and its Restore standard layout", async () => {
+test("the grid's own controls take a thumb's tap of at least 44 by 44 px: Group, Columns, Reset layout, each row of the Columns menu and its Restore standard layout, a group's toggle and a header that sorts", async () => {
   const MOUSE = '(min-width: 601px) and (pointer: fine)';
   const FULL = 'var(--base-size-44)';
   const rules = cssRules(css);
@@ -472,6 +593,10 @@ test("the grid's own controls take a thumb's tap of at least 44 by 44 px: Group,
     '[data-grid-toolbar] .dg-col-row select',
     '[data-grid-toolbar] .dg-col-row input[type="number"]',
     '[data-grid-toolbar] .tracker-clear',
+    // A group's band opens and closes from its toggle, and a header that
+    // sorts sorts from its whole cell.
+    '[data-grid-host] .tabulator-row.tabulator-group .tabulator-group-toggle',
+    '[data-grid-host] .tabulator .tabulator-header .tabulator-col.tabulator-sortable',
   ];
   // Restore standard layout is the component's own button in that menu, by
   // that class.
@@ -484,10 +609,11 @@ test("the grid's own controls take a thumb's tap of at least 44 by 44 px: Group,
     assert.equal(size(['min-height', 'height']), FULL, `${control} is at least 44 px tall`);
     assert.equal(size(['min-width', 'width']), FULL, `${control} is at least 44 px wide`);
   }
-  // No rule of this part makes a control of the grid's toolbar smaller, but
-  // for a mouse on a screen wider than 600 px.
+  // No rule of this part makes a control of the grid's toolbar, a group's
+  // toggle or a header cell smaller, but for a mouse on a screen wider than 600 px.
   for (const rule of rules) {
-    if (rule.media === MOUSE || !rule.selectors.some((selector) => selector.includes('[data-grid-toolbar]') || selector.includes('.dg-menu-panel') || selector.includes('.dg-col-row'))) {
+    const grid = (selector: string): boolean => ['[data-grid-toolbar]', '.dg-menu-panel', '.dg-col-row', '.tabulator-group', '.tabulator-col'].some((part) => selector.includes(part));
+    if (rule.media === MOUSE || !rule.selectors.some(grid)) {
       continue;
     }
     for (const name of ['min-height', 'height', 'min-width', 'width']) {
@@ -498,4 +624,13 @@ test("the grid's own controls take a thumb's tap of at least 44 by 44 px: Group,
   // The component's own rule for a thumb is still there, and the one for its
   // checkbox, which this part's selector outweighs.
   assert.ok(css.indexOf(':root[data-dilli-grid="on"] [data-grid-toolbar] .dg-menu-panel input[type="checkbox"]') > 0);
+  // What those two rules rely on in the pinned files: a header sorts from its
+  // whole cell, and a group opens and closes from its toggle alone, which is
+  // Tabulator's own element around its arrow. A newer copy that changes one
+  // of these fails here, so the rules are looked at again.
+  assert.ok(component.includes("headerSortClickElement: 'header'"));
+  assert.equal(component.includes('groupToggleElement'), false, 'the component leaves the group toggle as Tabulator has it');
+  const tabulator = await readFile(path.join(publicFolder, 'grid', 'tabulator.min.js'), 'utf8');
+  assert.ok(tabulator.includes('registerTableOption("groupToggleElement","arrow")'));
+  assert.ok(tabulator.includes('this.arrowElement=document.createElement("div"),this.arrowElement.classList.add("tabulator-group-toggle"),this.arrowElement.appendChild(e)'));
 });

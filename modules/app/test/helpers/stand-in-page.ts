@@ -1,7 +1,8 @@
 // A stand-in for the browser's page, so a test can run the screen's own script
 // on the screen's own HTML and let it draw. It is test code, and it is not a
 // browser: it keeps nodes, their children, attributes, classes, values and
-// listeners, a form's controls and a node's `data-` attributes, and it
+// listeners, a form's controls and their values when the page loaded, a
+// form's reset, whether a popover is open, and a node's `data-` attributes, and it
 // answers the few forms of selector the script uses. It has
 // no layout, no focus and no real events. A selector it does not know makes it
 // fail, so it never answers "no such node" for a question it cannot read.
@@ -108,6 +109,31 @@ export class PageNode {
 
   set value(value: string) {
     this.#value = String(value);
+  }
+
+  // What a control holds when the page loads: its `value` attribute, or a
+  // text area's own text.
+  get defaultValue(): string {
+    return this.tag === 'textarea' ? this.textContent : (this.attributes.get('value') ?? '');
+  }
+
+  // A form's reset, as in a browser: each of its controls holds again what it
+  // held when the page loaded. A list of choices holds its chosen option.
+  reset(): void {
+    for (const control of this.elements) {
+      control.#value = undefined;
+    }
+  }
+
+  // A popover, such as the sheet of "more": whether it is open is all that is kept.
+  popoverOpen = false;
+
+  showPopover(): void {
+    this.popoverOpen = true;
+  }
+
+  hidePopover(): void {
+    this.popoverOpen = false;
   }
 
   get classList(): { add(name: string): void; contains(name: string): boolean } {

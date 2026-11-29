@@ -5,23 +5,23 @@ Diligent is an app that gathers what needs a person from their mail, texts and c
 > [!WARNING]
 > Early. Runs with made-up data only. Not ready for real mail.
 
-![The Brief on a phone, filled with made-up matters, one two-line row each. Under Money are a lumber invoice, a water bill and a porch deposit, each with its timing, who owes it and its lane under its title, and its next step at the right. Above them are when each mailbox was last checked, how fresh the sorting is, and a filter.](.github/brief-phone.png)
+![The Brief on a phone, filled with made-up matters, one two-line row each. Under Money are a lumber invoice, a water bill, two deposits, a stone invoice and an energy bill, each with how long it has waited, who it is with, its lane and where it came from under its title, and its next step at the right. Above them are when each mailbox was last checked, how fresh the sorting is, and a filter.](.github/brief-phone.png)
 
 ## Works today
 
 - The person sets a password, signs in, makes a sign-in with its own level for each agent, and sees a list of who did what.
-- The Brief: a grid, like a CRM tool's, with a row per matter in its kind, Money, Do and Reply, and the matters marked waiting under Waiting. On a phone each matter is a two-line row. Each matter has a page, beside the grid on a wide screen, where the person edits its details in place, moves a message to another matter, and accepts or removes a person.
+- The Brief: a grid, like a CRM tool's, with a row per matter in its kind, Money, Do and Reply, and the matters marked waiting under Waiting. Each row says who the matter is with, where it came from and how long it has waited. On a phone each matter is a two-line row. Each matter has a page, beside the grid on a wide screen, where the person edits its details in place, moves a message to another matter, and accepts or removes a person.
 - The person does all of this from the screen or from a command line.
 - An agent, on its own connection, can read the Brief, search it, open a matter or a person, and ask who it is. Apart from sorting, it is refused everything else listed here. The [target map](map/target.md#rules-every-part-keeps) says how the three ways in share one set of operations.
 - An agent with the level prepare sorts mail into the Brief: it gives every message one outcome, no action, linked to a matter, or held with a reason, and the top of the Brief says how fresh that sorting is. This is proved on a pretend mailbox, which is test code only. The [sorting guide](guides/sorting.md) is what an agent follows.
 - The person connects Gmail mailboxes, several at once, each with their own Google set-up, and signs one in again or disconnects it, from the screen or the command line. An agent may only list them. The [connections contract](modules/connections/CONTEXT.md) says what is kept, and how. This is proved against a pretend Google, which is test code only, and has not yet been tried against Google itself.
 - Diligent notices new mail in each connected mailbox, by its IDs only: when the person presses Check now on Mailboxes or runs `mail_check`, and every 15 minutes on its schedule. A new mailbox is looked at 14 days back. The top of the Brief says when each mailbox's mail was last checked, and how far back a mailbox still looking back has got; a mailbox that could not be checked says why. The [sources contract](modules/sources/CONTEXT.md) says how. This is proved against a pretend Gmail, which is test code only, and has not yet been tried against Gmail itself.
-- An agent sorting at the handover level `full` is handed each message's sender, subject and body as plain text, read from Gmail when it asks and kept nowhere. The person can ask where to open a message's original in Gmail, from a form under Settings or `source_open`; a message Gmail no longer has is marked gone, and its matter stays. The [sources contract](modules/sources/CONTEXT.md) says how. This is proved against a pretend Gmail, which is test code only, and has not yet been tried against Gmail itself.
+- An agent sorting at the handover level `full` is handed each message's sender, subject and body as plain text, read from Gmail when it asks and kept nowhere. The person opens a message's original in Gmail from its Source on the matter's page, which checks with Gmail when pressed, or asks with a form under Settings or `source_open`; a message Gmail no longer has is marked gone, and its matter stays. The [sources contract](modules/sources/CONTEXT.md) says how. This is proved against a pretend Gmail, which is test code only, and has not yet been tried against Gmail itself.
 - It runs on a PC, on Cloudflare's local runtime. Nothing is deployed, and no real mailbox has been read.
 
 ## Next
 
-1. The Brief as a grid, with Source on each matter.
+1. Saved views and the person's own fields on the Brief's grid.
 2. Hardening how mail is noticed.
 3. The first-run walk, then a trial.
 

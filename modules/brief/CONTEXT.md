@@ -1,7 +1,7 @@
 ---
 build_step: 1
 status: draft
-consumes: ["../links/CONTEXT.md", "../sources/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#history-line", "../../contracts/CONTEXT.md#matter", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
+consumes: ["../links/CONTEXT.md", "../people/CONTEXT.md", "../sources/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#history-line", "../../contracts/CONTEXT.md#matter", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
 produces: ["The Brief, a matter and a search", "A matter's changes: edit in place and its state", "A message moved to another matter", "What a sort writes on a matter"]
 ---
 # brief — The matters
@@ -14,7 +14,7 @@ Each matter's fields, state and dated history, and how the Brief is grouped and 
 
 ## What it never does
 
-It never reads mail, and it never sends. It reads no other part's tables: what a matter's links hold comes from [links](../links/CONTEXT.md), and whether each message can still be found at its source from [sources](../sources/CONTEXT.md).
+It never reads mail, and it never sends. It reads no other part's tables: what a matter's links hold comes from [links](../links/CONTEXT.md), a person's name from [people](../people/CONTEXT.md), and whether each message can still be found at its source, and where it came from, from [sources](../sources/CONTEXT.md).
 
 ## Slices 2 and 3: the Brief, and what a sort writes on it (complete)
 
@@ -22,8 +22,10 @@ It never reads mail, and it never sends. It reads no other part's tables: what a
 
 - Working: `src/brief.ts`, `src/operations.ts`
 - Reference: [links](../links/CONTEXT.md)
+- Reference: [people](../people/CONTEXT.md)
 - Reference: [sources](../sources/CONTEXT.md)
 - Reference: [store](../store/CONTEXT.md)
+- Reference: [Brief line](../../contracts/CONTEXT.md#brief-line)
 - Reference: [Matter](../../contracts/CONTEXT.md#matter)
 - Reference: [History line](../../contracts/CONTEXT.md#history-line)
 - Reference: [Operation](../../contracts/CONTEXT.md#operation)
@@ -36,7 +38,7 @@ Operations, from the [operations table](../../map/target.md#operations):
 
 | Operation | Input | Level | Named results |
 | --- | --- | --- | --- |
-| `brief_list` | `show` (`brief` or `waiting`, `brief` unless given), `lane` | Read | `brief` with `groups`, `lanes` and `counts` |
+| `brief_list` | `show` (`brief` or `waiting`, `brief` unless given), `lane` | Read | `brief` with `groups`, `lines`, `lanes` and `counts` |
 | `matter_get` | `matter` | Read | `matter` with `matter`, `messages`, `people` and `history`; `unknown_matter` |
 | `matter_search` | `words`, 1 to 200 characters | Read | `found` with `matters` |
 | `matter_edit` | `request_id`, `matter`, `version`, and any of `title`, `notes` (many-lined), `due`, `kind`, `lane` | You | `changed` with `matter`; `already_so`; `unknown_matter` |
@@ -45,7 +47,7 @@ Operations, from the [operations table](../../map/target.md#operations):
 
 1. **Rows.** The matters are one table and their history another. A matter's row is never deleted: no operation removes one. Its ID is 16 random hexadecimal digits and is the row's key, so it never changes and is never used twice. The table refuses a field over its [limit](../../contracts/CONTEXT.md#matter), whoever writes it, and a snoozed matter without its time or another state with one. Each table step holds its limits written out, not read from contracts, so a step that has shipped never changes when a proposed limit does.
 2. **A new matter.** `newMatterWrites` makes the writes for a new matter and its first history line, "This matter was made.", under the name given. It refuses anything that is not exactly a matter within its limits. `sortedMatter` calls it for a matter a sort makes, and so does the tests' made-up Brief.
-3. **The Brief.** `brief_list` shows the open matters, and the snoozed ones whose time has come, which stay snoozed until the person changes them. With `show` set to `waiting` it shows the matters marked waiting instead. A `lane` narrows either to that lane. The matters come in three groups, money, do and reply in that order, each with its count, even when it is empty. Within a group the matter that has waited longest is first, counted from when it came back onto the Brief. Both are the owner's decisions, in the owner's words "Longest waiting on top" and "From when it came back", and this is the one place the order is stated. A matter that has never left the Brief counts from when it was made. One the person put back, by a reopen or from Waiting, counts from that moment. One reopened by a sort counts from the message that reopened it. One back from a snooze counts from the snooze's own time. A later message on a matter that is already on the Brief does not move it. The matters marked waiting are ordered the same way, from when each was marked. `lanes` lists the lanes of the matters on the Brief or marked waiting, whatever the filter, and `counts` gives how many are on the Brief and how many are waiting, in the lane given. Done and dismissed matters are not on it.
+3. **The Brief.** `brief_list` shows the open matters, and the snoozed ones whose time has come, which stay snoozed until the person changes them. With `show` set to `waiting` it shows the matters marked waiting instead. A `lane` narrows either to that lane. The matters come in three groups, money, do and reply in that order, each with its count, even when it is empty. Within a group the matter that has waited longest is first, counted from when it came back onto the Brief. Both are the owner's decisions, in the owner's words "Longest waiting on top" and "From when it came back", and this is the one place the order is stated. A matter that has never left the Brief counts from when it was made. One the person put back, by a reopen or from Waiting, counts from that moment. One reopened by a sort counts from the message that reopened it. One back from a snooze counts from the snooze's own time. A later message on a matter that is already on the Brief does not move it. The matters marked waiting are ordered the same way, from when each was marked. `lines` gives, beside the groups, a [Brief line](../../contracts/CONTEXT.md#brief-line) for each matter shown, by its ID. Its `since` is the very time the matter is ordered by, read from the one expression the order uses, so its place and how long it has waited cannot disagree. Its `from` is the kind and account of its newest message in force, by when the message happened, of those [sources](../sources/CONTEXT.md) knows, read with sources' `originOf`; it carries no word of the message, so a message gone from its source still says where it came from. Its `person` is its first person link in force, an accepted one before a proposed one, oldest first, with the name from [people](../people/CONTEXT.md)' `peopleByIds` and how many more are in force; it is never a sender's name. They take three reads however many matters there are, the links from [links](../links/CONTEXT.md)' `linksInForceOf`, each with the IDs as one value. No line is kept: each is worked out from what the matters, links, people and sources already hold, and a read of them writes nothing. `lanes` lists the lanes of the matters on the Brief or marked waiting, whatever the filter, and `counts` gives how many are on the Brief and how many are waiting, in the lane given. Done and dismissed matters are not on it.
 4. **A matter.** `matter_get` returns the matter; `messages`, its message links in force, newest first, each with its link ID, message, quote, sender and time, and `reachable`: `gone` when its source said it no longer has the message, and `yes` otherwise, read from sources in one query. A message that is gone changes nothing else: the matter keeps its summary, its quote and its history; `people`, its person links that are proposed or accepted, each with its link ID, the person's ID and the link's state; and `history`, newest first. The person's name comes from [people](../people/CONTEXT.md)'s `person_get`, which the caller asks.
 5. **History.** This part's changes add dated lines to its own table, under who made them: one for each field an edit changes, and one for each change of state. A link change is not written here: [links](../links/CONTEXT.md) keeps who made, accepted and removed each link and when, and `matter_get` shows those as dated lines on the matter each link belongs to. So a moved message shows on both matters.
 6. **Search.** `matter_search` finds matters in any state whose title, next action, who owes it, summary, latest update, timing or notes hold the words, at most 50, newest made first. When it finds 50, its description says there may be more. The words are bound as a value, never written into the query, and looked for as they are, with no pattern, so no character in them is special. Matching ignores the case of the letters A to Z only: any other letter matches only as it is written.
@@ -86,6 +88,10 @@ Operations, from the [operations table](../../map/target.md#operations):
 | An upgrade from the earlier tables keeps the time of each matter's last change of state: mail from before a matter was marked done does not reopen it, a matter put back is closed only by later mail, and the Brief orders by when each came back | `test/upgrade.test.ts`: "the upgrade from the earlier tables" |
 | The step that carries those times over names every line that a change of state writes, in the words the code still writes | `test/upgrade.test.ts`: "a database made new" |
 | The lane is a filter, and the Waiting filter shows the matters marked waiting | "the lane is a filter" |
+| Each matter's line says it has waited since the time its place in the order comes from, and within a group those times go up in the Brief's order | `test/order.test.ts`, at every step |
+| Each matter's line says where it came from: the kind and account of its newest message in force, by when it happened, and no word of any message; the same from every way in | `test/lines.test.ts`: "each matter's line says where it came from" |
+| Each matter's line says who it is with: its person record, accepted before proposed, oldest first, with how many more; never a sender's name | `test/lines.test.ts`: "each matter's line says who it is with" |
+| Waiting has a line for each matter marked waiting, and a read of the lines writes nothing | `test/lines.test.ts`: "Waiting has a line for each matter" |
 | A read gives the same answer from the screen, the command line and an agent at either level, and leaves no record ([rule 3](../../map/target.md#rules-every-part-keeps)) | "each read gives the same answer" |
 | A matter's page holds its summary, latest update, people, messages and dated history | "a matter's page has" |
 | A message its source no longer has says `gone`, and its matter keeps its summary, quote and history | [sources](../sources/CONTEXT.md)' `test/read.test.ts`: "source_open: the address" |
@@ -113,7 +119,7 @@ Operations, from the [operations table](../../map/target.md#operations):
 
 ## Still to come in piece one (draft)
 
-Draft. The screen's "source no longer available" on a matter comes with the Brief's grid. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
+Draft. The Brief's saved views and the person's own fields come next. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
 
 ### Open
 

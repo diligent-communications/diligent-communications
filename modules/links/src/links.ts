@@ -93,6 +93,19 @@ export async function personLinksOfMatter(store: Store, matter: string, limit: n
   return store.rows<Link>(`SELECT ${COLUMNS} FROM links WHERE matter = ? AND kind = 'person' ORDER BY made_at, rowid LIMIT ?`, matter, limit);
 }
 
+// The links in force of these matters, of both kinds, oldest first, and in
+// the order they were written when made at the same time. One query however
+// many matters there are: their IDs go as one value.
+export async function linksInForceOf(store: Store, matters: readonly string[]): Promise<Link[]> {
+  if (matters.length === 0) {
+    return [];
+  }
+  return store.rows<Link>(
+    `SELECT ${COLUMNS} FROM links WHERE state <> 'removed' AND matter IN (SELECT value FROM json_each(?)) ORDER BY made_at, rowid`,
+    JSON.stringify([...new Set(matters)]),
+  );
+}
+
 // A write that changes nothing, and makes the landing clash unless the matter
 // still has exactly `count` person links, removed ones included, and exactly
 // `inForce` of them not removed. A part adds it when what it writes rests on
