@@ -649,6 +649,132 @@ test('the reader keeps to its limits in one call: at most 20 requests to Gmail a
   assert.equal(it.gmail.requests.length - fullBefore, 20);
   assert.equal(metadataAsked(), metadataBefore);
   assert.deepEqual(together.map((reading) => reading.result), ['not_reachable', ...Array.from({ length: 19 }, () => 'read')]);
+  // Ten messages too large in one mailbox, read at once: each checks its
+  // mailbox before its second read, and they all stay inside the 16 queries.
+  const big = newSub();
+  for (let one = 0; one < 10; one += 1) {
+    it.gmail.mailbox(big).add({ id: `limhuge${one}`, at: hoursAgo(1), body: 'huge' });
+  }
+  const bigAccount = await it.connect(big);
+  queries = 0;
+  const bigBefore = it.gmail.requests.length;
+  const huge = gmailReader(connections).pass();
+  const all = await Promise.all(Array.from({ length: 10 }, (_, index) => huge(message(bigAccount, `limhuge${index}`))));
+  assert.deepEqual(all.map((reading) => reading.result), Array.from({ length: 10 }, () => 'read'));
+  assert.equal(it.gmail.requests.length - bigBefore, 20);
+  assert.ok(queries <= 16, `${queries} queries`);
+  // Mailboxes opened while others check theirs, all at once: never over 16.
+  const mixed: SourceMessage[] = [];
+  for (let box = 0; box < 5; box += 1) {
+    const sub = newSub();
+    it.gmail.mailbox(sub).add({ id: `limmix${box}a`, at: hoursAgo(1), body: 'huge' });
+    it.gmail.mailbox(sub).add({ id: `limmix${box}b`, at: hoursAgo(1), body: 'huge' });
+    const account = await it.connect(sub);
+    mixed.push(message(account, `limmix${box}a`), message(account, `limmix${box}b`));
+  }
+  queries = 0;
+  const pass = gmailReader(connections).pass();
+  await Promise.all(mixed.map((one) => pass(one)));
+  assert.ok(queries <= 16, `${queries} queries`);
+});
+
+// It comes after every other test that sorts: its messages stay waiting, the
+// first in a mailbox that is disconnected.
+test('a message too large to read whole, across a disconnect and a sign-in again: no second request goes with the old sign-in, it reads not_reachable, no words are handed over, and the connection is unchanged', async () => {
+  for (const after of ['a disconnect', 'a disconnect and a sign-in again'] as const) {
+    const { account, sub } = await mailbox([{ id: after === 'a disconnect' ? 'xbig1' : 'xbig2', body: 'huge' }]);
+    const id = after === 'a disconnect' ? 'xbig1' : 'xbig2';
+    const message = await row(account, id);
+    const run = await start();
+    const held = hold((url) => url.pathname.endsWith(`/messages/${id}`) && url.searchParams.get('format') === 'full');
+    const sentBefore = it.gmail.requests.length;
+    const handing = it.run(sorter, 'sort_next', { run });
+    await held.seen;
+    // While the whole message is read, the mailbox is disconnected, and in
+    // the second case signed in again.
+    assert.equal((await call(you, 'account_disconnect', { request_id: crypto.randomUUID(), account })).result, 'disconnected', after);
+    if (after !== 'a disconnect') {
+      assert.equal(await it.connect(sub), account, 'signed in again');
+    }
+    const connection = (await it.database.prepare('SELECT * FROM connections_accounts WHERE id = ?').bind(account).all()).results;
+    held.release('answer');
+    const next = await handing;
+    answers.push(next);
+    // The whole answer was too large, and no second request was sent.
+    assert.deepEqual(
+      it.gmail.requests.slice(sentBefore).filter((request) => request.url.includes(`/messages/${id}?`)).map((request) => new URL(request.url).searchParams.get('format')),
+      ['full'],
+      after,
+    );
+    // The first case's message still waits too, in its disconnected mailbox.
+    const left = (next.left as { message: string; account: string; why: string }[]).filter((one) => one.account === account);
+    assert.deepEqual([next.messages, next.gone, left], [[], [], [{ message: message.id, account, why: 'not_reachable' }]], after);
+    assert.equal(JSON.stringify(next).includes(WORDS.subject), false, after);
+    assert.deepEqual((await it.database.prepare('SELECT * FROM connections_accounts WHERE id = ?').bind(account).all()).results, connection, after);
+    const now = await row(account, id);
+    assert.deepEqual([now.reachable, now.outcome], ['yes', null], `${after}: it stays waiting`);
+    assert.equal((await call(sorter, 'sort_stop', { run })).result, 'receipt');
+  }
+});
+
+test('an opening reserves the four queries it may take before it starts, so a check before a second read made meanwhile cannot pass the 16', async () => {
+  // Four mailboxes, each opening counted as the four it may take: the first
+  // holds a message too large to read whole, and the fourth is held while it
+  // opens. Three openings and the held one's reservation are the 16.
+  const subs = [newSub(), newSub(), newSub(), newSub()];
+  it.gmail.mailbox(subs[0]!).add({ id: 'resbig', at: hoursAgo(1), body: 'huge' });
+  for (const [index, sub] of subs.slice(1).entries()) {
+    it.gmail.mailbox(sub).add({ id: `res${index}`, at: hoursAgo(1) });
+  }
+  const accounts: string[] = [];
+  for (const sub of subs) {
+    accounts.push(await it.connect(sub));
+  }
+  const message = (account: string, providerId: string): SourceMessage => ({
+    id: 'a1b2c3d4e5f60718',
+    kind: 'mail',
+    account,
+    provider_id: providerId,
+    thread: null,
+    happened_at: new Date().toISOString(),
+    noticed_at: new Date().toISOString(),
+    hints: [],
+    reachable: 'yes',
+    outcome: null,
+    reason: null,
+    outcome_by: null,
+    outcome_at: null,
+    run: null,
+  });
+  let opening!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((resolve) => (opening = resolve));
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const connections = {
+    ...it.connections,
+    openMailbox: async (account: string) => {
+      const opened = await it.connections.openMailbox(account);
+      if (account === accounts[3]) {
+        opening();
+        await gate;
+      }
+      return { ...opened, queries: 4 };
+    },
+  };
+  // The whole read of the large message is held until the fourth mailbox is opening.
+  const whole = hold((url) => url.pathname.endsWith('/messages/resbig') && url.searchParams.get('format') === 'full');
+  const pass = gmailReader(connections).pass();
+  const big = pass(message(accounts[0]!, 'resbig'));
+  const others = [pass(message(accounts[1]!, 'res0')), pass(message(accounts[2]!, 'res1')), pass(message(accounts[3]!, 'res2'))];
+  await whole.seen;
+  await started;
+  const metadataBefore = it.gmail.requests.filter((request) => request.url.includes('/messages/resbig?format=metadata')).length;
+  whole.release('answer');
+  // Its check would be the seventeenth query: it reads not_reachable, with no second request.
+  assert.deepEqual(await big, { result: 'not_reachable' });
+  assert.equal(it.gmail.requests.filter((request) => request.url.includes('/messages/resbig?format=metadata')).length, metadataBefore);
+  release();
+  assert.deepEqual((await Promise.all(others)).map((reading) => reading.result), ['read', 'read', 'read']);
 });
 
 test("requests stay on Gmail's address, and no attachment is ever asked for", () => {

@@ -8,9 +8,10 @@ import type { Connections, MailboxOpened } from '../../connections/src/connectio
 import type { MailAnswer, MailCall } from '../../connections/src/google.ts';
 
 // The most one call's reader asks of Gmail, and the most database queries its
-// openings of mailboxes may take. An opening takes at most four queries, as
-// the connections contract counts them, and one request to Google's token
-// address, which is not Gmail's.
+// openings of mailboxes and its checks before a second read may take. An
+// opening takes at most four queries, as the connections contract counts
+// them, and one request to Google's token address, which is not Gmail's. A
+// check that a mailbox is still connected takes one.
 export const READER_LIMITS = { requests: 20, queries: 16 } as const;
 const OPENING_QUERIES_AT_MOST = 4;
 
@@ -46,12 +47,17 @@ function readingOf(answer: MailAnswer): Reading {
 // pass of its own (see host's parts.ts).
 export type CallReader = { pass(): Reader };
 
-// The Gmail reader for one call. Its requests to Gmail and its openings'
-// queries are counted across the whole call, every pass and every tool call
-// of the request together, and its openings wait for each other, so each is
-// counted before the next: a message whose mailbox cannot be opened inside
-// what is left, or whose read would pass the requests left, reads
-// `not_reachable` this time. A pass opens each mailbox once and remembers it,
+// The Gmail reader for one call. Its requests to Gmail and its queries are
+// counted across the whole call, every pass and every tool call of the request
+// together. Its openings wait for each other, and each reserves the four
+// queries it may take before it starts, giving back what it did not use when
+// it ends, so reads running at once never pass the limit: a message whose
+// mailbox cannot be opened inside what is left, or whose read would pass the
+// requests left, reads `not_reachable` this time. A message too large to read
+// whole is asked for again only once one query has found its mailbox still
+// connected at the version it was opened with, so no request goes to Gmail
+// with a sign-in opened before a disconnect or a sign-in again that landed
+// while the first answer was read. A pass opens each mailbox once and remembers it,
 // in memory only, for its own reads and no other's. So a pass made again
 // after a clash, or another tool call's pass, opens its mailbox afresh, and no
 // new request goes to Gmail with a sign-in opened before a disconnect that
@@ -67,12 +73,14 @@ export function gmailReader(connections: Connections): CallReader {
       if (queries + OPENING_QUERIES_AT_MOST > READER_LIMITS.queries) {
         return null;
       }
+      // Reserved before it starts; what it did not use is given back. One
+      // that threw keeps all four counted.
+      queries += OPENING_QUERIES_AT_MOST;
       try {
         const result = await connections.openMailbox(account);
-        queries += result.queries;
+        queries += result.queries - OPENING_QUERIES_AT_MOST;
         return result;
       } catch {
-        queries += OPENING_QUERIES_AT_MOST;
         return null;
       }
     });
@@ -122,6 +130,16 @@ export function gmailReader(connections: Connections): CallReader {
       // Too large to read whole: read from less, its two headers and Gmail's
       // own snippet when it gives one. That answer is read like any other: if
       // it fails, the message reads as that failure, never as an empty mail.
+      // First the mailbox must still be connected with the sign-in it was
+      // opened with, which takes one query of what is left.
+      if (requests >= READER_LIMITS.requests || queries + 1 > READER_LIMITS.queries) {
+        return { result: 'not_reachable' };
+      }
+      queries += 1;
+      const still = await mailbox.mailbox.isStillConnected().catch(() => false);
+      if (!still) {
+        return { result: 'not_reachable' };
+      }
       const less = await ask({ call: 'headers', id: message.provider_id });
       return less === null ? { result: 'not_reachable' } : readingOf(less);
     };

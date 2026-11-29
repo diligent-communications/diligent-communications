@@ -93,13 +93,15 @@ export type SignIn =
 // made with a short-lived sign-in its caller never sees. `stillConnected` is
 // a write that changes nothing and makes a landing clash unless the account is
 // still connected with the sign-in this was opened with, so a disconnect or a
-// sign-in again that lands first wins. `original` is where the person opens
-// one of its messages in Gmail's own web mail, built from the mailbox's
-// address and Gmail's ID for the message only, or null when the ID is not of
-// its form.
+// sign-in again that lands first wins. `isStillConnected` is the same
+// condition as a read, in one query, for a part that must know before it
+// sends a request. `original` is where the person opens one of its messages
+// in Gmail's own web mail, built from the mailbox's address and Gmail's ID
+// for the message only, or null when the ID is not of its form.
 export type Mailbox = {
   ask(request: MailCall): Promise<MailAnswer>;
   stillConnected: Write;
+  isStillConnected(): Promise<boolean>;
   original(id: string): string | null;
 };
 
@@ -578,6 +580,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         // The short-lived sign-in stays in this closure, for these requests only.
         ask: (request) => google.mail(bearer, request),
         stillConnected: stillTrue("SELECT 1 FROM connections_accounts WHERE id = ? AND version = ? AND state = 'connected'", [id, version]),
+        isStillConnected: async () => (await store.rows("SELECT 1 FROM connections_accounts WHERE id = ? AND version = ? AND state = 'connected'", id, version)).length === 1,
         original: (message) => originalAddress(address, message),
       },
     };
