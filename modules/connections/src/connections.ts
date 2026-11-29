@@ -101,8 +101,9 @@ export type Mailbox = {
 // What opening a mailbox came to, and how many database queries it took.
 // When the sign-in could not be used, `stillAsRead` is a write that changes
 // nothing and makes a landing clash unless the account is still at the version
-// that renewal read, so that what was found is never kept against a sign-in
-// made since. It is null when there was no account to read.
+// that renewal read, or, when Google rejected the sign-in, at the version its
+// own write of the rejection left, so that what was found is never kept
+// against a sign-in made since. It is null when there was no account to read.
 export type MailboxOpened = ({ kind: 'ready'; mailbox: Mailbox } | { kind: Exclude<SignIn['kind'], 'ready'>; stillAsRead: Write | null }) & { queries: number };
 
 export type Connections = {
@@ -524,7 +525,9 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         sql: "UPDATE connections_accounts SET state = 'needs-sign-in', state_at = MAX(state_at, ?), sign_in = NULL, version = version + 1 WHERE id = ? AND version = ? AND state = 'connected' RETURNING id",
         values: [new Date(Math.max(at.getTime(), Date.now())).toISOString(), row.id, row.version],
       });
-      return now(changed.length === 1 ? { kind: 'needs_sign_in' } : await asItIsNow(row.id, on));
+      // When the mark landed, the row's version is the one after it: what the
+      // caller records of this try stands on that version.
+      return changed.length === 1 ? { answer: { kind: 'needs_sign_in' }, version: row.version + 1 } : now(await asItIsNow(row.id, on));
     }
     if (reply.kind !== 'answered') {
       // Not reachable, or an answer that asked to be sent elsewhere: nothing changes.

@@ -39,7 +39,7 @@ export const ENTRY_WORDS: Readonly<Record<EntryResult, string>> = {
   rate_limited: 'Gmail asked for a wait before more requests',
   domain_policy: "its organisation's administrator does not let this app reach Gmail",
   already_checking: 'another check of it is under way',
-  later: 'it was left for the next check, which takes it first',
+  later: 'it was not checked this time',
   disconnected: 'it is disconnected',
 };
 

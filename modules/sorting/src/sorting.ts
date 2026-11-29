@@ -487,6 +487,7 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
           held,
           last_mail_check: check?.last_mail_check ?? null,
           last_mail_attempt: check?.last_mail_attempt ?? null,
+          look_back: check?.look_back ?? null,
           last_complete_sort: row === undefined || row.complete_at === null ? null : { at: row.complete_at, by: row.complete_by, run: row.complete_run },
           last_attempt:
             row === undefined ? null : { at: row.attempt_at, ended: row.attempt_ended, complete: row.attempt_complete === 1, by: row.attempt_by, run: row.attempt_run },

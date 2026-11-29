@@ -4,6 +4,10 @@
 //
 //   node modules/app/test/look.ts
 //
+// or, to see a mailbox whose look back is still under way, with
+//
+//   node modules/app/test/look.ts looking-back
+//
 // It loads the made-up matters. Two pretend mailboxes are connected through
 // the pretend Google, whose page is on the install itself, and a mail check
 // notices their mail in the pretend Gmail. A pretend agent sorts it through
@@ -13,7 +17,8 @@
 // each pretend mail says how it is to be sorted. Then a check of the first
 // mailbox finds its Google set-up refused, and the pretend Google rejects the
 // second one's sign-in, so Mailboxes shows a mailbox that could not be
-// checked and one that needs a sign-in.
+// checked and one that needs a sign-in. With `looking-back`, mail is checked
+// once only, so a look back is still under way, and nothing is refused.
 //
 // It makes a new random password each run and prints it with the address.
 // The install answers on this PC's own address only. Its database lives in
@@ -77,10 +82,14 @@ try {
   // noticed by a check of the pretend Gmail.
   await connect(install, person, { label: 'Work', ...pretendSetup('look') }, PRETEND_ACCOUNTS.work);
   await connect(install, person, { label: 'Home', ...pretendSetup('look') }, PRETEND_ACCOUNTS.home);
-  // A look back can take more than one call: check until each is done.
+  // A look back can take more than one call: check until each is done, or
+  // once only to leave one under way.
+  const lookingBack = process.argv.includes('looking-back');
   for (let call = 0; call < 10; call += 1) {
-    const checked = await person.call('mail_check');
-    if (checked.result === 'checked' && (checked.entries as { complete: boolean }[]).every((entry) => entry.complete)) {
+    await person.call('mail_check');
+    const status = await person.call('sort_status');
+    const accounts = status.result === 'status' ? (status.accounts as { last_mail_attempt: { complete: boolean } | null; look_back: unknown }[]) : [];
+    if (lookingBack || accounts.every((one) => one.last_mail_attempt?.complete === true && one.look_back === null)) {
       break;
     }
   }
@@ -99,11 +108,13 @@ try {
 
   // Then a check of the work mailbox finds its Google set-up refused, and the
   // pretend Google rejects the home one's sign-in when it is renewed.
-  const store = await openStore(database as unknown as D1Database, PART_TABLES);
-  const key = await readKey(install.signInKey!);
-  const returnTo = `${install.origin}${RETURN_PATH}`;
-  await checkMail(store, openConnections({ store, key, google: pretendGoogle({ behave: () => 'reject_setup' }), returnTo }), { account: work!.id, by: 'you' });
-  await openConnections({ store, key, google: pretendGoogle({ behave: () => 'reject' }), returnTo }).signIn(home!.id);
+  if (!lookingBack) {
+    const store = await openStore(database as unknown as D1Database, PART_TABLES);
+    const key = await readKey(install.signInKey!);
+    const returnTo = `${install.origin}${RETURN_PATH}`;
+    await checkMail(store, openConnections({ store, key, google: pretendGoogle({ behave: () => 'reject_setup' }), returnTo }), { account: work!.id, by: 'you' });
+    await openConnections({ store, key, google: pretendGoogle({ behave: () => 'reject' }), returnTo }).signIn(home!.id);
+  }
 
   process.stdout.write(`The made-up Brief is at ${install.origin}/\nSign in with this password, made for this run only:\n${password}\nStop with Ctrl+C.\n`);
 } catch (error) {

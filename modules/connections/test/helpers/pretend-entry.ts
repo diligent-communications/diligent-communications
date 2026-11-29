@@ -2,9 +2,10 @@
 // its reader and the pretend Google as its way to Google, its sign-in and its
 // mail, and with the pretend Google page on the install itself. The pretend
 // Gmail behind it holds the pretend mailbox's mail for each of the two pretend
-// accounts, and three it leaves out: an old one, spam and a draft. It ignores
-// `fields`, as a test has it do, so a mail's words reach the program and a
-// search can show none is kept. A test, or the script that shows the screen,
+// accounts, and three it leaves out: an old one, spam and a draft. It answers
+// each message whole, its subject, sender and body included, and ignores
+// `fields`, so a mail's words reach the program and a search can show none is
+// kept. A test, or the script that shows the screen,
 // names this file as the entry. The real entry is modules/host/src/worker.ts,
 // which the settings file at the root names, and nothing a running install can
 // be given swaps one for the other.
@@ -15,7 +16,7 @@ import { pretendGmail } from './pretend-gmail.ts';
 import type { PretendMailbox } from './pretend-gmail.ts';
 import { PRETEND_ACCOUNTS, PRETEND_PAGE, pretendGoogle, pretendPage } from './pretend-google.ts';
 
-const gmail = pretendGmail({ fields: 'ignored' });
+const gmail = pretendGmail({ minimal: 'everything', fields: 'ignored' });
 
 // The runtime reads the clock as 1970 while a module loads, so the mail is
 // put in on the first request, with times before that request.

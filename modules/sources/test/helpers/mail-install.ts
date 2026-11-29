@@ -71,13 +71,13 @@ export type MailSetup = {
   close(): Promise<void>;
 };
 
-export async function mailSetUp(options: { waitMs?: number; key?: string; minimal?: 'seen' | 'documented' } = {}): Promise<MailSetup> {
+export async function mailSetUp(options: { waitMs?: number; key?: string; minimal?: 'seen' | 'documented' | 'everything'; fields?: 'honoured' | 'ignored' } = {}): Promise<MailSetup> {
   const install = await startInstall();
   const database = await install.database();
   const store = await openStore(database as unknown as D1Database, PART_TABLES);
   let gmailBehaviour: (request: SeenRequest, url: URL) => GmailBehaviour | Promise<GmailBehaviour> = () => 'answer';
   let tokenBehaviour: (form: Readonly<Record<string, string>>) => Behaviour | Promise<Behaviour> = () => 'answer';
-  const gmail = pretendGmail({ behave: (request, url) => gmailBehaviour(request, url), ...(options.minimal === undefined ? {} : { minimal: options.minimal }) });
+  const gmail = pretendGmail({ behave: (request, url) => gmailBehaviour(request, url), ...(options.minimal === undefined ? {} : { minimal: options.minimal }), ...(options.fields === undefined ? {} : { fields: options.fields }) });
   const google = pretendGoogle({ gmail, behave: (form) => tokenBehaviour(form), ...(options.waitMs === undefined ? {} : { waitMs: options.waitMs }) });
   const key = await readKey(options.key ?? madeUpKey());
   const returnTo = `${install.origin}/connect/google`;

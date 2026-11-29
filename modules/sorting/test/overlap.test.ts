@@ -1673,7 +1673,7 @@ test('an account is part of a run\'s end only when it has a message noticed by t
     assert.deepEqual(receipt.accounts.map((counts) => counts.account), [WORK], noticed);
     assert.deepEqual(await rows(setup, 'SELECT account, attempt_complete, complete_at FROM sorting_freshness'), [{ account: WORK, attempt_complete: 1, complete_at: at(2) }], noticed);
     const status = (await run(setup.door, reader, 'sort_status')).accounts as { account: string; waiting: number; last_complete_sort: unknown; last_attempt: unknown }[];
-    assert.deepEqual(status.find((one) => one.account === 'home'), { account: 'home', waiting: 1, held: 0, last_mail_check: null, last_mail_attempt: null, last_complete_sort: null, last_attempt: null }, noticed);
+    assert.deepEqual(status.find((one) => one.account === 'home'), { account: 'home', waiting: 1, held: 0, last_mail_check: null, last_mail_attempt: null, look_back: null, last_complete_sort: null, last_attempt: null }, noticed);
     await assertOutcomesMatchHistory(setup.database);
   }
 });

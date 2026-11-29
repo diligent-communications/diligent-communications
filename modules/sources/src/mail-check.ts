@@ -1,13 +1,14 @@
 // Noticing new mail: the mail check, for the person's `mail_check` and for
-// the schedule. Each account has one row here: its bookmark, the pass under
-// way, its last complete check, its last attempt and its claim. Gmail is asked
-// only through connections, which holds the sign-in; this file never sees one.
+// the schedule. Each account has one row here: its bookmark and the later pass
+// under way, the look back under way, its last complete check, its last
+// attempt and its claim. Gmail is asked only through connections, which holds
+// the sign-in; this file never sees one.
 import { SOURCE_LIMITS, isProviderId } from '../../../contracts/source-message.ts';
 import { isWho } from '../../../contracts/who.ts';
 import type { Who } from '../../../contracts/who.ts';
 import type { Write } from '../../../contracts/operation.ts';
 import type { Connections, Mailbox } from '../../connections/src/connections.ts';
-import type { Listed, MailAnswer } from '../../connections/src/google.ts';
+import type { Listed } from '../../connections/src/google.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
 import { settingsOf } from '../../store/src/settings.ts';
@@ -19,8 +20,8 @@ import { newMessageId, noticeWrite } from './sources.ts';
 export const REQUESTS_AT_MOST = 20;
 export const QUERIES_AT_MOST = 40;
 // What one account needs at the least to be worth a turn: four requests (a
-// renewal, a listing, a look-up and one more), and eight queries (its claim,
-// the renewal's four at most, and the three its landing may take).
+// renewal, the later pass, a listing and a look-up), and eight queries (its
+// claim, the renewal's four at most, and the three its landing may take).
 export const SHARE_AT_LEAST = { requests: 4, queries: 8 } as const;
 // The queries the check makes before any account's turn: the accounts, their
 // last tries, and the settings.
@@ -32,15 +33,13 @@ const TO_FINISH = 3;
 // nothing more, in milliseconds.
 export const CLAIM_MS = 5 * 60_000;
 export const SEND_FOR_MS = 4 * 60_000;
-// A look back walks its reach in slices of one day, newest first, each one
-// reaching an hour into the next older one.
+// A look back walks its reach in slices of at most one day, newest first,
+// each asked for one second wider on each side. A slice whose listing has
+// another page is halved, down to one second.
 export const SLICE_MS = 86_400_000;
-export const OVERLAP_MS = 3_600_000;
+export const SECOND_MS = 1000;
 // The labels of mail that is not noticed: Spam, Trash, drafts and chats.
 export const NOT_NOTICED = ['SPAM', 'TRASH', 'DRAFT', 'CHAT'] as const;
-// The most message IDs of a slice or a history page kept as looked at and
-// not noticed.
-const SKIPPED_AT_MOST = 500;
 
 // The results an account's entry can have.
 export const ENTRY_RESULTS = [
@@ -59,39 +58,54 @@ export const ENTRY_RESULTS = [
 export type EntryResult = (typeof ENTRY_RESULTS)[number];
 
 // What a check found for one account. `noticed` counts the messages it
-// noticed. `complete` says the check reached the end of the pass under way,
-// which is what moves "mail last checked".
+// noticed. `complete` says the later pass reached its end, which is what moves
+// "mail last checked".
 export type Entry = { account: string; result: EntryResult; noticed: number; complete: boolean; wait_seconds: number | null };
 
 type CheckRow = {
   account: string;
   bookmark: string | null;
-  pass: 'look_back' | 'history' | null;
-  look_after: string | null;
-  look_before: string | null;
-  pass_end: string | null;
+  history_end: string | null;
   page: string | null;
-  skipped: string;
+  page_done: number;
+  look_after: string | null;
+  look_lower: string | null;
+  look_before: string | null;
+  look_skipped: string;
 };
 
-const COLUMNS = 'account, bookmark, pass, look_after, look_before, pass_end, page, skipped';
+const COLUMNS = 'account, bookmark, history_end, page, page_done, look_after, look_lower, look_before, look_skipped';
 
-// Each account's last complete check and last attempt, as sorting shows them.
+// Each account's last complete check, last attempt and look back under way,
+// as sorting shows them. `look_back` says how far back it has got, and to
+// where it reaches, while one is under way.
 export type MailCheckState = {
   account: string;
   last_mail_check: { at: string; by: Who } | null;
   last_mail_attempt: { at: string; result: EntryResult; complete: boolean; by: Who } | null;
+  look_back: { reached: string; reaches: string } | null;
 };
 
-// Every account's last complete check and last try. One query.
+// Every account's last complete check, last try and look back. One query.
 export async function mailCheckStates(store: Store): Promise<MailCheckState[]> {
-  type Row = { account: string; checked_at: string | null; checked_by: string | null; tried_at: string | null; tried: EntryResult | null; tried_complete: number | null; tried_by: string | null };
-  const rows = await store.rows<Row>('SELECT account, checked_at, checked_by, tried_at, tried, tried_complete, tried_by FROM sources_mail_checks ORDER BY account');
+  type Row = {
+    account: string;
+    checked_at: string | null;
+    checked_by: string | null;
+    tried_at: string | null;
+    tried: EntryResult | null;
+    tried_complete: number | null;
+    tried_by: string | null;
+    look_after: string | null;
+    look_before: string | null;
+  };
+  const rows = await store.rows<Row>('SELECT account, checked_at, checked_by, tried_at, tried, tried_complete, tried_by, look_after, look_before FROM sources_mail_checks ORDER BY account');
   return rows.map((row) => ({
     account: row.account,
     last_mail_check: row.checked_at === null || !isWho(row.checked_by) ? null : { at: row.checked_at, by: row.checked_by },
     last_mail_attempt:
       row.tried_at === null || row.tried === null || !isWho(row.tried_by) ? null : { at: row.tried_at, result: row.tried, complete: row.tried_complete === 1, by: row.tried_by },
+    look_back: row.look_after === null || row.look_before === null ? null : { reached: row.look_before, reaches: row.look_after },
   }));
 }
 
@@ -99,15 +113,20 @@ export async function mailCheckStates(store: Store): Promise<MailCheckState[]> {
 // it happened, or null to take the time it is noticed.
 type Found = { id: string; thread: string; hints: string[]; happened_at: number | null };
 
-// The progress of one account's check in this call, as it will land.
+// The progress of one account's check in this call, as it will land. The
+// later pass: the bookmark, the history ID it will end at, its page token and
+// how many entries of that page are done. The look back: its reach, the
+// slice under way, from `look_lower` to `look_before`, and the IDs of that
+// slice already looked at and not noticed.
 type Progress = {
   bookmark: string | null;
-  pass: CheckRow['pass'];
-  look_after: string | null;
-  look_before: string | null;
-  pass_end: string | null;
+  history_end: string | null;
   page: string | null;
-  skipped: string[];
+  page_done: number;
+  look_after: string | null;
+  look_lower: string | null;
+  look_before: string | null;
+  look_skipped: string[];
   complete: boolean;
   noticed: Found[];
 };
@@ -166,12 +185,13 @@ async function checkOne(plain: Store, connections: Connections, account: string,
   }
   const progress: Progress = {
     bookmark: row.bookmark,
-    pass: row.pass,
-    look_after: row.look_after,
-    look_before: row.look_before,
-    pass_end: row.pass_end,
+    history_end: row.history_end,
     page: row.page,
-    skipped: JSON.parse(row.skipped) as string[],
+    page_done: row.page_done,
+    look_after: row.look_after,
+    look_lower: row.look_lower,
+    look_before: row.look_before,
+    look_skipped: JSON.parse(row.look_skipped) as string[],
     complete: false,
     noticed: [],
   };
@@ -181,16 +201,16 @@ async function checkOne(plain: Store, connections: Connections, account: string,
     asked: () => void (requests += 1),
   };
   let stop: Stop = null;
-  // The guard what this check records rests on: the mailbox as the renewal read it.
+  // The guard what this check records rests on: the mailbox as the renewal
+  // read it, or as the renewal's own write left it.
   let guard: Write | null = null;
+  let gone = false;
   try {
     const opened = await connections.openMailbox(account);
     counter.add(opened.queries);
-    if (opened.kind !== 'ready') {
-      if (opened.kind === 'unknown_account' || opened.kind === 'disconnected') {
-        await store.landOne(letGo(account, claim));
-        return entry(account, 'disconnected');
-      }
+    if (opened.kind === 'unknown_account' || opened.kind === 'disconnected') {
+      gone = true;
+    } else if (opened.kind !== 'ready') {
       guard = opened.stillAsRead;
       stop = { result: opened.kind, wait_seconds: null };
     } else {
@@ -198,9 +218,16 @@ async function checkOne(plain: Store, connections: Connections, account: string,
       stop = await walk(store, opened.mailbox, account, progress, budget, lookBackDays);
     }
   } catch {
-    // A failure inside the program, or a request that threw: what was found
+    // A failure inside the program, or a request that threw. What was found
     // so far still lands, and the account counts as not reachable this time.
     stop = { result: 'not_reachable', wait_seconds: null };
+  }
+  if (guard === null) {
+    // No version to stand on, as when opening the mailbox threw, or the
+    // mailbox is gone: nothing is recorded for this try, and the claim is let
+    // go. A mailbox still connected was not checked this time.
+    await store.landOne(letGo(account, claim));
+    return entry(account, gone ? 'disconnected' : 'later');
   }
   return land(store, connections, account, claim, by, progress, stop, guard);
 }
@@ -213,22 +240,48 @@ async function notNoticed(store: Store, account: string, ids: readonly string[])
   }
   const rows = await store.rows<{ id: string }>(
     "SELECT value AS id FROM json_each(?) WHERE value NOT IN (SELECT provider_id FROM sources_messages WHERE kind = 'mail' AND account = ?)",
-    JSON.stringify(ids),
+    JSON.stringify([...new Set(ids)]),
     account,
   );
   return new Set(rows.map((row) => row.id));
 }
 
-// Asks Gmail for what is new while the budget allows. Returns why it stopped
-// early, or null when it stopped at the end of the pass or at the limit.
-// `progress` holds what it found.
+// Starts a look back over the reach as it is now, from an hour after now back
+// `lookBackDays` days. What is already noticed is skipped as it goes.
+function startLookBack(progress: Progress, lookBackDays: number): void {
+  const now = Date.now();
+  const before = now + 3_600_000;
+  Object.assign(progress, {
+    look_after: new Date(now - lookBackDays * SLICE_MS).toISOString(),
+    look_before: new Date(before).toISOString(),
+    look_lower: new Date(Math.max(now - lookBackDays * SLICE_MS, before - SLICE_MS)).toISOString(),
+    look_skipped: [],
+  });
+}
+
+// Asks Gmail for what is new while the budget allows: first the later pass,
+// what arrived since the bookmark; then, with what is left, the look back.
+// Returns why it stopped early, or null.
 async function walk(store: Store, mailbox: Mailbox, account: string, progress: Progress, budget: Budget, lookBackDays: number): Promise<Stop> {
-  // Whether Gmail answered that it keeps no history from the bookmark.
-  let tooOld = false;
+  if (progress.bookmark === null) {
+    // A first check: the mailbox's history ID is the bookmark from now on,
+    // and the look back starts.
+    if (!budget.allows(1, 0)) {
+      return null;
+    }
+    budget.asked();
+    const profile = await mailbox.ask({ call: 'profile' });
+    if (profile.kind !== 'profile') {
+      return stopOf(profile);
+    }
+    progress.bookmark = profile.history_id;
+    startLookBack(progress, lookBackDays);
+  }
   for (;;) {
-    if (progress.pass === null && (progress.bookmark === null || tooOld)) {
-      // A first check, or a look back after the history ran out: the history
-      // ID it will end at is taken first, so that nothing after it is missed.
+    const step = await historyStep(store, mailbox, account, progress, budget);
+    if (step === 'tooOld') {
+      // Gmail keeps no history from the bookmark: a new bookmark from the
+      // profile, and the look back starts again over the reach as it now is.
       if (!budget.allows(1, 0)) {
         return null;
       }
@@ -237,76 +290,34 @@ async function walk(store: Store, mailbox: Mailbox, account: string, progress: P
       if (profile.kind !== 'profile') {
         return stopOf(profile);
       }
-      const now = Date.now();
-      Object.assign(progress, {
-        pass: 'look_back',
-        look_after: new Date(now - lookBackDays * SLICE_MS).toISOString(),
-        look_before: new Date(now + OVERLAP_MS).toISOString(),
-        pass_end: profile.history_id,
-        page: null,
-        skipped: [],
-      });
-      continue;
-    }
-    const step = progress.pass === 'look_back' ? await sliceStep(store, mailbox, account, progress, budget) : await historyStep(store, mailbox, account, progress, budget);
-    if (step === 'tooOld') {
-      // Gmail no longer keeps history from the bookmark: look back as on a
-      // first check. The bookmark stays until that look back is done.
-      Object.assign(progress, { pass: null, look_after: null, look_before: null, pass_end: null, page: null, skipped: [] });
-      tooOld = true;
+      Object.assign(progress, { bookmark: profile.history_id, history_end: null, page: null, page_done: 0 });
+      startLookBack(progress, lookBackDays);
       continue;
     }
     if (step === 'again') {
       continue;
     }
-    return step === 'limit' ? null : step;
+    if (step !== 'done') {
+      return step === 'limit' ? null : step;
+    }
+    break;
   }
+  // The later pass is done: what is left goes to the look back.
+  while (progress.look_before !== null) {
+    const step = await sliceStep(store, mailbox, account, progress, budget);
+    if (step !== 'again') {
+      return step === 'limit' ? null : step;
+    }
+  }
+  return null;
 }
 
-// One step of a look back: the slice under way is listed from its first page,
-// every page of it in this call, and each message it names that is not yet
-// noticed or looked at is asked for. The slice is done only when a listing
-// finds nothing new. Then the next older slice is under way, and when the
-// oldest is done the pass is complete.
-async function sliceStep(store: Store, mailbox: Mailbox, account: string, progress: Progress, budget: Budget): Promise<'again' | 'limit' | 'tooOld' | Stop> {
-  const before = Date.parse(progress.look_before!);
-  const after = Date.parse(progress.look_after!);
-  const lower = Math.max(after, before - SLICE_MS - OVERLAP_MS);
-  const listed: Listed[] = [];
-  let page: string | null = null;
-  do {
-    // A page and, after the last one, one query for what is new.
-    if (!budget.allows(1, 1)) {
-      return 'limit';
-    }
-    budget.asked();
-    const answer: MailAnswer = await mailbox.ask({ call: 'list', after: Math.floor(lower / 1000), before: Math.ceil(before / 1000), page });
-    if (answer.kind !== 'list') {
-      return stopOf(answer);
-    }
-    listed.push(...answer.messages);
-    page = answer.next;
-  } while (page !== null);
-  const fresh = await newOnes(store, account, listed, progress);
-  if (fresh.length === 0) {
-    // Nothing new: the slice is done.
-    const next = before - SLICE_MS;
-    if (next <= after) {
-      complete(progress);
-      return 'limit';
-    }
-    Object.assign(progress, { look_before: new Date(next).toISOString(), skipped: [] });
-    return 'again';
-  }
-  const stop = await fetchEach(mailbox, fresh, progress, budget);
-  // Something new was found, so the slice is listed again before it is done.
-  return stop === undefined ? 'again' : stop === null ? 'limit' : stop;
-}
-
-// One step of a history pass: one page of the history since the bookmark, and
-// each message it names that is not yet noticed or looked at. The page token
-// is kept between calls: the history is a record that only grows.
-async function historyStep(store: Store, mailbox: Mailbox, account: string, progress: Progress, budget: Budget): Promise<'again' | 'limit' | 'tooOld' | Stop> {
+// One page of the later pass: the history of added messages since the
+// bookmark. The pass fixes the history ID it will end at when its first page
+// is read, and keeps its page token and how many of that page's entries are
+// done between calls: the entries before that position were noticed, gone or
+// left out. 'done' when the pass has reached its end.
+async function historyStep(store: Store, mailbox: Mailbox, account: string, progress: Progress, budget: Budget): Promise<'again' | 'done' | 'limit' | 'tooOld' | Stop> {
   if (!budget.allows(1, 1)) {
     return 'limit';
   }
@@ -316,77 +327,118 @@ async function historyStep(store: Store, mailbox: Mailbox, account: string, prog
     return 'tooOld';
   }
   if (answer.kind === 'page_refused') {
-    // The pass's listing starts again from its first page, with the same end.
-    Object.assign(progress, { page: null, skipped: [] });
+    // The pass starts again from its first page, with the same end.
+    Object.assign(progress, { page: null, page_done: 0 });
     return 'again';
   }
   if (answer.kind !== 'history') {
     return stopOf(answer);
   }
-  if (progress.pass === null) {
-    // A history pass fixes the ID it will end at when its first page is read.
-    Object.assign(progress, { pass: 'history', pass_end: answer.history_id, page: null, skipped: [] });
+  if (progress.history_end === null) {
+    progress.history_end = answer.history_id;
   }
-  const fresh = await newOnes(store, account, answer.messages, progress);
-  const stop = await fetchEach(mailbox, fresh, progress, budget);
-  if (stop !== undefined) {
-    return stop === null ? 'limit' : stop;
+  const entries = answer.messages;
+  const unseen = await notNoticed(store, account, entries.slice(progress.page_done).map((one) => one.id));
+  const met = new Set(progress.noticed.map((message) => message.id));
+  while (progress.page_done < entries.length) {
+    const listed = entries[progress.page_done]!;
+    if (unseen.has(listed.id) && !met.has(listed.id)) {
+      if (!budget.allows(1, 0)) {
+        return 'limit';
+      }
+      const stop = await fetchOne(mailbox, listed, progress, budget);
+      if (stop !== undefined) {
+        return stop;
+      }
+      met.add(listed.id);
+    }
+    progress.page_done += 1;
   }
   if (answer.next !== null) {
-    Object.assign(progress, { page: answer.next, skipped: [] });
+    Object.assign(progress, { page: answer.next, page_done: 0 });
     return 'again';
   }
-  complete(progress);
-  return 'limit';
+  // The pass reached its end: the bookmark is the ID it ends at.
+  Object.assign(progress, { bookmark: progress.history_end, history_end: null, page: null, page_done: 0, complete: true });
+  return 'done';
 }
 
-// The pass reached its end: the bookmark is the ID it ends at.
-function complete(progress: Progress): void {
-  Object.assign(progress, { bookmark: progress.pass_end, pass: null, look_after: null, look_before: null, pass_end: null, page: null, skipped: [], complete: true });
-}
-
-// The messages listed that are not yet noticed, in this call or before, and
-// not looked at already, each once.
-async function newOnes(store: Store, account: string, listed: readonly Listed[], progress: Progress): Promise<Listed[]> {
-  const unique = new Map(listed.map((message) => [message.id, message]));
-  const unseen = await notNoticed(store, account, [...unique.keys()]);
-  const known = new Set([...progress.skipped, ...progress.noticed.map((message) => message.id)]);
-  return [...unique.values()].filter((message) => unseen.has(message.id) && !known.has(message.id));
-}
-
-// Asks for each message while the budget allows. Undefined when every one was
-// handled, null at the limit, or why it stopped.
-async function fetchEach(mailbox: Mailbox, messages: readonly Listed[], progress: Progress, budget: Budget): Promise<Stop | undefined> {
-  for (const listed of messages) {
+// One step of the look back: the slice under way is listed in one request.
+// If Gmail's answer has another page, the slice is too wide: its newer half is
+// kept and listed next, down to one second. Otherwise each message it names
+// that is not yet noticed or looked at is asked for; the slice is done only
+// when a listing finds nothing new. Then the next older slice, up to twice as
+// wide, is under way, and when the edge of the reach is passed the look back
+// is done.
+async function sliceStep(store: Store, mailbox: Mailbox, account: string, progress: Progress, budget: Budget): Promise<'again' | 'limit' | Stop> {
+  if (!budget.allows(1, 1)) {
+    return 'limit';
+  }
+  const before = Date.parse(progress.look_before!);
+  const lower = Date.parse(progress.look_lower!);
+  const after = Date.parse(progress.look_after!);
+  budget.asked();
+  const answer = await mailbox.ask({ call: 'list', after: Math.floor(lower / SECOND_MS) - 1, before: Math.ceil(before / SECOND_MS) + 1, page: null });
+  if (answer.kind !== 'list') {
+    return stopOf(answer);
+  }
+  if (answer.next !== null && before - lower > SECOND_MS) {
+    // Too wide: keep the newer half.
+    progress.look_lower = new Date(Math.ceil((lower + before) / 2 / SECOND_MS) * SECOND_MS).toISOString();
+    return 'again';
+  }
+  const unseen = await notNoticed(store, account, answer.messages.map((one) => one.id));
+  const known = new Set([...progress.look_skipped, ...progress.noticed.map((message) => message.id)]);
+  const fresh = answer.messages.filter((one, at, all) => unseen.has(one.id) && !known.has(one.id) && all.findIndex((other) => other.id === one.id) === at);
+  if (fresh.length === 0) {
+    // Nothing new: the slice is done, and the next older one is under way.
+    if (lower <= after) {
+      Object.assign(progress, { look_after: null, look_lower: null, look_before: null, look_skipped: [] });
+      return 'limit';
+    }
+    const width = Math.min(SLICE_MS, 2 * Math.max(SECOND_MS, before - lower));
+    Object.assign(progress, { look_before: new Date(lower).toISOString(), look_lower: new Date(Math.max(after, lower - width)).toISOString(), look_skipped: [] });
+    return 'again';
+  }
+  for (const listed of fresh) {
     if (!budget.allows(1, 0)) {
-      return null;
+      return 'limit';
     }
-    budget.asked();
-    const got = await mailbox.ask({ call: 'message', id: listed.id });
-    if (got.kind === 'gone') {
-      // Gone before it was fetched: not noticed, and it does not hold the pass back.
-      progress.skipped.push(listed.id);
-    } else if (got.kind === 'message') {
-      // Whether it is left out is read from every label Gmail returned; only
-      // then is the list cut down to what is kept as hints.
-      if (got.labels.some((label) => (NOT_NOTICED as readonly string[]).includes(label))) {
-        progress.skipped.push(listed.id);
-      } else {
-        progress.noticed.push({
-          id: got.id,
-          // The thread from the answer, or from the list or history entry that
-          // named the message, or the message's own ID.
-          thread: got.thread ?? listed.thread ?? got.id,
-          hints: got.labels.filter((label) => isProviderId(label, SOURCE_LIMITS.hint)).slice(0, SOURCE_LIMITS.hints),
-          happened_at: got.happened_at,
-        });
-      }
+    const stop = await fetchOne(mailbox, listed, progress, budget, progress.look_skipped);
+    if (stop !== undefined) {
+      return stop;
+    }
+  }
+  // Something new was found, so the slice is listed again before it is done.
+  return 'again';
+}
+
+// Asks for one message. Undefined when it was handled: noticed, or gone, or
+// left out, each of the last two added to `skipped` when one is given; or why
+// it stopped.
+async function fetchOne(mailbox: Mailbox, listed: Listed, progress: Progress, budget: Budget, skipped?: string[]): Promise<Stop | undefined> {
+  budget.asked();
+  const got = await mailbox.ask({ call: 'message', id: listed.id });
+  if (got.kind === 'gone') {
+    // Gone before it was fetched: not noticed, and it does not hold the pass back.
+    skipped?.push(listed.id);
+  } else if (got.kind === 'message') {
+    // Whether it is left out is read from every label Gmail returned; only
+    // then is the list cut down to what is kept as hints.
+    if (got.labels.some((label) => (NOT_NOTICED as readonly string[]).includes(label))) {
+      skipped?.push(listed.id);
     } else {
-      return stopOf(got);
+      progress.noticed.push({
+        id: got.id,
+        // The thread from the answer, or from the list or history entry that
+        // named the message, or the message's own ID.
+        thread: got.thread ?? listed.thread ?? got.id,
+        hints: got.labels.filter((label) => isProviderId(label, SOURCE_LIMITS.hint)).slice(0, SOURCE_LIMITS.hints),
+        happened_at: got.happened_at,
+      });
     }
-    if (progress.skipped.length > SKIPPED_AT_MOST) {
-      progress.skipped = progress.skipped.slice(-SKIPPED_AT_MOST);
-    }
+  } else {
+    return stopOf(got);
   }
   return undefined;
 }
@@ -404,16 +456,13 @@ function stopOf(answer: { kind: string; wait_seconds?: number | null }): Stop {
 // One landing for one account's check in this call: the messages it noticed,
 // its progress, its try, and the claim let go. It lands only while this check
 // still holds its claim and the mailbox is still at the version the renewal
-// read, so a result from before a sign-in again or a disconnect is never kept.
-// Every time in it is read here.
-async function land(store: Store, connections: Connections, account: string, claim: string, by: Who, progress: Progress, stop: Stop, guard: Write | null): Promise<Entry> {
+// read, or that the renewal's own write left, so a result from before a sign-in
+// again or a disconnect is never kept. Every time in it is read here.
+async function land(store: Store, connections: Connections, account: string, claim: string, by: Who, progress: Progress, stop: Stop, guard: Write): Promise<Entry> {
   const at = new Date();
   const result: EntryResult = stop === null ? 'checked' : stop.result;
-  const complete = stop === null && progress.complete;
-  const writes: Write[] = [stillTrue('SELECT 1 FROM sources_mail_checks WHERE account = ? AND claim = ?', [account, claim])];
-  if (guard !== null) {
-    writes.push(guard);
-  }
+  const complete = progress.complete;
+  const writes: Write[] = [stillTrue('SELECT 1 FROM sources_mail_checks WHERE account = ? AND claim = ?', [account, claim]), guard];
   for (const message of progress.noticed) {
     writes.push(
       noticeWrite({
@@ -436,7 +485,7 @@ async function land(store: Store, connections: Connections, account: string, cla
     );
   }
   writes.push({
-    sql: `UPDATE sources_mail_checks SET bookmark = ?, pass = ?, look_after = ?, look_before = ?, pass_end = ?, page = ?, skipped = ?,
+    sql: `UPDATE sources_mail_checks SET bookmark = ?, history_end = ?, page = ?, page_done = ?, look_after = ?, look_lower = ?, look_before = ?, look_skipped = ?,
       checked_at = CASE WHEN ? = 1 THEN MAX(COALESCE(checked_at, ''), ?) ELSE checked_at END,
       checked_by = CASE WHEN ? = 1 THEN ? ELSE checked_by END,
       tried_at = MAX(COALESCE(tried_at, ''), ?), tried = ?, tried_complete = ?, tried_by = ?,
@@ -444,12 +493,13 @@ async function land(store: Store, connections: Connections, account: string, cla
       WHERE account = ? AND claim = ?`,
     values: [
       progress.bookmark,
-      progress.pass,
-      progress.look_after,
-      progress.look_before,
-      progress.pass_end,
+      progress.history_end,
       progress.page,
-      JSON.stringify(progress.skipped),
+      progress.page_done,
+      progress.look_after,
+      progress.look_lower,
+      progress.look_before,
+      JSON.stringify(progress.look_skipped),
       complete ? 1 : 0,
       at.toISOString(),
       complete ? 1 : 0,
@@ -519,7 +569,8 @@ export async function checkMail(plain: Store, connections: Connections, options:
       try {
         entries.set(account.id, await checkOne(plain, connections, account.id, share, options.by, lookBackDays));
       } catch {
-        entries.set(account.id, entry(account.id, 'not_reachable'));
+        // A failure before anything could be recorded: not checked this time.
+        entries.set(account.id, entry(account.id, 'later'));
       }
     }
   }

@@ -67,6 +67,8 @@ export type PretendGmail = {
   send: Send;
   // Every request it was sent, in order.
   requests: SeenRequest[];
+  // The body of every answer it gave as Gmail would, in order.
+  answered: string[];
   // The mailbox of one pretend Google account, by its lasting ID. Made empty on first use.
   mailbox(account: string): PretendMailbox;
 };
@@ -223,18 +225,21 @@ function cut(value: unknown, fields: Fields | null): unknown {
 // The pretend Gmail. `behave` decides each answer: by default every request is
 // answered as Gmail would. `minimal` is what one message's `minimal` format
 // gives: 'seen', the default, the ID, labels, thread, date and a snippet, as
-// Gmail is seen to; or 'documented', the ID and labels only, which is all
-// Google's page promises. `fields` is 'honoured', the default, or 'ignored',
-// for a test that has Gmail send more than was asked for.
+// Gmail is seen to; 'documented', the ID and labels only, which is all
+// Google's page promises; or 'everything', the whole message, its subject,
+// sender and body included, for a test that puts a mail's words in the
+// program's hands. `fields` is 'honoured', the default, or 'ignored', for a
+// test that has Gmail send more than was asked for.
 export function pretendGmail(
   options: {
     behave?: (request: SeenRequest, url: URL) => GmailBehaviour | Promise<GmailBehaviour>;
-    minimal?: 'seen' | 'documented';
+    minimal?: 'seen' | 'documented' | 'everything';
     fields?: 'honoured' | 'ignored';
   } = {},
 ): PretendGmail {
   const mailboxes = new Map<string, PretendMailbox>();
   const requests: SeenRequest[] = [];
+  const answered: string[] = [];
   const behave = options.behave ?? (() => 'answer');
 
   function mailbox(account: string): PretendMailbox {
@@ -247,7 +252,7 @@ export function pretendGmail(
   }
 
   function messageOf(message: PretendMessage, format: string): Record<string, unknown> {
-    if (format === 'minimal') {
+    if (format === 'minimal' && options.minimal !== 'everything') {
       const promised = { id: message.id, labelIds: message.labels };
       if (options.minimal === 'documented') {
         return promised;
@@ -332,6 +337,7 @@ export function pretendGmail(
 
   return {
     requests,
+    answered,
     mailbox,
     async send(request) {
       const seen: SeenRequest = { method: request.method, url: request.url, authorization: request.headers.get('authorization'), redirect: request.redirect };
@@ -355,7 +361,9 @@ export function pretendGmail(
       if (answer instanceof Response) {
         return answer;
       }
-      return json(200, options.fields === 'ignored' ? answer : cut(answer, fieldsOf(url.searchParams.get('fields') ?? '')));
+      const body = options.fields === 'ignored' ? answer : cut(answer, fieldsOf(url.searchParams.get('fields') ?? ''));
+      answered.push(JSON.stringify(body));
+      return json(200, body);
     },
   };
 }

@@ -1108,8 +1108,8 @@ export const MAIL_TRIES = {
 // What to do about each of them. The advice is the screen's.
 export const MAIL_ADVICE = {
   needs_sign_in: 'Sign it in again.',
-  setup_refused: 'Check the client ID and client secret in your Google set-up, then sign it in again.',
-  unreadable: 'Sign it in again. A key that was changed or lost means every mailbox signs in again.',
+  setup_refused: 'Enter its Google set-up again: the client ID and client secret from your own Google project.',
+  unreadable: 'Enter its Google set-up again, as when it was first connected. A key that was changed or lost means every mailbox needs this.',
   not_reachable: 'The next check tries again.',
   refused_address: 'The next check tries again.',
   rate_limited: 'The next check tries again.',
@@ -1134,7 +1134,10 @@ function unfinishedTry(check) {
 
 function checkedWords(check) {
   const last = check?.last_mail_check ?? null;
-  return last === null ? 'mail not checked yet' : `mail last checked ${whenName(last.at)}`;
+  const words = last === null ? 'mail not checked yet' : `mail last checked ${whenName(last.at)}`;
+  // While a look back is under way: that it is, and how far back it has got.
+  const look = check?.look_back ?? null;
+  return look === null ? words : `${words}; still looking back, so far to ${whenName(look.reached)}`;
 }
 
 // The lines at the top of the Brief about mail: when each mailbox's mail was
@@ -1192,10 +1195,12 @@ export function mailCheckNotice(answer, labels) {
 // it holds a sign-in, and Sign in again when it has no working one, or when
 // its last try found its Google set-up refused or its sign-in would not open.
 export function accountLine(account, check) {
-  const signInAgain = account.state === 'connected' && ['setup_refused', 'unreadable'].includes(unfinishedTry(check)?.result);
+  // A set-up Google refused, or one this install cannot open, would fail the
+  // same way again: such a mailbox is offered its Google set-up to enter again.
+  const setupAgain = account.state === 'connected' && ['setup_refused', 'unreadable'].includes(unfinishedTry(check)?.result);
   const controls =
     {
-      connected: signInAgain ? ['sign_in_again', 'disconnect'] : ['disconnect'],
+      connected: setupAgain ? ['enter_setup', 'disconnect'] : ['disconnect'],
       'needs-sign-in': ['sign_in_again', 'disconnect'],
       disconnected: ['sign_in_again'],
     }[account.state] ?? [];
@@ -1307,7 +1312,9 @@ async function renderAccounts(params) {
                 showAnswer(answer);
               },
             })
-          : el('button', { type: 'button', class: 'button button-main', text: 'Sign in again', onclick: () => void startConnect({ account: account.id }, output) }),
+          : control === 'enter_setup'
+            ? setupForm(account.id, output)
+            : el('button', { type: 'button', class: 'button button-main', text: 'Sign in again', onclick: () => void startConnect({ account: account.id }, output) }),
       );
       return el(
         'li',
@@ -1322,6 +1329,28 @@ async function renderAccounts(params) {
       );
     }),
   );
+}
+
+// Entering a mailbox's Google set-up again: its client ID and client secret,
+// sent once with the mailbox's ID, and on to Google's page. The secret is
+// cleared from its field as soon as it is sent, and kept nowhere.
+function setupForm(accountId, output) {
+  const clientId = el('input', { name: 'client_id', type: 'text', autocomplete: 'off', spellcheck: 'false', maxlength: '200', required: true });
+  const secret = el('input', { name: 'client_secret', type: 'password', autocomplete: 'off', maxlength: '200', required: true });
+  const form = el(
+    'form',
+    { class: 'setup-again' },
+    el('label', {}, 'Client ID of your Google set-up ', clientId),
+    el('label', {}, 'Client secret of your Google set-up ', secret),
+    el('button', { type: 'submit', class: 'button button-main', text: 'Continue to Google' }),
+  );
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const started = startConnect({ account: accountId, client_id: clientId.value, client_secret: secret.value }, output);
+    secret.value = '';
+    await started;
+  };
+  return el('details', { class: 'setup-again' }, el('summary', { text: 'Enter the Google set-up again' }), form);
 }
 
 // The connect form. The secret is read once and sent once. Its field is

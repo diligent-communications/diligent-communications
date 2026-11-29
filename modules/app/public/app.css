@@ -473,12 +473,25 @@ h3 {
   overflow-wrap: anywhere;
 }
 
-[data-connect] label {
+/* A mailbox's Google set-up entered again, under its line. */
+details.setup-again {
+  flex-basis: 100%;
+}
+
+details.setup-again summary {
+  min-height: var(--base-size-44);
+  line-height: var(--base-size-44);
+  cursor: pointer;
+}
+
+[data-connect] label,
+form.setup-again label {
   display: block;
   margin-bottom: var(--base-size-12);
 }
 
-[data-connect] input {
+[data-connect] input,
+form.setup-again input {
   display: block;
   box-sizing: border-box;
   width: 100%;

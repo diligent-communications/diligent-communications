@@ -159,7 +159,7 @@ test('the notice comes before every control that opens Google\'s page, and says 
   assert.equal(view.includes('data-operation="account_connect_start"'), true);
   const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
   assert.equal(source.match(/call\('account_connect_start'/g)?.length, 1);
-  assert.equal(source.match(/startConnect\(/g)?.length, 3);
+  assert.equal(source.match(/startConnect\(/g)?.length, 4);
 });
 
 test('a mailbox line shows its state and offers only what fits it', () => {
@@ -195,16 +195,18 @@ test('a mailbox that cannot be checked says why on the Mailboxes screen, with th
   assert.equal(fine.tried, null);
   // Each of the three reasons a mailbox cannot be checked, shown as what it is.
   const shown = (result: string) => script.accountLine(connected, check({ at: later, result, complete: false, by: 'diligent' })).tried;
-  assert.match(shown('setup_refused')!, /^Last try .+: Google refused its Google set-up\. Check the client ID and client secret in your Google set-up, then sign it in again\.$/);
-  assert.match(shown('unreadable')!, /^Last try .+: this install's key cannot open its sign-in\. Sign it in again\./);
+  assert.match(shown('setup_refused')!, /^Last try .+: Google refused its Google set-up\. Enter its Google set-up again: the client ID and client secret from your own Google project\.$/);
+  assert.match(shown('unreadable')!, /^Last try .+: this install's key cannot open its sign-in\. Enter its Google set-up again, as when it was first connected\./);
   assert.match(shown('needs_sign_in')!, /^Last try .+: Google rejected its sign-in\. Sign it in again\.$/);
   assert.match(shown('domain_policy')!, /organisation does not let Diligent reach Gmail\. Ask the organisation's administrator/);
   assert.match(shown('checked')!, /^Last try .+: checked in part, with more to come\.$/);
-  // A mailbox whose set-up was refused, or whose sign-in will not open, is
-  // told to sign in again, and so is given Sign in again.
+  // A mailbox whose set-up was refused, or whose sign-in will not open, would
+  // fail the same way with its kept set-up: it is offered its Google set-up to
+  // enter again, and not Sign in again, which a mailbox needing sign-in keeps.
   const controlsAfter = (result: string) => script.accountLine(connected, check({ at: later, result, complete: false, by: 'diligent' })).controls;
-  assert.deepEqual(controlsAfter('setup_refused'), ['sign_in_again', 'disconnect']);
-  assert.deepEqual(controlsAfter('unreadable'), ['sign_in_again', 'disconnect']);
+  assert.deepEqual(controlsAfter('setup_refused'), ['enter_setup', 'disconnect']);
+  assert.deepEqual(controlsAfter('unreadable'), ['enter_setup', 'disconnect']);
+  assert.deepEqual(script.accountLine({ ...connected, state: 'needs-sign-in' }, check({ at: later, result: 'needs_sign_in', complete: false, by: 'diligent' })).controls, ['sign_in_again', 'disconnect']);
   for (const result of ['not_reachable', 'rate_limited', 'domain_policy', 'checked']) {
     assert.deepEqual(controlsAfter(result), ['disconnect'], result);
   }
@@ -212,6 +214,10 @@ test('a mailbox that cannot be checked says why on the Mailboxes screen, with th
   assert.deepEqual(script.accountLine(connected, check({ at, result: 'setup_refused', complete: false, by: 'you' }, { at: later, by: 'you' })).controls, ['disconnect']);
   // A try older than the last complete check is not shown.
   assert.equal(script.accountLine(connected, check({ at, result: 'not_reachable', complete: false, by: 'you' }, { at: later, by: 'you' })).tried, null);
+  // While a look back is under way, and only then, the line says so and how far back it has got.
+  const looking = { ...check({ at, result: 'checked', complete: true, by: 'you' }), look_back: { reached: '2026-11-18T09:15:00.000Z', reaches: '2026-10-21T09:15:00.000Z' } };
+  assert.match(script.accountLine(connected, looking).checked!, /^Mail last checked [^;]+; still looking back, so far to .+$/);
+  assert.doesNotMatch(fine.checked!, /looking back/);
   // Never checked, and a disconnected mailbox, which is not checked.
   assert.equal(script.accountLine(connected).checked, 'Mail not checked yet');
   assert.deepEqual([script.accountLine({ ...connected, state: 'disconnected' }, check(null)).checked, script.accountLine({ ...connected, state: 'disconnected' }).tried], [null, null]);
@@ -230,6 +236,8 @@ test('a mailbox that cannot be checked says why on the Mailboxes screen, with th
   assert.deepEqual(two.map((line) => line.kind), ['mail-try', 'mail']);
   assert.match(two[0]!.text, /^Work: mail last checked .+; last try .+: Gmail could not be reached$/);
   assert.equal(two[1]!.text, 'Home: mail not checked yet');
+  const still = script.mailLines(status([looking]), [connected]);
+  assert.match(still[0]!.text, /^Mail last checked [^;]+; still looking back, so far to .+$/);
   assert.deepEqual(script.mailLines({ result: 'unavailable' }, [connected]), []);
   assert.deepEqual(script.mailLines(status([]), []), []);
 });
@@ -301,6 +309,11 @@ test('the client secret is typed into a hidden field, cleared once sent, and kep
   const submitConnect = /async function submitConnect[\s\S]*?\n}/.exec(source)?.[0] ?? '';
   assert.match(submitConnect, /namedItem\('client_secret'\)\.value = ''/);
   assert.equal(/location|hash|drafts/.test(submitConnect), false);
+  // The set-up entered again for one mailbox: the same hidden field, cleared once sent.
+  const setupForm = /function setupForm[\s\S]*?\n}/.exec(source)?.[0] ?? '';
+  assert.match(setupForm, /name: 'client_secret', type: 'password', autocomplete: 'off'/);
+  assert.match(setupForm, /secret\.value = ''/);
+  assert.equal(/location|hash|drafts/.test(setupForm), false);
 });
 
 test('nothing an operation returns is written into the page as HTML', async () => {

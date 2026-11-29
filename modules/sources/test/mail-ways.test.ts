@@ -59,8 +59,12 @@ test('the person checks mail from the screen and the command line; an agent is r
     for (const entry of onScreen.entries as Entry[]) {
       assert.equal(entry.result, 'checked');
       noticed.set(entry.account, noticed.get(entry.account)! + entry.noticed);
-      if (entry.complete) {
-        done.add(entry.account);
+    }
+    // A mailbox is done when its later pass is and no look back is under way.
+    const status = await kept(person.call('sort_status'));
+    for (const one of status.accounts as (Status & { look_back: unknown })[]) {
+      if (one.last_mail_attempt?.complete === true && one.look_back === null) {
+        done.add(one.account);
       }
     }
   }

@@ -177,7 +177,9 @@ test('the schedule checks every connected account as diligent, with no activity 
     it.gmail.mailbox(second).add({ id: 'sch00003', at: hoursAgo(0.1) });
     const throwing: Connections = { ...it.connections, openMailbox: async (account) => (account === one ? Promise.reject(new Error('made to fail')) : it.connections.openMailbox(account)) };
     const mixed = await scheduledMailCheck(it.store, throwing, new Date('2026-11-29T10:20:00.000Z'));
-    assert.equal(mixed!.find((entry) => entry.account === one)!.result, 'not_reachable');
+    // Opening threw before any version was read: nothing is recorded for that
+    // try, and the mailbox was not checked this time.
+    assert.equal(mixed!.find((entry) => entry.account === one)!.result, 'later');
     assert.deepEqual([mixed!.find((entry) => entry.account === two)!.result, mixed!.find((entry) => entry.account === two)!.noticed], ['checked', 1]);
     const claim = (await it.database.prepare('SELECT claim FROM sources_mail_checks WHERE account = ?').bind(one).all<{ claim: string | null }>()).results[0]!;
     assert.equal(claim.claim, null, "the failed account's claim was let go");
@@ -185,7 +187,7 @@ test('the schedule checks every connected account as diligent, with no activity 
     it.gmail.mailbox(second).add({ id: 'sch00004', at: hoursAgo(0.1) });
     const failing = { ...it.store, landOne: async (write: { sql: string; values: unknown[] }) => (write.values.includes(one) ? Promise.reject(new Error('made to fail')) : it.store.landOne(write as never)) };
     const thrown = await scheduledMailCheck(failing as typeof it.store, it.connections, new Date('2026-11-29T10:25:00.000Z'));
-    assert.equal(thrown!.find((entry) => entry.account === one)!.result, 'not_reachable');
+    assert.equal(thrown!.find((entry) => entry.account === one)!.result, 'later');
     assert.deepEqual([thrown!.find((entry) => entry.account === two)!.result, thrown!.find((entry) => entry.account === two)!.noticed], ['checked', 1]);
   } finally {
     await it.close();
@@ -287,6 +289,9 @@ test('a result found before a sign-in again is never kept against the new one: a
   const answer = await checking;
   it.tokenBehaves(() => 'answer');
   assert.equal((answer.entries as Entry[])[0]!.result, 'later', 'the old failure is dropped: the mailbox was not checked this time');
+  // Its description says only what was found.
+  assert.match(answer.description, new RegExp(`${account}: it was not checked this time\.`));
+  assert.doesNotMatch(answer.description, /first|next time/);
   const row = (await it.database.prepare('SELECT tried, claim FROM sources_mail_checks WHERE account = ?').bind(account).all<{ tried: string | null; claim: string | null }>()).results[0]!;
   assert.deepEqual(row, { tried: null, claim: null }, 'nothing was recorded for that try, and its claim was let go');
   const status = (await it.run(you, 'sort_status')).accounts as { account: string; last_mail_attempt: unknown }[];
