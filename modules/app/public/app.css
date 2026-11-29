@@ -1154,11 +1154,13 @@ main > section:not(.brief) {
 }
 
 /* The grid's own controls: Group, Columns, Reset layout and those in the
-   Columns menu. A thumb keeps 44 by 44 px; with a mouse on a screen wider
-   than 600 px they are as small as the filter beside them (below). */
+   Columns menu, Restore standard layout among them. A thumb keeps 44 by 44
+   px; with a mouse on a screen wider than 600 px they are as small as the
+   filter beside them (below). */
 [data-grid-toolbar] .dg-toolbar select,
 [data-grid-toolbar] .dg-mini,
 [data-grid-toolbar] .dg-tab,
+[data-grid-toolbar] .tracker-clear,
 [data-grid-toolbar] .dg-menu > summary {
   box-sizing: border-box;
   min-width: var(--base-size-44);
@@ -1202,6 +1204,7 @@ main > section:not(.brief) {
   [data-grid-toolbar] .dg-toolbar select,
   [data-grid-toolbar] .dg-mini,
   [data-grid-toolbar] .dg-tab,
+  [data-grid-toolbar] .tracker-clear,
   [data-grid-toolbar] .dg-menu > summary {
     min-width: 0;
     min-height: var(--control-medium-size);

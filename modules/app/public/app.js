@@ -273,16 +273,27 @@ export function draftNote(draft, version) {
 // ---------------------------------------------------------------------------
 // Calling operations.
 
+// An answer that came back after the person signed out, in place of what the
+// install said. Whatever asked for it writes nothing on the screen.
+const SESSION_ENDED = Object.freeze({ result: 'session_ended', description: '' });
+
+function endedAnswer(answer) {
+  return answer === SESSION_ENDED;
+}
+
 async function call(operation, input = {}) {
+  const session = drawn.session;
   const sent = CHANGES.includes(operation) && input.request_id === undefined ? { ...input, request_id: crypto.randomUUID() } : input;
   const { path, init } = requestFor(operation, sent);
+  let answer;
   try {
     const response = await fetch(path, init);
-    return await response.json();
+    answer = await response.json();
   } catch {
     // The install did not answer as it should. Whether anything changed is not known.
-    return { result: 'unavailable', description: 'The install did not answer.' };
+    answer = { result: 'unavailable', description: 'The install did not answer.' };
   }
+  return session === drawn.session ? answer : SESSION_ENDED;
 }
 
 // Calls a change, and if the install did not answer, sends it once more with
@@ -348,6 +359,9 @@ function icon(name) {
 }
 
 function say(target, answer) {
+  if (endedAnswer(answer)) {
+    return;
+  }
   const words = [answer.description, ADVICE[answer.result]].filter(Boolean).join(' ');
   target.textContent = words;
   target.hidden = words === '';
@@ -373,6 +387,9 @@ function showNotice(text, undo) {
 }
 
 function showAnswer(answer) {
+  if (endedAnswer(answer)) {
+    return;
+  }
   showNotice([answer.description, ADVICE[answer.result]].filter(Boolean).join(' '));
 }
 
@@ -425,6 +442,19 @@ function forgetSession() {
   for (const selector of ['[data-kinds]', '[data-brief-tools]', '[data-panel]', '[data-brief-state]', '[data-retry]', '[data-notice]']) {
     document.querySelector(selector).hidden = true;
   }
+  // What every form showed, in Settings and on Mailboxes: a new agent's
+  // token, a result and its fields. And the views' own lines and the notice.
+  for (const output of document.querySelectorAll('output')) {
+    output.replaceChildren();
+  }
+  for (const selector of ['[data-brief-state]', '[data-held-state]', '[data-search-state]', '[data-accounts-state]', '[data-accounts-returned]', '[data-matter-state]', '[data-panel-state]', '[data-notice-text]']) {
+    const line = document.querySelector(selector);
+    line.textContent = '';
+    line.hidden = true;
+  }
+  const undo = document.querySelector('[data-notice-undo]');
+  undo.onclick = null;
+  undo.hidden = true;
 }
 
 // A view whose operation answered `not_signed_in` sends the person to sign in,
@@ -440,13 +470,20 @@ function readRoute() {
 }
 
 async function markDone(matter) {
+  const session = drawn.session;
   const answer = await change('matter_set_state', { matter: matter.id, to: 'done' });
+  if (endedAnswer(answer)) {
+    return;
+  }
   if (answer.result !== 'changed' && answer.result !== 'already_so') {
     showAnswer(answer);
     return;
   }
   rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
   await rerender();
+  if (session !== drawn.session) {
+    return;
+  }
   showNotice(`Done: ${matter.title}.`, undoFor(matter, answer, { to: 'done' }));
 }
 
@@ -482,6 +519,9 @@ function undoFor(matter, answer, made) {
   }
   return async () => {
     const back = await change('matter_set_state', { matter: matter.id, ...undoInput(matter, new Date()) });
+    if (endedAnswer(back)) {
+      return;
+    }
     if (back.result !== 'changed' && back.result !== 'already_so') {
       showAnswer(back);
     }
@@ -561,13 +601,20 @@ async function chooseMore(choice) {
     words = `Snoozed until ${whenName(until)}: ${matter.title}.`;
   }
   sheet.hidePopover();
+  const session = drawn.session;
   const answer = await change('matter_set_state', input);
+  if (endedAnswer(answer)) {
+    return;
+  }
   if (answer.result !== 'changed' && answer.result !== 'already_so') {
     showAnswer(answer);
     return;
   }
   rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
   await rerender();
+  if (session !== drawn.session) {
+    return;
+  }
   showNotice(words, undoFor(matter, answer, input));
 }
 
@@ -780,9 +827,12 @@ function fromList(href) {
 }
 
 // The cells of one row, as nodes. Each carries the matter's ID, so a tap on
-// the row finds the matter.
+// the row finds the matter. Done acts on the matter these words were made
+// from, kept with the row, so while a newer set of rows is on its way the
+// row on the screen and its Done always name the same matter.
 function rowNodes(words) {
   const controls = rowControls(words);
+  const record = view.matters.get(words.id);
   const list = fromList;
   const page = list(`#/matter/${words.id}`);
   const cell = (cls, ...children) => el('div', { class: `cell ${cls}`, 'data-row': words.id }, ...children);
@@ -801,7 +851,7 @@ function rowNodes(words) {
     done: [
       cell(
         'cell-done',
-        el('button', { type: 'button', class: 'button button-plain', 'aria-label': controls.done.label, onclick: () => void markDone(view.matters.get(words.id)) }, icon('done'), el('span', { text: controls.done.text })),
+        el('button', { type: 'button', class: 'button button-plain', 'aria-label': controls.done.label, onclick: () => void markDone(record) }, icon('done'), el('span', { text: controls.done.text })),
       ),
     ],
     source: [cell('cell-source', el('a', { class: 'button button-plain', href: list(controls.source.href), 'aria-label': controls.source.label, text: controls.source.text }))],
@@ -816,19 +866,31 @@ function gridRow(words) {
 // grid could not start: its script is missing, or it would not mount or draw,
 // or it gave no answer within GRID_START_LIMIT. Then it is taken down, and
 // only the plain list is shown.
+//
+// Each draw is fenced when it is queued, by the session and by its own
+// number. A draw that is no longer the latest when its turn comes, or when
+// its mount or draw answers, draws nothing more: the latest one, queued after
+// it, draws its rows instead, so a set of rows that was replaced is never
+// drawn. One whose session ended is taken down.
 function drawGrid(byKind) {
-  const next = grid.queue.then(() => drawGridNow(byKind));
+  const fence = { session: drawn.session, draw: grid.draws };
+  const next = grid.queue.then(() => drawGridNow(byKind, fence));
   grid.queue = next.catch(() => false);
   return next;
 }
 
-async function drawGridNow(byKind) {
+async function drawGridNow(byKind, fence) {
+  const ended = () => fence.session !== drawn.session;
+  const current = () => !ended() && fence.draw === grid.draws;
+  if (!current()) {
+    if (ended()) {
+      takeDownGrid(false);
+    }
+    return false;
+  }
   if (grid.broken || typeof window.DilliGrid?.create !== 'function') {
     return false;
   }
-  // A grid that was drawing when the person signed out is taken down.
-  const session = drawn.session;
-  const ended = () => session !== drawn.session;
   const mode = screenIs(NARROW) ? 'narrow' : 'wide';
   if (grid.instance !== null && grid.mode !== mode) {
     takeDownGrid(false);
@@ -865,6 +927,10 @@ async function drawGridNow(byKind) {
     grid.instance = made;
     grid.mode = mode;
   }
+  // A newer draw is queued: it draws its own rows into this grid.
+  if (!current()) {
+    return false;
+  }
   grid.rows = byKind;
   let drawnHere = false;
   try {
@@ -879,20 +945,21 @@ async function drawGridNow(byKind) {
   if (!drawnHere) {
     takeDownGrid(true);
   }
-  return drawnHere;
+  return drawnHere && current();
 }
 
 // The Brief drawn without the grid, when the grid could not start: each
 // matter as a link to its page, with Done, in its kind.
 function fallbackList(rows) {
-  return rows.map((words) =>
-    el(
+  return rows.map((words) => {
+    const record = view.matters.get(words.id);
+    return el(
       'li',
       { class: 'fallback-row' },
       el('a', { class: 'row-title', href: fromList(`#/matter/${words.id}`), text: words.title }),
-      el('button', { type: 'button', class: 'button button-plain', 'aria-label': rowControls(words).done.label, onclick: () => void markDone(view.matters.get(words.id)) }, icon('done'), el('span', { text: 'Done' })),
-    ),
-  );
+      el('button', { type: 'button', class: 'button button-plain', 'aria-label': rowControls(words).done.label, onclick: () => void markDone(record) }, icon('done'), el('span', { text: 'Done' })),
+    );
+  });
 }
 
 // `token` is the number of the draw this belongs to, as for a matter: an
@@ -1012,6 +1079,9 @@ async function renderFreshness(token) {
 
 async function stopRun(run) {
   const answer = await change('sort_stop', { run });
+  if (endedAnswer(answer)) {
+    return;
+  }
   if (answer.result === 'receipt') {
     showNotice(answer.receipt.complete ? 'The sort was stopped. Nothing was left to sort.' : 'The sort was stopped. What it had not sorted is still to sort.');
   } else {
@@ -1063,6 +1133,9 @@ async function renderHeld(token) {
           text: 'Send back to be sorted',
           onclick: async () => {
             const answer = await change('held_release', { message: message.id });
+            if (endedAnswer(answer)) {
+              return;
+            }
             if (answer.result === 'released') {
               showNotice('Sent back. It will be sorted again.');
             } else {
@@ -1210,6 +1283,9 @@ async function renderMatter(id, params, box, state, token) {
   // typed still in its control.
   async function save(field, value, typed) {
     const answer = await change('matter_edit', { matter: matter.id, version: matter.version, [field]: value });
+    if (endedAnswer(answer)) {
+      return;
+    }
     if (answer.result === 'changed_since') {
       showNotice('Someone changed this matter first. What you typed is kept.');
     } else if (answer.result !== 'changed' && answer.result !== 'already_so') {
@@ -1224,6 +1300,9 @@ async function renderMatter(id, params, box, state, token) {
 
   async function setState(to, until) {
     const answer = await change('matter_set_state', until === undefined ? { matter: matter.id, to } : { matter: matter.id, to, until });
+    if (endedAnswer(answer)) {
+      return;
+    }
     if (answer.result !== 'changed' && answer.result !== 'already_so') {
       showAnswer(answer);
       return;
@@ -1333,6 +1412,9 @@ async function renderMatter(id, params, box, state, token) {
                 text: 'Accept',
                 onclick: async () => {
                   const answer = await change('link_accept_person', { link: link.link });
+                  if (endedAnswer(answer)) {
+                    return;
+                  }
                   if (answer.result !== 'accepted' && answer.result !== 'already_so') showAnswer(answer);
                   await rerender();
                 },
@@ -1345,6 +1427,9 @@ async function renderMatter(id, params, box, state, token) {
             text: 'Remove',
             onclick: async () => {
               const answer = await change('link_remove_person', { link: link.link });
+              if (endedAnswer(answer)) {
+                return;
+              }
               if (answer.result !== 'removed' && answer.result !== 'already_so') {
                 showAnswer(answer);
               } else {
@@ -1379,6 +1464,9 @@ async function renderMatter(id, params, box, state, token) {
             return;
           }
           const answer = await change('link_move_message', { link: message.link, to: select.value });
+          if (endedAnswer(answer)) {
+            return;
+          }
           if (answer.result === 'moved') {
             showNotice(answer.description);
           } else {
@@ -1645,6 +1733,9 @@ export function googlePage(address, here) {
 // view, above every control that calls this.
 async function startConnect(input, output) {
   const answer = await call('account_connect_start', input);
+  if (endedAnswer(answer)) {
+    return;
+  }
   const page = answer.result === 'open_this' ? googlePage(answer.address, location.origin) : null;
   if (page !== null) {
     location.assign(page);
@@ -1685,9 +1776,15 @@ async function renderAccounts(params, token) {
     checkNow.disabled = true;
     try {
       // A check takes no request ID: one sent again is a new check.
+      const session = drawn.session;
       const answer = await call('mail_check', {});
+      if (endedAnswer(answer)) {
+        return;
+      }
       await rerender();
-      showNotice(mailCheckNotice(answer, labels));
+      if (session === drawn.session) {
+        showNotice(mailCheckNotice(answer, labels));
+      }
     } finally {
       checkNow.disabled = false;
     }
@@ -1703,9 +1800,15 @@ async function renderAccounts(params, token) {
               class: 'button',
               text: 'Disconnect',
               onclick: async () => {
+                const session = drawn.session;
                 const answer = await change('account_disconnect', { account: account.id });
+                if (endedAnswer(answer)) {
+                  return;
+                }
                 await rerender();
-                showAnswer(answer);
+                if (session === drawn.session) {
+                  showAnswer(answer);
+                }
               },
             })
           : control === 'enter_setup'
@@ -1766,6 +1869,9 @@ async function submitConnect(form) {
 // Settings: the forms of the first slice, each sending its form as one call.
 
 function show(output, answer) {
+  if (endedAnswer(answer)) {
+    return;
+  }
   const result = document.createElement('strong');
   result.textContent = answer.result;
   const description = document.createElement('p');
@@ -1799,12 +1905,21 @@ async function submit(form) {
     input.request_id = form.dataset.requestId;
   }
   const { path, init } = requestFor(form.dataset.operation, input);
-  let answer;
+  // An answer that comes back after the person signed out is let go: what
+  // it says, such as a new agent's token, never reaches the screen.
+  const session = drawn.session;
+  let answer = null;
   try {
     const response = await fetch(path, init);
     answer = await response.json();
   } catch {
     // The install did not answer as it should. Nothing is known to have changed.
+    answer = null;
+  }
+  if (session !== drawn.session) {
+    return;
+  }
+  if (answer === null) {
     show(output, { result: 'unavailable', description: 'The install did not answer.' });
     return;
   }
@@ -1816,11 +1931,12 @@ async function submit(form) {
       element.value = '';
     }
   }
-  show(output, answer);
-  // Once the person has signed out, nothing of the session stays on the screen.
+  // Once the person has signed out, nothing of the session stays on the
+  // screen, and the sign-out's own answer is all that is shown.
   if (answer.result === 'signed_out') {
     forgetSession();
   }
+  show(output, answer);
   // Once the person is signed in, the Brief is the next thing to see.
   if (answer.result === 'signed_in' || (answer.result === 'set' && form.querySelector('[name="code"]') !== null)) {
     view.agents = null;

@@ -37,10 +37,14 @@ after(async () => {
 // the component does, and draws each row it is given into its kind's table.
 // Its destroy leaves all of that where it is, so what takes it off the page
 // is the screen's own clearing. `mount` and `render` say what each answers.
-type Behaviour = { mount(): unknown; render(): unknown };
+// A row is drawn with its matter's cell and its Done. It draws the rows when
+// it is handed them, or, with `late`, only when `render` calls `paint`.
+// `drawn` keeps the titles of the rows each render was handed.
+type Behaviour = { mount(): unknown; render(paint: () => void): unknown; late?: boolean };
+type Row = { nodes: { matter: PageNode[]; done: PageNode[] } };
 
 function stubGrid(behaviour: Behaviour) {
-  const made = { created: 0, destroyed: 0, rendered: 0 };
+  const made = { created: 0, destroyed: 0, rendered: 0, drawn: [] as string[][] };
   const component = {
     create(document: PageNode & { createElement(tag: string): PageNode }) {
       made.created += 1;
@@ -57,19 +61,25 @@ function stubGrid(behaviour: Behaviour) {
           document.querySelector('[data-grid-toolbar]')!.append(control);
           return behaviour.mount();
         },
-        render(rows: Record<string, { nodes: { matter: PageNode[] } }[]>) {
+        render(rows: Record<string, Row[]>) {
           made.rendered += 1;
-          for (const [kind, list] of Object.entries(rows)) {
-            document.querySelector(`[data-grid-host="${kind}"] .stub-table`)?.replaceChildren(
-              ...list.map((row) => {
-                const line = document.createElement('div');
-                line.setAttribute('class', 'stub-row');
-                line.append(...row.nodes.matter);
-                return line;
-              }),
-            );
+          made.drawn.push(Object.values(rows).flatMap((list) => list.map((row) => row.nodes.matter[0]!.querySelector('.row-title')!.textContent)));
+          const paint = (): void => {
+            for (const [kind, list] of Object.entries(rows)) {
+              document.querySelector(`[data-grid-host="${kind}"] .stub-table`)?.replaceChildren(
+                ...list.map((row) => {
+                  const line = document.createElement('div');
+                  line.setAttribute('class', 'stub-row');
+                  line.append(...row.nodes.matter, ...row.nodes.done);
+                  return line;
+                }),
+              );
+            }
+          };
+          if (behaviour.late !== true) {
+            paint();
           }
-          return behaviour.render();
+          return behaviour.render(paint);
         },
         destroy() {
           made.destroyed += 1;
@@ -84,16 +94,19 @@ const WORKS: Behaviour = { mount: () => Promise.resolve(true), render: () => Pro
 
 // Opens the page at `hash` on a wide screen (1000 px and wider) or a phone,
 // with the stand-in grid or with none, runs `body`, and closes the page.
-async function withPage(hash: string, options: { wide: boolean; grid?: ReturnType<typeof stubGrid> }, body: (page: StandInPage) => Promise<void>): Promise<void> {
+// A test that signs out gives an install of its own, as `on`, so the others
+// keep their session.
+async function withPage(hash: string, options: { wide: boolean; grid?: ReturnType<typeof stubGrid>; on?: BriefInstall }, body: (page: StandInPage) => Promise<void>): Promise<void> {
+  const on = options.on ?? it;
   const page = await openPage({
     html,
     script,
     hash,
-    origin: it.install.origin,
+    origin: on.install.origin,
     headers: () => ({
-      origin: it.install.origin,
+      origin: on.install.origin,
       'sec-fetch-site': 'same-origin',
-      cookie: Array.from(it.onScreen.cookies, ([name, value]) => `${name}=${value}`).join('; '),
+      cookie: Array.from(on.onScreen.cookies, ([name, value]) => `${name}=${value}`).join('; '),
     }),
     media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
     window: options.grid === undefined ? {} : { DilliGrid: options.grid.component },
@@ -305,6 +318,147 @@ for (const [label, setUp] of [
   });
 }
 
+// A gate a test opens when it chooses.
+function gate(): { shut: Promise<void>; open(): void } {
+  let open!: () => void;
+  const shut = new Promise<void>((resolve) => (open = resolve));
+  return { shut, open };
+}
+
+// A grid whose first draw is at once, and whose later draws each wait for
+// the gate `held.now` holds when the draw is asked for, before they draw and
+// answer.
+function heldGrid(held: { now: { shut: Promise<void> } }) {
+  let calls = 0;
+  return stubGrid({
+    late: true,
+    mount: () => Promise.resolve(true),
+    render: (paint) => {
+      calls += 1;
+      if (calls === 1) {
+        paint();
+        return Promise.resolve(true);
+      }
+      return held.now.shut.then(() => {
+        paint();
+        return true;
+      });
+    },
+  });
+}
+
+const stubTitles = (page: StandInPage): string[] => page.document.querySelectorAll('.stub-row .row-title').map((title) => title.textContent);
+
+test('a newer set of rows replaces one still on its way: a set replaced before its turn is never drawn, and each Done on the screen acts on the matter its row shows', async () => {
+  const deposit = it.brief.matters.deposit!;
+  const first = gate();
+  const held = { now: first };
+  const grid = heldGrid(held);
+  await withPage('#/', { wide: true, grid }, async (page) => {
+    await page.until(() => stubTitles(page).length > 0, 'the first rows');
+    const filter = q(page, '[data-filter]');
+    // One draw is under way, and two more are asked for behind it.
+    filter.value = 'Pellworth';
+    await filter.fire('input');
+    await page.until(() => grid.made.rendered === 2, 'the second draw under way');
+    filter.value = 'Water';
+    await filter.fire('input');
+    filter.value = 'Deposit';
+    await filter.fire('input');
+    first.open();
+    await page.idle();
+    assert.deepEqual(
+      grid.made.drawn.slice(1).map((titles) => titles.join()),
+      ['Pellworth Lumber invoice 2093', 'Deposit for the Halvik porch'],
+      'the rows for "Water" were replaced before their turn and never drawn',
+    );
+    assert.deepEqual(stubTitles(page), ['Deposit for the Halvik porch']);
+
+    // Every row again. Then the Brief is loaded again without that matter,
+    // and while its rows are on their way the screen still shows the row:
+    // its Done acts on the matter that row shows.
+    filter.value = '';
+    await filter.fire('input');
+    await page.until(() => stubTitles(page).length > 1, 'every row drawn');
+    await page.idle();
+    const second = gate();
+    held.now = second;
+    await it.atCommandLine.call('matter_set_state', { matter: deposit, to: 'waiting' });
+    const before = grid.made.rendered;
+    page.go('#/?again=1');
+    await page.until(() => grid.made.rendered > before, 'the Brief loaded again, its rows on their way');
+    assert.equal(grid.made.drawn.at(-1)!.includes('Deposit for the Halvik porch'), false, 'the rows on their way do not hold it');
+    const row = page.document.querySelectorAll('.stub-row').find((one) => one.querySelector('.row-title')!.textContent === 'Deposit for the Halvik porch');
+    assert.ok(row !== undefined, 'the row on the screen is the one drawn before');
+    await row.querySelector('button')!.fire('click');
+    second.open();
+    await page.until(() => q(page, '[data-notice-text]').textContent === 'Done: Deposit for the Halvik porch.', 'the notice for the row clicked');
+    assert.equal((await matterNow(deposit)).state, 'done');
+    await page.idle();
+  });
+  await it.atCommandLine.call('matter_set_state', { matter: deposit, to: 'open' });
+});
+
+test('signing out while one grid draw is under way and another is queued leaves no grid and no row: the queued draw never mounts or draws', async () => {
+  const own = await startBriefInstall();
+  try {
+    const first = gate();
+    const grid = heldGrid({ now: first });
+    await withPage('#/', { wide: true, grid, on: own }, async (page) => {
+      await page.until(() => stubTitles(page).length > 0, 'the first rows');
+      const filter = q(page, '[data-filter]');
+      filter.value = 'Pellworth';
+      await filter.fire('input');
+      await page.until(() => grid.made.rendered === 2, 'a draw under way');
+      filter.value = 'Water';
+      await filter.fire('input');
+      const form = q(page, 'form[data-operation="sign_out"]');
+      await form.fire('submit');
+      await page.until(() => form.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out answered');
+      first.open();
+      await page.idle();
+      gridGone(page);
+      assert.equal(page.document.querySelectorAll('.stub-row').length, 0, 'no row of the grid');
+      assert.deepEqual([grid.made.created, grid.made.rendered, grid.made.destroyed], [1, 2, 1], 'the queued draw made no grid and drew nothing');
+    });
+  } finally {
+    await own.close();
+  }
+});
+
+test("an answer still on its way when the person signs out writes nothing: a new agent's token from Settings, and Done", async () => {
+  const own = await startBriefInstall();
+  try {
+    await withPage('#/', { wide: true, on: own }, async (page) => {
+      await page.until(() => page.document.querySelectorAll('.fallback-row').length > 0, 'the Brief');
+      // Done on a row, and its answer is held.
+      const done = page.hold('matter_set_state');
+      await page.document.querySelector('.fallback-row button')!.fire('click');
+      await done.reached;
+      // A new agent, and its answer is held.
+      const made = page.hold('agent_create');
+      const agent = q(page, 'form[data-operation="agent_create"]');
+      agent.querySelector('input[name="name"]')!.value = 'late-agent';
+      await agent.fire('submit');
+      await made.reached;
+
+      const form = q(page, 'form[data-operation="sign_out"]');
+      await form.fire('submit');
+      await page.until(() => form.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out answered');
+      done.release();
+      made.release();
+      await page.idle();
+      assert.equal(agent.querySelector('output')!.children.length, 0, "the new agent's answer, with its token, is not shown");
+      assert.equal(page.document.textContent.includes('"token"'), false, 'no token anywhere on the page');
+      assert.equal(q(page, '[data-notice]').hidden, true, 'no notice for Done');
+      assert.equal(q(page, '[data-notice-text]').textContent, '');
+      assert.equal(page.document.querySelectorAll('.fallback-row').length, 0);
+    });
+  } finally {
+    await own.close();
+  }
+});
+
 // This test signs the person out, so it is the last.
 test('signing out takes everything of the session off the screen: the counts, the grid and its rows, the details, the filter; an answer still on its way is let go; and the Brief shows nothing while it asks again', async () => {
   const grid = stubGrid(WORKS);
@@ -312,6 +466,13 @@ test('signing out takes everything of the session off the screen: the counts, th
   await withPage('#/', { wide: true, grid }, async (page) => {
     const panel = q(page, '[data-panel-matter]');
     await page.until(() => page.document.querySelectorAll('.stub-row').length > 0, 'the rows drawn in the grid');
+    // A new agent is made in Settings: its answer shows its token.
+    const agent = q(page, 'form[data-operation="agent_create"]');
+    agent.querySelector('input[name="name"]')!.value = 'shown-agent';
+    await agent.fire('submit');
+    await page.until(() => agent.querySelector('output')!.textContent.includes('created'), "the new agent's answer");
+    const token = (JSON.parse(agent.querySelector('output pre')!.textContent) as { token: string }).token;
+    assert.ok(token.length > 10 && page.document.textContent.includes(token), 'the token is on the screen');
     page.go(`#/matter/${first}`);
     await page.until(() => panel.getAttribute('data-shows') === first, 'the matter beside the grid');
     assert.notEqual(q(page, '[data-nav-count="brief"]').textContent, '');
@@ -341,6 +502,9 @@ test('signing out takes everything of the session off the screen: the counts, th
       assert.equal(q(page, '[data-freshness]').children.length, 0, `${when}: no freshness line`);
       assert.equal(q(page, '[data-kinds]').hidden, true, `${when}: the kinds are hidden`);
       assert.equal(q(page, '[data-filter]').value, '', `${when}: the filter is empty`);
+      assert.equal(page.document.textContent.includes(token), false, `${when}: the new agent's token is gone`);
+      const shown = page.document.querySelectorAll('output').filter((output) => output.children.length > 0);
+      assert.ok(shown.every((output) => output === form.querySelector('output')), `${when}: no form shows an answer but the sign-out's own`);
     };
     nothingShown('after signing out');
     assert.equal(grid.made.destroyed, grid.made.created, 'the grid was destroyed');

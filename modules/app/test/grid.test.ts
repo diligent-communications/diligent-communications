@@ -308,15 +308,99 @@ test('the HTML of this part holds no script, style or handler of its own: every 
       assert.match(tag, /^<script(?:\s+(?:defer|type="module"|src="\/[^"/][^"]*"))+><\/script>$/, `${name}: ${tag}`);
       assert.match(tag, /\ssrc="/, `${name}: ${tag} has a src`);
     }
-    assert.equal(/<style\b/i.test(page), false, `${name} holds a style element`);
-    assert.equal(/<[a-z][^>]*\sstyle\s*=/i.test(page), false, `${name} holds a style attribute`);
-    assert.equal(/<[a-z][^>]*\son[a-z]+\s*=/i.test(page), false, `${name} holds a handler such as onclick`);
+    assert.deepEqual(inlineRules(page), [], `${name} holds a style element, a style attribute or a handler`);
     assert.equal(/javascript:/i.test(page), false, `${name} holds a javascript: address`);
   }
 });
 
+// Every start tag of an HTML text, read whole: a `>` inside a quoted
+// attribute value does not end the tag. Each tag with its attributes' names.
+// A tag or a quoted value left open fails at once.
+function startTags(html: string): { tag: string; attributes: string[] }[] {
+  const tags: { tag: string; attributes: string[] }[] = [];
+  let at = 0;
+  while (at < html.length) {
+    const open = html.indexOf('<', at);
+    if (open < 0) {
+      break;
+    }
+    const name = /^<([a-zA-Z][a-zA-Z0-9-]*)/.exec(html.slice(open, open + 64));
+    if (name === null) {
+      // An end tag, a doctype or a stray `<`: on to the next one.
+      at = open + 1;
+      continue;
+    }
+    const attributes: string[] = [];
+    let i = open + name[0].length;
+    while (true) {
+      while (i < html.length && /\s/.test(html[i]!)) {
+        i += 1;
+      }
+      if (i >= html.length) {
+        throw new Error(`A start tag is left open: <${name[1]}`);
+      }
+      if (html[i] === '>' || html.startsWith('/>', i)) {
+        i += html[i] === '>' ? 1 : 2;
+        break;
+      }
+      const attribute = /^[^\s=>/"']+/.exec(html.slice(i, i + 256));
+      if (attribute === null) {
+        throw new Error(`The start tag <${name[1]} cannot be read at ${i}.`);
+      }
+      attributes.push(attribute[0].toLowerCase());
+      i += attribute[0].length;
+      while (i < html.length && /\s/.test(html[i]!)) {
+        i += 1;
+      }
+      if (html[i] !== '=') {
+        continue;
+      }
+      i += 1;
+      while (i < html.length && /\s/.test(html[i]!)) {
+        i += 1;
+      }
+      const quote = html[i];
+      if (quote === '"' || quote === "'") {
+        const close = html.indexOf(quote, i + 1);
+        if (close < 0) {
+          throw new Error(`A quoted value is left open in <${name[1]}`);
+        }
+        i = close + 1;
+      } else {
+        while (i < html.length && !/[\s>]/.test(html[i]!)) {
+          i += 1;
+        }
+      }
+    }
+    tags.push({ tag: name[1]!.toLowerCase(), attributes });
+    at = i;
+  }
+  return tags;
+}
+
+// What of a page's own HTML would run or style it from inside the page: a
+// style element, a style attribute, or a handler such as onclick.
+function inlineRules(html: string): string[] {
+  return startTags(html).flatMap(({ tag, attributes }) => [
+    ...(tag === 'style' ? ['<style>'] : []),
+    ...attributes.filter((name) => name === 'style' || name.startsWith('on')).map((name) => `<${tag} ${name}>`),
+  ]);
+}
+
+test('the check for inline style and handlers reads each start tag whole, past a > inside a quoted value', () => {
+  assert.deepEqual(inlineRules('<div title="a > b">x</div>'), []);
+  assert.deepEqual(inlineRules('<div title="a > b" onclick="x">x</div>'), ['<div onclick>']);
+  assert.deepEqual(inlineRules('<div title="a > b" style="color:red">x</div>'), ['<div style>']);
+  assert.deepEqual(inlineRules("<div title='a > b' ONMOUSEOVER=x>x</div>"), ['<div onmouseover>']);
+  assert.deepEqual(inlineRules('<p>a</p><style>p{}</style>'), ['<style>']);
+  assert.deepEqual(inlineRules('<input data-on="x" name="online">'), []);
+  assert.throws(() => inlineRules('<div title="a > b'), /left open/);
+  assert.throws(() => inlineRules('<div title="x"'), /left open/);
+});
+
 // The rules of a stylesheet, each with the media query it sits in ('' for
-// none) and its declarations. Only plain rules and @media blocks are read.
+// none) and its declarations. Only plain rules and @media blocks are read. A
+// block or a comment left open fails at once, never reading past the end.
 function cssRules(text: string): { media: string; selectors: string[]; declarations: Map<string, string> }[] {
   const rules: { media: string; selectors: string[]; declarations: Map<string, string> }[] = [];
   const walk = (body: string, media: string): void => {
@@ -329,6 +413,9 @@ function cssRules(text: string): { media: string; selectors: string[]; declarati
       let depth = 1;
       let end = open + 1;
       while (depth > 0) {
+        if (end >= body.length) {
+          throw new Error(`A block of the stylesheet is left open: ${body.slice(at, open).trim()} {`);
+        }
         depth += body[end] === '{' ? 1 : body[end] === '}' ? -1 : 0;
         end += 1;
       }
@@ -350,11 +437,28 @@ function cssRules(text: string): { media: string; selectors: string[]; declarati
       at = end;
     }
   };
-  walk(text.replace(/\/\*[\s\S]*?\*\//g, ''), '');
+  const plain = text.replace(/\/\*[\s\S]*?\*\//g, '');
+  if (plain.includes('/*')) {
+    throw new Error('A comment of the stylesheet is left open.');
+  }
+  walk(plain, '');
   return rules;
 }
 
-test("the grid's own controls take a thumb's tap of at least 44 by 44 px: Group, Columns, Reset layout, and each row of the Columns menu", () => {
+test('the stylesheet reader fails at once on a block or a comment left open, and reads rules in @media', () => {
+  assert.throws(() => cssRules('a { color: red;'), /left open: a \{/);
+  assert.throws(() => cssRules('@media (max-width: 600px) { a { color: red; }'), /left open/);
+  assert.throws(() => cssRules('a { color: red; } /* never closed'), /comment .* left open/);
+  assert.deepEqual(
+    cssRules('/* a note */ a, b { min-height: 1px; } @media (x) { c { width: 2px; } }').map((rule) => [rule.media, rule.selectors, [...rule.declarations]]),
+    [
+      ['', ['a', 'b'], [['min-height', '1px']]],
+      ['(x)', ['c'], [['width', '2px']]],
+    ],
+  );
+});
+
+test("the grid's own controls take a thumb's tap of at least 44 by 44 px: Group, Columns, Reset layout, each row of the Columns menu and its Restore standard layout", async () => {
   const MOUSE = '(min-width: 601px) and (pointer: fine)';
   const FULL = 'var(--base-size-44)';
   const rules = cssRules(css);
@@ -367,7 +471,12 @@ test("the grid's own controls take a thumb's tap of at least 44 by 44 px: Group,
     ':root[data-dilli-grid="on"] [data-grid-toolbar] .dg-menu-panel input[type="checkbox"]',
     '[data-grid-toolbar] .dg-col-row select',
     '[data-grid-toolbar] .dg-col-row input[type="number"]',
+    '[data-grid-toolbar] .tracker-clear',
   ];
+  // Restore standard layout is the component's own button in that menu, by
+  // that class.
+  const component = await readFile(path.join(publicFolder, 'grid', 'dilli-grid.browser.js'), 'utf8');
+  assert.ok(component.includes("var reset = el('button', 'Restore standard layout', 'tracker-clear');"));
   for (const control of controls) {
     // On every screen, a rule gives it 44 px each way.
     const everywhere = rules.filter((rule) => rule.media === '' && rule.selectors.includes(control));

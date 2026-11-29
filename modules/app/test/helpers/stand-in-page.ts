@@ -305,7 +305,9 @@ export type StandInPage = {
   // Makes the answer to the script's next call of `operation` wait. `reached`
   // settles when that answer has arrived and is waiting. If no such call is
   // answered within `within` milliseconds, 60 seconds unless given, `reached`
-  // fails, saying what it waited for, and nothing is held any more.
+  // fails, saying what it waited for, and nothing is held any more. Several
+  // operations may be held at once; a second hold of one operation replaces
+  // the first.
   hold(operation: string, within?: number): { reached: Promise<void>; release(): void };
   // What the script threw outside any call the test made, such as a redraw that failed.
   failures: unknown[];
@@ -408,7 +410,8 @@ export async function openPage(options: {
     ...options.window,
   };
 
-  let waiting: { operation: string; arrive(): void; gate: Promise<void> } | undefined;
+  // The holds still waiting for their call: one for each operation at most.
+  let waiting: { operation: string; arrive(): void; gate: Promise<void> }[] = [];
   // A fetch of its own, listed in host's routes test: while the page is open,
   // the page's fetch stands in for the runtime's, so the runtime's is kept
   // here, and every request is sent with redirects not followed.
@@ -452,9 +455,9 @@ export async function openPage(options: {
     if (typeof target !== 'string' || !target.startsWith('/')) {
       return response;
     }
-    const mine = waiting;
-    if (mine !== undefined && target.endsWith(`/${mine.operation}`)) {
-      waiting = undefined;
+    const mine = waiting.find((one) => target.endsWith(`/${one.operation}`));
+    if (mine !== undefined) {
+      waiting = waiting.filter((one) => one !== mine);
       mine.arrive();
       await mine.gate;
     }
@@ -533,14 +536,12 @@ export async function openPage(options: {
       const arrived = new Promise<void>((resolve) => (arrive = resolve));
       const gate = new Promise<void>((resolve) => (release = resolve));
       const mine = { operation, arrive, gate };
-      waiting = mine;
+      waiting = [...waiting.filter((one) => one.operation !== operation), mine];
       // The wait has a deadline. When it passes, the hold is taken away, so a
       // later call is not held by a wait that has already failed.
       const reached = new Promise<void>((resolve, reject) => {
         const deadline = realSetTimeout(() => {
-          if (waiting === mine) {
-            waiting = undefined;
-          }
+          waiting = waiting.filter((one) => one !== mine);
           reject(new Error(`The stand-in page waited ${within} milliseconds for the answer to ${operation}.`));
         }, within);
         void arrived.then(() => {
