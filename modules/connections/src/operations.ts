@@ -11,7 +11,7 @@ export const connectionsOperations: readonly Operation[] = [
     name: 'account_connect_start',
     part: 'connections',
     meaning:
-      "Begin connecting a Gmail mailbox, or signing one in again. Returns an address of Google's own permission page, which asks to read mail only, to open in a browser.",
+      "Begin connecting a Gmail mailbox, or signing one in again. Returns an address of Google's own permission page to open in a browser. It asks which account this is and its address, and to read its mail.",
     level: 'you',
     // It keeps a one-time value. It takes no request ID, because its answer
     // carries that value and its input a secret, and a kept answer would hold
@@ -77,5 +77,8 @@ export const connectionsOperations: readonly Operation[] = [
       disconnected: "The mailbox's sign-in was erased. The account stays, disconnected.",
       unknown_account: 'No account has that ID.',
     },
+    // The account, with its address, is in the first answer only: the kept
+    // answer and a repeat leave it out, so no kept answer holds an address.
+    shown_once: ['account'],
   },
 ];

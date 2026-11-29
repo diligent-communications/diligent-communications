@@ -39,7 +39,7 @@ type ScreenScript = {
   settleDraft(drafts: Map<string, { value: string; version: number }>, key: string, sent: string, version: number): void;
   RETURN_PATH: string;
   RETURNED_LINES: Record<string, string>;
-  accountLine(account: Record<string, unknown>): { title: string; state: string; since: string; controls: string[] };
+  accountLine(account: Record<string, unknown>): { title: string; address: string; state: string; since: string; controls: string[] };
   returnedLine(name: string): string | null;
   googlePage(address: string, here: string): string | null;
 };
@@ -145,7 +145,7 @@ test('the notice comes before every control that opens Google\'s page, and says 
   const says = Object.fromEntries(Array.from(view.matchAll(/<li data-says="([a-z]+)">([^<]+)<\/li>/g), ([, key, text]) => [key!, text!]));
   assert.deepEqual(Object.keys(says), ['own', 'asks', 'keeps', 'agent', 'disconnect']);
   assert.match(says.own!, /Google set-up is your own/);
-  assert.match(says.asks!, /which account this is and to read its mail, and for nothing that changes anything/);
+  assert.match(says.asks!, /which account this is and its address, and to read its mail, and for nothing that changes anything/);
   assert.match(says.keeps!, /no copy of a mail.*a summary, a short quote and a link/);
   assert.match(says.agent!, /handed a mail's words when the handover level is full/);
   assert.match(says.disconnect!, /Disconnect/);
@@ -163,8 +163,9 @@ test('a mailbox line shows its state and offers only what fits it', () => {
   assert.deepEqual(script.accountLine({ id: 'a1', label: 'Work', state: 'connected', state_at: at }).controls, ['disconnect']);
   assert.deepEqual(script.accountLine({ id: 'a1', label: 'Work', state: 'needs-sign-in', state_at: at }).controls, ['sign_in_again', 'disconnect']);
   assert.deepEqual(script.accountLine({ id: 'a1', label: 'Work', state: 'disconnected', state_at: at }).controls, ['sign_in_again']);
-  const line = script.accountLine({ id: 'a1', label: 'Work', state: 'needs-sign-in', state_at: at });
+  const line = script.accountLine({ id: 'a1', label: 'Work', address: 'office@harbour-joinery.example', state: 'needs-sign-in', state_at: at });
   assert.equal(line.title, 'Work');
+  assert.equal(line.address, 'office@harbour-joinery.example');
   assert.equal(line.state, 'Needs sign-in');
   assert.deepEqual(script.accountLine({ id: 'a1', label: 'Work', state: 'odd', state_at: at }).controls, []);
 });

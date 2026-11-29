@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { isAccountState } from '../../../contracts/account.ts';
+import { isAccountAddress, isAccountState } from '../../../contracts/account.ts';
 import type { Account, AccountState } from '../../../contracts/account.ts';
 import type { Outcome, Work, Write } from '../../../contracts/operation.ts';
 import { stillTrue } from '../../store/src/store.ts';
@@ -7,10 +7,11 @@ import type { Store, Tables } from '../../store/src/store.ts';
 import type { Google } from './google.ts';
 import { randomValue, seal, sha256, unseal } from './seal.ts';
 
-// What Diligent asks Google for: which account this is, and to read its mail.
-// Nothing that changes anything.
+// What Diligent asks Google for: which account this is and its address, and
+// to read its mail. Nothing that changes anything. Google's OpenID Connect page
+// says a request that begins with `openid` also asks for `profile`, `email` or both.
 export const GMAIL_READ = 'https://www.googleapis.com/auth/gmail.readonly';
-export const SCOPES = ['openid', GMAIL_READ] as const;
+export const SCOPES = ['openid', 'email', GMAIL_READ] as const;
 
 // How long a one-time value works, in minutes (a proposal).
 export const ONE_TIME_MINUTES = 10;
@@ -38,6 +39,7 @@ export const connectionsTables: Tables = {
       id TEXT PRIMARY KEY,
       provider_id TEXT NOT NULL UNIQUE,
       label TEXT NOT NULL CHECK (length(label) BETWEEN 1 AND 60),
+      address TEXT NOT NULL CHECK (length(address) BETWEEN 3 AND 254),
       state TEXT NOT NULL CHECK (state IN ('connected', 'needs-sign-in', 'disconnected')),
       state_at TEXT NOT NULL,
       setup TEXT NOT NULL CHECK (setup GLOB 'v1.*.*'),
@@ -52,6 +54,7 @@ export const connectionsTables: Tables = {
       account TEXT,
       label TEXT CHECK (label IS NULL OR length(label) BETWEEN 1 AND 60),
       return_to TEXT NOT NULL,
+      nonce TEXT NOT NULL,
       sealed TEXT NOT NULL CHECK (sealed GLOB 'v1.*.*')
     ) STRICT`,
   ],
@@ -61,6 +64,7 @@ type AccountRow = {
   id: string;
   provider_id: string;
   label: string;
+  address: string;
   state: AccountState;
   state_at: string;
   setup: string;
@@ -68,7 +72,7 @@ type AccountRow = {
   version: number;
 };
 
-type PendingRow = { fingerprint: string; account: string | null; label: string | null; return_to: string; sealed: string };
+type PendingRow = { fingerprint: string; account: string | null; label: string | null; return_to: string; nonce: string; sealed: string };
 
 type Setup = { client_id: string; client_secret: string };
 
@@ -90,10 +94,10 @@ export type Connections = {
   signIn(account: string, now?: Date): Promise<SignIn>;
 };
 
-const ACCOUNT_COLUMNS = 'id, provider_id, label, state, state_at, setup, sign_in, version';
+const ACCOUNT_COLUMNS = 'id, provider_id, label, address, state, state_at, setup, sign_in, version';
 
-function accountOf(row: Pick<AccountRow, 'id' | 'label' | 'state' | 'state_at'>): Account {
-  return { id: row.id, label: row.label, state: row.state, state_at: row.state_at };
+function accountOf(row: Pick<AccountRow, 'id' | 'label' | 'address' | 'state' | 'state_at'>): Account {
+  return { id: row.id, label: row.label, address: row.address, state: row.state, state_at: row.state_at };
 }
 
 function where(table: string, row: string, column: string): string {
@@ -124,11 +128,12 @@ function parsed(text: string | null): unknown {
   }
 }
 
-// The account an ID token from Google names, when it is for this set-up.
-// The token came straight from Google's token address over HTTPS, so its
-// fields are read without checking its signature, as Google's OpenID Connect
-// page says of a token received that way; its issuer and audience are checked.
-function accountInToken(token: unknown, clientId: string): string | null {
+// What an ID token from Google says, when it is for this set-up: the account,
+// its address if Google gave one, and the nonce it carries. The token came
+// straight from Google's token address over HTTPS, so its fields are read
+// without checking its signature, as Google's OpenID Connect page says of a
+// token received that way; its issuer and audience are checked.
+function accountInToken(token: unknown, clientId: string): { sub: string; email: unknown; nonce: unknown } | null {
   if (typeof token !== 'string' || token.length > 8192) {
     return null;
   }
@@ -137,12 +142,12 @@ function accountInToken(token: unknown, clientId: string): string | null {
   if (typeof fields !== 'object' || fields === null) {
     return null;
   }
-  const { iss, aud, sub } = fields as Record<string, unknown>;
+  const { iss, aud, sub, email, nonce } = fields as Record<string, unknown>;
   const audiences = Array.isArray(aud) ? aud : [aud];
   if (!ISSUERS.includes(String(iss)) || !audiences.includes(clientId) || typeof sub !== 'string' || !PROVIDER_ID.test(sub)) {
     return null;
   }
-  return sub;
+  return { sub, email, nonce };
 }
 
 function answer(result: string, description: string, fields: Record<string, unknown> = {}): Outcome {
@@ -215,6 +220,9 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
 
       const state = randomValue();
       const verifier = randomValue();
+      // Google puts the nonce in the ID token it gives back. Only its
+      // fingerprint is kept, beside the one-time value's.
+      const nonce = randomValue();
       const fingerprint = (await sha256(state)).toString('hex');
       const values = new URLSearchParams({
         client_id: setup.client_id,
@@ -226,6 +234,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         state,
         code_challenge: (await sha256(verifier)).toString('base64url'),
         code_challenge_method: 'S256',
+        nonce,
       });
       const address = google.signInPage(values);
       if (address === null) {
@@ -235,7 +244,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       return {
         answer: {
           result: 'open_this',
-          description: `Open this address in a browser. It is Google's own permission page. It asks which Google account this is and to read its mail, and for nothing that changes anything. It works once, for ${ONE_TIME_MINUTES} minutes.`,
+          description: `Open this address in a browser. It is Google's own permission page. It asks which Google account this is and its address, and to read its mail, and for nothing that changes anything. It works once, for ${ONE_TIME_MINUTES} minutes.`,
           address,
         },
         ...(row === undefined ? {} : { on: `account:${row.id}` }),
@@ -243,8 +252,8 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
           // Values that have run out are removed with each start.
           { sql: 'DELETE FROM connections_pending WHERE made_at <= ?', values: [new Date(now.getTime() - ONE_TIME_MINUTES * 60_000).toISOString()] },
           {
-            sql: 'INSERT INTO connections_pending (fingerprint, made_at, account, label, return_to, sealed) VALUES (?, ?, ?, ?, ?, ?)',
-            values: [fingerprint, now.toISOString(), row?.id ?? null, label ?? null, returnTo, sealed],
+            sql: 'INSERT INTO connections_pending (fingerprint, made_at, account, label, return_to, nonce, sealed) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            values: [fingerprint, now.toISOString(), row?.id ?? null, label ?? null, returnTo, (await sha256(nonce)).toString('hex'), sealed],
           },
         ],
       };
@@ -255,7 +264,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       const since = new Date(now.getTime() - ONE_TIME_MINUTES * 60_000).toISOString();
       const pending = (
         await store.rows<PendingRow>(
-          'SELECT fingerprint, account, label, return_to, sealed FROM connections_pending WHERE fingerprint = ? AND made_at > ?',
+          'SELECT fingerprint, account, label, return_to, nonce, sealed FROM connections_pending WHERE fingerprint = ? AND made_at > ?',
           fingerprint,
           since,
         )
@@ -296,10 +305,20 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       if (typeof lasting !== 'string' || !GOOGLE_VALUE.test(lasting)) {
         return refused('Google gave no lasting sign-in');
       }
-      const providerId = accountInToken(idToken, setup.client_id);
-      if (providerId === null) {
+      const named = accountInToken(idToken, setup.client_id);
+      if (named === null) {
         return refused("Google's answer did not say which account this is");
       }
+      // The ID token must carry the nonce this start sent, and nothing else.
+      if (typeof named.nonce !== 'string' || (await sha256(named.nonce)).toString('hex') !== pending.nonce) {
+        return refused("Google's answer was not for this sign-in");
+      }
+      if (!isAccountAddress(named.email)) {
+        return refused("Google's answer did not give the mailbox's address");
+      }
+      // The address is shown; the account is identified by Google's lasting ID alone.
+      const providerId = named.sub;
+      const address = named.email;
 
       const byProvider = (await store.rows<AccountRow>(`SELECT ${ACCOUNT_COLUMNS} FROM connections_accounts WHERE provider_id = ?`, providerId))[0];
       if (pending.account !== null && byProvider?.id !== pending.account) {
@@ -315,14 +334,15 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       let account: Account;
       if (byProvider === undefined) {
         const id = newId();
-        account = { id, label: pending.label!, state: 'connected', state_at: at };
+        account = { id, label: pending.label!, address, state: 'connected', state_at: at };
         writes.push({
           // The provider's ID is unique, so two new rows for one Google account never both land.
-          sql: 'INSERT INTO connections_accounts (id, provider_id, label, state, state_at, setup, sign_in, version, made_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)',
+          sql: 'INSERT INTO connections_accounts (id, provider_id, label, address, state, state_at, setup, sign_in, version, made_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)',
           values: [
             id,
             providerId,
             account.label,
+            address,
             'connected',
             at,
             await sealedJson(setup, where('connections_accounts', id, 'setup')),
@@ -332,14 +352,16 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         });
       } else {
         const id = byProvider.id;
-        account = { id, label: pending.label ?? byProvider.label, state: 'connected', state_at: at };
+        // A sign-in again takes the address the new ID token gives.
+        account = { id, label: pending.label ?? byProvider.label, address, state: 'connected', state_at: at };
         writes.push(
           // Lands only while the row is as it was read.
           stillTrue('SELECT 1 FROM connections_accounts WHERE id = ? AND version = ?', [id, byProvider.version]),
           {
-            sql: "UPDATE connections_accounts SET label = ?, state = 'connected', state_at = ?, setup = ?, sign_in = ?, version = version + 1 WHERE id = ?",
+            sql: "UPDATE connections_accounts SET label = ?, address = ?, state = 'connected', state_at = ?, setup = ?, sign_in = ?, version = version + 1 WHERE id = ?",
             values: [
               account.label,
+              address,
               at,
               await sealedJson(setup, where('connections_accounts', id, 'setup')),
               await sealedJson({ lasting }, where('connections_accounts', id, 'sign_in')),
@@ -359,7 +381,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
     },
 
     async account_list() {
-      const rows = await store.rows<AccountRow>('SELECT id, label, state, state_at FROM connections_accounts ORDER BY made_at, id');
+      const rows = await store.rows<AccountRow>('SELECT id, label, address, state, state_at FROM connections_accounts ORDER BY made_at, id');
       const accounts = rows.filter((row) => isAccountState(row.state)).map(accountOf);
       return {
         answer: {

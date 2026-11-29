@@ -241,7 +241,7 @@ Until a piece writes code, the shapes below are the plan in this map. That piece
 
 | Record | Holds | Kept |
 | --- | --- | --- |
-| Accounts | Label, Diligent's ID for the account, the provider's lasting ID, state, the person's own Google set-up, and the lasting sign-in while connected, both encrypted with a key that is not in the database. From piece one's mail reading: the address, from Gmail's own profile, and a bookmark of how far mail was checked | Until the person deletes the row. The export file includes the row and no sign-in or set-up |
+| Accounts | Label, address, Diligent's ID for the account, the provider's lasting ID, state, the person's own Google set-up, the sign-in while connected (both encrypted with a key that is not in the database), a bookmark of how far mail was checked | Until the person deletes the row. The export file includes the row and no sign-in or set-up |
 | Started connections | A fingerprint of the one-time value, the return address, and what the start was given, encrypted | Until it connects, or until it has run out and the next start removes it |
 | Source messages | IDs, thread ID, two times, label IDs, reachable, outcome. No subject, no sender, no body | Linked ones as long as their matter. Others one year |
 | Text and call words | The text of a text message or a call transcript | One year, then removed. Audio is never kept once transcribed |

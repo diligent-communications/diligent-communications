@@ -17,7 +17,7 @@ import { openStore } from '../../store/src/store.ts';
 import { openConnections } from '../src/connections.ts';
 import { readKey } from '../src/seal.ts';
 import { connect, returnFromGoogle } from './helpers/connect.ts';
-import { MARKS, PRETEND_ACCOUNTS, pretendAllow, pretendGoogle, pretendSetup } from './helpers/pretend-google.ts';
+import { MARKS, PRETEND_ACCOUNTS, PRETEND_ADDRESSES, pretendAllow, pretendGoogle, pretendSetup } from './helpers/pretend-google.ts';
 
 let install: Install | undefined;
 
@@ -140,6 +140,17 @@ test('after connecting, renewing and listing, no sign-in, set-up secret, one-tim
           assert.equal(JSON.stringify(answer).includes(value), false, `A ${kind} is in an answer ${answer.result}.`);
         }
       }
+    }
+    // The mailboxes' addresses are in no activity line and no kept answer.
+    const db = await running.database();
+    const records = JSON.stringify([
+      (await db.prepare('SELECT * FROM activity').all()).results,
+      (await db.prepare('SELECT * FROM operations_requests').all()).results,
+    ]);
+    for (const address of Object.values(PRETEND_ADDRESSES)) {
+      assert.equal(database.includes(address), true, 'the address is kept on its account');
+      assert.equal(records.includes(address), false, 'an address is in an activity line or a kept answer');
+      assert.equal(logs.includes(address), false, 'an address is in the program logs');
     }
     // The one-time value is kept only as its fingerprint.
     assert.equal(database.includes('connections_pending'), true);

@@ -292,7 +292,7 @@ test('the table keeps only sealed values, and a sign-in exactly while the accoun
   await refused('UPDATE connections_accounts SET setup = ? WHERE id = ?', 'a plain client secret', id);
   await refused('UPDATE connections_accounts SET sign_in = NULL WHERE id = ?', id);
   await refused("UPDATE connections_accounts SET state = 'disconnected' WHERE id = ?", id);
-  await refused("INSERT INTO connections_pending (fingerprint, made_at, account, label, return_to, sealed) VALUES ('f', 'now', NULL, 'Work', 'here', 'a plain verifier')");
+  await refused("INSERT INTO connections_pending (fingerprint, made_at, account, label, return_to, nonce, sealed) VALUES ('f', 'now', NULL, 'Work', 'here', 'n', 'a plain verifier')");
 });
 
 test('a key is 32 bytes, and a sealed value opens only with its key, in its own place', async () => {

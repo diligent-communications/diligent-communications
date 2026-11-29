@@ -448,6 +448,10 @@ h3 {
   font-weight: var(--base-text-weight-semibold);
 }
 
+.account-address {
+  overflow-wrap: anywhere;
+}
+
 .account-actions {
   display: flex;
   flex-wrap: wrap;

@@ -27,6 +27,13 @@ export const GMAIL_READ = 'https://www.googleapis.com/auth/gmail.readonly';
 // Two invented Google accounts, by the lasting IDs the pretend Google gives them.
 export const PRETEND_ACCOUNTS = { work: '104729000000000000001', home: '104729000000000000002' } as const;
 
+// The address the pretend Google gives each pretend account, unless a test
+// gives another. Both are invented, on a domain kept for examples.
+export const PRETEND_ADDRESSES: Readonly<Record<string, string>> = {
+  [PRETEND_ACCOUNTS.work]: 'office@harbour-joinery.example',
+  [PRETEND_ACCOUNTS.home]: 'robin.ashdown@mailbox.example',
+};
+
 // A made-up Google set-up. The secret carries a marker the test chooses.
 export function pretendSetup(mark: string): { client_id: string; client_secret: string } {
   const random = Array.from(crypto.getRandomValues(new Uint8Array(6)), (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -54,15 +61,20 @@ async function challengeOf(verifier: string): Promise<string> {
   return base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
 }
 
-// What the pretend Google's code holds: who signed in, for which set-up and
-// return address, what was granted, and the PKCE challenge.
-type Granted = { sub: string; client_id: string; redirect_uri: string; scope: string; challenge: string };
+// What the pretend Google's code holds: who signed in and their address, for
+// which set-up and return address, what was granted, the PKCE challenge, and
+// the nonce the start sent.
+type Granted = { sub: string; email: string | null; client_id: string; redirect_uri: string; scope: string; challenge: string; nonce: string | null };
 
 // What the person does on the pretend Google page, given the address
 // `account_connect_start` returned: sign in as one of the pretend accounts
-// and allow (by default everything asked), or decline. It gives the values
-// Google's return carries, as a browser would bring them back.
-export function pretendAllow(address: string, choice: { as: string; grant?: string } | 'decline'): { state: string; code?: string } {
+// and allow (by default everything asked), or decline. A test may have the
+// pretend Google give another address or none, or another nonce or none. It
+// gives the values Google's return carries, as a browser would bring them back.
+export function pretendAllow(
+  address: string,
+  choice: { as: string; grant?: string; email?: string | null; nonce?: string | null } | 'decline',
+): { state: string; code?: string } {
   const values = new URL(address).searchParams;
   const state = values.get('state') ?? '';
   if (choice === 'decline') {
@@ -70,6 +82,8 @@ export function pretendAllow(address: string, choice: { as: string; grant?: stri
   }
   const granted: Granted = {
     sub: choice.as,
+    email: choice.email === undefined ? (PRETEND_ADDRESSES[choice.as] ?? null) : choice.email,
+    nonce: choice.nonce === undefined ? values.get('nonce') : choice.nonce,
     client_id: values.get('client_id') ?? '',
     redirect_uri: values.get('redirect_uri') ?? '',
     scope: choice.grant ?? values.get('scope') ?? '',
@@ -97,7 +111,14 @@ export function pretendGoogle(options: { behave?: (form: Readonly<Record<string,
 
   function idToken(granted: Granted): string {
     const header = base64url(new TextEncoder().encode(JSON.stringify({ alg: 'none' })));
-    const payload = base64url(new TextEncoder().encode(JSON.stringify({ iss: 'https://accounts.google.com', aud: granted.client_id, sub: granted.sub })));
+    const claims: Record<string, unknown> = { iss: 'https://accounts.google.com', aud: granted.client_id, sub: granted.sub };
+    if (granted.email !== null && granted.scope.split(' ').includes('email')) {
+      claims.email = granted.email;
+    }
+    if (granted.nonce !== null) {
+      claims.nonce = granted.nonce;
+    }
+    const payload = base64url(new TextEncoder().encode(JSON.stringify(claims)));
     return `${header}.${payload}.${MARKS.idToken}${randomPart()}`;
   }
 

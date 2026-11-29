@@ -12,7 +12,7 @@ import { agentConnection, commandLine, post, screen } from '../../host/test/help
 import type { Screen } from '../../host/test/helpers/ways.ts';
 import { GMAIL_READ, ONE_TIME_MINUTES } from '../src/connections.ts';
 import { connect, returnFromGoogle, signedInScreen } from './helpers/connect.ts';
-import { PRETEND_ACCOUNTS, PRETEND_PAGE, pretendAllow, pretendSetup } from './helpers/pretend-google.ts';
+import { PRETEND_ACCOUNTS, PRETEND_ADDRESSES, PRETEND_PAGE, pretendAllow, pretendSetup } from './helpers/pretend-google.ts';
 
 let install: Install;
 let person: Screen;
@@ -36,7 +36,7 @@ async function lines(): Promise<{ who: string; operation: string; on: string | n
   return (await person.call('activity_list', { limit: 200 })).entries as { who: string; operation: string; on: string | null; result: string }[];
 }
 
-test('a connection starts with an address of the Google page that asks which account and to read mail, and carries a one-time value', async () => {
+test('a connection starts with an address of the Google page that asks which account and its address and to read mail, and carries a one-time value and a nonce', async () => {
   const setup = pretendSetup(madeUp('secret'));
   const start = await person.call('account_connect_start', { label: 'Work', ...setup });
   assert.equal(start.result, 'open_this');
@@ -45,7 +45,8 @@ test('a connection starts with an address of the Google page that asks which acc
   // Google's own: see the Open section of the contract and google.test.ts.
   assert.equal(`${address.origin}${address.pathname}`, `${install.origin}${PRETEND_PAGE}`);
   const values = address.searchParams;
-  assert.equal(values.get('scope'), `openid ${GMAIL_READ}`);
+  // Exactly these three: which account, its address, and to read its mail.
+  assert.equal(values.get('scope'), `openid email ${GMAIL_READ}`);
   assert.equal(values.get('response_type'), 'code');
   assert.equal(values.get('access_type'), 'offline');
   assert.equal(values.get('prompt'), 'consent');
@@ -54,7 +55,9 @@ test('a connection starts with an address of the Google page that asks which acc
   assert.equal(values.get('redirect_uri'), `${install.origin}${RETURN_PATH}`);
   assert.match(values.get('state') ?? '', /^[A-Za-z0-9_-]{43}$/);
   assert.match(values.get('code_challenge') ?? '', /^[A-Za-z0-9_-]{43}$/);
-  assert.equal(start.description.includes('which Google account this is and to read its mail'), true);
+  assert.match(values.get('nonce') ?? '', /^[A-Za-z0-9_-]{43}$/);
+  assert.notEqual(values.get('nonce'), values.get('state'));
+  assert.equal(start.description.includes('which Google account this is and its address, and to read its mail'), true);
   // The answer holds no secret beside the address.
   assert.deepEqual(Object.keys(start).sort(), ['address', 'description', 'result']);
   assert.equal(String(start.address).includes(setup.client_secret), false);
@@ -133,6 +136,52 @@ test('the right one-time value connects; a wrong, used or expired one is refused
   // A start that has run out is removed by the next start.
   await person.call('account_connect_start', { label: 'Next', ...pretendSetup(madeUp('secret')) });
   assert.equal((await database.prepare('SELECT COUNT(*) AS n FROM connections_pending WHERE made_at = ?').bind(past).all<{ n: number }>()).results[0]!.n, 0);
+});
+
+test("an ID token that does not carry this start's nonce, or the mailbox's address, is refused and keeps nothing", async () => {
+  const before = (await accounts()).length;
+  const database = await install.database();
+  const pendingBefore = (await database.prepare('SELECT COUNT(*) AS n FROM connections_pending').all<{ n: number }>()).results[0]!.n;
+  for (const wrong of [{ nonce: 'a'.repeat(43) }, { nonce: null }, { email: null }, { email: 'not an address' }]) {
+    const start = await person.call('account_connect_start', { label: 'Refused', ...pretendSetup(madeUp('secret')) });
+    const back = await returnFromGoogle(install, pretendAllow(String(start.address), { as: PRETEND_ACCOUNTS.home, ...wrong }));
+    assert.equal(back.location, '/#/accounts?returned=refused', JSON.stringify(wrong));
+  }
+  assert.equal((await accounts()).length, before);
+  // Each refused return used nothing up: its started connection is still there, to run out.
+  const pendingAfter = (await database.prepare('SELECT COUNT(*) AS n FROM connections_pending').all<{ n: number }>()).results[0]!.n;
+  assert.equal(pendingAfter, pendingBefore + 4);
+  // Only the nonce's fingerprint is kept.
+  const nonces = (await database.prepare('SELECT nonce FROM connections_pending').all<{ nonce: string }>()).results;
+  for (const { nonce } of nonces) {
+    assert.match(nonce, /^[0-9a-f]{64}$/);
+  }
+});
+
+test('the address is shown and never identifies an account: Google\'s lasting ID alone does', async () => {
+  const fresh = await startInstall({ pretendGoogle: true });
+  try {
+    const someone = await signedInScreen(fresh);
+    await connect(fresh, someone, { label: 'Work', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.work);
+    const first = ((await someone.call('account_list')).accounts as Account[])[0]!;
+    assert.equal(first.address, PRETEND_ADDRESSES[PRETEND_ACCOUNTS.work]);
+
+    // The same Google account comes back with another address: same ID, new address.
+    const again = await someone.call('account_connect_start', { account: first.id });
+    const back = await returnFromGoogle(fresh, pretendAllow(String(again.address), { as: PRETEND_ACCOUNTS.work, email: 'accounts@harbour-joinery.example' }));
+    assert.equal(back.location, '/#/accounts?returned=connected');
+    // Another Google account with the first one's old address is another account.
+    const other = await someone.call('account_connect_start', { label: 'Other', ...pretendSetup(madeUp('secret')) });
+    await returnFromGoogle(fresh, pretendAllow(String(other.address), { as: PRETEND_ACCOUNTS.home, email: 'accounts@harbour-joinery.example' }));
+
+    const listed = ((await someone.call('account_list')).accounts as Account[]).map((account) => [account.id, account.label, account.address]);
+    assert.equal(listed.length, 2);
+    assert.deepEqual(listed[0], [first.id, 'Work', 'accounts@harbour-joinery.example']);
+    assert.notEqual(listed[1]![0], first.id);
+    assert.deepEqual(listed[1]!.slice(1), ['Other', 'accounts@harbour-joinery.example']);
+  } finally {
+    await fresh.close();
+  }
 });
 
 test('two accounts connect and list apart, and connecting the first again keeps its ID', async () => {
@@ -224,7 +273,7 @@ test('the person connects, lists and disconnects from the screen and the command
       const seen = await agent.call('account_list');
       assert.equal(seen.result, 'listed');
       assert.deepEqual((seen.accounts as Account[]).map((one) => one.state), ['disconnected']);
-      assert.deepEqual(Object.keys((seen.accounts as Account[])[0]!).sort(), ['id', 'label', 'state', 'state_at']);
+      assert.deepEqual(Object.keys((seen.accounts as Account[])[0]!).sort(), ['address', 'id', 'label', 'state', 'state_at']);
     } finally {
       await agent.close();
     }

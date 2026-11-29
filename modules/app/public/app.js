@@ -1095,6 +1095,7 @@ export function accountLine(account) {
     }[account.state] ?? [];
   return {
     title: account.label,
+    address: account.address,
     state: ACCOUNT_STATES[account.state] ?? 'In a state this screen does not know',
     since: whenName(account.state_at),
     controls,
@@ -1183,6 +1184,7 @@ async function renderAccounts(params) {
         'li',
         { class: 'account' },
         el('p', { class: 'account-title', text: line.title }),
+        el('p', { class: 'account-address', text: line.address }),
         el('p', { class: 'meta', text: `${line.state} since ${line.since}` }),
         el('div', { class: 'account-actions' }, ...buttons),
         output,
