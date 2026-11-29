@@ -192,6 +192,42 @@ test("the real entry's reader is the Gmail reader, fixed in code: no setting, va
   assert.ok(worker.includes('export default program(gmailReader, googleSignIn((request) => fetch(request)));'));
   assert.equal(Array.from(worker.matchAll(/\bprogram\(/g)).length, 2, 'the program is declared once and built once');
   assert.equal(/reader\s*=|env\.[A-Z_]*READER|headers\.get\([^)]*reader/i.test(worker), false);
+  // One place chooses the reader of a request: the program's own, made from
+  // that request's connections, handed to partsWork once. A test that runs
+  // the real entry cannot tell the Gmail reader from none while no mailbox is
+  // connected, so this is read from the code.
+  const count = (text: string, pattern: RegExp) => Array.from(text.matchAll(pattern)).length;
+  assert.equal(count(worker, /const door = openDoor\(\{ store, work: partsWork\(store, access, readerFor\(connections\), connections\) \}\);/g), 1);
+  assert.equal(count(worker, /partsWork\(/g), 1, 'partsWork is called once');
+  // The program's parameter, answer's parameter, the pass-through and the call.
+  assert.equal(count(worker, /\breaderFor\b/g), 4);
+  assert.deepEqual(
+    Array.from(worker.matchAll(/\breaderFor\b.{0,24}/g), (match) => match[0]),
+    ['readerFor: ReaderFor, google: Goo', 'readerFor(connections), connectio', 'readerFor: ReaderFor, google: Goo', 'readerFor, google);'],
+  );
+  // What the real entry reads of a request and of its settings is a fixed list.
+  const allowedHeaders = new Set(['authorization', 'cookie', 'origin', 'sec-fetch-site', 'content-type']);
+  for (const [, name] of worker.matchAll(/headers\.get\(([^)]*)\)/g)) {
+    assert.ok(allowedHeaders.has(name!.replace(/^'|'$/g, '')), `worker.ts reads the header ${name}`);
+  }
+  for (const [, name] of worker.matchAll(/\benv\.([A-Za-z_]+)/g)) {
+    assert.ok(['DB', 'SETUP_CODE', 'SIGN_IN_KEY'].includes(name!), `worker.ts reads env.${name}`);
+  }
+  assert.equal(/headers\.has\(|headers\.entries|headers\.forEach|headers\.keys|headers\.values|\[\.\.\.\s*request\.headers|\benv\[|Object\.(keys|entries|values)\(env/.test(worker), false);
+  // The whole of a request's headers goes only into the copy the agent connection is handed.
+  assert.equal(count(worker, /request\.headers(?!\.get\()/g), 1);
+  assert.equal(count(worker, /new Headers\(request\.headers\)/g), 1);
+  // Of the address, only the return's `state`, `code` and `error` are read.
+  assert.deepEqual(Array.from(worker.matchAll(/searchParams\.\w+\([^)]*\)/g), (match) => match[0]), ["searchParams.has('error')", 'searchParams.get(name)']);
+  assert.equal(count(worker, /for \(const name of \['state', 'code'\]\)/g), 1);
+  // partsWork hands the reader it was given to sorting, and reads no header and nothing of the settings.
+  const parts = await readFile(path.join(REPOSITORY, 'modules', 'host', 'src', 'parts.ts'), 'utf8');
+  assert.equal(/headers|\benv\b|Request\b/.test(parts), false);
+  assert.ok(parts.includes("const passOf = typeof reader === 'function' ? () => reader : () => reader.pass();"));
+  assert.equal(count(parts, /sortingWork\(store, passOf\(\)\)/g), 2);
+  // Outside comments and imports, the reader it is given is named in two lines only: its parameter and passOf.
+  const code = parts.split('\n').filter((line) => !/^\s*(\/\/|import )/.test(line));
+  assert.deepEqual(code.filter((line) => /\breader\b/.test(line)).map((line) => line.trim()), ['reader: Reader | CallReader,', "const passOf = typeof reader === 'function' ? () => reader : () => reader.pass();"]);
   // No program code names the pretend mailbox or imports from a test folder.
   const folders = (await readdir(path.join(REPOSITORY, 'modules'))).map((name) => path.join(REPOSITORY, 'modules', name, 'src'));
   let files = 0;
