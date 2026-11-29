@@ -64,6 +64,17 @@ export const sourcesTables: Tables = {
       CHECK ((checked_at IS NULL) = (checked_by IS NULL)),
       CHECK ((tried_at IS NULL) = (tried IS NULL) AND (tried IS NULL) = (tried_by IS NULL) AND (tried IS NULL) = (tried_complete IS NULL))
     ) STRICT`,
+    // The look back as one listing: the page token of its page under way, how
+    // many of that page's entries are done, whether this listing has noticed
+    // anything, and its page size; the later pass's page size; and when the
+    // account last took a turn. Each is added to the rows there are, with its
+    // default, and nothing else of them changes.
+    "ALTER TABLE sources_mail_checks ADD COLUMN look_page TEXT CHECK (look_page IS NULL OR (length(look_page) BETWEEN 1 AND 512 AND instr(look_page, ' ') = 0))",
+    'ALTER TABLE sources_mail_checks ADD COLUMN look_page_done INTEGER NOT NULL DEFAULT 0 CHECK (look_page_done >= 0)',
+    'ALTER TABLE sources_mail_checks ADD COLUMN look_found INTEGER NOT NULL DEFAULT 0 CHECK (look_found IN (0, 1))',
+    'ALTER TABLE sources_mail_checks ADD COLUMN look_size INTEGER NOT NULL DEFAULT 500 CHECK (look_size BETWEEN 1 AND 500)',
+    'ALTER TABLE sources_mail_checks ADD COLUMN history_size INTEGER NOT NULL DEFAULT 15 CHECK (history_size BETWEEN 1 AND 15)',
+    'ALTER TABLE sources_mail_checks ADD COLUMN turn_at TEXT',
   ],
 };
 

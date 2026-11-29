@@ -655,6 +655,44 @@ test('a mailbox that needs sign-in takes no turn: over a few calls every connect
   }
 });
 
+test('four mailboxes that cannot be opened do not keep a fifth from its turn, and record no try', async () => {
+  const shared = it;
+  it = await mailSetUp();
+  try {
+    const accounts: string[] = [];
+    for (let one = 0; one < 5; one += 1) {
+      const sub = newSub();
+      it.gmail.mailbox(sub).add({ id: `fth${one}`, at: hoursAgo(2) });
+      accounts.push(await it.connect(sub));
+    }
+    // Made, and named, in one order: the fifth is the last either way. The
+    // four before it throw while their sign-in is renewed, so they record no try.
+    accounts.sort();
+    for (const [at, account] of accounts.entries()) {
+      await it.database.prepare('UPDATE connections_accounts SET made_at = ? WHERE id = ?').bind(new Date(Date.UTC(2026, 10, 1, 9, at)).toISOString(), account).run();
+    }
+    const [fifth] = accounts.splice(4, 1);
+    const throwing = { ...it.connections, openMailbox: async (id: string) => (accounts.includes(id) ? Promise.reject(new Error('made to fail')) : it.connections.openMailbox(id)) };
+    const results: Entry[][] = [];
+    for (let call = 0; call < 2; call += 1) {
+      results.push((await checkMail(it.store, throwing as typeof it.connections, { by: 'you' })) as Entry[]);
+    }
+    // The four took the first turns, and could not be opened: not checked
+    // this time. By the second call the fifth has had its turn.
+    assert.deepEqual(results[0]!.filter((entry) => accounts.includes(entry.account)).map((entry) => entry.result), ['later', 'later', 'later', 'later']);
+    assert.equal(results[1]!.find((entry) => entry.account === fifth)!.result, 'checked');
+    const rows = (await it.database.prepare('SELECT account, tried_at, turn_at FROM sources_mail_checks').all<{ account: string; tried_at: string | null; turn_at: string | null }>()).results;
+    for (const account of accounts) {
+      const row = rows.find((one) => one.account === account)!;
+      assert.equal(row.tried_at, null, 'a mailbox that could not be opened records no try');
+      assert.notEqual(row.turn_at, null, 'and it still took its turn');
+    }
+  } finally {
+    await it.close();
+    it = shared;
+  }
+});
+
 test('history records that each name over a hundred messages: the whole call, the door included, stays under 50 queries and 20 requests, and keeps its progress', async () => {
   const shared = it;
   it = await mailSetUp();

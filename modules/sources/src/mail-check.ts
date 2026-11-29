@@ -169,16 +169,18 @@ async function checkOne(plain: Store, connections: Connections, account: string,
   const counter = counting(plain);
   const store = counter.store;
   // The claim: one statement, before any request. It takes the account only
-  // when it has no claim, or its claim has run out, and returns the row as it
-  // was claimed, which is the read this check rests on.
+  // when it has no claim, or its claim has run out, records when the account
+  // took its turn, and returns the row as it was claimed, which is the read
+  // this check rests on. The turn's time orders turns and is no result, so it
+  // stands whatever the check then records, nothing included.
   const claim = newMessageId();
   const claimedAt = Date.now();
   const [row] = await store.landOne<CheckRow>({
-    sql: `INSERT INTO sources_mail_checks (account, claim, claim_until) VALUES (?, ?, ?)
-      ON CONFLICT (account) DO UPDATE SET claim = excluded.claim, claim_until = excluded.claim_until
+    sql: `INSERT INTO sources_mail_checks (account, claim, claim_until, turn_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT (account) DO UPDATE SET claim = excluded.claim, claim_until = excluded.claim_until, turn_at = excluded.turn_at
       WHERE sources_mail_checks.claim IS NULL OR sources_mail_checks.claim_until <= ?
       RETURNING ${COLUMNS}`,
-    values: [account, claim, new Date(claimedAt + CLAIM_MS).toISOString(), new Date(claimedAt).toISOString()],
+    values: [account, claim, new Date(claimedAt + CLAIM_MS).toISOString(), new Date(claimedAt).toISOString(), new Date(claimedAt).toISOString()],
   });
   if (row === undefined) {
     return entry(account, 'already_checking');
@@ -534,8 +536,9 @@ async function land(store: Store, connections: Connections, account: string, cla
 // Checks mail for one account or for every account that is not disconnected,
 // as `by`. A mailbox that needs sign-in, or is disconnected, is answered from
 // what is known and takes no turn. The mailboxes that will be asked of Gmail
-// share the requests and the queries evenly, the least recently tried first,
-// as many as each gets at least its least share. The others answer `later`.
+// share the requests and the queries evenly, the one that least recently took
+// a turn first, then by account ID, as many as each gets at least its least
+// share. The others answer `later`.
 // A failure for one account, a thrown one included, does not stop the others.
 export async function checkMail(plain: Store, connections: Connections, options: { account?: string; by: Who }): Promise<Entry[] | 'unknown_account'> {
   const counter = counting(plain);
@@ -562,11 +565,13 @@ export async function checkMail(plain: Store, connections: Connections, options:
   }
   const asked = accounts.filter((account) => account.state === 'connected');
   if (asked.length > 0) {
-    const tried = new Map((await store.rows<{ account: string; tried_at: string | null }>('SELECT account, tried_at FROM sources_mail_checks')).map((row) => [row.account, row.tried_at]));
+    // When each took its last turn, as its claim recorded it: one that never
+    // has goes first.
+    const turned = new Map((await store.rows<{ account: string; turn_at: string | null }>('SELECT account, turn_at FROM sources_mail_checks')).map((row) => [row.account, row.turn_at]));
     const { mail_look_back_days: lookBackDays } = await settingsOf(store);
     const queries = QUERIES_AT_MOST - BEFORE_TURNS;
     const most = Math.min(Math.floor(REQUESTS_AT_MOST / SHARE_AT_LEAST.requests), Math.floor(queries / SHARE_AT_LEAST.queries));
-    const turns = [...asked].sort((a, b) => (tried.get(a.id) ?? '').localeCompare(tried.get(b.id) ?? '')).slice(0, most);
+    const turns = [...asked].sort((a, b) => (turned.get(a.id) ?? '').localeCompare(turned.get(b.id) ?? '') || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(0, most);
     const share = { requests: Math.floor(REQUESTS_AT_MOST / turns.length), queries: Math.floor(queries / turns.length) };
     for (const account of turns) {
       try {
