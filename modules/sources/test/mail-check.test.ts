@@ -240,7 +240,7 @@ test('a check whose landing is refused keeps nothing it found, and one that died
   // While the check is part way down its page, another check takes the
   // account's claim, as one would after this one's claim had run out.
   let seen = 0;
-  it.gmailBehaves(async () => {
+  it.gmailBehaves(async (): Promise<'answer'> => {
     if (seen++ === 3) {
       await it.database.prepare("UPDATE sources_mail_checks SET claim = 'f00df00df00df00d', claim_until = ? WHERE account = ?").bind(new Date(Date.now() + 60_000).toISOString(), account).run();
     }

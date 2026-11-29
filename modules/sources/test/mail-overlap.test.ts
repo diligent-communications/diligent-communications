@@ -1,0 +1,226 @@
+// Mail checks that arrive together, and the schedule's check. The parts run
+// in this process over a test install's database, so that a check can be held
+// at a request to the pretend Gmail while something else lands. On the local
+// runtime, calls sent at once may still run one after another, so holding one
+// is the way to make them overlap for certain.
+import assert from 'node:assert/strict';
+import { readFile, readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import { isSourceMessage } from '../../../contracts/source-message.ts';
+import type { SourceMessage } from '../../../contracts/source-message.ts';
+import type { Connections } from '../../connections/src/connections.ts';
+import { REPOSITORY } from '../../host/test/helpers/local-install.ts';
+import { scheduledMailCheck } from '../src/mail-check.ts';
+import { hoursAgo, mailSetUp, newSub, reader, sorter, you } from './helpers/mail-install.ts';
+import type { MailSetup } from './helpers/mail-install.ts';
+
+let it: MailSetup;
+
+before(async () => {
+  it = await mailSetUp();
+});
+
+after(async () => {
+  await it?.close();
+});
+
+type Entry = { account: string; result: string; noticed: number; complete: boolean };
+
+async function check(account?: string): Promise<Entry[]> {
+  const answer = await it.run(you, 'mail_check', account === undefined ? {} : { account });
+  assert.equal(answer.result, 'checked', JSON.stringify(answer));
+  return answer.entries as Entry[];
+}
+
+async function messagesOf(account: string): Promise<SourceMessage[]> {
+  const rows = (await it.database.prepare('SELECT * FROM sources_messages WHERE account = ? ORDER BY provider_id').bind(account).all<Record<string, unknown>>()).results;
+  return rows.map((row) => ({ ...row, hints: JSON.parse(String(row.hints)) }) as SourceMessage);
+}
+
+// Holds the next Gmail request that `matches` until it is released.
+function holdGmail(matches: (url: URL) => boolean): { reached: Promise<void>; release(): void } {
+  let arrive!: () => void;
+  let release!: () => void;
+  const reached = new Promise<void>((resolve) => (arrive = resolve));
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let held = false;
+  it.gmailBehaves(async (_, url): Promise<'answer'> => {
+    if (!held && matches(url)) {
+      held = true;
+      arrive();
+      await gate;
+    }
+    return 'answer';
+  });
+  return { reached, release };
+}
+
+test('two checks of one account at once: one runs, the other answers already_checking and sends nothing', async () => {
+  const sub = newSub();
+  it.gmail.mailbox(sub).add({ id: 'two00001', at: hoursAgo(2) });
+  const account = await it.connect(sub);
+  const hold = holdGmail((url) => url.pathname.endsWith('/profile'));
+  const first = check(account);
+  await hold.reached;
+  const sentBefore = it.sent();
+  const second = await check(account);
+  assert.deepEqual(second.map((entry) => entry.result), ['already_checking']);
+  // The schedule's check is refused the same way.
+  const scheduled = await scheduledMailCheck(it.store, it.connections, new Date('2026-11-29T10:15:00.000Z'));
+  assert.equal(scheduled?.find((entry) => entry.account === account)?.result, 'already_checking');
+  assert.equal(it.sent(), sentBefore, 'a refused check sends nothing');
+  hold.release();
+  assert.deepEqual((await first).map((entry) => [entry.result, entry.noticed]), [['checked', 1]]);
+  it.gmailBehaves(() => 'answer');
+  assert.equal((await messagesOf(account)).length, 1);
+});
+
+test('a check racing a disconnect: nothing is noticed for the mailbox after its disconnect has landed, and no sign-in comes back', async () => {
+  const sub = newSub();
+  for (const id of ['dis00001', 'dis00002', 'dis00003']) {
+    it.gmail.mailbox(sub).add({ id, at: hoursAgo(2) });
+  }
+  const account = await it.connect(sub);
+  const hold = holdGmail((url) => url.pathname.endsWith('/messages/dis00002'));
+  const checking = check(account);
+  await hold.reached;
+  assert.equal((await it.run(you, 'account_disconnect', { account })).result, 'disconnected');
+  hold.release();
+  const [entry] = await checking;
+  it.gmailBehaves(() => 'answer');
+  // The check may still have sent its remaining requests; its landing was refused.
+  assert.equal(entry!.result, 'disconnected');
+  assert.deepEqual(await messagesOf(account), []);
+  const row = (await it.database.prepare('SELECT state, sign_in FROM connections_accounts WHERE id = ?').bind(account).all<{ state: string; sign_in: string | null }>()).results[0]!;
+  assert.deepEqual(row, { state: 'disconnected', sign_in: null });
+  assert.equal((await it.connections.signIn(account)).kind, 'disconnected');
+  const claim = (await it.database.prepare('SELECT claim FROM sources_mail_checks WHERE account = ?').bind(account).all<{ claim: string | null }>()).results[0]!;
+  assert.equal(claim.claim, null, 'the claim was let go');
+});
+
+test('a check racing a sort: a message is offered to a run only once it is whole, and the check changes nothing of the run', async () => {
+  const shared = it;
+  it = await mailSetUp();
+  try {
+    assert.equal((await it.run(you, 'settings_set', { handover_level: 'reference' })).result, 'changed');
+    const sub = newSub();
+    const box = it.gmail.mailbox(sub);
+    box.add({ id: 'srt00001', at: hoursAgo(5) });
+    const account = await it.connect(sub);
+    await check(account);
+    // An agent opens a run while one message waits.
+    const started = await it.run(sorter, 'sort_start');
+    assert.equal(started.result, 'started', JSON.stringify(started));
+    const run = (started.run as { id: string }).id;
+    box.add({ id: 'srt00002', at: hoursAgo(1) });
+    box.add({ id: 'srt00003', at: hoursAgo(0.5) });
+    const hold = holdGmail((url) => url.pathname.endsWith('/messages/srt00002'));
+    const checking = check(account);
+    await hold.reached;
+    const seq = async () => (await it.database.prepare('SELECT seq FROM sorting_runs WHERE id = ?').bind(run).all<{ seq: number }>()).results[0]!.seq;
+    const before = await seq();
+    // While the check is under way, the run is offered only the message that is whole.
+    const during = await it.run(sorter, 'sort_next', { run });
+    assert.deepEqual((during.messages as { provider_id: string }[]).map((message) => message.provider_id), ['srt00001']);
+    const afterOffer = await seq();
+    hold.release();
+    await checking;
+    it.gmailBehaves(() => 'answer');
+    assert.equal(await seq(), afterOffer, 'the check changed nothing of the run');
+    assert.ok(afterOffer >= before);
+    const next = await it.run(sorter, 'sort_next', { run });
+    const offered = next.messages as { id: string; provider_id: string }[];
+    assert.deepEqual(offered.map((message) => message.provider_id).sort(), ['srt00001', 'srt00002', 'srt00003']);
+    for (const message of await messagesOf(account)) {
+      assert.ok(isSourceMessage(message), message.provider_id);
+    }
+  } finally {
+    await it.close();
+    it = shared;
+  }
+});
+
+test('the schedule checks every connected account as diligent, with no activity line, only when the time it was scheduled for falls on the interval', async () => {
+  const shared = it;
+  it = await mailSetUp();
+  try {
+    const [first, second] = [newSub(), newSub()];
+    it.gmail.mailbox(first).add({ id: 'sch00001', at: hoursAgo(1) });
+    it.gmail.mailbox(second).add({ id: 'sch00002', at: hoursAgo(1) });
+    const one = await it.connect(first);
+    const two = await it.connect(second);
+    const linesBefore = ((await it.run(you, 'activity_list', { limit: 200 })).entries as unknown[]).length;
+    // 10:05 is not on a 15-minute interval: nothing is checked and nothing is sent.
+    const sentBefore = it.sent();
+    assert.equal(await scheduledMailCheck(it.store, it.connections, new Date('2026-11-29T10:05:00.000Z')), null);
+    assert.equal(it.sent(), sentBefore);
+    // 10:15 is, by the time it was scheduled for, even when the run arrives later.
+    const checked = await scheduledMailCheck(it.store, it.connections, new Date('2026-11-29T10:15:00.000Z'));
+    assert.deepEqual(checked!.map((entry) => [entry.account, entry.result]).sort(), [[one, 'checked'], [two, 'checked']].sort());
+    const rows = (await it.database.prepare('SELECT account, checked_by, tried_by FROM sources_mail_checks ORDER BY account').all<{ account: string; checked_by: string; tried_by: string }>()).results;
+    assert.deepEqual(rows.map((row) => [row.checked_by, row.tried_by]), [['diligent', 'diligent'], ['diligent', 'diligent']]);
+    const lines = (await it.run(you, 'activity_list', { limit: 200 })).entries as { operation: string }[];
+    assert.equal(lines.length, linesBefore, 'no activity line');
+    assert.equal(lines.some((line) => line.operation === 'mail_check'), false);
+    // With the interval set to 5 minutes, 10:05 is on it.
+    assert.equal((await it.run(you, 'settings_set', { mail_check_minutes: 5 })).result, 'changed');
+    assert.notEqual(await scheduledMailCheck(it.store, it.connections, new Date('2026-11-29T10:05:00.000Z')), null);
+    // A failure for one account, a thrown one included, does not stop the other.
+    it.gmail.mailbox(second).add({ id: 'sch00003', at: hoursAgo(0.1) });
+    const throwing: Connections = { ...it.connections, openMailbox: async (account) => (account === one ? Promise.reject(new Error('made to fail')) : it.connections.openMailbox(account)) };
+    const mixed = await scheduledMailCheck(it.store, throwing, new Date('2026-11-29T10:20:00.000Z'));
+    assert.equal(mixed!.find((entry) => entry.account === one)!.result, 'not_reachable');
+    assert.deepEqual([mixed!.find((entry) => entry.account === two)!.result, mixed!.find((entry) => entry.account === two)!.noticed], ['checked', 1]);
+    const claim = (await it.database.prepare('SELECT claim FROM sources_mail_checks WHERE account = ?').bind(one).all<{ claim: string | null }>()).results[0]!;
+    assert.equal(claim.claim, null, "the failed account's claim was let go");
+  } finally {
+    await it.close();
+    it = shared;
+  }
+});
+
+test('only the host\'s scheduled handler calls the schedule\'s mail check', async () => {
+  const calling: string[] = [];
+  for (const folder of ['modules', 'contracts']) {
+    for (const entry of await readdir(path.join(REPOSITORY, folder), { recursive: true })) {
+      const parts = entry.split(path.sep);
+      if (!entry.endsWith('.ts') || parts.includes('test') || parts.includes('node_modules')) {
+        continue;
+      }
+      const text = await readFile(path.join(REPOSITORY, folder, entry), 'utf8');
+      if (/scheduledMailCheck\(/.test(text.replace(/export async function scheduledMailCheck\(/, ''))) {
+        calling.push([folder, ...parts].join('/'));
+      }
+    }
+  }
+  assert.deepEqual(calling, ['modules/host/src/worker.ts']);
+});
+
+test('at reference, nothing an agent starts makes a request to Google, and an agent is refused mail_check', async () => {
+  const shared = it;
+  it = await mailSetUp();
+  try {
+    const sub = newSub();
+    it.gmail.mailbox(sub).add({ id: 'ref00001', at: hoursAgo(1) });
+    const account = await it.connect(sub);
+    await check(account);
+    assert.equal((await it.run(you, 'settings_set', { handover_level: 'reference' })).result, 'changed');
+    const sentBefore = it.sent();
+    for (const agent of [sorter, reader]) {
+      assert.equal((await it.run(agent, 'mail_check')).result, 'not_allowed');
+      assert.equal((await it.run(agent, 'mail_check', { account })).result, 'not_allowed');
+    }
+    const started = await it.run(sorter, 'sort_start');
+    assert.equal(started.result, 'started');
+    const next = await it.run(sorter, 'sort_next', { run: (started.run as { id: string }).id });
+    assert.equal(next.result, 'messages');
+    for (const operation of ['sort_status', 'account_list', 'settings_get', 'brief_list', 'held_list']) {
+      await it.run(reader, operation);
+    }
+    assert.equal(it.sent(), sentBefore, 'no request to Google');
+  } finally {
+    await it.close();
+    it = shared;
+  }
+});

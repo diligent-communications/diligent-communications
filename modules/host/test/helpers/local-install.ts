@@ -96,6 +96,9 @@ export type Install = {
   bindingNames(): Promise<string[]>;
   // Everything the running program has logged so far, as one text.
   logs(): string;
+  // Runs the program's schedule once, as if it had been scheduled for `at`.
+  // The local runtime hands it on inside this PC.
+  scheduled(at: Date): Promise<void>;
   close(): Promise<void>;
 };
 
@@ -207,6 +210,9 @@ export async function startInstall(
       return Object.keys(await server.getWorker().getEnv()).sort();
     },
     logs: () => JSON.stringify(server.getLogs()),
+    async scheduled(at) {
+      await server.getWorker().scheduled({ cron: '*/5 * * * *', scheduledTime: at });
+    },
     close: () => server.close(),
   };
   return install;

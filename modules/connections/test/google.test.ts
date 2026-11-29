@@ -209,3 +209,115 @@ test('only the real entry file hands the real Google client a way to send', asyn
   }
   assert.deepEqual(calling, ['modules/host/src/worker.ts']);
 });
+
+// Gmail's mailbox address, written here rather than taken from the code.
+const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me/';
+
+test("a request to Gmail goes to the person's own mailbox address only, as written here, with the sign-in, and a redirect is refused and not followed", async () => {
+  const { send, sent } = recorder(() => new Response(null, { status: 301, headers: { location: 'https://somewhere.example/' } }));
+  const google = googleSignIn(send);
+  assert.deepEqual(await google.mail('short-one', { call: 'profile' }), { kind: 'refused_address' });
+  assert.equal(sent[0]!.url, `${GMAIL}profile?fields=historyId`);
+  assert.equal(sent[0]!.method, 'GET');
+  assert.equal(sent[0]!.redirect, 'manual');
+  assert.equal(sent[0]!.headers.get('authorization'), 'Bearer short-one');
+  const answered = recorder(() => json(200, {}));
+  const client = googleSignIn(answered.send);
+  await client.mail('s', { call: 'list', after: 1795000000, page: null });
+  await client.mail('s', { call: 'list', after: 1795000000, page: 'next-page.1' });
+  await client.mail('s', { call: 'history', start: '9876543', page: null });
+  await client.mail('s', { call: 'history', start: '9876543', page: 'p2' });
+  await client.mail('s', { call: 'message', id: '18c0ffee00d1' });
+  assert.deepEqual(
+    answered.sent.map((request) => request.url),
+    [
+      `${GMAIL}messages?q=after%3A1795000000+-in%3Aspam+-in%3Atrash+-in%3Adrafts+-in%3Achats&maxResults=15&fields=messages%28id%2CthreadId%29%2CnextPageToken`,
+      `${GMAIL}messages?q=after%3A1795000000+-in%3Aspam+-in%3Atrash+-in%3Adrafts+-in%3Achats&maxResults=15&fields=messages%28id%2CthreadId%29%2CnextPageToken&pageToken=next-page.1`,
+      `${GMAIL}history?startHistoryId=9876543&historyTypes=messageAdded&maxResults=15&fields=history%28messagesAdded%28message%28id%2CthreadId%29%29%29%2CnextPageToken%2ChistoryId`,
+      `${GMAIL}history?startHistoryId=9876543&historyTypes=messageAdded&maxResults=15&fields=history%28messagesAdded%28message%28id%2CthreadId%29%29%29%2CnextPageToken%2ChistoryId&pageToken=p2`,
+      `${GMAIL}messages/18c0ffee00d1?format=minimal&fields=id%2CthreadId%2ClabelIds%2CinternalDate`,
+    ],
+  );
+  // What would make an address of anything else is refused before anything is sent.
+  const before = answered.sent.length;
+  for (const request of [
+    { call: 'message', id: '../profile' },
+    { call: 'message', id: 'a/b' },
+    { call: 'message', id: 'a.b' },
+    { call: 'message', id: '' },
+    { call: 'history', start: '12ab', page: null },
+    { call: 'history', start: '../x', page: null },
+    { call: 'list', after: -1, page: null },
+    { call: 'list', after: 1.5, page: null },
+  ] as const) {
+    assert.deepEqual(await client.mail('s', request), { kind: 'refused_address' }, JSON.stringify(request));
+  }
+  assert.equal(answered.sent.length, before, 'nothing was sent');
+});
+
+test("Gmail's answers come to the named fields only, each checked, and none of Gmail's other words", async () => {
+  const reply = (body: unknown) => googleSignIn(async () => json(200, body));
+  const words = { snippet: 'Could you send the measurements MARKER', payload: { headers: [{ name: 'Subject', value: 'Porch MARKER' }] }, sizeEstimate: 900, historyId: '77' };
+  assert.deepEqual(await reply({ historyId: '123', emailAddress: 'robin@mailbox.example', messagesTotal: 4 }).mail('s', { call: 'profile' }), { kind: 'profile', history_id: '123' });
+  assert.deepEqual(
+    await reply({ id: 'm1', threadId: 't1', labelIds: ['INBOX', 'Label_3', 'bad label'], internalDate: '1795000000000', ...words }).mail('s', { call: 'message', id: 'm1' }),
+    { kind: 'message', id: 'm1', thread: 't1', labels: ['INBOX', 'Label_3'], happened_at: 1795000000000 },
+  );
+  assert.deepEqual(
+    await reply({ messages: [{ id: 'm1', threadId: 't1', snippet: 'MARKER' }], nextPageToken: 'n1', resultSizeEstimate: 3 }).mail('s', { call: 'list', after: 0, page: null }),
+    { kind: 'list', messages: [{ id: 'm1', thread: 't1' }], next: 'n1' },
+  );
+  assert.deepEqual(await reply({ resultSizeEstimate: 0 }).mail('s', { call: 'list', after: 0, page: null }), { kind: 'list', messages: [], next: null });
+  assert.deepEqual(
+    await reply({ history: [{ id: '9', messages: [{ id: 'x' }], messagesAdded: [{ message: { id: 'm2', threadId: 't2', labelIds: ['SENT'] } }] }], historyId: '10' }).mail('s', { call: 'history', start: '5', page: null }),
+    { kind: 'history', messages: [{ id: 'm2', thread: 't2' }], next: null, history_id: '10' },
+  );
+  // An answer that is not whole, or not of its form, is not reachable.
+  for (const [body, request] of [
+    [{ historyId: 123 }, { call: 'profile' }],
+    [{ id: 'other', threadId: 't1', internalDate: '1' }, { call: 'message', id: 'm1' }],
+    [{ id: 'm1', threadId: 't1' }, { call: 'message', id: 'm1' }],
+    [{ id: 'm1', threadId: 't 1', internalDate: '1' }, { call: 'message', id: 'm1' }],
+    [{ messages: [{ id: 'm 1', threadId: 't1' }] }, { call: 'list', after: 0, page: null }],
+    [{ messages: 'm1' }, { call: 'list', after: 0, page: null }],
+    [{ messages: [], nextPageToken: 'has space' }, { call: 'list', after: 0, page: null }],
+    [{ history: [] }, { call: 'history', start: '5', page: null }],
+  ] as const) {
+    assert.deepEqual(await reply(body).mail('s', request as never), { kind: 'not_reachable' }, JSON.stringify(body));
+  }
+});
+
+test("what Gmail's refusals mean, from its page on errors, and an answer over the limit", async () => {
+  const status = (code: number, reason?: string, headers: Record<string, string> = {}) =>
+    googleSignIn(async () => json(code, { error: { code, message: 'Words of Gmail', errors: reason === undefined ? [] : [{ reason, message: 'More words' }] } }, headers));
+  const message = { call: 'message', id: 'm1' } as const;
+  const history = { call: 'history', start: '5', page: null } as const;
+  const paged = { call: 'history', start: '5', page: 'p' } as const;
+  const cases: [ReturnType<typeof status>, Parameters<ReturnType<typeof status>['mail']>[1], unknown][] = [
+    [status(429, undefined, { 'retry-after': '120' }), message, { kind: 'rate_limited', wait_seconds: 120 }],
+    [status(429), message, { kind: 'rate_limited', wait_seconds: null }],
+    [status(429, undefined, { 'retry-after': 'Wed, 21 Oct 2026 07:28:00 GMT' }), message, { kind: 'rate_limited', wait_seconds: null }],
+    [status(403, 'rateLimitExceeded'), message, { kind: 'rate_limited', wait_seconds: null }],
+    [status(403, 'userRateLimitExceeded'), message, { kind: 'rate_limited', wait_seconds: null }],
+    [status(403, 'dailyLimitExceeded'), message, { kind: 'rate_limited', wait_seconds: null }],
+    [status(403, 'domainPolicy'), message, { kind: 'domain_policy' }],
+    [status(403, 'insufficientPermissions'), message, { kind: 'not_reachable' }],
+    [status(401, 'authError'), message, { kind: 'not_reachable' }],
+    [status(404, 'notFound'), message, { kind: 'gone' }],
+    [status(404, 'notFound'), history, { kind: 'too_old' }],
+    [status(404, 'notFound'), { call: 'profile' }, { kind: 'not_reachable' }],
+    [status(400, 'invalidArgument'), paged, { kind: 'page_refused' }],
+    [status(400, 'invalidArgument'), history, { kind: 'not_reachable' }],
+    [status(500, 'backendError'), message, { kind: 'not_reachable' }],
+    [status(503), message, { kind: 'not_reachable' }],
+  ];
+  for (const [client, request, expected] of cases) {
+    assert.deepEqual(await client.mail('s', request), expected);
+  }
+  // An answer over 16 KB is not read on.
+  const long = googleSignIn(async () => new Response(`{"historyId":"1","padding":"${'x'.repeat(SIXTEEN_KB)}"}`, { status: 200 }));
+  assert.deepEqual(await long.mail('s', { call: 'profile' }), { kind: 'not_reachable' });
+  // No answer within the wait is not reachable.
+  const silent = googleSignIn(async (request) => new Promise<Response>((_, reject) => request.signal.addEventListener('abort', () => reject(new Error('stopped')))), 50);
+  assert.deepEqual(await silent.mail('s', { call: 'profile' }), { kind: 'not_reachable' });
+});

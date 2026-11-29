@@ -17,6 +17,7 @@ import { PART_TABLES, partsWork } from '../../../host/src/parts.ts';
 import { madeUp, madeUpKey, startInstall } from '../../../host/test/helpers/local-install.ts';
 import type { Database, Install } from '../../../host/test/helpers/local-install.ts';
 import { openDoor } from '../../../operations/src/door.ts';
+import { findOperation } from '../../../operations/src/list.ts';
 import type { Door } from '../../../operations/src/door.ts';
 import { openStore } from '../../../store/src/store.ts';
 import type { Store } from '../../../store/src/store.ts';
@@ -87,8 +88,8 @@ export async function mailSetUp(options: { waitMs?: number; key?: string } = {})
   };
   const { connections, door } = open(store);
   const run = async (caller: Caller, operation: string, input: Record<string, unknown> = {}): Promise<Answer> => {
-    const operationTakes = !['account_connect_start', 'account_connect_finish', 'sort_next', 'sort_status', 'account_list', 'settings_get'].includes(operation);
-    return (await door.run(caller, operation, operationTakes && input.request_id === undefined ? { request_id: crypto.randomUUID(), ...input } : input)).answer;
+    const takes = findOperation(operation)?.request_id === true;
+    return (await door.run(caller, operation, takes && input.request_id === undefined ? { request_id: crypto.randomUUID(), ...input } : input)).answer;
   };
   return {
     install,
