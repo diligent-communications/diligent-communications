@@ -385,6 +385,7 @@ export function ownRequest(target: unknown, origin: string): URL {
 // adds to a request from the install's own page: its origin and the cookie of
 // the person's session.
 //
+// `cookies`, when given, keeps what each answer sets, as a browser would.
 // `media`, when given, answers the screen's questions about its width, as
 // `matchMedia` does in a browser: true when the query holds. Without it the
 // page has no `matchMedia`, as the screen allows for. `window` adds anything
@@ -397,6 +398,9 @@ export async function openPage(options: {
   headers(): Record<string, string>;
   media?: (query: string) => boolean;
   window?: Record<string, unknown>;
+  // Given, it is handed the cookies each answer to the script's own request
+  // sets, as a browser keeps them for the page.
+  cookies?: (setCookies: string[]) => void;
 }): Promise<StandInPage> {
   const root = parse(options.html);
   const body = root.querySelector('body')!;
@@ -481,6 +485,7 @@ export async function openPage(options: {
     if (typeof target !== 'string' || !target.startsWith('/')) {
       return response;
     }
+    options.cookies?.(response.headers.getSetCookie());
     const mine = waiting.find((one) => target.endsWith(`/${one.operation}`));
     if (mine !== undefined) {
       waiting = waiting.filter((one) => one !== mine);

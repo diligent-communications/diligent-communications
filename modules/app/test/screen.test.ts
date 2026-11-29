@@ -421,8 +421,9 @@ test('every request goes through one place, and that one place ends the session 
   assert.ok(source.includes('  return send(operation, sent);\n}'));
   assert.ok(source.includes('const answer = await send(form.dataset.operation, input);'));
   assert.ok(/async function startConnect\(input, output\) \{\s+const answer = await call\('account_connect_start', input\);/.test(source));
-  // It, and nothing else, ends the session on those two answers.
-  assert.ok(send.includes("if (answer?.result === 'not_signed_in') {\n    signInFirst();\n  } else if (answer?.result === 'signed_out') {\n    forgetSession();\n  }"));
+  // It, and nothing else, ends the session on those two answers, and on an
+  // answer that begins a new session in place of the old one.
+  assert.ok(send.includes("if (answer?.result === 'not_signed_in') {\n    signInFirst();\n  } else if (answer?.result === 'signed_out' || beginsSession(operation, input, answer)) {\n    forgetSession();\n  }"));
   for (const word of ["'not_signed_in'", "'signed_out'"]) {
     assert.equal(source.split(word).length - 1, 1, `${word} is read in send only`);
   }
@@ -664,7 +665,7 @@ test('what the person is typing is kept across a redraw, and the control says wh
   assert.equal(Array.from(source.matchAll(/view\.drafts\.delete\(/g)).length, 1);
   assert.ok(/cancel\.addEventListener\('click', \(\) => \{\s+view\.drafts\.delete\(key\);/.test(editable));
   const save = source.slice(source.indexOf('async function save(field, value, sent)'), source.indexOf('async function setState('));
-  assert.ok(/answer\.result === 'changed_since'\) \{\s+showNotice\('Someone changed this matter first\. What you typed is kept\.'\);/.test(save));
+  assert.ok(/answer\.result === 'changed_since'\) \{\s+if \(box\.getAttribute\('data-shows'\) === matter\.id\) \{\s+showNotice\('Someone changed this matter first\. What you typed is kept\.'\);/.test(save));
   // Five changes the page makes itself: a save, a change of state on the
   // matter's page, a choice in "more", Done in the grid, and Undo, which is
   // made on the matter as the change it undoes left it.

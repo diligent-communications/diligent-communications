@@ -354,14 +354,23 @@ function endedAnswer(answer) {
 // should. Whether anything changed is not known.
 const NO_ANSWER = Object.freeze({ result: 'unavailable', description: 'The install did not answer.' });
 
+// Whether an answer gave this device a new session in place of any it had:
+// a sign-in, or the password set with the set-up code, which signs the
+// device in.
+function beginsSession(operation, input, answer) {
+  return answer?.result === 'signed_in' || (operation === 'password_set' && typeof input.code === 'string' && answer?.result === 'set');
+}
+
 // The one way the screen sends an operation and reads its answer: every view,
 // control and form goes through here, and nothing else in this script asks
-// the install anything. An answer that comes back after the session ended is
-// let go. An answer that no one is signed in here ends the session on the
-// screen at once and sends the person to sign in, and an answer that this
-// device signed out ends it too, here, whatever asked: a view, a control, a
-// form of Settings or Mailboxes. So no refusal can leave anything of the
-// session on the screen.
+// the install anything. An answer that comes back after the session ended, or
+// after it was replaced by a new one, is let go, whatever it says: a success
+// as much as a refusal. An answer that no one is signed in here ends the
+// session on the screen at once and sends the person to sign in, and an
+// answer that this device signed out ends it too, here, whatever asked: a
+// view, a control, a form of Settings or Mailboxes. An answer that begins a
+// new session ends the one before it on the screen the same way, so nothing
+// asked for in it reaches the new one.
 async function send(operation, input) {
   const session = drawn.session;
   const { path, init } = requestFor(operation, input);
@@ -377,10 +386,23 @@ async function send(operation, input) {
   }
   if (answer?.result === 'not_signed_in') {
     signInFirst();
-  } else if (answer?.result === 'signed_out') {
+  } else if (answer?.result === 'signed_out' || beginsSession(operation, input, answer)) {
     forgetSession();
   }
   return answer;
+}
+
+// The newest request for each thing on the screen: a field's save, a
+// message's Source, a form. `newestFor(thing)` marks a request as the newest
+// for that thing, and gives back a check that holds only while no later
+// request for the same thing has begun. An answer to an older one is let go:
+// it can never undo what a later answer, or later typing, left.
+const newest = new Map();
+
+function newestFor(thing) {
+  const ticket = {};
+  newest.set(thing, ticket);
+  return () => newest.get(thing) === ticket;
 }
 
 async function call(operation, input = {}) {
@@ -1409,16 +1431,21 @@ async function renderMatter(id, params, box, state, token) {
 
   // Saves one field, and shows the matter as it now is. `sent` is the draft
   // the save was sent from and what it held then. What was typed is let go
-  // only when the save was made from that very draft and nothing more was
-  // typed while it was on its way. If the matter changed first, the page is
-  // shown as it is now with what was typed still in its control.
+  // only when the save was made from that very draft, it is the newest save
+  // of that field, and nothing more was typed while it was on its way. If the
+  // matter changed first, the page is shown as it is now with what was typed
+  // still in its control.
   async function save(field, value, sent) {
+    const isNewest = newestFor(`save:${draftKey(field)}`);
     const answer = await change('matter_edit', { matter: matter.id, version: matter.version, [field]: value });
-    if (endedAnswer(answer)) {
+    // An older save of this field is let go: the newer one settles the draft.
+    if (endedAnswer(answer) || !isNewest()) {
       return;
     }
     if (answer.result === 'changed_since') {
-      showNotice('Someone changed this matter first. What you typed is kept.');
+      if (box.getAttribute('data-shows') === matter.id) {
+        showNotice('Someone changed this matter first. What you typed is kept.');
+      }
     } else if (answer.result !== 'changed' && answer.result !== 'already_so') {
       showAnswer(answer);
       return;
@@ -1662,17 +1689,38 @@ function messageSource(message, matter, box) {
     const shown = place.querySelector('.message-source-line');
     shown.textContent = '';
     shown.hidden = true;
+    const isNewest = newestFor(`source:${message.link}`);
     const answer = await call('source_open', { message: message.message });
     button.disabled = false;
     if (endedAnswer(answer) || box.getAttribute('data-shows') !== matter.id) {
       return;
     }
     // The box may have been drawn again for the same matter while the source
-    // was asked: the answer goes to this message's Source as it is now drawn.
+    // was asked: the answer goes to this message's Source as it is now drawn,
+    // and only while the message is still on the matter.
     const now = box.querySelector(`[data-message-source="${message.link}"]`);
-    const nowButton = now?.querySelector('button') ?? null;
-    const nowLine = now?.querySelector('.message-source-line') ?? null;
-    if (nowButton === null || nowLine === null) {
+    if (now === null) {
+      return;
+    }
+    if (answer.result === 'gone') {
+      // The source said it no longer has the message, and it is marked so.
+      // That is final: it wins over any other answer about this message,
+      // before or after it, older or newer. The matter is drawn again, and
+      // the message says so. The notice is given only while the box still
+      // shows this matter once it is drawn.
+      const session = drawn.session;
+      await rerender();
+      if (session === drawn.session && box.getAttribute('data-shows') === matter.id) {
+        showNotice(SOURCE_WORDS.gone_now);
+      }
+      return;
+    }
+    // Any other answer is about this message only while it is the newest
+    // asked. One that comes while a gone answer is drawing the matter again
+    // is drawn over by it.
+    const nowButton = now.querySelector('button');
+    const nowLine = now.querySelector('.message-source-line');
+    if (!isNewest() || nowButton === null || nowLine === null) {
       return;
     }
     const tell = (words) => {
@@ -1687,17 +1735,6 @@ function messageSource(message, matter, box) {
       }
       tell('');
       nowButton.replaceWith(el('a', { class: 'button button-quiet', href: address, target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer', text: 'Open in Gmail' }));
-      return;
-    }
-    if (answer.result === 'gone') {
-      // The source said it no longer has the message, and it is marked so:
-      // the matter is drawn again, and the message says so. The notice is
-      // given only while the box still shows this matter once it is drawn.
-      const session = drawn.session;
-      await rerender();
-      if (session === drawn.session && box.getAttribute('data-shows') === matter.id) {
-        showNotice(SOURCE_WORDS.gone_now);
-      }
       return;
     }
     if (answer.result === 'unknown_message') {
@@ -2154,8 +2191,10 @@ async function submit(form) {
   // it says, such as a new agent's token, never reaches the screen. One that
   // ends the session has ended it already, so the form's own answer is all
   // that is shown.
+  const isNewest = newestFor(form);
   const answer = await send(form.dataset.operation, input);
-  if (endedAnswer(answer)) {
+  // A form shows the answer to the last time it was sent, never an older one.
+  if (endedAnswer(answer) || !isNewest()) {
     return;
   }
   if (answer === NO_ANSWER) {

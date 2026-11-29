@@ -156,16 +156,24 @@ test('Waiting has a line for each matter marked waiting, and a read of the lines
   assert.equal((await it.activity()).length, activity);
 });
 
-test("the Brief's lines take the same three reads however many people and messages its matters have, past 50 people", async () => {
+test("the Brief's lines take at most three reads however many people and messages its matters have, past 50 people, and skip a read with nothing to ask", async () => {
   const database = await it.install.database();
   const store = await openStore(database as unknown as D1Database, PART_TABLES);
   let queries = 0;
   const counted: Store = { ...store, rows: (...args) => ((queries += 1), store.rows(...args)) };
   const work = briefWork(counted);
-  const reads = async (): Promise<Answer> => {
+  const reads = async (input: Record<string, unknown> = {}): Promise<Answer> => {
     queries = 0;
-    return (await work.brief_list!({ caller: { kind: 'you', session: 'ab12' }, input: {}, now: new Date() })).answer;
+    return (await work.brief_list!({ caller: { kind: 'you', session: 'ab12' }, input, now: new Date() })).answer;
   };
+  // An empty Brief: its own three reads, and none for lines, as there are no matters to ask about.
+  assert.deepEqual((await reads({ lane: 'no-such-lane' })).lines, {});
+  assert.equal(queries, 3, 'an empty Brief reads nothing for its lines');
+  // Matters with messages and no people: the links and where the messages
+  // came from, and no read of people.
+  const home = await reads({ lane: 'home' });
+  assert.ok(Object.values(home.lines as Record<string, BriefLine>).every((line) => line.person === null));
+  assert.equal(queries, 5, 'no people, no read of people');
   // The Brief's own three reads, and three for the lines.
   await reads();
   const before = queries;

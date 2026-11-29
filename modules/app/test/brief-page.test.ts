@@ -118,7 +118,7 @@ type OnPage = Pick<BriefInstall, 'install' | 'onScreen'>;
 
 async function withPage(
   hash: string,
-  options: { wide: boolean; grid?: ReturnType<typeof stubGrid>; on?: OnPage; window?: Record<string, unknown> },
+  options: { wide: boolean; grid?: ReturnType<typeof stubGrid>; on?: OnPage; window?: Record<string, unknown>; keepCookies?: boolean },
   body: (page: StandInPage) => Promise<void>,
 ): Promise<void> {
   const on = options.on ?? it;
@@ -134,6 +134,9 @@ async function withPage(
     }),
     media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
     window: { ...(options.grid === undefined ? {} : { DilliGrid: options.grid.component }), ...options.window },
+    // With `keepCookies`, a session the page itself begins is the one its
+    // later requests carry, as in a browser.
+    ...(options.keepCookies === true ? { cookies: (setCookies: string[]) => keepCookies(on.onScreen.cookies, setCookies) } : {}),
   });
   // A failure of the test's own is the one reported, even when closing the
   // page then fails too.
@@ -153,6 +156,20 @@ async function withPage(
   }
   if (failed !== null) {
     throw failed.error;
+  }
+}
+
+// Keeps the cookies an answer set in `jar`, as a browser would: a cookie
+// set with Max-Age=0 is taken away.
+function keepCookies(jar: Map<string, string>, setCookies: string[]): void {
+  for (const header of setCookies) {
+    const [pair, ...attributes] = header.split(';').map((part) => part.trim());
+    const [name, ...value] = (pair ?? '').split('=');
+    if (attributes.some((attribute) => attribute.toLowerCase() === 'max-age=0')) {
+      jar.delete(name!);
+    } else {
+      jar.set(name!, value.join('='));
+    }
   }
 }
 
@@ -871,7 +888,7 @@ test('what the screen writes to browser storage is the layout only: no row, no w
 // rows' Person, From and Wait, and each message's Source. Everything stays on
 // this PC: the pretend Google and Gmail are functions inside the test install.
 
-type MailBrief = OnPage & { atCommandLine: ReturnType<typeof commandLine>; accounts: { id: string; label: string }[]; close(): Promise<void> };
+type MailBrief = OnPage & { atCommandLine: ReturnType<typeof commandLine>; accounts: { id: string; label: string }[]; password: string; close(): Promise<void> };
 
 async function mailBrief(): Promise<MailBrief> {
   const install = await startInstall({ pretendGoogle: true });
@@ -899,7 +916,7 @@ async function mailBrief(): Promise<MailBrief> {
       await agent.close();
     }
     const accounts = (await onScreen.call('account_list')).accounts as { id: string; label: string }[];
-    return { install, onScreen, atCommandLine, accounts, close: () => install.close() };
+    return { install, onScreen, atCommandLine, accounts, password, close: () => install.close() };
   } catch (error) {
     await install.close();
     throw error;
@@ -1381,6 +1398,215 @@ test("a Source answer goes to the matter it was asked for: kept across a redraw 
     });
   } finally {
     await mail.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// An answer that arrives after the screen has moved on is let go.
+
+for (const [label, later] of [
+  ['the same words the older save sent', 'Ring the yard'],
+  ['other words', 'Ring the yard first, then pay'],
+] as const) {
+  test(`two saves of one field answered in reverse order: the older answer leaves what the newer save and later typing left, after typing ${label}`, async () => {
+    const own = await startBriefInstall();
+    const now = async (id: string): Promise<Matter> => (await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter;
+    try {
+      const id = own.brief.matters.water!;
+      await withPage(`#/matter/${id}`, { wide: false, on: own }, async (page) => {
+        const box = q(page, '[data-matter]');
+        await page.until(() => box.getAttribute('data-shows') === id, "the matter's page");
+        const control = (): PageNode | null => box.querySelector('.field-edit [aria-label="Notes"]');
+        await box.querySelector('button[aria-label="Edit notes"]')!.fire('click');
+        // Save A, its answer held.
+        control()!.value = 'Ring the yard';
+        await control()!.fire('input');
+        const older = page.hold('matter_edit');
+        await control()!.parent!.fire('submit');
+        await older.reached;
+        // The page is drawn again, at the version A made, with the draft kept.
+        const drawings = box.replaced;
+        page.go(`#/matter/${id}?again=1`);
+        await page.until(() => box.replaced > drawings && control() !== null, 'the page drawn again');
+        // Save B on the same draft, its answer held too; then more is typed.
+        control()!.value = 'Pay by card';
+        await control()!.fire('input');
+        const newer = page.hold('matter_edit');
+        await control()!.parent!.fire('submit');
+        await newer.reached;
+        control()!.value = later;
+        await control()!.fire('input');
+        // B's answer comes first, then A's.
+        newer.release();
+        await page.until(() => noteOf(box) === null && control()?.value === later, "the newer save's answer");
+        older.release();
+        await page.idle();
+        assert.equal((await now(id)).notes, 'Pay by card', 'the newer save is what was kept');
+        assert.ok(control() !== null, 'the control is still open');
+        assert.equal(control()!.value, later, 'what was typed after the newer save is kept');
+        assert.equal(noteOf(box), null, 'nothing says the matter changed: both saves were this page own');
+      });
+    } finally {
+      await own.close();
+    }
+  });
+}
+
+test('a new sign-in in the same tab is a new session: a Source answer and a new agent token asked for in the old one are let go', async () => {
+  const mail = await mailBrief();
+  try {
+    const fence = (await briefNow(mail)).find((one) => one.matter.title === 'Deposit for the Ferrant fence')!;
+    await withPage(`#/matter/${fence.matter.id}`, { wide: true, on: mail, keepCookies: true }, async (page) => {
+      const box = q(page, '[data-panel-matter]');
+      await page.until(() => box.getAttribute('data-shows') === fence.matter.id, 'the matter');
+      // A Source asked, and a new agent made, in the first session; both
+      // answers held.
+      const source = page.hold('source_open');
+      const pressed = box.querySelector('[data-message-source] button')!.fire('click');
+      await source.reached;
+      const agent = q(page, 'form[data-operation="agent_create"]');
+      agent.querySelector('input[name="name"]')!.value = 'first-session-agent';
+      const made = page.hold('agent_create');
+      await agent.fire('submit');
+      await made.reached;
+      // The person signs in again in this tab: a new session.
+      const signIn = q(page, 'form[data-operation="sign_in"]');
+      signIn.querySelector('input[name="password"]')!.value = mail.password;
+      await signIn.fire('submit');
+      await page.until(() => signIn.querySelector('output')!.textContent.includes('signed_in'), 'the new sign-in');
+      // The same matter, opened again in the new session.
+      page.go(`#/matter/${fence.matter.id}`);
+      await page.until(() => box.getAttribute('data-shows') === fence.matter.id && box.querySelector('[data-message-source] button') !== null, 'the matter in the new session');
+      source.release();
+      made.release();
+      await pressed;
+      await page.idle();
+      assert.equal(box.querySelectorAll('[data-message-source] a').length, 0, 'the first session Source answer opened nothing');
+      assert.equal(agent.querySelector('output')!.children.length, 0, "the first session new agent's answer is not shown");
+      assert.equal(page.document.textContent.includes('"token"'), false, 'no token anywhere on the page');
+    });
+  } finally {
+    await mail.close();
+  }
+});
+
+test("a message found gone stays gone: whichever of two Source checks answers first, and whether its Source is still a button", async () => {
+  const mail = await mailBrief();
+  try {
+    const fence = (await briefNow(mail)).find((one) => one.matter.title === 'Deposit for the Ferrant fence')!;
+    const messages = (await mail.atCommandLine.call('matter_get', { matter: fence.matter.id })).messages as { message: string; link: string }[];
+    const database = await mail.install.database();
+    const reachable = async (message: string, to: 'yes' | 'gone'): Promise<void> => {
+      await database.prepare('UPDATE sources_messages SET reachable = ? WHERE id = ?').bind(to, message).run();
+    };
+    await withPage(`#/matter/${fence.matter.id}`, { wide: true, on: mail }, async (page) => {
+      const box = q(page, '[data-panel-matter]');
+      await page.until(() => box.getAttribute('data-shows') === fence.matter.id, 'the matter');
+      const place = (link: string): PageNode => box.querySelector(`[data-message-source="${link}"]`)!;
+      let again = 0;
+      const drawAgain = async (): Promise<void> => {
+        again += 1;
+        const drawings = box.replaced;
+        page.go(`#/matter/${fence.matter.id}?again=${again}`);
+        await page.until(() => box.replaced > drawings && box.getAttribute('data-shows') === fence.matter.id, 'the matter drawn again');
+      };
+
+      // An older check answers "open it here", a newer one "gone", and the
+      // older answer comes first.
+      {
+        const { message, link } = messages[0]!;
+        const first = page.hold('source_open');
+        const firstPressed = place(link).querySelector('button')!.fire('click');
+        await first.reached;
+        await drawAgain();
+        await reachable(message, 'gone');
+        const second = page.hold('source_open');
+        const secondPressed = place(link).querySelector('button')!.fire('click');
+        await second.reached;
+        first.release();
+        await firstPressed;
+        // The older answer is let go: a newer check of the same message is on its way.
+        assert.equal(place(link).querySelector('a'), null, 'the older open answer is let go');
+        assert.ok(place(link).querySelector('button') !== null);
+        second.release();
+        await secondPressed;
+        await page.idle();
+        assert.equal(place(link).textContent, screenScript.SOURCE_WORDS.gone, 'older open, newer gone: gone');
+        assert.equal(place(link).querySelector('a'), null);
+      }
+
+      // An older check answers "gone", a newer one "open it here", and the
+      // newer answer comes first: the gone answer still wins, though the
+      // Source is a link by then.
+      {
+        const { message, link } = messages[1]!;
+        await reachable(message, 'gone');
+        const first = page.hold('source_open');
+        const firstPressed = place(link).querySelector('button')!.fire('click');
+        await first.reached;
+        await reachable(message, 'yes');
+        await drawAgain();
+        const second = page.hold('source_open');
+        const secondPressed = place(link).querySelector('button')!.fire('click');
+        await second.reached;
+        await reachable(message, 'gone');
+        second.release();
+        await secondPressed;
+        assert.equal(place(link).querySelector('a')?.textContent, 'Open in Gmail', 'the newer answer was shown first');
+        first.release();
+        await firstPressed;
+        await page.idle();
+        assert.equal(place(link).textContent, screenScript.SOURCE_WORDS.gone, 'older gone, newer open: gone');
+        assert.equal(place(link).querySelector('a'), null);
+        assert.equal(q(page, '[data-notice-text]').textContent, screenScript.SOURCE_WORDS.gone_now);
+      }
+    });
+  } finally {
+    await mail.close();
+  }
+});
+
+test('a form shows the answer to the last time it was sent, and a save refused as changed gives no notice over another matter', async () => {
+  const own = await startBriefInstall();
+  try {
+    // The activity list asked for one line, that answer held; then for three.
+    // The answer for one line comes last, and is let go.
+    await withPage('#/settings', { wide: true, on: own }, async (page) => {
+      const form = q(page, 'form[data-operation="activity_list"]');
+      const lines = (): number => (JSON.parse(form.querySelector('output pre')!.textContent) as { entries: unknown[] }).entries.length;
+      form.querySelector('input[name="limit"]')!.value = '1';
+      const older = page.hold('activity_list');
+      await form.fire('submit');
+      await older.reached;
+      form.querySelector('input[name="limit"]')!.value = '3';
+      await form.fire('submit');
+      await page.until(() => form.querySelector('output pre') !== null, 'the answer for three lines');
+      assert.equal(lines(), 3);
+      older.release();
+      await page.idle();
+      assert.equal(lines(), 3, 'the older answer was let go');
+    });
+
+    // A save of a matter beside the grid, refused because someone changed
+    // the matter first, answers after another matter is selected.
+    const [first, second] = [own.brief.matters.lumber!, own.brief.matters.water!];
+    await withPage(`#/matter/${first}`, { wide: true, on: own }, async (page) => {
+      const panel = q(page, '[data-panel-matter]');
+      await page.until(() => panel.getAttribute('data-shows') === first, 'the first matter');
+      await typeNotes(panel, 'Ring the yard');
+      const matter = (await own.atCommandLine.call('matter_get', { matter: first })).matter as Matter;
+      assert.equal((await own.atCommandLine.call('matter_edit', { matter: first, version: matter.version, title: `${matter.title}, edited elsewhere` })).result, 'changed');
+      const held = page.hold('matter_edit');
+      await panel.querySelector('.field-edit [aria-label="Notes"]')!.parent!.fire('submit');
+      await held.reached;
+      page.go(`#/matter/${second}`);
+      await page.until(() => panel.getAttribute('data-shows') === second, 'the second matter');
+      held.release();
+      await page.idle();
+      assert.equal(q(page, '[data-notice]').hidden, true, 'no notice about the first matter over the second');
+    });
+  } finally {
+    await own.close();
   }
 });
 
