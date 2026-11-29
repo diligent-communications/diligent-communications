@@ -130,7 +130,8 @@ type Found = { id: string; thread: string; hints: string[]; happened_at: number 
 // `look_lower`; the IDs it has set aside, and how many characters they take
 // as stored; its listing's page token, how many entries of that page are
 // done, whether this listing has noticed anything, and its page size; and
-// whether it began in this call.
+// whether it began in this call. `completed_at` is when the later pass
+// reached its end in this call, which is "mail last checked".
 type Progress = {
   bookmark: string | null;
   history_end: string | null;
@@ -148,6 +149,7 @@ type Progress = {
   look_size: number;
   look_began_here: boolean;
   complete: boolean;
+  completed_at: number | null;
   noticed: Found[];
 };
 
@@ -223,6 +225,7 @@ async function checkOne(plain: Store, connections: Connections, account: string,
     look_size: row.look_size,
     look_began_here: false,
     complete: false,
+    completed_at: null,
     noticed: [],
   };
   let requests = 1;
@@ -425,7 +428,7 @@ async function historyStep(store: Store, mailbox: Mailbox, account: string, prog
     return 'again';
   }
   // The pass reached its end, or a record past it: the bookmark is the ID it ends at.
-  Object.assign(progress, { bookmark: progress.history_end, history_end: null, page: null, page_done: 0, history_size: HISTORY_PAGE_SIZE, complete: true });
+  Object.assign(progress, { bookmark: progress.history_end, history_end: null, page: null, page_done: 0, history_size: HISTORY_PAGE_SIZE, complete: true, completed_at: Date.now() });
   return 'done';
 }
 
@@ -573,11 +576,15 @@ function stopOf(answer: { kind: string; wait_seconds?: number | null }): Stopped
 // landing, and the mailbox is still at the version the renewal read, or that
 // the renewal's own write left, so a result from before a sign-in again or a
 // disconnect is never kept, nor one from a check that outlived its claim.
-// Every time in it is read here.
+// What completed before a failure stands: "mail last checked" is the time
+// the later pass reached its end, and the try is recorded at least a
+// millisecond after it, so a try that failed afterwards is the newer of the
+// two. Every other time in it is read here.
 async function land(store: Store, connections: Connections, account: string, claim: string, by: Who, progress: Progress, stop: Stop, guard: Write): Promise<Entry> {
-  const at = new Date();
+  const completed = progress.completed_at;
+  const at = new Date(completed === null ? Date.now() : Math.max(Date.now(), completed + 1));
   const result: EntryResult = stop === null ? 'checked' : stop.result;
-  const complete = progress.complete;
+  const complete = progress.complete && completed !== null;
   const writes: Write[] = [stillTrue('SELECT 1 FROM sources_mail_checks WHERE account = ? AND claim = ? AND claim_until > ?', [account, claim, at.toISOString()]), guard];
   for (const message of progress.noticed) {
     writes.push(
@@ -623,7 +630,7 @@ async function land(store: Store, connections: Connections, account: string, cla
       progress.look_found ? 1 : 0,
       progress.look_size,
       complete ? 1 : 0,
-      at.toISOString(),
+      new Date(completed ?? at.getTime()).toISOString(),
       complete ? 1 : 0,
       by,
       at.toISOString(),

@@ -281,6 +281,62 @@ test('a check cut off at each point where it can stop: the next checks finish it
   }
 });
 
+test('a check that half-works shows its failure: the try is later than "mail last checked" and says what failed, after a completed later pass, after a profile, and after a 404 and a new profile', async () => {
+  type Shown = { account: string; last_mail_check: { at: string } | null; last_mail_attempt: { at: string; result: string; complete: boolean } | null; look_back: unknown };
+  const shownOf = async (account: string) => ((await it.run(you, 'sort_status')).accounts as Shown[]).find((one) => one.account === account)!;
+  const failListing = () => it.gmailBehaves((_, url) => (url.pathname.endsWith('/messages') ? { status: 503 } : 'answer'));
+
+  // (a) The later pass completes, then the look back's listing fails.
+  const subA = newSub();
+  filled(subA, 'hwa', 120);
+  const a = await it.connect(subA);
+  await check(a);
+  it.gmail.mailbox(subA).add({ id: 'hwanew01', at: hoursAgo(0.1) });
+  failListing();
+  const [enA] = await check(a);
+  it.gmailBehaves(() => 'answer');
+  assert.deepEqual([enA!.result, enA!.complete], ['not_reachable', true]);
+  const shownA = await shownOf(a);
+  assert.ok(shownA.last_mail_attempt!.at > shownA.last_mail_check!.at, JSON.stringify(shownA));
+  assert.deepEqual([shownA.last_mail_attempt!.result, shownA.last_mail_attempt!.complete], ['not_reachable', true]);
+  assert.equal((await rowOf(a))!.bookmark, String(it.gmail.mailbox(subA).history), 'the completed pass stands');
+  assert.ok((await messagesOf(a)).some((message) => message.provider_id === 'hwanew01'));
+
+  // (b) A first check: the profile, then the later pass fails.
+  const subB = newSub();
+  filled(subB, 'hwb', 5);
+  const b = await it.connect(subB);
+  it.gmailBehaves((_, url) => (url.pathname.endsWith('/history') ? { status: 503 } : 'answer'));
+  const [enB] = await check(b);
+  it.gmailBehaves(() => 'answer');
+  assert.deepEqual([enB!.result, enB!.complete], ['not_reachable', false]);
+  const shownB = await shownOf(b);
+  assert.equal(shownB.last_mail_check, null);
+  assert.deepEqual([shownB.last_mail_attempt!.result, shownB.last_mail_attempt!.complete], ['not_reachable', false]);
+  const rowB = (await rowOf(b))!;
+  assert.equal(rowB.bookmark, String(it.gmail.mailbox(subB).history), 'the profile stands');
+  assert.notEqual(rowB.look_before, null, 'and the look back it started');
+
+  // (c) A 404 on the later pass and a new profile, then the listing fails.
+  const subC = newSub();
+  filled(subC, 'hwc', 3);
+  const c = await it.connect(subC);
+  await checkToTheEnd(c);
+  it.gmail.mailbox(subC).forgetHistory();
+  failListing();
+  const [enC] = await check(c);
+  it.gmailBehaves(() => 'answer');
+  assert.deepEqual([enC!.result, enC!.complete], ['not_reachable', true]);
+  const shownC = await shownOf(c);
+  assert.ok(shownC.last_mail_attempt!.at > shownC.last_mail_check!.at, JSON.stringify(shownC));
+  assert.equal((await rowOf(c))!.bookmark, String(it.gmail.mailbox(subC).history), 'the new bookmark stands');
+  assert.notEqual((await rowOf(c))!.look_before, null, 'and the look back it started');
+  // A check that then works shows no failure: its try is the check itself.
+  await checkToTheEnd(c);
+  const settled = await shownOf(c);
+  assert.deepEqual([settled.last_mail_attempt!.result, settled.last_mail_attempt!.complete], ['checked', true]);
+});
+
 test('a check whose landing is refused keeps nothing it found, and one that died lets the account go when its claim runs out', async () => {
   const sub = newSub();
   const ids = filled(sub, 'die', 5);
