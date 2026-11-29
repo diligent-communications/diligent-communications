@@ -103,7 +103,7 @@ Draft. The schedule runs only the mail check so far; `cleanup_run` joins it with
 
 ### Open
 
-- Counted as characters divided by four, this contract with its references and working files is about 43,000 tokens, above the 8,000-token guide for one read, because it reads eleven other contracts whole. Splitting it is a hardening item.
+- Counted as characters divided by four, this contract with its references and working files is about 62,100 tokens, above the 8,000-token guide for one read, because it reads eleven other contracts whole. Splitting it is a hardening item.
 - On the local runtime, when the program stops reading a body far over the limit, the tooling in front of it can drop the connection instead of passing on the refusal. The request is refused either way, and nothing is recorded. What Cloudflare itself does then is not known here.
 - On a custom address, the agent protocol handler needs the install's own host name named in its settings. That is settled with deployment.
 - Google's return carries its code and one-time value in its address. The program writes neither anywhere. Two records outside the program keep that address:

@@ -119,4 +119,4 @@ Draft. The screen's "source no longer available" on a matter comes with the Brie
 
 - A change is dated when its call began, as the [door](../operations/CONTEXT.md) gives the time once per call. A change that waited behind another and was made on its second pass can carry an earlier time than the change that landed first, so the history can list the two in the other order.
 - The step that carries earlier times over reads the history by its wording. A line of an earlier matter in other words would not be read; the code has written no other.
-- Counted as characters divided by four, this contract with its references and working files is about 17,200 tokens, above the 8,000-token guide for one read. Without the working files it is about 9,300.
+- Counted as characters divided by four, this contract with its references and working files is about 28,700 tokens, above the 8,000-token guide for one read. Without the working files it is about 20,700, most of it the contracts it reads.
