@@ -154,6 +154,24 @@ test('the levels, request IDs and named results are the ones the operations tabl
   }
 });
 
+test("the door's contract names every read that may write bookkeeping, as the operations list marks them", async () => {
+  const contract = await readFile(path.join(import.meta.dirname, '..', 'CONTEXT.md'), 'utf8');
+  const marked = operationList.filter((operation) => operation.bookkeeping === true);
+  const sorting = marked.filter((operation) => operation.part === 'sorting');
+  const others = marked.filter((operation) => operation.part !== 'sorting');
+  assert.deepEqual(others.map((operation) => operation.name), ['source_open']);
+  const words = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
+  // The sentence that says which reads they are, and its count, from the list.
+  assert.ok(
+    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, and [sources](../sources/CONTEXT.md)' \`source_open\`, which may mark a message gone`),
+    'the sentence on reads that write bookkeeping',
+  );
+  // And the check row that names them.
+  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]} and \`source_open\` |`), 'the check row');
+  // No other count of them is left behind.
+  assert.equal(/The (four|six) that say so are|are sorting's four \|/.test(contract), false);
+});
+
 test('the door opens only when every listed operation has its work and no work is unlisted', () => {
   const store = standIn();
   const { whoami: _whoami, ...missing } = workFor();
