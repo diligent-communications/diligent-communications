@@ -30,6 +30,17 @@ after(async () => {
 });
 
 const YOU: Caller = { kind: 'you', session: 'test' };
+
+// Waits until a held call reaches its hold. A call that ends before it gets
+// there fails the test instead of leaving it waiting.
+async function reaches(hold: Promise<void>, call: Promise<unknown>): Promise<void> {
+  await Promise.race([
+    hold,
+    call.then(() => {
+      throw new Error('The call ended before it reached its hold.');
+    }),
+  ]);
+}
 const NOBODY: Caller = { kind: 'nobody' };
 
 type Row = { id: string; state: string; state_at: string; sign_in: string | null; setup: string; version: number };
@@ -141,7 +152,7 @@ test('two returns with the same one-time value: one connects and the other is re
   // The first is held just before it lands; the second lands meanwhile.
   const held = setup.hold();
   const first = setup.held.run(NOBODY, 'account_connect_finish', returned);
-  await held.reached;
+  await reaches(held.reached, first);
   const second = await setup.door.run(NOBODY, 'account_connect_finish', returned);
   held.release();
   const results = [(await first).answer.result, second.answer.result];
@@ -157,13 +168,28 @@ test('two returns with the same one-time value: one connects and the other is re
   assert.equal((await setup.store.rows('SELECT 1 FROM connections_accounts')).length, 2);
 });
 
+test('a return whose started connection is removed before it lands connects nothing', async () => {
+  // The started connection is removed while the return is on its way, as a
+  // later start removes one that has run out. The return lands only while
+  // the started connection is still there.
+  const setup = await setUp();
+  const start = await setup.door.run(YOU, 'account_connect_start', { label: 'Work', ...pretendSetup(madeUp('secret')) });
+  const held = setup.hold();
+  const finish = setup.held.run(NOBODY, 'account_connect_finish', pretendAllow(String(start.answer.address), { as: PRETEND_ACCOUNTS.work }));
+  await reaches(held.reached, finish);
+  await setup.store.land([{ sql: 'DELETE FROM connections_pending', values: [] }]);
+  held.release();
+  assert.equal((await finish).answer.result, 'refused');
+  assert.equal((await setup.store.rows('SELECT 1 FROM connections_accounts')).length, 0);
+});
+
 test('a renewal held while a disconnect lands: the sign-in does not come back', async () => {
   const setup = await setUp();
   for (const late of ['answer', 'reject'] as const) {
     const id = await setup.connect(late === 'answer' ? PRETEND_ACCOUNTS.work : PRETEND_ACCOUNTS.home);
     const google = setup.holdGoogle();
     const renewal = setup.connections.signIn(id);
-    await google.reached;
+    await reaches(google.reached, renewal);
     assert.equal((await setup.door.run(YOU, 'account_disconnect', { request_id: madeUp('request'), account: id })).answer.result, 'disconnected');
     google.release(late);
     assert.deepEqual(await renewal, { kind: 'disconnected' });
@@ -217,7 +243,7 @@ test('a sign-in Google rejects becomes needs-sign-in and stays so until the pers
   // A rejection held while the person signs in again does not undo the new sign-in.
   const google = setup.holdGoogle();
   const renewal = setup.connections.signIn(id);
-  await google.reached;
+  await reaches(google.reached, renewal);
   const restart = await setup.door.run(YOU, 'account_connect_start', { account: id });
   await setup.door.run(NOBODY, 'account_connect_finish', pretendAllow(String(restart.answer.address), { as: PRETEND_ACCOUNTS.work }));
   google.release('reject');
