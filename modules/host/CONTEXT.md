@@ -16,7 +16,7 @@ The routes and the timer.
 
 It never decides a message, a matter or a send. It never keeps a sign-in, and it never runs a database query: it hands the database to [store](../store/CONTEXT.md).
 
-## The running program (complete for slices 1 to 4a)
+## The running program (complete for slices 1 to 4b)
 
 ### Inputs
 
@@ -38,9 +38,9 @@ It never decides a message, a matter or a send. It never keeps a sign-in, and it
 
 ### Process
 
-The program is one Cloudflare Worker, set up by `wrangler.jsonc` at the repository root. The same code runs on Cloudflare and on Cloudflare's local runtime on a PC, where the database is one local file. It is bound to the database and to two secrets, and to nothing else: the set-up code, and `SIGN_IN_KEY`, the key [connections](../connections/CONTEXT.md) seals outside sign-ins with. The parts it is made of, each part's tables and the work behind each operation, are listed once in `src/parts.ts`.
+The program is one Cloudflare Worker, set up by `wrangler.jsonc` at the repository root. The same code runs on Cloudflare and on Cloudflare's local runtime on a PC, where the database is one local file. It is bound to the database and to two secrets, and to nothing else: the set-up code, and `SIGN_IN_KEY`, the key [connections](../connections/CONTEXT.md) seals outside sign-ins with. Its one trigger wakes it every five minutes, for the schedule (step 9). The parts it is made of, each part's tables and the work behind each operation, are listed once in `src/parts.ts`.
 
-The program is built around one [reader](../../contracts/CONTEXT.md#reading), which reads a message's words at its source for [sorting](../sorting/CONTEXT.md). `program(reader)` in `src/worker.ts` builds it, and the file's own export, which is the entry the settings file names, is `program(noReaderYet)`: until the part that reaches a mailbox is built, a running install can read nothing ([sources](../sources/CONTEXT.md)). It is also built around one way to reach Google's sign-in, the [connections](../connections/CONTEXT.md) part's `Google`: `program(reader, google)`. The real entry hands it `googleSignIn` with the runtime's own fetch, and is the only code that hands that client a way to send. An entry that names no Google has none. Which reader and which Google an install has is decided there, in code, and by nothing an install can be given: no setting, variable or header chooses them. The tests' pretend mail provider and pretend Google are reached only through test-only entry files, which a test names in place of the real one.
+The program is built around one [reader](../../contracts/CONTEXT.md#reading), which reads a message's words at its source for [sorting](../sorting/CONTEXT.md). `program(reader)` in `src/worker.ts` builds it, and the file's own export, which is the entry the settings file names, is `program(noReaderYet)`: until the part that reaches a mailbox is built, a running install can read nothing ([sources](../sources/CONTEXT.md)). It is also built around one way to reach Google, its sign-in and its mail, the [connections](../connections/CONTEXT.md) part's `Google`: `program(reader, google)`. The real entry hands it `googleSignIn` with the runtime's own fetch, and is the only code that hands that client a way to send. An entry that names no Google has none. Which reader and which Google an install has is decided there, in code, and by nothing an install can be given: no setting, variable or header chooses them. The tests' pretend mail provider and pretend Google are reached only through test-only entry files, which a test names in place of the real one.
 
 For each request:
 
@@ -62,6 +62,8 @@ For each request:
 
 8. **Google's return** is a GET of `/connect/google`, which Google's site sends the person's browser to after they allow the permission. It is the one address another site may start a request to: that path, by GET, and no other. It carries no session, because the session cookie is never sent with a request another site started. The host takes `state` and `code` from its address and has the door run [connections](../connections/CONTEXT.md)' `account_connect_finish` as a caller with no sign-in. A return that carries Google's `error` is answered `refused` at once, before storage is opened and before anything is sent to Google, whatever else it carries. Every return, one that fails included, is answered by sending the browser on, with 303, to `/#/accounts?returned=` followed by the result's name, from a fixed set (`connected`, `refused`, `invalid_input`, or `unavailable` for any other), marked not to be stored and to send no referrer. So the code leaves the address bar. The screen draws the accounts from `account_list`.
 
+9. **The schedule.** The settings file's one trigger wakes the program every five minutes. The scheduled handler opens storage and connections and hands [sources](../sources/CONTEXT.md)' `scheduledMailCheck` the time the run was scheduled for. It decides nothing itself: sources decides from that time and the interval setting whether this run checks. That check is Diligent's own work: no caller is made for it, it does not go through the door, and it holds no level. The handler never starts or wakes an agent. A failure is not logged.
+
 ### Outputs
 
 - The running program
@@ -81,7 +83,8 @@ For each request:
 | Every changing tool call the handler would run for a working agent is one recorded refusal for a switched-off one, and nothing else is recorded | `test/agent-connection.test.ts`: one test for each request shape in its table, each sent as both agents. The table holds both forms of the agent protocol that the handler runs |
 | One size limit for every body, read with a hard stop, on both addresses | `test/agent-connection.test.ts`: "a body is read up to the limit and no further", "a body over the size limit is refused for a working agent", "a body far over the size limit is never handled". `test/routes.test.ts`: "the host reads a request body in one place only" |
 | An operation is called only by a POST of JSON to its own address | `test/routes.test.ts`: "an operation is called with a POST of JSON" |
-| The database is the only binding, besides the two secrets | `test/routes.test.ts`: "the database is the only thing the program is bound to" |
+| The database is the only binding, besides the two secrets, and the one trigger wakes the program every five minutes | `test/routes.test.ts`: "the database is the only thing the program is bound to" |
+| The scheduled handler runs the mail check for every connected mailbox as `diligent`, with no activity line, through the running program | [sources](../sources/CONTEXT.md)' `test/mail-ways.test.ts`: "the schedule checks every connected mailbox". Only this handler calls it: [sources](../sources/CONTEXT.md)' `test/mail-overlap.test.ts`, "only the host's scheduled handler calls" |
 | Google's return is let past the other-site refusal on its own path and method only, and its address leaves the address bar | [connections](../connections/CONTEXT.md)' `test/connect.test.ts`: "Google's return is let past" |
 | Every return, one that fails included, ends with that 303; a return with Google's error is refused before storage is opened or anything is sent to Google | [connections](../connections/CONTEXT.md)' `test/connect.test.ts`: "every return ends with the 303", "a return that carries Google's error is refused before storage" |
 | A test install keeps no local record of a request's address: the tooling's own answer says its record is off, and an install started without the setting, on the same harness, keeps a return's address within five seconds. A request that arrives at another address follows no redirect | [connections](../connections/CONTEXT.md)' `test/connect.test.ts`: "the local runtime keeps no record", "a request that arrives at another address" |
@@ -96,7 +99,7 @@ For each request:
 
 ## Still to come in piece one (draft)
 
-Draft. The schedule is not written, because no operation in this slice is called on a schedule. Anything scheduled will only call an ordinary operation, as `diligent`. Deployment to Cloudflare is not part of this slice. The [target map](../../map/target.md#the-parts) is the plan.
+Draft. The schedule runs only the mail check so far; `cleanup_run` joins it with store's clean-out. Deployment to Cloudflare is not part of this slice. The [target map](../../map/target.md#the-parts) is the plan.
 
 ### Open
 

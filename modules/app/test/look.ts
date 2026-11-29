@@ -10,8 +10,10 @@
 // matters were made by an agent. One more mail arrives after the sort and
 // waits. No model is called: each pretend mail says how it is to be sorted.
 // Two pretend mailboxes are connected through the pretend Google, whose page
-// is on the install itself, and the pretend Google then rejects the second
-// one's sign-in, so Mailboxes shows one that needs a sign-in.
+// is on the install itself, and their mail is checked once against the pretend
+// Gmail. Then a check of the first finds its Google set-up refused, and the
+// pretend Google rejects the second one's sign-in, so Mailboxes shows a
+// mailbox that could not be checked and one that needs a sign-in.
 //
 // It makes a new random password each run and prints it with the address.
 // The install answers on this PC's own address only. Its database lives in
@@ -32,6 +34,7 @@ import { agentConnection, screen } from '../../host/test/helpers/ways.ts';
 import type { Agent } from '../../../contracts/agent.ts';
 import { loadMadeUpBrief } from '../../brief/test/helpers/made-up.ts';
 import { newAgent, sortAll } from '../../sorting/test/helpers/pretend-agent.ts';
+import { checkMail } from '../../sources/src/mail-check.ts';
 import { loadMails } from '../../sources/test/helpers/pretend-mailbox.ts';
 import { LATER, MAILS } from '../../sources/test/helpers/pretend-mails.ts';
 
@@ -81,18 +84,19 @@ try {
   // One more mail arrives after the sort, and waits.
   await loadMails(database, [LATER.landed]);
 
-  // Two pretend mailboxes, connected as the person would. Then the pretend
-  // Google rejects the second one's sign-in when it is renewed.
+  // Two pretend mailboxes, connected as the person would, and their mail
+  // checked once. Then a check of the first finds its Google set-up refused,
+  // and the pretend Google rejects the second one's sign-in when it is renewed.
   await connect(install, person, { label: 'Work', ...pretendSetup('look') }, PRETEND_ACCOUNTS.work);
   await connect(install, person, { label: 'Home', ...pretendSetup('look') }, PRETEND_ACCOUNTS.home);
-  const home = ((await person.call('account_list')).accounts as Account[]).find((account) => account.label === 'Home')!;
-  const rejecting = openConnections({
-    store: await openStore(database as unknown as D1Database, PART_TABLES),
-    key: await readKey(install.signInKey!),
-    google: pretendGoogle({ behave: () => 'reject' }),
-    returnTo: `${install.origin}${RETURN_PATH}`,
-  });
-  await rejecting.signIn(home.id);
+  await person.call('mail_check', { request_id: crypto.randomUUID() });
+  const listed = (await person.call('account_list')).accounts as Account[];
+  const [work, home] = ['Work', 'Home'].map((label) => listed.find((account) => account.label === label)!);
+  const store = await openStore(database as unknown as D1Database, PART_TABLES);
+  const key = await readKey(install.signInKey!);
+  const returnTo = `${install.origin}${RETURN_PATH}`;
+  await checkMail(store, openConnections({ store, key, google: pretendGoogle({ behave: () => 'reject_setup' }), returnTo }), { account: work!.id, by: 'you' });
+  await openConnections({ store, key, google: pretendGoogle({ behave: () => 'reject' }), returnTo }).signIn(home!.id);
 
   process.stdout.write(`The made-up Brief is at ${install.origin}/\nSign in with this password, made for this run only:\n${password}\nStop with Ctrl+C.\n`);
 } catch (error) {

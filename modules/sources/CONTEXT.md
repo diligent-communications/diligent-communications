@@ -1,8 +1,8 @@
 ---
 build_step: 1
 status: draft
-consumes: ["../store/CONTEXT.md", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["The list of source messages", "The reader a running install has"]
+consumes: ["../store/CONTEXT.md", "../connections/CONTEXT.md", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
+produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check and its last try", "`mail_check`, and the schedule's mail check"]
 ---
 # sources — What exists at each source
 
@@ -10,7 +10,7 @@ One job: say what exists at each source.
 
 ## What it owns
 
-The list of source messages.
+The list of source messages, and each account's mail check.
 
 ## What it never does
 
@@ -18,7 +18,7 @@ It never holds a Google sign-in, and it never decides an outcome. Its table has 
 
 ## Slice 3: what sorting reads (complete)
 
-This slice writes the smallest part of this folder that [sorting](../sorting/CONTEXT.md) needs: the list of source messages, and the place a reader fills. It has no operation yet. The next slice builds noticing new mail and reading a real message behind this seam, without changing what sorting calls.
+This slice writes the smallest part of this folder that [sorting](../sorting/CONTEXT.md) needs: the list of source messages, and the place a reader fills. Slice 4b below builds noticing new mail behind this seam, without changing what sorting calls.
 
 ### Inputs
 
@@ -32,7 +32,7 @@ This slice writes the smallest part of this folder that [sorting](../sorting/CON
 ### Process
 
 1. **Rows.** Every source message is one row of one table, in the [Source message](../../contracts/CONTEXT.md#source-message) shape, with a column for each of its fields and no other. So the table has nowhere to put a subject, a sender or a body. It refuses a space in a provider's ID, a thread's ID or the label IDs, and anything over their limits, so none of them can hold a sentence. It refuses a reason over its limit, and an outcome that does not say who, when and in which run. The step holds those limits written out. A message is in the table once: its kind, its account and the provider's ID together are unique.
-2. **Noticing.** `noticeWrite` makes the write for one message that waits to be sorted. It refuses anything that is not exactly a source message, and one that already names an outcome. A message the table already has is not added again. Both times are written the one way a time sorts as text. In this slice only the tests' pretend mailbox calls it; the next slice's mail check will.
+2. **Noticing.** `noticeWrite` makes the write for one message that waits to be sorted. It refuses anything that is not exactly a source message, and one that already names an outcome. A message the table already has is not added again. Both times are written the one way a time sorts as text. The tests' pretend mailbox calls it, and so does the mail check below.
 3. **Reads sorting uses.** `waitingMessages` gives the messages with no outcome, oldest first, at most the number asked for, leaving out the accounts named, at most 50 of them. `countsByAccount` gives, for each account that has a message, how many wait and how many are held. Given a time, it looks only at the messages noticed by then: so an account whose first message was noticed later is not in its answer. `heldMessages` gives the held ones, the longest held first. `messageById` gives one. Each is one query.
 4. **Writes sorting uses.** This part never decides an outcome: only [sorting](../sorting/CONTEXT.md) calls these, and it writes the line of its own history in the same landing.
    - `outcomeWrites` gives one waiting message its outcome: what, the reason, who, when and in which run. It lands only while the message still waits, so two outcomes for one message never both land.
@@ -65,12 +65,80 @@ This slice writes the smallest part of this folder that [sorting](../sorting/CON
 | The real entry's reader can read nothing and is fixed in code; no program code names the pretend mailbox or imports from a test folder | "the real entry has a reader that can read nothing" |
 | On a real install a message cannot be read, which is never the same as gone, and it stays waiting | the same test |
 
+## Slice 4b: noticing new mail (complete)
+
+This slice notices new mail in each connected mailbox, by the person's `mail_check` and on the schedule, against a pretend Gmail. It reads no message's words: that is the next slice.
+
+### Inputs
+
+- Working: `src/mail-check.ts`, `src/operations.ts`, `src/sources.ts`
+- Reference: [connections](../connections/CONTEXT.md)
+- Reference: [Source message](../../contracts/CONTEXT.md#source-message)
+- Reference: [Who did it](../../contracts/CONTEXT.md#who-did-it)
+
+### Process
+
+1. **Each account's mail check** is one row of `sources_mail_checks`: the bookmark, which is Gmail's history ID up to which everything is noticed; the pass under way, a look back or a history pass, with the page token of the page under way, the IDs on that page already looked at and not noticed, and the history ID the pass will end at; for a look back, the earliest time it reaches; the last complete check, when and by whom; the last try, when, by whom, its result and whether it completed; and the claim. This part never sees a sign-in: every request to Gmail goes through [connections](../connections/CONTEXT.md)' `openMailbox`.
+2. **`mail_check`** is the person's (level You), so an agent is refused it on its connection. Input: `request_id`, and `account`, the ID of one mailbox, or none for every mailbox that is not disconnected. It answers `checked` with `entries`, one for each account it looked at, each with `account`, `result`, `noticed` (how many messages it noticed), `complete` (whether the pass reached its end) and `wait_seconds`. A named account that does not exist answers `unknown_account`. An entry's result is one of: `checked`; `needs_sign_in`; `setup_refused`; `unreadable`; `not_reachable`; `refused_address`; `rate_limited`, with the wait Gmail asked for, or none; `domain_policy`; `already_checking`; `later`, an account left for the next check; and `disconnected`. Each description says what was found and nothing more: advice is the screen's.
+3. **The claim.** Before any request, one statement takes the account: only when it has no claim, or its claim has run out. It returns the row as it was claimed, which is the read the check rests on. A claim is a new random ID each time, good for five minutes from when it was taken. A second check of the account while the claim holds, by the person or the schedule, answers `already_checking` and sends nothing. A check sends no request once four minutes have passed since its claim. Its last landing gives the claim up. A check that died is let go when its claim runs out.
+4. **Asking Gmail.** Each account, in each call, has its sign-in renewed once by connections, which counts as one request. With no bookmark, or after Gmail has said it keeps no history from the bookmark, the check looks back: it takes the mailbox's history ID first, which becomes the bookmark when the look back is done, then lists the messages since the look back's reach, `mail_look_back_days` before the look back began (14 unless changed), leaving out Spam, Trash, drafts and chats by Gmail's own search words. Later checks ask for the history since the bookmark, and a history pass fixes the history ID it will end at when its first page is read. Each page asks for 15. Each message on a page that is not yet noticed, looked at or left out is asked for, without its words; one labelled `SPAM`, `TRASH`, `DRAFT` or `CHAT` is not noticed, and one gone by then is not noticed and does not hold the page back. When every message of a page is handled the page token moves on, and when the last page is done the bookmark becomes the ID the pass ends at, and the check is complete. A history ID Gmail no longer keeps history from (its 404) starts a look back; the bookmark stays until that look back is done. A page token Gmail refuses starts that pass's listing again from its first page, with the same reach and end.
+5. **Limits.** One call makes at most 20 requests to Google, renewals included. When it checks more than one account, they share the 20 evenly, at least four each, so at most five accounts are checked in one call: the least recently tried first. The others answer `later`, and so are tried first next time. A check with more to do than its share stops, having lost nothing, and the next check carries on.
+6. **The landing.** Each account's check lands by itself when it stops, apart from the operation, in one landing: the messages it noticed, its progress, its try, and the claim given up. Every time in it is read when it is written. A noticed message's `noticed_at` is that time, and its `happened_at` is Gmail's own date for it. The landing lands only while the check still holds its claim and the mailbox is still connected with the sign-in it was opened with, which is connections' guard. When it does not land, nothing it found is kept, its claim is given up if it still holds it, and the entry says the account's state as it then is. A check in flight when a disconnect lands may still send its remaining requests for that call; its landing is refused, so nothing is noticed. The operation's own landing is its activity line and its kept answer.
+7. **What cannot be checked.** A failure stops that account's check and lands what was found before it, with the try. No failure moves the bookmark or the last complete check, changes an account's state or removes anything. Only Google's rejection of the sign-in, which connections writes, makes an account need sign-in. An account already `needs-sign-in` answers that with no request made, and a `disconnected` one is not checked. A failure for one account, a thrown one included, does not stop the others.
+8. **What sorting shows.** `mailCheckStates` gives each account's last complete check and last try, in one query, for [sorting](../sorting/CONTEXT.md)'s `sort_status`.
+9. **The schedule's check.** `scheduledMailCheck` reads `mail_check_minutes` (15 unless changed) and checks only when the minute the run was scheduled for, counted from 1970, is a multiple of it. It does the same work as `mail_check` for every account that is not disconnected, as Diligent's own work: it is recorded on its own rows as `diligent`, with no activity line and no kept answer, because no caller asked. Only [host](../host/CONTEXT.md)'s scheduled handler calls it.
+
+Every write, the read it rests on, and the guard that keeps it whole when two arrive together:
+
+| Write | What it writes | Read it rests on | Guard |
+| --- | --- | --- | --- |
+| The claim | The claim's ID and when it runs out, adding the account's row if it has none | The row, returned by the same statement | One statement that takes the account only with no claim or one that has run out. So of two checks at once, one claims it and the other answers `already_checking` |
+| A check's landing | The messages noticed, the bookmark, the pass, its page and what it left out, the last complete check when it completed, the try, and the claim given up | The row as claimed, the messages already noticed, and the mailbox as opened | Lands only while the claim is still this check's own ID, and while the mailbox is still connected at the version it was opened with. A message is added only once by its kind, account and the provider's ID. The two times are never moved earlier than the row's |
+| Letting a claim go | The claim, cleared | None | Only while the claim is still this check's own ID |
+
+### Outputs
+
+- The list of source messages
+- Each account's mail check: its bookmark, its last complete check and its last try
+- `mail_check`, and the schedule's mail check
+
+### Check
+
+`npm test` passes, and each hard rule below has a test that fails when the rule is broken. Every test uses the pretend Gmail, a function that never sends and never listens, behind the real Gmail client, which runs in full against it.
+
+| Hard rule | Test |
+| --- | --- |
+| A first check notices the last 14 days, sent mail included, and not Spam, Trash, drafts or chats, and asks Gmail exactly what is written in the test | `test/mail-check.test.ts`: "a first check notices the last 14 days" |
+| The setting changes the reach | the same file: "changing the setting changes how far back" |
+| A later check notices what arrived since, once; history's drafts, chats, spam and trash are not noticed; a check with nothing new still counts | the same file: "a later check notices what arrived since" |
+| A bookmark Gmail keeps no history from: a look back, nothing missed in its reach, nothing twice | the same file: "a bookmark Gmail keeps no history from" |
+| Cut off at the renewal, the profile, the list, part way down a page, a history page or part way down one: the next checks finish it, nothing is missed or noticed twice, and "last checked" moves only when one completes | the same file: "a check cut off at each point" |
+| A landing that is refused keeps nothing; a check that died lets the account go when its claim runs out; the last landing gives the claim up | the same file: "a check whose landing is refused" |
+| A page token Gmail refuses starts the listing again with the same reach and end | the same file: "a page token Gmail refuses" |
+| A message gone before it is fetched is not noticed and does not hold the page back | the same file: "a message gone by the time it is fetched" |
+| No call makes over 20 requests to Google or 50 database queries, counted, and repeated checks reach the end; accounts share the 20 and the ones left answer `later` and go first next time | the same file: "a busy mailbox", "five busy mailboxes checked at once" |
+| A mailbox that cannot be checked says why: not reachable (no answer, 5xx, 401, other 403), `refused_address`, `rate_limited` with the wait, `domain_policy`, `setup_refused`, `unreadable`, `needs_sign_in`; only the last changes lasting state, and the try is kept | the same file: "a mailbox that cannot be checked says why", "a sign-in the install key cannot open", "Gmail that does not answer" |
+| Two accounts apart: their own bookmark, last check and waiting count; a mail in both is a message in each; one failing does not stop the other | the same file: "two accounts are checked apart" |
+| Two checks at once: one runs, the other, the schedule's included, answers `already_checking` and sends nothing | `test/mail-overlap.test.ts`: "two checks of one account at once" |
+| A check racing a disconnect notices nothing, and no sign-in comes back | the same file: "a check racing a disconnect" |
+| A check racing a sort: a message is offered only once it is whole, and the check changes nothing of the run | the same file: "a check racing a sort" |
+| The schedule checks every account as `diligent`, with no activity line, only on the interval, by the time it was scheduled for; a failure, a thrown one included, does not stop the others | the same file: "the schedule checks every connected account". `test/mail-ways.test.ts`: "the schedule checks every connected mailbox" |
+| Only the host's scheduled handler calls the schedule's check | `test/mail-overlap.test.ts`: "only the host's scheduled handler calls" |
+| At reference nothing an agent starts makes a request to Google, and an agent is refused `mail_check` | the same file: "at reference, nothing an agent starts" |
+| The person checks from the screen and the command line; an agent is refused on its connection; a Read agent sees the last check | `test/mail-ways.test.ts`: "the person checks mail from the screen and the command line" |
+| No word of a pretend mail, its snippet, subject, sender, body or the mailbox's address, is in the database, an answer, the activity record or the logs | `test/mail-ways.test.ts`: "after checks of every kind, no word of a pretend mail" |
+
 ## Still to come in piece one (draft)
 
-Draft. Noticing new mail (`mail_check`), reading a real message through connections, `source_open`, and how far back a newly connected mailbox is sorted come with the next slice. Texts and calls are later pieces. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
+Draft. Reading a real message through connections and `source_open` come with the next slice. Texts and calls are later pieces. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
 
 ### Open
 
 - `noticeWrite` writes the `reachable` the message carries, and `goneWrites` writes `gone` when a read for a sort finds a message gone. No program code writes `not_reachable` yet: that comes with the live check of a source.
 - Nothing removes a source message for age yet. What decides which unlinked messages may go is settled with [store](../store/CONTEXT.md)'s clean-out.
 - `countsByAccount` reads every source message. It is one query, and its cost grows with the list.
+- Nothing here has been tried against Gmail itself. The trial must confirm the search words, that `fields` leaves out the snippet, the `CHAT` label, what Gmail answers when its interface is not switched on in the person's Google set-up (until then that reads as not reachable), and whether Gmail keeps a page token working between checks.
+- A mail first seen in Spam or Trash and moved out later is not noticed: the history pass asks only for mail added. Label IDs arrive as hints, not label names. A look back that outlasts Gmail's history starts again.
+- A noticed message records no who: the shape has no place for it. The check row that noticed it says who checked.
+- The look back's reach is days before the look back began, not before the mailbox was connected.
+- Counted as characters divided by four, this contract with its references and working files is above the 8,000-token guide for one read.

@@ -36,7 +36,7 @@ The made-up Brief, with invented people and businesses only, is `modules/brief/t
 
 The pretend mailbox, also invented, is in `modules/sources/test/helpers/`, and [sources](modules/sources/CONTEXT.md) says what is in it. It is test code like the made-up Brief: no operation, route or door loads it.
 
-The pretend Google is in `modules/connections/test/helpers/`, and [connections](modules/connections/CONTEXT.md) says what it is. It is a function that sends nothing and listens nowhere. Only a test-only entry file gives it to a running install, and only that entry serves its page.
+The pretend Google and the pretend Gmail are in `modules/connections/test/helpers/`, and [connections](modules/connections/CONTEXT.md) says what they are. Each is a function that sends nothing and listens nowhere. Only a test-only entry file gives it to a running install, and only that entry serves its page.
 
 `worker-configuration.d.ts` is generated from `wrangler.jsonc`. After changing that file, run `npx wrangler types --include-runtime=false` and commit the result. A test fails when the two disagree.
 

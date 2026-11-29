@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../../contracts/CONTEXT.md#activity-line", "../../contracts/CONTEXT.md#handover-level", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#work"]
-produces: ["A store a part reads its own rows from and lands its writes through", "The activity record and `activity_list`", "The settings, and the one setting so far"]
+produces: ["A store a part reads its own rows from and lands its writes through", "The activity record and `activity_list`", "The settings, and the three settings so far"]
 ---
 # store — The database
 
@@ -34,7 +34,7 @@ It never calls a model. What the program stores of a mail, and what it does not,
 4. `stillTrue` makes a write that changes nothing and makes the whole landing clash unless a query still finds a row. A part adds one when its writes rest on something it read earlier, so a change made in between is never written over.
 5. `landOne` lands one write by itself, at once, and returns the rows it names. The database runs one statement whole, so a write that counts and decides in the same statement cannot be split by another request.
 6. `activityWrite` makes the write for one activity line and refuses anything that is not exactly an [activity line](../../contracts/CONTEXT.md#activity-line). `activityWrites` does the same for many lines at once, at most 20 to a statement.
-7. **Settings.** One setting exists so far: `handover_level`, the [handover level](../../contracts/CONTEXT.md#handover-level), `full` unless changed. A setting the person has changed is one row; one with no row holds its default. `settingsOf` gives the settings as they are, in one query, for a part that needs one: [sorting](../sorting/CONTEXT.md) reads the handover level this way. `settings_get` returns them. `settings_set` changes the one setting. A value the setting already has answers `already_so` and writes nothing. It takes no setting but that one, so any other input, or none, answers `invalid_input`. It is the person's, and the [door](../operations/CONTEXT.md) records it like any change. Its write lands only while the setting is as it was read.
+7. **Settings.** Three settings exist so far: `handover_level`, the [handover level](../../contracts/CONTEXT.md#handover-level), `full` unless changed; `mail_look_back_days`, how far back a newly connected mailbox is looked at, 1 to 90, 14 unless changed; and `mail_check_minutes`, how often the schedule checks mail, one of 5, 10, 15, 20, 30 or 60, 15 unless changed. A setting the person has changed is one row; one with no row holds its default, and so does a row that holds a value its setting cannot take. `settingsOf` gives the settings as they are, in one query, for a part that needs one: [sorting](../sorting/CONTEXT.md) reads the handover level this way, and [sources](../sources/CONTEXT.md) the other two. `settings_get` returns them. `settings_set` changes one setting in each call. A value the setting already has answers `already_so` and writes nothing. It takes no setting but those, so any other input, more than one, none, or a value out of bounds answers `invalid_input`. It is the person's, and the [door](../operations/CONTEXT.md) records it like any change. Its write lands only while the setting is as it was read.
 
 Operations, from the [operations table](../../map/target.md#operations):
 
@@ -42,13 +42,13 @@ Operations, from the [operations table](../../map/target.md#operations):
 | --- | --- | --- | --- |
 | `activity_list` | `limit`, 1 to 200, 50 unless given | You | `listed`, with `entries`, newest first |
 | `settings_get` | none | Read | `settings`, with `settings` |
-| `settings_set` | `request_id`, `handover_level` | You | `changed` and `already_so`, each with `settings` |
+| `settings_set` | `request_id`, and one of `handover_level`, `mail_look_back_days` or `mail_check_minutes` | You | `changed` and `already_so`, each with `settings` |
 
 ### Outputs
 
 - A store a part reads its own rows from and lands its writes through
 - The activity record and `activity_list`
-- The settings, and the one setting so far
+- The settings, and the three settings so far
 
 ### Check
 
@@ -64,13 +64,13 @@ Operations, from the [operations table](../../map/target.md#operations):
 | Many lines are written in few statements | `test/store.test.ts`: "many activity lines are written in few statements" |
 | No sign-in is in any row | `test/nothing-secret.test.ts`, and [host](../host/CONTEXT.md)'s local-file test for the file on a PC |
 | Reading the record adds no line to it | `test/store.test.ts`: "activity_list returns the newest lines first" |
-| A setting holds its default until the person changes it, and one setting is all there is | `test/settings.test.ts`: "a setting holds its default" |
+| A setting holds its default until the person changes it, its bounds are kept, one changes in each call, and these three are all there are | `test/settings.test.ts`: "a setting holds its default" |
 | Two changes of one setting at once: one changes it and the other finds it already so | `test/settings.test.ts`: "two changes of one setting sent at once" |
 | `settings_set` is the person's, is recorded whatever the answer, and refuses a setting it does not know; the settings are the same from every way in | [sorting](../sorting/CONTEXT.md)'s `test/sorting.test.ts`: "the handover level is the person's setting" |
 
 ## Still to come in piece one (draft)
 
-Draft. The other settings (lanes, how long each kind is kept, how often mail is checked, how far back a new mailbox is sorted), the export file, the clean-out of rows whose kept period has ended, and their operations are not written. The [target map](../../map/target.md#what-is-stored-and-for-how-long) is the plan for them. Until the clean-out exists, no row is removed for age: the activity record and kept answers only grow.
+Draft. The other settings (lanes, how long each kind is kept), the export file, the clean-out of rows whose kept period has ended, and their operations are not written. The [target map](../../map/target.md#what-is-stored-and-for-how-long) is the plan for them. Until the clean-out exists, no row is removed for age: the activity record and kept answers only grow.
 
 ### Open
 

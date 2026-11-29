@@ -43,6 +43,7 @@ flowchart TD
     folder14 --> folder4
     folder14 --> folder9
     folder15 --> folder16
+    folder15 --> folder6
     folder2 --> folder16
     folder3 --> folder11
     folder3 --> folder8
@@ -72,7 +73,7 @@ flowchart TD
 | [modules/app](../modules/app/CONTEXT.md) | 1 (draft) | Draft | The screen: the Brief, a matter, search, the held list, mailboxes and settings | — |
 | [modules/brief](../modules/brief/CONTEXT.md) | 1 (draft) | Draft | The Brief, a matter and a search, A matter's changes: edit in place and its state, A message moved to another matter, What a sort writes on a matter | — |
 | [modules/cli](../modules/cli/CONTEXT.md) | 1 (draft) | Draft | The `diligent` command: one operation per command | — |
-| [modules/connections](../modules/connections/CONTEXT.md) | 1 (draft) | Draft | The accounts and their states, A usable Google sign-in for an account, for connections' own requests | — |
+| [modules/connections](../modules/connections/CONTEXT.md) | 1 (draft) | Draft | The accounts and their states, A usable Google sign-in for an account, for connections' own requests, A mailbox open for one call, for another part's requests to Gmail | — |
 | [modules/effects](../modules/effects/CONTEXT.md) | 2 (draft) | Draft | None | — |
 | [modules/host](../modules/host/CONTEXT.md) | 1 (draft) | Draft | The running program, The address of each operation, and the session cookie | — |
 | [modules/links](../modules/links/CONTEXT.md) | 1 (draft) | Draft | Every link, and its undo, A person accepted on a matter, or taken off it | — |
@@ -81,5 +82,5 @@ flowchart TD
 | [modules/people](../modules/people/CONTEXT.md) | 1 (draft) | Draft | A person's name, for a matter | — |
 | [modules/plans](../modules/plans/CONTEXT.md) | 5 (draft) | Draft | None | — |
 | [modules/sorting](../modules/sorting/CONTEXT.md) | 1 (draft) | Draft | One outcome for every source message, and its history, Sort runs and their receipts, The freshness numbers at the top of the Brief, The held list, and a held message sent back | — |
-| [modules/sources](../modules/sources/CONTEXT.md) | 1 (draft) | Draft | The list of source messages, The reader a running install has | — |
-| [modules/store](../modules/store/CONTEXT.md) | 1 (draft) | Draft | A store a part reads its own rows from and lands its writes through, The activity record and `activity_list`, The settings, and the one setting so far | — |
+| [modules/sources](../modules/sources/CONTEXT.md) | 1 (draft) | Draft | The list of source messages, The reader a running install has, Each account's mail check: its bookmark, its last complete check and its last try, `mail_check`, and the schedule's mail check | — |
+| [modules/store](../modules/store/CONTEXT.md) | 1 (draft) | Draft | A store a part reads its own rows from and lands its writes through, The activity record and `activity_list`, The settings, and the three settings so far | — |
