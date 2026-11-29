@@ -39,8 +39,8 @@ before(async () => {
   });
 });
 
-// Closing the page waits for its requests, and fails if it refused one while
-// it was open. The install is closed either way.
+// Closing the page waits until its requests are answered or refused, and
+// fails if it refused one while it was open. The install is closed either way.
 after(async () => {
   try {
     await page?.close();
