@@ -39,9 +39,14 @@ before(async () => {
   });
 });
 
+// Closing the page fails if it refused a request while it was open, and the
+// install is closed either way.
 after(async () => {
-  page?.close();
-  await it?.close();
+  try {
+    page?.close();
+  } finally {
+    await it?.close();
+  }
 });
 
 // Every field of a matter that is edited in place: what `matter_edit` takes,
@@ -187,10 +192,10 @@ test('the stand-in page fails on a selector it cannot read, and on an empty one,
   assert.equal(page.document.querySelectorAll('[data-view="settings"] form[data-operation]').length > 10, true);
 });
 
-// These three tests make no request outside the test install. The addresses
-// they name are under `.example`, which no one can register, and the stand-in
-// refuses each before anything is sent: the count of requests sent stays as
-// it was.
+// This test sends nothing: it asks only where a request would go. The names
+// it uses are under `.example`, which no one can register. The tests that
+// send a request outside the install, and a redirect, are in
+// `stand-in-network.test.ts`, where outside is a listener on this PC.
 const ELSEWHERE = 'https://elsewhere.example';
 
 test('where a request goes is decided before it is sent: only an address of the test install is let through', () => {
@@ -221,26 +226,6 @@ test('where a request goes is decided before it is sent: only an address of the 
   ]) {
     assert.throws(() => ownRequest(target, origin), /refused a request to .*: it sends only to the test install at /, String(target instanceof Request ? target.url : target));
   }
-});
-
-test('a request for anywhere but the test install is refused before it is sent, whoever makes it, and the page is marked so the test fails', async () => {
-  const sentBefore = page.sent();
-  // As the script would make it, with the person's session to be added: a
-  // path that resolves to another host. And as any code in the test might.
-  for (const target of ['//elsewhere.example/api/whoami', `${ELSEWHERE}/api/whoami`, new Request(`${ELSEWHERE}/api/whoami`)]) {
-    await assert.rejects(fetch(target as Parameters<typeof fetch>[0], { method: 'POST', body: '{}' }), /refused a request to .*elsewhere\.example/);
-  }
-  assert.equal(page.sent(), sentBefore, 'nothing was sent');
-  assert.equal(page.refused.length, 3);
-  assert.ok(page.refused.every((message) => message.includes('elsewhere.example') && message.includes(it.install.origin)));
-  // A test that then waits for the page fails at once, with what was refused.
-  await assert.rejects(page.until(() => false, 'something that never comes'), /refused a request to "\/\/elsewhere\.example\/api\/whoami".*The test was waiting for something that never comes/);
-  // A request to the test install still goes.
-  const answer = await fetch(`${it.install.origin}/api/whoami`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
-  assert.equal(answer.status, 200);
-  assert.equal(page.sent(), sentBefore + 1);
-  // The refusals were made on purpose: they are taken away so the page stands as it was.
-  page.refused.length = 0;
 });
 
 test('the wait for a held answer has a deadline: when no such call is answered, it fails saying what it waited for, and holds nothing afterwards', async () => {

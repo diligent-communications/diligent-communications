@@ -179,13 +179,14 @@ export function goneWrites(messages: readonly SourceMessage[], given: Given): Wr
 }
 
 // The writes that send a held message back to be sorted. They land only
-// while it is still held, with the same time of holding as was read.
+// while it is still held. Which hold was read is for sorting to guard, with
+// the line of its history that recorded the hold.
 export function releaseWrites(message: SourceMessage): Write[] {
   if (message.outcome !== 'held') {
     throw new TypeError('Only a held message can be sent back to be sorted.');
   }
   return [
-    stillTrue("SELECT 1 FROM sources_messages WHERE id = ? AND outcome = 'held' AND outcome_at = ?", [message.id, message.outcome_at]),
+    stillTrue("SELECT 1 FROM sources_messages WHERE id = ? AND outcome = 'held'", [message.id]),
     {
       sql: "UPDATE sources_messages SET outcome = NULL, reason = NULL, outcome_by = NULL, outcome_at = NULL, run = NULL WHERE id = ? AND outcome = 'held'",
       values: [message.id],

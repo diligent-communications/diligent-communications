@@ -14,7 +14,9 @@
 //
 // While a page is open, every request made through `fetch` in this process
 // goes to the one test install the page was opened for, or is refused before
-// anything is sent. The page's own requests carry the person's session, so
+// anything is sent. A redirect in an answer is never followed: it is refused
+// too. A refusal fails the test, while it waits for the page and again when
+// the page is closed. The page's own requests carry the person's session, so
 // this is what keeps that session from leaving the test install.
 
 type Listener = (event: PageEvent) => unknown;
@@ -277,11 +279,14 @@ export type StandInPage = {
   hold(operation: string, within?: number): { reached: Promise<void>; release(): void };
   // What the script threw outside any call the test made, such as a redraw that failed.
   failures: unknown[];
-  // Each request that was refused because it was not for the test install.
-  // A test that waits with `until` fails as soon as there is one.
+  // Each request that was refused: one that was not for the test install,
+  // and one whose answer was a redirect. A test that waits with `until` fails
+  // as soon as there is one.
   refused: string[];
   // How many requests were sent on to the test install.
   sent(): number;
+  // Puts back what the page set, and then fails if any request was refused
+  // while the page was open.
   close(): void;
 };
 
@@ -356,24 +361,40 @@ export async function openPage(options: { html: string; script: URL; hash: strin
   const scriptPath = options.script.href;
   const refused: string[] = [];
   let sent = 0;
+  // The script takes a failed request as an install that did not answer, so
+  // each refusal is also noted, for the test to fail on.
+  const refuse = (refusal: Error): never => {
+    refused.push(refusal.message);
+    throw refusal;
+  };
   const pageFetch = (async (target: unknown, init?: RequestInit) => {
     // Every request goes to the test install or is refused, before anything
-    // is sent. The script takes a failed request as an install that did not
-    // answer, so a refusal is also noted, for the test to fail on.
+    // is sent.
     let url: URL;
     try {
       url = ownRequest(target, options.origin);
     } catch (refusal) {
-      refused.push((refusal as Error).message);
-      throw refusal;
+      return refuse(refusal as Error);
     }
+    // What is sent is the address that was checked, never what was given.
+    // A path is the script's, and the person's session is added to it. A
+    // request that is not a path is the test's own, to the same install: it
+    // goes with what the test gave it. No redirect is followed.
+    const given =
+      typeof target === 'string' && target.startsWith('/')
+        ? new Request(url, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), ...options.headers() } })
+        : new Request(new Request(url, target instanceof Request ? target : undefined), init);
     sent += 1;
-    // A request that is not a path is the test's own, to the same install:
-    // it goes as it is, with what the test gave it.
-    if (typeof target !== 'string' || !target.startsWith('/')) {
-      return realFetch(target as Parameters<typeof fetch>[0], init);
+    const response = await realFetch(new Request(given, { redirect: 'manual' }));
+    // The app never redirects. A redirect is refused, and not followed. Here
+    // a redirect not followed comes back as itself, with its own status.
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      await response.body?.cancel();
+      return refuse(new Error(`The stand-in page refused to follow a redirect from ${url.href} to ${JSON.stringify(response.headers.get('location'))}: it never follows one.`));
     }
-    const response = await realFetch(url, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), ...options.headers() } });
+    if (typeof target !== 'string' || !target.startsWith('/')) {
+      return response;
+    }
     const mine = waiting;
     if (mine !== undefined && target.endsWith(`/${mine.operation}`)) {
       waiting = undefined;
@@ -458,6 +479,11 @@ export async function openPage(options: { html: string; script: URL; hash: strin
       globalThis.setTimeout = realSetTimeout;
       for (const name of ['document', 'window', 'location']) {
         delete (globalThis as unknown as Record<string, unknown>)[name];
+      }
+      // A refusal fails the test even when the script turned it into an
+      // ordinary answer and nothing waited while it happened.
+      if (refused.length > 0) {
+        throw new Error(`The stand-in page refused ${refused.length} request${refused.length === 1 ? '' : 's'} while it was open. The first: ${refused[0]}`);
       }
     },
   };

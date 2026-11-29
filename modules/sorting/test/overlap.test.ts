@@ -1182,6 +1182,47 @@ test('a held message sent back while a finish waits: the finish is counted again
   await assertOutcomesMatchHistory(setup.database);
 });
 
+// The clock does not move in this test, so every outcome and every release
+// is recorded at one time. The first release is held in one of two places:
+// just before it lands, or between its read of the message's history and its
+// read of the message.
+const MESSAGE_READ = 'FROM sources_messages WHERE id = ?';
+for (const where of ['before it lands', 'between its two reads'] as const) {
+  test(`a release that waits ${where}, while the message is sent back, sorted and held again at the same recorded time, clashes and is made again: it then releases the newer hold, and both holds stay in the history`, async () => {
+    const setup = await setUp([mail('invoice'), mail('unclear')]);
+    const handed = await begin(setup);
+    const unclear = handed.find((one) => one.id === setup.ids.unclear)!;
+    assert.equal((await run(setup.door, sorter, 'sort_record', inputFor(newAgent(), unclear))).outcome, 'held');
+
+    // A release reads the first hold, and waits.
+    const first = where === 'before it lands' ? setup.hold() : setup.holdRead(MESSAGE_READ);
+    const releasing = run(where === 'before it lands' ? setup.held : setup.heldRead, you, 'held_release', { message: unclear.id });
+    await first.reached;
+    // Meanwhile another release lands, and the message is sorted and held again.
+    assert.equal((await run(setup.door, you, 'held_release', { message: unclear.id })).result, 'released');
+    assert.equal((await run(setup.door, sorter, 'sort_record', inputFor(newAgent(), unclear))).outcome, 'held');
+    const holds = await rows<{ at: string }>(setup, "SELECT at FROM sorting_history WHERE message = ? AND what = 'held' ORDER BY id", unclear.id);
+    assert.equal(holds.length, 2);
+    assert.equal(holds[0]!.at, holds[1]!.at, 'both holds have one recorded time');
+
+    // The first release is let go. It does not land on the newer hold: it
+    // clashes, and the call is made again, which is held here once more. Had
+    // it landed, the call would have ended without coming back here.
+    const again = where === 'before it lands' ? setup.hold() : setup.holdRead(MESSAGE_READ);
+    first.release();
+    assert.equal(await Promise.race([again.reached.then(() => 'made again'), releasing.then(() => 'landed')]), 'made again');
+    again.release();
+    // The call made again reads the message as it then is, held the second
+    // time, and releases that hold by the ordinary path.
+    assert.equal((await releasing).result, 'released');
+    const message = (await rows<{ outcome: string | null }>(setup, 'SELECT outcome FROM sources_messages WHERE id = ?', unclear.id))[0]!;
+    assert.equal(message.outcome, null);
+    const history = await rows<{ what: string }>(setup, 'SELECT what FROM sorting_history WHERE message = ? ORDER BY id', unclear.id);
+    assert.deepEqual(history.map((line) => line.what), ['held', 'released', 'held', 'released']);
+    await assertOutcomesMatchHistory(setup.database);
+  });
+}
+
 test('a held message sent back does not keep a quiet run alive: the run times out 30 minutes after its sorter last used it', async () => {
   const setup = await setUp([mail('invoice'), mail('unclear')]);
   const start = setup.clock.now.getTime();

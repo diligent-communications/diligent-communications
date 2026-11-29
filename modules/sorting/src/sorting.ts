@@ -199,8 +199,22 @@ function goneRecordedWrites(messages: readonly SourceMessage[], given: Given): W
   ];
 }
 
-function releasedWrites(message: SourceMessage, who: Who, at: Date): Write[] {
-  return [...releaseWrites(message), historyWrite(message.id, 'released', null, who, at, null)];
+// The ID of the newest line of a message's history, or null if it has none.
+async function newestLine(store: Store, message: string): Promise<number | null> {
+  const [row] = await store.rows<{ line: number | null }>('SELECT MAX(id) AS line FROM sorting_history WHERE message = ?', message);
+  return row?.line ?? null;
+}
+
+// A release lands only on the hold it read. The hold is the newest line of
+// the message's history, read as `line`: every outcome and every release adds
+// a line in the same landing, and a line's ID is never used again, so no two
+// holds of one message share it, whatever their times.
+function releasedWrites(message: SourceMessage, line: number | null, who: Who, at: Date): Write[] {
+  return [
+    stillTrue('SELECT 1 WHERE (SELECT MAX(id) FROM sorting_history WHERE message = ?) IS ?', [message.id, line]),
+    ...releaseWrites(message),
+    historyWrite(message.id, 'released', null, who, at, null),
+  ];
 }
 
 async function openRun(store: Store): Promise<RunRow | undefined> {
@@ -795,6 +809,10 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
 
     async held_release({ caller, input, now }) {
       await settle(store, now);
+      // The newest line of its history is read before the message itself, so
+      // an outcome or a release that lands between the two reads makes this
+      // release clash too.
+      const line = await newestLine(store, String(input.message));
       const message = await messageById(store, String(input.message));
       if (message === undefined || message.outcome !== 'held') {
         return answer('not_held', 'No held message has that ID.');
@@ -803,7 +821,7 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
         on: `message:${message.id}`,
         answer: { result: 'released', description: 'The message waits to be sorted again. Its held outcome stays in its history.', message: message.id },
         writes: [
-          ...releasedWrites(message, whoOf(caller)!, now),
+          ...releasedWrites(message, line, whoOf(caller)!, now),
           // An open run that held it has it back without an outcome, and its
           // receipt will count it so. Whichever run is open, one more message
           // waits than it counted, as of now and no earlier. The person has
