@@ -2,23 +2,34 @@ import { hasFields, isRecord, isText, isUtcTime } from './record-fields.ts';
 import { isId } from './who.ts';
 
 export const ACCOUNT_LABEL_LIMIT = 60;
+// The longest mail address a mailbox may have, as the mail standards allow.
+export const ACCOUNT_ADDRESS_LIMIT = 254;
+
+// A mail address: something, one @, and a domain with a dot. No space.
+const ADDRESS = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // The three lasting states of a connected mailbox.
 export const ACCOUNT_STATES = ['connected', 'needs-sign-in', 'disconnected'] as const;
 export type AccountState = (typeof ACCOUNT_STATES)[number];
 
 // A mailbox the install is connected to, as `account_list` shows it. `id` is
-// this install's own ID for it, never a mail address. `state_at` is when the
-// state last changed. It has no field for a sign-in, a Google set-up or the
-// provider's own ID for the account.
+// this install's own ID for it, never a mail address. `address` is the
+// mailbox's mail address, as Google last gave it: it is shown, and it never
+// identifies the account. `state_at` is when the state last changed. It has no
+// field for a sign-in, a Google set-up or the provider's own ID for the account.
 export type Account = {
   id: string;
   label: string;
+  address: string;
   state: AccountState;
   state_at: string;
 };
 
-export const ACCOUNT_FIELDS = ['id', 'label', 'state', 'state_at'] as const;
+export const ACCOUNT_FIELDS = ['id', 'label', 'address', 'state', 'state_at'] as const;
+
+export function isAccountAddress(value: unknown): value is string {
+  return isText(value) && value.length <= ACCOUNT_ADDRESS_LIMIT && ADDRESS.test(value);
+}
 
 export function isAccountState(value: unknown): value is AccountState {
   return ACCOUNT_STATES.some((state) => state === value);
@@ -31,6 +42,7 @@ export function isAccount(value: unknown): value is Account {
     isId(value.id) &&
     isText(value.label) &&
     value.label.length <= ACCOUNT_LABEL_LIMIT &&
+    isAccountAddress(value.address) &&
     isAccountState(value.state) &&
     isUtcTime(value.state_at)
   );
