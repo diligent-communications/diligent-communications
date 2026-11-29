@@ -77,7 +77,13 @@ try {
   // noticed by a check of the pretend Gmail.
   await connect(install, person, { label: 'Work', ...pretendSetup('look') }, PRETEND_ACCOUNTS.work);
   await connect(install, person, { label: 'Home', ...pretendSetup('look') }, PRETEND_ACCOUNTS.home);
-  await person.call('mail_check');
+  // A look back can take more than one call: check until each is done.
+  for (let call = 0; call < 10; call += 1) {
+    const checked = await person.call('mail_check');
+    if (checked.result === 'checked' && (checked.entries as { complete: boolean }[]).every((entry) => entry.complete)) {
+      break;
+    }
+  }
   const listed = (await person.call('account_list')).accounts as Account[];
   const [work, home] = ['Work', 'Home'].map((label) => listed.find((account) => account.label === label)!);
 
