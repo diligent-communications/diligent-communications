@@ -1,7 +1,8 @@
 // A stand-in for the browser's page, so a test can run the screen's own script
 // on the screen's own HTML and let it draw. It is test code, and it is not a
 // browser: it keeps nodes, their children, attributes, classes, values and
-// listeners, and it answers the few forms of selector the script uses. It has
+// listeners, a form's controls and a node's `data-` attributes, and it
+// answers the few forms of selector the script uses. It has
 // no layout, no focus and no real events. A selector it does not know makes it
 // fail, so it never answers "no such node" for a question it cannot read.
 // It does not apply the browser's own checks on a form, such as refusing to
@@ -115,6 +116,33 @@ export class PageNode {
       add: (name) => void this.attributes.set('class', [...new Set([...names(), name])].join(' ')),
       contains: (name) => names().includes(name),
     };
+  }
+
+  // A node's `data-` attributes by their names in camel case, as in a browser.
+  get dataset(): Record<string, string | undefined> {
+    const name = (key: string): string => `data-${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
+    return new Proxy({} as Record<string, string | undefined>, {
+      get: (_kept, key) => (typeof key === 'string' ? this.attributes.get(name(key)) : undefined),
+      set: (_kept, key, value) => {
+        this.attributes.set(name(String(key)), String(value));
+        return true;
+      },
+      has: (_kept, key) => typeof key === 'string' && this.attributes.has(name(key)),
+    });
+  }
+
+  // The controls of a form, as a form's `elements` holds them. A control's
+  // name and type are its attributes here.
+  get elements(): PageNode[] {
+    return ['input', 'select', 'textarea', 'button'].flatMap((tag) => this.querySelectorAll(tag));
+  }
+
+  get name(): string {
+    return this.attributes.get('name') ?? '';
+  }
+
+  get type(): string {
+    return this.attributes.get('type') ?? '';
   }
 
   setAttribute(name: string, value: string): void {
@@ -287,6 +315,11 @@ export type StandInPage = {
   refused: string[];
   // How many requests were sent on to the test install.
   sent(): number;
+  // Waits until the page is quiet: no request it started is still in the
+  // air, and none was started, for a tenth of a second, so what the script
+  // does with its last answers is done. It is how a test sees that a late
+  // answer was let go, which no drawing marks. It fails after 60 seconds.
+  idle(): Promise<void>;
   // Waits until every request the page started has been answered or refused,
   // for at most `within` milliseconds, 10 seconds unless given. It does not
   // wait for the body of an answer. Then it puts back what the page set, and
@@ -323,11 +356,25 @@ export function ownRequest(target: unknown, origin: string): URL {
 // It is sent to that install with `headers` added, which is what a browser
 // adds to a request from the install's own page: its origin and the cookie of
 // the person's session.
-export async function openPage(options: { html: string; script: URL; hash: string; origin: string; headers(): Record<string, string> }): Promise<StandInPage> {
+//
+// `media`, when given, answers the screen's questions about its width, as
+// `matchMedia` does in a browser: true when the query holds. Without it the
+// page has no `matchMedia`, as the screen allows for. `window` adds anything
+// else the page's window holds, such as a stand-in for the grid component.
+export async function openPage(options: {
+  html: string;
+  script: URL;
+  hash: string;
+  origin: string;
+  headers(): Record<string, string>;
+  media?: (query: string) => boolean;
+  window?: Record<string, unknown>;
+}): Promise<StandInPage> {
   const root = parse(options.html);
   const body = root.querySelector('body')!;
   const document = Object.assign(root, {
     body,
+    documentElement: root.querySelector('html')!,
     createElement: (tag: string) => new PageNode(tag),
     createElementNS: (_space: string, tag: string) => new PageNode(tag),
     getElementById: (id: string) => root.querySelector(`[id="${id}"]`),
@@ -357,6 +404,8 @@ export async function openPage(options: { html: string; script: URL; hash: strin
         hashListeners.push(listener);
       }
     },
+    ...(options.media === undefined ? {} : { matchMedia: (query: string) => ({ matches: options.media!(query), addEventListener: () => {} }) }),
+    ...options.window,
   };
 
   let waiting: { operation: string; arrive(): void; gate: Promise<void> } | undefined;
@@ -462,6 +511,19 @@ export async function openPage(options: { html: string; script: URL; hash: strin
     refused,
     sent: () => sent,
     until,
+    async idle() {
+      const started = Date.now();
+      let quiet = 0;
+      let before = sent;
+      while (quiet < 5) {
+        if (Date.now() - started > 60_000) {
+          throw new Error('The stand-in page waited 60 seconds for the page to be quiet.');
+        }
+        await new Promise((resolve) => realSetTimeout(resolve, 20));
+        quiet = inAir.size === 0 && sent === before ? quiet + 1 : 0;
+        before = sent;
+      }
+    },
     go(next) {
       location.hash = next;
     },

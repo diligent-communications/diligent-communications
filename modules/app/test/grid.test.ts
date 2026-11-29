@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { before, test } from 'node:test';
@@ -221,7 +221,7 @@ test("the component's own drawing: titles and group labels reach Tabulator escap
   // Plain mode with presentation makes no request.
   assert.ok(component.includes("if (PRESENT) return Promise.resolve({ ok: false, status: 0, code: 'grid_presentation_only' });"));
   // The grid is made in that mode, as one grid for each kind.
-  const made = source.slice(source.indexOf('made = window.DilliGrid.create(document, {'), source.indexOf('mounted = (await made.mount('));
+  const made = source.slice(source.indexOf('made = window.DilliGrid.create(document, {'), source.indexOf('mounted = (await within(made.mount('));
   assert.ok(made.includes('presentation: true,'));
   assert.ok(made.includes('sections: KIND_ORDER.map((kind) => ({ name: kind, placeholder: \'\' })),'));
   assert.equal(/createSheet|sheetContract|transport|path:/.test(made), false);
@@ -268,11 +268,13 @@ test('a matter opens beside the grid on a wide screen, and on its own page other
   assert.equal(Object.values(script.viewsFor('/elsewhere', true)).some(Boolean), false);
   // Both are drawn by the one function, into the box it is given.
   assert.equal(Array.from(source.matchAll(/await renderMatter\(/g)).length, 2);
-  assert.ok(source.includes("await renderMatter(open, params, document.querySelector('[data-panel-matter]'), document.querySelector('[data-panel-state]'));"));
-  assert.ok(source.includes("await renderMatter(open, params, document.querySelector('[data-matter]'), document.querySelector('[data-matter-state]'));"));
+  assert.ok(source.includes("{ box: panel.querySelector('[data-panel-matter]'), state: panel.querySelector('[data-panel-state]'), used: views.brief },"));
+  assert.ok(source.includes("{ box: document.querySelector('[data-matter]'), state: document.querySelector('[data-matter-state]'), used: views.matter },"));
+  assert.ok(source.includes('await renderMatter(open, params, boxes[0].box, boxes[0].state, token);'));
+  assert.ok(source.includes('await renderMatter(open, params, boxes[1].box, boxes[1].state, token);'));
 });
 
-test("the page's rules do not loosen: _headers is as it was, the page loads only files of this install, and no file of this program's own sets a style attribute, cssText or innerHTML", async () => {
+test("the page's rules do not loosen: _headers is as it was, the page loads only files of this install, and the screen's own script never sets a style attribute, cssText or innerHTML", async () => {
   const headers = (await readFile(path.join(publicFolder, '_headers'), 'utf8')).replaceAll('\r\n', '\n');
   assert.equal(
     headers,
@@ -292,4 +294,99 @@ test("the page's rules do not loosen: _headers is as it was, the page loads only
   for (const way of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'cssText', '.style.', '.style[', "'style'", '"style"', 'style:']) {
     assert.equal(source.includes(way), false, `app.js uses ${way}`);
   }
+});
+
+test('the HTML of this part holds no script, style or handler of its own: every script is a file of this install, with nothing written inside it', async () => {
+  const pages = (await readdir(publicFolder, { recursive: true })).filter((name) => name.endsWith('.html'));
+  assert.deepEqual(pages, ['index.html'], 'every HTML file of this part is checked here');
+  for (const name of pages) {
+    const page = (await readFile(path.join(publicFolder, name), 'utf8')).replace(/<!--[\s\S]*?-->/g, '');
+    const scripts = Array.from(page.matchAll(/<script\b[^>]*>[\s\S]*?<\/script\s*>|<script\b[^>]*>/gi), ([tag]) => tag);
+    assert.ok(scripts.length > 0, name);
+    for (const tag of scripts) {
+      // Only these attributes, with a path on this install, and nothing between the tags.
+      assert.match(tag, /^<script(?:\s+(?:defer|type="module"|src="\/[^"/][^"]*"))+><\/script>$/, `${name}: ${tag}`);
+      assert.match(tag, /\ssrc="/, `${name}: ${tag} has a src`);
+    }
+    assert.equal(/<style\b/i.test(page), false, `${name} holds a style element`);
+    assert.equal(/<[a-z][^>]*\sstyle\s*=/i.test(page), false, `${name} holds a style attribute`);
+    assert.equal(/<[a-z][^>]*\son[a-z]+\s*=/i.test(page), false, `${name} holds a handler such as onclick`);
+    assert.equal(/javascript:/i.test(page), false, `${name} holds a javascript: address`);
+  }
+});
+
+// The rules of a stylesheet, each with the media query it sits in ('' for
+// none) and its declarations. Only plain rules and @media blocks are read.
+function cssRules(text: string): { media: string; selectors: string[]; declarations: Map<string, string> }[] {
+  const rules: { media: string; selectors: string[]; declarations: Map<string, string> }[] = [];
+  const walk = (body: string, media: string): void => {
+    let at = 0;
+    while (true) {
+      const open = body.indexOf('{', at);
+      if (open < 0) {
+        return;
+      }
+      let depth = 1;
+      let end = open + 1;
+      while (depth > 0) {
+        depth += body[end] === '{' ? 1 : body[end] === '}' ? -1 : 0;
+        end += 1;
+      }
+      const head = body.slice(at, open).trim();
+      const inner = body.slice(open + 1, end - 1);
+      if (head.startsWith('@media')) {
+        walk(inner, head.slice('@media'.length).trim());
+      } else {
+        assert.ok(!head.startsWith('@'), `the stylesheet has only plain rules and @media blocks: ${head}`);
+        const declarations = new Map(
+          inner
+            .split(';')
+            .map((one) => one.split(':'))
+            .filter((parts) => parts.length >= 2)
+            .map(([property, ...value]) => [property!.trim(), value.join(':').trim()]),
+        );
+        rules.push({ media, selectors: head.split(',').map((one) => one.trim().replace(/\s+/g, ' ')), declarations });
+      }
+      at = end;
+    }
+  };
+  walk(text.replace(/\/\*[\s\S]*?\*\//g, ''), '');
+  return rules;
+}
+
+test("the grid's own controls take a thumb's tap of at least 44 by 44 px: Group, Columns, Reset layout, and each row of the Columns menu", () => {
+  const MOUSE = '(min-width: 601px) and (pointer: fine)';
+  const FULL = 'var(--base-size-44)';
+  const rules = cssRules(css);
+  // Group, Reset layout and the menu's arrows, Columns, the menu's checkbox,
+  // and its pin list and width field.
+  const controls = [
+    '[data-grid-toolbar] .dg-toolbar select',
+    '[data-grid-toolbar] .dg-mini',
+    '[data-grid-toolbar] .dg-menu > summary',
+    ':root[data-dilli-grid="on"] [data-grid-toolbar] .dg-menu-panel input[type="checkbox"]',
+    '[data-grid-toolbar] .dg-col-row select',
+    '[data-grid-toolbar] .dg-col-row input[type="number"]',
+  ];
+  for (const control of controls) {
+    // On every screen, a rule gives it 44 px each way.
+    const everywhere = rules.filter((rule) => rule.media === '' && rule.selectors.includes(control));
+    const size = (names: string[]): string | undefined => everywhere.flatMap((rule) => names.map((name) => rule.declarations.get(name))).find((value) => value !== undefined);
+    assert.equal(size(['min-height', 'height']), FULL, `${control} is at least 44 px tall`);
+    assert.equal(size(['min-width', 'width']), FULL, `${control} is at least 44 px wide`);
+  }
+  // No rule of this part makes a control of the grid's toolbar smaller, but
+  // for a mouse on a screen wider than 600 px.
+  for (const rule of rules) {
+    if (rule.media === MOUSE || !rule.selectors.some((selector) => selector.includes('[data-grid-toolbar]') || selector.includes('.dg-menu-panel') || selector.includes('.dg-col-row'))) {
+      continue;
+    }
+    for (const name of ['min-height', 'height', 'min-width', 'width']) {
+      const value = rule.declarations.get(name);
+      assert.ok(value === undefined || value === FULL, `${rule.selectors.join(', ')} sets ${name}: ${value} for a thumb`);
+    }
+  }
+  // The component's own rule for a thumb is still there, and the one for its
+  // checkbox, which this part's selector outweighs.
+  assert.ok(css.indexOf(':root[data-dilli-grid="on"] [data-grid-toolbar] .dg-menu-panel input[type="checkbox"]') > 0);
 });

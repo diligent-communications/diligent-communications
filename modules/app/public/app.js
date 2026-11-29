@@ -385,6 +385,55 @@ function showAnswer(answer) {
 // matter open beside the grid.
 const view = { waiting: false, lanes: [], agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null };
 
+// Which draw of the screen is the latest, and which session. Each draw of a
+// view takes the next number, and so does signing out. What a draw loaded is
+// put on the screen only while its number is still the latest: an answer that
+// comes back after another row was selected, another view was opened, or the
+// person signed out, is let go.
+const drawn = { latest: 0, session: 0 };
+
+function latest(token) {
+  return token === drawn.latest;
+}
+
+// Everything the session showed is taken off the screen and forgotten: the
+// counts, the rows, the grid, the matter open beside it or on its own page,
+// the filter, the held list, what was found, the mailboxes and what was being
+// typed. Any answer still on its way is let go. This is done when the person
+// signs out, and when the install answers that no one is signed in here.
+function forgetSession() {
+  drawn.latest += 1;
+  drawn.session += 1;
+  Object.assign(view, { lanes: [], agents: null, filter: '', brief: null, matters: new Map(), open: null });
+  view.drafts.clear();
+  moreFor = null;
+  takeDownGrid(false);
+  document.querySelector('[data-filter]').value = '';
+  document.getElementById('search-words').value = '';
+  for (const count of document.querySelectorAll('[data-nav-count]')) {
+    count.textContent = '';
+  }
+  for (const box of document.querySelectorAll('[data-fallback]')) {
+    box.replaceChildren();
+  }
+  for (const selector of ['[data-freshness]', '[data-filter-count]', '[data-panel-matter]', '[data-matter]', '[data-held]', '[data-found]', '[data-accounts]']) {
+    document.querySelector(selector).replaceChildren();
+  }
+  for (const selector of ['[data-panel-matter]', '[data-matter]']) {
+    document.querySelector(selector).setAttribute('data-shows', '');
+  }
+  for (const selector of ['[data-kinds]', '[data-brief-tools]', '[data-panel]', '[data-brief-state]', '[data-retry]', '[data-notice]']) {
+    document.querySelector(selector).hidden = true;
+  }
+}
+
+// A view whose operation answered `not_signed_in` sends the person to sign in,
+// with nothing of the session left on the screen.
+function signInFirst() {
+  forgetSession();
+  location.hash = '#/settings?signin=1';
+}
+
 function readRoute() {
   const [path, query = ''] = location.hash.replace(/^#/, '').split('?');
   return { path: path || '/', params: new URLSearchParams(query) };
@@ -675,7 +724,42 @@ function screenIs(query) {
 const NARROW = '(max-width: 600px)';
 const WIDE = '(min-width: 1000px)';
 
-const grid = { instance: null, mode: '', rows: null, follow: 0 };
+// The grid while it works: `broken` once it could not start or draw, after
+// which the Brief is the plain list until the page is loaded again. `queue`
+// keeps one start or draw at a time, and `draws` counts the Brief's draws.
+const grid = { instance: null, mode: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), draws: 0 };
+
+// How long the grid has to mount or to draw, in milliseconds. One that has
+// not answered by then is taken down, and the Brief is the plain list.
+export const GRID_START_LIMIT = 5000;
+
+// What `promise` gave, or 'late' when it gave nothing within `limit`.
+function within(promise, limit) {
+  let timer = 0;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve('late'), limit);
+  });
+  return Promise.race([Promise.resolve(promise), late]).finally(() => clearTimeout(timer));
+}
+
+// Takes the grid off the page: the component ends its tables and its own
+// controls, and whatever it left in the hosts and the toolbar is cleared, so
+// only the plain list can be seen. `broken` keeps it off until a reload.
+function takeDownGrid(broken, made = null) {
+  for (const one of new Set([made, grid.instance])) {
+    try {
+      one?.destroy();
+    } catch {
+      // Nothing more to end: the hosts are cleared below either way.
+    }
+  }
+  grid.instance = null;
+  grid.rows = null;
+  grid.broken = grid.broken || broken;
+  for (const place of [...document.querySelectorAll('[data-grid-host]'), ...document.querySelectorAll('[data-grid-toolbar]')]) {
+    place.replaceChildren();
+  }
+}
 
 // The grid of each kind follows a layout changed in any one of them: a sort,
 // a column moved or resized. They are drawn again, from the same rows.
@@ -685,18 +769,21 @@ function followLayout() {
   }
   grid.follow = setTimeout(() => {
     grid.follow = 0;
-    if (grid.instance !== null && grid.rows !== null) {
-      void grid.instance.render(grid.rows, { kind: 'loaded' });
-    }
+    void drawBrief();
   }, 0);
+}
+
+// A matter's address. Opened from Waiting, a matter keeps Waiting behind it
+// on a wide screen, from a row of the grid or of the plain list.
+function fromList(href) {
+  return view.waiting ? `${href}${href.includes('?') ? '&' : '?'}show=waiting` : href;
 }
 
 // The cells of one row, as nodes. Each carries the matter's ID, so a tap on
 // the row finds the matter.
 function rowNodes(words) {
   const controls = rowControls(words);
-  // Opened from Waiting, a matter keeps Waiting behind it on a wide screen.
-  const list = (href) => (view.waiting ? `${href}${href.includes('?') ? '&' : '?'}show=waiting` : href);
+  const list = fromList;
   const page = list(`#/matter/${words.id}`);
   const cell = (cls, ...children) => el('div', { class: `cell ${cls}`, 'data-row': words.id }, ...children);
   const matter = cell(
@@ -725,16 +812,26 @@ function gridRow(words) {
   return { key: words.id, kind: 'matter', id: words.id, values: gridValues(words), nodes: rowNodes(words), className: words.id === view.open ? 'row-open' : '' };
 }
 
-// Draws the rows in the grid. False when the grid could not start: its
-// script is missing, or it would not mount or draw.
-async function drawGrid(byKind) {
-  if (typeof window.DilliGrid?.create !== 'function') {
+// Draws the rows in the grid, one start or draw at a time. False when the
+// grid could not start: its script is missing, or it would not mount or draw,
+// or it gave no answer within GRID_START_LIMIT. Then it is taken down, and
+// only the plain list is shown.
+function drawGrid(byKind) {
+  const next = grid.queue.then(() => drawGridNow(byKind));
+  grid.queue = next.catch(() => false);
+  return next;
+}
+
+async function drawGridNow(byKind) {
+  if (grid.broken || typeof window.DilliGrid?.create !== 'function') {
     return false;
   }
+  // A grid that was drawing when the person signed out is taken down.
+  const session = drawn.session;
+  const ended = () => session !== drawn.session;
   const mode = screenIs(NARROW) ? 'narrow' : 'wide';
   if (grid.instance !== null && grid.mode !== mode) {
-    grid.instance.destroy();
-    grid.instance = null;
+    takeDownGrid(false);
   }
   if (grid.instance === null) {
     const room = document.querySelector('[data-kinds]').clientWidth || document.documentElement.clientWidth;
@@ -753,27 +850,36 @@ async function drawGrid(byKind) {
         rowNoun: 'matters',
         maxHeight: 'none',
       });
-      mounted = (await made.mount(Promise.resolve())) === true;
+      mounted = (await within(made.mount(Promise.resolve()), GRID_START_LIMIT)) === true;
     } catch {
       mounted = false;
     }
+    if (ended()) {
+      takeDownGrid(false, made);
+      return false;
+    }
     if (!mounted) {
-      try {
-        made?.destroy();
-      } catch {
-        // Nothing more to end.
-      }
+      takeDownGrid(true, made);
       return false;
     }
     grid.instance = made;
     grid.mode = mode;
   }
   grid.rows = byKind;
+  let drawnHere = false;
   try {
-    return (await grid.instance.render(byKind, { kind: 'loaded' })) === true;
+    drawnHere = (await within(grid.instance.render(byKind, { kind: 'loaded' }), GRID_START_LIMIT)) === true;
   } catch {
+    drawnHere = false;
+  }
+  if (ended()) {
+    takeDownGrid(false);
     return false;
   }
+  if (!drawnHere) {
+    takeDownGrid(true);
+  }
+  return drawnHere;
 }
 
 // The Brief drawn without the grid, when the grid could not start: each
@@ -783,19 +889,24 @@ function fallbackList(rows) {
     el(
       'li',
       { class: 'fallback-row' },
-      el('a', { class: 'row-title', href: `#/matter/${words.id}`, text: words.title }),
+      el('a', { class: 'row-title', href: fromList(`#/matter/${words.id}`), text: words.title }),
       el('button', { type: 'button', class: 'button button-plain', 'aria-label': rowControls(words).done.label, onclick: () => void markDone(view.matters.get(words.id)) }, icon('done'), el('span', { text: 'Done' })),
     ),
   );
 }
 
-async function renderBrief() {
+// `token` is the number of the draw this belongs to, as for a matter: an
+// answer that comes back after a newer draw began is let go.
+async function renderBrief(token) {
   const state = document.querySelector('[data-brief-state]');
   const retry = document.querySelector('[data-retry]');
   const answer = await call('brief_list', view.waiting ? { show: 'waiting' } : {});
+  if (!latest(token)) {
+    return;
+  }
   retry.hidden = true;
   if (answer.result === 'not_signed_in') {
-    location.hash = '#/settings?signin=1';
+    signInFirst();
     return;
   }
   document.querySelector('[data-brief-title]').textContent = view.waiting ? 'Waiting' : 'The Brief';
@@ -811,7 +922,10 @@ async function renderBrief() {
   view.lanes = answer.lanes;
   document.querySelector('[data-nav-count="brief"]').textContent = String(answer.counts.brief);
   document.querySelector('[data-nav-count="waiting"]').textContent = String(answer.counts.waiting);
-  await renderFreshness();
+  await renderFreshness(token);
+  if (!latest(token)) {
+    return;
+  }
   view.brief = briefRows(answer);
   view.matters = new Map(answer.groups.flatMap((group) => group.matters).map((matter) => [matter.id, matter]));
   await drawBrief();
@@ -826,6 +940,10 @@ async function drawBrief() {
   if (view.brief === null || document.querySelector('[data-view="brief"]').hidden) {
     return;
   }
+  // Only the latest draw writes the plain list: an earlier one that finishes
+  // later, or one that finishes after signing out, writes nothing.
+  grid.draws += 1;
+  const mine = grid.draws;
   const total = KIND_ORDER.reduce((sum, kind) => sum + view.brief[kind].length, 0);
   const shown = Object.fromEntries(KIND_ORDER.map((kind) => [kind, filterRows(view.brief[kind], view.filter)]));
   const showing = KIND_ORDER.reduce((sum, kind) => sum + shown[kind].length, 0);
@@ -849,11 +967,14 @@ async function drawBrief() {
     first = first && shown[kind].length === 0;
     section.querySelector('[data-kind-count]').textContent = String(shown[kind].length);
   }
-  const drawn = await drawGrid(Object.fromEntries(KIND_ORDER.map((kind) => [kind, shown[kind].map(gridRow)])));
-  for (const kind of KIND_ORDER) {
-    document.querySelector(`[data-kind-section="${kind}"] [data-fallback]`).replaceChildren(...(drawn ? [] : fallbackList(shown[kind])));
+  const gridDrawn = await drawGrid(Object.fromEntries(KIND_ORDER.map((kind) => [kind, shown[kind].map(gridRow)])));
+  if (mine !== grid.draws || view.brief === null) {
+    return;
   }
-  if (!drawn) {
+  for (const kind of KIND_ORDER) {
+    document.querySelector(`[data-kind-section="${kind}"] [data-fallback]`).replaceChildren(...(gridDrawn ? [] : fallbackList(shown[kind])));
+  }
+  if (!gridDrawn) {
     state.textContent = 'The grid could not start. Each matter is listed below.';
     state.hidden = false;
   }
@@ -862,11 +983,15 @@ async function drawBrief() {
 // The freshness lines at the top of the Brief: sorting's own numbers, asked
 // for with `sort_status`. Held opens the held list, and a running sort has
 // its Stop.
-async function renderFreshness() {
+async function renderFreshness(token) {
   const box = document.querySelector('[data-freshness]');
   const [status, listed] = await Promise.all([call('sort_status'), call('account_list')]);
   const whos = status.result !== 'status' ? [] : [...status.accounts.map((account) => account.last_complete_sort?.by), status.run?.by].filter((who) => typeof who === 'string');
-  view.agents = await agentNamesFor(whos, view.agents, loadAgents);
+  const agents = await agentNamesFor(whos, view.agents, loadAgents);
+  if (!latest(token)) {
+    return;
+  }
+  view.agents = agents;
   const mailboxes = listed.result === 'listed' ? listed.accounts : null;
   box.replaceChildren(
     ...mailLines(status, mailboxes).map((line) => el('p', { class: `fresh fresh-${line.kind}` }, el('span', { text: line.text }))),
@@ -899,12 +1024,15 @@ async function stopRun(run) {
 // The held list: the messages an agent held for the person, each with its
 // reason, and the way to send one back to be sorted.
 
-async function renderHeld() {
+async function renderHeld(token) {
   const state = document.querySelector('[data-held-state]');
   const list = document.querySelector('[data-held]');
   const listed = await call('held_list');
+  if (!latest(token)) {
+    return;
+  }
   if (listed.result === 'not_signed_in') {
-    location.hash = '#/settings?signin=1';
+    signInFirst();
     return;
   }
   if (listed.result !== 'listed') {
@@ -913,7 +1041,11 @@ async function renderHeld() {
     list.replaceChildren(el('button', { type: 'button', class: 'button', text: 'Try again', onclick: () => void rerender() }));
     return;
   }
-  view.agents = await agentNamesFor(listed.held.map((message) => message.held_by), view.agents, loadAgents);
+  const agents = await agentNamesFor(listed.held.map((message) => message.held_by), view.agents, loadAgents);
+  if (!latest(token)) {
+    return;
+  }
+  view.agents = agents;
   state.textContent = listed.held.length === 0 ? 'Nothing is held.' : listed.description;
   state.hidden = false;
   list.replaceChildren(
@@ -1039,26 +1171,35 @@ function editable({ label, shown, control, save, empty, key, version, shownAs = 
 // A matter, drawn into `box` with its state line `state`: its own page on a
 // narrow screen, or the details beside the grid on a wide one. Both are this
 // one function, so they show the same matter with the same controls.
-async function renderMatter(id, params, box, state) {
+//
+// `token` is the number of the draw this belongs to. What it loads is drawn
+// only while that draw is still the latest, so an answer that comes back after
+// another matter was selected, or after signing out, is let go.
+async function renderMatter(id, params, box, state, token) {
   const got = await call('matter_get', { matter: id });
-  if (got.result === 'not_signed_in') {
-    location.hash = '#/settings?signin=1';
+  if (!latest(token)) {
     return;
   }
-  if (got.result !== 'matter') {
+  if (got.result === 'not_signed_in') {
+    signInFirst();
+    return;
+  }
+  if (got.result !== 'matter' || got.matter.id !== id) {
     say(state, got.result === 'unknown_matter' ? got : { result: '', description: 'The matter could not be loaded.' });
     box.replaceChildren(el('button', { type: 'button', class: 'button', text: 'Try again', onclick: () => void rerender() }));
+    box.setAttribute('data-shows', id);
     return;
   }
   const { matter } = got;
   const [agents, others, people] = await Promise.all([
-    agentNamesFor(got.history.map((line) => line.who), view.agents, loadAgents).then((names) => {
-      view.agents = names;
-      return names;
-    }),
+    agentNamesFor(got.history.map((line) => line.who), view.agents, loadAgents),
     otherMatters(matter.id),
     Promise.all(got.people.map(async (link) => ({ ...link, found: await call('person_get', { person: link.person }) }))),
   ]);
+  if (!latest(token)) {
+    return;
+  }
+  view.agents = agents;
 
   const draftKey = (field) => `${matter.id}:${field}`;
 
@@ -1099,7 +1240,8 @@ async function renderMatter(id, params, box, state) {
     el('span', { class: `badge badge-${shown.kind}`, text: shown.badge }),
     shown.main === 'reopen'
       ? el('button', { type: 'button', class: 'button', text: 'Reopen', onclick: () => void setState('open') })
-      : el('button', { type: 'button', class: 'button', onclick: () => void setState('done') }, icon('done'), el('span', { text: 'Done' })),
+      : // Done here is the Brief's own Done, with its notice and Undo.
+        el('button', { type: 'button', class: 'button', onclick: () => void markDone(matter) }, icon('done'), el('span', { text: 'Done' })),
     shown.main === 'reopen'
       ? null
       : el('button', { type: 'button', class: 'button button-icon', 'aria-label': 'More for this matter', 'aria-haspopup': 'true', onclick: () => openMore(matter) }, icon('more')),
@@ -1271,6 +1413,7 @@ async function renderMatter(id, params, box, state) {
     el('section', { class: 'part', 'aria-labelledby': 'history-title' }, el('h2', { id: 'history-title', text: 'History' }), history),
   ];
   box.replaceChildren(...parts.filter((part) => part !== null));
+  box.setAttribute('data-shows', matter.id);
   state.hidden = true;
   if (params.get('at') === 'messages') {
     document.getElementById('messages').scrollIntoView();
@@ -1288,7 +1431,7 @@ async function otherMatters(id) {
 // ---------------------------------------------------------------------------
 // Search: matters in any state, done and dismissed included.
 
-async function renderSearch(words) {
+async function renderSearch(words, token) {
   const input = document.getElementById('search-words');
   const state = document.querySelector('[data-search-state]');
   const found = document.querySelector('[data-found]');
@@ -1300,8 +1443,11 @@ async function renderSearch(words) {
     return;
   }
   const answer = await call('matter_search', { words });
+  if (!latest(token)) {
+    return;
+  }
   if (answer.result === 'not_signed_in') {
-    location.hash = '#/settings?signin=1';
+    signInFirst();
     return;
   }
   if (answer.result !== 'found') {
@@ -1507,7 +1653,7 @@ async function startConnect(input, output) {
   show(output, answer.result === 'open_this' ? { result: 'unavailable', description: "The install answered with an address that is not Google's." } : answer);
 }
 
-async function renderAccounts(params) {
+async function renderAccounts(params, token) {
   document.querySelector('[data-return-address]').textContent = `${location.origin}${RETURN_PATH}`;
   const returned = document.querySelector('[data-accounts-returned]');
   returned.textContent = returnedLine(params.get('returned') ?? '') ?? '';
@@ -1515,8 +1661,11 @@ async function renderAccounts(params) {
   const state = document.querySelector('[data-accounts-state]');
   const list = document.querySelector('[data-accounts]');
   const [listed, status] = await Promise.all([call('account_list'), call('sort_status')]);
+  if (!latest(token)) {
+    return;
+  }
   if (listed.result === 'not_signed_in') {
-    location.hash = '#/settings?signin=1';
+    signInFirst();
     return;
   }
   if (listed.result !== 'listed') {
@@ -1668,6 +1817,10 @@ async function submit(form) {
     }
   }
   show(output, answer);
+  // Once the person has signed out, nothing of the session stays on the screen.
+  if (answer.result === 'signed_out') {
+    forgetSession();
+  }
   // Once the person is signed in, the Brief is the next thing to see.
   if (answer.result === 'signed_in' || (answer.result === 'set' && form.querySelector('[name="code"]') !== null)) {
     view.agents = null;
@@ -1701,6 +1854,8 @@ function navFor(path, params) {
 }
 
 async function rerender() {
+  drawn.latest += 1;
+  const token = drawn.latest;
   const { path, params } = readRoute();
   const wide = screenIs(WIDE);
   const views = viewsFor(path, wide);
@@ -1718,25 +1873,41 @@ async function rerender() {
   const open = path.startsWith('/matter/') ? path.slice('/matter/'.length) : null;
   const panel = document.querySelector('[data-panel]');
   panel.hidden = !(views.brief && open !== null);
-  // One matter is drawn at a time, beside the grid or on its own page.
-  document.querySelector(views.matter ? '[data-panel-matter]' : '[data-matter]').replaceChildren();
+  // One matter is drawn at a time, beside the grid or on its own page. A box
+  // that shows another matter than the one now opening, or that this view
+  // does not use, is emptied at once, so no control of the matter before is
+  // left to act on while the next one loads. A box redrawn for the same
+  // matter keeps what it shows until the new drawing replaces it.
+  const boxes = [
+    { box: panel.querySelector('[data-panel-matter]'), state: panel.querySelector('[data-panel-state]'), used: views.brief },
+    { box: document.querySelector('[data-matter]'), state: document.querySelector('[data-matter-state]'), used: views.matter },
+  ];
+  for (const { box, state, used } of boxes) {
+    if (!used || open === null || box.getAttribute('data-shows') !== open) {
+      if (box.children.length > 0) {
+        box.replaceChildren();
+      }
+      box.setAttribute('data-shows', '');
+      state.hidden = true;
+    }
+  }
   if (views.brief) {
     view.waiting = params.get('show') === 'waiting';
     view.open = open;
     document.querySelector('[data-panel-close]').setAttribute('href', view.waiting ? '#/?show=waiting' : '#/');
-    await renderBrief();
-    if (open !== null) {
-      await renderMatter(open, params, document.querySelector('[data-panel-matter]'), document.querySelector('[data-panel-state]'));
+    await renderBrief(token);
+    if (open !== null && latest(token)) {
+      await renderMatter(open, params, boxes[0].box, boxes[0].state, token);
     }
   } else if (views.matter) {
     view.open = null;
-    await renderMatter(open, params, document.querySelector('[data-matter]'), document.querySelector('[data-matter-state]'));
+    await renderMatter(open, params, boxes[1].box, boxes[1].state, token);
   } else if (views.search) {
-    await renderSearch(params.get('words') ?? '');
+    await renderSearch(params.get('words') ?? '', token);
   } else if (views.held) {
-    await renderHeld();
+    await renderHeld(token);
   } else if (views.accounts) {
-    await renderAccounts(params);
+    await renderAccounts(params, token);
   } else {
     const state = document.querySelector('[data-settings-state]');
     state.textContent = params.get('signin') === '1' ? 'Sign in to see the Brief.' : '';

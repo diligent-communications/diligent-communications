@@ -1153,10 +1153,16 @@ main > section:not(.brief) {
   margin-left: auto;
 }
 
+/* The grid's own controls: Group, Columns, Reset layout and those in the
+   Columns menu. A thumb keeps 44 by 44 px; with a mouse on a screen wider
+   than 600 px they are as small as the filter beside them (below). */
 [data-grid-toolbar] .dg-toolbar select,
 [data-grid-toolbar] .dg-mini,
+[data-grid-toolbar] .dg-tab,
 [data-grid-toolbar] .dg-menu > summary {
-  min-height: var(--control-medium-size);
+  box-sizing: border-box;
+  min-width: var(--base-size-44);
+  min-height: var(--base-size-44);
   border: var(--borderWidth-thin) solid var(--borderColor-default);
   border-radius: var(--borderRadius-medium);
   background: var(--control-bgColor-rest);
@@ -1175,6 +1181,42 @@ main > section:not(.brief) {
 
 [data-grid-toolbar] .dg-menu > summary::-webkit-details-marker {
   display: none;
+}
+
+/* A row of the Columns menu holds the component's checkbox and the column's
+   name, with no label around them, so the checkbox itself is the 44 px
+   target; its pin list and width field are as tall. */
+:root[data-dilli-grid="on"] [data-grid-toolbar] .dg-menu-panel input[type="checkbox"] {
+  width: var(--base-size-44);
+  height: var(--base-size-44);
+}
+
+[data-grid-toolbar] .dg-col-row select,
+[data-grid-toolbar] .dg-col-row input[type="number"] {
+  box-sizing: border-box;
+  min-width: var(--base-size-44);
+  min-height: var(--base-size-44);
+}
+
+@media (min-width: 601px) and (pointer: fine) {
+  [data-grid-toolbar] .dg-toolbar select,
+  [data-grid-toolbar] .dg-mini,
+  [data-grid-toolbar] .dg-tab,
+  [data-grid-toolbar] .dg-menu > summary {
+    min-width: 0;
+    min-height: var(--control-medium-size);
+  }
+
+  :root[data-dilli-grid="on"] [data-grid-toolbar] .dg-menu-panel input[type="checkbox"] {
+    width: var(--base-size-16);
+    height: var(--base-size-16);
+  }
+
+  [data-grid-toolbar] .dg-col-row select,
+  [data-grid-toolbar] .dg-col-row input[type="number"] {
+    min-width: 0;
+    min-height: 0;
+  }
 }
 
 /* The kinds: one ruled block, with a quiet band naming each kind and its
