@@ -137,4 +137,32 @@ test('of a full answer only the ID is required, a message Gmail does not have is
   // A part with a file name or an attachment ID is passed over, its data
   // unread, and so is data that is not base64url.
   assert.equal(await body({ mimeType: 'multipart/mixed', parts: [{ ...text, filename: 'notes.txt' }, { mimeType: 'text/plain', body: { attachmentId: 'a1', data: 'SGVsbG8' } }, { mimeType: 'text/plain', body: { data: 'not base64!' } }] }), '');
+  // An attachment's own parts are passed over with it, whether a file name
+  // or an attachment ID marks it.
+  const html = (words: string) => ({ mimeType: 'text/html', body: { data: Buffer.from(words).toString('base64url') } });
+  for (const marked of [{ filename: 'forwarded.eml' }, { body: { attachmentId: 'a2' } }]) {
+    assert.equal(await body({ mimeType: 'multipart/mixed', parts: [{ mimeType: 'message/rfc822', ...marked, parts: [text, html('<p>Inside</p>')] }] }), '', JSON.stringify(marked));
+  }
+  // Data that does not decode does not take the place of a later part of its
+  // kind: plain text or HTML.
+  const broken = (mimeType: string) => ({ mimeType, body: { data: 'SGVsbG8==' } });
+  assert.equal(await body({ mimeType: 'multipart/mixed', parts: [broken('text/plain'), { mimeType: 'text/plain', body: { data: 'V29ybGQ' } }] }), 'World');
+  assert.equal(await body({ mimeType: 'multipart/mixed', parts: [broken('text/html'), html('<p>The later one</p>')] }), 'The later one');
+  // Base64url exactly: with no padding or exactly the padding its length
+  // calls for, and of a length bytes can have.
+  for (const [data, read] of [
+    ['SGVsbG8', 'Hello'],
+    ['SGVsbG8=', 'Hello'],
+    ['SGVsbA', 'Hell'],
+    ['SGVsbA==', 'Hell'],
+    ['SGVs', 'Hel'],
+    ['SGVsbG8==', ''],
+    ['SGVsbA=', ''],
+    ['SGVs=', ''],
+    ['SGVsb', ''],
+    ['SG=Vs', ''],
+    ['SGVs+A', ''],
+  ] as const) {
+    assert.equal(await body({ mimeType: 'text/plain', body: { data } }), read, data);
+  }
 });

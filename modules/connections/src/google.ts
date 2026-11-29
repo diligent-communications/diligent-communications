@@ -228,11 +228,11 @@ function isFields(value: unknown): value is Record<string, unknown> {
 }
 
 // What one request came to: Google's status, the wait it asked for if it gave
-// one, and its answer's fields when the answer was JSON. `too_large` is an
-// answer whose body was over the limit, of which nothing is parsed.
+// one, and its answer's fields when the answer was JSON. `over` is an answer
+// whose body was over the limit: its status and its wait are kept, and
+// nothing of its body is parsed or kept, so its fields are null.
 type Asked =
-  | { kind: 'answer'; status: number; retry_after: number | null; fields: Record<string, unknown> | null }
-  | { kind: 'too_large' }
+  | { kind: 'answer'; status: number; retry_after: number | null; fields: Record<string, unknown> | null; over: boolean }
   | { kind: 'not_reachable' }
   | { kind: 'refused_address' };
 
@@ -261,12 +261,10 @@ async function askGoogle(send: Send, waitMs: number, limit: number, address: URL
   if (signal.aborted) {
     return { kind: 'not_reachable' };
   }
-  if (text === OVER) {
-    return { kind: 'too_large' };
-  }
+  const over = text === OVER;
   let fields: unknown = null;
   try {
-    fields = text === null ? null : JSON.parse(text);
+    fields = text === null || over ? null : JSON.parse(text);
   } catch {
     fields = null;
   }
@@ -275,6 +273,7 @@ async function askGoogle(send: Send, waitMs: number, limit: number, address: URL
     status: response.status,
     retry_after: waitOf(response.headers.get('retry-after')),
     fields: isFields(fields) ? fields : null,
+    over,
   };
 }
 
@@ -382,18 +381,20 @@ function reasonsOf(fields: Record<string, unknown> | null): string[] {
 
 // What Gmail's answer means, from its page on errors and nothing guessed.
 function mailAnswerOf(request: MailCall, asked: Asked): MailAnswer {
-  if (asked.kind === 'too_large') {
-    // Only one message in the `full` format can be too large to read. Any
-    // other answer over its limit is not reachable.
-    return request.call === 'full' ? { kind: 'too_large' } : { kind: 'not_reachable' };
-  }
   if (asked.kind !== 'answer') {
     return { kind: asked.kind };
   }
   const { status, fields } = asked;
   if (status === 200) {
+    if (asked.over) {
+      // Only a good answer with one message in the `full` format can be too
+      // large to read. Any other good answer over its limit is not reachable.
+      return request.call === 'full' ? { kind: 'too_large' } : { kind: 'not_reachable' };
+    }
     return (fields === null ? null : goodMailAnswer(request, fields)) ?? { kind: 'not_reachable' };
   }
+  // Any other status is read by its status alone, whatever the size of its
+  // body: an answer over its limit has no fields, so no reasons.
   const reasons = reasonsOf(fields);
   if (status === 429 || (status === 403 && reasons.some((reason) => RATE_REASONS.has(reason)))) {
     return { kind: 'rate_limited', wait_seconds: asked.retry_after };
@@ -453,13 +454,11 @@ export function googleSignIn(send: Send, waitMs: number = REQUEST_WAIT_MS): Goog
         headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
         body: new URLSearchParams(form).toString(),
       });
-      if (asked.kind === 'too_large') {
-        return { kind: 'not_reachable' };
-      }
       if (asked.kind !== 'answer') {
         return { kind: asked.kind };
       }
       const { status, fields } = asked;
+      // An answer over its limit has no fields, and is not reachable.
       if (fields === null) {
         return { kind: 'not_reachable' };
       }

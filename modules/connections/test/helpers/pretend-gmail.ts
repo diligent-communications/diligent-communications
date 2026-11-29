@@ -42,7 +42,11 @@ const MAILBOX_PATH = '/gmail/v1/users/me/';
 // added it: several messages added together share one record.
 // `words` are its sender, subject and body, or null for the pretend Gmail's
 // own, which carry the markers. `body` is how its body is sent: see BodyShape.
-export type PretendMessage = { id: string; thread: string; labels: string[]; at: number; says: string; words: PretendWords | null; body: BodyShape; history: number; deleted: boolean };
+// `snippet` is whether an answer in the `metadata` format carries Gmail's
+// snippet. Google's page on formats does not promise one for that format, so
+// a message can be answered with its headers alone; the snippet is an extra
+// Gmail is seen to give, and it is given unless a test says.
+export type PretendMessage = { id: string; thread: string; labels: string[]; at: number; says: string; words: PretendWords | null; body: BodyShape; snippet: boolean; history: number; deleted: boolean };
 
 export type PretendWords = { sender: string; subject: string; body: string };
 
@@ -55,7 +59,7 @@ export type PretendWords = { sender: string; subject: string; body: string };
 // `both` with an HTML part long enough to put the answer over 256 KB.
 export type BodyShape = 'plain' | 'both' | 'html' | 'neither' | 'latin1' | 'huge';
 
-type NewMessage = { id: string; thread?: string; labels?: string[]; at: number; says?: string; words?: PretendWords; body?: BodyShape };
+type NewMessage = { id: string; thread?: string; labels?: string[]; at: number; says?: string; words?: PretendWords; body?: BodyShape; snippet?: boolean };
 
 export type PretendMailbox = {
   messages: PretendMessage[];
@@ -224,6 +228,7 @@ function newMailbox(): PretendMailbox {
     says: message.says ?? 'Could you send the measurements for the porch steps before Friday?',
     words: message.words ?? null,
     body: message.body ?? 'plain',
+    snippet: message.snippet ?? true,
     history,
     deleted: false,
   });
@@ -396,8 +401,10 @@ export function pretendGmail(
       { name: 'Date', value: new Date(message.at).toUTCString() },
     ];
     if (format === 'metadata') {
-      // Only the headers asked for, as Google's page says of `metadataHeaders`.
-      return { ...around, payload: { headers: top.filter((header) => ['From', 'Subject'].includes(header.name)) } };
+      // Only the headers asked for, as Google's page says of `metadataHeaders`,
+      // and the snippet only when the message gives it.
+      const { snippet, ...promised } = around;
+      return { ...promised, ...(message.snippet ? { snippet } : {}), payload: { headers: top.filter((header) => ['From', 'Subject'].includes(header.name)) } };
     }
     return {
       ...around,

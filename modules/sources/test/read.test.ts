@@ -5,6 +5,7 @@
 // anywhere: the pretend Google and Gmail are functions.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { inspect } from 'node:util';
 import type { Answer } from '../../../contracts/operation.ts';
 import type { Reading, SourceMessage } from '../../../contracts/source-message.ts';
 import { WORDS, readableOf } from '../../connections/test/helpers/pretend-gmail.ts';
@@ -23,10 +24,21 @@ const logged: string[] = [];
 const kinds = ['log', 'info', 'warn', 'error', 'debug'] as const;
 const kept = new Map(kinds.map((kind) => [kind, console[kind]]));
 
+// What one console call was given, written out whole: a text as it is, and
+// anything else with every field, hidden ones and an error's own included, at
+// any depth. So a word inside a logged object or error is found too.
+function written(parts: readonly unknown[]): string {
+  return parts.map((part) => (typeof part === 'string' ? part : inspect(part, { depth: null, showHidden: true, maxArrayLength: null, maxStringLength: null, breakLength: Infinity }))).join(' ');
+}
+
+// The text of an error Gmail gives when the second read of a message too
+// large to read whole fails, for the search at the end.
+const FALLBACK_ERROR = 'PRETENDFALLBACKERRORMARK';
+
 before(async () => {
   it = await mailSetUp({ waitMs: 1_500 });
   for (const kind of kinds) {
-    console[kind] = (...parts: unknown[]) => void logged.push(parts.map(String).join(' '));
+    console[kind] = (...parts: unknown[]) => void logged.push(written(parts));
   }
 });
 
@@ -50,7 +62,7 @@ type Handed = { id: string; provider_id: string; account: string; words?: Preten
 // Connects a new pretend mailbox holding these messages, and checks its mail
 // until all of it is noticed. Returns this install's ID for the mailbox and
 // the pretend account's lasting ID.
-async function mailbox(messages: readonly { id: string; body?: BodyShape; words?: PretendWords; says?: string; labels?: string[] }[]): Promise<{ account: string; sub: string }> {
+async function mailbox(messages: readonly { id: string; body?: BodyShape; words?: PretendWords; says?: string; labels?: string[]; snippet?: boolean }[]): Promise<{ account: string; sub: string }> {
   const sub = newSub();
   const box = it.gmail.mailbox(sub);
   messages.forEach((message, index) => box.add({ ...message, at: hoursAgo(2 + index) }));
@@ -126,6 +138,8 @@ test("read through: a full sort at full hands the agent each message's sender, s
     { id: 'rdlatin', body: 'latin1', words: words('Livraison', 'Café crème, à côté du dépôt.') },
     { id: 'rdlong', body: 'plain', words: words('Plywood order', long) },
     { id: 'rdhuge', body: 'huge', words: words('Price list', 'The price list is below.'), says: "Here's the price list you asked for, with this year's rates." },
+    // Read from less with its headers alone: Gmail does not promise a snippet.
+    { id: 'rdbare', body: 'huge', words: words('Tile order', 'The tile order is below.'), snippet: false },
   ]);
   const run = await start();
   const next = await it.run(sorter, 'sort_next', { run });
@@ -141,6 +155,7 @@ test("read through: a full sort at full hands the agent each message's sender, s
     rdlatin: { sender, subject: `Livraison ${WORDS.subject}`, body: 'Café crème, à côté du dépôt.' },
     rdlong: { sender, subject: `Plywood order ${WORDS.subject}`, body: 'Order 40 sheets of plywood. '.repeat(214) + 'Order 40' },
     rdhuge: { sender, subject: `Price list ${WORDS.subject}`, body: `Here's the price list you asked for, with this year's rates. ${WORDS.snippet}` },
+    rdbare: { sender, subject: `Tile order ${WORDS.subject}`, body: '' },
   };
   assert.deepEqual(Object.fromEntries([...handed].map(([id, message]) => [id, message.words])), expected);
   for (const message of handed.values()) {
@@ -155,7 +170,7 @@ test("read through: a full sort at full hands the agent each message's sender, s
   // Every message ends with one outcome, and the receipt is complete.
   const receipt = (await finish(run, [...handed.values()])).receipt as { complete: boolean; accounts: { account: string; offered: number; no_action: number }[] };
   assert.equal(receipt.complete, true);
-  assert.deepEqual(receipt.accounts.map(({ account: one, offered, no_action }) => [one, offered, no_action]), [[account, 7, 7]]);
+  assert.deepEqual(receipt.accounts.map(({ account: one, offered, no_action }) => [one, offered, no_action]), [[account, 8, 8]]);
 });
 
 test('a waiting message deleted in Gmail is recorded gone and the run goes on; no answer, a rate limit, a refused set-up and a rejected sign-in each read as their own name and mark nothing gone', async () => {
@@ -172,19 +187,27 @@ test('a waiting message deleted in Gmail is recorded gone and the run goes on; n
   // Each failure in a run of its own, on one waiting message.
   const failing = await mailbox([{ id: 'fl0001' }]);
   const message = await row(failing.account, 'fl0001');
+  // A refusal whose body is over the limit of a whole message.
+  const oversized = (status: number, headers: Record<string, string> = {}): GmailBehaviour => ({ status, headers, body: { error: { code: status, message: 'x'.repeat(300_000) } } });
   const cases: { name: string; gmail?: GmailBehaviour; token?: 'reject' | 'reject_setup'; why: string; wait?: number }[] = [
     { name: 'Gmail does not answer', gmail: 'no_answer', why: 'not_reachable' },
     { name: 'a failure on Gmail side', gmail: { status: 503 }, why: 'not_reachable' },
     { name: 'a rate limit', gmail: { status: 429, headers: { 'retry-after': '30' } }, why: 'rate_limited' },
+    { name: 'a failure on Gmail side, its body over the limit', gmail: oversized(503), why: 'not_reachable' },
+    { name: 'a rate limit, its body over the limit', gmail: oversized(429, { 'retry-after': '30' }), why: 'rate_limited' },
     { name: 'a refused set-up', token: 'reject_setup', why: 'not_reachable' },
     { name: 'a rejected sign-in', token: 'reject', why: 'needs_sign_in' },
   ];
+  const metadataAsked = () => it.gmail.requests.filter((request) => request.url.includes('format=metadata')).length;
   for (const one of cases) {
     it.gmailBehaves((_, url) => (one.gmail !== undefined && url.pathname.endsWith('/messages/fl0001') ? one.gmail : 'answer'));
     it.tokenBehaves(() => one.token ?? 'answer');
     const failRun = await start();
+    const metadataBefore = metadataAsked();
     const failed = await it.run(sorter, 'sort_next', { run: failRun });
     assert.deepEqual([failed.messages, failed.gone, failed.left], [[], [], [{ message: message.id, account: failing.account, why: one.why }]], one.name);
+    // A refusal, however large, is never read from less.
+    assert.equal(metadataAsked(), metadataBefore, one.name);
     // Opening the original finds it could not be asked, and marks nothing.
     assert.equal((await call(you, 'source_open', { message: message.id })).result, 'not_reachable', one.name);
     assert.equal((await call(you, 'sort_stop', { run: failRun })).result, 'receipt');
@@ -203,6 +226,41 @@ test('a waiting message deleted in Gmail is recorded gone and the run goes on; n
   const read = await it.run(sorter, 'sort_next', { run: again });
   assert.deepEqual((read.messages as Handed[]).map((one) => one.provider_id), ['fl0001']);
   await finish(again, read.messages as Handed[]);
+});
+
+test('a message too large to read whole whose second read fails reads as that failure, with its wait, and nothing of the failure is kept', async () => {
+  const { account } = await mailbox([{ id: 'flbig1', body: 'huge' }]);
+  const message = await row(account, 'flbig1');
+  const marked = (status: number, headers: Record<string, string> = {}): GmailBehaviour => ({
+    status,
+    headers,
+    body: { error: { code: status, message: `${FALLBACK_ERROR} for flbig1`, errors: [{ reason: FALLBACK_ERROR, message: FALLBACK_ERROR }] } },
+  });
+  for (const [failure, why] of [
+    [marked(503), 'not_reachable'],
+    [marked(429, { 'retry-after': '30' }), 'rate_limited'],
+  ] as const) {
+    it.gmailBehaves((_, url) => (url.searchParams.get('format') === 'metadata' ? failure : 'answer'));
+    const sentBefore = it.gmail.requests.length;
+    const run = await start();
+    const failed = await it.run(sorter, 'sort_next', { run });
+    assert.deepEqual([failed.messages, failed.gone, failed.left], [[], [], [{ message: message.id, account, why }]], why);
+    // The whole message was asked for, and then the second read, which was
+    // answered with the marked failure.
+    assert.deepEqual(
+      it.gmail.requests.slice(sentBefore).map((request) => new URL(request.url).searchParams.get('format')),
+      ['full', 'metadata'],
+      why,
+    );
+    assert.equal((await call(sorter, 'sort_stop', { run })).result, 'receipt');
+    const now = await row(account, 'flbig1');
+    assert.deepEqual([now.reachable, now.outcome], ['yes', null], why);
+  }
+  it.gmailBehaves(() => 'answer');
+  const run = await start();
+  const next = await it.run(sorter, 'sort_next', { run });
+  assert.deepEqual((next.messages as Handed[]).map((one) => one.provider_id), ['flbig1']);
+  await finish(run, next.messages as Handed[]);
 });
 
 test('source_open: the address for a message that is there, gone for one that is not and marked so, not_reachable when Gmail cannot be asked, unknown_message, and an agent refused', async () => {
@@ -320,23 +378,82 @@ test('a read racing a sign-in again changes nothing of the connection and stores
   await finish(run, next.messages as Handed[]);
 });
 
-test('two reads finding one message gone record it once', async () => {
-  const { account, sub } = await mailbox([{ id: 'twg0001' }]);
-  const message = await row(account, 'twg0001');
-  it.gmail.mailbox(sub).remove('twg0001');
+test('a hand-over made again after a clash opens its mailbox afresh: after a disconnect it sends Gmail no new request with the old sign-in', async () => {
+  // Eleven messages, the oldest first: a hand-over takes ten of them.
+  const ids = Array.from({ length: 11 }, (_, index) => `dsc${String(index).padStart(2, '0')}`);
+  const { account, sub } = await mailbox(ids.map((id) => ({ id })));
+  const oldest = ids.at(-1)!;
   const run = await start();
-  const [first, second, next] = await Promise.all([call(you, 'source_open', { message: message.id }), call(you, 'source_open', { message: message.id }), it.run(sorter, 'sort_next', { run })]);
-  assert.deepEqual([first.result, second.result], ['gone', 'gone']);
-  assert.ok(next.result === 'messages' || next.result === 'none_left');
-  if (next.result === 'messages') {
-    await finish(run, next.messages as Handed[]);
-  } else {
-    await call(sorter, 'sort_finish', { run });
+  const first = await it.run(sorter, 'sort_next', { run });
+  assert.equal((first.messages as Handed[]).length, 10);
+  const recorded = (first.messages as Handed[]).find((message) => message.provider_id === oldest)!;
+  // The same ten are handed again. While the oldest is being read, the
+  // mailbox is disconnected and the oldest is recorded, so the hand-over
+  // clashes and is made again, over the next ten, the newest among them.
+  const held = hold((url) => url.pathname.endsWith(`/messages/${oldest}`));
+  const handing = it.run(sorter, 'sort_next', { run });
+  await held.seen;
+  assert.equal((await call(you, 'account_disconnect', { account })).result, 'disconnected');
+  assert.equal((await call(sorter, 'sort_record', { run, message: recorded.id, outcome: 'no_action' })).result, 'recorded');
+  const sentBefore = it.gmail.requests.length;
+  held.release('answer');
+  const next = await handing;
+  // The second pass found the mailbox disconnected: not one request more,
+  // for the newest message or any other.
+  assert.deepEqual(it.gmail.requests.slice(sentBefore).map((request) => request.url), []);
+  assert.deepEqual([next.messages, next.gone], [[], []]);
+  assert.deepEqual(
+    (next.left as { why: string }[]).map((one) => one.why),
+    Array.from({ length: 10 }, () => 'not_reachable'),
+  );
+  // Signed in again, the rest are sorted, so nothing waits for the next test.
+  assert.equal((await call(sorter, 'sort_stop', { run })).result, 'receipt');
+  assert.equal(await it.connect(sub), account);
+  const again = await start();
+  const rest = await it.run(sorter, 'sort_next', { run: again });
+  assert.equal((rest.messages as Handed[]).length, 10);
+  await finish(again, rest.messages as Handed[]);
+});
+
+test('a message found gone by source_open and by a sort, either first, has its gone mark written once and its outcome and history once', async () => {
+  const { account, sub } = await mailbox([{ id: 'twg0001' }, { id: 'twg0002' }]);
+  const first = await row(account, 'twg0001');
+  const second = await row(account, 'twg0002');
+  it.gmail.mailbox(sub).remove('twg0001');
+  it.gmail.mailbox(sub).remove('twg0002');
+  // Every statement that writes the mark is counted, by a test's own trigger,
+  // whether it changes the value or writes it again.
+  await it.database.prepare('CREATE TABLE test_gone_marks (message TEXT NOT NULL)').run();
+  await it.database
+    .prepare("CREATE TRIGGER test_gone_marks AFTER UPDATE OF reachable ON sources_messages WHEN NEW.reachable = 'gone' BEGIN INSERT INTO test_gone_marks (message) VALUES (NEW.id); END")
+    .run();
+  try {
+    // source_open first: it marks the first gone. The sort finds both gone,
+    // and marks only the second.
+    assert.equal((await call(you, 'source_open', { message: first.id })).result, 'gone');
+    // Then source_open again, for the second, its question to Gmail held
+    // until the sort has recorded it gone: its mark finds it marked.
+    const held = hold((url) => url.pathname.endsWith('/messages/twg0002'));
+    const opening = call(you, 'source_open', { message: second.id });
+    await held.seen;
+    const run = await start();
+    const next = await it.run(sorter, 'sort_next', { run });
+    assert.deepEqual([next.messages, [...(next.gone as string[])].sort()], [[], [first.id, second.id].sort()]);
+    held.release(NOT_FOUND);
+    assert.equal((await opening).result, 'gone');
+    assert.equal((await call(sorter, 'sort_finish', { run })).result, 'receipt');
+    const marks = (await it.database.prepare('SELECT message FROM test_gone_marks ORDER BY message').all<{ message: string }>()).results.map((one) => one.message);
+    assert.deepEqual(marks, [first.id, second.id].sort());
+    for (const message of [first, second]) {
+      const now = await row(account, message.provider_id);
+      assert.deepEqual([now.reachable, now.outcome, now.outcome_by], ['gone', 'no_action', 'diligent']);
+      const lines = (await it.database.prepare('SELECT what, who FROM sorting_history WHERE message = ?').bind(message.id).all()).results;
+      assert.deepEqual(lines, [{ what: 'no_action', who: 'diligent' }]);
+    }
+  } finally {
+    await it.database.prepare('DROP TRIGGER test_gone_marks').run();
+    await it.database.prepare('DROP TABLE test_gone_marks').run();
   }
-  const now = await row(account, 'twg0001');
-  assert.deepEqual([now.reachable, now.outcome, now.outcome_by], ['gone', 'no_action', 'diligent']);
-  const lines = (await it.database.prepare('SELECT what, who FROM sorting_history WHERE message = ?').bind(message.id).all()).results;
-  assert.deepEqual(lines, [{ what: 'no_action', who: 'diligent' }]);
 });
 
 test("a source_open racing a mail check changes nothing of the check's", async () => {
@@ -434,6 +551,33 @@ test('the reader keeps to its limits in one call: at most 20 requests to Gmail a
     results.map((reading) => reading.result),
     [...Array.from({ length: 20 }, () => 'read'), ...Array.from({ length: 5 }, () => 'not_reachable')],
   );
+  // A message too large to read whole takes two requests of the twenty.
+  const capped = newSub();
+  for (let one = 0; one < 19; one += 1) {
+    it.gmail.mailbox(capped).add({ id: `limcap${one}`, at: hoursAgo(1) });
+  }
+  for (const id of ['limbig0', 'limbig1']) {
+    it.gmail.mailbox(capped).add({ id, at: hoursAgo(1), body: 'huge' });
+  }
+  const cappedAccount = await it.connect(capped);
+  const metadataAsked = () => it.gmail.requests.filter((request) => request.url.includes('format=metadata')).length;
+  // Read first, it takes two, so of nineteen more only eighteen are asked for.
+  const counting = gmailReader(connections);
+  const sentBefore = it.gmail.requests.length;
+  assert.equal((await counting(message(cappedAccount, 'limbig0'))).result, 'read');
+  assert.equal(it.gmail.requests.length - sentBefore, 2);
+  const after = await Promise.all(Array.from({ length: 19 }, (_, index) => counting(message(cappedAccount, `limcap${index}`))));
+  assert.equal(it.gmail.requests.length - sentBefore, 20);
+  assert.deepEqual(after.map((reading) => reading.result), [...Array.from({ length: 18 }, () => 'read'), 'not_reachable']);
+  // Read with nineteen others, its whole read takes one of the twenty, so
+  // its second read is not sent and it reads not_reachable this time.
+  const full = gmailReader(connections);
+  const fullBefore = it.gmail.requests.length;
+  const metadataBefore = metadataAsked();
+  const together = await Promise.all([full(message(cappedAccount, 'limbig1')), ...Array.from({ length: 19 }, (_, index) => full(message(cappedAccount, `limcap${index}`)))]);
+  assert.equal(it.gmail.requests.length - fullBefore, 20);
+  assert.equal(metadataAsked(), metadataBefore);
+  assert.deepEqual(together.map((reading) => reading.result), ['not_reachable', ...Array.from({ length: 19 }, () => 'read')]);
 });
 
 test("requests stay on Gmail's address, and no attachment is ever asked for", () => {
@@ -451,8 +595,17 @@ test('after every read, open and failure in this file, no word of a pretend mail
   for (const [kind, marker] of Object.entries(WORDS)) {
     assert.equal(everything.includes(marker), false, `the ${kind} marker`);
   }
-  for (const word of ['gutter quote is attached', 'Bring the ladder', 'Café crème', 'plywood', 'price list you asked', 'Seen in the HTML part']) {
+  for (const word of ['gutter quote is attached', 'Bring the ladder', 'Café crème', 'plywood', 'price list you asked', 'Seen in the HTML part', 'tile order is below', FALLBACK_ERROR]) {
     assert.equal(everything.includes(word), false, word);
+  }
+  // The logs are searched whole: a word deep inside a logged object, or in
+  // an error's own fields, hidden ones included, would be found.
+  const deep = Object.assign(new Error('outer'), { cause: { response: { body: [`${FALLBACK_ERROR}-cause`] } } });
+  Object.defineProperty(deep, 'hidden', { value: `${FALLBACK_ERROR}-hidden`, enumerable: false });
+  for (const kind of kinds) {
+    console[kind]('a failure', { request: { error: deep } });
+    const out = logged.pop()!;
+    assert.ok(out.includes(`${FALLBACK_ERROR}-cause`) && out.includes(`${FALLBACK_ERROR}-hidden`), `${kind}: ${out}`);
   }
   // The reads did run: the IDs are there.
   assert.ok(everything.includes('rdhuge') && everything.includes('opn0001'));

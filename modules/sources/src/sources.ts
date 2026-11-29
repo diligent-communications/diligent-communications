@@ -183,8 +183,10 @@ export function outcomeWrites(message: SourceMessage, given: Given): Write[] {
 }
 
 // The writes that record waiting messages the provider no longer has: each
-// is marked gone and given the outcome named, in two statements however many
-// there are. They land only while every one of them still waits.
+// is given the outcome named, and marked gone unless it is marked already,
+// as `source_open` may have marked it. So the mark is written once, and the
+// outcome is still given. Three statements however many there are. They land
+// only while every one of them still waits.
 export function goneWrites(messages: readonly SourceMessage[], given: Given): Write[] {
   if (messages.length === 0) {
     return [];
@@ -198,9 +200,10 @@ export function goneWrites(messages: readonly SourceMessage[], given: Given): Wr
   return [
     stillWaitingThese(messages),
     {
-      sql: `UPDATE sources_messages SET reachable = 'gone', outcome = ?, reason = ?, outcome_by = ?, outcome_at = ?, run = ? WHERE outcome IS NULL AND id IN (${marks})`,
+      sql: `UPDATE sources_messages SET outcome = ?, reason = ?, outcome_by = ?, outcome_at = ?, run = ? WHERE outcome IS NULL AND id IN (${marks})`,
       values: [given.outcome, given.reason, given.by, given.at.toISOString(), given.run, ...ids],
     },
+    { sql: `UPDATE sources_messages SET reachable = 'gone' WHERE reachable <> 'gone' AND id IN (${marks})`, values: ids },
   ];
 }
 

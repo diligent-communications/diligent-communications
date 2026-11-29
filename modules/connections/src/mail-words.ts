@@ -67,14 +67,27 @@ function charsetOf(headers: unknown): string | null {
   return match === null ? null : match[1]!;
 }
 
+// Base64url: its letters, then either no padding or exactly the padding its
+// length calls for. A length no bytes can have, a letter outside the set, or
+// padding that is too long, too short or in the middle is not base64url.
+const BASE64URL = /^([A-Za-z0-9_-]*)(=*)$/;
+
 // A part's data, base64url, as text in the character set named: UTF-8 when
 // none is named or the runtime does not know the name. A byte that does not
 // fit becomes the replacement character. Null when the data is not base64url.
 function textOf(data: string, charset: string | null): string | null {
-  const clean = data.replace(/=+$/, '').replaceAll('-', '+').replaceAll('_', '/');
+  const parts = BASE64URL.exec(data);
+  if (parts === null) {
+    return null;
+  }
+  const [, letters, padding] = parts as unknown as [string, string, string];
+  const needs = (4 - (letters.length % 4)) % 4;
+  if (letters.length % 4 === 1 || (padding !== '' && padding.length !== needs)) {
+    return null;
+  }
   let binary: string;
   try {
-    binary = atob(clean + '='.repeat((4 - (clean.length % 4)) % 4));
+    binary = atob(letters.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat(needs));
   } catch {
     return null;
   }
@@ -90,8 +103,6 @@ function textOf(data: string, charset: string | null): string | null {
   }
   return decoder.decode(bytes).replaceAll('\r\n', '\n');
 }
-
-const DATA = /^[A-Za-z0-9_-]*={0,2}$/;
 
 // HTML turned into text in one pass over it: comments, and the contents of
 // `script`, `style` and `head`, are dropped; the tags in BREAKS become a line
@@ -146,11 +157,13 @@ export function htmlToText(html: string): string {
 }
 
 // The body of a message: the first part, in order, that is plain text and
-// has data, else the first that is HTML, turned into text, else nothing. A
-// part with a file name or an attachment ID is an attachment and is passed
-// over, its own parts included. The walk stops at the bounds in PART_WALK.
+// has data that decodes, else the first such part that is HTML, turned into
+// text, else nothing. A part whose data does not decode is passed over, so a
+// later part of its type can be the body. A part with a file name or an
+// attachment ID is an attachment and is passed over, its own parts included.
+// The walk stops at the bounds in PART_WALK.
 function bodyOf(payload: unknown): string {
-  let html: { data: string; charset: string | null } | null = null;
+  let html: string | null = null;
   const stack: { part: unknown; depth: number }[] = [{ part: payload, depth: 1 }];
   let looked = 0;
   while (stack.length > 0 && looked < PART_WALK.parts) {
@@ -160,14 +173,17 @@ function bodyOf(payload: unknown): string {
       continue;
     }
     const body = isFields(part.body) ? part.body : {};
+    if (body.attachmentId !== undefined) {
+      continue;
+    }
     const type = typeof part.mimeType === 'string' ? part.mimeType.toLowerCase() : '';
-    const data = body.attachmentId === undefined && typeof body.data === 'string' && body.data !== '' && DATA.test(body.data) ? body.data : null;
+    const data = typeof body.data === 'string' && body.data !== '' ? body.data : null;
     const plain = data !== null && type === 'text/plain' ? textOf(data, charsetOf(part.headers)) : null;
     if (plain !== null) {
       return cutText(plain, WORD_LIMITS.body);
     }
     if (data !== null && type === 'text/html' && html === null) {
-      html = { data, charset: charsetOf(part.headers) };
+      html = textOf(data, charsetOf(part.headers));
     }
     if (Array.isArray(part.parts) && depth < PART_WALK.depth) {
       for (let index = part.parts.length - 1; index >= 0; index -= 1) {
@@ -175,8 +191,7 @@ function bodyOf(payload: unknown): string {
       }
     }
   }
-  const text = html === null ? null : textOf(html.data, html.charset);
-  return text === null ? '' : cutText(htmlToText(text), WORD_LIMITS.body);
+  return html === null ? '' : cutText(htmlToText(html), WORD_LIMITS.body);
 }
 
 // The words of a message in the `full` format.

@@ -1,7 +1,8 @@
 // The reader a running install has: it reads one message's words from Gmail,
 // through connections, which alone holds the sign-in. One is made for each
-// request, from that request's connections, so what it remembers lasts one
-// call. See the sources contract, slice 4c.
+// request, from that request's connections, so what it counts lasts one call,
+// and what it remembers of a mailbox lasts one pass. See the sources
+// contract, slice 4c.
 import type { Reader, Reading, SourceMessage } from '../../../contracts/source-message.ts';
 import type { Connections, MailboxOpened } from '../../connections/src/connections.ts';
 import type { MailAnswer, MailCall } from '../../connections/src/google.ts';
@@ -38,14 +39,21 @@ function readingOf(answer: MailAnswer): Reading {
   return { result: 'not_reachable' };
 }
 
-// The Gmail reader for one call. Each mailbox is opened once in the call, one
-// at a time, and remembered for the rest of it, in memory only. Its requests
-// to Gmail and its openings' queries are counted as it goes: a message whose
-// mailbox cannot be opened inside what is left, or whose read would pass the
-// requests left, reads `not_reachable` this time.
+// The Gmail reader for one call. Each mailbox is opened once, one at a time,
+// and remembered in memory only while a read is under way. Reads that begin
+// together, as one pass of a hand-over makes them, share each opening. A read
+// that begins after every earlier one has ended, as when the door makes a
+// clashed hand-over again, opens its mailbox afresh: so no new request goes to
+// Gmail with a sign-in opened before a disconnect that landed since. A read
+// already on its way when the disconnect lands still finishes. Its requests to
+// Gmail and its openings' queries are counted across the whole call, every
+// pass together: a message whose mailbox cannot be opened inside what is
+// left, or whose read would pass the requests left, reads `not_reachable`
+// this time.
 export function gmailReader(connections: Connections): Reader {
   let requests = 0;
   let queries = 0;
+  let underWay = 0;
   const opened = new Map<string, Promise<MailboxOpened | null>>();
   let turn: Promise<unknown> = Promise.resolve();
 
@@ -72,7 +80,7 @@ export function gmailReader(connections: Connections): Reader {
     return found;
   }
 
-  return async (message: SourceMessage): Promise<Reading> => {
+  async function readOne(message: SourceMessage): Promise<Reading> {
     if (message.kind !== 'mail') {
       return { result: 'not_reachable' };
     }
@@ -102,5 +110,17 @@ export function gmailReader(connections: Connections): Reader {
     // message reads as that failure, never as an empty mail.
     const less = await ask({ call: 'headers', id: message.provider_id });
     return less === null ? { result: 'not_reachable' } : readingOf(less);
+  }
+
+  return async (message: SourceMessage): Promise<Reading> => {
+    underWay += 1;
+    try {
+      return await readOne(message);
+    } finally {
+      underWay -= 1;
+      if (underWay === 0) {
+        opened.clear();
+      }
+    }
   };
 }

@@ -347,6 +347,33 @@ test("what Gmail's refusals mean, from its page on errors, and an answer over th
   };
   assert.deepEqual(await sized(SIXTY_FOUR_KB).mail('s', { call: 'profile' }), { kind: 'profile', history_id: '1' });
   assert.deepEqual(await sized(SIXTY_FOUR_KB + 1).mail('s', { call: 'profile' }), { kind: 'not_reachable' });
+  // A refusal whose body is over the limit is still read by its status and
+  // its wait, and nothing of its body. Only a good answer of one message in
+  // the `full` format is too large to read.
+  const overLimit = (code: number, headers: Record<string, string> = {}) =>
+    googleSignIn(async () => json(code, { error: { code, message: 'x'.repeat(300_000), errors: [{ reason: 'rateLimitExceeded' }] } }, headers));
+  const full = { call: 'full', id: 'm1' } as const;
+  const headers = { call: 'headers', id: 'm1' } as const;
+  const oversized: [ReturnType<typeof overLimit>, Parameters<ReturnType<typeof overLimit>['mail']>[1], unknown][] = [
+    [overLimit(404), history, { kind: 'too_old' }],
+    [overLimit(404), full, { kind: 'gone' }],
+    [overLimit(404), headers, { kind: 'gone' }],
+    [overLimit(404), message, { kind: 'gone' }],
+    [overLimit(429, { 'retry-after': '45' }), full, { kind: 'rate_limited', wait_seconds: 45 }],
+    [overLimit(429, { 'retry-after': '45' }), history, { kind: 'rate_limited', wait_seconds: 45 }],
+    [overLimit(429, { 'retry-after': '45' }), headers, { kind: 'rate_limited', wait_seconds: 45 }],
+    [overLimit(400), paged, { kind: 'page_refused' }],
+    [overLimit(401), full, { kind: 'not_reachable' }],
+    // A 403's reasons are in its body, which is not read: not reachable.
+    [overLimit(403), full, { kind: 'not_reachable' }],
+    [overLimit(500), full, { kind: 'not_reachable' }],
+    [overLimit(503), full, { kind: 'not_reachable' }],
+    [overLimit(200), full, { kind: 'too_large' }],
+    [overLimit(200), headers, { kind: 'not_reachable' }],
+  ];
+  for (const [client, request, expected] of oversized) {
+    assert.deepEqual(await client.mail('s', request), expected, JSON.stringify([request, expected]));
+  }
   // No answer within the wait is not reachable.
   const silent = googleSignIn(async (request) => new Promise<Response>((_, reject) => request.signal.addEventListener('abort', () => reject(new Error('stopped')))), 50);
   assert.deepEqual(await silent.mail('s', { call: 'profile' }), { kind: 'not_reachable' });
