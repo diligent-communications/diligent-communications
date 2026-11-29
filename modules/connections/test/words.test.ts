@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { googleSignIn } from '../src/google.ts';
+import { PART_WALK, htmlToText, wordsOfFull } from '../src/mail-words.ts';
 import type { MailAnswer, Send } from '../src/google.ts';
 import { HTML_ONLY, WORDS, pretendGmail } from './helpers/pretend-gmail.ts';
 import type { BodyShape, PretendWords } from './helpers/pretend-gmail.ts';
@@ -58,6 +59,49 @@ test("the body's rule: plain text first, else HTML turned into text, else nothin
   // Windows line endings become plain ones.
   const crlf = (await wordsOf('plain', { ...plainWords, body: 'One.\r\nTwo.' })) as Extract<MailAnswer, { kind: 'words' }>;
   assert.equal(crlf.words.body, 'One.\nTwo.');
+  // A tag ends at the first `>` outside a quoted attribute value, and the
+  // contents of script, style and head end only at their own closing tag.
+  // Each is written out, and MARKER is never in what is handed on.
+  const html: [string, string][] = [
+    ['<a title="x > y">Pay</a> now', 'Pay now'],
+    ["<img alt='a>b'>Hi", 'Hi'],
+    ['<p data-x=">MARKER">Shown', 'Shown'],
+    ['<p data-x = "a>MARKER" class=b>Shown', 'Shown'],
+    ['<script>var s = "</scripts>"; MARKER</script>After', 'After'],
+    ['<style>p{}</styles>MARKER</style>Shown', 'Shown'],
+    ['<head><title>MARKER</title></headx></head>Body', 'Body'],
+    ['<script>MARKER</script\n>After', 'After'],
+    ['<script>MARKER</script title=">MARKER">After', 'After'],
+    ['<a title="never closed>MARKER', ''],
+    ['Before<script>MARKER', 'Before'],
+  ];
+  for (const [page, text] of html) {
+    assert.equal(htmlToText(page), text, page);
+  }
+});
+
+test('a part with ten thousand children has only the children the walk can look at taken up', () => {
+  // Every child is an empty part, and the plain text comes last: past the
+  // 100 parts the walk looks at, so the body is empty.
+  const children: Record<string, unknown>[] = Array.from({ length: 10_000 }, () => ({ mimeType: 'text/plain', filename: '', body: { size: 0 } }));
+  children.push({ mimeType: 'text/plain', filename: '', body: { size: 5, data: 'SGVsbG8' } });
+  const read = new Set<number>();
+  const watched = new Proxy(children, {
+    get(target, name, receiver) {
+      if (typeof name === 'string' && /^[0-9]+$/.test(name)) {
+        read.add(Number(name));
+      }
+      return Reflect.get(target, name, receiver);
+    },
+  });
+  const words = wordsOfFull({ mimeType: 'multipart/mixed', filename: '', headers: [{ name: 'From', value: 'Marta Quill' }], body: { size: 0 }, parts: watched });
+  assert.deepEqual(words, { sender: 'Marta Quill', subject: '', body: '' });
+  // The payload is one of the 100, so 99 of its children are taken up.
+  assert.equal(read.size, PART_WALK.parts - 1);
+  assert.equal(Math.max(...read), PART_WALK.parts - 2);
+  // Within the bound, a body among the children is still found.
+  const few = [...children.slice(0, 50), children.at(-1)!];
+  assert.equal(wordsOfFull({ mimeType: 'multipart/mixed', filename: '', body: { size: 0 }, parts: few }).body, 'Hello');
 });
 
 test('a message too large to read whole is not parsed, and is read from its two headers and the snippet', async () => {

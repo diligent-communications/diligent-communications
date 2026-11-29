@@ -104,11 +104,70 @@ function textOf(data: string, charset: string | null): string | null {
   return decoder.decode(bytes).replaceAll('\r\n', '\n');
 }
 
+// The characters the HTML standard counts as space inside a tag. A carriage
+// return is among them because the standard turns it into a line feed first.
+const TAG_SPACE = new Set(['\t', '\n', '\f', '\r', ' ']);
+
+// Where the tag whose name starts at `from` ends: the position of the first
+// `>` outside a quoted attribute value, or -1 when the page ends first. A `"`
+// or `'` that is the first character after `=`, spaces aside, opens a value,
+// and inside it `>` is an ordinary character until the same quote closes it,
+// as the standard's "Attribute value (double-quoted) state" reads. A quote
+// that never closes ends the tag at the end of the page. Every search moves
+// forward only.
+function tagEnd(html: string, from: number): number {
+  let at = from;
+  while (at < html.length) {
+    const character = html[at]!;
+    if (character === '>') {
+      return at;
+    }
+    at += 1;
+    if (character === '=') {
+      while (at < html.length && TAG_SPACE.has(html[at]!)) {
+        at += 1;
+      }
+      const quote = html[at];
+      if (quote === '"' || quote === "'") {
+        const closed = html.indexOf(quote, at + 1);
+        if (closed === -1) {
+          return -1;
+        }
+        at = closed + 1;
+      }
+    }
+  }
+  return -1;
+}
+
+// Where the contents of a dropped tag end, searched from `from` in the page
+// lowercased: just after the `>` of the first `</` and the tag's name that is
+// followed by a space, `/` or `>`, or by the end of the page, as the
+// standard's "appropriate end tag" is; any other match is passed over. The
+// end of the page when there is none.
+function droppedEnd(html: string, lower: string, from: number, tag: string): number {
+  let search = from;
+  for (;;) {
+    const end = lower.indexOf(`</${tag}`, search);
+    if (end === -1) {
+      return html.length;
+    }
+    const after = end + 2 + tag.length;
+    const next = html[after];
+    if (next === undefined || next === '/' || next === '>' || TAG_SPACE.has(next)) {
+      const close = tagEnd(html, after);
+      return close === -1 ? html.length : close + 1;
+    }
+    search = end + 1;
+  }
+}
+
 // HTML turned into text in one pass over it: comments, and the contents of
 // `script`, `style` and `head`, are dropped; the tags in BREAKS become a line
 // break; every other tag is removed; entities are decoded; runs of spaces
 // become one, each line is trimmed, and there is at most one blank line in a
-// row. It is not a rendering of the page.
+// row. A tag ends where `tagEnd` says, and a dropped tag's contents where
+// `droppedEnd` says. It is not a rendering of the page.
 export function htmlToText(html: string): string {
   // Lowercase for A to Z only, so every position is the same in both.
   const lower = html.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
@@ -126,7 +185,7 @@ export function htmlToText(html: string): string {
       at = end === -1 ? html.length : end + 3;
       continue;
     }
-    const close = html.indexOf('>', open + 1);
+    const close = tagEnd(html, open + 1);
     if (close === -1) {
       break;
     }
@@ -138,9 +197,7 @@ export function htmlToText(html: string): string {
     const tag = name[1]!;
     const closing = name[0].startsWith('/');
     if (!closing && DROPPED.has(tag)) {
-      const end = lower.indexOf(`</${tag}`, at);
-      const after = end === -1 ? -1 : html.indexOf('>', end);
-      at = after === -1 ? html.length : after + 1;
+      at = droppedEnd(html, lower, at, tag);
       continue;
     }
     if (BREAKS.has(tag)) {
@@ -186,7 +243,10 @@ function bodyOf(payload: unknown): string {
       html = textOf(data, charsetOf(part.headers));
     }
     if (Array.isArray(part.parts) && depth < PART_WALK.depth) {
-      for (let index = part.parts.length - 1; index >= 0; index -= 1) {
+      // Only as many children as the walk still has room to look at: they
+      // are looked at before anything already waiting, so no more could be.
+      const room = Math.min(part.parts.length, PART_WALK.parts - looked);
+      for (let index = room - 1; index >= 0; index -= 1) {
         stack.push({ part: part.parts[index], depth: depth + 1 });
       }
     }
