@@ -76,6 +76,30 @@ test('two checks of one account at once: one runs, the other answers already_che
   assert.equal((await messagesOf(account)).length, 1);
 });
 
+test('a check that outlives its claim lands nothing, even when no other check has claimed the account', async () => {
+  const sub = newSub();
+  it.gmail.mailbox(sub).add({ id: 'out00001', at: hoursAgo(2) });
+  const account = await it.connect(sub);
+  const rowOf = async () => (await it.database.prepare('SELECT bookmark, tried, tried_at, checked_at, claim FROM sources_mail_checks WHERE account = ?').bind(account).all<Record<string, unknown>>()).results[0];
+  const hold = holdGmail((url) => url.pathname.endsWith('/history'));
+  const checking = check(account);
+  await hold.reached;
+  const before = await rowOf();
+  // While the check is held, its claim runs out. Its ID stays: no other check
+  // has taken the account.
+  await it.database.prepare('UPDATE sources_mail_checks SET claim_until = ? WHERE account = ?').bind(new Date(Date.now() - 60_000).toISOString(), account).run();
+  hold.release();
+  const [entry] = await checking;
+  it.gmailBehaves(() => 'answer');
+  assert.deepEqual([entry!.result, entry!.noticed], ['later', 0]);
+  assert.equal((await messagesOf(account)).length, 0, 'nothing it found landed');
+  const after = await rowOf();
+  assert.deepEqual([after!.bookmark, after!.tried, after!.tried_at, after!.checked_at], [before!.bookmark, before!.tried, before!.tried_at, before!.checked_at], 'neither the bookmark nor the try moved');
+  assert.equal(after!.claim, null, 'its claim was let go');
+  // The next check takes the account and notices the mail.
+  assert.deepEqual((await check(account)).map((one) => [one.result, one.noticed]), [['checked', 1]]);
+});
+
 test('a check racing a disconnect: nothing is noticed for the mailbox after its disconnect has landed, and no sign-in comes back', async () => {
   const sub = newSub();
   for (const id of ['dis00001', 'dis00002', 'dis00003']) {

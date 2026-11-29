@@ -455,14 +455,16 @@ function stopOf(answer: { kind: string; wait_seconds?: number | null }): Stop {
 
 // One landing for one account's check in this call: the messages it noticed,
 // its progress, its try, and the claim let go. It lands only while this check
-// still holds its claim and the mailbox is still at the version the renewal
-// read, or that the renewal's own write left, so a result from before a sign-in
-// again or a disconnect is never kept. Every time in it is read here.
+// still holds its claim, and that claim has not run out at the moment of
+// landing, and the mailbox is still at the version the renewal read, or that
+// the renewal's own write left, so a result from before a sign-in again or a
+// disconnect is never kept, nor one from a check that outlived its claim.
+// Every time in it is read here.
 async function land(store: Store, connections: Connections, account: string, claim: string, by: Who, progress: Progress, stop: Stop, guard: Write): Promise<Entry> {
   const at = new Date();
   const result: EntryResult = stop === null ? 'checked' : stop.result;
   const complete = progress.complete;
-  const writes: Write[] = [stillTrue('SELECT 1 FROM sources_mail_checks WHERE account = ? AND claim = ?', [account, claim]), guard];
+  const writes: Write[] = [stillTrue('SELECT 1 FROM sources_mail_checks WHERE account = ? AND claim = ? AND claim_until > ?', [account, claim, at.toISOString()]), guard];
   for (const message of progress.noticed) {
     writes.push(
       noticeWrite({
@@ -490,7 +492,7 @@ async function land(store: Store, connections: Connections, account: string, cla
       checked_by = CASE WHEN ? = 1 THEN ? ELSE checked_by END,
       tried_at = MAX(COALESCE(tried_at, ''), ?), tried = ?, tried_complete = ?, tried_by = ?,
       claim = NULL, claim_until = NULL
-      WHERE account = ? AND claim = ?`,
+      WHERE account = ? AND claim = ? AND claim_until > ?`,
     values: [
       progress.bookmark,
       progress.history_end,
@@ -510,13 +512,14 @@ async function land(store: Store, connections: Connections, account: string, cla
       by,
       account,
       claim,
+      at.toISOString(),
     ],
   });
   if ((await store.land(writes)) === 'landed') {
     return entry(account, result, progress.noticed.length, complete, stop?.wait_seconds ?? null);
   }
-  // It did not land: the claim ran out and another check took it, or the
-  // mailbox was disconnected or signed in again meanwhile. Nothing it found is
+  // It did not land: the claim ran out, whether or not another check took
+  // it, or the mailbox was disconnected or signed in again meanwhile. Nothing it found is
   // kept, its try included. Its claim is let go, if it still holds it. The
   // entry says the account's state as it then is, and `later` when it is
   // still connected: it was not checked this time.
