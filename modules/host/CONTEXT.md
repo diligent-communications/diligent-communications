@@ -1,7 +1,7 @@
 ---
 build_step: 1
 status: draft
-consumes: ["../access/CONTEXT.md", "../app/CONTEXT.md", "../brief/CONTEXT.md", "../links/CONTEXT.md", "../mcp/CONTEXT.md", "../operations/CONTEXT.md", "../people/CONTEXT.md", "../sorting/CONTEXT.md", "../sources/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#answer", "../../contracts/CONTEXT.md#caller", "../../contracts/CONTEXT.md#reading"]
+consumes: ["../access/CONTEXT.md", "../app/CONTEXT.md", "../brief/CONTEXT.md", "../connections/CONTEXT.md", "../links/CONTEXT.md", "../mcp/CONTEXT.md", "../operations/CONTEXT.md", "../people/CONTEXT.md", "../sorting/CONTEXT.md", "../sources/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#answer", "../../contracts/CONTEXT.md#caller", "../../contracts/CONTEXT.md#reading"]
 produces: ["The running program", "The address of each operation, and the session cookie"]
 ---
 # host — The running program
@@ -16,7 +16,7 @@ The routes and the timer.
 
 It never decides a message, a matter or a send. It never keeps a sign-in, and it never runs a database query: it hands the database to [store](../store/CONTEXT.md).
 
-## The running program (complete for slices 1 to 3)
+## The running program (complete for slices 1 to 4a)
 
 ### Inputs
 
@@ -24,6 +24,7 @@ It never decides a message, a matter or a send. It never keeps a sign-in, and it
 - Reference: [access](../access/CONTEXT.md)
 - Reference: [app](../app/CONTEXT.md)
 - Reference: [brief](../brief/CONTEXT.md)
+- Reference: [connections](../connections/CONTEXT.md)
 - Reference: [links](../links/CONTEXT.md)
 - Reference: [mcp](../mcp/CONTEXT.md)
 - Reference: [operations](../operations/CONTEXT.md)
@@ -37,15 +38,15 @@ It never decides a message, a matter or a send. It never keeps a sign-in, and it
 
 ### Process
 
-The program is one Cloudflare Worker, set up by `wrangler.jsonc` at the repository root. The same code runs on Cloudflare and on Cloudflare's local runtime on a PC, where the database is one local file. It is bound to the database and to one secret, the set-up code, and to nothing else. The parts it is made of, each part's tables and the work behind each operation, are listed once in `src/parts.ts`.
+The program is one Cloudflare Worker, set up by `wrangler.jsonc` at the repository root. The same code runs on Cloudflare and on Cloudflare's local runtime on a PC, where the database is one local file. It is bound to the database and to two secrets, and to nothing else: the set-up code, and `SIGN_IN_KEY`, the key [connections](../connections/CONTEXT.md) seals outside sign-ins with. The parts it is made of, each part's tables and the work behind each operation, are listed once in `src/parts.ts`.
 
-The program is built around one [reader](../../contracts/CONTEXT.md#reading), which reads a message's words at its source for [sorting](../sorting/CONTEXT.md). `program(reader)` in `src/worker.ts` builds it, and the file's own export, which is the entry the settings file names, is `program(noReaderYet)`: until the part that reaches a mailbox is built, a running install can read nothing ([sources](../sources/CONTEXT.md)). Which reader an install has is decided there, in code, and by nothing an install can be given: no setting, variable or header chooses it. The tests' pretend mail provider is reached only through a test-only entry file, which a test names in place of the real one.
+The program is built around one [reader](../../contracts/CONTEXT.md#reading), which reads a message's words at its source for [sorting](../sorting/CONTEXT.md). `program(reader)` in `src/worker.ts` builds it, and the file's own export, which is the entry the settings file names, is `program(noReaderYet)`: until the part that reaches a mailbox is built, a running install can read nothing ([sources](../sources/CONTEXT.md)). It is also built around one way to reach Google's sign-in, the [connections](../connections/CONTEXT.md) part's `Google`: `program(reader, google)`. The real entry hands it `googleSignIn` with the runtime's own fetch, and is the only code that hands that client a way to send. An entry that names no Google has none. Which reader and which Google an install has is decided there, in code, and by nothing an install can be given: no setting, variable or header chooses them. The tests' pretend mail provider and pretend Google are reached only through test-only entry files, which a test names in place of the real one.
 
 For each request:
 
 1. The screen's own files are served to anyone, as plain files. They say nothing about the install.
-2. Any other address that is not an operation's or the agent connection's answers 404.
-3. A request that a page on another site started is refused, before anything else looks at it. A browser says where a request started, in its `Origin` and `Sec-Fetch-Site` headers. A caller that is not a browser sends neither.
+2. Any other address that is not an operation's, the agent connection's or Google's return (step 8) answers 404.
+3. A request that a page on another site started is refused, before anything else looks at it, except Google's return. A browser says where a request started, in its `Origin` and `Sec-Fetch-Site` headers. A caller that is not a browser sends neither.
 4. On the agent connection, [access](../access/CONTEXT.md) identifies the caller from the token after `Bearer`. A request with no agent sign-in answers `not_signed_in` before the protocol handler reads it. The host then reads the body itself, once, up to the size limit in step 5, for every agent. A body over the limit is refused before the handler, and a working agent is answered `invalid_input`. So there is no call a working agent could make that the host could not read.
 
    Every request from an agent that is switched off is refused here too, the handshake and the tool list included. It answers `switched_off`, and nothing that token sent reaches the handler, because an agent is often switched off when its token may have leaked.
@@ -58,6 +59,8 @@ For each request:
    A request that carries an `Authorization` header at all presents a token, here and on the agent connection, and is judged by that header alone: the word `Bearer` in any case, one space, and one token. A header that cannot be read that way is a token no install made. So such a request is a caller with no sign-in, whatever session cookie comes with it.
 6. The answer goes back as JSON, marked not to be stored. When the door hands back a session to begin or end, it travels in the cookie `diligent_session`, never in the answer. The cookie is hidden from page scripts, is never sent with a request another site started, and is sent only over HTTPS, except on the PC's own address (`localhost`, `127.0.0.1`, `[::1]`).
 7. If anything fails, the answer is `unavailable`. The failure is not logged or returned, because it could hold what was sent. A failure inside a tool call on the agent connection answers the same: see [mcp](../mcp/CONTEXT.md).
+
+8. **Google's return** is a GET of `/connect/google`, which Google's site sends the person's browser to after they allow the permission. It is the one address another site may start a request to: that path, by GET, and no other. It carries no session, because the session cookie is never sent with a request another site started. The host takes `state` and `code` from its address and has the door run [connections](../connections/CONTEXT.md)' `account_connect_finish` as a caller with no sign-in. It answers by sending the browser on, with 303, to `/#/accounts?returned=` followed by the result's name, from a fixed set (`connected`, `refused`, `invalid_input`, or `unavailable` for any other), marked not to be stored and to send no referrer. So the code leaves the address bar. The screen draws the accounts from `account_list`.
 
 ### Outputs
 
@@ -78,7 +81,9 @@ For each request:
 | Every changing tool call the handler would run for a working agent is one recorded refusal for a switched-off one, and nothing else is recorded | `test/agent-connection.test.ts`: one test for each request shape in its table, each sent as both agents. The table holds both forms of the agent protocol that the handler runs |
 | One size limit for every body, read with a hard stop, on both addresses | `test/agent-connection.test.ts`: "a body is read up to the limit and no further", "a body over the size limit is refused for a working agent", "a body far over the size limit is never handled". `test/routes.test.ts`: "the host reads a request body in one place only" |
 | An operation is called only by a POST of JSON to its own address | `test/routes.test.ts`: "an operation is called with a POST of JSON" |
-| The database is the only binding, besides the one secret | `test/routes.test.ts`: "the database is the only thing the program is bound to" |
+| The database is the only binding, besides the two secrets | `test/routes.test.ts`: "the database is the only thing the program is bound to" |
+| Google's return is let past the other-site refusal on its own path and method only, and its address leaves the address bar | [connections](../connections/CONTEXT.md)' `test/connect.test.ts`: "Google's return is let past" |
+| Only the real entry hands the real Google client a way to send | [connections](../connections/CONTEXT.md)' `test/google.test.ts`: "only the real entry file hands" |
 | The real entry's reader is fixed in code, and nothing an install can be given chooses another | [sources](../sources/CONTEXT.md)' `test/sources.test.ts`: "the real entry has a reader that can read nothing" |
 | A failure answers `unavailable` and says nothing about what failed | `test/routes.test.ts`: "when the install cannot finish", and "when the install cannot finish a tool call" for both forms of the agent protocol |
 | The same code runs on a PC with the database as a local file, which outlives a restart and holds no sign-in | `test/local-file.test.ts` |
@@ -90,7 +95,7 @@ Draft. The schedule is not written, because no operation in this slice is called
 
 ### Open
 
-- Counted as characters divided by four, this contract with its references and working files is about 37,100 tokens, above the 8,000-token guide for one read, because it reads ten other contracts whole. Splitting it is a hardening item.
+- Counted as characters divided by four, this contract with its references and working files is about 43,000 tokens, above the 8,000-token guide for one read, because it reads eleven other contracts whole. Splitting it is a hardening item.
 - On the local runtime, when the program stops reading a body far over the limit, the tooling in front of it can drop the connection instead of passing on the refusal. The request is refused either way, and nothing is recorded. What Cloudflare itself does then is not known here.
 - On a custom address, the agent protocol handler needs the install's own host name named in its settings. That is settled with deployment.
 - Cloudflare's local runtime is a development tool and is not a hardened sandbox. Running an install on a PC for real use is not settled.

@@ -38,7 +38,11 @@ after(async () => {
   await install?.close();
 });
 
-test('a caller with no sign-in may call sign_in and password_set and nothing else', async () => {
+test("a caller with no sign-in may call sign_in, password_set and Google's return, and nothing else", async () => {
+  assert.deepEqual(
+    operationList.filter((operation) => operation.level === 'none').map((operation) => operation.name).sort(),
+    ['account_connect_finish', 'password_set', 'sign_in'],
+  );
   for (const operation of operationList) {
     const { answer } = await post(install, operation.name, {});
     if (operation.level === 'none') {

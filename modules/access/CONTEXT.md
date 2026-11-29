@@ -69,7 +69,7 @@ The lock stops new sign-ins only: a device that is already signed in keeps worki
 
 **Sessions.** The password is typed once per device. A session ends at `sign_out` on that device, at a password change or reset as above, or by itself after 90 days without use (a proposal). Using it starts the 90 days again.
 
-**Callers with no session.** `sign_in` and `password_set` are the only operations a caller with no sign-in may call. For such a caller `password_set` sets a password only with an unused set-up code. With any other code, or with none, it is answered as the paragraphs above say, never `not_signed_in`. Both operations are the person's: an agent sign-in is answered `not_allowed`. Beside them, [host](../host/CONTEXT.md) serves the screen's own files to anyone. Every other operation answers `not_signed_in`.
+**Callers with no session.** `sign_in` and `password_set` are the only operations of this part a caller with no sign-in may call. Beside them there is one more, [connections](../connections/CONTEXT.md)' `account_connect_finish`, which is Google's return and works only with the one-time value its start made. For such a caller `password_set` sets a password only with an unused set-up code. With any other code, or with none, it is answered as the paragraphs above say, never `not_signed_in`. Both operations are the person's: an agent sign-in is answered `not_allowed`. Beside them, [host](../host/CONTEXT.md) serves the screen's own files to anyone. Every other operation answers `not_signed_in`.
 
 **How each sign-in is kept.** The password is kept as a slow hash: scrypt from the runtime's built-in `node:crypto`, with N=32768, r=8, p=3, a 16-byte random salt and a 32-byte result. That is one of the settings OWASP lists for scrypt, and it needs about 32 MB of memory. The settings are stored with the hash, so the cost can change later. A password is 16 to 1,024 characters (16 is a proposal). A session and an agent token are each 32 random bytes from the runtime's own generator, kept as a SHA-256 fingerprint, which is enough for a value that long.
 
@@ -100,7 +100,7 @@ The lock stops new sign-ins only: a device that is already signed in keeps worki
 | `agent_set` writes only the fields given, and a level change never switches an agent back on | `test/overlap.test.ts`: "a level change that overlaps a switch-off", "agent_set writes only the fields it was given" |
 | `sign_out` ends that device's session and no other | "sign_out ends the session on that device" |
 | A session ends by itself when unused | "a session ends by itself" |
-| A caller with no sign-in may call `sign_in` and `password_set` only | "a caller with no sign-in" |
+| A caller with no sign-in may call `sign_in`, `password_set` and `account_connect_finish` only | "a caller with no sign-in" |
 | An agent's level stops at Prepare, and a Read agent is refused a change | "a Read agent", "no agent, at either level" |
 | A switched-off agent is refused on its very next call, on every operation and on the agent connection, and switching it off erases nothing | "a switched-off agent is refused everything" |
 | A lost token is replaced by making a new agent: no operation shows a token again | "an agent is listed" and [operations](../operations/CONTEXT.md)' repeat test |

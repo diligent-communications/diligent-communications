@@ -1,5 +1,6 @@
 // Cloudflare's settings file for the one program in this repository.
-// The database is the only binding. On a PC it is one local file.
+// The database is the only binding, beside two secrets: the set-up code and
+// the key outside sign-ins are sealed with. On a PC the database is one local file.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "diligent",
@@ -16,6 +17,6 @@
     }
   ],
   "secrets": {
-    "required": ["SETUP_CODE"]
+    "required": ["SETUP_CODE", "SIGN_IN_KEY"]
   }
 }

@@ -1,0 +1,189 @@
+// A pretend Google sign-in, for tests and for looking at the screen.
+//
+// It is a plain function: it never sends a request and never listens. A test
+// hands it to the parts it opens in its own process. The test-only entry file
+// beside it hands it to the program inside the local runtime, where its "Google
+// page" is a path on the install itself and sends the browser back only to
+// the install's own return address. Every value it gives out carries a marker
+// of its kind, for a test to search the whole install for.
+//
+// This file is test code: no program code imports it. It imports nothing that
+// needs Node.js, because the test-only entry file runs it inside the runtime.
+import type { Google, TokenAnswer } from '../../src/google.ts';
+
+// The markers each kind of pretend value carries.
+export const MARKS = {
+  code: 'PRETENDCODEMARK',
+  lasting: 'PRETENDLASTINGMARK',
+  short: 'PRETENDSHORTMARK',
+  idToken: 'PRETENDIDTOKENMARK',
+} as const;
+
+// The path of the pretend Google page on a test install.
+export const PRETEND_PAGE = '/pretend-google/allow';
+
+export const GMAIL_READ = 'https://www.googleapis.com/auth/gmail.readonly';
+
+// Two invented Google accounts, by the lasting IDs the pretend Google gives them.
+export const PRETEND_ACCOUNTS = { work: '104729000000000000001', home: '104729000000000000002' } as const;
+
+// A made-up Google set-up. The secret carries a marker the test chooses.
+export function pretendSetup(mark: string): { client_id: string; client_secret: string } {
+  const random = Array.from(crypto.getRandomValues(new Uint8Array(6)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return { client_id: `1234567890-pretend${random}.apps.googleusercontent.com`, client_secret: `pretend-secret-${mark}` };
+}
+
+function base64url(bytes: Uint8Array): string {
+  let text = '';
+  for (const byte of bytes) {
+    text += String.fromCharCode(byte);
+  }
+  return btoa(text).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
+function fromBase64url(text: string): string {
+  const bytes = Uint8Array.from(atob(text.replaceAll('-', '+').replaceAll('_', '/')), (char) => char.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}
+
+function randomPart(): string {
+  return base64url(crypto.getRandomValues(new Uint8Array(12)));
+}
+
+async function challengeOf(verifier: string): Promise<string> {
+  return base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
+}
+
+// What the pretend Google's code holds: who signed in, for which set-up and
+// return address, what was granted, and the PKCE challenge.
+type Granted = { sub: string; client_id: string; redirect_uri: string; scope: string; challenge: string };
+
+// What the person does on the pretend Google page, given the address
+// `account_connect_start` returned: sign in as one of the pretend accounts
+// and allow (by default everything asked), or decline. It gives the values
+// Google's return carries, as a browser would bring them back.
+export function pretendAllow(address: string, choice: { as: string; grant?: string } | 'decline'): { state: string; code?: string } {
+  const values = new URL(address).searchParams;
+  const state = values.get('state') ?? '';
+  if (choice === 'decline') {
+    return { state };
+  }
+  const granted: Granted = {
+    sub: choice.as,
+    client_id: values.get('client_id') ?? '',
+    redirect_uri: values.get('redirect_uri') ?? '',
+    scope: choice.grant ?? values.get('scope') ?? '',
+    challenge: values.get('code_challenge') ?? '',
+  };
+  const code = `pretend-code.${MARKS.code}.${base64url(new TextEncoder().encode(JSON.stringify(granted)))}.${randomPart()}`;
+  return { state, code };
+}
+
+// How the pretend Google answers one request to its token address. A test
+// may return a promise it settles later, to hold the answer.
+export type Behaviour = 'answer' | 'reject' | 'not_reachable' | 'redirect';
+
+export type PretendGoogle = Google & {
+  // Every form sent to the pretend token address, in order.
+  forms: Readonly<Record<string, string>>[];
+};
+
+// The pretend Google. `page` is where its sign-in page is: by default the
+// pretend page on the install the return address names. `behave` decides
+// each answer: by default every request is answered.
+export function pretendGoogle(options: { behave?: (form: Readonly<Record<string, string>>) => Behaviour | Promise<Behaviour> } = {}): PretendGoogle {
+  const forms: Readonly<Record<string, string>>[] = [];
+  const behave = options.behave ?? (() => 'answer');
+
+  function idToken(granted: Granted): string {
+    const header = base64url(new TextEncoder().encode(JSON.stringify({ alg: 'none' })));
+    const payload = base64url(new TextEncoder().encode(JSON.stringify({ iss: 'https://accounts.google.com', aud: granted.client_id, sub: granted.sub })));
+    return `${header}.${payload}.${MARKS.idToken}${randomPart()}`;
+  }
+
+  async function answerTo(form: Readonly<Record<string, string>>): Promise<TokenAnswer> {
+    if (form.grant_type === 'authorization_code') {
+      const [prefix, , encoded] = (form.code ?? '').split('.');
+      if (prefix !== 'pretend-code' || encoded === undefined) {
+        return { kind: 'rejected' };
+      }
+      const granted = JSON.parse(fromBase64url(encoded)) as Granted;
+      if (granted.client_id !== form.client_id || granted.redirect_uri !== form.redirect_uri || granted.challenge !== (await challengeOf(form.code_verifier ?? ''))) {
+        return { kind: 'rejected' };
+      }
+      const fields: Record<string, unknown> = {
+        access_token: `pretend-short.${MARKS.short}.${randomPart()}`,
+        expires_in: 3599,
+        refresh_token: `pretend-lasting.${granted.sub}.${MARKS.lasting}.${randomPart()}`,
+        scope: granted.scope,
+        token_type: 'Bearer',
+      };
+      if (granted.scope.split(' ').includes('openid')) {
+        fields.id_token = idToken(granted);
+      }
+      return { kind: 'answered', fields };
+    }
+    if (form.grant_type === 'refresh_token' && (form.refresh_token ?? '').startsWith('pretend-lasting.')) {
+      return { kind: 'answered', fields: { access_token: `pretend-short.${MARKS.short}.${randomPart()}`, expires_in: 3599, scope: GMAIL_READ, token_type: 'Bearer' } };
+    }
+    return { kind: 'rejected' };
+  }
+
+  return {
+    forms,
+    signInPage(values) {
+      const back = new URL(values.get('redirect_uri') ?? '');
+      const page = new URL(PRETEND_PAGE, back.origin);
+      page.search = values.toString();
+      return page.href;
+    },
+    async token(form) {
+      forms.push({ ...form });
+      const behaviour = await behave(form);
+      if (behaviour === 'reject') {
+        return { kind: 'rejected' };
+      }
+      if (behaviour === 'not_reachable') {
+        return { kind: 'not_reachable' };
+      }
+      if (behaviour === 'redirect') {
+        return { kind: 'refused_address' };
+      }
+      return answerTo(form);
+    },
+  };
+}
+
+// The pretend Google page, as the test-only entry serves it on a test install.
+// With no choice yet it lists the two pretend accounts and a way to decline,
+// as plain links. With a choice it sends the browser back to the install's own
+// return address, on the same origin as the page, and nowhere else.
+export function pretendPage(url: URL, returnPath: string): Response {
+  const back = new URL(url.searchParams.get('redirect_uri') ?? '/', url.origin);
+  if (back.origin !== url.origin || back.pathname !== returnPath) {
+    return new Response('The pretend Google page sends the browser back to this install only.\n', { status: 400 });
+  }
+  const as = url.searchParams.get('as');
+  const choice = url.searchParams.get('choice');
+  if (as === null && choice === null) {
+    const link = (label: string, extra: Record<string, string>): string => {
+      const target = new URL(url.href);
+      for (const [name, value] of Object.entries(extra)) {
+        target.searchParams.set(name, value);
+      }
+      return `<li><a href="${target.pathname}${target.search.replaceAll('&', '&amp;')}">${label}</a></li>`;
+    };
+    const page = [
+      '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Pretend Google</title></head><body>',
+      '<h1>Pretend Google</h1><p>This page stands in for Google on a test install. Nothing here is Google.</p><ul>',
+      link('Allow, signed in as the pretend work account', { as: PRETEND_ACCOUNTS.work }),
+      link('Allow, signed in as the pretend home account', { as: PRETEND_ACCOUNTS.home }),
+      link('Decline', { choice: 'decline' }),
+      '</ul></body></html>',
+    ].join('');
+    return new Response(page, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'" } });
+  }
+  const returned = pretendAllow(url.href, as === null ? 'decline' : { as });
+  back.search = new URLSearchParams(returned).toString();
+  return new Response(null, { status: 303, headers: { location: back.href, 'cache-control': 'no-store' } });
+}

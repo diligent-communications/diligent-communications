@@ -189,7 +189,7 @@ test('the real entry has a reader that can read nothing, fixed in code: no setti
   assert.equal(/"vars"|"services"|"kv_namespaces"|"r2_buckets"/.test(settings), false);
   // The real entry's reader is written there, and the program is built from it alone.
   const worker = await readFile(path.join(REPOSITORY, 'modules', 'host', 'src', 'worker.ts'), 'utf8');
-  assert.ok(worker.includes('export default program(noReaderYet);'));
+  assert.ok(worker.includes('export default program(noReaderYet, googleSignIn((request) => fetch(request)));'));
   assert.equal(Array.from(worker.matchAll(/\bprogram\(/g)).length, 2, 'the program is declared once and built once');
   assert.equal(/reader\s*=|env\.[A-Z_]*READER|headers\.get\([^)]*reader/i.test(worker), false);
   // No program code names the pretend mailbox or imports from a test folder.

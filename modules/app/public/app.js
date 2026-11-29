@@ -50,6 +50,11 @@ export const ADVICE = {
   too_long: 'Shorten that text and record the message again.',
   unknown_run: 'Copy the run ID from the sort status.',
   not_held: 'Load the held list again to see what is held now.',
+  no_google_setup: 'Fill in the client ID and the client secret of your own Google set-up, then continue.',
+  no_key: "Whoever controls the install's hosting account adds the secret SIGN_IN_KEY to it. Then connect the mailbox again.",
+  refused: 'Start again from Mailboxes.',
+  unknown_account: 'Load Mailboxes again and pick the mailbox from the list.',
+  disconnected: 'To read it again, use Sign in again on the mailbox.',
 };
 
 // The input of one form: each filled field, as the kind the operation takes.
@@ -74,7 +79,7 @@ export function inputOf(fields) {
 // The operations the Brief and a matter's page call that change something.
 // Each takes a request ID, made up once per change and sent again unchanged
 // if the change is tried again.
-export const CHANGES = ['matter_edit', 'matter_set_state', 'link_move_message', 'link_accept_person', 'link_remove_person', 'held_release', 'sort_stop'];
+export const CHANGES = ['matter_edit', 'matter_set_state', 'link_move_message', 'link_accept_person', 'link_remove_person', 'held_release', 'sort_stop', 'account_disconnect'];
 
 export const KIND_NAMES = { money: 'Money', do: 'Do', reply: 'Reply' };
 export const MAIN_ACTION_NAMES = { reply: 'Reply', schedule: 'Schedule', contact: 'Contact' };
@@ -1072,6 +1077,134 @@ async function renderSearch(words) {
 }
 
 // ---------------------------------------------------------------------------
+// Mailboxes.
+
+// The path on this install that Google sends the browser back to.
+export const RETURN_PATH = '/connect/google';
+
+const ACCOUNT_STATES = { connected: 'Connected', 'needs-sign-in': 'Needs sign-in', disconnected: 'Disconnected' };
+
+// What one mailbox's line says, and which controls it has: Disconnect while
+// it holds a sign-in, and Sign in again when it has no working one.
+export function accountLine(account) {
+  const controls =
+    {
+      connected: ['disconnect'],
+      'needs-sign-in': ['sign_in_again', 'disconnect'],
+      disconnected: ['sign_in_again'],
+    }[account.state] ?? [];
+  return {
+    title: account.label,
+    state: ACCOUNT_STATES[account.state] ?? 'In a state this screen does not know',
+    since: whenName(account.state_at),
+    controls,
+  };
+}
+
+// The one line shown after Google sends the browser back. The address names
+// one of these, and the line is never taken from the address itself. Whether
+// a mailbox is connected is what the list below it says.
+export const RETURNED_LINES = {
+  connected: 'Google sent you back. Each mailbox below shows its state as it is now.',
+  refused: 'Google sent you back, and that sign-in was refused. Nothing was kept from it. Start again from here.',
+  invalid_input: 'The return from Google did not carry what it should. Start again from here.',
+  unavailable: 'The install could not finish the return from Google. Start again from here.',
+};
+
+export function returnedLine(name) {
+  return Object.hasOwn(RETURNED_LINES, name) ? RETURNED_LINES[name] : null;
+}
+
+// The address of Google's permission page from an answer, only when it is
+// Google's own page, or a page of this install, which is where a test
+// install's pretend Google is. Anything else is never opened.
+export function googlePage(address, here) {
+  let url;
+  try {
+    url = new URL(address);
+  } catch {
+    return null;
+  }
+  const google = url.origin === 'https://accounts.google.com' && url.pathname === '/o/oauth2/v2/auth';
+  return google || url.origin === here ? url.href : null;
+}
+
+// Starts a connection and opens Google's page. The notice is on the same
+// view, above every control that calls this.
+async function startConnect(input, output) {
+  const answer = await call('account_connect_start', input);
+  const page = answer.result === 'open_this' ? googlePage(answer.address, location.origin) : null;
+  if (page !== null) {
+    location.assign(page);
+    return;
+  }
+  show(output, answer.result === 'open_this' ? { result: 'unavailable', description: "The install answered with an address that is not Google's." } : answer);
+}
+
+async function renderAccounts(params) {
+  document.querySelector('[data-return-address]').textContent = `${location.origin}${RETURN_PATH}`;
+  const returned = document.querySelector('[data-accounts-returned]');
+  returned.textContent = returnedLine(params.get('returned') ?? '') ?? '';
+  returned.hidden = returned.textContent === '';
+  const state = document.querySelector('[data-accounts-state]');
+  const list = document.querySelector('[data-accounts]');
+  const listed = await call('account_list');
+  if (listed.result === 'not_signed_in') {
+    location.hash = '#/settings?signin=1';
+    return;
+  }
+  if (listed.result !== 'listed') {
+    state.textContent = 'The mailboxes could not be loaded.';
+    state.hidden = false;
+    list.replaceChildren(el('button', { type: 'button', class: 'button', text: 'Try again', onclick: () => void rerender() }));
+    return;
+  }
+  state.textContent = listed.accounts.length === 0 ? 'No mailbox is connected yet.' : '';
+  state.hidden = state.textContent === '';
+  list.replaceChildren(
+    ...listed.accounts.map((account) => {
+      const line = accountLine(account);
+      const output = el('output');
+      const buttons = line.controls.map((control) =>
+        control === 'disconnect'
+          ? el('button', {
+              type: 'button',
+              class: 'button',
+              text: 'Disconnect',
+              onclick: async () => {
+                const answer = await change('account_disconnect', { account: account.id });
+                await rerender();
+                showAnswer(answer);
+              },
+            })
+          : el('button', { type: 'button', class: 'button button-main', text: 'Sign in again', onclick: () => void startConnect({ account: account.id }, output) }),
+      );
+      return el(
+        'li',
+        { class: 'account' },
+        el('p', { class: 'account-title', text: line.title }),
+        el('p', { class: 'meta', text: `${line.state} since ${line.since}` }),
+        el('div', { class: 'account-actions' }, ...buttons),
+        output,
+      );
+    }),
+  );
+}
+
+// The connect form. The secret is read once and sent once. Its field is
+// cleared as soon as it is sent, and it is kept nowhere: not in a draft, the
+// address or storage.
+async function submitConnect(form) {
+  const output = form.querySelector('output');
+  const fields = Array.from(form.elements)
+    .filter((element) => element.name)
+    .map((element) => ({ name: element.name, value: element.value, kind: 'text' }));
+  const started = startConnect(inputOf(fields), output);
+  form.elements.namedItem('client_secret').value = '';
+  await started;
+}
+
+// ---------------------------------------------------------------------------
 // Settings: the forms of the first slice, each sending its form as one call.
 
 function show(output, answer) {
@@ -1138,7 +1271,14 @@ async function submit(form) {
 
 async function rerender() {
   const { path, params } = readRoute();
-  const views = { brief: path === '/', matter: path.startsWith('/matter/'), search: path === '/search', held: path === '/held', settings: path === '/settings' };
+  const views = {
+    brief: path === '/',
+    matter: path.startsWith('/matter/'),
+    search: path === '/search',
+    held: path === '/held',
+    accounts: path === '/accounts',
+    settings: path === '/settings',
+  };
   if (!Object.values(views).some(Boolean)) {
     location.hash = '#/';
     return;
@@ -1156,6 +1296,8 @@ async function rerender() {
     await renderSearch(params.get('words') ?? '');
   } else if (views.held) {
     await renderHeld();
+  } else if (views.accounts) {
+    await renderAccounts(params);
   } else {
     const state = document.querySelector('[data-settings-state]');
     state.textContent = params.get('signin') === '1' ? 'Sign in to see the Brief.' : '';
@@ -1170,6 +1312,10 @@ if (typeof document !== 'undefined') {
       void submit(form);
     });
   }
+  document.querySelector('[data-connect]').addEventListener('submit', (event) => {
+    event.preventDefault();
+    void submitConnect(event.currentTarget);
+  });
   document.querySelector('.chips').addEventListener('click', (event) => {
     const chip = event.target.closest('.chip');
     if (chip === null) {

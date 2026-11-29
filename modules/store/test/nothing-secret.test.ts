@@ -132,6 +132,8 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'activity',
     'brief_history',
     'brief_matters',
+    'connections_accounts',
+    'connections_pending',
     'links',
     'operations_requests',
     'people',

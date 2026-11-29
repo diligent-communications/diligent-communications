@@ -1,0 +1,132 @@
+// The real Google client, with a way of sending that the test hands it. That
+// function records each request and answers it itself: nothing is sent.
+import assert from 'node:assert/strict';
+import { readFile, readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { test } from 'node:test';
+import { ANSWER_LIMIT, SIGN_IN_PAGE, TOKEN_ADDRESS, googleSignIn, onGoogle } from '../src/google.ts';
+import type { Send } from '../src/google.ts';
+
+const REPOSITORY = path.resolve(import.meta.dirname, '../../..');
+
+// A way of sending that never sends: it keeps each request and gives back
+// the answer the test chose.
+function recorder(reply: (request: Request) => Response): { send: Send; sent: Request[] } {
+  const sent: Request[] = [];
+  return {
+    sent,
+    send: async (request) => {
+      sent.push(request);
+      return reply(request);
+    },
+  };
+}
+
+const json = (status: number, body: unknown, headers: Record<string, string> = {}): Response =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+
+test("the sign-in page is Google's own, at its fixed address, and building it sends nothing", () => {
+  const { send, sent } = recorder(() => json(200, {}));
+  const google = googleSignIn(send);
+  const address = google.signInPage(new URLSearchParams({ client_id: '1-a.apps.googleusercontent.com', state: 'abc' }));
+  assert.ok(address !== null);
+  const url = new URL(address);
+  assert.equal(`${url.origin}${url.pathname}`, 'https://accounts.google.com/o/oauth2/v2/auth');
+  assert.equal(url.searchParams.get('state'), 'abc');
+  assert.equal(sent.length, 0);
+});
+
+test("a request goes to Google's token address only, over HTTPS, and a redirect is refused and not followed", async () => {
+  const { send, sent } = recorder(() => new Response(null, { status: 302, headers: { location: 'https://somewhere.example/elsewhere' } }));
+  const google = googleSignIn(send);
+  assert.deepEqual(await google.token({ grant_type: 'refresh_token', refresh_token: 'r' }), { kind: 'refused_address' });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]!.url, 'https://oauth2.googleapis.com/token');
+  assert.equal(sent[0]!.method, 'POST');
+  assert.equal(sent[0]!.redirect, 'manual');
+  assert.equal(TOKEN_ADDRESS, 'https://oauth2.googleapis.com/token');
+  assert.equal(SIGN_IN_PAGE, 'https://accounts.google.com/o/oauth2/v2/auth');
+
+  // The check every address passes before anything is sent.
+  for (const refused of [
+    'http://oauth2.googleapis.com/token',
+    'https://oauth2.googleapis.com.example/token',
+    'https://user:pass@oauth2.googleapis.com/token',
+    'https://oauth2.googleapis.com:8443/token',
+    'https://oauth2.googleapis.com/token?next=https://somewhere.example',
+    'https://oauth2.googleapis.com/token#x',
+    'https://oauth2.googleapis.com/other',
+    'not an address',
+  ]) {
+    assert.equal(onGoogle(refused, [TOKEN_ADDRESS]), null, refused);
+  }
+  assert.equal(onGoogle(TOKEN_ADDRESS, [TOKEN_ADDRESS])?.href, TOKEN_ADDRESS);
+});
+
+test("Google's answers come to one of four names, and none carries Google's own words", async () => {
+  const words = 'PRETEND-GOOGLE-WORDS that could hold a sign-in';
+  const cases: [Response | 'throws', string][] = [
+    [json(200, { access_token: 'a', error_description: words }), 'answered'],
+    [json(400, { error: 'invalid_grant', error_description: words }), 'rejected'],
+    [json(401, { error: 'invalid_client', error_description: words }), 'rejected'],
+    [json(400, { error: 'unauthorized_client' }), 'rejected'],
+    // Anything that is not a definite refusal changes nothing.
+    [json(400, { error: 'invalid_request', error_description: words }), 'not_reachable'],
+    [json(429, { error: 'rate_limit_exceeded' }), 'not_reachable'],
+    [json(500, { error: 'internal_failure', error_description: words }), 'not_reachable'],
+    [new Response(words, { status: 200 }), 'not_reachable'],
+    [new Response('x'.repeat(ANSWER_LIMIT + 1), { status: 200 }), 'not_reachable'],
+    [new Response(null, { status: 307, headers: { location: '/token' } }), 'refused_address'],
+    ['throws', 'not_reachable'],
+  ];
+  for (const [reply, kind] of cases) {
+    const google = googleSignIn(async () => {
+      if (reply === 'throws') {
+        throw new Error(words);
+      }
+      return reply;
+    });
+    const answer = await google.token({ grant_type: 'refresh_token' });
+    assert.equal(answer.kind, kind);
+    if (answer.kind !== 'answered') {
+      assert.deepEqual(Object.keys(answer), ['kind']);
+    }
+  }
+});
+
+test('an answer longer than the limit is not read on', async () => {
+  let pulled = 0;
+  const google = googleSignIn(async () => {
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(new Uint8Array(4096).fill(120));
+        if (pulled > 1000) {
+          controller.close();
+        }
+      },
+    });
+    return new Response(body, { status: 200 });
+  });
+  assert.equal((await google.token({ grant_type: 'refresh_token' })).kind, 'not_reachable');
+  assert.ok(pulled <= Math.ceil(ANSWER_LIMIT / 4096) + 2, `read ${pulled} pieces`);
+});
+
+test('only the real entry file hands the real Google client a way to send', async () => {
+  const sources: string[] = [];
+  for (const folder of ['modules', 'contracts']) {
+    for (const entry of await readdir(path.join(REPOSITORY, folder), { recursive: true })) {
+      if (entry.endsWith('.ts') && !entry.split(path.sep).includes('test') && !entry.split(path.sep).includes('node_modules')) {
+        sources.push(path.join(folder, entry));
+      }
+    }
+  }
+  const calling: string[] = [];
+  for (const file of sources) {
+    const text = await readFile(path.join(REPOSITORY, file), 'utf8');
+    if (/googleSignIn\(/.test(text.replace(/export function googleSignIn\(/, ''))) {
+      calling.push(file.split(path.sep).join('/'));
+    }
+  }
+  assert.deepEqual(calling, ['modules/host/src/worker.ts']);
+});

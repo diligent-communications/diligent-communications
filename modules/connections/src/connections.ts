@@ -1,0 +1,466 @@
+import { Buffer } from 'node:buffer';
+import { isAccountState } from '../../../contracts/account.ts';
+import type { Account, AccountState } from '../../../contracts/account.ts';
+import type { Outcome, Work, Write } from '../../../contracts/operation.ts';
+import { stillTrue } from '../../store/src/store.ts';
+import type { Store, Tables } from '../../store/src/store.ts';
+import type { Google } from './google.ts';
+import { randomValue, seal, sha256, unseal } from './seal.ts';
+
+// What Diligent asks Google for: which account this is, and to read its mail.
+// Nothing that changes anything.
+export const GMAIL_READ = 'https://www.googleapis.com/auth/gmail.readonly';
+export const SCOPES = ['openid', GMAIL_READ] as const;
+
+// How long a one-time value works, in minutes (a proposal).
+export const ONE_TIME_MINUTES = 10;
+
+// The issuers Google's ID token may name, as its OpenID Connect page lists them.
+const ISSUERS = ['https://accounts.google.com', 'accounts.google.com'];
+
+// What a value from Google may look like before it is kept or used. Anything
+// longer or of another form is not read on.
+const GOOGLE_VALUE = /^[\x21-\x7e]{1,4096}$/;
+const PROVIDER_ID = /^[A-Za-z0-9_-]{1,255}$/;
+// A Google client ID, such as 1234-abcd.apps.googleusercontent.com, and a
+// client secret: letters, digits, dashes and underscores.
+const CLIENT_ID = /^[0-9]{1,30}-[a-z0-9]{1,64}\.apps\.googleusercontent\.com$/;
+const CLIENT_SECRET = /^[A-Za-z0-9_-]{1,200}$/;
+
+// Each account is one row. The sealed columns hold only values sealed with
+// the install's key: the table refuses anything else. `sign_in`, the lasting
+// sign-in Google gave, is there exactly while the account is connected.
+// `version` goes up with every write of the sign-in.
+export const connectionsTables: Tables = {
+  part: 'connections',
+  steps: [
+    `CREATE TABLE connections_accounts (
+      id TEXT PRIMARY KEY,
+      provider_id TEXT NOT NULL UNIQUE,
+      label TEXT NOT NULL CHECK (length(label) BETWEEN 1 AND 60),
+      state TEXT NOT NULL CHECK (state IN ('connected', 'needs-sign-in', 'disconnected')),
+      state_at TEXT NOT NULL,
+      setup TEXT NOT NULL CHECK (setup GLOB 'v1.*.*'),
+      sign_in TEXT CHECK (sign_in GLOB 'v1.*.*'),
+      version INTEGER NOT NULL CHECK (version >= 1),
+      made_at TEXT NOT NULL,
+      CHECK ((state = 'connected') = (sign_in IS NOT NULL))
+    ) STRICT`,
+    `CREATE TABLE connections_pending (
+      fingerprint TEXT PRIMARY KEY,
+      made_at TEXT NOT NULL,
+      account TEXT,
+      label TEXT CHECK (label IS NULL OR length(label) BETWEEN 1 AND 60),
+      return_to TEXT NOT NULL,
+      sealed TEXT NOT NULL CHECK (sealed GLOB 'v1.*.*')
+    ) STRICT`,
+  ],
+};
+
+type AccountRow = {
+  id: string;
+  provider_id: string;
+  label: string;
+  state: AccountState;
+  state_at: string;
+  setup: string;
+  sign_in: string | null;
+  version: number;
+};
+
+type PendingRow = { fingerprint: string; account: string | null; label: string | null; return_to: string; sealed: string };
+
+type Setup = { client_id: string; client_secret: string };
+
+// What asking for an account's sign-in came to. Only connections' own code
+// ever reads `bearer`, to make a request to Google for another part.
+export type SignIn =
+  | { kind: 'ready'; bearer: string }
+  | { kind: 'needs_sign_in' }
+  | { kind: 'not_reachable' }
+  | { kind: 'refused_address' }
+  | { kind: 'unreadable' }
+  | { kind: 'disconnected' }
+  | { kind: 'unknown_account' };
+
+export type Connections = {
+  work: Readonly<Record<string, Work>>;
+  // A usable short-lived sign-in for one account, renewed from the lasting one
+  // each time it is asked for, and kept by nobody. See the contract, step 6.
+  signIn(account: string, now?: Date): Promise<SignIn>;
+};
+
+const ACCOUNT_COLUMNS = 'id, provider_id, label, state, state_at, setup, sign_in, version';
+
+function accountOf(row: Pick<AccountRow, 'id' | 'label' | 'state' | 'state_at'>): Account {
+  return { id: row.id, label: row.label, state: row.state, state_at: row.state_at };
+}
+
+function where(table: string, row: string, column: string): string {
+  return `${table}:${row}:${column}`;
+}
+
+function newId(): string {
+  return Buffer.from(crypto.getRandomValues(new Uint8Array(8))).toString('hex');
+}
+
+function isSetup(value: unknown): value is Setup {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as Setup).client_id === 'string' &&
+    typeof (value as Setup).client_secret === 'string'
+  );
+}
+
+function parsed(text: string | null): unknown {
+  if (text === null) {
+    return null;
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+// The account an ID token from Google names, when it is for this set-up.
+// The token came straight from Google's token address over HTTPS, so its
+// fields are read without checking its signature, as Google's OpenID Connect
+// page says of a token received that way; its issuer and audience are checked.
+function accountInToken(token: unknown, clientId: string): string | null {
+  if (typeof token !== 'string' || token.length > 8192) {
+    return null;
+  }
+  const [, payload] = token.split('.');
+  const fields = parsed(payload === undefined ? null : Buffer.from(payload, 'base64url').toString('utf8'));
+  if (typeof fields !== 'object' || fields === null) {
+    return null;
+  }
+  const { iss, aud, sub } = fields as Record<string, unknown>;
+  const audiences = Array.isArray(aud) ? aud : [aud];
+  if (!ISSUERS.includes(String(iss)) || !audiences.includes(clientId) || typeof sub !== 'string' || !PROVIDER_ID.test(sub)) {
+    return null;
+  }
+  return sub;
+}
+
+function answer(result: string, description: string, fields: Record<string, unknown> = {}): Outcome {
+  return { answer: { result, description, ...fields } };
+}
+
+function invalid(about: string): Outcome {
+  return answer('invalid_input', `The input is not what this operation takes. For \`account_connect_start\`, ${about}.`);
+}
+
+export function openConnections(options: { store: Store; key: CryptoKey | null; google: Google; returnTo: string | null }): Connections {
+  const { store, key, google, returnTo } = options;
+
+  async function accountRow(id: string): Promise<AccountRow | undefined> {
+    return (await store.rows<AccountRow>(`SELECT ${ACCOUNT_COLUMNS} FROM connections_accounts WHERE id = ?`, id))[0];
+  }
+
+  async function sealedJson(value: unknown, at: string): Promise<string> {
+    return seal(key!, JSON.stringify(value), at);
+  }
+
+  async function openedJson(sealed: string | null, at: string): Promise<unknown> {
+    return key === null || sealed === null ? null : parsed(await unseal(key, sealed, at));
+  }
+
+  function refused(why: string): Outcome {
+    return answer('refused', `The return was refused, and nothing was kept from it: ${why}.`);
+  }
+
+  const work: Record<string, Work> = {
+    async account_connect_start({ input, now }) {
+      const label = input.label as string | undefined;
+      const accountId = input.account as string | undefined;
+      const clientId = input.client_id as string | undefined;
+      const clientSecret = input.client_secret as string | undefined;
+      if ((clientId === undefined) !== (clientSecret === undefined)) {
+        return invalid('give both `client_id` and `client_secret`, or neither');
+      }
+      if (clientId !== undefined && !CLIENT_ID.test(clientId)) {
+        return invalid('`client_id` must be a Google client ID, ending in .apps.googleusercontent.com');
+      }
+      if (clientSecret !== undefined && !CLIENT_SECRET.test(clientSecret)) {
+        return invalid('`client_secret` must be letters, digits, dashes or underscores');
+      }
+      if (accountId === undefined && label === undefined) {
+        return invalid('`label` is missing: a new mailbox needs one');
+      }
+      if (key === null) {
+        return answer('no_key', 'This install has no key to keep a sign-in or a Google set-up with, so no mailbox can be connected.');
+      }
+      if (returnTo === null) {
+        return answer('no_google_setup', 'This program has no way to reach Google.');
+      }
+      const row = accountId === undefined ? undefined : await accountRow(accountId);
+      if (accountId !== undefined && row === undefined) {
+        return answer('no_google_setup', 'No account has that ID, so no Google set-up is kept for it.');
+      }
+      let setup: Setup;
+      if (clientId !== undefined && clientSecret !== undefined) {
+        setup = { client_id: clientId, client_secret: clientSecret };
+      } else if (row !== undefined) {
+        const kept = await openedJson(row.setup, where('connections_accounts', row.id, 'setup'));
+        if (!isSetup(kept)) {
+          return answer('no_google_setup', `The Google set-up kept for "${row.label}" does not open with this install's key.`);
+        }
+        setup = kept;
+      } else {
+        return answer('no_google_setup', 'No Google set-up was given, and a new mailbox has none kept.');
+      }
+
+      const state = randomValue();
+      const verifier = randomValue();
+      const fingerprint = (await sha256(state)).toString('hex');
+      const values = new URLSearchParams({
+        client_id: setup.client_id,
+        redirect_uri: returnTo,
+        response_type: 'code',
+        scope: SCOPES.join(' '),
+        access_type: 'offline',
+        prompt: 'consent',
+        state,
+        code_challenge: (await sha256(verifier)).toString('base64url'),
+        code_challenge_method: 'S256',
+      });
+      const address = google.signInPage(values);
+      if (address === null) {
+        return answer('no_google_setup', 'This program has no way to reach Google.');
+      }
+      const sealed = await sealedJson({ verifier, ...setup }, where('connections_pending', fingerprint, 'sealed'));
+      return {
+        answer: {
+          result: 'open_this',
+          description: `Open this address in a browser. It is Google's own permission page. It asks which Google account this is and to read its mail, and for nothing that changes anything. It works once, for ${ONE_TIME_MINUTES} minutes.`,
+          address,
+        },
+        ...(row === undefined ? {} : { on: `account:${row.id}` }),
+        writes: [
+          // Values that have run out are removed with each start.
+          { sql: 'DELETE FROM connections_pending WHERE made_at <= ?', values: [new Date(now.getTime() - ONE_TIME_MINUTES * 60_000).toISOString()] },
+          {
+            sql: 'INSERT INTO connections_pending (fingerprint, made_at, account, label, return_to, sealed) VALUES (?, ?, ?, ?, ?, ?)',
+            values: [fingerprint, now.toISOString(), row?.id ?? null, label ?? null, returnTo, sealed],
+          },
+        ],
+      };
+    },
+
+    async account_connect_finish({ input, now }) {
+      const fingerprint = (await sha256(String(input.state))).toString('hex');
+      const since = new Date(now.getTime() - ONE_TIME_MINUTES * 60_000).toISOString();
+      const pending = (
+        await store.rows<PendingRow>(
+          'SELECT fingerprint, account, label, return_to, sealed FROM connections_pending WHERE fingerprint = ? AND made_at > ?',
+          fingerprint,
+          since,
+        )
+      )[0];
+      if (pending === undefined) {
+        return refused('the one-time value is not one this install made, or it was used or ran out');
+      }
+      const kept = await openedJson(pending.sealed, where('connections_pending', fingerprint, 'sealed'));
+      const verifier = (kept as { verifier?: unknown } | null)?.verifier;
+      if (!isSetup(kept) || typeof verifier !== 'string') {
+        return refused("what this sign-in was started with does not open with this install's key");
+      }
+      const setup: Setup = { client_id: kept.client_id, client_secret: kept.client_secret };
+      if (typeof input.code !== 'string') {
+        return refused('Google returned no code, so the permission was not given');
+      }
+      const reply = await google.token({
+        grant_type: 'authorization_code',
+        code: input.code,
+        client_id: setup.client_id,
+        client_secret: setup.client_secret,
+        redirect_uri: pending.return_to,
+        code_verifier: verifier,
+      });
+      if (reply.kind === 'rejected') {
+        return refused('Google refused the code or the Google set-up');
+      }
+      if (reply.kind === 'not_reachable') {
+        return refused('Google could not be reached');
+      }
+      if (reply.kind === 'refused_address') {
+        return refused("Google's answer asked to be sent somewhere else");
+      }
+      const { refresh_token: lasting, id_token: idToken, scope } = reply.fields;
+      if (typeof scope !== 'string' || !scope.split(' ').includes(GMAIL_READ)) {
+        return refused('the permission to read mail was not given');
+      }
+      if (typeof lasting !== 'string' || !GOOGLE_VALUE.test(lasting)) {
+        return refused('Google gave no lasting sign-in');
+      }
+      const providerId = accountInToken(idToken, setup.client_id);
+      if (providerId === null) {
+        return refused("Google's answer did not say which account this is");
+      }
+
+      const byProvider = (await store.rows<AccountRow>(`SELECT ${ACCOUNT_COLUMNS} FROM connections_accounts WHERE provider_id = ?`, providerId))[0];
+      if (pending.account !== null && byProvider?.id !== pending.account) {
+        return refused('the Google account that signed in is not the one this sign-in was started for');
+      }
+      const at = now.toISOString();
+      // The value is used up only by a return that connects: the row goes in
+      // the same landing, which lands only while the row is still there.
+      const writes: Write[] = [
+        stillTrue('SELECT 1 FROM connections_pending WHERE fingerprint = ?', [fingerprint]),
+        { sql: 'DELETE FROM connections_pending WHERE fingerprint = ?', values: [fingerprint] },
+      ];
+      let account: Account;
+      if (byProvider === undefined) {
+        const id = newId();
+        account = { id, label: pending.label!, state: 'connected', state_at: at };
+        writes.push({
+          // The provider's ID is unique, so two new rows for one Google account never both land.
+          sql: 'INSERT INTO connections_accounts (id, provider_id, label, state, state_at, setup, sign_in, version, made_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)',
+          values: [
+            id,
+            providerId,
+            account.label,
+            'connected',
+            at,
+            await sealedJson(setup, where('connections_accounts', id, 'setup')),
+            await sealedJson({ lasting }, where('connections_accounts', id, 'sign_in')),
+            at,
+          ],
+        });
+      } else {
+        const id = byProvider.id;
+        account = { id, label: pending.label ?? byProvider.label, state: 'connected', state_at: at };
+        writes.push(
+          // Lands only while the row is as it was read.
+          stillTrue('SELECT 1 FROM connections_accounts WHERE id = ? AND version = ?', [id, byProvider.version]),
+          {
+            sql: "UPDATE connections_accounts SET label = ?, state = 'connected', state_at = ?, setup = ?, sign_in = ?, version = version + 1 WHERE id = ?",
+            values: [
+              account.label,
+              at,
+              await sealedJson(setup, where('connections_accounts', id, 'setup')),
+              await sealedJson({ lasting }, where('connections_accounts', id, 'sign_in')),
+              id,
+            ],
+          },
+        );
+      }
+      return {
+        answer: { result: 'connected', description: `The mailbox "${account.label}" is connected.`, account },
+        // Only a start at the person's level can make the one-time value, so
+        // the return that uses it is the person's.
+        as: 'you',
+        on: `account:${account.id}`,
+        writes,
+      };
+    },
+
+    async account_list() {
+      const rows = await store.rows<AccountRow>('SELECT id, label, state, state_at FROM connections_accounts ORDER BY made_at, id');
+      const accounts = rows.filter((row) => isAccountState(row.state)).map(accountOf);
+      return {
+        answer: {
+          result: 'listed',
+          description: accounts.length === 1 ? 'This install knows 1 mailbox.' : `This install knows ${accounts.length} mailboxes.`,
+          accounts,
+        },
+      };
+    },
+
+    async account_disconnect({ input, now }) {
+      const row = await accountRow(String(input.account));
+      if (row === undefined) {
+        return answer('unknown_account', 'No account has that ID.');
+      }
+      const kept =
+        'Its Google set-up stays locked away with it, so signing it in again needs no re-typing. Google keeps its own record of the permission until it is removed in the Google account.';
+      if (row.state === 'disconnected') {
+        return {
+          answer: { result: 'disconnected', description: `The mailbox "${row.label}" was already disconnected. ${kept}`, account: accountOf(row) },
+          on: `account:${row.id}`,
+          // The answer rests on the state read.
+          writes: [stillTrue("SELECT 1 FROM connections_accounts WHERE id = ? AND state = 'disconnected'", [row.id])],
+        };
+      }
+      const at = now.toISOString();
+      return {
+        answer: {
+          result: 'disconnected',
+          description: `The sign-in of the mailbox "${row.label}" was erased. The account stays, disconnected. ${kept}`,
+          account: { ...accountOf(row), state: 'disconnected', state_at: at },
+        },
+        on: `account:${row.id}`,
+        writes: [
+          {
+            sql: "UPDATE connections_accounts SET state = 'disconnected', state_at = ?, sign_in = NULL, version = version + 1 WHERE id = ?",
+            values: [at, row.id],
+          },
+        ],
+      };
+    },
+  };
+
+  // What an account is now, as the answer to a sign-in that could not be used.
+  async function asItIsNow(id: string): Promise<SignIn> {
+    const row = await accountRow(id);
+    if (row === undefined) {
+      return { kind: 'unknown_account' };
+    }
+    if (row.state === 'disconnected') {
+      return { kind: 'disconnected' };
+    }
+    return row.state === 'needs-sign-in' ? { kind: 'needs_sign_in' } : { kind: 'not_reachable' };
+  }
+
+  async function signIn(id: string, at: Date = new Date()): Promise<SignIn> {
+    const row = await accountRow(id);
+    if (row === undefined) {
+      return { kind: 'unknown_account' };
+    }
+    if (row.state === 'disconnected') {
+      return { kind: 'disconnected' };
+    }
+    if (row.state === 'needs-sign-in') {
+      return { kind: 'needs_sign_in' };
+    }
+    const setup = await openedJson(row.setup, where('connections_accounts', row.id, 'setup'));
+    const held = await openedJson(row.sign_in, where('connections_accounts', row.id, 'sign_in'));
+    const lasting = (held as { lasting?: unknown } | null)?.lasting;
+    if (!isSetup(setup) || typeof lasting !== 'string') {
+      return { kind: 'unreadable' };
+    }
+    const reply = await google.token({
+      grant_type: 'refresh_token',
+      refresh_token: lasting,
+      client_id: setup.client_id,
+      client_secret: setup.client_secret,
+    });
+    if (reply.kind === 'rejected') {
+      // Google's own refusal: the account needs the person to sign in again.
+      // The dead sign-in is erased in the same statement, and the set-up kept.
+      // It lands only while the row is still connected at the version read.
+      const changed = await store.landOne<{ id: string }>({
+        sql: "UPDATE connections_accounts SET state = 'needs-sign-in', state_at = ?, sign_in = NULL, version = version + 1 WHERE id = ? AND version = ? AND state = 'connected' RETURNING id",
+        values: [at.toISOString(), row.id, row.version],
+      });
+      return changed.length === 1 ? { kind: 'needs_sign_in' } : asItIsNow(row.id);
+    }
+    if (reply.kind !== 'answered') {
+      // Not reachable, or an answer that asked to be sent elsewhere: nothing changes.
+      return { kind: reply.kind };
+    }
+    const bearer = reply.fields.access_token;
+    if (typeof bearer !== 'string' || !GOOGLE_VALUE.test(bearer)) {
+      return { kind: 'not_reachable' };
+    }
+    // A sign-in is handed over only while the account is still as it was
+    // read: a disconnect or a new sign-in that landed meanwhile wins.
+    const still = await store.rows('SELECT 1 FROM connections_accounts WHERE id = ? AND version = ? AND state = ?', row.id, row.version, 'connected');
+    return still.length === 1 ? { kind: 'ready', bearer } : asItIsNow(row.id);
+  }
+
+  return { work, signIn };
+}

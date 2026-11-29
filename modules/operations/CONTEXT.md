@@ -1,7 +1,7 @@
 ---
 build_step: 1
 status: draft
-consumes: ["../access/CONTEXT.md", "../brief/CONTEXT.md", "../links/CONTEXT.md", "../people/CONTEXT.md", "../sorting/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#activity-line", "../../contracts/CONTEXT.md#answer", "../../contracts/CONTEXT.md#caller", "../../contracts/CONTEXT.md#level", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
+consumes: ["../access/CONTEXT.md", "../brief/CONTEXT.md", "../connections/CONTEXT.md", "../links/CONTEXT.md", "../people/CONTEXT.md", "../sorting/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#activity-line", "../../contracts/CONTEXT.md#answer", "../../contracts/CONTEXT.md#caller", "../../contracts/CONTEXT.md#level", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
 produces: ["The operations list", "The door: one answer for one call"]
 ---
 # operations — The one door
@@ -16,13 +16,14 @@ The operations list, the level check, the request ID, and the record of who did 
 
 It never contains the work itself. The work of an operation belongs to the part that owns it.
 
-## The door (complete for slices 1 to 3)
+## The door (complete for slices 1 to 4a)
 
 ### Inputs
 
 - Working: `src/door.ts`, `src/list.ts`
 - Reference: [access](../access/CONTEXT.md)
 - Reference: [brief](../brief/CONTEXT.md)
+- Reference: [connections](../connections/CONTEXT.md)
 - Reference: [links](../links/CONTEXT.md)
 - Reference: [people](../people/CONTEXT.md)
 - Reference: [sorting](../sorting/CONTEXT.md)
@@ -37,7 +38,7 @@ It never contains the work itself. The work of an operation belongs to the part 
 
 ### Process
 
-The operations list is `src/list.ts`. Each part describes its own operations, and the list joins them. It holds [access](../access/CONTEXT.md)'s seven, [store](../store/CONTEXT.md)'s three, [brief](../brief/CONTEXT.md)'s six, [links](../links/CONTEXT.md)' two, [people](../people/CONTEXT.md)'s one and [sorting](../sorting/CONTEXT.md)'s nine. The screen's forms, the commands and the agent tools are all made from it.
+The operations list is `src/list.ts`. Each part describes its own operations, and the list joins them. It holds [access](../access/CONTEXT.md)'s seven, [store](../store/CONTEXT.md)'s three, [brief](../brief/CONTEXT.md)'s six, [links](../links/CONTEXT.md)' two, [people](../people/CONTEXT.md)'s one, [sorting](../sorting/CONTEXT.md)'s nine and [connections](../connections/CONTEXT.md)' four. The screen's forms, the commands and the agent tools are all made from it.
 
 `run` takes the caller, an operation's name and an input, and returns one answer. In order:
 
@@ -49,7 +50,7 @@ The operations list is `src/list.ts`. Each part describes its own operations, an
 6. The owning part's work runs and hands back its [work](../../contracts/CONTEXT.md#work). An answer that is not one of the operation's named results, or one any operation can return, is an error and is never returned.
 7. The work's writes, the activity line, and the kept answer land together through store, or none of them do. The kept answer leaves out the fields the operation shows once. A part may add a write that makes the landing clash unless what it read is still true. After a clash the work runs once more, so its answer is about how things are now. If the writes clash twice, the answer is `unavailable` and nothing the work handed over lands. A change by a caller with a sign-in still leaves its one line, as the list below says of every such call. A read that clashes twice leaves none. No answer is kept for that `unavailable`, so the same call sent again, with the same request ID, runs afresh. That is said of the door's own answer after two clashes. The [host](../host/CONTEXT.md) and the [agent connection](../mcp/CONTEXT.md) also answer `unavailable`, when the program fails: each says so in its own contract, and this step promises nothing of those.
 
-   Two things land by themselves, apart from the rest of a call, and each stands when the call then fails. [access](../access/CONTEXT.md) counts a password try before it checks the password, as its contract says under "Wrong passwords". [sorting](../sorting/CONTEXT.md) closes a sort run that has gone quiet before the work of the call that found it, as step 9 of its contract says. [Rule 11](../../map/target.md#rules-every-part-keeps) names both.
+   Three things land by themselves, apart from the rest of a call, and each stands when the call then fails. [access](../access/CONTEXT.md) counts a password try before it checks the password, as its contract says under "Wrong passwords". [sorting](../sorting/CONTEXT.md) closes a sort run that has gone quiet before the work of the call that found it, as step 9 of its contract says. [connections](../connections/CONTEXT.md) marks an account `needs-sign-in` when Google rejects its sign-in, as step 7 of its contract says. [Rule 11](../../map/target.md#rules-every-part-keeps) names all three.
 
 What is recorded, one [activity line](../../contracts/CONTEXT.md#activity-line) each:
 
@@ -76,9 +77,9 @@ A read is an operation whose caller asks for no change: the door keeps no answer
 | A repeat is safe ([rule 5](../../map/target.md#rules-every-part-keeps)) | `test/repeat.test.ts` |
 | A change by a known caller whose writes clash twice answers `unavailable`, lands nothing of the change, and leaves its one line; no answer is kept, and the same call with the same request ID then runs afresh; a read that clashes twice leaves no line | `test/door.test.ts`: "a change whose writes clash twice" |
 | A read takes no request ID and refuses one | `test/repeat.test.ts`: "a change without a request ID is refused, and a read refuses one", and [sorting](../sorting/CONTEXT.md)'s `test/sorting.test.ts`: "a Stop for a run that has ended" |
-| Outside the door, two things land by themselves: access's count of a password try and sorting's close of a quiet run | `test/door.test.ts`: "outside the door, a landing is made in two places" |
+| Outside the door, three things land by themselves: access's count of a password try, sorting's close of a quiet run, and connections' mark of a sign-in Google rejected | `test/door.test.ts`: "outside the door, a landing is made in three places" |
 | The reads that say `bookkeeping` are sorting's four | `test/door.test.ts`: "the levels, request IDs and named results" |
-| `sign_in`, `sign_out` and `password_set` take no request ID, so no answer of theirs is kept | `test/door.test.ts`: "the levels, request IDs and named results" |
+| `sign_in`, `sign_out`, `password_set`, `account_connect_start` and `account_connect_finish` take no request ID, so no answer of theirs is kept | `test/door.test.ts`: "the levels, request IDs and named results" |
 | Every answer is a named result with a description that says what was found, never what to do ([rule 9](../../map/target.md#rules-every-part-keeps)) | `test/door.test.ts`: "an answer that is not one of the named results", "a refusal says what was found" |
 | The change and its record land together ([rule 11](../../map/target.md#rules-every-part-keeps)) | `test/door.test.ts`: "the door writes the record in the same landing as the change" |
 | Several refused calls land together, one line for each that would change something | `test/door.test.ts`: "a switched-off agent is refused several calls in one landing" |
@@ -91,5 +92,5 @@ Draft. The operations of the parts that are not built yet join the list with the
 
 ### Open
 
-- Counted as characters divided by four, this contract with its references and working files is about 27,500 tokens, above the 8,000-token guide for one read, because it reads the contracts of the six parts whose operations it lists whole.
+- Counted as characters divided by four, this contract with its references and working files is about 31,700 tokens, above the 8,000-token guide for one read, because it reads the contracts of the seven parts whose operations it lists whole.
 - A kept answer is kept for 30 days in the plan. Nothing removes one yet: see [store](../store/CONTEXT.md).

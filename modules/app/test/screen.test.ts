@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { after, before, test } from 'node:test';
 import { ANY_OPERATION_RESULTS } from '../../../contracts/operation.ts';
 import type { InputField } from '../../../contracts/operation.ts';
-import { OPERATION_PATH } from '../../host/src/addresses.ts';
+import { OPERATION_PATH, RETURN_PATH } from '../../host/src/addresses.ts';
 import { startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { PASSWORD_LENGTH } from '../../access/src/limits.ts';
@@ -37,6 +37,11 @@ type ScreenScript = {
   draftNote(draft: { value: string; version: number } | undefined, version: number): string | null;
   rebaseDrafts(drafts: Map<string, { value: string; version: number }>, matter: string, from: number, to: number): void;
   settleDraft(drafts: Map<string, { value: string; version: number }>, key: string, sent: string, version: number): void;
+  RETURN_PATH: string;
+  RETURNED_LINES: Record<string, string>;
+  accountLine(account: Record<string, unknown>): { title: string; state: string; since: string; controls: string[] };
+  returnedLine(name: string): string | null;
+  googlePage(address: string, here: string): string | null;
 };
 
 const publicFolder = path.join(import.meta.dirname, '..', 'public');
@@ -85,9 +90,13 @@ test('every operation is called from the screen, by a form or by the script, and
   const forms = formsOf(page);
   const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
   const called = calledByScript(source);
+  // Google's return reaches account_connect_finish: the browser is sent back
+  // to the return address, which the screen shows the person to give Google.
+  assert.equal(script.RETURN_PATH, RETURN_PATH);
+  const reachedByReturn = new Set(['account_connect_finish']);
   for (const operation of operationList) {
     const mine = forms.filter((form) => form.operation === operation.name);
-    assert.ok(mine.length >= 1 || called.has(operation.name), `${operation.name} can be called from the screen`);
+    assert.ok(mine.length >= 1 || called.has(operation.name) || reachedByReturn.has(operation.name), `${operation.name} can be called from the screen`);
     for (const form of mine) {
       assert.equal(form.takesRequestId, operation.request_id, `${operation.name} request ID`);
       for (const field of form.fields) {
@@ -120,10 +129,85 @@ test('every operation is called from the screen, by a form or by the script, and
   // A secret is typed into a field that hides it.
   for (const [, field] of page.matchAll(/<input\s([^>]*)>/g)) {
     const name = /name="([^"]+)"/.exec(field!)?.[1];
-    if (name === 'password' || name === 'code' || name === 'current') {
+    if (name === 'password' || name === 'code' || name === 'current' || name === 'client_secret') {
       assert.ok(field!.includes('type="password"'), `${name} is hidden as it is typed`);
     }
   }
+});
+
+test('the notice comes before every control that opens Google\'s page, and says the five things', async () => {
+  const view = /<section data-view="accounts"[\s\S]*?\n      <\/section>/.exec(page)?.[0] ?? '';
+  assert.ok(view.length > 0);
+  const notice = view.indexOf('data-google-notice');
+  assert.ok(notice > 0);
+  assert.ok(notice < view.indexOf('data-accounts>'), 'before the list, with its Sign in again');
+  assert.ok(notice < view.indexOf('data-connect'), 'before the connect form');
+  const says = Object.fromEntries(Array.from(view.matchAll(/<li data-says="([a-z]+)">([^<]+)<\/li>/g), ([, key, text]) => [key!, text!]));
+  assert.deepEqual(Object.keys(says), ['own', 'asks', 'keeps', 'agent', 'disconnect']);
+  assert.match(says.own!, /Google set-up is your own/);
+  assert.match(says.asks!, /which account this is and to read its mail, and for nothing that changes anything/);
+  assert.match(says.keeps!, /no copy of a mail.*a summary, a short quote and a link/);
+  assert.match(says.agent!, /handed a mail's words when the handover level is full/);
+  assert.match(says.disconnect!, /Disconnect/);
+  // Only this view starts a connection: no Settings form does, and the script
+  // calls it in one place, which the controls below the notice use.
+  assert.equal(formsOf(page).filter((form) => form.operation === 'account_connect_start').length, 1);
+  assert.equal(view.includes('data-operation="account_connect_start"'), true);
+  const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
+  assert.equal(source.match(/call\('account_connect_start'/g)?.length, 1);
+  assert.equal(source.match(/startConnect\(/g)?.length, 3);
+});
+
+test('a mailbox line shows its state and offers only what fits it', () => {
+  const at = '2026-11-20T09:15:00.000Z';
+  assert.deepEqual(script.accountLine({ id: 'a1', label: 'Work', state: 'connected', state_at: at }).controls, ['disconnect']);
+  assert.deepEqual(script.accountLine({ id: 'a1', label: 'Work', state: 'needs-sign-in', state_at: at }).controls, ['sign_in_again', 'disconnect']);
+  assert.deepEqual(script.accountLine({ id: 'a1', label: 'Work', state: 'disconnected', state_at: at }).controls, ['sign_in_again']);
+  const line = script.accountLine({ id: 'a1', label: 'Work', state: 'needs-sign-in', state_at: at });
+  assert.equal(line.title, 'Work');
+  assert.equal(line.state, 'Needs sign-in');
+  assert.deepEqual(script.accountLine({ id: 'a1', label: 'Work', state: 'odd', state_at: at }).controls, []);
+});
+
+test('after Google\'s return, the address picks one line from a fixed set and never the words', () => {
+  assert.deepEqual(Object.keys(script.RETURNED_LINES).sort(), ['connected', 'invalid_input', 'refused', 'unavailable']);
+  for (const name of Object.keys(script.RETURNED_LINES)) {
+    assert.equal(script.returnedLine(name), script.RETURNED_LINES[name]);
+  }
+  // The line for a connect does not say connected: the list shows what is true.
+  assert.equal(/\bis connected\b/.test(script.RETURNED_LINES.connected!), false);
+  for (const name of ['', 'Your mailbox is connected', '<b>x</b>', 'toString', '__proto__', 'constructor']) {
+    assert.equal(script.returnedLine(name), null, name);
+  }
+});
+
+test('only Google\'s own permission page, or a page of this install, is opened', () => {
+  const here = 'http://127.0.0.1:8787';
+  assert.equal(script.googlePage('https://accounts.google.com/o/oauth2/v2/auth?state=x', here), 'https://accounts.google.com/o/oauth2/v2/auth?state=x');
+  assert.equal(script.googlePage(`${here}/pretend-google/allow?state=x`, here), `${here}/pretend-google/allow?state=x`);
+  for (const address of [
+    'https://accounts.google.com.example/o/oauth2/v2/auth',
+    'http://accounts.google.com/o/oauth2/v2/auth',
+    'https://accounts.google.com/other',
+    'https://somewhere.example/',
+    'javascript:alert(1)',
+    'not an address',
+  ]) {
+    assert.equal(script.googlePage(address, here), null, address);
+  }
+});
+
+test('the client secret is typed into a hidden field, cleared once sent, and kept nowhere', async () => {
+  const field = /<input name="client_secret"[^>]*>/.exec(page)?.[0] ?? '';
+  assert.match(field, /type="password"/);
+  assert.match(field, /autocomplete="off"/);
+  const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
+  for (const keeper of ['localStorage', 'sessionStorage', 'indexedDB', 'document.cookie', 'history.pushState', 'history.replaceState']) {
+    assert.equal(source.includes(keeper), false, keeper);
+  }
+  const submitConnect = /async function submitConnect[\s\S]*?\n}/.exec(source)?.[0] ?? '';
+  assert.match(submitConnect, /namedItem\('client_secret'\)\.value = ''/);
+  assert.equal(/location|hash|drafts/.test(submitConnect), false);
 });
 
 test('nothing an operation returns is written into the page as HTML', async () => {
@@ -461,6 +545,10 @@ test('the advice beside a result is the screen\'s own, and every result that ref
   }
   const needsAdvice = [
     ...Object.keys(ANY_OPERATION_RESULTS),
+    'no_google_setup',
+    'no_key',
+    'refused',
+    'unknown_account',
     'wrong_code',
     'wrong_password',
     'locked_out',

@@ -60,6 +60,10 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'brief.matter_get',
     'brief.matter_search',
     'brief.matter_set_state',
+    'connections.account_connect_finish',
+    'connections.account_connect_start',
+    'connections.account_disconnect',
+    'connections.account_list',
     'links.link_accept_person',
     'links.link_remove_person',
     'people.person_get',
@@ -113,6 +117,12 @@ test('the levels, request IDs and named results are the ones the operations tabl
     sort_receipt: ['read', false, 'receipt unknown_run'],
     held_list: ['read', false, 'listed'],
     held_release: ['you', true, 'not_held released'],
+    // Neither takes a request ID: start's answer carries the one-time value,
+    // and finish is Google's return.
+    account_connect_start: ['you', false, 'no_google_setup no_key open_this'],
+    account_connect_finish: ['none', false, 'connected refused'],
+    account_list: ['read', false, 'listed'],
+    account_disconnect: ['you', true, 'disconnected unknown_account'],
   });
   // `sort_next` hands over a message's words and is listed as a read, so the
   // door keeps no answer of it and writes no line for it.
@@ -128,8 +138,9 @@ test('the levels, request IDs and named results are the ones the operations tabl
       ['sorting', 'held_list', false],
     ],
   );
-  // The three sign-in operations take no request ID, so no answer of theirs is kept.
-  for (const name of ['sign_in', 'sign_out', 'password_set']) {
+  // The three sign-in operations, and the two that connect a mailbox, take no
+  // request ID, so no answer of theirs is kept.
+  for (const name of ['sign_in', 'sign_out', 'password_set', 'account_connect_start', 'account_connect_finish']) {
     assert.equal(operationList.find((operation) => operation.name === name)?.request_id, false);
   }
 });
@@ -295,7 +306,7 @@ test('a switched-off agent is refused several calls in one landing: one line for
   await assert.rejects(door.refuseSwitchedOff({ kind: 'nobody' }, ['agent_set']));
 });
 
-test('outside the door, a landing is made in two places: access counts a password try, and sorting closes a quiet run', async () => {
+test("outside the door, a landing is made in three places: access counts a password try, sorting closes a quiet run, and connections marks a sign-in Google rejected", async () => {
   // A part hands its writes to the door, which lands them with the record of
   // the call. What a part lands by itself stands when the call then fails, so
   // each place that does it is named here, and in step 7 of the contract.
@@ -323,5 +334,5 @@ test('outside the door, a landing is made in two places: access counts a passwor
     }
   }
   assert.ok(files > 20);
-  assert.deepEqual(found, ['access/src/access.ts: landOne', 'sorting/src/sorting.ts: land']);
+  assert.deepEqual(found, ['access/src/access.ts: landOne', 'connections/src/connections.ts: landOne', 'sorting/src/sorting.ts: land']);
 });

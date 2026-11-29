@@ -76,13 +76,13 @@ test('every answer is a named result with a description, and is never stored by 
   assert.ok((response.headers.get('content-type') ?? '').startsWith('application/json'));
 });
 
-test('the database is the only thing the program is bound to, besides its one secret', async () => {
+test('the database is the only thing the program is bound to, besides its two secrets', async () => {
   // Read from the settings file as written. Comments are whole lines there.
   const text = await readFile(path.join(REPOSITORY, 'wrangler.jsonc'), 'utf8');
   const settings = JSON.parse(text.split('\n').filter((line) => !line.trim().startsWith('//')).join('\n')) as Record<string, unknown>;
   assert.deepEqual(Object.keys(settings).sort(), ['$schema', 'assets', 'compatibility_date', 'd1_databases', 'main', 'name', 'secrets', 'send_metrics']);
   assert.deepEqual(settings.d1_databases, [{ binding: 'DB', database_name: 'diligent' }]);
-  assert.deepEqual(settings.secrets, { required: ['SETUP_CODE'] });
+  assert.deepEqual(settings.secrets, { required: ['SETUP_CODE', 'SIGN_IN_KEY'] });
   assert.deepEqual(settings.assets, { directory: 'modules/app/public' });
   assert.equal(settings.send_metrics, false);
 });

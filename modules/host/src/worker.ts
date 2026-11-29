@@ -1,4 +1,8 @@
 import { openAccess } from '../../access/src/access.ts';
+import { openConnections } from '../../connections/src/connections.ts';
+import { googleSignIn, noGoogleYet } from '../../connections/src/google.ts';
+import type { Google } from '../../connections/src/google.ts';
+import { readKey } from '../../connections/src/seal.ts';
 import { AGENT_CONNECTION_PATH } from '../../mcp/src/address.ts';
 import { answerAgent } from '../../mcp/src/connection.ts';
 import { toolsCalledIn } from '../../mcp/src/tools.ts';
@@ -8,7 +12,7 @@ import { noReaderYet } from '../../sources/src/sources.ts';
 import { openStore } from '../../store/src/store.ts';
 import type { Answer } from '../../../contracts/operation.ts';
 import type { Reader } from '../../../contracts/source-message.ts';
-import { OPERATION_PATH, SESSION_COOKIE, THIS_PC } from './addresses.ts';
+import { OPERATION_PATH, RETURN_PATH, SESSION_COOKIE, THIS_PC } from './addresses.ts';
 import { BODY_LIMIT, readBody } from './body.ts';
 import { PART_TABLES, partsWork } from './parts.ts';
 
@@ -84,19 +88,50 @@ async function readInput(request: Request): Promise<unknown> {
   }
 }
 
-async function answer(request: Request, env: Env, ctx: ExecutionContext, reader: Reader): Promise<Response> {
+// The results Google's return can come to. The screen is sent on with one of
+// these names, and with no other words.
+const RETURNS = new Set(['connected', 'refused', 'invalid_input']);
+
+async function answer(request: Request, env: Env, ctx: ExecutionContext, reader: Reader, google: Google): Promise<Response> {
   const url = new URL(request.url);
   const isAgentConnection = url.pathname === AGENT_CONNECTION_PATH;
-  if (!isAgentConnection && !url.pathname.startsWith(OPERATION_PATH)) {
+  // Google's return is a page Google's own site sends the browser to, so it
+  // is the one address another site may start a request to: this path, by
+  // GET, and nothing else. What proves it is the one-time value it carries.
+  const isReturn = url.pathname === RETURN_PATH && request.method === 'GET';
+  if (!isAgentConnection && !isReturn && !url.pathname.startsWith(OPERATION_PATH)) {
     return new Response('Not found.\n', { status: 404 });
   }
-  if (fromAnotherSite(request, url)) {
+  if (!isReturn && fromAnotherSite(request, url)) {
     return json(403, refusal('not_allowed', 'The request came from another site.'));
   }
 
   const store = await openStore(env.DB, PART_TABLES);
   const access = openAccess({ store, setupCode: env.SETUP_CODE });
-  const door = openDoor({ store, work: partsWork(store, access, reader) });
+  const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google, returnTo: `${url.origin}${RETURN_PATH}` });
+  const door = openDoor({ store, work: partsWork(store, access, reader, connections) });
+
+  if (isReturn) {
+    // The return carries no session: the session cookie is never sent with a
+    // request another site started. It is answered by sending the browser on
+    // to the screen's list of accounts, which takes the code out of the address.
+    const input: Record<string, string> = {};
+    for (const name of ['state', 'code']) {
+      const value = url.searchParams.get(name);
+      if (value !== null) {
+        input[name] = value;
+      }
+    }
+    const { result } = (await door.run({ kind: 'nobody' }, 'account_connect_finish', input)).answer;
+    return new Response(null, {
+      status: 303,
+      headers: {
+        location: `/#/accounts?returned=${RETURNS.has(result) ? result : 'unavailable'}`,
+        'cache-control': 'no-store',
+        'referrer-policy': 'no-referrer',
+      },
+    });
+  }
 
   if (isAgentConnection) {
     // The agent connection accepts agent sign-ins only, and a request without
@@ -147,15 +182,16 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, reader:
   return json(200, ran.answer, ran.session === undefined ? {} : { 'set-cookie': cookieHeader(ran.session, url) });
 }
 
-// The program, built around what reads one message's words at its source.
-// Which reader a running install has is decided here in code, by the entry
-// file its settings name, and by nothing an install can be given: no setting,
-// variable or header chooses it.
-export function program(reader: Reader): ExportedHandler<Env> {
+// The program, built around what reads one message's words at its source and
+// the way it reaches Google's sign-in. Which reader and which Google a running
+// install has is decided here in code, by the entry file its settings name,
+// and by nothing an install can be given: no setting, variable or header
+// chooses them. An entry that names no Google has none.
+export function program(reader: Reader, google: Google = noGoogleYet): ExportedHandler<Env> {
   return {
     async fetch(request, env, ctx): Promise<Response> {
       try {
-        return await answer(request, env, ctx, reader);
+        return await answer(request, env, ctx, reader, google);
       } catch {
         // The failure is not logged or returned: it could hold what was sent.
         return json(503, refusal('unavailable'));
@@ -165,5 +201,6 @@ export function program(reader: Reader): ExportedHandler<Env> {
 }
 
 // The real entry. Until the part that reaches a mailbox is built, its reader
-// can read nothing.
-export default program(noReaderYet);
+// can read nothing. It reaches Google's sign-in with the runtime's own fetch,
+// and this is the only place that hands it one.
+export default program(noReaderYet, googleSignIn((request) => fetch(request)));

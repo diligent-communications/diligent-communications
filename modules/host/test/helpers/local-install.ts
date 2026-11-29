@@ -9,6 +9,7 @@
 //   path that is not the folder made here.
 // - No test reaches the network. Wrangler's usage reports and its look-up of
 //   network details are switched off.
+import { Buffer } from 'node:buffer';
 import { lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -68,6 +69,9 @@ export type Install = {
   // The address the install answers on, such as http://127.0.0.1:50123.
   origin: string;
   setupCode: string;
+  // The key the install seals outside sign-ins with: made for the test, and
+  // given only to an install with the pretend Google. Null for the real entry.
+  signInKey: string | null;
   fetch(path: string, init?: RequestInit): Promise<Response>;
   // Sends a request as if it had come in on another address, such as an
   // HTTPS one. It never leaves this PC.
@@ -87,6 +91,15 @@ export type Install = {
 // mail provider as its reader.
 const PRETEND_ENTRY = 'modules/sources/test/helpers/pretend-entry.ts';
 
+// The test-only entry file that starts the same program with the pretend mail
+// provider and the pretend Google.
+const PRETEND_GOOGLE_ENTRY = 'modules/connections/test/helpers/pretend-entry.ts';
+
+// A key for sealing sign-ins, made for one test: 32 random bytes as base64url.
+export function madeUpKey(): string {
+  return Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
+}
+
 // Starts the install from the repository's own settings file, with an empty
 // database. The set-up code always comes from the test, never from a local
 // secrets file. An empty one means "no set-up code".
@@ -96,11 +109,20 @@ const PRETEND_ENTRY = 'modules/sources/test/helpers/pretend-entry.ts';
 // That is the only way a pretend mail's words come out of a running install,
 // and it exists for tests alone: a real install starts from the settings file
 // as it is.
-export async function startInstall(options: { setupCode?: string; pretendMailbox?: boolean } = {}): Promise<Install> {
+//
+// With `pretendGoogle`, the entry file is the test-only one that also has the
+// pretend Google, and the install is given a key made for the test. An install
+// started from the real entry is given no key, so it can start no connection
+// and has nothing to send to Google.
+export async function startInstall(options: { setupCode?: string; pretendMailbox?: boolean; pretendGoogle?: boolean; signInKey?: string } = {}): Promise<Install> {
   const { createTestHarness, experimental_readRawConfig } = await import('wrangler');
   const setupCode = options.setupCode ?? madeUp('setup-code');
+  const signInKey = options.pretendGoogle === true ? (options.signInKey ?? madeUpKey()) : null;
   let settings: (code: string) => { root: string; workers: [Record<string, unknown>] };
-  if (options.pretendMailbox === true) {
+  if (options.pretendGoogle === true) {
+    const { secrets: _secrets, ...own } = experimental_readRawConfig({ config: path.join(REPOSITORY, 'wrangler.jsonc') }).rawConfig;
+    settings = (code) => ({ root: REPOSITORY, workers: [{ config: { ...own, main: PRETEND_GOOGLE_ENTRY, vars: { SETUP_CODE: code, SIGN_IN_KEY: signInKey } } }] });
+  } else if (options.pretendMailbox === true) {
     const { secrets: _secrets, ...own } = experimental_readRawConfig({ config: path.join(REPOSITORY, 'wrangler.jsonc') }).rawConfig;
     settings = (code) => ({ root: REPOSITORY, workers: [{ config: { ...own, main: PRETEND_ENTRY, vars: { SETUP_CODE: code } } }] });
   } else {
@@ -111,6 +133,7 @@ export async function startInstall(options: { setupCode?: string; pretendMailbox
   const install: Install = {
     origin: url.origin,
     setupCode,
+    signInKey,
     fetch: (target, init) => fetch(new URL(target, url), init),
     arriveAt: (address, init) => server.fetch(address, init) as unknown as Promise<Response>,
     async changeSetupCode(code) {

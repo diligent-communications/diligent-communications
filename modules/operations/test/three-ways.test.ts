@@ -108,6 +108,10 @@ test("a change that needs the person is refused the same way on the agent connec
 test('every operation is offered as a tool on the agent connection, in either form of the protocol', async () => {
   assert.deepEqual(await asAgentInNewerForm.toolNames(), await asAgent.toolNames());
   assert.deepEqual((await asAgent.toolNames()).sort(), [
+    'account_connect_finish',
+    'account_connect_start',
+    'account_disconnect',
+    'account_list',
     'activity_list',
     'agent_create',
     'agent_list',

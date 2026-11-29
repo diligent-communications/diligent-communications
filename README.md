@@ -14,11 +14,12 @@ Diligent is an app that gathers what needs a person from their mail, texts and c
 - The person does all of this from the screen or from a command line.
 - An agent, on its own connection, can read the Brief, search it, open a matter or a person, and ask who it is. Apart from sorting, it is refused everything else listed here. The [target map](map/target.md#rules-every-part-keeps) says how the three ways in share one set of operations.
 - An agent with the level prepare sorts mail into the Brief: it gives every message one outcome, no action, linked to a matter, or held with a reason, and the top of the Brief says how fresh that sorting is. This is proved on a pretend mailbox, which is test code only. The [sorting guide](guides/sorting.md) is what an agent follows.
-- It runs on a PC, on Cloudflare's local runtime. Nothing is deployed and no mailbox is read, so a real install's Brief is empty.
+- The person connects Gmail mailboxes, several at once, each with their own Google set-up, and signs one in again or disconnects it, from the screen or the command line. An agent may only list them. The [connections contract](modules/connections/CONTEXT.md) says what is kept, and how. This is proved against a pretend Google, which is test code only, and has not yet been tried against Google itself.
+- It runs on a PC, on Cloudflare's local runtime. Nothing is deployed and no mail is read yet, so a real install's Brief is empty.
 
 ## Next
 
-1. Signing in to Google and reading real mail.
+1. Reading real mail.
 2. The first-run walk.
 3. A trial.
 
@@ -36,6 +37,12 @@ The later pieces, in order, are in the [target map](map/target.md#which-piece-fi
 
    ```sh
    node -e "require('node:fs').writeFileSync('.dev.vars', 'SETUP_CODE=' + require('node:crypto').randomBytes(32).toString('base64url') + '\n', { flag: 'wx' })"
+   ```
+
+   Then make the key that mailbox sign-ins are kept with. This command adds a random one to the same file, and does nothing if the file already has one. A lost or changed key means each mailbox signs in again.
+
+   ```sh
+   node -e "const fs = require('node:fs'); if (!/^SIGN_IN_KEY=/m.test(fs.readFileSync('.dev.vars', 'utf8'))) fs.appendFileSync('.dev.vars', 'SIGN_IN_KEY=' + require('node:crypto').randomBytes(32).toString('base64url') + '\n')"
    ```
 
 3. Start it:
@@ -66,7 +73,7 @@ After step 1:
 node modules/app/test/look.ts
 ```
 
-It starts a local install that only this PC can reach, loads a made-up Brief straight into its database, has a pretend agent sort a pretend mailbox through the agent connection, and prints the address and a password made for that run. No model is called: each pretend mail says how it is to be sorted. Like the tests, it also lets Cloudflare's tooling build the program in the checkout's `.wrangler/` folder. Its database is in memory, so no matter or message outlasts the run. Its other files are in one temporary folder, which it removes when it stops if it can: a folder the system still holds open, or one whose run was ended by force, is left in the system's temporary folder. The build in `.wrangler/` stays. Stop it with Ctrl+C. It stops by itself after an hour.
+It starts a local install that only this PC can reach, loads a made-up Brief straight into its database, has a pretend agent sort a pretend mailbox through the agent connection, connects two pretend mailboxes through a pretend Google whose page is on the install itself, and prints the address and a password made for that run. No model is called: each pretend mail says how it is to be sorted. Like the tests, it also lets Cloudflare's tooling build the program in the checkout's `.wrangler/` folder. Its database is in memory, so no matter or message outlasts the run. Its other files are in one temporary folder, which it removes when it stops if it can: a folder the system still holds open, or one whose run was ended by force, is left in the system's temporary folder. The build in `.wrangler/` stays. Stop it with Ctrl+C. It stops by itself after an hour.
 
 ## Learn more
 

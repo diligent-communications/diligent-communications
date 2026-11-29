@@ -65,9 +65,50 @@
         <ul class="held-list" data-held></ul>
       </section>
 
+      <section data-view="accounts" aria-label="Mailboxes" hidden>
+        <a class="back" href="#/settings">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          Settings
+        </a>
+        <h1>Mailboxes</h1>
+        <p class="state-line" data-accounts-returned role="status" hidden></p>
+
+        <!-- The notice comes before every control that opens Google's page. -->
+        <section class="google-notice" data-google-notice aria-labelledby="before-google">
+          <h2 id="before-google">Before you go to Google</h2>
+          <ul>
+            <li data-says="own">The Google set-up is your own. You made it in your own Google account, and its two values stay locked away in this install, with the mailbox they are for.</li>
+            <li data-says="asks">Diligent asks Google which account this is and to read its mail, and for nothing that changes anything. It cannot send, delete or label mail.</li>
+            <li data-says="keeps">Diligent keeps no copy of a mail. It keeps a summary, a short quote and a link back to the mail.</li>
+            <li data-says="agent">An agent you have made may be handed a mail's words when the handover level is full. At reference it is handed only the mail's IDs. The handover level is in Settings, under Sorting.</li>
+            <li data-says="disconnect">To disconnect, use Disconnect on the mailbox here. That erases Diligent's sign-in for it; the set-up stays locked away with it. To take back Google's permission as well, remove Diligent from the third-party connections in your Google account.</li>
+          </ul>
+        </section>
+
+        <p class="state-line" data-accounts-state role="status" hidden></p>
+        <ul class="account-list" data-accounts></ul>
+
+        <section aria-labelledby="connect-mailbox">
+          <h2 id="connect-mailbox">Connect a Gmail mailbox</h2>
+          <p class="muted">In your Google set-up, give this as the return address: <code data-return-address></code></p>
+          <form data-connect data-operation="account_connect_start">
+            <label>A name for this mailbox <input name="label" type="text" autocomplete="off" maxlength="60" required></label>
+            <label>Client ID of your Google set-up <input name="client_id" type="text" autocomplete="off" spellcheck="false" maxlength="200" required></label>
+            <label>Client secret of your Google set-up <input name="client_secret" type="password" autocomplete="off" maxlength="200" required></label>
+            <button type="submit" class="button button-main">Continue to Google</button>
+            <output></output>
+          </form>
+        </section>
+      </section>
+
       <section data-view="settings" aria-label="Settings" hidden>
         <h1>Settings</h1>
         <p class="state-line" data-settings-state role="status" hidden></p>
+
+        <section aria-labelledby="mailboxes">
+          <h2 id="mailboxes">Mailboxes</h2>
+          <p><a href="#/accounts">Connect, sign in again or disconnect a mailbox</a></p>
+        </section>
 
         <section aria-labelledby="set-up">
           <h2 id="set-up">The password</h2>

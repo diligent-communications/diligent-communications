@@ -406,6 +406,78 @@ h3 {
   margin-top: var(--base-size-8);
 }
 
+/* Mailboxes: the notice before Google's page, and one line per mailbox. */
+
+.google-notice {
+  margin: var(--base-size-16) 0;
+  padding: var(--base-size-12) var(--base-size-16);
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-medium);
+  background: var(--bgColor-muted);
+}
+
+.google-notice h2 {
+  margin-top: 0;
+}
+
+.google-notice ul {
+  margin: 0;
+  padding-left: var(--base-size-20);
+}
+
+.google-notice li + li {
+  margin-top: var(--base-size-6);
+}
+
+.account-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.account {
+  padding: var(--base-size-12) 0;
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
+}
+
+.account p {
+  margin: 0;
+}
+
+.account-title {
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--base-size-8);
+  margin-top: var(--base-size-8);
+}
+
+[data-return-address] {
+  overflow-wrap: anywhere;
+}
+
+[data-connect] label {
+  display: block;
+  margin-bottom: var(--base-size-12);
+}
+
+[data-connect] input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--base-size-44);
+  margin-top: var(--base-size-4);
+  padding: 0 var(--base-size-8);
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-medium);
+  background: var(--bgColor-default);
+  color: var(--fgColor-default);
+  font: inherit;
+}
+
 /* What a field's edit says when the matter changed while it was open. */
 
 .field-note {

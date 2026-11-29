@@ -9,6 +9,9 @@
 // so the Brief shows its freshness lines, one message is held, and some
 // matters were made by an agent. One more mail arrives after the sort and
 // waits. No model is called: each pretend mail says how it is to be sorted.
+// Two pretend mailboxes are connected through the pretend Google, whose page
+// is on the install itself, and the pretend Google then rejects the second
+// one's sign-in, so Mailboxes shows one that needs a sign-in.
 //
 // It makes a new random password each run and prints it with the address.
 // The install answers on this PC's own address only. Its database lives in
@@ -16,7 +19,14 @@
 // stops, if it can be. Stop it with Ctrl+C: the install and the runtime it started stop
 // with it, and nothing is left running. It also stops by itself after an
 // hour, so a forgotten one does not keep running.
-import { THIS_PC } from '../../host/src/addresses.ts';
+import { RETURN_PATH, THIS_PC } from '../../host/src/addresses.ts';
+import { PART_TABLES } from '../../host/src/parts.ts';
+import { openConnections } from '../../connections/src/connections.ts';
+import { readKey } from '../../connections/src/seal.ts';
+import { connect } from '../../connections/test/helpers/connect.ts';
+import { PRETEND_ACCOUNTS, pretendGoogle, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
+import { openStore } from '../../store/src/store.ts';
+import type { Account } from '../../../contracts/account.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import { agentConnection, screen } from '../../host/test/helpers/ways.ts';
 import type { Agent } from '../../../contracts/agent.ts';
@@ -26,8 +36,9 @@ import { loadMails } from '../../sources/test/helpers/pretend-mailbox.ts';
 import { LATER, MAILS } from '../../sources/test/helpers/pretend-mails.ts';
 
 // The entry file is the test-only one, whose reader is the pretend mail
-// provider. A real install starts from the settings file as it is.
-const install = await startInstall({ pretendMailbox: true });
+// provider and whose Google is the pretend Google. A real install starts from
+// the settings file as it is.
+const install = await startInstall({ pretendGoogle: true });
 let stopping = false;
 
 async function stop(code: number): Promise<never> {
@@ -69,6 +80,19 @@ try {
   }
   // One more mail arrives after the sort, and waits.
   await loadMails(database, [LATER.landed]);
+
+  // Two pretend mailboxes, connected as the person would. Then the pretend
+  // Google rejects the second one's sign-in when it is renewed.
+  await connect(install, person, { label: 'Work', ...pretendSetup('look') }, PRETEND_ACCOUNTS.work);
+  await connect(install, person, { label: 'Home', ...pretendSetup('look') }, PRETEND_ACCOUNTS.home);
+  const home = ((await person.call('account_list')).accounts as Account[]).find((account) => account.label === 'Home')!;
+  const rejecting = openConnections({
+    store: await openStore(database as unknown as D1Database, PART_TABLES),
+    key: await readKey(install.signInKey!),
+    google: pretendGoogle({ behave: () => 'reject' }),
+    returnTo: `${install.origin}${RETURN_PATH}`,
+  });
+  await rejecting.signIn(home.id);
 
   process.stdout.write(`The made-up Brief is at ${install.origin}/\nSign in with this password, made for this run only:\n${password}\nStop with Ctrl+C.\n`);
 } catch (error) {

@@ -1456,6 +1456,18 @@ const PROBES: readonly Probe[] = [
   { operation: 'held_list', own: true, caller: reader, result: 'listed', changes: false },
   { operation: 'held_release', why: 'held in the run that is open', own: true, input: (it) => ({ message: it.handed.unclear!.id }), result: 'released', changes: true },
   { operation: 'held_release', why: 'held in an earlier run', own: true, first: nextRun, input: (it) => ({ message: it.handed.unclear!.id }), result: 'released', changes: true },
+  // The account operations. On this install they are refused or find nothing:
+  // it has no key and no Google. What keeps them from a run's offers is that
+  // connections reads and writes no other part's rows.
+  {
+    operation: 'account_connect_start',
+    input: () => ({ label: 'Work', client_id: '1234567890-madeup.apps.googleusercontent.com', client_secret: 'made-up-secret' }),
+    result: 'no_key',
+    changes: false,
+  },
+  { operation: 'account_connect_finish', input: () => ({ state: 'a'.repeat(43), code: 'made-up-code' }), result: 'refused', changes: false },
+  { operation: 'account_list', result: 'listed', changes: false },
+  { operation: 'account_disconnect', input: () => ({ account: 'ffffffffffffffff' }), result: 'unknown_account', changes: false },
 ];
 
 test('every operation that changes what a run was offered, or the outcome of a message, moves the open run\'s count of changes and the floor of its end, together', async () => {

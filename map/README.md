@@ -34,6 +34,7 @@ flowchart TD
     folder11 --> folder16
     folder11 --> folder2
     folder11 --> folder4
+    folder11 --> folder6
     folder11 --> folder9
     folder12 --> folder16
     folder14 --> folder12
@@ -49,6 +50,7 @@ flowchart TD
     folder4 --> folder9
     folder5 --> folder11
     folder5 --> folder8
+    folder6 --> folder16
     folder8 --> folder10
     folder8 --> folder11
     folder8 --> folder12
@@ -58,6 +60,7 @@ flowchart TD
     folder8 --> folder2
     folder8 --> folder3
     folder8 --> folder4
+    folder8 --> folder6
     folder8 --> folder9
     folder9 --> folder16
 ```
@@ -66,10 +69,10 @@ flowchart TD
 | --- | --- | --- | --- | --- |
 | [guides](../guides/CONTEXT.md) | — | Draft | The sorting guide | — |
 | [modules/access](../modules/access/CONTEXT.md) | 1 (draft) | Draft | The caller of a request, The person's sign-in and the agent sign-ins | — |
-| [modules/app](../modules/app/CONTEXT.md) | 1 (draft) | Draft | The screen: the Brief, a matter, search, the held list and settings | — |
+| [modules/app](../modules/app/CONTEXT.md) | 1 (draft) | Draft | The screen: the Brief, a matter, search, the held list, mailboxes and settings | — |
 | [modules/brief](../modules/brief/CONTEXT.md) | 1 (draft) | Draft | The Brief, a matter and a search, A matter's changes: edit in place and its state, A message moved to another matter, What a sort writes on a matter | — |
 | [modules/cli](../modules/cli/CONTEXT.md) | 1 (draft) | Draft | The `diligent` command: one operation per command | — |
-| [modules/connections](../modules/connections/CONTEXT.md) | 1 (draft) | Draft | None | — |
+| [modules/connections](../modules/connections/CONTEXT.md) | 1 (draft) | Draft | The accounts and their states, A usable Google sign-in for an account, for connections' own requests | — |
 | [modules/effects](../modules/effects/CONTEXT.md) | 2 (draft) | Draft | None | — |
 | [modules/host](../modules/host/CONTEXT.md) | 1 (draft) | Draft | The running program, The address of each operation, and the session cookie | — |
 | [modules/links](../modules/links/CONTEXT.md) | 1 (draft) | Draft | Every link, and its undo, A person accepted on a matter, or taken off it | — |

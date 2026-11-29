@@ -1,0 +1,272 @@
+// Connecting, listing and disconnecting mailboxes on a test install with the
+// pretend Google, from every way in. The pretend Google is a function inside
+// the install: nothing is sent anywhere but this PC.
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import { isAccount } from '../../../contracts/account.ts';
+import type { Account } from '../../../contracts/account.ts';
+import { RETURN_PATH } from '../../host/src/addresses.ts';
+import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
+import type { Install } from '../../host/test/helpers/local-install.ts';
+import { agentConnection, commandLine, post, screen } from '../../host/test/helpers/ways.ts';
+import type { Screen } from '../../host/test/helpers/ways.ts';
+import { GMAIL_READ, ONE_TIME_MINUTES } from '../src/connections.ts';
+import { connect, returnFromGoogle, signedInScreen } from './helpers/connect.ts';
+import { PRETEND_ACCOUNTS, PRETEND_PAGE, pretendAllow, pretendSetup } from './helpers/pretend-google.ts';
+
+let install: Install;
+let person: Screen;
+
+before(async () => {
+  install = await startInstall({ pretendGoogle: true });
+  person = await signedInScreen(install);
+});
+
+after(async () => {
+  await install?.close();
+});
+
+async function accounts(): Promise<Account[]> {
+  const listed = await person.call('account_list');
+  assert.equal(listed.result, 'listed');
+  return listed.accounts as Account[];
+}
+
+async function lines(): Promise<{ who: string; operation: string; on: string | null; result: string }[]> {
+  return (await person.call('activity_list', { limit: 200 })).entries as { who: string; operation: string; on: string | null; result: string }[];
+}
+
+test('a connection starts with an address of the Google page that asks which account and to read mail, and carries a one-time value', async () => {
+  const setup = pretendSetup(madeUp('secret'));
+  const start = await person.call('account_connect_start', { label: 'Work', ...setup });
+  assert.equal(start.result, 'open_this');
+  const address = new URL(String(start.address));
+  // The pretend Google's page is on the install itself. The real entry's is
+  // Google's own: see the Open section of the contract and google.test.ts.
+  assert.equal(`${address.origin}${address.pathname}`, `${install.origin}${PRETEND_PAGE}`);
+  const values = address.searchParams;
+  assert.equal(values.get('scope'), `openid ${GMAIL_READ}`);
+  assert.equal(values.get('response_type'), 'code');
+  assert.equal(values.get('access_type'), 'offline');
+  assert.equal(values.get('prompt'), 'consent');
+  assert.equal(values.get('code_challenge_method'), 'S256');
+  assert.equal(values.get('client_id'), setup.client_id);
+  assert.equal(values.get('redirect_uri'), `${install.origin}${RETURN_PATH}`);
+  assert.match(values.get('state') ?? '', /^[A-Za-z0-9_-]{43}$/);
+  assert.match(values.get('code_challenge') ?? '', /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(start.description.includes('which Google account this is and to read its mail'), true);
+  // The answer holds no secret beside the address.
+  assert.deepEqual(Object.keys(start).sort(), ['address', 'description', 'result']);
+  assert.equal(String(start.address).includes(setup.client_secret), false);
+
+  // The pretend page offers the two pretend accounts and a way to decline.
+  const page = await install.fetch(`${address.pathname}${address.search}`);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /Pretend Google/);
+});
+
+test('with no set-up there is nothing to connect, and on the real entry, with no key, nothing can be', async () => {
+  assert.equal((await person.call('account_connect_start', { label: 'Home' })).result, 'no_google_setup');
+  assert.equal((await person.call('account_connect_start', { account: '0123456789abcdef' })).result, 'no_google_setup');
+  // Half a set-up, or one that is not a Google client ID, is refused, naming the field and never the value.
+  const setup = pretendSetup(madeUp('secret'));
+  const half = await person.call('account_connect_start', { label: 'Home', client_id: setup.client_id });
+  assert.equal(half.result, 'invalid_input');
+  const wrongForm = await person.call('account_connect_start', { label: 'Home', client_id: 'somewhere.example/x', client_secret: setup.client_secret });
+  assert.equal(wrongForm.result, 'invalid_input');
+  assert.equal(wrongForm.description.includes('somewhere.example'), false);
+  const badSecret = await person.call('account_connect_start', { label: 'Home', client_id: setup.client_id, client_secret: 'has a space MARK' });
+  assert.equal(badSecret.result, 'invalid_input');
+  assert.equal(badSecret.description.includes('MARK'), false);
+
+  const real = await startInstall();
+  try {
+    const someone = await signedInScreen(real);
+    assert.equal(real.signInKey, null);
+    const answer = await someone.call('account_connect_start', { label: 'Work', ...setup });
+    assert.equal(answer.result, 'no_key');
+    assert.deepEqual(Object.keys(answer).sort(), ['description', 'result']);
+    // Listing and disconnecting need no key.
+    assert.equal((await someone.call('account_list')).result, 'listed');
+    assert.equal((await someone.call('account_disconnect', { account: 'ffffffffffffffff' })).result, 'unknown_account');
+  } finally {
+    await real.close();
+  }
+});
+
+test('the right one-time value connects; a wrong, used or expired one is refused and keeps nothing', async () => {
+  const before = (await accounts()).length;
+  const { returned, location } = await connect(install, person, { label: 'Work', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.work);
+  assert.equal(location, '/#/accounts?returned=connected');
+  const work = (await accounts()).find((account) => account.label === 'Work')!;
+  assert.equal(isAccount(work), true);
+  assert.equal(work.state, 'connected');
+  assert.equal((await accounts()).length, before + 1);
+
+  // Used: the same return again.
+  assert.equal((await returnFromGoogle(install, returned)).location, '/#/accounts?returned=refused');
+  // Wrong: a value this install never made.
+  assert.equal((await returnFromGoogle(install, { state: 'a'.repeat(43), code: returned.code! })).location, '/#/accounts?returned=refused');
+  // No value at all.
+  assert.equal((await returnFromGoogle(install, { state: '' })).location, '/#/accounts?returned=invalid_input');
+  // Declined on Google's page: no code comes back.
+  const declined = await person.call('account_connect_start', { label: 'Declined', ...pretendSetup(madeUp('secret')) });
+  assert.equal((await returnFromGoogle(install, pretendAllow(String(declined.address), 'decline'))).location, '/#/accounts?returned=refused');
+  // The permission to read mail not given: only the account was shared.
+  const unticked = await person.call('account_connect_start', { label: 'Unticked', ...pretendSetup(madeUp('secret')) });
+  assert.equal(
+    (await returnFromGoogle(install, pretendAllow(String(unticked.address), { as: PRETEND_ACCOUNTS.home, grant: 'openid' }))).location,
+    '/#/accounts?returned=refused',
+  );
+  // Expired: a value made more than the limit ago.
+  const late = await person.call('account_connect_start', { label: 'Late', ...pretendSetup(madeUp('secret')) });
+  const database = await install.database();
+  const past = new Date(Date.now() - (ONE_TIME_MINUTES * 60_000 + 1000)).toISOString();
+  await database.prepare('UPDATE connections_pending SET made_at = ?').bind(past).run();
+  assert.equal((await returnFromGoogle(install, pretendAllow(String(late.address), { as: PRETEND_ACCOUNTS.home }))).location, '/#/accounts?returned=refused');
+
+  // Nothing was kept from any of them: one account more, and a refused
+  // return by a stranger leaves no line.
+  assert.equal((await accounts()).length, before + 1);
+  const finishes = (await lines()).filter((line) => line.operation === 'account_connect_finish');
+  assert.deepEqual(finishes.map((line) => [line.who, line.result, line.on]), [['you', 'connected', `account:${work.id}`]]);
+  // A start that has run out is removed by the next start.
+  await person.call('account_connect_start', { label: 'Next', ...pretendSetup(madeUp('secret')) });
+  assert.equal((await database.prepare('SELECT COUNT(*) AS n FROM connections_pending WHERE made_at = ?').bind(past).all<{ n: number }>()).results[0]!.n, 0);
+});
+
+test('two accounts connect and list apart, and connecting the first again keeps its ID', async () => {
+  const fresh = await startInstall({ pretendGoogle: true });
+  try {
+    const someone = await signedInScreen(fresh);
+    await connect(fresh, someone, { label: 'Work', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.work);
+    await connect(fresh, someone, { label: 'Home', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.home);
+    const listed = (await someone.call('account_list')).accounts as Account[];
+    assert.deepEqual(listed.map((account) => [account.label, account.state]), [['Work', 'connected'], ['Home', 'connected']]);
+    assert.notEqual(listed[0]!.id, listed[1]!.id);
+
+    // Again, by signing the account in again with its kept set-up.
+    const again = await connect(fresh, someone, { account: listed[0]!.id }, PRETEND_ACCOUNTS.work);
+    assert.equal(again.location, '/#/accounts?returned=connected');
+    // Again, as a new mailbox that turns out to be the same Google account:
+    // it keeps its ID and takes the label and set-up just given.
+    await connect(fresh, someone, { label: 'Work mail', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.work);
+    const after = (await someone.call('account_list')).accounts as Account[];
+    assert.deepEqual(after.map((account) => [account.id, account.label]), [[listed[0]!.id, 'Work mail'], [listed[1]!.id, 'Home']]);
+
+    // A sign-in started for one account that comes back as another is refused.
+    const wrongAccount = await connect(fresh, someone, { account: listed[0]!.id }, PRETEND_ACCOUNTS.home);
+    assert.equal(wrongAccount.location, '/#/accounts?returned=refused');
+    assert.equal(((await someone.call('account_list')).accounts as Account[]).length, 2);
+  } finally {
+    await fresh.close();
+  }
+});
+
+test('a disconnect erases the sign-in and keeps the row; an unknown account is said so', async () => {
+  await connect(install, person, { label: 'To leave', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.home);
+  const leaving = (await accounts()).find((account) => account.label === 'To leave')!;
+  const database = await install.database();
+  const row = async () =>
+    (await database.prepare('SELECT state, sign_in, setup FROM connections_accounts WHERE id = ?').bind(leaving.id).all<{ state: string; sign_in: string | null; setup: string }>()).results[0]!;
+  assert.notEqual((await row()).sign_in, null);
+
+  const gone = await person.call('account_disconnect', { account: leaving.id });
+  assert.equal(gone.result, 'disconnected');
+  assert.equal((gone.account as Account).state, 'disconnected');
+  assert.equal((await row()).state, 'disconnected');
+  assert.equal((await row()).sign_in, null);
+  // The set-up stays, so signing in again needs no re-typing.
+  assert.notEqual((await row()).setup, null);
+  assert.equal((await accounts()).find((account) => account.id === leaving.id)?.state, 'disconnected');
+  assert.equal((await person.call('account_disconnect', { account: leaving.id })).result, 'disconnected');
+  assert.equal((await person.call('account_disconnect', { account: 'ffffffffffffffff' })).result, 'unknown_account');
+
+  // And it signs in again with the set-up it kept.
+  const back = await connect(install, person, { account: leaving.id }, PRETEND_ACCOUNTS.home);
+  assert.equal(back.location, '/#/accounts?returned=connected');
+  assert.equal((await accounts()).find((account) => account.id === leaving.id)?.state, 'connected');
+});
+
+test('the person connects, lists and disconnects from the screen and the command line; an agent may only list', async () => {
+  // The command line signs in once per device, with the person's password.
+  const password = madeUp('password');
+  const fresh = await startInstall({ pretendGoogle: true });
+  try {
+    const someone = screen(fresh);
+    await someone.call('password_set', { code: fresh.setupCode, password });
+    const atTerminal = commandLine(fresh);
+    assert.equal((await atTerminal.call('sign_in', { password })).result, 'signed_in');
+
+    // A start from the command line: the secret is asked for, never an argument.
+    const setup = pretendSetup(madeUp('secret'));
+    const started = await connect(fresh, atTerminal, { label: 'From the terminal', ...setup }, PRETEND_ACCOUNTS.work);
+    assert.equal(started.location, '/#/accounts?returned=connected');
+    assert.equal(atTerminal.printed.some((line) => line.includes(setup.client_secret)), false);
+    const listed = await atTerminal.call('account_list');
+    const account = (listed.accounts as Account[])[0]!;
+    assert.equal((await atTerminal.call('account_disconnect', { account: account.id })).result, 'disconnected');
+    // From the screen, both start and disconnect.
+    await connect(fresh, someone, { account: account.id }, PRETEND_ACCOUNTS.work);
+    assert.equal((await someone.call('account_disconnect', { account: account.id })).result, 'disconnected');
+
+    // An agent: refused connect and disconnect on its connection, before its
+    // input is looked at, and may list. The refused line holds no input.
+    const made = await someone.call('agent_create', { name: 'sorter', level: 'prepare' });
+    const token = String(made.token);
+    const agent = await agentConnection(fresh, token);
+    try {
+      const refused = await agent.call('account_connect_start', { label: 'Agent', ...setup });
+      assert.equal(refused.result, 'not_allowed');
+      assert.equal(JSON.stringify(refused).includes(setup.client_secret), false);
+      assert.equal((await agent.call('account_disconnect', { account: account.id })).result, 'not_allowed');
+      assert.equal((await agent.call('account_connect_finish', { state: 'x'.repeat(43) })).result, 'not_allowed');
+      const seen = await agent.call('account_list');
+      assert.equal(seen.result, 'listed');
+      assert.deepEqual((seen.accounts as Account[]).map((one) => one.state), ['disconnected']);
+      assert.deepEqual(Object.keys((seen.accounts as Account[])[0]!).sort(), ['id', 'label', 'state', 'state_at']);
+    } finally {
+      await agent.close();
+    }
+    // A switched-off agent is refused as slice 1 defines.
+    await someone.call('agent_set', { agent: (made.agent as { id: string }).id, on: false });
+    assert.equal((await post(fresh, 'account_list', {}, { authorization: `Bearer ${token}` })).answer.result, 'switched_off');
+    const record = (await someone.call('activity_list', { limit: 200 })).entries as { who: string; operation: string; result: string }[];
+    const byAgent = record.filter((line) => line.who.startsWith('agent:')).map((line) => [line.operation, line.result]);
+    assert.deepEqual(byAgent.sort(), [
+      ['account_connect_finish', 'not_allowed'],
+      ['account_connect_start', 'not_allowed'],
+      ['account_disconnect', 'not_allowed'],
+    ]);
+  } finally {
+    await fresh.close();
+  }
+});
+
+test("Google's return is let past the other-site refusal on its own path and method only", async () => {
+  const fromGoogle = { 'sec-fetch-site': 'cross-site', origin: 'https://accounts.google.com' };
+  const elsewhere = await install.fetch('/api/account_list', { method: 'POST', headers: { 'content-type': 'application/json', ...fromGoogle }, body: '{}' });
+  assert.equal(elsewhere.status, 403);
+  await elsewhere.body?.cancel();
+  const posted = await install.fetch(RETURN_PATH, { method: 'POST', headers: fromGoogle, redirect: 'manual' });
+  assert.equal(posted.status, 404);
+  await posted.body?.cancel();
+  const near = await install.fetch(`${RETURN_PATH}/other?state=x`, { headers: fromGoogle, redirect: 'manual' });
+  assert.equal(near.status, 404);
+  await near.body?.cancel();
+  const returned = await install.fetch(`${RETURN_PATH}?state=${'b'.repeat(43)}&code=x`, { headers: fromGoogle, redirect: 'manual' });
+  assert.equal(returned.status, 303);
+  assert.equal(returned.headers.get('location'), '/#/accounts?returned=refused');
+  assert.equal(returned.headers.get('cache-control'), 'no-store');
+  assert.equal(returned.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(returned.headers.get('set-cookie'), null);
+});
+
+test('the pretend Google page sends the browser back to this install only', async () => {
+  for (const elsewhere of ['https://somewhere.example/connect/google', `${install.origin}/elsewhere`]) {
+    const page = await install.fetch(`${PRETEND_PAGE}?${new URLSearchParams({ redirect_uri: elsewhere, state: 'x', as: PRETEND_ACCOUNTS.work })}`, { redirect: 'manual' });
+    assert.equal(page.status, 400, elsewhere);
+    assert.equal(page.headers.get('location'), null);
+    await page.body?.cancel();
+  }
+});
