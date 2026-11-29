@@ -318,10 +318,11 @@ test('the person connects, lists and disconnects from the screen and the command
     const token = String(made.token);
     const agent = await agentConnection(fresh, token);
     try {
-      // Input that would fail its checks, with a marked secret: the level is
-      // checked first, so the answer is not_allowed and says nothing of the input.
+      // Input the door's own check would refuse (a label that starts with a
+      // space), with a marked secret: the level is checked first, so the answer
+      // is not_allowed and says nothing of the input.
       const marked = madeUp('AGENTSECRETMARK');
-      const refused = await agent.call('account_connect_start', { label: 'Agent', client_id: 'not a client id', client_secret: marked });
+      const refused = await agent.call('account_connect_start', { label: ' Agent', client_id: 'not a client id', client_secret: marked });
       assert.equal(refused.result, 'not_allowed');
       assert.equal(JSON.stringify(refused).includes(marked), false);
       assert.equal(JSON.stringify(refused).includes('client'), false);
