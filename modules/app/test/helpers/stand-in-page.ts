@@ -16,7 +16,7 @@
 // goes to the one test install the page was opened for, or is refused before
 // anything is sent. A redirect in an answer is never followed: it is refused
 // too. A refusal fails the test, while it waits for the page and again when
-// the page is closed. The page's own requests carry the person's session, so
+// the page is closed, which first waits for every request still in the air. The page's own requests carry the person's session, so
 // this is what keeps that session from leaving the test install.
 
 type Listener = (event: PageEvent) => unknown;
@@ -285,9 +285,12 @@ export type StandInPage = {
   refused: string[];
   // How many requests were sent on to the test install.
   sent(): number;
-  // Puts back what the page set, and then fails if any request was refused
-  // while the page was open.
-  close(): void;
+  // Waits for every request the page started to settle, for at most `within`
+  // milliseconds, 10 seconds unless given. Then it puts back what the page
+  // set, and fails if a request was still in the air, or if any request was
+  // refused while the page was open, the ones that settled during the wait
+  // included.
+  close(within?: number): Promise<void>;
 };
 
 let opened = 0;
@@ -367,7 +370,7 @@ export async function openPage(options: { html: string; script: URL; hash: strin
     refused.push(refusal.message);
     throw refusal;
   };
-  const pageFetch = (async (target: unknown, init?: RequestInit) => {
+  const send = async (target: unknown, init?: RequestInit): Promise<Response> => {
     // Every request goes to the test install or is refused, before anything
     // is sent.
     let url: URL;
@@ -402,6 +405,16 @@ export async function openPage(options: { html: string; script: URL; hash: strin
       await mine.gate;
     }
     return response;
+  };
+  // Every request the page started that has not settled yet, with where it
+  // was going. Closing the page waits for these.
+  const inAir = new Map<Promise<Response>, string>();
+  const pageFetch = ((target: unknown, init?: RequestInit) => {
+    const request = send(target, init);
+    inAir.set(request, target instanceof Request ? target.url : target instanceof URL ? target.href : String(target));
+    const settled = (): void => void inAir.delete(request);
+    void request.then(settled, settled);
+    return request;
   }) as typeof fetch;
   const onRejection = (reason: unknown): void => void failures.push(reason);
 
@@ -470,15 +483,28 @@ export async function openPage(options: { html: string; script: URL; hash: strin
       });
       return { reached, release };
     },
-    close() {
+    async close(within = 10_000) {
       for (const timer of timers) {
         clearTimeout(timer);
       }
+      // Every request the page started is waited for, with the page's own
+      // fetch still in place, so one that comes back after the close began is
+      // checked like any other. The wait has a deadline.
+      const deadline = Date.now() + within;
+      while (inAir.size > 0 && Date.now() < deadline) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([Promise.allSettled([...inAir.keys()]), new Promise((resolve) => (timer = realSetTimeout(resolve, deadline - Date.now())))]);
+        clearTimeout(timer);
+      }
+      const unsettled = [...inAir.values()];
       process.off('unhandledRejection', onRejection);
       globalThis.fetch = realFetch;
       globalThis.setTimeout = realSetTimeout;
       for (const name of ['document', 'window', 'location']) {
         delete (globalThis as unknown as Record<string, unknown>)[name];
+      }
+      if (unsettled.length > 0) {
+        throw new Error(`The stand-in page waited ${within} milliseconds, when it was closed, for ${unsettled.length} request${unsettled.length === 1 ? '' : 's'} still in the air: ${unsettled.join(', ')}.`);
       }
       // A refusal fails the test even when the script turned it into an
       // ordinary answer and nothing waited while it happened.

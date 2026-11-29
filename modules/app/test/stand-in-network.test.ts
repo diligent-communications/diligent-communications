@@ -16,15 +16,30 @@ import { after, before, test } from 'node:test';
 import { openPage } from './helpers/stand-in-page.ts';
 import type { StandInPage } from './helpers/stand-in-page.ts';
 
-type Listener = { origin: string; port: number; heard: string[]; close(): Promise<void> };
+type Listener = {
+  origin: string;
+  port: number;
+  heard: string[];
+  // Holds the answer to the next request this listener hears until
+  // `release` is called. `reached` settles when that request has come.
+  holdNext(): { reached: Promise<void>; release(): void };
+  close(): Promise<void>;
+};
 
 // A listener on this PC's loopback address that notes the path of every
 // request it is sent and answers it with `status` and `headers`.
 async function listen(answer: (path: string) => { status: number; headers: Record<string, string> }): Promise<Listener> {
   const heard: string[] = [];
-  const server = createServer((request, response) => {
+  let held: { arrive(): void; gate: Promise<void> } | undefined;
+  const server = createServer(async (request, response) => {
     heard.push(request.url ?? '');
     request.resume();
+    const mine = held;
+    if (mine !== undefined) {
+      held = undefined;
+      mine.arrive();
+      await mine.gate;
+    }
     const { status, headers } = answer(request.url ?? '');
     response.writeHead(status, headers).end();
   });
@@ -34,6 +49,14 @@ async function listen(answer: (path: string) => { status: number; headers: Recor
     origin: `http://127.0.0.1:${port}`,
     port,
     heard,
+    holdNext() {
+      let arrive!: () => void;
+      let release!: () => void;
+      const reached = new Promise<void>((resolve) => (arrive = resolve));
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      held = { arrive, gate };
+      return { reached, release };
+    },
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();
@@ -85,14 +108,12 @@ async function closingFails(body: (page: StandInPage) => Promise<void>, refusal:
   try {
     await body(page);
   } catch (error) {
-    try {
-      page.close();
-    } catch {
+    await page.close().catch(() => {
       // The test has already failed, with the error below.
-    }
+    });
     throw error;
   }
-  assert.throws(() => page.close(), refusal);
+  await assert.rejects(page.close(), refusal);
 }
 
 const REDIRECT_REFUSED = /refused to follow a redirect from http:\/\/127\.0\.0\.1:\d+\/api\/\w+ to "http:\/\/127\.0\.0\.1:\d+\/api\/\w+": it never follows one/;
@@ -142,5 +163,52 @@ test('whoever makes a request: one for outside the install is refused before it 
     // A test that then waits for the page fails at once, with what was refused first.
     await assert.rejects(page.until(() => false, 'something that never comes'), /refused a request to "\/\/127\.0\.0\.1:\d+\/api\/whoami".*The test was waiting for something that never comes/);
   }, /refused 7 requests while it was open\. The first: The stand-in page refused a request to "\/\/127\.0\.0\.1:/);
+  assert.deepEqual(outside.heard, []);
+});
+
+test('what is sent is the address that was checked, not what was given: a path without its leading slash goes to the install', async () => {
+  await closingFails(async (page) => {
+    await shownAsUnanswered(page);
+    page.refused.length = 0;
+    const heardBefore = install.heard.length;
+    // Checked against the install, `api/whoami` is the install's /api/whoami.
+    // Given as it is, it is no address at all, and could not be sent.
+    await assert.rejects(fetch('api/whoami', { method: 'POST', body: '{}' }), REDIRECT_REFUSED);
+    assert.deepEqual(install.heard.slice(heardBefore), ['/api/whoami'], 'it was sent to the install');
+    assert.deepEqual(outside.heard, []);
+  }, /refused 1 request while it was open\. The first: The stand-in page refused to follow a redirect from http:\/\/127\.0\.0\.1:\d+\/api\/whoami/);
+});
+
+test("closing the page waits for a request still in the air: the screen's request is redirected after the close began, and the close fails on it", async () => {
+  const page = await openAgainstInstall();
+  await shownAsUnanswered(page);
+  page.refused.length = 0;
+  // The install holds its answer to the next request: the screen's, made
+  // again with its Try again button.
+  const held = install.holdNext();
+  await page.document.querySelector('[data-matter] button')!.fire('click');
+  await held.reached;
+  assert.deepEqual(page.refused, [], 'nothing is refused yet');
+  // The page is closed while the request is in the air, and only then does
+  // the install answer, with a redirect.
+  const closing = page.close();
+  held.release();
+  await assert.rejects(closing, /refused 1 request while it was open\. The first: The stand-in page refused to follow a redirect from http:\/\/127\.0\.0\.1:\d+\/api\/matter_get/);
+  assert.deepEqual(outside.heard, [], 'nothing reached outside the install');
+});
+
+test('the wait at close has a deadline: a request that does not settle fails the close, saying what it waited for', async () => {
+  const page = await openAgainstInstall();
+  await shownAsUnanswered(page);
+  page.refused.length = 0;
+  const held = install.holdNext();
+  const request = fetch('/api/whoami', { method: 'POST', body: '{}' });
+  await held.reached;
+  try {
+    await assert.rejects(page.close(50), /waited 50 milliseconds, when it was closed, for 1 request still in the air: \/api\/whoami\./);
+  } finally {
+    held.release();
+    await request.catch(() => {});
+  }
   assert.deepEqual(outside.heard, []);
 });
