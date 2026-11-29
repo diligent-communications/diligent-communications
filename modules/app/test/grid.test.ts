@@ -28,13 +28,15 @@ type Words = {
 type Line = { since: string; from: { kind: string; account: string } | null; person: { id: string; name: string; state: string; more: number } | null };
 type Seen = { now?: Date; labels?: Map<string, string> };
 type Column = { key: string; title: string; type: string; width: number; sortable?: boolean; binding: { mode: string; summary: string } };
-type View = { columns: { key: string; width?: number }[]; sort: unknown[]; group: string };
+type View = { columns: { key: string; width?: number; pin?: string }[]; sort: unknown[]; group: string };
 
 type GridScript = {
   KIND_ORDER: string[];
   rowWords(matter: Record<string, unknown>, line?: Line | null, seen?: Seen): Words;
   waitWords(since: string, now: Date): string;
-  fromWords(from: Line['from'], labels?: Map<string, string>): string;
+  fromWords(from: Line['from'], labels?: Map<string, string>, lane?: string): string;
+  WIDE_PINS: Record<string, string>;
+  WIDE_ROOM: number;
   rowControls(words: Words): { main: { text: string; href: string } | null; done: { text: string; label: string }; source: { text: string; label: string; href: string } };
   briefRows(answer: Record<string, unknown>, seen?: Seen): Record<string, Words[]>;
   filterRows(rows: Words[], words: string): Words[];
@@ -190,6 +192,10 @@ test('a narrow row: the matter on the first line; its wait, who it is with, the 
   const line: Line = { since: daysBefore(3), from: { kind: 'mail', account: 'acc2' }, person: { id: 'p9', name: 'Corrin Halloran', state: 'active', more: 0 } };
   const words = script.rowWords(matter('m9', { title: 'Order the Halloran flashing', timing: 'tomorrow', owed_by: 'Corrin Supply', lane: 'job-7', main_action: 'contact' }), line, SEEN);
   assert.deepEqual([words.title, words.narrow, script.rowControls(words).main?.text], ['Order the Halloran flashing', '3 days · Corrin Halloran · Job 7 · Mail · Home', 'Contact']);
+  // When the mailbox's label reads the same as the lane, the line says it once.
+  const work = script.rowWords(matter('m8', { title: 'Brannock Stone invoice 318', lane: 'work' }), { since: daysBefore(0, 7), from: { kind: 'mail', account: 'acc1' }, person: null }, SEEN);
+  assert.equal(work.narrow, 'Today · Work · Mail');
+  assert.equal(work.from, 'Mail · Work', 'the From column still names the mailbox');
   // With one mailbox, where it came from is the kind alone.
   assert.equal(script.rowWords(matter('m9', { lane: 'job-7' }), line, { now: NOW, labels: new Map([['acc2', 'Home']]) }).narrow, '3 days · Corrin Halloran · Job 7 · Mail');
   // The matter's cell holds both second lines; the stylesheet shows the
@@ -221,6 +227,16 @@ test("the grid's columns and groups, and how it opens on a wide screen", () => {
   assert.deepEqual(script.GRID_GROUPS.map((group) => [group.key, group.empty]), [['lane', 'No lane'], ['owes', 'No one'], ['person', 'No one'], ['from', 'Not recorded']]);
   const wide = script.defaultView('wide', 1200);
   assert.deepEqual(wide.columns.map((column) => column.key), ['matter', 'person', 'from', 'wait', 'lane', 'timing', 'owes', 'next', 'done', 'source']);
+  // The matter is pinned at the left, Done and Source at the right, so with a
+  // matter open beside the grid they stay whole while the rest scrolls.
+  assert.deepEqual(wide.columns.filter((column) => column.pin !== undefined).map((column) => [column.key, column.pin]), [['matter', 'left'], ['done', 'right'], ['source', 'right']]);
+  assert.deepEqual(script.WIDE_PINS, { matter: 'left', done: 'right', source: 'right' });
+  // With nothing open, the first widths fit the room the grid has on a
+  // screen 1440 px wide, as measured in a browser, so nothing scrolls.
+  assert.equal(script.WIDE_ROOM, 1199);
+  assert.ok(wide.columns.reduce((sum, column) => sum + column.width!, 0) <= script.WIDE_ROOM, 'the first widths fit at 1440 px');
+  // Pins are kept for a device, as a layout the person makes keeps them.
+  assert.deepEqual(script.keptLayout(wide)!.columns, wide.columns);
   // It opens in the order brief_list gave, with no sort and no grouping.
   assert.deepEqual([wide.sort, wide.group], [[], '']);
   // A row sorts and groups by its own words: who it is with by the person's
@@ -287,6 +303,9 @@ test("a matter's wait is counted in whole days of the person's own calendar, acr
 
 test('where a matter came from is its kind, with the mailbox when there is more than one, and nothing when nothing is known', () => {
   const two = new Map([['acc1', 'Work'], ['acc2', 'Home']]);
+  // Beside a lane that reads the same, the mailbox is not named again.
+  assert.equal(script.fromWords({ kind: 'mail', account: 'acc1' }, two, 'Work'), 'Mail');
+  assert.equal(script.fromWords({ kind: 'mail', account: 'acc1' }, two, 'Home'), 'Mail · Work');
   assert.equal(script.fromWords({ kind: 'mail', account: 'acc1' }, two), 'Mail · Work');
   assert.equal(script.fromWords({ kind: 'mail', account: 'acc1' }, new Map([['acc1', 'Work']])), 'Mail');
   assert.equal(script.fromWords({ kind: 'mail', account: 'acc1' }), 'Mail');

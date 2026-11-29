@@ -131,13 +131,19 @@ export const FROM_NAMES = { mail: 'Mail', text: 'Text', call: 'Call' };
 // Where a matter came from, in words: the kind of its newest message, and for
 // mail the mailbox's label when the install knows more than one mailbox.
 // `labels` names each mailbox by its ID; one with no label is shown by its
-// ID, with a capital. Empty when nothing is known of where it came from.
-export function fromWords(from, labels = new Map()) {
+// ID, with a capital. Empty when nothing is known of where it came from. With
+// `lane`, the lane as it is shown beside it, a label that reads the same as
+// the lane is left out, so a line does not say it twice.
+export function fromWords(from, labels = new Map(), lane = '') {
   if (from === null || from === undefined || !Object.hasOwn(FROM_NAMES, from.kind)) {
     return '';
   }
   const kind = FROM_NAMES[from.kind];
-  return from.kind === 'mail' && labels.size > 1 ? `${kind} · ${labels.get(from.account) ?? laneName(from.account)}` : kind;
+  if (from.kind !== 'mail' || labels.size <= 1) {
+    return kind;
+  }
+  const label = labels.get(from.account) ?? laneName(from.account);
+  return label.trim().toLowerCase() === lane.trim().toLowerCase() ? kind : `${kind} · ${label}`;
 }
 
 // The words of one matter's row on the Brief: its title with the next action
@@ -172,7 +178,7 @@ export function rowWords(matter, line = null, seen = {}) {
     timing,
     owes,
     lane,
-    narrow: [wait, withWho, lane, from].filter((part) => part !== '').join(' · '),
+    narrow: [wait, withWho, lane, fromWords(line?.from ?? null, seen.labels, lane)].filter((part) => part !== '').join(' · '),
     main: Object.hasOwn(MAIN_ACTION_NAMES, matter.main_action) ? matter.main_action : null,
   };
 }
@@ -278,10 +284,16 @@ export function heldLine(message, agents) {
 
 // What the person is typing into a field of a matter's page, kept while the
 // page is redrawn. The key names the matter and the field. Each draft notes
-// the version of the matter it was begun on.
+// the version of the matter it was begun on. A draft is one and the same
+// object from its first keystroke until it is let go, so a save that comes
+// back can tell it from a draft begun afresh after Cancel.
 export function keepDraft(drafts, key, value, version) {
   const begun = drafts.get(key);
-  drafts.set(key, { value, version: begun === undefined ? version : begun.version });
+  if (begun === undefined) {
+    drafts.set(key, { value, version });
+  } else {
+    begun.value = value;
+  }
 }
 
 // After a change this page made itself, the drafts of that matter that were
@@ -302,18 +314,22 @@ export function rebaseDrafts(drafts, matter, from, to) {
   }
 }
 
-// After a save that was made. The draft is let go only when it still holds
-// what was sent. The control stays open while a save is on its way, so the
-// person may have typed more since: then the draft is kept, and counts as
-// begun on the version the save made.
-export function settleDraft(drafts, key, sent, version) {
+// After a save came back `changed` or `already_so`. `sent` is the draft the
+// save was sent from and what it held then. Only that very draft is settled:
+// one begun afresh after Cancel, even holding the same words, is left as it
+// is. It is let go when it still holds what was sent. The control stays open
+// while a save is on its way, so the person may have typed more since: then
+// it is kept, and when the save changed the matter it counts as begun on the
+// version the save made. A save that changed nothing moves it on to no
+// version, so a draft begun before someone else's change still says so.
+export function settleDraft(drafts, key, sent, result, version) {
   const draft = drafts.get(key);
-  if (draft === undefined) {
+  if (draft === undefined || draft !== sent.draft) {
     return;
   }
-  if (draft.value === sent) {
+  if (draft.value === sent.value) {
     drafts.delete(key);
-  } else {
+  } else if (result === 'changed') {
     draft.version = version;
   }
 }
@@ -334,19 +350,42 @@ function endedAnswer(answer) {
   return answer === SESSION_ENDED;
 }
 
-async function call(operation, input = {}) {
+// What a request comes back with when the install did not answer as it
+// should. Whether anything changed is not known.
+const NO_ANSWER = Object.freeze({ result: 'unavailable', description: 'The install did not answer.' });
+
+// The one way the screen sends an operation and reads its answer: every view,
+// control and form goes through here, and nothing else in this script asks
+// the install anything. An answer that comes back after the session ended is
+// let go. An answer that no one is signed in here ends the session on the
+// screen at once and sends the person to sign in, and an answer that this
+// device signed out ends it too, here, whatever asked: a view, a control, a
+// form of Settings or Mailboxes. So no refusal can leave anything of the
+// session on the screen.
+async function send(operation, input) {
   const session = drawn.session;
-  const sent = CHANGES.includes(operation) && input.request_id === undefined ? { ...input, request_id: crypto.randomUUID() } : input;
-  const { path, init } = requestFor(operation, sent);
+  const { path, init } = requestFor(operation, input);
   let answer;
   try {
     const response = await fetch(path, init);
     answer = await response.json();
   } catch {
-    // The install did not answer as it should. Whether anything changed is not known.
-    answer = { result: 'unavailable', description: 'The install did not answer.' };
+    answer = NO_ANSWER;
   }
-  return session === drawn.session ? answer : SESSION_ENDED;
+  if (session !== drawn.session) {
+    return SESSION_ENDED;
+  }
+  if (answer?.result === 'not_signed_in') {
+    signInFirst();
+  } else if (answer?.result === 'signed_out') {
+    forgetSession();
+  }
+  return answer;
+}
+
+async function call(operation, input = {}) {
+  const sent = CHANGES.includes(operation) && input.request_id === undefined ? { ...input, request_id: crypto.randomUUID() } : input;
+  return send(operation, sent);
 }
 
 // Calls a change, and if the install did not answer, sends it once more with
@@ -528,10 +567,12 @@ function forgetSession() {
   const undo = document.querySelector('[data-notice-undo]');
   undo.onclick = null;
   undo.hidden = true;
+  // The list of lanes a matter's Lane offers, made from what an operation returned.
+  document.getElementById('lanes-in-use')?.remove();
 }
 
-// A view whose operation answered `not_signed_in` sends the person to sign in,
-// with nothing of the session left on the screen.
+// An answer that no one is signed in here sends the person to sign in, with
+// nothing of the session left on the screen. Only `send` calls this.
 function signInFirst() {
   forgetSession();
   location.hash = '#/settings?signin=1';
@@ -598,7 +639,10 @@ function undoFor(matter, answer, made) {
     if (endedAnswer(back)) {
       return;
     }
-    if (back.result !== 'changed' && back.result !== 'already_so') {
+    if (back.result === 'changed') {
+      // Undo is a change this page made, on the matter as the change it undoes left it.
+      rebaseDrafts(view.drafts, matter.id, answer.matter.version, back.matter.version);
+    } else if (back.result !== 'already_so') {
       showAnswer(back);
     }
     await rerender();
@@ -742,16 +786,16 @@ export function filterLine(shown, total) {
 // in the component's Columns menu. A column whose words are free text, and
 // the controls, do not sort.
 export const GRID_COLUMNS = [
-  { key: 'matter', title: 'Matter', type: 'text', width: 300, binding: { mode: 'source', summary: "the matter's title, with its next action under it" } },
-  { key: 'person', title: 'Person', type: 'text', width: 150, binding: { mode: 'source', summary: 'who the matter is with, from its people' } },
-  { key: 'from', title: 'From', type: 'text', width: 120, binding: { mode: 'source', summary: 'where its newest message came from' } },
-  { key: 'wait', title: 'Wait', type: 'text', width: 76, binding: { mode: 'source', summary: 'how long it has waited, as the Brief orders it' } },
-  { key: 'lane', title: 'Lane', type: 'text', width: 104, binding: { mode: 'source', summary: "the matter's lane" } },
-  { key: 'timing', title: 'Timing', type: 'text', width: 124, sortable: false, binding: { mode: 'source', summary: 'its timing, or the due date you set' } },
-  { key: 'owes', title: 'Owes', type: 'text', width: 156, binding: { mode: 'source', summary: 'who owes the next step' } },
-  { key: 'next', title: 'Next step', type: 'action', width: 108, sortable: false, binding: { mode: 'action', summary: "the matter's one prepared action" } },
-  { key: 'done', title: 'Done', type: 'action', width: 84, sortable: false, binding: { mode: 'action', summary: 'mark the matter done, with Undo' } },
-  { key: 'source', title: 'Source', type: 'action', width: 92, sortable: false, binding: { mode: 'action', summary: 'the messages behind the matter' } },
+  { key: 'matter', title: 'Matter', type: 'text', width: 260, binding: { mode: 'source', summary: "the matter's title, with its next action under it" } },
+  { key: 'person', title: 'Person', type: 'text', width: 136, binding: { mode: 'source', summary: 'who the matter is with, from its people' } },
+  { key: 'from', title: 'From', type: 'text', width: 112, binding: { mode: 'source', summary: 'where its newest message came from' } },
+  { key: 'wait', title: 'Wait', type: 'text', width: 80, binding: { mode: 'source', summary: 'how long it has waited, as the Brief orders it' } },
+  { key: 'lane', title: 'Lane', type: 'text', width: 96, binding: { mode: 'source', summary: "the matter's lane" } },
+  { key: 'timing', title: 'Timing', type: 'text', width: 112, sortable: false, binding: { mode: 'source', summary: 'its timing, or the due date you set' } },
+  { key: 'owes', title: 'Owes', type: 'text', width: 128, binding: { mode: 'source', summary: 'who owes the next step' } },
+  { key: 'next', title: 'Next step', type: 'action', width: 104, sortable: false, binding: { mode: 'action', summary: "the matter's one prepared action" } },
+  { key: 'done', title: 'Done', type: 'action', width: 80, sortable: false, binding: { mode: 'action', summary: 'mark the matter done, with Undo' } },
+  { key: 'source', title: 'Source', type: 'action', width: 84, sortable: false, binding: { mode: 'action', summary: 'the messages behind the matter' } },
 ];
 
 // What the person may group the rows of each kind by, besides no grouping.
@@ -769,6 +813,14 @@ export function gridValues(words) {
   return { matter: words.title, person: words.personName, from: words.from, wait: words.since, lane: words.lane, timing: words.timing, owes: words.owes };
 }
 
+// On a wide screen the matter is pinned at the left, and Done and Source at the
+// right: with a matter open beside the grid, the columns between them scroll
+// sideways, and Done is never cut in half at the edge. With nothing open, the
+// first widths fit a screen 1440 px wide whole: WIDE_ROOM is the room the
+// grid has there, measured in a browser.
+export const WIDE_PINS = { matter: 'left', done: 'right', source: 'right' };
+export const WIDE_ROOM = 1199;
+
 // How the grid opens on each kind of screen. Wide: every column. Narrow: the
 // matter, whose cell holds both lines, and its one action beside it, with
 // the rest hidden; `width` is the room the grid has.
@@ -777,7 +829,7 @@ export function defaultView(mode, width) {
   if (mode === 'narrow') {
     return { columns: [{ key: 'matter', width: Math.max(160, Math.floor(width) - NEXT_WIDTH - 2) }, { key: 'next', width: NEXT_WIDTH }], sort: [], group: '' };
   }
-  return { columns: GRID_COLUMNS.map((column) => ({ key: column.key, width: column.width })), sort: [], group: '' };
+  return { columns: GRID_COLUMNS.map((column) => ({ key: column.key, width: column.width, ...(Object.hasOwn(WIDE_PINS, column.key) ? { pin: WIDE_PINS[column.key] } : {}) })), sort: [], group: '' };
 }
 
 // What is kept of a layout on this device: which columns, their order,
@@ -1062,10 +1114,6 @@ async function renderBrief(token) {
     return;
   }
   retry.hidden = true;
-  if (answer.result === 'not_signed_in') {
-    signInFirst();
-    return;
-  }
   document.querySelector('[data-brief-title]').textContent = view.waiting ? 'Waiting' : 'The Brief';
   if (answer.result !== 'brief') {
     view.brief = null;
@@ -1192,10 +1240,6 @@ async function renderHeld(token) {
   if (!latest(token)) {
     return;
   }
-  if (listed.result === 'not_signed_in') {
-    signInFirst();
-    return;
-  }
   if (listed.result !== 'listed') {
     state.textContent = 'The held list could not be loaded.';
     state.hidden = false;
@@ -1313,7 +1357,7 @@ function editable({ label, shown, control, save, empty, key, version, shownAs = 
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       keepDraft(view.drafts, key, field.value, version);
-      void save(field.value);
+      void save(field.value, { draft: view.drafts.get(key), value: field.value });
     });
     cancel.addEventListener('click', () => {
       view.drafts.delete(key);
@@ -1344,10 +1388,6 @@ async function renderMatter(id, params, box, state, token) {
   if (!latest(token)) {
     return;
   }
-  if (got.result === 'not_signed_in') {
-    signInFirst();
-    return;
-  }
   if (got.result !== 'matter' || got.matter.id !== id) {
     say(state, got.result === 'unknown_matter' ? got : { result: '', description: 'The matter could not be loaded.' });
     box.replaceChildren(el('button', { type: 'button', class: 'button', text: 'Try again', onclick: () => void rerender() }));
@@ -1367,12 +1407,12 @@ async function renderMatter(id, params, box, state, token) {
 
   const draftKey = (field) => `${matter.id}:${field}`;
 
-  // Saves one field, and shows the matter as it now is. `typed` is what the
-  // control held when the save was sent. What was typed is let go only when
-  // the save was made and nothing more was typed while it was on its way. If
-  // the matter changed first, the page is shown as it is now with what was
-  // typed still in its control.
-  async function save(field, value, typed) {
+  // Saves one field, and shows the matter as it now is. `sent` is the draft
+  // the save was sent from and what it held then. What was typed is let go
+  // only when the save was made from that very draft and nothing more was
+  // typed while it was on its way. If the matter changed first, the page is
+  // shown as it is now with what was typed still in its control.
+  async function save(field, value, sent) {
     const answer = await change('matter_edit', { matter: matter.id, version: matter.version, [field]: value });
     if (endedAnswer(answer)) {
       return;
@@ -1383,8 +1423,10 @@ async function renderMatter(id, params, box, state, token) {
       showAnswer(answer);
       return;
     } else {
-      settleDraft(view.drafts, draftKey(field), typed, answer.matter.version);
-      rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
+      settleDraft(view.drafts, draftKey(field), sent, answer.result, answer.matter.version);
+      if (answer.result === 'changed') {
+        rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
+      }
     }
     await rerender();
   }
@@ -1426,7 +1468,7 @@ async function renderMatter(id, params, box, state, token) {
     shown: matter.title,
     empty: '',
     control: () => el('input', { type: 'text', value: matter.title, maxlength: 200, required: true }),
-    save: (value) => save('title', value.trim(), value),
+    save: (value, sent) => save('title', value.trim(), sent),
     shownAs: { role: 'heading', 'aria-level': '1' },
   });
   title.classList.add('field-title');
@@ -1444,7 +1486,7 @@ async function renderMatter(id, params, box, state, token) {
       }
       return select;
     },
-    save: (value) => save('kind', value, value),
+    save: (value, sent) => save('kind', value, sent),
   });
   const lane = editable({
     label: 'Lane',
@@ -1458,7 +1500,7 @@ async function renderMatter(id, params, box, state, token) {
       document.body.append(el('datalist', { id: 'lanes-in-use' }, ...view.lanes.map((name) => el('option', { value: laneName(name) }))));
       return el('input', { type: 'text', value: laneName(matter.lane), list: 'lanes-in-use', maxlength: 40, required: true, autocomplete: 'off' });
     },
-    save: (value) => save('lane', laneOf(value), value),
+    save: (value, sent) => save('lane', laneOf(value), sent),
   });
   const due = editable({
     label: 'Due',
@@ -1467,7 +1509,7 @@ async function renderMatter(id, params, box, state, token) {
     shown: matter.due === null ? '' : dayName(matter.due),
     empty: 'No due date',
     control: () => el('input', { type: 'date', value: matter.due ?? '' }),
-    save: (value) => save('due', value, value),
+    save: (value, sent) => save('due', value, sent),
   });
   const notes = editable({
     label: 'Notes',
@@ -1480,7 +1522,7 @@ async function renderMatter(id, params, box, state, token) {
       area.value = matter.notes;
       return area;
     },
-    save: (value) => save('notes', value.trim(), value),
+    save: (value, sent) => save('notes', value.trim(), sent),
   });
 
   const whoList = el(
@@ -1610,49 +1652,57 @@ async function renderMatter(id, params, box, state, token) {
 // for an original message, as a link the person follows, never a pop-up.
 function messageSource(message, matter, box) {
   if (message.reachable === 'gone') {
-    return el('p', { class: 'message-source muted', 'data-message-source': '', text: SOURCE_WORDS.gone });
+    return el('p', { class: 'message-source muted', 'data-message-source': message.link, text: SOURCE_WORDS.gone });
   }
   const line = el('p', { class: 'message-source-line', role: 'status', hidden: true });
   const button = el('button', { type: 'button', class: 'button button-quiet', 'aria-label': `Source: message from ${message.sender}`, text: 'Source' });
-  const place = el('div', { class: 'message-source', 'data-message-source': '' }, button, line);
-  const tell = (words) => {
-    line.textContent = words;
-    line.hidden = words === '';
-  };
+  const place = el('div', { class: 'message-source', 'data-message-source': message.link }, button, line);
   button.addEventListener('click', async () => {
     button.disabled = true;
-    tell('');
+    const shown = place.querySelector('.message-source-line');
+    shown.textContent = '';
+    shown.hidden = true;
     const answer = await call('source_open', { message: message.message });
     button.disabled = false;
     if (endedAnswer(answer) || box.getAttribute('data-shows') !== matter.id) {
       return;
     }
-    if (answer.result === 'not_signed_in') {
-      signInFirst();
+    // The box may have been drawn again for the same matter while the source
+    // was asked: the answer goes to this message's Source as it is now drawn.
+    const now = box.querySelector(`[data-message-source="${message.link}"]`);
+    const nowButton = now?.querySelector('button') ?? null;
+    const nowLine = now?.querySelector('.message-source-line') ?? null;
+    if (nowButton === null || nowLine === null) {
       return;
     }
+    const tell = (words) => {
+      nowLine.textContent = words;
+      nowLine.hidden = words === '';
+    };
     if (answer.result === 'open_this') {
       const address = gmailOriginal(answer.address);
       if (address === null) {
         tell(SOURCE_WORDS.not_gmail);
         return;
       }
-      button.replaceWith(el('a', { class: 'button button-quiet', href: address, target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer', text: 'Open in Gmail' }));
+      tell('');
+      nowButton.replaceWith(el('a', { class: 'button button-quiet', href: address, target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer', text: 'Open in Gmail' }));
       return;
     }
     if (answer.result === 'gone') {
       // The source said it no longer has the message, and it is marked so:
-      // the matter is drawn again, and the message says so.
+      // the matter is drawn again, and the message says so. The notice is
+      // given only while the box still shows this matter once it is drawn.
       const session = drawn.session;
       await rerender();
-      if (session === drawn.session) {
+      if (session === drawn.session && box.getAttribute('data-shows') === matter.id) {
         showNotice(SOURCE_WORDS.gone_now);
       }
       return;
     }
     if (answer.result === 'unknown_message') {
       tell(SOURCE_WORDS.unknown_message);
-      line.append(' ', el('button', { type: 'button', class: 'button button-quiet', text: 'Load the matter again', onclick: () => void rerender() }));
+      nowLine.append(' ', el('button', { type: 'button', class: 'button button-quiet', text: 'Load the matter again', onclick: () => void rerender() }));
       return;
     }
     tell([answer.description, ADVICE[answer.result]].filter(Boolean).join(' '));
@@ -1665,14 +1715,32 @@ export const SOURCE_WORDS = {
   gone: 'Source no longer available',
   gone_now: 'Gmail no longer has this message. The matter keeps its summary, quote and history.',
   not_gmail: "The install answered with an address that is not Gmail's. Nothing was opened.",
-  unknown_message: 'This message is no longer on this matter.',
+  unknown_message: 'The record of where this message came from could not be found.',
 };
 
+// Where Gmail's own web mail is, and the rules the install's connections
+// build a message's address by: the mailbox's mail address by the rule of
+// the shared account shape, and Gmail's ID for the message.
+const GMAIL_WEB = 'https://mail.google.com/mail/';
+const MAILBOX_ADDRESS = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MAILBOX_ADDRESS_LIMIT = 254;
+const GMAIL_MESSAGE_ID = /^[A-Za-z0-9_-]{1,200}$/;
+
+function isMailboxAddress(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= MAILBOX_ADDRESS_LIMIT && value.isWellFormed() && MAILBOX_ADDRESS.test(value);
+}
+
 // The address of a message's original from an answer, only when it is
-// Gmail's own web mail address for one message: https, Gmail's own host, the
-// path /mail/, no user name or password, exactly one search parameter, the
-// account, and a hash naming one message. Anything else is never opened.
+// exactly the address the install's connections build for one message: in
+// Gmail's own web mail, a mailbox's mail address as its one search
+// parameter, and a hash naming the message by Gmail's ID. It is built again
+// here from those two and must come out the same, so anything else, a
+// different host, path, port, user, parameter, spelling or hash, is never
+// opened.
 export function gmailOriginal(address) {
+  if (typeof address !== 'string') {
+    return null;
+  }
   let url;
   try {
     url = new URL(address);
@@ -1680,17 +1748,18 @@ export function gmailOriginal(address) {
     return null;
   }
   const params = [...url.searchParams.keys()];
-  const gmail =
-    url.protocol === 'https:' &&
-    url.origin === 'https://mail.google.com' &&
-    url.pathname === '/mail/' &&
-    url.username === '' &&
-    url.password === '' &&
-    params.length === 1 &&
-    params[0] === 'authuser' &&
-    url.searchParams.get('authuser') !== '' &&
-    /^#all\/[A-Za-z0-9_-]{1,200}$/.test(url.hash);
-  return gmail ? url.href : null;
+  if (params.length !== 1 || params[0] !== 'authuser' || !url.hash.startsWith('#all/')) {
+    return null;
+  }
+  const mailbox = url.searchParams.get('authuser');
+  const id = url.hash.slice('#all/'.length);
+  if (!isMailboxAddress(mailbox) || !GMAIL_MESSAGE_ID.test(id)) {
+    return null;
+  }
+  const built = new URL(GMAIL_WEB);
+  built.searchParams.set('authuser', mailbox);
+  built.hash = `all/${id}`;
+  return built.href === address ? built.href : null;
 }
 
 // The other matters a message can move to: those on the Brief and those
@@ -1717,10 +1786,6 @@ async function renderSearch(words, token) {
   }
   const answer = await call('matter_search', { words });
   if (!latest(token)) {
-    return;
-  }
-  if (answer.result === 'not_signed_in') {
-    signInFirst();
     return;
   }
   if (answer.result !== 'found') {
@@ -1940,10 +2005,6 @@ async function renderAccounts(params, token) {
   if (!latest(token)) {
     return;
   }
-  if (listed.result === 'not_signed_in') {
-    signInFirst();
-    return;
-  }
   if (listed.result !== 'listed') {
     state.textContent = 'The mailboxes could not be loaded.';
     state.hidden = false;
@@ -2046,7 +2107,7 @@ async function submitConnect(form) {
     .filter((element) => element.name)
     .map((element) => ({ name: element.name, value: element.value, kind: 'text' }));
   const started = startConnect(inputOf(fields), output);
-  form.elements.namedItem('client_secret').value = '';
+  form.querySelector('[name="client_secret"]').value = '';
   await started;
 }
 
@@ -2089,23 +2150,17 @@ async function submit(form) {
     form.dataset.requestId ||= crypto.randomUUID();
     input.request_id = form.dataset.requestId;
   }
-  const { path, init } = requestFor(form.dataset.operation, input);
   // An answer that comes back after the person signed out is let go: what
-  // it says, such as a new agent's token, never reaches the screen.
-  const session = drawn.session;
-  let answer = null;
-  try {
-    const response = await fetch(path, init);
-    answer = await response.json();
-  } catch {
-    // The install did not answer as it should. Nothing is known to have changed.
-    answer = null;
-  }
-  if (session !== drawn.session) {
+  // it says, such as a new agent's token, never reaches the screen. One that
+  // ends the session has ended it already, so the form's own answer is all
+  // that is shown.
+  const answer = await send(form.dataset.operation, input);
+  if (endedAnswer(answer)) {
     return;
   }
-  if (answer === null) {
-    show(output, { result: 'unavailable', description: 'The install did not answer.' });
+  if (answer === NO_ANSWER) {
+    // Nothing is known to have changed: the request ID is kept, to be sent again.
+    show(output, answer);
     return;
   }
   if ('requestId' in form.dataset) {
@@ -2115,11 +2170,6 @@ async function submit(form) {
     if (element.type === 'password') {
       element.value = '';
     }
-  }
-  // Once the person has signed out, nothing of the session stays on the
-  // screen, and the sign-out's own answer is all that is shown.
-  if (answer.result === 'signed_out') {
-    forgetSession();
   }
   show(output, answer);
   // Once the person is signed in, the Brief is the next thing to see.
@@ -2223,9 +2273,10 @@ if (typeof document !== 'undefined') {
       void submit(form);
     });
   }
-  document.querySelector('[data-connect]').addEventListener('submit', (event) => {
+  const connectForm = document.querySelector('[data-connect]');
+  connectForm.addEventListener('submit', (event) => {
     event.preventDefault();
-    void submitConnect(event.currentTarget);
+    void submitConnect(connectForm);
   });
   document.querySelector('[data-retry]').addEventListener('click', () => void rerender());
   document.querySelector('[data-filter]').addEventListener('input', (event) => {

@@ -30,18 +30,15 @@ export function newPersonId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(8)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-// How many people one query asks for. A query takes at most 100 values.
-const PEOPLE_PER_QUERY = 50;
-
 // The people with these IDs, in no order. An ID no person has is left out.
+// One query however many there are: the IDs go as one value, so the number of
+// reads a caller makes does not grow with the number of people.
 export async function peopleByIds(store: Store, ids: readonly string[]): Promise<Person[]> {
   const unique = [...new Set(ids)];
-  const found: Person[] = [];
-  for (let start = 0; start < unique.length; start += PEOPLE_PER_QUERY) {
-    const some = unique.slice(start, start + PEOPLE_PER_QUERY);
-    found.push(...(await store.rows<Person>(`SELECT id, name, confirmed FROM people WHERE id IN (${some.map(() => '?').join(', ')})`, ...some)));
+  if (unique.length === 0) {
+    return [];
   }
-  return found;
+  return store.rows<Person>('SELECT id, name, confirmed FROM people WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(unique));
 }
 
 // The operations people offers in this slice, as the operations list shows them.

@@ -8,8 +8,13 @@ import type { BriefLine } from '../../../contracts/brief-line.ts';
 import type { Link } from '../../../contracts/link.ts';
 import type { Answer } from '../../../contracts/operation.ts';
 import type { SourceMessage } from '../../../contracts/source-message.ts';
+import { PART_TABLES } from '../../host/src/parts.ts';
 import { linkWrite, newLinkId } from '../../links/src/links.ts';
+import { newPersonId, personWrite } from '../../people/src/people.ts';
 import { newMessageId, noticeWrite } from '../../sources/src/sources.ts';
+import { openStore } from '../../store/src/store.ts';
+import type { Store } from '../../store/src/store.ts';
+import { briefWork } from '../src/brief.ts';
 import { startBriefInstall } from './helpers/brief-install.ts';
 import type { BriefInstall } from './helpers/brief-install.ts';
 
@@ -149,4 +154,54 @@ test('Waiting has a line for each matter marked waiting, and a read of the lines
   await lines();
   await lines(await it.onScreen.call('brief_list', { show: 'waiting' }));
   assert.equal((await it.activity()).length, activity);
+});
+
+test("the Brief's lines take the same three reads however many people and messages its matters have, past 50 people", async () => {
+  const database = await it.install.database();
+  const store = await openStore(database as unknown as D1Database, PART_TABLES);
+  let queries = 0;
+  const counted: Store = { ...store, rows: (...args) => ((queries += 1), store.rows(...args)) };
+  const work = briefWork(counted);
+  const reads = async (): Promise<Answer> => {
+    queries = 0;
+    return (await work.brief_list!({ caller: { kind: 'you', session: 'ab12' }, input: {}, now: new Date() })).answer;
+  };
+  // The Brief's own three reads, and three for the lines.
+  await reads();
+  const before = queries;
+  assert.equal(before, 6, 'three reads of the Brief and three of its lines');
+
+  // Sixty people on one matter, beside a message sources knows.
+  const matter = it.brief.matters.lumber!;
+  await linkedMessage(matter, 'mail', 'work1', 3, { quote: 'A made-up line.', sender: 'A made-up sender' });
+  const at = new Date();
+  const writes = Array.from({ length: 60 }, (_, index) => {
+    const person = { id: newPersonId(), name: `Made-up neighbour ${index + 1}`, confirmed: 'no' as const };
+    const link: Link = {
+      id: newLinkId(),
+      kind: 'person',
+      matter,
+      message: null,
+      person: person.id,
+      state: index === 0 ? 'active' : 'proposed',
+      made_by: 'you',
+      made_at: new Date(at.getTime() + index).toISOString(),
+      accepted_by: index === 0 ? 'you' : null,
+      accepted_at: index === 0 ? new Date(at.getTime() + index).toISOString() : null,
+      removed_by: null,
+      removed_at: null,
+      quote: null,
+      sender: null,
+      sent_at: null,
+    };
+    return [personWrite(person, at), linkWrite(link)];
+  }).flat();
+  for (const write of writes) {
+    await database.prepare(write.sql).bind(...write.values).run();
+  }
+  const answer = await reads();
+  assert.equal(queries, before, 'the same reads with sixty more people');
+  const line = (answer.lines as Record<string, BriefLine>)[matter]!;
+  assert.deepEqual([line.person?.name, line.person?.state, line.from?.kind], ['Made-up neighbour 1', 'active', 'mail']);
+  assert.ok(line.person!.more >= 59);
 });

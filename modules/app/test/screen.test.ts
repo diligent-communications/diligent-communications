@@ -35,7 +35,9 @@ type ScreenScript = {
   keepDraft(drafts: Map<string, { value: string; version: number }>, key: string, value: string, version: number): void;
   draftNote(draft: { value: string; version: number } | undefined, version: number): string | null;
   rebaseDrafts(drafts: Map<string, { value: string; version: number }>, matter: string, from: number, to: number): void;
-  settleDraft(drafts: Map<string, { value: string; version: number }>, key: string, sent: string, version: number): void;
+  settleDraft(drafts: Map<string, { value: string; version: number }>, key: string, sent: { draft: { value: string; version: number } | undefined; value: string }, result: string, version: number): void;
+  fromWords(from: { kind: string; account: string } | null, labels?: Map<string, string>, lane?: string): string;
+  SOURCE_WORDS: Record<string, string>;
   RETURN_PATH: string;
   RETURNED_LINES: Record<string, string>;
   accountLine(account: Record<string, unknown>, check?: Record<string, unknown>): { title: string; address: string; state: string; since: string; checked: string | null; tried: string | null; controls: string[] };
@@ -285,7 +287,14 @@ test('after Google\'s return, the address picks one line from a fixed set and ne
 test("a message's original is opened only at Gmail's own address for one message", () => {
   const real = 'https://mail.google.com/mail/?authuser=box123456%40harbour-joinery.example#all/opn0001';
   assert.equal(script.gmailOriginal(real), real);
-  assert.equal(script.gmailOriginal('https://mail.google.com:443/mail/?authuser=a%40b.example#all/A-b_9'), 'https://mail.google.com/mail/?authuser=a%40b.example#all/A-b_9');
+  // A spelling the install's connections never build is not opened, even one a browser reads as the same.
+  assert.equal(script.gmailOriginal('https://mail.google.com:443/mail/?authuser=a%40b.example#all/A-b_9'), null);
+  assert.equal(script.gmailOriginal('https://mail.google.com/mail/?authuser=a@b.example#all/A-b_9'), null);
+  assert.equal(script.gmailOriginal('HTTPS://MAIL.GOOGLE.COM/mail/?authuser=a%40b.example#all/A-b_9'), null);
+  // The account is a mailbox's mail address, by the shared account shape's rule.
+  for (const mailbox of ['not-a-mailbox', 'a%20b%40c.example', 'a%40b', '%40b.example', 'a%40%40b.example', `${'a'.repeat(250)}%40b.example`]) {
+    assert.equal(script.gmailOriginal(`https://mail.google.com/mail/?authuser=${mailbox}#all/opn0001`), null, mailbox);
+  }
   for (const address of [
     'http://mail.google.com/mail/?authuser=a%40b.example#all/opn0001',
     'https://mail.google.com.evil.example/mail/?authuser=a%40b.example#all/opn0001',
@@ -314,6 +323,32 @@ test("a message's original is opened only at Gmail's own address for one message
   ]) {
     assert.equal(script.gmailOriginal(address), null, String(address));
   }
+});
+
+test("a message's original is accepted exactly when it is an address the install's connections build: from any mailbox address and Gmail message ID they take, and never from one they refuse", async () => {
+  const { originalAddress } = await import('../../connections/src/google.ts');
+  const { isAccountAddress } = await import('../../../contracts/account.ts');
+  const mailboxes = ['office@harbour-joinery.example', 'box1@b.example', 'a.b+c@d.e.example', 'ünïcode@dömain.example', `${'a'.repeat(240)}@b.example`, 'not-a-mailbox', 'a@b', '@b.example', 'a@@b.example', 'a b@c.example', `${'a'.repeat(250)}@b.example`];
+  const ids = ['opn0001', '18c2f0a1b7d3e9f4', 'A-b_9', 'inbox', 'pm-work-0006', 'a'.repeat(200), 'a'.repeat(201), 'a/b', 'a b', 'a.b', ''];
+  let built = 0;
+  for (const mailbox of mailboxes) {
+    for (const id of ids) {
+      const address = originalAddress(mailbox, id);
+      const takes = isAccountAddress(mailbox) && /^[A-Za-z0-9_-]{1,200}$/.test(id);
+      assert.equal(address !== null, takes, `connections take ${mailbox} and ${id}`);
+      if (address !== null) {
+        built += 1;
+        assert.equal(script.gmailOriginal(address), address, `${mailbox} ${id}`);
+      } else {
+        // The same shape, made by hand from what connections refuse, is refused here too.
+        const url = new URL('https://mail.google.com/mail/');
+        url.searchParams.set('authuser', mailbox);
+        url.hash = `all/${id}`;
+        assert.equal(script.gmailOriginal(url.href), null, `${mailbox} ${id}`);
+      }
+    }
+  }
+  assert.ok(built > 20);
 });
 
 test("a message's Source opens only what gmailOriginal accepted, as a link, and never a window", async () => {
@@ -356,13 +391,46 @@ test('the client secret is typed into a hidden field, cleared once sent, and kep
   const keeper = source.slice(source.indexOf('function layoutStore('), source.indexOf('function screenIs('));
   assert.equal(source.replace(keeper, '').includes('localStorage'), false, 'localStorage outside the layout keeper');
   const submitConnect = /async function submitConnect[\s\S]*?\n}/.exec(source)?.[0] ?? '';
-  assert.match(submitConnect, /namedItem\('client_secret'\)\.value = ''/);
+  assert.match(submitConnect, /querySelector\('\[name="client_secret"\]'\)\.value = ''/);
   assert.equal(/location|hash|drafts/.test(submitConnect), false);
   // The set-up entered again for one mailbox: the same hidden field, cleared once sent.
   const setupForm = /function setupForm[\s\S]*?\n}/.exec(source)?.[0] ?? '';
   assert.match(setupForm, /name: 'client_secret', type: 'password', autocomplete: 'off'/);
   assert.match(setupForm, /secret\.value = ''/);
   assert.equal(/location|hash|drafts/.test(setupForm), false);
+});
+
+test("a message's Source says, in the screen's own words, what each answer of source_open means", () => {
+  assert.deepEqual(script.SOURCE_WORDS, {
+    gone: 'Source no longer available',
+    gone_now: 'Gmail no longer has this message. The matter keeps its summary, quote and history.',
+    not_gmail: "The install answered with an address that is not Gmail's. Nothing was opened.",
+    // source_open's unknown_message: no record of the message's source has that ID. It says nothing of the link.
+    unknown_message: 'The record of where this message came from could not be found.',
+  });
+});
+
+test('every request goes through one place, and that one place ends the session on every answer that no one is signed in or that this device signed out', async () => {
+  const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
+  const send = source.slice(source.indexOf('async function send(operation, input) {'), source.indexOf('async function call(operation, input = {}) {'));
+  // The only request the script makes, and it is in `send`.
+  assert.deepEqual(Array.from(source.matchAll(/\bfetch\(/g)).length, 1);
+  assert.ok(send.includes('await fetch(path, init);'));
+  // `call`, and through it `change`, every view and control, and Settings'
+  // and Mailboxes' forms all send through it.
+  assert.ok(source.includes('  return send(operation, sent);\n}'));
+  assert.ok(source.includes('const answer = await send(form.dataset.operation, input);'));
+  assert.ok(/async function startConnect\(input, output\) \{\s+const answer = await call\('account_connect_start', input\);/.test(source));
+  // It, and nothing else, ends the session on those two answers.
+  assert.ok(send.includes("if (answer?.result === 'not_signed_in') {\n    signInFirst();\n  } else if (answer?.result === 'signed_out') {\n    forgetSession();\n  }"));
+  for (const word of ["'not_signed_in'", "'signed_out'"]) {
+    assert.equal(source.split(word).length - 1, 1, `${word} is read in send only`);
+  }
+  assert.deepEqual(Array.from(source.matchAll(/\bsignInFirst\(\);/g)).length, 1, 'signInFirst is called from send only');
+  assert.deepEqual(Array.from(source.matchAll(/\bforgetSession\(\);/g)).length, 2, 'forgetSession is called from send and signInFirst only');
+  // What forgetting takes away includes the list of lanes made from an answer.
+  const forget = source.slice(source.indexOf('function forgetSession() {'), source.indexOf('function signInFirst() {'));
+  assert.ok(forget.includes("document.getElementById('lanes-in-use')?.remove();"));
 });
 
 test('nothing an operation returns is written into the page as HTML', async () => {
@@ -595,41 +663,82 @@ test('what the person is typing is kept across a redraw, and the control says wh
   // The one place a draft is dropped outright is Cancel.
   assert.equal(Array.from(source.matchAll(/view\.drafts\.delete\(/g)).length, 1);
   assert.ok(/cancel\.addEventListener\('click', \(\) => \{\s+view\.drafts\.delete\(key\);/.test(editable));
-  const save = source.slice(source.indexOf('async function save(field, value, typed)'), source.indexOf('async function setState('));
+  const save = source.slice(source.indexOf('async function save(field, value, sent)'), source.indexOf('async function setState('));
   assert.ok(/answer\.result === 'changed_since'\) \{\s+showNotice\('Someone changed this matter first\. What you typed is kept\.'\);/.test(save));
-  // Four changes the page makes itself: a save, a change of state on the
-  // matter's page, a choice in "more", and Done in the grid.
+  // Five changes the page makes itself: a save, a change of state on the
+  // matter's page, a choice in "more", Done in the grid, and Undo, which is
+  // made on the matter as the change it undoes left it.
   assert.equal(Array.from(source.matchAll(/rebaseDrafts\(view\.drafts, matter\.id, matter\.version, answer\.matter\.version\);/g)).length, 4);
+  assert.equal(Array.from(source.matchAll(/rebaseDrafts\(view\.drafts, matter\.id, answer\.matter\.version, back\.matter\.version\);/g)).length, 1);
 });
 
 test('a save that was made lets a draft go only when nothing more was typed while it was on its way', async () => {
   // The control stays open while a save is on its way. The person types more.
   const drafts = new Map<string, { value: string; version: number }>();
   script.keepDraft(drafts, 'm1:notes', 'Ring her', 3);
-  const sent = drafts.get('m1:notes')!.value;
+  const draft = drafts.get('m1:notes')!;
+  const sent = { draft, value: draft.value };
   script.keepDraft(drafts, 'm1:notes', 'Ring her before Friday', 3);
+  // A draft is one object from its first keystroke until it is let go.
+  assert.equal(drafts.get('m1:notes'), draft);
   // The save of "Ring her" comes back, made, as version 4. What was typed
   // since is kept, and counts as begun on the version the save made, so the
   // control does not say the matter changed elsewhere.
-  script.settleDraft(drafts, 'm1:notes', sent, 4);
+  script.settleDraft(drafts, 'm1:notes', sent, 'changed', 4);
   assert.deepEqual(drafts.get('m1:notes'), { value: 'Ring her before Friday', version: 4 });
   assert.equal(script.draftNote(drafts.get('m1:notes'), 4), null);
   // Saved again with nothing typed since: now it is let go.
-  script.settleDraft(drafts, 'm1:notes', 'Ring her before Friday', 5);
+  script.settleDraft(drafts, 'm1:notes', { draft, value: 'Ring her before Friday' }, 'changed', 5);
   assert.equal(drafts.has('m1:notes'), false);
   // A save with no draft at all changes nothing.
-  script.settleDraft(drafts, 'm1:notes', 'anything', 6);
+  script.settleDraft(drafts, 'm1:notes', { draft: undefined, value: 'anything' }, 'changed', 6);
   assert.equal(drafts.size, 0);
 
-  // The page's own code: a save that was made settles the draft against what
-  // the control held when the save was sent, and each field hands that over.
+  // The page's own code: a save settles the very draft it was sent from,
+  // against what that draft held when the save was sent, and each field
+  // hands that over.
   const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
-  const save = source.slice(source.indexOf('async function save(field, value, typed)'), source.indexOf('async function setState('));
-  assert.ok(/\} else \{\s+settleDraft\(view\.drafts, draftKey\(field\), typed, answer\.matter\.version\);/.test(save));
+  const save = source.slice(source.indexOf('async function save(field, value, sent)'), source.indexOf('async function setState('));
+  assert.ok(save.includes('settleDraft(view.drafts, draftKey(field), sent, answer.result, answer.matter.version);'));
   assert.equal(save.includes('view.drafts.delete'), false);
-  assert.equal(Array.from(source.matchAll(/save: \(value\) => save\('(title|kind|lane|due|notes)', [^)]*\)?, value\),/g)).length, 5);
+  assert.equal(Array.from(source.matchAll(/save: \(value, sent\) => save\('(title|kind|lane|due|notes)', [^)]*\)?, sent\),/g)).length, 5);
   const editable = source.slice(source.indexOf('function editable('), source.indexOf('async function renderMatter('));
-  assert.ok(/keepDraft\(view\.drafts, key, field\.value, version\);\s+void save\(field\.value\);/.test(editable));
+  assert.ok(/keepDraft\(view\.drafts, key, field\.value, version\);\s+void save\(field\.value, \{ draft: view\.drafts\.get\(key\), value: field\.value \}\);/.test(editable));
+});
+
+test('a late save settles only the draft it was sent from: a draft begun afresh is left, and a save that changed nothing moves no draft on', () => {
+  // A save is on its way. The person cancels, opens the field again and
+  // types the very same words: that is a new draft, and the save's answer
+  // leaves it.
+  const drafts = new Map<string, { value: string; version: number }>();
+  script.keepDraft(drafts, 'm1:title', 'Pay the yard', 3);
+  const first = { draft: drafts.get('m1:title'), value: 'Pay the yard' };
+  drafts.delete('m1:title');
+  script.keepDraft(drafts, 'm1:title', 'Pay the yard', 3);
+  const again = drafts.get('m1:title')!;
+  script.settleDraft(drafts, 'm1:title', first, 'changed', 4);
+  assert.equal(drafts.get('m1:title'), again, 'the draft begun afresh is kept');
+  assert.deepEqual(again, { value: 'Pay the yard', version: 3 });
+  // With other words typed afresh, the same.
+  script.keepDraft(drafts, 'm1:title', 'Pay the yard today', 3);
+  script.settleDraft(drafts, 'm1:title', first, 'changed', 4);
+  assert.deepEqual(drafts.get('m1:title'), { value: 'Pay the yard today', version: 3 });
+
+  // A draft begun on version 2, sent from a page drawn at version 3 with the
+  // value the matter already has, and more typed while the save was on its
+  // way. The save changed nothing: the draft is not moved on, so its control
+  // still says the matter changed while the person was typing.
+  const stale = new Map<string, { value: string; version: number }>();
+  script.keepDraft(stale, 'm2:title', 'Brannock Stone invoice 318', 2);
+  const sent = { draft: stale.get('m2:title'), value: 'Brannock Stone invoice 318' };
+  script.keepDraft(stale, 'm2:title', 'Brannock Stone invoice 318, paid', 3);
+  script.settleDraft(stale, 'm2:title', sent, 'already_so', 3);
+  assert.deepEqual(stale.get('m2:title'), { value: 'Brannock Stone invoice 318, paid', version: 2 });
+  assert.equal(script.draftNote(stale.get('m2:title'), 3), 'This matter changed while you were typing. What you typed is kept.');
+  // With nothing more typed, the draft holds what the matter already has: it is let go.
+  script.keepDraft(stale, 'm2:title', 'Brannock Stone invoice 318', 3);
+  script.settleDraft(stale, 'm2:title', sent, 'already_so', 3);
+  assert.equal(stale.has('m2:title'), false);
 });
 
 test('a control with no note holds no stray text', async () => {

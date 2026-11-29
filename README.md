@@ -5,7 +5,7 @@ Diligent is an app that gathers what needs a person from their mail, texts and c
 > [!WARNING]
 > Early. Runs with made-up data only. Not ready for real mail.
 
-![The Brief on a phone, filled with made-up matters, one two-line row each. Under Money are a lumber invoice, a water bill, two deposits, a stone invoice and an energy bill, each with how long it has waited, who it is with, its lane and where it came from under its title, and its next step at the right. Above them are when each mailbox was last checked, how fresh the sorting is, and a filter.](.github/brief-phone.png)
+![The Brief on a phone, filled with made-up matters, one two-line row each. Under Money are a lumber invoice, a water bill, two deposits, a stone invoice and an energy bill, each with how long it has waited and its lane under its title, and who it is with and where it came from where those are known, and its next step at the right. Above them are when each mailbox was last checked, how fresh the sorting is, and a filter.](.github/brief-phone.png)
 
 ## Works today
 

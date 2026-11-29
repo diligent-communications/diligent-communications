@@ -5,6 +5,7 @@ import { isUtcTime } from '../../../contracts/record-fields.ts';
 import { whoOf } from '../../../contracts/who.ts';
 import type { Who } from '../../../contracts/who.ts';
 import type { BriefLine, BriefLinePerson } from '../../../contracts/brief-line.ts';
+import type { Link } from '../../../contracts/link.ts';
 import { linkById, linkHistory, linksInForceOf, linksOfMatter, moveWrites, newLinkId } from '../../links/src/links.ts';
 import { peopleByIds } from '../../people/src/people.ts';
 import { originOf } from '../../sources/src/origin.ts';
@@ -192,16 +193,23 @@ async function briefLines(store: Store, shown: readonly { id: string; since: str
   const persons = links.filter((link) => link.kind === 'person');
   const [origins, people] = await Promise.all([originOf(store, messages.map((link) => link.message!)), peopleByIds(store, persons.map((link) => link.person!))]);
   const names = new Map(people.map((person) => [person.id, person.name]));
+  // Each matter's links, read once, in the order links gave them: oldest first.
+  const byMatter = new Map<string, { messages: Link[]; persons: Link[] }>();
+  for (const link of links) {
+    const own = byMatter.get(link.matter) ?? { messages: [], persons: [] };
+    (link.kind === 'message' ? own.messages : own.persons).push(link);
+    byMatter.set(link.matter, own);
+  }
   const lines: Record<string, BriefLine> = {};
   for (const { id, since } of shown) {
+    const own = byMatter.get(id) ?? { messages: [], persons: [] };
     // Newest first, by when the message happened.
-    const newest = messages
-      .filter((link) => link.matter === id && origins.has(link.message!))
+    const newest = own.messages
+      .filter((link) => origins.has(link.message!))
       .sort((a, b) => (a.sent_at! < b.sent_at! ? 1 : a.sent_at! > b.sent_at! ? -1 : 0))[0];
-    const own = persons.filter((link) => link.matter === id);
-    const first = [...own.filter((link) => link.state === 'active'), ...own.filter((link) => link.state === 'proposed')].find((link) => names.has(link.person!));
+    const first = [...own.persons.filter((link) => link.state === 'active'), ...own.persons.filter((link) => link.state === 'proposed')].find((link) => names.has(link.person!));
     const person: BriefLinePerson | null =
-      first === undefined ? null : { id: first.person!, name: names.get(first.person!)!, state: first.state === 'active' ? 'active' : 'proposed', more: own.length - 1 };
+      first === undefined ? null : { id: first.person!, name: names.get(first.person!)!, state: first.state === 'active' ? 'active' : 'proposed', more: own.persons.length - 1 };
     lines[id] = { since, from: newest === undefined ? null : origins.get(newest.message!)!, person };
   }
   return lines;
