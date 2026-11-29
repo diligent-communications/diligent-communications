@@ -579,6 +579,42 @@ test('a look back cut off between calls while the list changes, a message alread
   assert.deepEqual(survivors.filter((id) => !noticed.has(id)), [], 'every message still there was noticed');
 });
 
+test('a slice in which something new was found is listed again before it is done, so a message the list moved while it was read is still found', async () => {
+  const sub = newSub();
+  const box = it.gmail.mailbox(sub);
+  const now = Date.now();
+  // 499 messages this install already has, the newest new one before them,
+  // and one new one after them: 501 in the newest slice, two pages.
+  const known = Array.from({ length: 499 }, (_, at) => `knw${String(at).padStart(4, '0')}`);
+  box.addTogether(known.map((id, at) => ({ id, at: now - 120_000 - at * 60_000 })));
+  box.add({ id: 'newest01', at: now - 60_000 });
+  box.add({ id: 'moved001', at: now - 120_000 - 600 * 60_000 });
+  const account = await it.connect(sub);
+  for (const id of known) {
+    await it.database
+      .prepare("INSERT INTO sources_messages (id, kind, account, provider_id, thread, happened_at, noticed_at, hints, reachable) VALUES (?, 'mail', ?, ?, NULL, ?, ?, '[]', 'yes')")
+      .bind(`k${id}`.replace(/[^a-z0-9]/g, '0').slice(0, 16).padEnd(16, '0'), account, id, new Date(now).toISOString(), new Date(now).toISOString())
+      .run();
+  }
+  // While the first listing reads its second page, one message it already
+  // listed is deleted: the oldest one moves up into the first page, which was
+  // read already, and the second page is empty.
+  let moved = false;
+  it.gmailBehaves((_, url) => {
+    if (!moved && url.searchParams.has('pageToken')) {
+      moved = true;
+      box.remove(known[0]!);
+    }
+    return 'answer';
+  });
+  await checkToTheEnd(account);
+  it.gmailBehaves(() => 'answer');
+  assert.equal(moved, true);
+  const noticed = (await messagesOf(account)).map((message) => message.provider_id);
+  assert.ok(noticed.includes('newest01'));
+  assert.ok(noticed.includes('moved001'), 'the message the list moved was found when the slice was listed again');
+});
+
 test('a mailbox that needs sign-in takes no turn: over a few calls every connected mailbox is checked, and every one that needs sign-in says so each time', async () => {
   const shared = it;
   it = await mailSetUp();
