@@ -426,12 +426,12 @@ export async function openPage(options: { html: string; script: URL; hash: strin
   // Everything a caller hands a timer is handed on: other code in this
   // process sets timers too, with more than a handler and a delay.
   globalThis.setTimeout = ((...all: unknown[]) => {
-    const timer = (realSetTimeout as (...given: unknown[]) => ReturnType<typeof setTimeout>)(...all);
+    const timer = (realSetTimeout as unknown as (...given: unknown[]) => ReturnType<typeof setTimeout>)(...all);
     if ((new Error().stack ?? '').includes(scriptPath)) {
       timers.push(timer);
     }
     return timer;
-  }) as typeof setTimeout;
+  }) as unknown as typeof setTimeout;
   process.on('unhandledRejection', onRejection);
 
   async function until(check: () => boolean, what: string): Promise<void> {
