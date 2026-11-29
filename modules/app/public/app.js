@@ -152,7 +152,10 @@ const RUN_ENDS = { finished: 'finished', stopped: 'was stopped', timed_out: 'tim
 // returned. They say how fresh the Brief is and never round it up: an account
 // that was never completely sorted says so, and a status that could not be
 // loaded says that, never nothing. `agents` are the agents' names, or null.
-export function freshnessLines(status, agents) {
+// `labels` names a mailbox by its ID; an account with no label is shown by
+// its ID, with a capital.
+export function freshnessLines(status, agents, labels = new Map()) {
+  const nameOf = (account) => labels.get(account) ?? laneName(account);
   if (status.result !== 'status') {
     return [{ kind: 'unknown', text: 'How fresh the Brief is could not be loaded.' }];
   }
@@ -174,7 +177,7 @@ export function freshnessLines(status, agents) {
     lines.push({ kind: 'sorted', text: words.charAt(0).toUpperCase() + words.slice(1) });
   } else {
     for (const account of status.accounts) {
-      lines.push({ kind: 'sorted', text: `${laneName(account.account)}: ${sorted(account)}` });
+      lines.push({ kind: 'sorted', text: `${nameOf(account.account)}: ${sorted(account)}` });
     }
   }
   // How many messages are still to sort, and how many are held, each by
@@ -182,7 +185,7 @@ export function freshnessLines(status, agents) {
   // is a state the person gives a matter, and is the chip above.
   const byAccount = (label, field) => {
     const total = status.accounts.reduce((sum, account) => sum + account[field], 0);
-    const where = status.accounts.filter((account) => account[field] > 0).map((account) => `${laneName(account.account)} ${account[field]}`);
+    const where = status.accounts.filter((account) => account[field] > 0).map((account) => `${nameOf(account.account)} ${account[field]}`);
     return total === 0 ? `${label} 0` : `${label} ${total}: ${where.join(', ')}`;
   };
   const held = status.accounts.reduce((sum, account) => sum + account.held, 0);
@@ -192,7 +195,7 @@ export function freshnessLines(status, agents) {
     // A last attempt that left something unsorted is said, so a low count
     // never looks like a finished sort.
     if (attempt !== null && !attempt.complete && account.waiting > 0) {
-      lines.push({ kind: 'attempt', text: `${laneName(account.account)}: the last sort ${RUN_ENDS[attempt.ended]} ${whenName(attempt.at)} and left mail to sort` });
+      lines.push({ kind: 'attempt', text: `${nameOf(account.account)}: the last sort ${RUN_ENDS[attempt.ended]} ${whenName(attempt.at)} and left mail to sort` });
     }
   }
   if (status.run !== null) {
@@ -621,7 +624,7 @@ async function renderFreshness() {
   const mailboxes = listed.result === 'listed' ? listed.accounts : null;
   box.replaceChildren(
     ...mailLines(status, mailboxes).map((line) => el('p', { class: `fresh fresh-${line.kind}` }, el('span', { text: line.text }))),
-    ...freshnessLines(status, view.agents).map((line) => {
+    ...freshnessLines(status, view.agents, new Map((mailboxes ?? []).map((mailbox) => [mailbox.id, mailbox.label]))).map((line) => {
       const row = el('p', { class: `fresh fresh-${line.kind}` }, el('span', { text: line.text }));
       if (line.kind === 'counts') {
         row.append(el('span', { class: 'fresh-dot', 'aria-hidden': 'true', text: '\u00b7' }), line.held === 0 ? el('span', { text: line.heldText }) : el('a', { class: 'fresh-link', href: '#/held', text: line.heldText }));

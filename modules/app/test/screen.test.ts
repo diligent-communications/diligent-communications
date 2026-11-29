@@ -31,7 +31,7 @@ type ScreenScript = {
   emptyLine(lane: string, waiting: boolean): string;
   personName(found: Record<string, unknown>): string;
   whoName(who: string, agents: Map<string, string> | null): string;
-  freshnessLines(status: Record<string, unknown>, agents: Map<string, string> | null): { kind: string; text: string; held?: number; heldText?: string; run?: string }[];
+  freshnessLines(status: Record<string, unknown>, agents: Map<string, string> | null, labels?: Map<string, string>): { kind: string; text: string; held?: number; heldText?: string; run?: string }[];
   heldLine(message: Record<string, unknown>, agents: Map<string, string> | null): { title: string; reason: string; by: string };
   keepDraft(drafts: Map<string, { value: string; version: number }>, key: string, value: string, version: number): void;
   draftNote(draft: { value: string; version: number } | undefined, version: number): string | null;
@@ -409,6 +409,9 @@ test('the freshness lines say how fresh each account is, count to sort and held 
   assert.deepEqual([counted[1]!.text, counted[1]!.held, counted[1]!.heldText], ['To sort 3: Home 1, Work 2', 3, 'Held 3: Home 2, Work 1']);
   const oneSide = lines([account('home', { held: 1 }), account('work', { waiting: 2 })]);
   assert.deepEqual([oneSide[1]!.text, oneSide[1]!.heldText], ['To sort 2: Work 2', 'Held 1: Home 1']);
+  // A mailbox with a label is named by it; one without, by its ID.
+  const named = script.freshnessLines({ result: 'status', accounts: [account('a1b2', { waiting: 1 }), account('c3d4', { waiting: 2, last_complete_sort: null })], run: null }, agents, new Map([['a1b2', 'Shop mail']]));
+  assert.deepEqual(named.map((line) => line.text.replace(/sort .+\)$/, 'sort')), ['Shop mail: last complete sort', 'C3d4: never completely sorted', 'To sort 3: Shop mail 1, C3d4 2']);
   assert.equal(fresh.concat(counted, oneSide).some((line) => /Waiting/.test(`${line.text} ${line.heldText ?? ''}`)), false);
 
   // Accounts that differ each get a line, and one never completely sorted says so.
