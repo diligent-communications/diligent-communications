@@ -35,6 +35,12 @@ const TO_FINISH = 3;
 // nothing more, in milliseconds.
 export const CLAIM_MS = 5 * 60_000;
 export const SEND_FOR_MS = 4 * 60_000;
+// The database's own time, written the one way a time sorts as text. A
+// claim's expiry is written and judged by it alone, so a claim never rests on
+// a time the Worker read before its statement reached the database, nor on two
+// clocks agreeing.
+const DATABASE_NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+const CLAIM_RUNS_OUT = `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+${CLAIM_MS / 1000} seconds')`;
 // A look back reaches `mail_look_back_days` days back from when it starts,
 // and this far ahead of it, in milliseconds.
 const DAY_MS = 86_400_000;
@@ -199,11 +205,11 @@ async function checkOne(plain: Store, connections: Connections, account: string,
   const claim = newMessageId();
   const claimedAt = Date.now();
   const [row] = await store.landOne<CheckRow>({
-    sql: `INSERT INTO sources_mail_checks (account, claim, claim_until, turn_at) VALUES (?, ?, ?, ?)
+    sql: `INSERT INTO sources_mail_checks (account, claim, claim_until, turn_at) VALUES (?, ?, ${CLAIM_RUNS_OUT}, ?)
       ON CONFLICT (account) DO UPDATE SET claim = excluded.claim, claim_until = excluded.claim_until, turn_at = excluded.turn_at
-      WHERE sources_mail_checks.claim IS NULL OR sources_mail_checks.claim_until <= ?
+      WHERE sources_mail_checks.claim IS NULL OR sources_mail_checks.claim_until <= ${DATABASE_NOW}
       RETURNING ${COLUMNS}`,
-    values: [account, claim, new Date(claimedAt + CLAIM_MS).toISOString(), new Date(claimedAt).toISOString(), new Date(claimedAt).toISOString()],
+    values: [account, claim, new Date(claimedAt).toISOString()],
   });
   if (row === undefined) {
     return entry(account, 'already_checking');
@@ -572,10 +578,13 @@ function stopOf(answer: { kind: string; wait_seconds?: number | null }): Stopped
 
 // One landing for one account's check in this call: the messages it noticed,
 // its progress, its try, and the claim let go. It lands only while this check
-// still holds its claim, and that claim has not run out at the moment of
-// landing, and the mailbox is still at the version the renewal read, or that
-// the renewal's own write left, so a result from before a sign-in again or a
-// disconnect is never kept, nor one from a check that outlived its claim.
+// still holds its claim, and that claim has not run out by the database's own
+// time when the landing's first statement runs there, which D1 runs as one
+// transaction, statement after statement, so nothing else can change the row
+// between that guard and the landing's last statement; and the mailbox is
+// still at the version the renewal read, or that the renewal's own write left.
+// So a result from before a sign-in again or a disconnect is never kept, nor
+// one from a check that outlived its claim, however late its landing arrives.
 // What completed before a failure stands: "mail last checked" is the time
 // the later pass reached its end, and the try is recorded at least a
 // millisecond after it, so a try that failed afterwards is the newer of the
@@ -585,7 +594,7 @@ async function land(store: Store, connections: Connections, account: string, cla
   const at = new Date(completed === null ? Date.now() : Math.max(Date.now(), completed + 1));
   const result: EntryResult = stop === null ? 'checked' : stop.result;
   const complete = progress.complete && completed !== null;
-  const writes: Write[] = [stillTrue('SELECT 1 FROM sources_mail_checks WHERE account = ? AND claim = ? AND claim_until > ?', [account, claim, at.toISOString()]), guard];
+  const writes: Write[] = [stillTrue(`SELECT 1 FROM sources_mail_checks WHERE account = ? AND claim = ? AND claim_until > ${DATABASE_NOW}`, [account, claim]), guard];
   for (const message of progress.noticed) {
     writes.push(
       noticeWrite({
@@ -614,7 +623,7 @@ async function land(store: Store, connections: Connections, account: string, cla
       checked_by = CASE WHEN ? = 1 THEN ? ELSE checked_by END,
       tried_at = MAX(COALESCE(tried_at, ''), ?), tried = ?, tried_complete = ?, tried_by = ?,
       claim = NULL, claim_until = NULL
-      WHERE account = ? AND claim = ? AND claim_until > ?`,
+      WHERE account = ? AND claim = ?`,
     values: [
       progress.bookmark,
       progress.history_end,
@@ -639,7 +648,6 @@ async function land(store: Store, connections: Connections, account: string, cla
       by,
       account,
       claim,
-      at.toISOString(),
     ],
   });
   if ((await store.land(writes)) === 'landed') {

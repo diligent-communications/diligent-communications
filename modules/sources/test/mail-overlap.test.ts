@@ -11,7 +11,7 @@ import { isSourceMessage } from '../../../contracts/source-message.ts';
 import type { SourceMessage } from '../../../contracts/source-message.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import { REPOSITORY } from '../../host/test/helpers/local-install.ts';
-import { scheduledMailCheck } from '../src/mail-check.ts';
+import { checkMail, scheduledMailCheck } from '../src/mail-check.ts';
 import { hoursAgo, mailSetUp, newSub, reader, sorter, you } from './helpers/mail-install.ts';
 import type { MailSetup } from './helpers/mail-install.ts';
 
@@ -97,6 +97,38 @@ test('a check that outlives its claim lands nothing, even when no other check ha
   assert.deepEqual([after!.bookmark, after!.tried, after!.tried_at, after!.checked_at], [before!.bookmark, before!.tried, before!.tried_at, before!.checked_at], 'neither the bookmark nor the try moved');
   assert.equal(after!.claim, null, 'its claim was let go');
   // The next check takes the account and notices the mail.
+  assert.deepEqual((await check(account)).map((one) => [one.result, one.noticed]), [['checked', 1]]);
+});
+
+test('a check whose landing reaches the database after its claim ran out lands nothing: the time is the database\'s own, not one read before the landing was sent', async () => {
+  const sub = newSub();
+  it.gmail.mailbox(sub).add({ id: 'late0001', at: hoursAgo(2) });
+  const account = await it.connect(sub);
+  const rowOf = async () => (await it.database.prepare('SELECT bookmark, tried, tried_at, checked_at, claim FROM sources_mail_checks WHERE account = ?').bind(account).all<Record<string, unknown>>()).results[0];
+  // The landing is made, every time in it read, and then held on its way to
+  // the database. While it is held, the claim's last moment comes and goes:
+  // set a quarter of a second ahead, and the landing sent a second later.
+  let held = false;
+  const slow: typeof it.store = {
+    rows: (sql, ...values) => it.store.rows(sql, ...values),
+    landOne: (write) => it.store.landOne(write),
+    async land(writes) {
+      if (!held && writes.some((write) => write.sql.includes('UPDATE sources_mail_checks SET bookmark'))) {
+        held = true;
+        await it.database.prepare('UPDATE sources_mail_checks SET claim_until = ? WHERE account = ?').bind(new Date(Date.now() + 250).toISOString(), account).run();
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+      }
+      return it.store.land(writes);
+    },
+  };
+  const before = await rowOf();
+  const checked = (await checkMail(slow, it.connections, { account, by: 'you' })) as { result: string; noticed: number }[];
+  assert.equal(held, true);
+  assert.deepEqual([checked[0]!.result, checked[0]!.noticed], ['later', 0]);
+  assert.equal((await messagesOf(account)).length, 0, 'nothing it found landed');
+  const after = await rowOf();
+  assert.deepEqual([after?.bookmark ?? null, after?.tried ?? null, after?.checked_at ?? null], [before?.bookmark ?? null, before?.tried ?? null, before?.checked_at ?? null]);
+  assert.equal(after!.claim, null, 'its claim was let go');
   assert.deepEqual((await check(account)).map((one) => [one.result, one.noticed]), [['checked', 1]]);
 });
 
