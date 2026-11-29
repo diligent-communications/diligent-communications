@@ -7,6 +7,16 @@
   "main": "modules/host/src/worker.ts",
   "compatibility_date": "2026-11-27",
   "send_metrics": false,
+  // On Cloudflare, Workers Logs keep an invocation log of each request, with
+  // its full address, for 3 days on the free plan and 7 on the paid one.
+  // Google's return carries its code and one-time value in its address, so
+  // invocation logs are off. The program itself logs nothing.
+  "observability": {
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false
+    }
+  },
   "assets": {
     "directory": "modules/app/public"
   },

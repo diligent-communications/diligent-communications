@@ -12,15 +12,22 @@ export const TOKEN_ADDRESS = 'https://oauth2.googleapis.com/token';
 // The most of Google's answer that is read. Anything longer is not read on.
 export const ANSWER_LIMIT = 16_384;
 
+// How long one request to Google's token address may take, its answer
+// included, in milliseconds (a proposal). After that it is not reachable.
+export const TOKEN_WAIT_MS = 10_000;
+
 // What one request to Google's token address came to. `answered` holds the
 // fields of Google's answer, which the caller reads only for what it needs.
-// `rejected` is Google's own refusal of the sign-in or of the set-up.
-// `not_reachable` is everything else: no answer, an answer that could not be
-// read, or a failure on Google's side. `refused_address` is a request that was
-// not sent, or an answer that asked to be sent elsewhere.
+// `rejected` is Google's refusal of the sign-in or the code itself
+// (`invalid_grant`). `setup_refused` is Google's refusal of the person's Google
+// set-up (`invalid_client`, `unauthorized_client`), which says nothing of the
+// sign-in. `not_reachable` is everything else: no answer in time, an answer
+// that could not be read, or a failure on Google's side. `refused_address` is
+// a request that was not sent, or an answer that asked to be sent elsewhere.
 export type TokenAnswer =
   | { kind: 'answered'; fields: Record<string, unknown> }
   | { kind: 'rejected' }
+  | { kind: 'setup_refused' }
   | { kind: 'not_reachable' }
   | { kind: 'refused_address' };
 
@@ -32,9 +39,12 @@ export type Google = {
   token(form: Readonly<Record<string, string>>): Promise<TokenAnswer>;
 };
 
-// The errors with which Google refuses a sign-in or a set-up, as its OAuth
-// pages name them. Any other failure changes nothing.
-const REJECTIONS = new Set(['invalid_grant', 'invalid_client', 'unauthorized_client']);
+// The fields of a good answer that the callers use. No other is handed on.
+const USED_FIELDS = ['access_token', 'token_type', 'expires_in', 'refresh_token', 'id_token', 'scope'] as const;
+
+// The errors with which Google refuses a set-up, as the OAuth rules name them.
+// `invalid_grant` alone refuses the sign-in. Any other failure changes nothing.
+const SETUP_REFUSALS = new Set(['invalid_client', 'unauthorized_client']);
 
 // The address as a URL, only when it is exactly one of `allowed`: HTTPS, no
 // user name or password, no port, and no query beyond what is added later.
@@ -53,12 +63,14 @@ export function onGoogle(address: string, allowed: readonly string[]): URL | nul
 
 export type Send = (request: Request) => Promise<Response>;
 
-// Reads an answer's body up to the limit and no further, or null.
-async function readCapped(response: Response, limit: number): Promise<string | null> {
+// Reads an answer's body up to the limit and no further, or null. When the
+// wait runs out, the read stops.
+async function readCapped(response: Response, limit: number, signal: AbortSignal): Promise<string | null> {
   if (response.body === null) {
     return '';
   }
   const reader = response.body.getReader();
+  signal.addEventListener('abort', () => void reader.cancel().catch(() => undefined), { once: true });
   const decoder = new TextDecoder();
   let received = 0;
   let text = '';
@@ -82,8 +94,9 @@ function isFields(value: unknown): value is Record<string, unknown> {
 
 // Google, as a real install reaches it. `send` is how a request is sent. It has
 // no default: only the real entry file hands it the runtime's own fetch, and a
-// test hands it a function that records and never sends.
-export function googleSignIn(send: Send): Google {
+// test hands it a function that records and never sends. `waitMs` is how long
+// one request may take; a test may give a shorter wait.
+export function googleSignIn(send: Send, waitMs: number = TOKEN_WAIT_MS): Google {
   return {
     signInPage(values) {
       const page = onGoogle(SIGN_IN_PAGE, [SIGN_IN_PAGE]);
@@ -98,17 +111,23 @@ export function googleSignIn(send: Send): Google {
       if (address === null) {
         return { kind: 'refused_address' };
       }
+      // The request and the reading of its answer stop when the wait runs out.
+      const signal = AbortSignal.timeout(waitMs);
       let response: Response;
       try {
-        response = await send(
-          new Request(address.href, {
-            method: 'POST',
-            headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-            body: new URLSearchParams(form).toString(),
-            // A redirect is never followed, so nothing is sent to another address.
-            redirect: 'manual',
-          }),
-        );
+        response = await Promise.race([
+          send(
+            new Request(address.href, {
+              method: 'POST',
+              headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+              body: new URLSearchParams(form).toString(),
+              // A redirect is never followed, so nothing is sent to another address.
+              redirect: 'manual',
+              signal,
+            }),
+          ),
+          new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true })),
+        ]);
       } catch {
         return { kind: 'not_reachable' };
       }
@@ -116,7 +135,7 @@ export function googleSignIn(send: Send): Google {
         await response.body?.cancel().catch(() => undefined);
         return { kind: 'refused_address' };
       }
-      const text = await readCapped(response, ANSWER_LIMIT).catch(() => null);
+      const text = await readCapped(response, ANSWER_LIMIT, signal).catch(() => null);
       let fields: unknown = null;
       try {
         fields = text === null ? null : JSON.parse(text);
@@ -127,10 +146,21 @@ export function googleSignIn(send: Send): Google {
         return { kind: 'not_reachable' };
       }
       if (response.status === 200) {
-        return { kind: 'answered', fields };
+        // Only the fields the callers use are handed on, so no other words of
+        // Google's go anywhere.
+        const used: Record<string, unknown> = {};
+        for (const name of USED_FIELDS) {
+          if (Object.hasOwn(fields, name)) {
+            used[name] = fields[name];
+          }
+        }
+        return { kind: 'answered', fields: used };
       }
-      if ((response.status === 400 || response.status === 401) && typeof fields.error === 'string' && REJECTIONS.has(fields.error)) {
+      if ((response.status === 400 || response.status === 401) && fields.error === 'invalid_grant') {
         return { kind: 'rejected' };
+      }
+      if ((response.status === 400 || response.status === 401) && typeof fields.error === 'string' && SETUP_REFUSALS.has(fields.error)) {
+        return { kind: 'setup_refused' };
       }
       return { kind: 'not_reachable' };
     },

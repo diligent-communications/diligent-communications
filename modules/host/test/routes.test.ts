@@ -5,7 +5,8 @@ import { after, before, test } from 'node:test';
 import { isAnswer } from '../../../contracts/operation.ts';
 import { AGENT_CONNECTION_PATH } from '../../mcp/src/address.ts';
 import { OPERATION_PATH, SESSION_COOKIE } from '../src/addresses.ts';
-import { REPOSITORY, madeUp, startInstall } from './helpers/local-install.ts';
+import { readdirSync } from 'node:fs';
+import { REPOSITORY, installSettings, madeUp, startInstall, testFolder } from './helpers/local-install.ts';
 import type { Install } from './helpers/local-install.ts';
 import { agentConnection, newerCall, post, screen } from './helpers/ways.ts';
 
@@ -80,11 +81,34 @@ test('the database is the only thing the program is bound to, besides its two se
   // Read from the settings file as written. Comments are whole lines there.
   const text = await readFile(path.join(REPOSITORY, 'wrangler.jsonc'), 'utf8');
   const settings = JSON.parse(text.split('\n').filter((line) => !line.trim().startsWith('//')).join('\n')) as Record<string, unknown>;
-  assert.deepEqual(Object.keys(settings).sort(), ['$schema', 'assets', 'compatibility_date', 'd1_databases', 'main', 'name', 'secrets', 'send_metrics']);
+  assert.deepEqual(Object.keys(settings).sort(), ['$schema', 'assets', 'compatibility_date', 'd1_databases', 'main', 'name', 'observability', 'secrets', 'send_metrics']);
+  // On Cloudflare no invocation log keeps a request's address.
+  assert.deepEqual(settings.observability, { logs: { enabled: true, invocation_logs: false } });
   assert.deepEqual(settings.d1_databases, [{ binding: 'DB', database_name: 'diligent' }]);
   assert.deepEqual(settings.secrets, { required: ['SETUP_CODE', 'SIGN_IN_KEY'] });
   assert.deepEqual(settings.assets, { directory: 'modules/app/public' });
   assert.equal(settings.send_metrics, false);
+});
+
+test('a test install is handed its secrets by the test alone, and reads no secrets file of the checkout', async () => {
+  // What the helper hands the runtime: the settings rooted in an empty folder
+  // the test made, with no list of secrets to look for, and the values given.
+  const handed = installSettings('modules/host/src/worker.ts', { SETUP_CODE: 'a-made-up-code' });
+  assert.equal(path.dirname(handed.root), testFolder);
+  assert.deepEqual(readdirSync(handed.root), []);
+  const config = handed.workers[0].config;
+  assert.equal('secrets' in config, false);
+  assert.deepEqual(config.vars, { SETUP_CODE: 'a-made-up-code' });
+  assert.equal(config.main, path.join(REPOSITORY, 'modules', 'host', 'src', 'worker.ts'));
+  // The install started from the real entry is bound to the database and the
+  // set-up code the test gave, and to no key.
+  assert.deepEqual((await install.bindingNames()).filter((name) => name !== 'ASSETS'), ['DB', 'SETUP_CODE']);
+  const pretend = await startInstall({ pretendGoogle: true });
+  try {
+    assert.deepEqual((await pretend.bindingNames()).filter((name) => name !== 'ASSETS'), ['DB', 'SETUP_CODE', 'SIGN_IN_KEY']);
+  } finally {
+    await pretend.close();
+  }
 });
 
 test('the binding types file matches the settings file', async () => {

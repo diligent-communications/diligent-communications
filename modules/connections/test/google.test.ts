@@ -4,7 +4,11 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
-import { ANSWER_LIMIT, SIGN_IN_PAGE, TOKEN_ADDRESS, googleSignIn, onGoogle } from '../src/google.ts';
+import { SIGN_IN_PAGE, TOKEN_ADDRESS, googleSignIn, onGoogle } from '../src/google.ts';
+
+// The limit on what is read of an answer, written out here rather than taken
+// from the code under test.
+const SIXTEEN_KB = 16_384;
 import type { Send } from '../src/google.ts';
 
 const REPOSITORY = path.resolve(import.meta.dirname, '../../..');
@@ -68,14 +72,16 @@ test("Google's answers come to one of four names, and none carries Google's own 
   const cases: [Response | 'throws', string][] = [
     [json(200, { access_token: 'a', error_description: words }), 'answered'],
     [json(400, { error: 'invalid_grant', error_description: words }), 'rejected'],
-    [json(401, { error: 'invalid_client', error_description: words }), 'rejected'],
-    [json(400, { error: 'unauthorized_client' }), 'rejected'],
+    // A refused set-up is not a refused sign-in.
+    [json(401, { error: 'invalid_client', error_description: words }), 'setup_refused'],
+    [json(400, { error: 'unauthorized_client' }), 'setup_refused'],
     // Anything that is not a definite refusal changes nothing.
     [json(400, { error: 'invalid_request', error_description: words }), 'not_reachable'],
     [json(429, { error: 'rate_limit_exceeded' }), 'not_reachable'],
     [json(500, { error: 'internal_failure', error_description: words }), 'not_reachable'],
     [new Response(words, { status: 200 }), 'not_reachable'],
-    [new Response('x'.repeat(ANSWER_LIMIT + 1), { status: 200 }), 'not_reachable'],
+    [new Response('x'.repeat(SIXTEEN_KB + 1), { status: 200 }), 'not_reachable'],
+    [new Response(JSON.stringify({ access_token: 'a', padding: 'x'.repeat(SIXTEEN_KB - 40) }), { status: 200 }), 'answered'],
     [new Response(null, { status: 307, headers: { location: '/token' } }), 'refused_address'],
     ['throws', 'not_reachable'],
   ];
@@ -94,6 +100,17 @@ test("Google's answers come to one of four names, and none carries Google's own 
   }
 });
 
+test("a good answer hands on only the fields Diligent uses, and none of Google's other words", async () => {
+  const words = 'PRETEND-GOOGLE-WORDS that could hold a sign-in';
+  const google = googleSignIn(async () =>
+    json(200, { access_token: 'a', token_type: 'Bearer', expires_in: 3599, scope: 's', error_description: words, note: words, refresh_token: 'r', id_token: 'i' }),
+  );
+  const answer = await google.token({ grant_type: 'refresh_token' });
+  assert.equal(answer.kind, 'answered');
+  assert.deepEqual(Object.keys(answer.kind === 'answered' ? answer.fields : {}).sort(), ['access_token', 'expires_in', 'id_token', 'refresh_token', 'scope', 'token_type']);
+  assert.equal(JSON.stringify(answer).includes(words), false);
+});
+
 test('an answer longer than the limit is not read on', async () => {
   let pulled = 0;
   const google = googleSignIn(async () => {
@@ -109,7 +126,23 @@ test('an answer longer than the limit is not read on', async () => {
     return new Response(body, { status: 200 });
   });
   assert.equal((await google.token({ grant_type: 'refresh_token' })).kind, 'not_reachable');
-  assert.ok(pulled <= Math.ceil(ANSWER_LIMIT / 4096) + 2, `read ${pulled} pieces`);
+  assert.ok(pulled <= Math.ceil(SIXTEEN_KB / 4096) + 2, `read ${pulled} pieces`);
+});
+
+test('a request to Google, its answer included, stops when its wait runs out', async () => {
+  const quickly = <T>(work: Promise<T>): Promise<T | 'still waiting'> =>
+    Promise.race([work, new Promise<'still waiting'>((resolve) => setTimeout(() => resolve('still waiting'), 3000))]);
+  // No answer at all: the request is handed a signal that ends the wait.
+  let handed: Request | undefined;
+  const silent = googleSignIn(async (request) => {
+    handed = request;
+    return new Promise<Response>(() => {});
+  }, 50);
+  assert.deepEqual(await quickly(silent.token({ grant_type: 'refresh_token' })), { kind: 'not_reachable' });
+  assert.equal(handed?.signal.aborted, true);
+  // An answer that begins and never ends.
+  const trickle = googleSignIn(async () => new Response(new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new TextEncoder().encode('{')); } }), { status: 200 }), 50);
+  assert.deepEqual(await quickly(trickle.token({ grant_type: 'refresh_token' })), { kind: 'not_reachable' });
 });
 
 test('only the real entry file hands the real Google client a way to send', async () => {

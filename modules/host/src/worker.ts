@@ -92,13 +92,32 @@ async function readInput(request: Request): Promise<unknown> {
 // these names, and with no other words.
 const RETURNS = new Set(['connected', 'refused', 'invalid_input']);
 
+// Whether a request is Google's return: this path, by GET.
+function isGoogleReturn(request: Request, url: URL): boolean {
+  return url.pathname === RETURN_PATH && request.method === 'GET';
+}
+
+// How every return ends, whatever it came to: the browser is sent on to the
+// screen's list of accounts with a name from a fixed set, which takes the
+// code out of the address bar.
+function returned(result: string): Response {
+  return new Response(null, {
+    status: 303,
+    headers: {
+      location: `/#/accounts?returned=${RETURNS.has(result) ? result : 'unavailable'}`,
+      'cache-control': 'no-store',
+      'referrer-policy': 'no-referrer',
+    },
+  });
+}
+
 async function answer(request: Request, env: Env, ctx: ExecutionContext, reader: Reader, google: Google): Promise<Response> {
   const url = new URL(request.url);
   const isAgentConnection = url.pathname === AGENT_CONNECTION_PATH;
   // Google's return is a page Google's own site sends the browser to, so it
   // is the one address another site may start a request to: this path, by
   // GET, and nothing else. What proves it is the one-time value it carries.
-  const isReturn = url.pathname === RETURN_PATH && request.method === 'GET';
+  const isReturn = isGoogleReturn(request, url);
   if (!isAgentConnection && !isReturn && !url.pathname.startsWith(OPERATION_PATH)) {
     return new Response('Not found.\n', { status: 404 });
   }
@@ -113,24 +132,18 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, reader:
 
   if (isReturn) {
     // The return carries no session: the session cookie is never sent with a
-    // request another site started. It is answered by sending the browser on
-    // to the screen's list of accounts, which takes the code out of the address.
+    // request another site started. A return that carries Google's `error` is
+    // handed on without its code, so it is refused before anything is sent to
+    // Google, whatever else it carries.
     const input: Record<string, string> = {};
-    for (const name of ['state', 'code']) {
+    const names = url.searchParams.has('error') ? ['state'] : ['state', 'code'];
+    for (const name of names) {
       const value = url.searchParams.get(name);
       if (value !== null) {
         input[name] = value;
       }
     }
-    const { result } = (await door.run({ kind: 'nobody' }, 'account_connect_finish', input)).answer;
-    return new Response(null, {
-      status: 303,
-      headers: {
-        location: `/#/accounts?returned=${RETURNS.has(result) ? result : 'unavailable'}`,
-        'cache-control': 'no-store',
-        'referrer-policy': 'no-referrer',
-      },
-    });
+    return returned((await door.run({ kind: 'nobody' }, 'account_connect_finish', input)).answer.result);
   }
 
   if (isAgentConnection) {
@@ -194,6 +207,10 @@ export function program(reader: Reader, google: Google = noGoogleYet): ExportedH
         return await answer(request, env, ctx, reader, google);
       } catch {
         // The failure is not logged or returned: it could hold what was sent.
+        // Google's return that fails still ends the way every return does.
+        if (isGoogleReturn(request, new URL(request.url))) {
+          return returned('unavailable');
+        }
         return json(503, refusal('unavailable'));
       }
     },

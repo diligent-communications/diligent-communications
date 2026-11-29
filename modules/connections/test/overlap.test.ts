@@ -208,6 +208,72 @@ test('two renewals at once: both are answered and the row does not change', asyn
   assert.deepEqual(await setup.row(id), before);
 });
 
+test('a disconnect answers about the row it changed, a sign-in again that lands first is disconnected, and a return that lands after it is a new sign-in', async () => {
+  const setup = await setUp();
+  const id = await setup.connect(PRETEND_ACCOUNTS.work);
+
+  // A sign-in again lands while the disconnect is held: the disconnect is made
+  // again on the new row, and answers about it.
+  const again = await setup.door.run(YOU, 'account_connect_start', { account: id, label: 'Renamed' });
+  const held = setup.hold();
+  const disconnect = setup.held.run(YOU, 'account_disconnect', { request_id: madeUp('request'), account: id });
+  await reaches(held.reached, disconnect);
+  const finish = await setup.door.run(NOBODY, 'account_connect_finish', pretendAllow(String(again.answer.address), { as: PRETEND_ACCOUNTS.work, email: 'renamed@harbour-joinery.example' }));
+  assert.equal(finish.answer.result, 'connected');
+  held.release();
+  const answered = (await disconnect).answer;
+  assert.equal(answered.result, 'disconnected');
+  assert.deepEqual([(answered.account as { label: string }).label, (answered.account as { address: string }).address], ['Renamed', 'renamed@harbour-joinery.example']);
+  const row = await setup.row(id);
+  assert.deepEqual([row.state, row.sign_in], ['disconnected', null]);
+
+  // A return held while a disconnect lands is a new sign-in the person made on
+  // Google's page: it is made again on the disconnected row and connects the
+  // account again. The sign-in the disconnect erased never comes back.
+  const connectedAgain = await setup.door.run(YOU, 'account_connect_start', { account: id });
+  await setup.door.run(NOBODY, 'account_connect_finish', pretendAllow(String(connectedAgain.answer.address), { as: PRETEND_ACCOUNTS.work }));
+  const erased = (await setup.row(id)).sign_in;
+  const key = (await readKey(setup.install.signInKey!))!;
+  const lastingOf = async (sealed: string | null) => (JSON.parse((await unseal(key, sealed!, `connections_accounts:${id}:sign_in`))!) as { lasting: string }).lasting;
+  const erasedLasting = await lastingOf(erased);
+  const later = await setup.door.run(YOU, 'account_connect_start', { account: id });
+  const heldFinish = setup.hold();
+  const late = setup.held.run(NOBODY, 'account_connect_finish', pretendAllow(String(later.answer.address), { as: PRETEND_ACCOUNTS.work }));
+  await reaches(heldFinish.reached, late);
+  assert.equal((await setup.door.run(YOU, 'account_disconnect', { request_id: madeUp('request'), account: id })).answer.result, 'disconnected');
+  assert.equal((await setup.row(id)).sign_in, null);
+  heldFinish.release();
+  assert.equal((await late).answer.result, 'connected');
+  const after = await setup.row(id);
+  assert.equal(after.state, 'connected');
+  assert.notEqual(await lastingOf(after.sign_in), erasedLasting);
+});
+
+test('a set-up Google refuses changes nothing, and only a whole renewal answer is usable', async () => {
+  const setup = await setUp();
+  const id = await setup.connect(PRETEND_ACCOUNTS.work);
+  const before = await setup.row(id);
+  setup.next.push('reject_setup');
+  assert.deepEqual(await setup.connections.signIn(id), { kind: 'setup_refused' });
+  assert.deepEqual(await setup.row(id), before);
+  const whole = { access_token: 'pretend-short.whole', token_type: 'Bearer', expires_in: 3599 };
+  for (const fields of [
+    { ...whole, token_type: undefined },
+    { ...whole, token_type: 'mac' },
+    { ...whole, expires_in: undefined },
+    { ...whole, expires_in: '3599' },
+    { ...whole, expires_in: 0 },
+    { ...whole, expires_in: -5 },
+    { ...whole, access_token: undefined },
+  ]) {
+    setup.next.push({ fields });
+    assert.deepEqual(await setup.connections.signIn(id), { kind: 'not_reachable' }, JSON.stringify(fields));
+    assert.deepEqual(await setup.row(id), before);
+  }
+  setup.next.push({ fields: whole });
+  assert.deepEqual(await setup.connections.signIn(id), { kind: 'ready', bearer: 'pretend-short.whole' });
+});
+
 test('a sign-in Google rejects becomes needs-sign-in and stays so until the person signs in again; not reachable changes nothing', async () => {
   const setup = await setUp();
   const id = await setup.connect(PRETEND_ACCOUNTS.work);
@@ -308,7 +374,9 @@ test('a key is 32 bytes, and a sealed value opens only with its key, in its own 
   assert.equal(await unseal(key, sealed, 'connections_accounts:1:setup'), null);
   assert.equal(await unseal((await readKey(madeUpKey()))!, sealed, 'connections_accounts:1:sign_in'), null);
   const [form, iv, body] = sealed.split('.');
-  assert.equal(await unseal(key, [form, iv, `${body!.slice(0, -2)}AA`].join('.'), 'connections_accounts:1:sign_in'), null);
+  // The first character's bits are all used, so changing it always changes the value.
+  const changed = `${body!.startsWith('A') ? 'B' : 'A'}${body!.slice(1)}`;
+  assert.equal(await unseal(key, [form, iv, changed].join('.'), 'connections_accounts:1:sign_in'), null);
   // A fresh IV each time: the same text never seals the same way twice.
   assert.notEqual(await seal(key, 'a lasting sign-in', 'connections_accounts:1:sign_in'), sealed);
 });

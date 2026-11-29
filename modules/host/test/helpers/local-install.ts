@@ -27,6 +27,10 @@ process.env.WRANGLER_LOG_PATH = path.join(testFolder, 'wrangler-logs');
 process.env.WRANGLER_REGISTRY_PATH = path.join(testFolder, 'wrangler-registry');
 process.env.WRANGLER_SEND_METRICS = 'false';
 process.env.CLOUDFLARE_CF_FETCH_ENABLED = 'false';
+// A test install takes its secrets only from what the test hands it. With
+// this, the tooling reads no `.env` file and nothing from this process's
+// environment in place of a secrets file.
+process.env.CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV = 'false';
 process.env.DO_NOT_TRACK = '1';
 
 function removeTestFolder(): void {
@@ -72,6 +76,8 @@ export type Install = {
   // The key the install seals outside sign-ins with: made for the test, and
   // given only to an install with the pretend Google. Null for the real entry.
   signInKey: string | null;
+  // Sends a request to the install. A redirect is never followed: the answer
+  // comes back as it is, for the test to read where it points.
   fetch(path: string, init?: RequestInit): Promise<Response>;
   // Sends a request as if it had come in on another address, such as an
   // HTTPS one. It never leaves this PC.
@@ -82,6 +88,8 @@ export type Install = {
   // The database itself, for a test to read every row or to move a stored
   // time into the past. Nothing but a test reaches it this way.
   database(): Promise<Database>;
+  // The names of everything the running program is bound to.
+  bindingNames(): Promise<string[]>;
   // Everything the running program has logged so far, as one text.
   logs(): string;
   close(): Promise<void>;
@@ -100,6 +108,44 @@ export function madeUpKey(): string {
   return Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
 }
 
+// Sends a request with redirects not followed, whatever the caller asked.
+export function sendHere(target: string | URL | Request, init?: RequestInit): Promise<Response> {
+  return fetch(target, { ...init, redirect: 'manual' });
+}
+
+type Settings = { root: string; workers: [{ config: Record<string, unknown> }] };
+
+// What a test install is handed: the repository's own settings, with the
+// entry file the test names and the secrets the test gives, and nothing else.
+// The tooling looks for a secrets file beside the settings' root, so the root
+// is an empty folder made inside the test folder: the checkout's own secrets
+// file is never beside it, and is never read.
+export function installSettings(entry: string, secrets: Readonly<Record<string, string>>): Settings {
+  const { secrets: _declared, ...settings } = rawSettings() as Record<string, unknown> & { assets: { directory: string } };
+  return {
+    root: newFolder('install-root'),
+    workers: [
+      {
+        config: {
+          ...settings,
+          main: path.join(REPOSITORY, entry),
+          assets: { directory: path.join(REPOSITORY, settings.assets.directory) },
+          vars: { ...secrets },
+        },
+      },
+    ],
+  };
+}
+
+let raw: Record<string, unknown> | undefined;
+
+function rawSettings(): Record<string, unknown> {
+  if (raw === undefined) {
+    throw new Error('The settings are read when an install starts.');
+  }
+  return raw;
+}
+
 // Starts the install from the repository's own settings file, with an empty
 // database. The set-up code always comes from the test, never from a local
 // secrets file. An empty one means "no set-up code".
@@ -116,25 +162,20 @@ export function madeUpKey(): string {
 // and has nothing to send to Google.
 export async function startInstall(options: { setupCode?: string; pretendMailbox?: boolean; pretendGoogle?: boolean; signInKey?: string } = {}): Promise<Install> {
   const { createTestHarness, experimental_readRawConfig } = await import('wrangler');
+  raw ??= experimental_readRawConfig({ config: path.join(REPOSITORY, 'wrangler.jsonc') }).rawConfig as Record<string, unknown>;
   const setupCode = options.setupCode ?? madeUp('setup-code');
   const signInKey = options.pretendGoogle === true ? (options.signInKey ?? madeUpKey()) : null;
-  let settings: (code: string) => { root: string; workers: [Record<string, unknown>] };
-  if (options.pretendGoogle === true) {
-    const { secrets: _secrets, ...own } = experimental_readRawConfig({ config: path.join(REPOSITORY, 'wrangler.jsonc') }).rawConfig;
-    settings = (code) => ({ root: REPOSITORY, workers: [{ config: { ...own, main: PRETEND_GOOGLE_ENTRY, vars: { SETUP_CODE: code, SIGN_IN_KEY: signInKey } } }] });
-  } else if (options.pretendMailbox === true) {
-    const { secrets: _secrets, ...own } = experimental_readRawConfig({ config: path.join(REPOSITORY, 'wrangler.jsonc') }).rawConfig;
-    settings = (code) => ({ root: REPOSITORY, workers: [{ config: { ...own, main: PRETEND_ENTRY, vars: { SETUP_CODE: code } } }] });
-  } else {
-    settings = (code) => ({ root: REPOSITORY, workers: [{ configPath: 'wrangler.jsonc', secrets: { SETUP_CODE: code } }] });
-  }
+  const entry = options.pretendGoogle === true ? PRETEND_GOOGLE_ENTRY : options.pretendMailbox === true ? PRETEND_ENTRY : String(rawSettings().main);
+  // The real entry is given the set-up code alone: no key, so it can start no
+  // connection and has nothing to send to Google.
+  const settings = (code: string) => installSettings(entry, signInKey === null ? { SETUP_CODE: code } : { SETUP_CODE: code, SIGN_IN_KEY: signInKey });
   const server = createTestHarness(settings(setupCode) as never);
   const { url } = await server.listen();
   const install: Install = {
     origin: url.origin,
     setupCode,
     signInKey,
-    fetch: (target, init) => fetch(new URL(target, url), init),
+    fetch: (target, init) => sendHere(new URL(target, url), init),
     arriveAt: (address, init) => server.fetch(address, init) as unknown as Promise<Response>,
     async changeSetupCode(code) {
       await server.update(settings(code) as never);
@@ -143,6 +184,9 @@ export async function startInstall(options: { setupCode?: string; pretendMailbox
     async database() {
       const env = await server.getWorker<{ DB: Database }>().getEnv();
       return env.DB;
+    },
+    async bindingNames() {
+      return Object.keys(await server.getWorker().getEnv()).sort();
     },
     logs: () => JSON.stringify(server.getLogs()),
     close: () => server.close(),
@@ -163,6 +207,10 @@ export async function startInstallOnDisk(folder: string, setupCode: string): Pro
   const { unstable_startWorker } = await import('wrangler');
   const worker = await unstable_startWorker({
     config: path.join(REPOSITORY, 'wrangler.jsonc'),
+    // Secrets only from what the test hands it: a secrets-file list that names
+    // one file in the test folder that does not exist, so the checkout's own
+    // secrets file is not read.
+    envFiles: [path.join(newFolder('no-secrets'), '.env')],
     bindings: { SETUP_CODE: { type: 'secret_text', value: setupCode } },
     dev: { persist: folder, server: { hostname: '127.0.0.1', port: 0 }, logLevel: 'none', watch: false, inspector: false },
   });
@@ -172,7 +220,7 @@ export async function startInstallOnDisk(folder: string, setupCode: string): Pro
     return {
       origin: url.origin,
       setupCode,
-      fetch: (target, init) => fetch(new URL(target, url), init),
+      fetch: (target, init) => sendHere(new URL(target, url), init),
       close: () => worker.dispose(),
     };
   } catch (error) {

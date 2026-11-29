@@ -83,6 +83,7 @@ export type SignIn =
   | { kind: 'needs_sign_in' }
   | { kind: 'not_reachable' }
   | { kind: 'refused_address' }
+  | { kind: 'setup_refused' }
   | { kind: 'unreadable' }
   | { kind: 'disconnected' }
   | { kind: 'unknown_account' };
@@ -128,12 +129,14 @@ function parsed(text: string | null): unknown {
   }
 }
 
-// What an ID token from Google says, when it is for this set-up: the account,
-// its address if Google gave one, and the nonce it carries. The token came
-// straight from Google's token address over HTTPS, so its fields are read
-// without checking its signature, as Google's OpenID Connect page says of a
-// token received that way; its issuer and audience are checked.
-function accountInToken(token: unknown, clientId: string): { sub: string; email: unknown; nonce: unknown } | null {
+// What an ID token from Google says, when it is for this set-up and still
+// current: the account, its address if Google gave one, and the nonce it
+// carries. The token came straight from Google's token address over HTTPS, so
+// its fields are read without checking its signature, as Google's OpenID
+// Connect page says of a token received that way. Its claims are checked
+// strictly: the issuer is exactly one of Google's two, the audience is exactly
+// this set-up's client ID and nothing more, and its expiry is a time to come.
+function accountInToken(token: unknown, clientId: string, now: Date): { sub: string; email: unknown; nonce: unknown } | null {
   if (typeof token !== 'string' || token.length > 8192) {
     return null;
   }
@@ -142,9 +145,14 @@ function accountInToken(token: unknown, clientId: string): { sub: string; email:
   if (typeof fields !== 'object' || fields === null) {
     return null;
   }
-  const { iss, aud, sub, email, nonce } = fields as Record<string, unknown>;
-  const audiences = Array.isArray(aud) ? aud : [aud];
-  if (!ISSUERS.includes(String(iss)) || !audiences.includes(clientId) || typeof sub !== 'string' || !PROVIDER_ID.test(sub)) {
+  const { iss, aud, exp, sub, email, nonce } = fields as Record<string, unknown>;
+  if (typeof iss !== 'string' || !ISSUERS.includes(iss) || aud !== clientId) {
+    return null;
+  }
+  if (typeof exp !== 'number' || !Number.isFinite(exp) || exp * 1000 <= now.getTime()) {
+    return null;
+  }
+  if (typeof sub !== 'string' || !PROVIDER_ID.test(sub)) {
     return null;
   }
   return { sub, email, nonce };
@@ -289,7 +297,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         redirect_uri: pending.return_to,
         code_verifier: verifier,
       });
-      if (reply.kind === 'rejected') {
+      if (reply.kind === 'rejected' || reply.kind === 'setup_refused') {
         return refused('Google refused the code or the Google set-up');
       }
       if (reply.kind === 'not_reachable') {
@@ -305,7 +313,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       if (typeof lasting !== 'string' || !GOOGLE_VALUE.test(lasting)) {
         return refused('Google gave no lasting sign-in');
       }
-      const named = accountInToken(idToken, setup.client_id);
+      const named = accountInToken(idToken, setup.client_id, now);
       if (named === null) {
         return refused("Google's answer did not say which account this is");
       }
@@ -399,12 +407,15 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       }
       const kept =
         'Its Google set-up stays locked away with it, so signing it in again needs no re-typing. Google keeps its own record of the permission until it is removed in the Google account.';
+      // Every landing here rests on the row at the version read. If it changed
+      // first, the landing clashes and the door makes the call again, so the
+      // answer is always about the row it changed.
+      const asRead = stillTrue('SELECT 1 FROM connections_accounts WHERE id = ? AND version = ?', [row.id, row.version]);
       if (row.state === 'disconnected') {
         return {
           answer: { result: 'disconnected', description: `The mailbox "${row.label}" was already disconnected. ${kept}`, account: accountOf(row) },
           on: `account:${row.id}`,
-          // The answer rests on the state read.
-          writes: [stillTrue("SELECT 1 FROM connections_accounts WHERE id = ? AND state = 'disconnected'", [row.id])],
+          writes: [asRead],
         };
       }
       const at = now.toISOString();
@@ -416,6 +427,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         },
         on: `account:${row.id}`,
         writes: [
+          asRead,
           {
             sql: "UPDATE connections_accounts SET state = 'disconnected', state_at = ?, sign_in = NULL, version = version + 1 WHERE id = ?",
             values: [at, row.id],
@@ -460,8 +472,13 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       client_id: setup.client_id,
       client_secret: setup.client_secret,
     });
+    if (reply.kind === 'setup_refused') {
+      // Google refused the person's set-up, which says nothing of the sign-in:
+      // nothing is erased and nothing changes.
+      return { kind: 'setup_refused' };
+    }
     if (reply.kind === 'rejected') {
-      // Google's own refusal: the account needs the person to sign in again.
+      // Google's refusal of the sign-in: the account needs the person to sign in again.
       // The dead sign-in is erased in the same statement, and the set-up kept.
       // It lands only while the row is still connected at the version read.
       const changed = await store.landOne<{ id: string }>({
@@ -474,8 +491,13 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       // Not reachable, or an answer that asked to be sent elsewhere: nothing changes.
       return { kind: reply.kind };
     }
-    const bearer = reply.fields.access_token;
-    if (typeof bearer !== 'string' || !GOOGLE_VALUE.test(bearer)) {
+    // A renewal is usable only whole: a token, of the Bearer kind, with a
+    // lifetime still to run. Anything else is not reachable and changes nothing.
+    const { access_token: bearer, token_type: kind, expires_in: lifetime } = reply.fields;
+    if (typeof bearer !== 'string' || !GOOGLE_VALUE.test(bearer) || typeof kind !== 'string' || kind.toLowerCase() !== 'bearer') {
+      return { kind: 'not_reachable' };
+    }
+    if (typeof lifetime !== 'number' || !Number.isFinite(lifetime) || lifetime <= 0) {
       return { kind: 'not_reachable' };
     }
     // A sign-in is handed over only while the account is still as it was

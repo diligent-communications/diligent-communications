@@ -7,7 +7,7 @@ import type { Answer } from '../../../../contracts/operation.ts';
 import { run } from '../../../cli/src/diligent.ts';
 import { AGENT_CONNECTION_PATH } from '../../../mcp/src/address.ts';
 import { findOperation } from '../../../operations/src/list.ts';
-import { newFolder } from './local-install.ts';
+import { newFolder, sendHere } from './local-install.ts';
 import type { Install } from './local-install.ts';
 
 type Input = Record<string, unknown>;
@@ -105,7 +105,8 @@ export function commandLine(install: Reachable): CommandLine {
         ask: async () => waiting.shift() ?? '',
         print: (text) => void printed.push(text),
         say: (text) => void said.push(text),
-        fetch,
+        // A redirect is never followed.
+        fetch: sendHere,
       });
     },
     async call(operation, input = {}) {
@@ -191,6 +192,9 @@ export async function agentConnection(install: Reachable, token: string, form: F
   const client = agentClient(form);
   const transport = new StreamableHTTPClientTransport(new URL(AGENT_CONNECTION_PATH, install.origin), {
     authProvider: { token: async () => token },
+    // A redirect is never followed.
+    fetch: sendHere,
+    requestInit: { redirect: 'manual' },
   });
   await client.connect(transport);
   if ((client.getNegotiatedProtocolVersion() === NEWER_FORM) !== (form === 'newer')) {

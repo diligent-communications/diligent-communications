@@ -10,7 +10,7 @@ import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { agentConnection, commandLine, post, screen } from '../../host/test/helpers/ways.ts';
 import type { Screen } from '../../host/test/helpers/ways.ts';
-import { GMAIL_READ, ONE_TIME_MINUTES } from '../src/connections.ts';
+import { ONE_TIME_MINUTES } from '../src/connections.ts';
 import { connect, returnFromGoogle, signedInScreen } from './helpers/connect.ts';
 import { PRETEND_ACCOUNTS, PRETEND_ADDRESSES, PRETEND_PAGE, pretendAllow, pretendSetup } from './helpers/pretend-google.ts';
 
@@ -46,7 +46,7 @@ test('a connection starts with an address of the Google page that asks which acc
   assert.equal(`${address.origin}${address.pathname}`, `${install.origin}${PRETEND_PAGE}`);
   const values = address.searchParams;
   // Exactly these three: which account, its address, and to read its mail.
-  assert.equal(values.get('scope'), `openid email ${GMAIL_READ}`);
+  assert.equal(values.get('scope'), 'openid email https://www.googleapis.com/auth/gmail.readonly');
   assert.equal(values.get('response_type'), 'code');
   assert.equal(values.get('access_type'), 'offline');
   assert.equal(values.get('prompt'), 'consent');
@@ -158,6 +158,59 @@ test("an ID token that does not carry this start's nonce, or the mailbox's addre
   }
 });
 
+test("an ID token whose issuer, audience or expiry is not exactly right is refused and keeps nothing", async () => {
+  const before = (await accounts()).length;
+  const wrong: Record<string, unknown>[] = [
+    { iss: 'https://accounts.google.com.example' },
+    { iss: ['https://accounts.google.com'] },
+    { iss: null },
+    { aud: 'another-client.apps.googleusercontent.com' },
+    { aud: null },
+    { exp: null },
+    { exp: String(Math.floor(Date.now() / 1000) + 3600) },
+    { exp: Math.floor(Date.now() / 1000) - 60 },
+  ];
+  for (const claims of wrong) {
+    const start = await person.call('account_connect_start', { label: 'Claims', ...pretendSetup(madeUp('secret')) });
+    const back = await returnFromGoogle(install, pretendAllow(String(start.address), { as: PRETEND_ACCOUNTS.home, claims }));
+    assert.equal(back.location, '/#/accounts?returned=refused', JSON.stringify(claims));
+  }
+  // The audience must be exactly this set-up's client ID: a list holding it is refused too.
+  const listed = await person.call('account_connect_start', { label: 'Claims', ...pretendSetup(madeUp('secret')) });
+  const clientId = new URL(String(listed.address)).searchParams.get('client_id');
+  const back = await returnFromGoogle(install, pretendAllow(String(listed.address), { as: PRETEND_ACCOUNTS.home, claims: { aud: [clientId, 'another-client.apps.googleusercontent.com'] } }));
+  assert.equal(back.location, '/#/accounts?returned=refused');
+  assert.equal((await accounts()).length, before);
+});
+
+test("a return that carries Google's error is refused before any exchange, even with a code", async () => {
+  const before = (await accounts()).length;
+  const start = await person.call('account_connect_start', { label: 'Errored', ...pretendSetup(madeUp('secret')) });
+  const values = pretendAllow(String(start.address), { as: PRETEND_ACCOUNTS.home });
+  const withError = await returnFromGoogle(install, { ...values, error: 'access_denied' } as { state: string; code?: string });
+  assert.equal(withError.location, '/#/accounts?returned=refused');
+  assert.equal((await accounts()).length, before);
+});
+
+test('every return ends with the 303 that takes the query out of the address, a failure included', async () => {
+  const broken = await startInstall({ pretendGoogle: true });
+  try {
+    const someone = await signedInScreen(broken);
+    const start = await someone.call('account_connect_start', { label: 'Broken', ...pretendSetup(madeUp('secret')) });
+    // The database loses a table the return needs, as if it had been damaged.
+    await (await broken.database()).prepare('DROP TABLE connections_pending').run();
+    const back = await returnFromGoogle(broken, pretendAllow(String(start.address), { as: PRETEND_ACCOUNTS.home }));
+    assert.equal(back.status, 303);
+    assert.equal(back.location, '/#/accounts?returned=unavailable');
+  } finally {
+    await broken.close();
+  }
+  // A test never follows a redirect, even when it asks to.
+  const asked = await install.fetch(`${RETURN_PATH}?state=${'d'.repeat(43)}`, { redirect: 'follow' });
+  assert.equal(asked.status, 303);
+  await asked.body?.cancel();
+});
+
 test('the address is shown and never identifies an account: Google\'s lasting ID alone does', async () => {
   const fresh = await startInstall({ pretendGoogle: true });
   try {
@@ -265,9 +318,13 @@ test('the person connects, lists and disconnects from the screen and the command
     const token = String(made.token);
     const agent = await agentConnection(fresh, token);
     try {
-      const refused = await agent.call('account_connect_start', { label: 'Agent', ...setup });
+      // Input that would fail its checks, with a marked secret: the level is
+      // checked first, so the answer is not_allowed and says nothing of the input.
+      const marked = madeUp('AGENTSECRETMARK');
+      const refused = await agent.call('account_connect_start', { label: 'Agent', client_id: 'not a client id', client_secret: marked });
       assert.equal(refused.result, 'not_allowed');
-      assert.equal(JSON.stringify(refused).includes(setup.client_secret), false);
+      assert.equal(JSON.stringify(refused).includes(marked), false);
+      assert.equal(JSON.stringify(refused).includes('client'), false);
       assert.equal((await agent.call('account_disconnect', { account: account.id })).result, 'not_allowed');
       assert.equal((await agent.call('account_connect_finish', { state: 'x'.repeat(43) })).result, 'not_allowed');
       const seen = await agent.call('account_list');

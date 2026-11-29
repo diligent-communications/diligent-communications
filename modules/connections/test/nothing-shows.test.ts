@@ -96,6 +96,16 @@ test('after connecting, renewing and listing, no sign-in, set-up secret, one-tim
     answers.push((await post(running, 'account_list', {}, { authorization: `Bearer ${token}` })).answer);
     secrets.push(agentSecret);
 
+    // A return called directly at its operation's address, so its own answer
+    // is searched too, not only the browser's redirect.
+    const direct = await onScreen.call('account_connect_start', { label: 'Direct', ...pretendSetup(madeUp('SECRETMARK')) });
+    const directReturn = pretendAllow(String(direct.address), { as: PRETEND_ACCOUNTS.work });
+    states.push(directReturn.state);
+    codes.push(directReturn.code ?? '');
+    const finished = (await post(running, 'account_connect_finish', directReturn)).answer;
+    assert.equal(finished.result, 'connected');
+    answers.push(finished);
+
     // Renewals, through the seam, against the same database and key.
     const store = await openStore((await running.database()) as unknown as D1Database, PART_TABLES);
     const connections = openConnections({ store, key: await readKey(running.signInKey!), google: pretendGoogle(), returnTo: `${running.origin}${RETURN_PATH}` });
