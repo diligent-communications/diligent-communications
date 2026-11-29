@@ -581,9 +581,13 @@ test('a history pass stops at the end it fixed: records past it are left for the
   const account = await it.connect(sub);
   await checkToTheEnd(account);
   // Sixteen records of one message each: two pages of history. While the
-  // second page is asked for, two more arrive, after the end the first page fixed.
+  // second page is asked for, two more arrive, after the end the first page
+  // fixed. The end has four digits and the second to arrive five, so only a
+  // comparison by size, not by text, puts it past the end.
+  box.history = 9_880;
   const ids = filled(sub, 'endin', 16, 0.5);
   const end = String(box.history);
+  assert.equal(end, '9992');
   let arrived: string[] = [];
   it.gmailBehaves((_, url) => {
     if (url.pathname.endsWith('/history') && url.searchParams.has('pageToken') && arrived.length === 0) {
@@ -595,6 +599,7 @@ test('a history pass stops at the end it fixed: records past it are left for the
   const [first] = await check(account);
   it.gmailBehaves(() => 'answer');
   assert.equal(arrived.length, 2, 'mail arrived while the pass read its second page');
+  assert.deepEqual(box.messages.filter((message) => arrived.includes(message.id)).map((message) => String(message.history)), ['9999', '10006']);
   assert.equal(first!.complete, true);
   const fetched = gmailSince(from).filter((url) => /\/messages\/[A-Za-z0-9]+\?/.test(url)).map((url) => /\/messages\/([A-Za-z0-9]+)\?/.exec(url)![1]);
   assert.deepEqual(fetched.filter((id) => id!.startsWith('endout')), [], 'nothing past the end was asked for in this pass');
