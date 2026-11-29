@@ -314,11 +314,20 @@ async function walk(store: Store, mailbox: Mailbox, account: string, progress: P
   return null;
 }
 
+// Whether one history ID is later than another. Gmail's IDs grow but have
+// gaps, so they are compared by size only, as numbers: the longer is the
+// larger, and of two as long, the one that sorts later.
+function laterThan(id: string, than: string): boolean {
+  return id.length !== than.length ? id.length > than.length : id > than;
+}
+
 // One page of the later pass: the history of added messages since the
 // bookmark. The pass fixes the history ID it will end at when its first page
 // is read, and keeps its page token and how many of that page's entries are
 // done between calls: the entries before that position were noticed, gone or
-// left out. 'done' when the pass has reached its end.
+// left out. Gmail gives the records in order, so the first one past the end
+// ends the pass, and the rest is the next pass's. A record with no ID of
+// digits counts as inside the end. 'done' when the pass has reached its end.
 async function historyStep(store: Store, mailbox: Mailbox, account: string, progress: Progress, budget: Budget): Promise<'again' | 'done' | 'limit' | 'tooOld' | Stop> {
   if (!budget.allows(1, 1)) {
     return 'limit';
@@ -342,8 +351,13 @@ async function historyStep(store: Store, mailbox: Mailbox, account: string, prog
   const entries = answer.messages;
   const unseen = await notNoticed(store, account, entries.slice(progress.page_done).map((one) => one.id));
   const met = new Set(progress.noticed.map((message) => message.id));
+  let past = false;
   while (progress.page_done < entries.length) {
     const listed = entries[progress.page_done]!;
+    if (listed.record !== null && laterThan(listed.record, progress.history_end)) {
+      past = true;
+      break;
+    }
     if (unseen.has(listed.id) && !met.has(listed.id)) {
       if (!budget.allows(1, 0)) {
         return 'limit';
@@ -356,11 +370,11 @@ async function historyStep(store: Store, mailbox: Mailbox, account: string, prog
     }
     progress.page_done += 1;
   }
-  if (answer.next !== null) {
+  if (!past && answer.next !== null) {
     Object.assign(progress, { page: answer.next, page_done: 0 });
     return 'again';
   }
-  // The pass reached its end: the bookmark is the ID it ends at.
+  // The pass reached its end, or a record past it: the bookmark is the ID it ends at.
   Object.assign(progress, { bookmark: progress.history_end, history_end: null, page: null, page_done: 0, complete: true });
   return 'done';
 }

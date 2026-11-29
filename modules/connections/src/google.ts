@@ -71,6 +71,10 @@ export type MailCall =
 // the message's ID and its thread's. The thread is null when it is not of its form.
 export type Listed = { id: string; thread: string | null };
 
+// A message as the history names it, with the ID of the record that added it:
+// digits, or null when the record gave none or one not of that form.
+export type Added = Listed & { record: string | null };
+
 // What one request to Gmail came to. Only these fields of Gmail's answer are
 // handed on, each checked for its form. `gone` is a message Gmail no longer
 // has. `too_old` is a history ID Gmail no longer keeps history from.
@@ -85,7 +89,7 @@ export type Listed = { id: string; thread: string | null };
 export type MailAnswer =
   | { kind: 'profile'; history_id: string }
   | { kind: 'list'; messages: Listed[]; next: string | null }
-  | { kind: 'history'; messages: Listed[]; next: string | null; history_id: string }
+  | { kind: 'history'; messages: Added[]; next: string | null; history_id: string }
   | { kind: 'message'; id: string; thread: string | null; labels: string[]; happened_at: number | null }
   | { kind: 'words'; id: string; words: MessageWords }
   | { kind: 'too_large' }
@@ -158,7 +162,7 @@ export function gmailAddress(request: MailCall): URL | null {
     query.set('startHistoryId', request.start);
     query.set('historyTypes', 'messageAdded');
     query.set('maxResults', String(HISTORY_PAGE_SIZE));
-    query.set('fields', 'history(messagesAdded(message(id,threadId))),nextPageToken,historyId');
+    query.set('fields', 'history(id,messagesAdded(message(id,threadId))),nextPageToken,historyId');
   } else {
     if (!MESSAGE_ID.test(request.id)) {
       return null;
@@ -338,7 +342,7 @@ function goodMailAnswer(request: MailCall, fields: Record<string, unknown>): Mai
     if (!Array.isArray(records) || next === undefined || typeof fields.historyId !== 'string' || !HISTORY_ID.test(fields.historyId)) {
       return null;
     }
-    const messages: (Listed | null)[] = [];
+    const messages: Added[] = [];
     for (const record of records) {
       if (!isFields(record)) {
         return null;
@@ -347,11 +351,15 @@ function goodMailAnswer(request: MailCall, fields: Record<string, unknown>): Mai
       if (!Array.isArray(added)) {
         return null;
       }
+      const id = typeof record.id === 'string' && HISTORY_ID.test(record.id) ? record.id : null;
       for (const entry of added) {
-        messages.push(isFields(entry) ? listedOf(entry.message) : null);
+        const listed = isFields(entry) ? listedOf(entry.message) : null;
+        if (listed !== null) {
+          messages.push({ ...listed, record: id });
+        }
       }
     }
-    return { kind: 'history', messages: messages.filter((message) => message !== null), next, history_id: fields.historyId };
+    return { kind: 'history', messages, next, history_id: fields.historyId };
   }
   if (request.call === 'full' || request.call === 'headers') {
     // Only the ID is required. The words are read from what is there, by the

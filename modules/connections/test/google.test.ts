@@ -233,8 +233,8 @@ test("a request to Gmail goes to the person's own mailbox address only, as writt
     [
       `${GMAIL}messages?q=after%3A1795000000+before%3A1795090000+-in%3Aspam+-in%3Atrash+-in%3Adrafts+-in%3Achats&maxResults=500&fields=messages%28id%2CthreadId%29%2CnextPageToken`,
       `${GMAIL}messages?q=after%3A1795000000+before%3A1795090000+-in%3Aspam+-in%3Atrash+-in%3Adrafts+-in%3Achats&maxResults=500&fields=messages%28id%2CthreadId%29%2CnextPageToken&pageToken=next-page.1`,
-      `${GMAIL}history?startHistoryId=9876543&historyTypes=messageAdded&maxResults=15&fields=history%28messagesAdded%28message%28id%2CthreadId%29%29%29%2CnextPageToken%2ChistoryId`,
-      `${GMAIL}history?startHistoryId=9876543&historyTypes=messageAdded&maxResults=15&fields=history%28messagesAdded%28message%28id%2CthreadId%29%29%29%2CnextPageToken%2ChistoryId&pageToken=p2`,
+      `${GMAIL}history?startHistoryId=9876543&historyTypes=messageAdded&maxResults=15&fields=history%28id%2CmessagesAdded%28message%28id%2CthreadId%29%29%29%2CnextPageToken%2ChistoryId`,
+      `${GMAIL}history?startHistoryId=9876543&historyTypes=messageAdded&maxResults=15&fields=history%28id%2CmessagesAdded%28message%28id%2CthreadId%29%29%29%2CnextPageToken%2ChistoryId&pageToken=p2`,
       `${GMAIL}messages/18c0ffee00d1?format=minimal&fields=id%2CthreadId%2ClabelIds%2CinternalDate`,
     ],
   );
@@ -278,7 +278,18 @@ test("Gmail's answers come to the named fields only, each checked, and none of G
   assert.deepEqual(await reply({ resultSizeEstimate: 0 }).mail('s', { call: 'list', after: 0, before: 10, page: null }), { kind: 'list', messages: [], next: null });
   assert.deepEqual(
     await reply({ history: [{ id: '9', messages: [{ id: 'x' }], messagesAdded: [{ message: { id: 'm2', threadId: 't2', labelIds: ['SENT'] } }] }], historyId: '10' }).mail('s', { call: 'history', start: '5', page: null }),
-    { kind: 'history', messages: [{ id: 'm2', thread: 't2' }], next: null, history_id: '10' },
+    { kind: 'history', messages: [{ id: 'm2', thread: 't2', record: '9' }], next: null, history_id: '10' },
+  );
+  // Each message carries the ID of the record that added it, or none when
+  // that is missing or not digits.
+  assert.deepEqual(
+    await reply({ history: [{ id: '11', messagesAdded: [{ message: { id: 'm3' } }, { message: { id: 'm4' } }] }, { messagesAdded: [{ message: { id: 'm5' } }] }, { id: '1x', messagesAdded: [{ message: { id: 'm6' } }] }], historyId: '12' }).mail('s', { call: 'history', start: '5', page: null }),
+    {
+      kind: 'history',
+      messages: [{ id: 'm3', thread: null, record: '11' }, { id: 'm4', thread: null, record: '11' }, { id: 'm5', thread: null, record: null }, { id: 'm6', thread: null, record: null }],
+      next: null,
+      history_id: '12',
+    },
   );
   // One entry whose message ID is not of its form is passed over, and the rest
   // of the page is used; a thread that is not of its form is left out.
@@ -288,7 +299,7 @@ test("Gmail's answers come to the named fields only, each checked, and none of G
   );
   assert.deepEqual(
     await reply({ history: [{ id: '9', messagesAdded: [{ message: { id: 'no good' } }, { message: { id: 'm5', threadId: 't5' } }, 'odd'] }], historyId: '10' }).mail('s', { call: 'history', start: '5', page: null }),
-    { kind: 'history', messages: [{ id: 'm5', thread: 't5' }], next: null, history_id: '10' },
+    { kind: 'history', messages: [{ id: 'm5', thread: 't5', record: '9' }], next: null, history_id: '10' },
   );
   // An answer that is not whole, or not of its form, is not reachable.
   for (const [body, request] of [

@@ -102,7 +102,7 @@ test('a first check notices the last 14 days of mail, sent mail included, and no
     } else if (!url.includes('/history?')) {
       assert.match(url, /^https:\/\/gmail\.googleapis\.com\/gmail\/v1\/users\/me\/messages\/new000[12]\?format=minimal&fields=id%2CthreadId%2ClabelIds%2CinternalDate$/);
     } else {
-      assert.match(url, /^https:\/\/gmail\.googleapis\.com\/gmail\/v1\/users\/me\/history\?startHistoryId=[0-9]+&historyTypes=messageAdded&maxResults=15&fields=history%28messagesAdded%28message%28id%2CthreadId%29%29%29%2CnextPageToken%2ChistoryId$/);
+      assert.match(url, /^https:\/\/gmail\.googleapis\.com\/gmail\/v1\/users\/me\/history\?startHistoryId=[0-9]+&historyTypes=messageAdded&maxResults=15&fields=history%28id%2CmessagesAdded%28message%28id%2CthreadId%29%29%29%2CnextPageToken%2ChistoryId$/);
     }
   }
   assert.ok(sent[1]!.includes('/history?'), 'the later pass comes before the look back');
@@ -167,7 +167,7 @@ test('a later check notices what arrived since, once, and a check with nothing n
   assert.deepEqual([later!.result, later!.noticed, later!.complete], ['checked', 2, true]);
   assert.equal(
     gmailSince(from)[0],
-    `https://gmail.googleapis.com/gmail/v1/users/me/history?startHistoryId=${first.bookmark}&historyTypes=messageAdded&maxResults=15&fields=history%28messagesAdded%28message%28id%2CthreadId%29%29%29%2CnextPageToken%2ChistoryId`,
+    `https://gmail.googleapis.com/gmail/v1/users/me/history?startHistoryId=${first.bookmark}&historyTypes=messageAdded&maxResults=15&fields=history%28id%2CmessagesAdded%28message%28id%2CthreadId%29%29%29%2CnextPageToken%2ChistoryId`,
   );
   assert.deepEqual((await messagesOf(account)).map((message) => message.provider_id), ['a000001', 'a000002', 'a000003']);
   const second = (await rowOf(account))!;
@@ -494,6 +494,75 @@ test('a page token Gmail refuses starts the history pass again from its first pa
   const noticed = (await messagesOf(account)).map((message) => message.provider_id);
   assert.deepEqual(noticed, ['tok00000', ...ids].sort());
   assert.equal((await rowOf(account))!.bookmark, held.pass_end, 'the bookmark is the end the history pass took at its first page');
+});
+
+test('a history pass stops at the end it fixed: records past it are left for the next pass, from a page token and after a refused one', async () => {
+  const sub = newSub();
+  const box = it.gmail.mailbox(sub);
+  box.add({ id: 'end00000', at: hoursAgo(5) });
+  const account = await it.connect(sub);
+  await checkToTheEnd(account);
+  // Sixteen records of one message each: two pages of history. While the
+  // second page is asked for, two more arrive, after the end the first page fixed.
+  const ids = filled(sub, 'endin', 16, 0.5);
+  const end = String(box.history);
+  let arrived: string[] = [];
+  it.gmailBehaves((_, url) => {
+    if (url.pathname.endsWith('/history') && url.searchParams.has('pageToken') && arrived.length === 0) {
+      arrived = filled(sub, 'endout', 2, 0.1);
+    }
+    return 'answer';
+  });
+  const from = it.gmail.requests.length;
+  const [first] = await check(account);
+  it.gmailBehaves(() => 'answer');
+  assert.equal(arrived.length, 2, 'mail arrived while the pass read its second page');
+  assert.equal(first!.complete, true);
+  const fetched = gmailSince(from).filter((url) => /\/messages\/[A-Za-z0-9]+\?/.test(url)).map((url) => /\/messages\/([A-Za-z0-9]+)\?/.exec(url)![1]);
+  assert.deepEqual(fetched.filter((id) => id!.startsWith('endout')), [], 'nothing past the end was asked for in this pass');
+  assert.equal((await rowOf(account))!.bookmark, end, 'the bookmark is the end the pass fixed');
+  assert.deepEqual((await messagesOf(account)).map((message) => message.provider_id), ['end00000', ...ids].sort());
+  // The next pass starts after the end, and notices what arrived.
+  const fromNext = it.gmail.requests.length;
+  const [next] = await check(account);
+  assert.equal(new URL(gmailSince(fromNext)[0]!).searchParams.get('startHistoryId'), end);
+  assert.deepEqual([next!.noticed, next!.complete], [2, true]);
+  assert.deepEqual((await messagesOf(account)).map((message) => message.provider_id), ['end00000', ...ids, ...arrived].sort());
+
+  // After a refused page token the pass starts again from its first page,
+  // and that page now names a record past the end too: it stops there.
+  const more = filled(sub, 'endre', 16, 0.05);
+  const endAgain = String(box.history);
+  let late = '';
+  let lateRecord = '';
+  let refused = false;
+  it.gmailBehaves((_, url) => {
+    if (!url.pathname.endsWith('/history')) {
+      return 'answer';
+    }
+    if (!refused && url.searchParams.has('pageToken')) {
+      // While the second page is asked for, one more arrives, and the token is refused.
+      refused = true;
+      [late] = filled(sub, 'endlate', 1, 0.01) as [string];
+      lateRecord = String(box.history);
+      return { status: 400, body: { error: { code: 400, errors: [{ reason: 'invalidArgument' }] } } };
+    }
+    if (refused && !url.searchParams.has('pageToken')) {
+      // The first page, asked again: the record of the end, then one past it.
+      return { status: 200, body: { history: [{ id: endAgain, messagesAdded: [{ message: { id: more.at(-1), threadId: `t${more.at(-1)}` } }] }, { id: lateRecord, messagesAdded: [{ message: { id: late, threadId: `t${late}` } }] }], historyId: lateRecord } };
+    }
+    return 'answer';
+  });
+  const fromAgain = it.gmail.requests.length;
+  const [again] = await check(account);
+  it.gmailBehaves(() => 'answer');
+  assert.equal(refused, true);
+  assert.equal(again!.complete, true);
+  assert.equal(gmailSince(fromAgain).some((url) => url.includes(`/messages/${late}?`)), false, 'the record past the end was not read');
+  assert.equal((await rowOf(account))!.bookmark, endAgain);
+  await checkToTheEnd(account);
+  const all = (await messagesOf(account)).map((message) => message.provider_id);
+  assert.ok([...more, late].every((id) => all.filter((one) => one === id).length === 1), 'every message once');
 });
 
 test('a message gone by the time it is fetched is not noticed and does not hold the page back', async () => {
