@@ -248,12 +248,18 @@ test('a disconnect answers about the row it changed, a sign-in again that lands 
   const heldFinish = setup.hold();
   const late = setup.held.run(NOBODY, 'account_connect_finish', pretendAllow(String(later.answer.address), { as: PRETEND_ACCOUNTS.work }));
   await reaches(heldFinish.reached, late);
+  await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal((await setup.door.run(YOU, 'account_disconnect', { request_id: madeUp('request'), account: id })).answer.result, 'disconnected');
   assert.equal((await setup.row(id)).sign_in, null);
+  const disconnectedAt = (await setup.row(id)).state_at;
   heldFinish.release();
-  assert.equal((await late).answer.result, 'connected');
+  const lateAnswer = (await late).answer;
+  assert.equal(lateAnswer.result, 'connected');
   const after = await setup.row(id);
   assert.equal(after.state, 'connected');
+  // The return made again writes no time earlier than the disconnect's.
+  assert.ok(after.state_at >= disconnectedAt);
+  assert.equal((lateAnswer.account as { state_at: string }).state_at, after.state_at);
   assert.notEqual(await lastingOf(after.sign_in), erasedLasting);
 });
 
