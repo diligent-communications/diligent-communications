@@ -84,6 +84,11 @@ export const sourcesTables: Tables = {
     "ALTER TABLE sources_mail_checks ADD COLUMN look_watch TEXT CHECK (look_watch IS NULL OR (length(look_watch) BETWEEN 1 AND 30 AND look_watch NOT GLOB '*[^0-9]*'))",
     'ALTER TABLE sources_mail_checks ADD COLUMN look_shifted INTEGER NOT NULL DEFAULT 0 CHECK (look_shifted IN (0, 1))',
     'ALTER TABLE sources_mail_checks ADD COLUMN look_settle INTEGER NOT NULL DEFAULT 0 CHECK (look_settle IN (0, 1, 2, 3))',
+    // When the look back's listing under way asked for its first page, and
+    // whether the look back was started by the code that keeps it watched:
+    // a row from before is 0, and what it set aside is not trusted.
+    'ALTER TABLE sources_mail_checks ADD COLUMN look_begun_at TEXT',
+    'ALTER TABLE sources_mail_checks ADD COLUMN look_kept INTEGER NOT NULL DEFAULT 0 CHECK (look_kept IN (0, 1))',
   ],
 };
 

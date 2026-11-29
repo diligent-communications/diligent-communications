@@ -21,6 +21,12 @@ import { newMessageId, noticeWrite } from './sources.ts';
 // included. The door and the host make a few more of their own.
 export const REQUESTS_AT_MOST = 45;
 export const QUERIES_AT_MOST = 40;
+// The most database queries one invocation makes on the free plan, from its
+// first, the table upgrade's included ("Queries per Worker invocation ... 50
+// (Free)", D1's limits page), and what the door may still make after the
+// check: its activity line. The check takes no more than is left of them.
+export const INVOCATION_QUERIES_AT_MOST = 50;
+const AFTER_CHECK = 1;
 // What one account needs at the least to be worth a turn: four requests (a
 // renewal, the later pass, a listing and a look-up), and eight queries (its
 // claim, the renewal's four at most, and the three its landing may take).
@@ -104,11 +110,13 @@ type CheckRow = {
   look_watch: string | null;
   look_shifted: number;
   look_settle: number;
+  look_begun_at: string | null;
+  look_kept: number;
   checked_at: string | null;
 };
 
 const COLUMNS =
-  'account, bookmark, history_end, page, page_done, history_size, look_after, look_lower, look_before, look_skipped, look_page, look_page_done, look_found, look_size, bookmark_at, history_end_at, look_watch, look_shifted, look_settle, checked_at';
+  'account, bookmark, history_end, page, page_done, history_size, look_after, look_lower, look_before, look_skipped, look_page, look_page_done, look_found, look_size, bookmark_at, history_end_at, look_watch, look_shifted, look_settle, look_begun_at, look_kept, checked_at';
 
 // Each account's last complete check, last attempt and look back under way,
 // as sorting shows them. `look_back` says how far back it has got, and to
@@ -180,6 +188,7 @@ type Progress = {
   look_watch: string | null;
   look_shifted: boolean;
   look_settle: number;
+  look_begun_at: string | null;
   checked_at: string | null;
   complete: boolean;
   completed_at: number | null;
@@ -280,11 +289,24 @@ async function checkOne(plain: Store, connections: Connections, account: string,
     look_watch: row.look_watch,
     look_shifted: row.look_shifted === 1,
     look_settle: row.look_settle,
+    look_begun_at: row.look_begun_at,
     checked_at: row.checked_at,
     complete: false,
     completed_at: null,
     noticed: [],
   };
+  // What a row saved by the code before this one is not trusted for. A pass
+  // under way then was asked for with fewer types of history, and nothing
+  // promises its page token works for another request, nor did it keep when
+  // its end was read: it starts again from its bookmark. A look back under way
+  // then never had what it set aside watched for mail coming back from Spam or
+  // Trash: its set-aside list starts empty.
+  if (progress.history_end !== null && progress.history_end_at === null) {
+    Object.assign(progress, { history_end: null, page: null, page_done: 0 });
+  }
+  if (progress.look_after !== null && row.look_kept === 0) {
+    Object.assign(progress, { look_skipped: [], skipped_characters: 2 });
+  }
   let requests = 1;
   const budget: Budget = {
     allows: (more, queries) => requests + more <= share.requests && counter.queries() + queries + TO_FINISH <= share.queries && Date.now() - claimedAt < SEND_FOR_MS,
@@ -350,6 +372,7 @@ const NO_LOOK_BACK = {
   look_watch: null,
   look_shifted: false,
   look_settle: LOOK_STATES.walking,
+  look_begun_at: null,
 } as const;
 
 // Starts a look back walking, over a reach from `from` to an hour after now.
@@ -382,7 +405,16 @@ function fullSyncFrom(progress: Progress, lookBackDays: number): number {
 // A new listing of the whole reach, from its first page, walking. Its watch is
 // taken when its first page is asked for.
 function newListing(progress: Progress): void {
-  Object.assign(progress, { look_page: null, look_page_done: 0, look_found: false, look_watch: null, look_shifted: false, look_settle: LOOK_STATES.walking });
+  Object.assign(progress, { look_page: null, look_page_done: 0, look_found: false, look_watch: null, look_shifted: false, look_settle: LOOK_STATES.walking, look_begun_at: null });
+}
+
+// Takes the messages that came back from Spam or Trash off the set-aside list,
+// so that the next listing asks for them again.
+function bringBack(progress: Progress, ids: readonly string[]): void {
+  if (ids.length > 0 && progress.look_skipped.some((id) => ids.includes(id))) {
+    progress.look_skipped = progress.look_skipped.filter((id) => !ids.includes(id));
+    progress.skipped_characters = JSON.stringify(progress.look_skipped).length;
+  }
 }
 
 // Asks Gmail for what is new while the budget allows: first the later pass,
@@ -520,10 +552,24 @@ async function historyStep(store: Store, mailbox: Mailbox, account: string, prog
     }
   }
   const entries = answer.messages;
+  const end = progress.history_end!;
+  // The fixed end is judged on every record's ID, whether or not the record
+  // names anything this pass uses: the first above it ends the pass.
+  const pastEnd = answer.records.some((record) => record !== null && laterThan(record, end));
+  const inside = (record: string | null) => record === null || !laterThan(record, end);
+  // A message that came back from Spam or Trash leaves the set-aside list,
+  // whether or not a listing is being walked.
+  if (progress.look_before !== null) {
+    bringBack(
+      progress,
+      answer.changes.filter((change) => change.change === 'returned' && inside(change.record)).map((change) => change.id),
+    );
+  }
   // The changes that count while the look back's listing is watched: those
-  // in records above its watch, or in records with no ID of digits.
+  // inside this pass's end in records above its watch, or in records with no
+  // ID of digits.
   const watch = progress.look_before !== null ? progress.look_watch : null;
-  const changes = watch === null ? [] : answer.changes.filter((change) => change.record === null || laterThan(change.record, watch));
+  const changes = watch === null ? [] : answer.changes.filter((change) => inside(change.record) && (change.record === null || laterThan(change.record, watch)));
   const unseen = await notNoticed(store, account, [...entries.slice(progress.page_done).map((one) => one.id), ...changes.map((change) => change.id)]);
   const met = new Set(progress.noticed.map((message) => message.id));
   if (changes.some((change) => change.change === 'returned' || setAsideFull(progress) || !unseen.has(change.id) || met.has(change.id) || progress.look_skipped.includes(change.id))) {
@@ -532,7 +578,7 @@ async function historyStep(store: Store, mailbox: Mailbox, account: string, prog
   let past = false;
   while (progress.page_done < entries.length) {
     const listed = entries[progress.page_done]!;
-    if (listed.record !== null && laterThan(listed.record, progress.history_end!)) {
+    if (!inside(listed.record)) {
       past = true;
       break;
     }
@@ -548,21 +594,24 @@ async function historyStep(store: Store, mailbox: Mailbox, account: string, prog
     }
     progress.page_done += 1;
   }
-  if (!past && answer.next !== null) {
+  if (!past && !pastEnd && answer.next !== null) {
     Object.assign(progress, { page: answer.next, page_done: 0 });
     return 'again';
   }
-  // The pass reached its end, or a record past it: the bookmark is the ID it ends at.
+  // The pass reached its end, or a record past it: the bookmark is the ID it
+  // ends at, known good from when that end was read, and so is "mail last
+  // checked": no later time is claimed.
+  const knownAt = progress.history_end_at!;
   Object.assign(progress, {
     bookmark: progress.history_end,
-    bookmark_at: progress.history_end_at,
+    bookmark_at: knownAt,
     history_end: null,
     history_end_at: null,
     page: null,
     page_done: 0,
     history_size: HISTORY_PAGE_SIZE,
     complete: true,
-    completed_at: Date.now(),
+    completed_at: Date.parse(knownAt),
   });
   return 'done';
 }
@@ -617,8 +666,9 @@ async function lookStep(store: Store, mailbox: Mailbox, account: string, progres
     return 'limit';
   }
   if (progress.look_page === null && progress.look_page_done === 0) {
-    // A listing's first page: it is watched from the bookmark now.
-    Object.assign(progress, { look_watch: progress.bookmark, look_shifted: false });
+    // A listing's first page: it is watched from the bookmark now, and it
+    // began now.
+    Object.assign(progress, { look_watch: progress.bookmark, look_shifted: false, look_begun_at: new Date().toISOString() });
   }
   budget.asked();
   // The query is written from the stored edges the same way on every call,
@@ -681,10 +731,17 @@ async function lookStep(store: Store, mailbox: Mailbox, account: string, progres
     newListing(progress);
     return 'again';
   }
-  if (Date.now() < Date.parse(progress.look_before!)) {
+  // Only a listing that began after the reach's end can confirm the look
+  // back. One begun before it waits for that end, or, when the end has passed
+  // since, is followed by a fresh one now.
+  const begun = progress.look_begun_at === null ? Number.NaN : Date.parse(progress.look_begun_at);
+  if (!(begun >= Date.parse(progress.look_before!))) {
     newListing(progress);
-    progress.look_settle = LOOK_STATES.awaitingReachEnd;
-    return 'limit';
+    if (Date.now() < Date.parse(progress.look_before!)) {
+      progress.look_settle = LOOK_STATES.awaitingReachEnd;
+      return 'limit';
+    }
+    return 'again';
   }
   Object.assign(progress, { look_page: null, look_page_done: 0, look_settle: LOOK_STATES.awaitingPass });
   return 'confirm';
@@ -772,7 +829,7 @@ async function land(store: Store, connections: Connections, account: string, cla
   writes.push({
     sql: `UPDATE sources_mail_checks SET bookmark = ?, bookmark_at = ?, history_end = ?, history_end_at = ?, page = ?, page_done = ?, history_size = ?,
       look_after = ?, look_lower = ?, look_before = ?, look_skipped = ?, look_page = ?, look_page_done = ?, look_found = ?, look_size = ?,
-      look_watch = ?, look_shifted = ?, look_settle = ?,
+      look_watch = ?, look_shifted = ?, look_settle = ?, look_begun_at = ?, look_kept = 1,
       checked_at = CASE WHEN ? = 1 THEN MAX(COALESCE(checked_at, ''), ?) ELSE checked_at END,
       checked_by = CASE WHEN ? = 1 THEN ? ELSE checked_by END,
       tried_at = MAX(COALESCE(tried_at, ''), ?), tried = ?, tried_complete = ?, tried_by = ?,
@@ -797,6 +854,7 @@ async function land(store: Store, connections: Connections, account: string, cla
       progress.look_watch,
       progress.look_shifted ? 1 : 0,
       progress.look_settle,
+      progress.look_begun_at,
       complete ? 1 : 0,
       new Date(completed ?? at.getTime()).toISOString(),
       complete ? 1 : 0,
@@ -835,6 +893,9 @@ async function land(store: Store, connections: Connections, account: string, cla
 // answer `later`. A failure for one account, a thrown one included, does not
 // stop the others.
 export async function checkMail(plain: Store, connections: Connections, options: { account?: string; by: Who; lookingBack?: boolean }): Promise<Entry[] | 'unknown_account'> {
+  // What this invocation has already sent the database, its table upgrade
+  // included, comes out of what the check may take.
+  const room = Math.min(QUERIES_AT_MOST, INVOCATION_QUERIES_AT_MOST - AFTER_CHECK - (plain.queries?.() ?? 0));
   const counter = counting(plain);
   const store = counter.store;
   const states = await connections.accountStates();
@@ -873,8 +934,8 @@ export async function checkMail(plain: Store, connections: Connections, options:
     }
     if (asked.length > 0) {
       const { mail_look_back_days: lookBackDays } = await settingsOf(store);
-      const queries = QUERIES_AT_MOST - BEFORE_TURNS;
-      const most = Math.min(Math.floor(REQUESTS_AT_MOST / SHARE_AT_LEAST.requests), Math.floor(queries / SHARE_AT_LEAST.queries));
+      const queries = room - BEFORE_TURNS;
+      const most = Math.max(0, Math.min(Math.floor(REQUESTS_AT_MOST / SHARE_AT_LEAST.requests), Math.floor(queries / SHARE_AT_LEAST.queries)));
       const turns = [...asked].sort((a, b) => (turned.get(a.id) ?? '').localeCompare(turned.get(b.id) ?? '') || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(0, most);
       const share = { requests: Math.floor(REQUESTS_AT_MOST / turns.length), queries: Math.floor(queries / turns.length) };
       for (const account of turns) {

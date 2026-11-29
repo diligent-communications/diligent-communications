@@ -17,6 +17,10 @@ export interface Store {
   // RETURNING. The database runs one statement whole, so a write that counts
   // and decides in the same statement cannot be split by another request.
   landOne<Row>(write: Write): Promise<Row[]>;
+  // How many queries this store has sent the database since it was opened,
+  // the upgrade's included, a batch counting as one, as D1 counts them. A
+  // store made otherwise, as a test's, may not say.
+  queries?(): number;
 }
 
 // The table behind `stillTrue`. It never holds a row.
@@ -34,9 +38,11 @@ const UPGRADES =
 
 // Opens the database, first applying any table step that has not been applied.
 export async function openStore(db: D1Database, tables: readonly Tables[], now: Date = new Date()): Promise<Store> {
-  await upgrade(db, tables, now);
+  let queries = await upgrade(db, tables, now);
   return {
+    queries: () => queries,
     async rows<Row>(sql: string, ...values: Value[]): Promise<Row[]> {
+      queries += 1;
       const found = await db.prepare(sql).bind(...values).all<Row>();
       return found.results;
     },
@@ -44,6 +50,7 @@ export async function openStore(db: D1Database, tables: readonly Tables[], now: 
       if (writes.length === 0) {
         return 'landed';
       }
+      queries += 1;
       try {
         // A batch is one transaction: a failure rolls every statement back.
         await db.batch(writes.map((write) => db.prepare(write.sql).bind(...write.values)));
@@ -56,6 +63,7 @@ export async function openStore(db: D1Database, tables: readonly Tables[], now: 
       }
     },
     async landOne<Row>(write: Write): Promise<Row[]> {
+      queries += 1;
       const changed = await db.prepare(write.sql).bind(...write.values).all<Row>();
       return changed.results;
     },
@@ -74,7 +82,10 @@ async function appliedSteps(db: D1Database): Promise<Set<string>> {
   return new Set((applied?.results ?? []).map((row) => `${row.part}:${row.step}`));
 }
 
-async function upgrade(db: D1Database, tables: readonly Tables[], now: Date): Promise<void> {
+// Applies every step not yet applied, and says how many queries that took: a
+// batch counts as one, as D1 counts them.
+async function upgrade(db: D1Database, tables: readonly Tables[], now: Date): Promise<number> {
+  let queries = 1;
   let done = await appliedSteps(db);
   for (const { part, steps } of tables) {
     for (const [index, sql] of steps.entries()) {
@@ -82,6 +93,7 @@ async function upgrade(db: D1Database, tables: readonly Tables[], now: Date): Pr
       if (done.has(`${part}:${step}`)) {
         continue;
       }
+      queries += 1;
       try {
         // The step and its record land together.
         await db.batch([
@@ -90,6 +102,7 @@ async function upgrade(db: D1Database, tables: readonly Tables[], now: Date): Pr
         ]);
       } catch (error) {
         // Another request may have applied this step first.
+        queries += 1;
         done = await appliedSteps(db);
         if (!done.has(`${part}:${step}`)) {
           throw error;
@@ -97,4 +110,5 @@ async function upgrade(db: D1Database, tables: readonly Tables[], now: Date): Pr
       }
     }
   }
+  return queries;
 }

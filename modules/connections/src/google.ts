@@ -107,7 +107,7 @@ const LISTING_LABELS = new Set(['SPAM', 'TRASH']);
 export type MailAnswer =
   | { kind: 'profile'; history_id: string }
   | { kind: 'list'; messages: Listed[]; next: string | null }
-  | { kind: 'history'; messages: Added[]; changes: Changed[]; next: string | null; history_id: string }
+  | { kind: 'history'; messages: Added[]; changes: Changed[]; records: (string | null)[]; next: string | null; history_id: string }
   | { kind: 'message'; id: string; thread: string | null; labels: string[]; happened_at: number | null }
   | { kind: 'words'; id: string; words: MessageWords }
   | { kind: 'too_large' }
@@ -378,6 +378,9 @@ function goodMailAnswer(request: MailCall, fields: Record<string, unknown>): Mai
     }
     const messages: Added[] = [];
     const changes: Changed[] = [];
+    // Every record's ID, in order, whatever it names: null for one with none
+    // of digits.
+    const ids: (string | null)[] = [];
     for (const record of records) {
       if (!isFields(record)) {
         return null;
@@ -388,6 +391,7 @@ function goodMailAnswer(request: MailCall, fields: Record<string, unknown>): Mai
       }
       const [added, deleted, labelled, unlabelled] = lists as unknown[][];
       const id = typeof record.id === 'string' && HISTORY_ID.test(record.id) ? record.id : null;
+      ids.push(id);
       for (const entry of added!) {
         const listed = isFields(entry) ? listedOf(entry.message) : null;
         if (listed !== null) {
@@ -409,7 +413,7 @@ function goodMailAnswer(request: MailCall, fields: Record<string, unknown>): Mai
       changed(labelled!, 'removed', true);
       changed(unlabelled!, 'returned', true);
     }
-    return { kind: 'history', messages, changes, next, history_id: fields.historyId };
+    return { kind: 'history', messages, changes, records: ids, next, history_id: fields.historyId };
   }
   if (request.call === 'full' || request.call === 'headers') {
     // Only the ID is required. The words are read from what is there, by the

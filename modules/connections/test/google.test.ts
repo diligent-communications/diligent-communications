@@ -303,7 +303,7 @@ test("Gmail's answers come to the named fields only, each checked, and none of G
   assert.deepEqual(await reply({ resultSizeEstimate: 0 }).mail('s', { call: 'list', after: 0, before: 10, page: null, size: 500 }), { kind: 'list', messages: [], next: null });
   assert.deepEqual(
     await reply({ history: [{ id: '9', messages: [{ id: 'x' }], messagesAdded: [{ message: { id: 'm2', threadId: 't2', labelIds: ['SENT'] } }] }], historyId: '10' }).mail('s', { call: 'history', start: '5', page: null, size: 15 }),
-    { kind: 'history', messages: [{ id: 'm2', thread: 't2', record: '9' }], changes: [], next: null, history_id: '10' },
+    { kind: 'history', messages: [{ id: 'm2', thread: 't2', record: '9' }], changes: [], records: ['9'], next: null, history_id: '10' },
   );
   // Each message carries the ID of the record that added it, or none when
   // that is missing or not digits.
@@ -313,6 +313,7 @@ test("Gmail's answers come to the named fields only, each checked, and none of G
       kind: 'history',
       messages: [{ id: 'm3', thread: null, record: '11' }, { id: 'm4', thread: null, record: '11' }, { id: 'm5', thread: null, record: null }, { id: 'm6', thread: null, record: null }],
       changes: [],
+      records: ['11', null, null],
       next: null,
       history_id: '12',
     },
@@ -340,6 +341,7 @@ test("Gmail's answers come to the named fields only, each checked, and none of G
         { id: 'r1', record: '22', change: 'returned' },
         { id: 'r4', record: null, change: 'returned' },
       ],
+      records: ['20', '21', '22', null],
       next: null,
       history_id: '23',
     },
@@ -352,7 +354,13 @@ test("Gmail's answers come to the named fields only, each checked, and none of G
   );
   assert.deepEqual(
     await reply({ history: [{ id: '9', messagesAdded: [{ message: { id: 'no good' } }, { message: { id: 'm5', threadId: 't5' } }, 'odd'] }], historyId: '10' }).mail('s', { call: 'history', start: '5', page: null, size: 15 }),
-    { kind: 'history', messages: [{ id: 'm5', thread: 't5', record: '9' }], changes: [], next: null, history_id: '10' },
+    { kind: 'history', messages: [{ id: 'm5', thread: 't5', record: '9' }], changes: [], records: ['9'], next: null, history_id: '10' },
+  );
+  // Every record's ID is handed on, in order, whatever the record names: one
+  // of an ordinary label change too.
+  assert.deepEqual(
+    ((await reply({ history: [{ id: '30', labelsAdded: [{ message: { id: 'q1' }, labelIds: ['STARRED'] }] }, { id: '31' }, { id: 'no' }], historyId: '32' }).mail('s', { call: 'history', start: '5', page: null, size: 15 })) as { records: unknown }).records,
+    ['30', '31', null],
   );
   // An answer that is not whole, or not of its form, is not reachable.
   for (const [body, request] of [

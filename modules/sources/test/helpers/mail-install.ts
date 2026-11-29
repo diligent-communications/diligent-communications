@@ -22,7 +22,7 @@ import { openDoor } from '../../../operations/src/door.ts';
 import { findOperation } from '../../../operations/src/list.ts';
 import type { Door } from '../../../operations/src/door.ts';
 import { openStore } from '../../../store/src/store.ts';
-import type { Store } from '../../../store/src/store.ts';
+import type { Store, Tables } from '../../../store/src/store.ts';
 import { gmailReader } from '../../src/reader.ts';
 
 export const you: Caller = { kind: 'you', session: 'ab12' };
@@ -32,7 +32,7 @@ export const reader: Caller = { kind: 'agent', id: '0a0b0c', name: 'reader', lev
 
 // A database that counts what it is sent: a batch counts once, as the hosting
 // plan counts a landing.
-function counting(database: Database): { database: D1Database; queries(): number } {
+export function counting(database: Database): { database: D1Database; queries(): number } {
   let asked = 0;
   type Statement = { bind(...values: unknown[]): Statement; all(): Promise<unknown>; run(): Promise<unknown>; first(): Promise<unknown>; inner: unknown };
   const real = database as unknown as { prepare(sql: string): Statement; batch(statements: unknown[]): Promise<unknown> };
@@ -92,10 +92,22 @@ export async function passReachEnds(database: Database): Promise<void> {
     .run();
 }
 
-export async function mailSetUp(options: { waitMs?: number; key?: string; minimal?: 'seen' | 'documented' | 'everything'; fields?: 'honoured' | 'ignored' } = {}): Promise<MailSetup> {
+// `tables` opens the install's database with those steps first, as an install
+// made before an upgrade has them; the parts still run the code as it is now,
+// so a test then uses only what those tables hold until it opens them again.
+export async function mailSetUp(options: { waitMs?: number; key?: string; minimal?: 'seen' | 'documented' | 'everything'; fields?: 'honoured' | 'ignored'; tables?: readonly Tables[] } = {}): Promise<MailSetup> {
   const install = await startInstall();
   const database = await install.database();
-  const store = await openStore(database as unknown as D1Database, PART_TABLES);
+  const opened = await openStore(database as unknown as D1Database, options.tables ?? PART_TABLES);
+  // The install's store, shared by every call of a test, says nothing of how
+  // many queries it has sent: an invocation's count is its own. Each call
+  // through `run` or `request` gets a view that counts from that call's start,
+  // as a running install's fresh store does.
+  const store: Store = { rows: (sql, ...values) => opened.rows(sql, ...values), land: (writes) => opened.land(writes), landOne: (write) => opened.landOne(write) };
+  const perCall = (): Store => {
+    const from = opened.queries!();
+    return { ...store, queries: () => opened.queries!() - from };
+  };
   let gmailBehaviour: (request: SeenRequest, url: URL) => GmailBehaviour | Promise<GmailBehaviour> = () => 'answer';
   let tokenBehaviour: (form: Readonly<Record<string, string>>) => Behaviour | Promise<Behaviour> = () => 'answer';
   const gmail = pretendGmail({ behave: (request, url) => gmailBehaviour(request, url), ...(options.minimal === undefined ? {} : { minimal: options.minimal }), ...(options.fields === undefined ? {} : { fields: options.fields }) });
@@ -115,7 +127,7 @@ export async function mailSetUp(options: { waitMs?: number; key?: string; minima
   };
   // Each call has parts of its own, as each request to an install does, so
   // what its reader counts lasts that call only.
-  const run = (caller: Caller, operation: string, input: Record<string, unknown> = {}): Promise<Answer> => through(open(store))(caller, operation, input);
+  const run = (caller: Caller, operation: string, input: Record<string, unknown> = {}): Promise<Answer> => through(open(perCall()))(caller, operation, input);
   return {
     install,
     database,
@@ -137,7 +149,7 @@ export async function mailSetUp(options: { waitMs?: number; key?: string; minima
       return (finish.answer.account as { id: string }).id;
     },
     run,
-    request: () => through(open(store)),
+    request: () => through(open(perCall())),
     async counted(operation, input = {}) {
       // The person's session, made once, as the screen's would be.
       if (session === null) {
