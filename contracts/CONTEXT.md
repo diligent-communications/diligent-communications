@@ -106,6 +106,10 @@ A provider's ID, a thread's and a label's are letters, digits and the marks `_ .
 - `not_offered`: the messages that were waiting when the run ended and were never offered to it.
 - `complete` is true exactly when `left_waiting` and `not_offered` are zero for every account.
 
+### Account
+
+`account.ts`. A mailbox the install is connected to, as [connections](../modules/connections/CONTEXT.md) lists it: `id`, this install's own ID for it, never a mail address; `label`, the person's name for it, 1 to 60 characters; `state`, `connected`, `needs-sign-in` or `disconnected`; and `state_at`, the UTC time the state last changed. It has no field for a sign-in, a Google set-up, the provider's own ID for the account or a mail address. The label's limit was chosen while building and is a proposal, one constant in `account.ts`.
+
 ### Activity line
 
 `activity.ts`. `at` (a UTC time), `who` (who did it), `operation`, `on` (a kind and an ID such as `agent:4f2a`, or nothing) and `result` (the result's name). It has no field that could hold message content or a secret.
