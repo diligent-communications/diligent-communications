@@ -811,12 +811,23 @@ test('a slice whose listing has another page is halved, keeping its newer half, 
 
 test('a 404 on the later pass while a look back is under way: a new bookmark, the look back starts again over the reach as it now is, and nothing is missed or noticed twice', async () => {
   const sub = newSub();
-  const ids = filled(sub, 'fof', 60);
+  // A message an hour for twelve days: a look back of many calls.
+  const ids = filled(sub, 'fof', 290);
   const account = await it.connect(sub);
-  await check(account);
-  assert.notEqual((await rowOf(account))!.look_before, null, 'the look back is under way');
+  // Until the look back has passed the newest hours, and is still under way.
+  for (let call = 0; ; call += 1) {
+    assert.ok(call < 20, 'the look back moves on');
+    await check(account);
+    const lookBefore = (await rowOf(account))!.look_before;
+    assert.notEqual(lookBefore, null, 'the look back is under way');
+    if (Date.parse(lookBefore!) < hoursAgo(6)) {
+      break;
+    }
+  }
+  // A message in the hours the look back has passed, which only the history
+  // would name, and then Gmail keeps no history from the bookmark.
   const box = it.gmail.mailbox(sub);
-  box.add({ id: 'fofnew01', at: hoursAgo(0.1) });
+  box.add({ id: 'fofnew01', at: hoursAgo(2) });
   box.forgetHistory();
   const from = it.gmail.requests.length;
   await check(account);
@@ -865,6 +876,18 @@ test('the try that finds the sign-in rejected is recorded, and a throw while ope
   assert.equal(checked[0]!.result, 'later');
   const after = (await rowOf(account))!;
   assert.deepEqual([after.tried, after.tried_complete, after.claim], [before.tried, before.tried_complete, null], 'nothing was recorded for that try, and its claim was let go');
+
+  // Google rejects the sign-in: connections marks the mailbox and raises its
+  // version, and the try that found it is recorded under that version, so the
+  // last try, on the row and in sort_status, is the rejection.
+  it.tokenBehaves(() => 'reject');
+  const [rejected] = await check(account);
+  it.tokenBehaves(() => 'answer');
+  assert.equal(rejected!.result, 'needs_sign_in');
+  const marked = (await rowOf(account))!;
+  assert.deepEqual([marked.tried, marked.tried_complete, marked.claim], ['needs_sign_in', 0, null]);
+  const shown = ((await it.run(you, 'sort_status')).accounts as { account: string; last_mail_attempt: { result: string } | null }[]).find((one) => one.account === account);
+  assert.equal(shown?.last_mail_attempt?.result, 'needs_sign_in');
 });
 
 test('a message whose words reach the program: the snippet, subject, sender and body arrive at the client, and none of them is kept, answered, recorded or logged', async () => {
