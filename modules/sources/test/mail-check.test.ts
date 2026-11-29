@@ -565,6 +565,75 @@ test('a history pass stops at the end it fixed: records past it are left for the
   assert.ok([...more, late].every((id) => all.filter((one) => one === id).length === 1), 'every message once');
 });
 
+// A good answer over the 64 KB Gmail's answers are read to.
+const TOO_LARGE = { status: 200, body: { history: [], historyId: '1', padding: 'x'.repeat(80_000) } } as const;
+
+test('a history page too large to read is asked for again from its first page at half the size, kept between calls, and back to 15 when the pass completes', async () => {
+  const sub = newSub();
+  const box = it.gmail.mailbox(sub);
+  box.add({ id: 'big00000', at: hoursAgo(5) });
+  const account = await it.connect(sub);
+  await checkToTheEnd(account);
+  const ids = filled(sub, 'bigh', 10, 0.5);
+  const sizeOf = (url: string) => new URL(url).searchParams.get('maxResults');
+  // Fifteen records a page is too large; seven is not. The second page of
+  // seven fails once on Google's side.
+  let failed = false;
+  it.gmailBehaves((_, url) => {
+    if (!url.pathname.endsWith('/history')) {
+      return 'answer';
+    }
+    if (url.searchParams.get('maxResults') === '15') {
+      return TOO_LARGE;
+    }
+    if (!failed && url.searchParams.has('pageToken')) {
+      failed = true;
+      return { status: 503 };
+    }
+    return 'answer';
+  });
+  const from = it.gmail.requests.length;
+  const [cut] = await check(account);
+  assert.equal(cut!.result, 'not_reachable');
+  const history = gmailSince(from).filter((url) => url.includes('/history?'));
+  // Exactly: fifteen, too large; seven from the first page; then its second page.
+  assert.deepEqual(history.map((url) => [sizeOf(url), new URL(url).searchParams.has('pageToken')]), [['15', false], ['7', false], ['7', true]]);
+  assert.equal((await rowOf(account) as unknown as { history_size: number }).history_size, 7, 'the size is kept between calls');
+  // The next check carries on at seven, from that page, and completes.
+  const fromNext = it.gmail.requests.length;
+  const [next] = await check(account);
+  assert.deepEqual([next!.result, next!.complete], ['checked', true]);
+  const nextHistory = gmailSince(fromNext).filter((url) => url.includes('/history?'));
+  assert.deepEqual(nextHistory.map((url) => [sizeOf(url), new URL(url).searchParams.has('pageToken')]), [['7', true]]);
+  assert.equal((await rowOf(account) as unknown as { history_size: number }).history_size, 15, 'back to fifteen once the pass completed');
+  it.gmailBehaves(() => 'answer');
+  assert.deepEqual((await messagesOf(account)).map((message) => message.provider_id), ['big00000', ...ids].sort());
+  // And the pass after asks for fifteen.
+  const fromLast = it.gmail.requests.length;
+  await check(account);
+  assert.equal(sizeOf(gmailSince(fromLast)[0]!), '15');
+});
+
+test('a single history record too large to read starts a look back: a new bookmark from the profile, and the record\'s messages are noticed', async () => {
+  const sub = newSub();
+  const box = it.gmail.mailbox(sub);
+  box.add({ id: 'one00000', at: hoursAgo(5) });
+  const account = await it.connect(sub);
+  await checkToTheEnd(account);
+  const old = (await rowOf(account))!.bookmark!;
+  // One record that adds 40 messages, too large to read at every size.
+  const ids = box.addTogether(Array.from({ length: 40 }, (_, at) => ({ id: `onerec${String(at).padStart(3, '0')}`, at: hoursAgo(1) - at * 1000 }))).map((message) => message.id);
+  it.gmailBehaves((_, url) => (url.pathname.endsWith('/history') && url.searchParams.get('startHistoryId') === old ? TOO_LARGE : 'answer'));
+  const from = it.gmail.requests.length;
+  await check(account);
+  const asked = gmailSince(from).map((url) => [new URL(url).pathname.split('/').at(-1), new URL(url).searchParams.get('maxResults')]);
+  assert.deepEqual(asked.slice(0, 7), [['history', '15'], ['history', '7'], ['history', '3'], ['history', '1'], ['profile', null], ['history', '15'], ['messages', '500']]);
+  assert.equal((await rowOf(account))!.bookmark, String(box.history), 'a new bookmark from the profile');
+  await checkToTheEnd(account);
+  it.gmailBehaves(() => 'answer');
+  assert.deepEqual((await messagesOf(account)).map((message) => message.provider_id), ['one00000', ...ids].sort());
+});
+
 test('a message gone by the time it is fetched is not noticed and does not hold the page back', async () => {
   const sub = newSub();
   const ids = filled(sub, 'gon', 4);

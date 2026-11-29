@@ -223,10 +223,11 @@ test("a request to Gmail goes to the person's own mailbox address only, as writt
   assert.equal(sent[0]!.headers.get('authorization'), 'Bearer short-one');
   const answered = recorder(() => json(200, {}));
   const client = googleSignIn(answered.send);
-  await client.mail('s', { call: 'list', after: 1795000000, before: 1795090000, page: null });
-  await client.mail('s', { call: 'list', after: 1795000000, before: 1795090000, page: 'next-page.1' });
-  await client.mail('s', { call: 'history', start: '9876543', page: null });
-  await client.mail('s', { call: 'history', start: '9876543', page: 'p2' });
+  await client.mail('s', { call: 'list', after: 1795000000, before: 1795090000, page: null, size: 500 });
+  await client.mail('s', { call: 'list', after: 1795000000, before: 1795090000, page: 'next-page.1', size: 500 });
+  await client.mail('s', { call: 'history', start: '9876543', page: null, size: 15 });
+  await client.mail('s', { call: 'history', start: '9876543', page: 'p2', size: 15 });
+  await client.mail('s', { call: 'history', start: '9876543', page: null, size: 7 });
   await client.mail('s', { call: 'message', id: '18c0ffee00d1' });
   assert.deepEqual(
     answered.sent.map((request) => request.url),
@@ -235,6 +236,7 @@ test("a request to Gmail goes to the person's own mailbox address only, as writt
       `${GMAIL}messages?q=after%3A1795000000+before%3A1795090000+-in%3Aspam+-in%3Atrash+-in%3Adrafts+-in%3Achats&maxResults=500&fields=messages%28id%2CthreadId%29%2CnextPageToken&pageToken=next-page.1`,
       `${GMAIL}history?startHistoryId=9876543&historyTypes=messageAdded&maxResults=15&fields=history%28id%2CmessagesAdded%28message%28id%2CthreadId%29%29%29%2CnextPageToken%2ChistoryId`,
       `${GMAIL}history?startHistoryId=9876543&historyTypes=messageAdded&maxResults=15&fields=history%28id%2CmessagesAdded%28message%28id%2CthreadId%29%29%29%2CnextPageToken%2ChistoryId&pageToken=p2`,
+      `${GMAIL}history?startHistoryId=9876543&historyTypes=messageAdded&maxResults=7&fields=history%28id%2CmessagesAdded%28message%28id%2CthreadId%29%29%29%2CnextPageToken%2ChistoryId`,
       `${GMAIL}messages/18c0ffee00d1?format=minimal&fields=id%2CthreadId%2ClabelIds%2CinternalDate`,
     ],
   );
@@ -245,11 +247,17 @@ test("a request to Gmail goes to the person's own mailbox address only, as writt
     { call: 'message', id: 'a/b' },
     { call: 'message', id: 'a.b' },
     { call: 'message', id: '' },
-    { call: 'history', start: '12ab', page: null },
-    { call: 'history', start: '../x', page: null },
-    { call: 'list', after: -1, before: 10, page: null },
-    { call: 'list', after: 1.5, before: 10, page: null },
-    { call: 'list', after: 10, before: 10, page: null },
+    { call: 'history', start: '12ab', page: null, size: 15 },
+    { call: 'history', start: '../x', page: null, size: 15 },
+    { call: 'list', after: -1, before: 10, page: null, size: 500 },
+    { call: 'list', after: 1.5, before: 10, page: null, size: 500 },
+    { call: 'list', after: 10, before: 10, page: null, size: 500 },
+    // A page size is whole, and from 1 to 500 for a list and 1 to 15 for the history.
+    { call: 'list', after: 0, before: 10, page: null, size: 0 },
+    { call: 'list', after: 0, before: 10, page: null, size: 501 },
+    { call: 'list', after: 0, before: 10, page: null, size: 2.5 },
+    { call: 'history', start: '5', page: null, size: 0 },
+    { call: 'history', start: '5', page: null, size: 16 },
   ] as const) {
     assert.deepEqual(await client.mail('s', request), { kind: 'refused_address' }, JSON.stringify(request));
   }
@@ -272,18 +280,18 @@ test("Gmail's answers come to the named fields only, each checked, and none of G
   const many = [...Array.from({ length: 60 }, (_, at) => `Label_${at}`), 'SPAM'];
   assert.deepEqual(((await reply({ id: 'm1', labelIds: many }).mail('s', { call: 'message', id: 'm1' })) as { labels: string[] }).labels, many);
   assert.deepEqual(
-    await reply({ messages: [{ id: 'm1', threadId: 't1', snippet: 'MARKER' }], nextPageToken: 'n1', resultSizeEstimate: 3 }).mail('s', { call: 'list', after: 0, before: 10, page: null }),
+    await reply({ messages: [{ id: 'm1', threadId: 't1', snippet: 'MARKER' }], nextPageToken: 'n1', resultSizeEstimate: 3 }).mail('s', { call: 'list', after: 0, before: 10, page: null, size: 500 }),
     { kind: 'list', messages: [{ id: 'm1', thread: 't1' }], next: 'n1' },
   );
-  assert.deepEqual(await reply({ resultSizeEstimate: 0 }).mail('s', { call: 'list', after: 0, before: 10, page: null }), { kind: 'list', messages: [], next: null });
+  assert.deepEqual(await reply({ resultSizeEstimate: 0 }).mail('s', { call: 'list', after: 0, before: 10, page: null, size: 500 }), { kind: 'list', messages: [], next: null });
   assert.deepEqual(
-    await reply({ history: [{ id: '9', messages: [{ id: 'x' }], messagesAdded: [{ message: { id: 'm2', threadId: 't2', labelIds: ['SENT'] } }] }], historyId: '10' }).mail('s', { call: 'history', start: '5', page: null }),
+    await reply({ history: [{ id: '9', messages: [{ id: 'x' }], messagesAdded: [{ message: { id: 'm2', threadId: 't2', labelIds: ['SENT'] } }] }], historyId: '10' }).mail('s', { call: 'history', start: '5', page: null, size: 15 }),
     { kind: 'history', messages: [{ id: 'm2', thread: 't2', record: '9' }], next: null, history_id: '10' },
   );
   // Each message carries the ID of the record that added it, or none when
   // that is missing or not digits.
   assert.deepEqual(
-    await reply({ history: [{ id: '11', messagesAdded: [{ message: { id: 'm3' } }, { message: { id: 'm4' } }] }, { messagesAdded: [{ message: { id: 'm5' } }] }, { id: '1x', messagesAdded: [{ message: { id: 'm6' } }] }], historyId: '12' }).mail('s', { call: 'history', start: '5', page: null }),
+    await reply({ history: [{ id: '11', messagesAdded: [{ message: { id: 'm3' } }, { message: { id: 'm4' } }] }, { messagesAdded: [{ message: { id: 'm5' } }] }, { id: '1x', messagesAdded: [{ message: { id: 'm6' } }] }], historyId: '12' }).mail('s', { call: 'history', start: '5', page: null, size: 15 }),
     {
       kind: 'history',
       messages: [{ id: 'm3', thread: null, record: '11' }, { id: 'm4', thread: null, record: '11' }, { id: 'm5', thread: null, record: null }, { id: 'm6', thread: null, record: null }],
@@ -294,11 +302,11 @@ test("Gmail's answers come to the named fields only, each checked, and none of G
   // One entry whose message ID is not of its form is passed over, and the rest
   // of the page is used; a thread that is not of its form is left out.
   assert.deepEqual(
-    await reply({ messages: [{ id: 'm1', threadId: 't1' }, { id: 'bad id', threadId: 't2' }, { id: '../x' }, { threadId: 't3' }, { id: 'm4', threadId: 't 4' }] }).mail('s', { call: 'list', after: 0, before: 10, page: null }),
+    await reply({ messages: [{ id: 'm1', threadId: 't1' }, { id: 'bad id', threadId: 't2' }, { id: '../x' }, { threadId: 't3' }, { id: 'm4', threadId: 't 4' }] }).mail('s', { call: 'list', after: 0, before: 10, page: null, size: 500 }),
     { kind: 'list', messages: [{ id: 'm1', thread: 't1' }, { id: 'm4', thread: null }], next: null },
   );
   assert.deepEqual(
-    await reply({ history: [{ id: '9', messagesAdded: [{ message: { id: 'no good' } }, { message: { id: 'm5', threadId: 't5' } }, 'odd'] }], historyId: '10' }).mail('s', { call: 'history', start: '5', page: null }),
+    await reply({ history: [{ id: '9', messagesAdded: [{ message: { id: 'no good' } }, { message: { id: 'm5', threadId: 't5' } }, 'odd'] }], historyId: '10' }).mail('s', { call: 'history', start: '5', page: null, size: 15 }),
     { kind: 'history', messages: [{ id: 'm5', thread: 't5', record: '9' }], next: null, history_id: '10' },
   );
   // An answer that is not whole, or not of its form, is not reachable.
@@ -308,9 +316,9 @@ test("Gmail's answers come to the named fields only, each checked, and none of G
     [{ threadId: 't1', labelIds: [] }, { call: 'message', id: 'm1' }],
     [{ id: 'm1', labelIds: 'INBOX' }, { call: 'message', id: 'm1' }],
     [{ id: 'm1', labelIds: [7] }, { call: 'message', id: 'm1' }],
-    [{ messages: 'm1' }, { call: 'list', after: 0, before: 10, page: null }],
-    [{ messages: [], nextPageToken: 'has space' }, { call: 'list', after: 0, before: 10, page: null }],
-    [{ history: [] }, { call: 'history', start: '5', page: null }],
+    [{ messages: 'm1' }, { call: 'list', after: 0, before: 10, page: null, size: 500 }],
+    [{ messages: [], nextPageToken: 'has space' }, { call: 'list', after: 0, before: 10, page: null, size: 500 }],
+    [{ history: [] }, { call: 'history', start: '5', page: null, size: 15 }],
   ] as const) {
     assert.deepEqual(await reply(body).mail('s', request as never), { kind: 'not_reachable' }, JSON.stringify(body));
   }
@@ -320,8 +328,8 @@ test("what Gmail's refusals mean, from its page on errors, and an answer over th
   const status = (code: number, reason?: string, headers: Record<string, string> = {}) =>
     googleSignIn(async () => json(code, { error: { code, message: 'Words of Gmail', errors: reason === undefined ? [] : [{ reason, message: 'More words' }] } }, headers));
   const message = { call: 'message', id: 'm1' } as const;
-  const history = { call: 'history', start: '5', page: null } as const;
-  const paged = { call: 'history', start: '5', page: 'p' } as const;
+  const history = { call: 'history', start: '5', page: null, size: 15 } as const;
+  const paged = { call: 'history', start: '5', page: 'p', size: 15 } as const;
   const cases: [ReturnType<typeof status>, Parameters<ReturnType<typeof status>['mail']>[1], unknown][] = [
     [status(429, undefined, { 'retry-after': '120' }), message, { kind: 'rate_limited', wait_seconds: 120 }],
     [status(429), message, { kind: 'rate_limited', wait_seconds: null }],
@@ -381,6 +389,12 @@ test("what Gmail's refusals mean, from its page on errors, and an answer over th
     [overLimit(503), full, { kind: 'not_reachable' }],
     [overLimit(200), full, { kind: 'too_large' }],
     [overLimit(200), headers, { kind: 'not_reachable' }],
+    [overLimit(200), message, { kind: 'not_reachable' }],
+    [overLimit(200), { call: 'profile' }, { kind: 'not_reachable' }],
+    // A good page of a list or of the history over its limit can be asked for smaller.
+    [overLimit(200), history, { kind: 'too_large_page' }],
+    [overLimit(200), paged, { kind: 'too_large_page' }],
+    [overLimit(200), { call: 'list', after: 0, before: 10, page: null, size: 500 }, { kind: 'too_large_page' }],
   ];
   for (const [client, request, expected] of oversized) {
     assert.deepEqual(await client.mail('s', request), expected, JSON.stringify([request, expected]));

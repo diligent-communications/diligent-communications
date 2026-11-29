@@ -33,7 +33,8 @@ export const GMAIL_FULL_LIMIT = 262_144;
 export const REQUEST_WAIT_MS = 10_000;
 
 // How many records one page of the history asks for, and how many message IDs
-// one page of a list asks for: the most Gmail gives.
+// one page of a list asks for, at the most: the caller gives each request's
+// size, from 1 up to these. Gmail gives a list up to 500.
 export const HISTORY_PAGE_SIZE = 15;
 export const LIST_PAGE_SIZE = 500;
 
@@ -55,14 +56,15 @@ export type TokenAnswer =
 // One request to Gmail. `list` is part of the look back: the messages after
 // `after` and before `before`, both in whole seconds since 1970. `history` is
 // what was added to the mailbox since the history ID `start`. `page` is a page
-// token Gmail gave, or null for the first page. `message` is one message, by
+// token Gmail gave, or null for the first page, and `size` how many entries a
+// page holds at most. `message` is one message, by
 // Gmail's ID, in the `minimal` format. `full` is one message's words, in the
 // `full` format. `headers` is one message's From and Subject and its snippet,
 // in the `metadata` format, for a message too large to read whole.
 export type MailCall =
   | { call: 'profile' }
-  | { call: 'list'; after: number; before: number; page: string | null }
-  | { call: 'history'; start: string; page: string | null }
+  | { call: 'list'; after: number; before: number; page: string | null; size: number }
+  | { call: 'history'; start: string; page: string | null; size: number }
   | { call: 'message'; id: string }
   | { call: 'full'; id: string }
   | { call: 'headers'; id: string };
@@ -85,7 +87,9 @@ export type Added = Listed & { record: string | null };
 // `minimal`: its thread and when it happened are null when Gmail leaves them
 // out. `labels` holds every label Gmail returned. `words` is one message's
 // words, by the rule in mail-words.ts. `too_large` is a message in the `full`
-// format whose answer was over GMAIL_FULL_LIMIT.
+// format whose answer was over GMAIL_FULL_LIMIT. `too_large_page` is a good
+// answer to a list or the history over GMAIL_ANSWER_LIMIT, so that a smaller
+// page can be asked for.
 export type MailAnswer =
   | { kind: 'profile'; history_id: string }
   | { kind: 'list'; messages: Listed[]; next: string | null }
@@ -93,6 +97,7 @@ export type MailAnswer =
   | { kind: 'message'; id: string; thread: string | null; labels: string[]; happened_at: number | null }
   | { kind: 'words'; id: string; words: MessageWords }
   | { kind: 'too_large' }
+  | { kind: 'too_large_page' }
   | { kind: 'gone' }
   | { kind: 'too_old' }
   | { kind: 'page_refused' }
@@ -138,6 +143,11 @@ export function onGoogle(address: string, allowed: readonly string[]): URL | nul
   return allowed.includes(`${url.origin}${url.pathname}`) ? url : null;
 }
 
+// Whether a page size is a whole number from 1 to `most`.
+function isSize(size: number, most: number): boolean {
+  return Number.isSafeInteger(size) && size >= 1 && size <= most;
+}
+
 // The address of one request to Gmail, or null when it would not be on
 // Gmail's own address. The query is written here and nowhere else.
 export function gmailAddress(request: MailCall): URL | null {
@@ -147,21 +157,21 @@ export function gmailAddress(request: MailCall): URL | null {
     path = 'profile';
     query.set('fields', 'historyId');
   } else if (request.call === 'list') {
-    if (!Number.isSafeInteger(request.after) || !Number.isSafeInteger(request.before) || request.after < 0 || request.before <= request.after) {
+    if (!Number.isSafeInteger(request.after) || !Number.isSafeInteger(request.before) || request.after < 0 || request.before <= request.after || !isSize(request.size, LIST_PAGE_SIZE)) {
       return null;
     }
     path = 'messages';
     query.set('q', `after:${request.after} before:${request.before} -in:spam -in:trash -in:drafts -in:chats`);
-    query.set('maxResults', String(LIST_PAGE_SIZE));
+    query.set('maxResults', String(request.size));
     query.set('fields', 'messages(id,threadId),nextPageToken');
   } else if (request.call === 'history') {
-    if (!/^[0-9]{1,30}$/.test(request.start)) {
+    if (!/^[0-9]{1,30}$/.test(request.start) || !isSize(request.size, HISTORY_PAGE_SIZE)) {
       return null;
     }
     path = 'history';
     query.set('startHistoryId', request.start);
     query.set('historyTypes', 'messageAdded');
-    query.set('maxResults', String(HISTORY_PAGE_SIZE));
+    query.set('maxResults', String(request.size));
     query.set('fields', 'history(id,messagesAdded(message(id,threadId))),nextPageToken,historyId');
   } else {
     if (!MESSAGE_ID.test(request.id)) {
@@ -395,9 +405,13 @@ function mailAnswerOf(request: MailCall, asked: Asked): MailAnswer {
   const { status, fields } = asked;
   if (status === 200) {
     if (asked.over) {
-      // Only a good answer with one message in the `full` format can be too
-      // large to read. Any other good answer over its limit is not reachable.
-      return request.call === 'full' ? { kind: 'too_large' } : { kind: 'not_reachable' };
+      // A good answer with one message in the `full` format can be too large
+      // to read, and so can a page of a list or of the history, which can be
+      // asked for smaller. Any other good answer over its limit is not reachable.
+      if (request.call === 'full') {
+        return { kind: 'too_large' };
+      }
+      return request.call === 'list' || request.call === 'history' ? { kind: 'too_large_page' } : { kind: 'not_reachable' };
     }
     return (fields === null ? null : goodMailAnswer(request, fields)) ?? { kind: 'not_reachable' };
   }

@@ -8,6 +8,7 @@ import { isWho } from '../../../contracts/who.ts';
 import type { Who } from '../../../contracts/who.ts';
 import type { Write } from '../../../contracts/operation.ts';
 import type { Connections, Mailbox } from '../../connections/src/connections.ts';
+import { HISTORY_PAGE_SIZE, LIST_PAGE_SIZE } from '../../connections/src/google.ts';
 import type { Listed } from '../../connections/src/google.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
@@ -68,13 +69,14 @@ type CheckRow = {
   history_end: string | null;
   page: string | null;
   page_done: number;
+  history_size: number;
   look_after: string | null;
   look_lower: string | null;
   look_before: string | null;
   look_skipped: string;
 };
 
-const COLUMNS = 'account, bookmark, history_end, page, page_done, look_after, look_lower, look_before, look_skipped';
+const COLUMNS = 'account, bookmark, history_end, page, page_done, history_size, look_after, look_lower, look_before, look_skipped';
 
 // Each account's last complete check, last attempt and look back under way,
 // as sorting shows them. `look_back` says how far back it has got, and to
@@ -123,6 +125,7 @@ type Progress = {
   history_end: string | null;
   page: string | null;
   page_done: number;
+  history_size: number;
   look_after: string | null;
   look_lower: string | null;
   look_before: string | null;
@@ -190,6 +193,7 @@ async function checkOne(plain: Store, connections: Connections, account: string,
     history_end: row.history_end,
     page: row.page,
     page_done: row.page_done,
+    history_size: row.history_size,
     look_after: row.look_after,
     look_lower: row.look_lower,
     look_before: row.look_before,
@@ -282,8 +286,10 @@ async function walk(store: Store, mailbox: Mailbox, account: string, progress: P
   for (;;) {
     const step = await historyStep(store, mailbox, account, progress, budget);
     if (step === 'tooOld') {
-      // Gmail keeps no history from the bookmark: a new bookmark from the
-      // profile, and the look back starts again over the reach as it now is.
+      // Gmail keeps no history from the bookmark, or one record of it is too
+      // large to read: a new bookmark from the profile, and the look back
+      // starts again over the reach as it now is. That is the full sync
+      // Gmail's page says to do on its 404.
       if (!budget.allows(1, 0)) {
         return null;
       }
@@ -292,7 +298,7 @@ async function walk(store: Store, mailbox: Mailbox, account: string, progress: P
       if (profile.kind !== 'profile') {
         return stopOf(profile);
       }
-      Object.assign(progress, { bookmark: profile.history_id, history_end: null, page: null, page_done: 0 });
+      Object.assign(progress, { bookmark: profile.history_id, history_end: null, page: null, page_done: 0, history_size: HISTORY_PAGE_SIZE });
       startLookBack(progress, lookBackDays);
       continue;
     }
@@ -333,9 +339,19 @@ async function historyStep(store: Store, mailbox: Mailbox, account: string, prog
     return 'limit';
   }
   budget.asked();
-  const answer = await mailbox.ask({ call: 'history', start: progress.bookmark!, page: progress.page });
+  const answer = await mailbox.ask({ call: 'history', start: progress.bookmark!, page: progress.page, size: progress.history_size });
   if (answer.kind === 'too_old') {
     return 'tooOld';
+  }
+  if (answer.kind === 'too_large_page') {
+    // A page too large to read: from the first page again, with the same end,
+    // at half the size. Even one record can name more messages than can be
+    // read, and then only a full sync gets past it.
+    if (progress.history_size <= 1) {
+      return 'tooOld';
+    }
+    Object.assign(progress, { page: null, page_done: 0, history_size: Math.floor(progress.history_size / 2) });
+    return 'again';
   }
   if (answer.kind === 'page_refused') {
     // The pass starts again from its first page, with the same end.
@@ -375,7 +391,7 @@ async function historyStep(store: Store, mailbox: Mailbox, account: string, prog
     return 'again';
   }
   // The pass reached its end, or a record past it: the bookmark is the ID it ends at.
-  Object.assign(progress, { bookmark: progress.history_end, history_end: null, page: null, page_done: 0, complete: true });
+  Object.assign(progress, { bookmark: progress.history_end, history_end: null, page: null, page_done: 0, history_size: HISTORY_PAGE_SIZE, complete: true });
   return 'done';
 }
 
@@ -394,7 +410,7 @@ async function sliceStep(store: Store, mailbox: Mailbox, account: string, progre
   const lower = Date.parse(progress.look_lower!);
   const after = Date.parse(progress.look_after!);
   budget.asked();
-  const answer = await mailbox.ask({ call: 'list', after: Math.floor(lower / SECOND_MS) - 1, before: Math.ceil(before / SECOND_MS) + 1, page: null });
+  const answer = await mailbox.ask({ call: 'list', after: Math.floor(lower / SECOND_MS) - 1, before: Math.ceil(before / SECOND_MS) + 1, page: null, size: LIST_PAGE_SIZE });
   if (answer.kind !== 'list') {
     return stopOf(answer);
   }
@@ -503,7 +519,7 @@ async function land(store: Store, connections: Connections, account: string, cla
     );
   }
   writes.push({
-    sql: `UPDATE sources_mail_checks SET bookmark = ?, history_end = ?, page = ?, page_done = ?, look_after = ?, look_lower = ?, look_before = ?, look_skipped = ?,
+    sql: `UPDATE sources_mail_checks SET bookmark = ?, history_end = ?, page = ?, page_done = ?, history_size = ?, look_after = ?, look_lower = ?, look_before = ?, look_skipped = ?,
       checked_at = CASE WHEN ? = 1 THEN MAX(COALESCE(checked_at, ''), ?) ELSE checked_at END,
       checked_by = CASE WHEN ? = 1 THEN ? ELSE checked_by END,
       tried_at = MAX(COALESCE(tried_at, ''), ?), tried = ?, tried_complete = ?, tried_by = ?,
@@ -514,6 +530,7 @@ async function land(store: Store, connections: Connections, account: string, cla
       progress.history_end,
       progress.page,
       progress.page_done,
+      progress.history_size,
       progress.look_after,
       progress.look_lower,
       progress.look_before,
