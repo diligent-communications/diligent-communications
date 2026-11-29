@@ -219,6 +219,49 @@ test('the schedule checks every connected account as diligent, with no activity 
   }
 });
 
+test('the schedule checks a mailbox whose look back is under way on every wake, and the others only on the interval', async () => {
+  const shared = it;
+  it = await mailSetUp();
+  try {
+    // One mailbox with a look back of several checks, and one whose look back
+    // is done.
+    const [busy, quiet] = [newSub(), newSub()];
+    it.gmail.mailbox(busy).addTogether(Array.from({ length: 200 }, (_, one) => ({ id: `wak${String(one).padStart(4, '0')}`, at: hoursAgo(1) - one * 60_000 })));
+    it.gmail.mailbox(quiet).add({ id: 'wakquiet', at: hoursAgo(1) });
+    const looking = await it.connect(busy);
+    const done = await it.connect(quiet);
+    for (let call = 0; call < 3; call += 1) {
+      await it.run(you, 'mail_check', { account: done });
+    }
+    await it.run(you, 'mail_check', { account: looking });
+    const lookBack = async (account: string) => (await it.database.prepare('SELECT look_before FROM sources_mail_checks WHERE account = ?').bind(account).all<{ look_before: string | null }>()).results[0]!.look_before;
+    assert.notEqual(await lookBack(looking), null);
+    assert.equal(await lookBack(done), null);
+    // 10:05 is not on the 15-minute interval: only the mailbox looking back is checked.
+    const sentBefore = it.sent();
+    const off = await scheduledMailCheck(it.store, it.connections, new Date('2026-11-29T10:05:00.000Z'));
+    assert.deepEqual(off!.map((entry) => [entry.account, entry.result]), [[looking, 'checked']]);
+    assert.ok(off![0]!.noticed > 0);
+    assert.ok(it.sent() > sentBefore);
+    const tried = (await it.database.prepare('SELECT tried_by FROM sources_mail_checks WHERE account = ?').bind(looking).all<{ tried_by: string }>()).results[0]!;
+    assert.equal(tried.tried_by, 'diligent');
+    // Every wake carries it on to its end; then a wake off the interval checks nothing.
+    for (let wake = 2; (await lookBack(looking)) !== null; wake += 1) {
+      assert.ok(wake < 12, 'the look back reaches its end');
+      await scheduledMailCheck(it.store, it.connections, new Date(Date.parse('2026-11-29T10:00:00.000Z') + wake * 5 * 60_000));
+    }
+    const sentAfter = it.sent();
+    assert.equal(await scheduledMailCheck(it.store, it.connections, new Date('2026-11-29T11:05:00.000Z')), null);
+    assert.equal(it.sent(), sentAfter, 'nothing was sent');
+    // On the interval, both are checked.
+    const on = await scheduledMailCheck(it.store, it.connections, new Date('2026-11-29T11:15:00.000Z'));
+    assert.deepEqual(on!.map((entry) => entry.account).sort(), [looking, done].sort());
+  } finally {
+    await it.close();
+    it = shared;
+  }
+});
+
 test('only the host\'s scheduled handler calls the schedule\'s mail check', async () => {
   const calling: string[] = [];
   for (const folder of ['modules', 'contracts']) {

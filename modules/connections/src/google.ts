@@ -57,14 +57,17 @@ export type TokenAnswer =
 // `after` and before `before`, both in whole seconds since 1970. `history` is
 // what was added to the mailbox since the history ID `start`. `page` is a page
 // token Gmail gave, or null for the first page, and `size` how many entries a
-// page holds at most. `message` is one message, by
-// Gmail's ID, in the `minimal` format. `full` is one message's words, in the
+// page holds at most. `notice` is one message as the mail check asks for it,
+// by Gmail's ID, in the `metadata` format with its Date header only.
+// `message` is one message, by Gmail's ID, in the `minimal` format, for
+// `source_open`. `full` is one message's words, in the
 // `full` format. `headers` is one message's From and Subject and its snippet,
 // in the `metadata` format, for a message too large to read whole.
 export type MailCall =
   | { call: 'profile' }
   | { call: 'list'; after: number; before: number; page: string | null; size: number }
   | { call: 'history'; start: string; page: string | null; size: number }
+  | { call: 'notice'; id: string }
   | { call: 'message'; id: string }
   | { call: 'full'; id: string }
   | { call: 'headers'; id: string };
@@ -84,8 +87,10 @@ export type Added = Listed & { record: string | null };
 // administrator of the mailbox's organisation not letting this app reach
 // Gmail. `rate_limited` carries the wait Gmail asked for, in seconds, or null.
 // Of one message, Google's page on formats promises only its ID and labels for
-// `minimal`: its thread and when it happened are null when Gmail leaves them
-// out. `labels` holds every label Gmail returned. `words` is one message's
+// `minimal`, and the headers asked for besides for `metadata`: its thread and
+// when it happened are null when Gmail leaves them out. When it happened is
+// Gmail's internal date, or, for `notice`, its Date header when that is a time
+// not in the future. `labels` holds every label Gmail returned. `words` is one message's
 // words, by the rule in mail-words.ts. `too_large` is a message in the `full`
 // format whose answer was over GMAIL_FULL_LIMIT. `too_large_page` is a good
 // answer to a list or the history over GMAIL_ANSWER_LIMIT, so that a smaller
@@ -161,7 +166,11 @@ export function gmailAddress(request: MailCall): URL | null {
       return null;
     }
     path = 'messages';
-    query.set('q', `after:${request.after} before:${request.before} -in:spam -in:trash -in:drafts -in:chats`);
+    // Only the two search words Gmail's list of them has: Spam and Trash are
+    // left out by the parameter that says so, whose default its page does
+    // not state, and drafts and chats by their labels.
+    query.set('q', `after:${request.after} before:${request.before}`);
+    query.set('includeSpamTrash', 'false');
     query.set('maxResults', String(request.size));
     query.set('fields', 'messages(id,threadId),nextPageToken');
   } else if (request.call === 'history') {
@@ -178,7 +187,11 @@ export function gmailAddress(request: MailCall): URL | null {
       return null;
     }
     path = `messages/${encodeURIComponent(request.id)}`;
-    if (request.call === 'message') {
+    if (request.call === 'notice') {
+      query.set('format', 'metadata');
+      query.set('metadataHeaders', 'Date');
+      query.set('fields', 'id,threadId,labelIds,internalDate,payload/headers');
+    } else if (request.call === 'message') {
       query.set('format', 'minimal');
       query.set('fields', 'id,threadId,labelIds,internalDate');
     } else if (request.call === 'full') {
@@ -386,8 +399,21 @@ function goodMailAnswer(request: MailCall, fields: Record<string, unknown>): Mai
     return null;
   }
   const thread = isProviderId(fields.threadId) ? fields.threadId : null;
-  const at = typeof fields.internalDate === 'string' && /^[0-9]{1,16}$/.test(fields.internalDate) ? Number(fields.internalDate) : null;
-  return { kind: 'message', id: request.id, thread, labels: labels as string[], happened_at: at !== null && Number.isFinite(new Date(at).getTime()) ? at : null };
+  const internal = typeof fields.internalDate === 'string' && /^[0-9]{1,16}$/.test(fields.internalDate) ? Number(fields.internalDate) : null;
+  const at = internal !== null && Number.isFinite(new Date(internal).getTime()) ? internal : request.call === 'notice' ? dateHeaderOf(fields.payload) : null;
+  return { kind: 'message', id: request.id, thread, labels: labels as string[], happened_at: at };
+}
+
+// The time a message's first Date header gives, in milliseconds since 1970,
+// when it reads as a time that is not in the future; otherwise null.
+function dateHeaderOf(payload: unknown): number | null {
+  const headers = isFields(payload) && Array.isArray(payload.headers) ? payload.headers : [];
+  const header = headers.find((one: unknown) => isFields(one) && typeof one.name === 'string' && one.name.toLowerCase() === 'date');
+  if (!isFields(header) || typeof header.value !== 'string' || header.value.length > 200) {
+    return null;
+  }
+  const at = Date.parse(header.value);
+  return Number.isFinite(at) && at >= 0 && at <= Date.now() ? at : null;
 }
 
 // The reasons a refusal from Gmail gives, as its page on errors shows them.
@@ -424,7 +450,7 @@ function mailAnswerOf(request: MailCall, asked: Asked): MailAnswer {
   if (status === 403 && reasons.includes('domainPolicy')) {
     return { kind: 'domain_policy' };
   }
-  if (status === 404 && (request.call === 'message' || request.call === 'full' || request.call === 'headers')) {
+  if (status === 404 && (request.call === 'notice' || request.call === 'message' || request.call === 'full' || request.call === 'headers')) {
     return { kind: 'gone' };
   }
   if (status === 404 && request.call === 'history') {

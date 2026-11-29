@@ -8,9 +8,10 @@
 // a redirect and reading of answers all run against it.
 //
 // It answers one message by the format asked for. For `minimal`, Google's page
-// on formats promises only the ID and the labels; by default the pretend Gmail
-// also gives the thread, the date and a snippet, as Gmail is seen to, and a
-// test can have it give only what is promised. It cuts every answer down to
+// on formats promises only the ID and the labels, and for `metadata` those
+// and the headers asked for; by default the pretend Gmail also gives the
+// thread, the internal date and a snippet, as Gmail is seen to, and a test can
+// have it give only what is promised. It cuts every answer down to
 // the `fields` asked for, as Google's page on partial answers says, and a
 // test can have it ignore them. Each word of a message, its snippet, subject,
 // sender and body, and the profile's address carry a marker, for a test to
@@ -46,7 +47,8 @@ const MAILBOX_PATH = '/gmail/v1/users/me/';
 // snippet. Google's page on formats does not promise one for that format, so
 // a message can be answered with its headers alone; the snippet is an extra
 // Gmail is seen to give, and it is given unless a test says.
-export type PretendMessage = { id: string; thread: string; labels: string[]; at: number; says: string; words: PretendWords | null; body: BodyShape; snippet: boolean; history: number; deleted: boolean };
+// `date` is its Date header, or null for none: by default the header says `at`.
+export type PretendMessage = { id: string; thread: string; labels: string[]; at: number; says: string; words: PretendWords | null; body: BodyShape; snippet: boolean; date: string | null; history: number; deleted: boolean };
 
 export type PretendWords = { sender: string; subject: string; body: string };
 
@@ -59,7 +61,7 @@ export type PretendWords = { sender: string; subject: string; body: string };
 // `both` with an HTML part long enough to put the answer over 256 KB.
 export type BodyShape = 'plain' | 'both' | 'html' | 'neither' | 'latin1' | 'huge';
 
-type NewMessage = { id: string; thread?: string; labels?: string[]; at: number; says?: string; words?: PretendWords; body?: BodyShape; snippet?: boolean };
+type NewMessage = { id: string; thread?: string; labels?: string[]; at: number; says?: string; words?: PretendWords; body?: BodyShape; snippet?: boolean; date?: string | null };
 
 export type PretendMailbox = {
   messages: PretendMessage[];
@@ -229,6 +231,7 @@ function newMailbox(): PretendMailbox {
     words: message.words ?? null,
     body: message.body ?? 'plain',
     snippet: message.snippet ?? true,
+    date: message.date === undefined ? new Date(message.at).toUTCString() : message.date,
     history,
     deleted: false,
   });
@@ -261,32 +264,27 @@ function newMailbox(): PretendMailbox {
   return mailbox;
 }
 
-// The labels that the search words of the look back leave out.
-const LEFT_OUT: Readonly<Record<string, string>> = { spam: 'SPAM', trash: 'TRASH', drafts: 'DRAFT', chats: 'CHAT' };
-
 // Gmail's search words, as far as the pretend Gmail reads them: `after:` and
-// `before:` in seconds, and `-in:` a label. A word it does not know is refused.
-function searchOf(q: string): ((message: PretendMessage) => boolean) | null {
+// `before:` in seconds, the two that are on Gmail's list of search words and
+// that the program sends. A word it does not know is refused, so a word the
+// program should not send is never taken for one it may. Spam and Trash are
+// left out unless `includeSpamTrash` is `true`.
+function searchOf(q: string, spamAndTrash: boolean): ((message: PretendMessage) => boolean) | null {
   const tests: ((message: PretendMessage) => boolean)[] = [];
   for (const word of q.split(' ').filter((part) => part !== '')) {
     const after = /^after:([0-9]{1,12})$/.exec(word);
     const before = /^before:([0-9]{1,12})$/.exec(word);
-    const out = /^-in:([a-z]+)$/.exec(word);
     if (after !== null) {
       const seconds = Number(after[1]);
       tests.push((message) => Math.floor(message.at / 1000) > seconds);
     } else if (before !== null) {
       const seconds = Number(before[1]);
       tests.push((message) => Math.floor(message.at / 1000) < seconds);
-    } else if (out !== null && Object.hasOwn(LEFT_OUT, out[1]!)) {
-      const label = LEFT_OUT[out[1]!]!;
-      tests.push((message) => !message.labels.includes(label));
     } else {
       return null;
     }
   }
-  // Spam and Trash are left out of a list unless asked for, as Gmail does.
-  return (message) => !message.labels.includes('SPAM') && !message.labels.includes('TRASH') && tests.every((test) => test(message));
+  return (message) => (spamAndTrash || (!message.labels.includes('SPAM') && !message.labels.includes('TRASH'))) && tests.every((test) => test(message));
 }
 
 // The `fields` of a partial answer, read as Google's page on partial answers
@@ -371,7 +369,7 @@ export function pretendGmail(
     return found;
   }
 
-  function messageOf(message: PretendMessage, format: string): Record<string, unknown> {
+  function messageOf(message: PretendMessage, format: string, asked: readonly string[]): Record<string, unknown> {
     if (format === 'minimal' && options.minimal !== 'everything') {
       const promised = { id: message.id, labelIds: message.labels };
       if (options.minimal === 'documented') {
@@ -398,13 +396,23 @@ export function pretendGmail(
       { name: 'From', value: words.sender },
       { name: 'To', value: `Robin Ames <robin@${WORDS.address}>` },
       { name: 'Subject', value: words.subject },
-      { name: 'Date', value: new Date(message.at).toUTCString() },
+      ...(message.date === null ? [] : [{ name: 'Date', value: message.date }]),
     ];
-    if (format === 'metadata') {
+    if (format === 'metadata' && options.minimal !== 'everything') {
       // Only the headers asked for, as Google's page says of `metadataHeaders`,
-      // and the snippet only when the message gives it.
+      // and the snippet only when the message gives it. What the page promises
+      // is the ID, the labels and those headers.
+      const headers = { headers: top.filter((header) => asked.includes(header.name)) };
+      if (options.minimal === 'documented') {
+        return { id: message.id, labelIds: message.labels, payload: headers };
+      }
       const { snippet, ...promised } = around;
-      return { ...promised, ...(message.snippet ? { snippet } : {}), payload: { headers: top.filter((header) => ['From', 'Subject'].includes(header.name)) } };
+      return { ...promised, ...(message.snippet ? { snippet } : {}), payload: headers };
+    }
+    if (format === 'metadata' && !message.snippet) {
+      // The whole message, as 'everything' gives it, still with no snippet.
+      const { snippet: _, ...whole } = around;
+      return { ...whole, payload: { partId: '', mimeType: 'multipart/mixed', filename: '', headers: top, body: { size: 0 }, parts: partsOf(message, words.body, false) } };
     }
     return {
       ...around,
@@ -423,7 +431,7 @@ export function pretendGmail(
       return { emailAddress: `robin@${WORDS.address}`, messagesTotal: box.messages.length, threadsTotal: box.messages.length, historyId: String(box.history) };
     }
     if (path === 'messages') {
-      const search = searchOf(url.searchParams.get('q') ?? '');
+      const search = searchOf(url.searchParams.get('q') ?? '', url.searchParams.get('includeSpamTrash') === 'true');
       const start = pageOf(url.searchParams.get('pageToken'));
       if (search === null || start === null) {
         return error(400, 'badRequest', 'Invalid value');
@@ -464,7 +472,7 @@ export function pretendGmail(
     const one = /^messages\/([A-Za-z0-9_-]+)$/.exec(path);
     if (one !== null) {
       const message = box.messages.find((candidate) => candidate.id === one[1] && !candidate.deleted);
-      return message === undefined ? error(404, 'notFound', 'Requested entity was not found.') : messageOf(message, url.searchParams.get('format') ?? 'full');
+      return message === undefined ? error(404, 'notFound', 'Requested entity was not found.') : messageOf(message, url.searchParams.get('format') ?? 'full', url.searchParams.getAll('metadataHeaders'));
     }
     return error(404, 'notFound', 'Not Found');
   }

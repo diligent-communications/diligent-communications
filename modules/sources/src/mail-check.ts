@@ -1,8 +1,8 @@
 // Noticing new mail: the mail check, for the person's `mail_check` and for
 // the schedule. Each account has one row here: its bookmark and the later pass
 // under way, the look back under way, its last complete check, its last
-// attempt and its claim. Gmail is asked only through connections, which holds
-// the sign-in; this file never sees one.
+// attempt, when it last took a turn, and its claim. Gmail is asked only
+// through connections, which holds the sign-in; this file never sees one.
 import { SOURCE_LIMITS, isProviderId } from '../../../contracts/source-message.ts';
 import { isWho } from '../../../contracts/who.ts';
 import type { Who } from '../../../contracts/who.ts';
@@ -15,17 +15,18 @@ import type { Store } from '../../store/src/store.ts';
 import { settingsOf } from '../../store/src/settings.ts';
 import { newMessageId, noticeWrite } from './sources.ts';
 
-// The most requests to Google one call makes, sign-in renewals included, and
-// the most database queries the check makes in one call, connections' own
+// The most requests to Google one call makes, sign-in renewals included, of
+// the 50 outside requests the hosting plan's free plan allows a call, and the
+// most database queries the check makes in one call, connections' own
 // included. The door and the host make a few more of their own.
-export const REQUESTS_AT_MOST = 20;
+export const REQUESTS_AT_MOST = 45;
 export const QUERIES_AT_MOST = 40;
 // What one account needs at the least to be worth a turn: four requests (a
 // renewal, the later pass, a listing and a look-up), and eight queries (its
 // claim, the renewal's four at most, and the three its landing may take).
 export const SHARE_AT_LEAST = { requests: 4, queries: 8 } as const;
 // The queries the check makes before any account's turn: the accounts, their
-// last tries, and the settings.
+// turns and look backs, and the settings.
 const BEFORE_TURNS = 3;
 // The queries an account's check keeps back to finish: its landing, letting
 // its claim go, and reading the account's state when the landing is refused.
@@ -34,11 +35,13 @@ const TO_FINISH = 3;
 // nothing more, in milliseconds.
 export const CLAIM_MS = 5 * 60_000;
 export const SEND_FOR_MS = 4 * 60_000;
-// A look back walks its reach in slices of at most one day, newest first,
-// each asked for one second wider on each side. A slice whose listing has
-// another page is halved, down to one second.
-export const SLICE_MS = 86_400_000;
-export const SECOND_MS = 1000;
+// A look back reaches `mail_look_back_days` days back from when it starts,
+// and this far ahead of it, in milliseconds.
+const DAY_MS = 86_400_000;
+const AHEAD_MS = 3_600_000;
+// The most IDs a look back keeps set aside, and the most characters they may
+// take as stored, inside the table's own limit.
+export const SET_ASIDE_AT_MOST = { ids: 2_000, characters: 100_000 } as const;
 // The labels of mail that is not noticed: Spam, Trash, drafts and chats.
 export const NOT_NOTICED = ['SPAM', 'TRASH', 'DRAFT', 'CHAT'] as const;
 
@@ -74,9 +77,13 @@ type CheckRow = {
   look_lower: string | null;
   look_before: string | null;
   look_skipped: string;
+  look_page: string | null;
+  look_page_done: number;
+  look_found: number;
+  look_size: number;
 };
 
-const COLUMNS = 'account, bookmark, history_end, page, page_done, history_size, look_after, look_lower, look_before, look_skipped';
+const COLUMNS = 'account, bookmark, history_end, page, page_done, history_size, look_after, look_lower, look_before, look_skipped, look_page, look_page_done, look_found, look_size';
 
 // Each account's last complete check, last attempt and look back under way,
 // as sorting shows them. `look_back` says how far back it has got, and to
@@ -99,15 +106,16 @@ export async function mailCheckStates(store: Store): Promise<MailCheckState[]> {
     tried_complete: number | null;
     tried_by: string | null;
     look_after: string | null;
+    look_lower: string | null;
     look_before: string | null;
   };
-  const rows = await store.rows<Row>('SELECT account, checked_at, checked_by, tried_at, tried, tried_complete, tried_by, look_after, look_before FROM sources_mail_checks ORDER BY account');
+  const rows = await store.rows<Row>('SELECT account, checked_at, checked_by, tried_at, tried, tried_complete, tried_by, look_after, look_lower, look_before FROM sources_mail_checks ORDER BY account');
   return rows.map((row) => ({
     account: row.account,
     last_mail_check: row.checked_at === null || !isWho(row.checked_by) ? null : { at: row.checked_at, by: row.checked_by },
     last_mail_attempt:
       row.tried_at === null || row.tried === null || !isWho(row.tried_by) ? null : { at: row.tried_at, result: row.tried, complete: row.tried_complete === 1, by: row.tried_by },
-    look_back: row.look_after === null || row.look_before === null ? null : { reached: row.look_before, reaches: row.look_after },
+    look_back: row.look_after === null || row.look_before === null ? null : { reached: row.look_lower ?? row.look_before, reaches: row.look_after },
   }));
 }
 
@@ -116,10 +124,13 @@ export async function mailCheckStates(store: Store): Promise<MailCheckState[]> {
 type Found = { id: string; thread: string; hints: string[]; happened_at: number | null };
 
 // The progress of one account's check in this call, as it will land. The
-// later pass: the bookmark, the history ID it will end at, its page token and
-// how many entries of that page are done. The look back: its reach, the
-// slice under way, from `look_lower` to `look_before`, and the IDs of that
-// slice already looked at and not noticed.
+// later pass: the bookmark, the history ID it will end at, its page token, how
+// many entries of that page are done, and its page size. The look back: its
+// reach, from `look_after` to `look_before`; how far back it has got,
+// `look_lower`; the IDs it has set aside, and how many characters they take
+// as stored; its listing's page token, how many entries of that page are
+// done, whether this listing has noticed anything, and its page size; and
+// whether it began in this call.
 type Progress = {
   bookmark: string | null;
   history_end: string | null;
@@ -130,11 +141,18 @@ type Progress = {
   look_lower: string | null;
   look_before: string | null;
   look_skipped: string[];
+  skipped_characters: number;
+  look_page: string | null;
+  look_page_done: number;
+  look_found: boolean;
+  look_size: number;
+  look_began_here: boolean;
   complete: boolean;
   noticed: Found[];
 };
 
-type Stop = { result: Exclude<EntryResult, 'checked' | 'already_checking' | 'later' | 'disconnected'>; wait_seconds: number | null } | null;
+type Stopped = { result: Exclude<EntryResult, 'checked' | 'already_checking' | 'later' | 'disconnected'>; wait_seconds: number | null };
+type Stop = Stopped | null;
 
 // What one account's check may still spend in this call, counted as it goes.
 type Budget = {
@@ -198,6 +216,12 @@ async function checkOne(plain: Store, connections: Connections, account: string,
     look_lower: row.look_lower,
     look_before: row.look_before,
     look_skipped: JSON.parse(row.look_skipped) as string[],
+    skipped_characters: row.look_skipped.length,
+    look_page: row.look_page,
+    look_page_done: row.look_page_done,
+    look_found: row.look_found === 1,
+    look_size: row.look_size,
+    look_began_here: false,
     complete: false,
     noticed: [],
   };
@@ -252,17 +276,27 @@ async function notNoticed(store: Store, account: string, ids: readonly string[])
   return new Set(rows.map((row) => row.id));
 }
 
-// Starts a look back over the reach as it is now, from an hour after now back
-// `lookBackDays` days. What is already noticed is skipped as it goes.
+// The look back's state when none is under way.
+const NO_LOOK_BACK = {
+  look_after: null,
+  look_lower: null,
+  look_before: null,
+  look_skipped: [],
+  skipped_characters: 2,
+  look_page: null,
+  look_page_done: 0,
+  look_found: false,
+  look_size: LIST_PAGE_SIZE,
+} as const;
+
+// Starts a look back over the reach as it is now, from `lookBackDays` days
+// before now to an hour after. Both edges are fixed here, so a setting
+// changed meanwhile does not move them. How far back it has got starts at
+// its end. What is already noticed is skipped as it goes.
 function startLookBack(progress: Progress, lookBackDays: number): void {
   const now = Date.now();
-  const before = now + 3_600_000;
-  Object.assign(progress, {
-    look_after: new Date(now - lookBackDays * SLICE_MS).toISOString(),
-    look_before: new Date(before).toISOString(),
-    look_lower: new Date(Math.max(now - lookBackDays * SLICE_MS, before - SLICE_MS)).toISOString(),
-    look_skipped: [],
-  });
+  const before = new Date(now + AHEAD_MS).toISOString();
+  Object.assign(progress, { ...NO_LOOK_BACK, look_skipped: [], look_after: new Date(now - lookBackDays * DAY_MS).toISOString(), look_before: before, look_lower: before, look_began_here: true });
 }
 
 // Asks Gmail for what is new while the budget allows: first the later pass,
@@ -312,7 +346,7 @@ async function walk(store: Store, mailbox: Mailbox, account: string, progress: P
   }
   // The later pass is done: what is left goes to the look back.
   while (progress.look_before !== null) {
-    const step = await sliceStep(store, mailbox, account, progress, budget);
+    const step = await lookStep(store, mailbox, account, progress, budget);
     if (step !== 'again') {
       return step === 'limit' ? null : step;
     }
@@ -378,9 +412,9 @@ async function historyStep(store: Store, mailbox: Mailbox, account: string, prog
       if (!budget.allows(1, 0)) {
         return 'limit';
       }
-      const stop = await fetchOne(mailbox, listed, progress, budget);
-      if (stop !== undefined) {
-        return stop;
+      const got = await fetchOne(mailbox, listed, progress, budget);
+      if ('stop' in got) {
+        return got.stop;
       }
       met.add(listed.id);
     }
@@ -395,87 +429,135 @@ async function historyStep(store: Store, mailbox: Mailbox, account: string, prog
   return 'done';
 }
 
-// One step of the look back: the slice under way is listed in one request.
-// If Gmail's answer has another page, the slice is too wide: its newer half is
-// kept and listed next, down to one second. Otherwise each message it names
-// that is not yet noticed or looked at is asked for; the slice is done only
-// when a listing finds nothing new. Then the next older slice, up to twice as
-// wide, is under way, and when the edge of the reach is passed the look back
-// is done.
-async function sliceStep(store: Store, mailbox: Mailbox, account: string, progress: Progress, budget: Budget): Promise<'again' | 'limit' | Stop> {
+// Keeps one ID the look back set aside, while they fit: as many as fit in
+// SET_ASIDE_AT_MOST. One beyond is asked for again in a later listing.
+function setAside(progress: Progress, id: string): void {
+  const more = id.length + 2 + (progress.look_skipped.length > 0 ? 1 : 0);
+  if (progress.look_skipped.length < SET_ASIDE_AT_MOST.ids && progress.skipped_characters + more <= SET_ASIDE_AT_MOST.characters) {
+    progress.look_skipped.push(id);
+    progress.skipped_characters += more;
+  }
+}
+
+// Moves how far back the look back has got to a message's time, when that
+// is earlier, inside the reach.
+function reached(progress: Progress, at: number): void {
+  const after = Date.parse(progress.look_after!);
+  const lower = Date.parse(progress.look_lower ?? progress.look_before!);
+  const time = Math.max(after, Math.min(at, Date.parse(progress.look_before!)));
+  if (time < lower) {
+    progress.look_lower = new Date(time).toISOString();
+  }
+}
+
+// One step of the look back: one page of the one listing of its whole reach,
+// from its position on the page. Each entry not yet noticed, not set aside
+// and not met in this call is asked for: noticed, or set aside. With no next
+// page, one whole listing has ended. If it noticed something, another listing
+// starts from the first page, in this call if the budget allows. If it
+// noticed nothing but the look back began in this call, another starts in a
+// later call, so a message Gmail's search had not yet shown has a second
+// chance. Otherwise the look back ends.
+async function lookStep(store: Store, mailbox: Mailbox, account: string, progress: Progress, budget: Budget): Promise<'again' | 'limit' | Stop> {
   if (!budget.allows(1, 1)) {
     return 'limit';
   }
-  const before = Date.parse(progress.look_before!);
-  const lower = Date.parse(progress.look_lower!);
-  const after = Date.parse(progress.look_after!);
   budget.asked();
-  const answer = await mailbox.ask({ call: 'list', after: Math.floor(lower / SECOND_MS) - 1, before: Math.ceil(before / SECOND_MS) + 1, page: null, size: LIST_PAGE_SIZE });
+  // The query is written from the stored edges the same way on every call,
+  // rounded outwards to whole seconds, so a page token is always sent with
+  // the query it came from.
+  const answer = await mailbox.ask({
+    call: 'list',
+    after: Math.floor(Date.parse(progress.look_after!) / 1000),
+    before: Math.ceil(Date.parse(progress.look_before!) / 1000),
+    page: progress.look_page,
+    size: progress.look_size,
+  });
+  if (answer.kind === 'page_refused' || answer.kind === 'too_large_page') {
+    // The listing starts again from its first page, at half the size when the
+    // page was too large to read, and counts as one that noticed something,
+    // so another whole listing follows it.
+    if (answer.kind === 'too_large_page') {
+      if (progress.look_size <= 1) {
+        return stopOf({ kind: 'not_reachable' });
+      }
+      progress.look_size = Math.floor(progress.look_size / 2);
+    }
+    Object.assign(progress, { look_page: null, look_page_done: 0, look_found: true });
+    return 'again';
+  }
   if (answer.kind !== 'list') {
     return stopOf(answer);
   }
-  if (answer.next !== null && before - lower > SECOND_MS) {
-    // Too wide: keep the newer half.
-    progress.look_lower = new Date(Math.ceil((lower + before) / 2 / SECOND_MS) * SECOND_MS).toISOString();
-    return 'again';
-  }
-  const unseen = await notNoticed(store, account, answer.messages.map((one) => one.id));
+  const entries = answer.messages;
+  const unseen = await notNoticed(store, account, entries.slice(progress.look_page_done).map((one) => one.id));
   const known = new Set([...progress.look_skipped, ...progress.noticed.map((message) => message.id)]);
-  const fresh = answer.messages.filter((one, at, all) => unseen.has(one.id) && !known.has(one.id) && all.findIndex((other) => other.id === one.id) === at);
-  if (fresh.length === 0) {
-    // Nothing new: the slice is done, and the next older one is under way.
-    if (lower <= after) {
-      Object.assign(progress, { look_after: null, look_lower: null, look_before: null, look_skipped: [] });
-      return 'limit';
+  while (progress.look_page_done < entries.length) {
+    const listed = entries[progress.look_page_done]!;
+    if (unseen.has(listed.id) && !known.has(listed.id)) {
+      if (!budget.allows(1, 0)) {
+        return 'limit';
+      }
+      const got = await fetchOne(mailbox, listed, progress, budget);
+      if ('stop' in got) {
+        return got.stop;
+      }
+      if (got.noticed) {
+        progress.look_found = true;
+      } else {
+        setAside(progress, listed.id);
+      }
+      if (got.at !== null) {
+        reached(progress, got.at);
+      }
+      known.add(listed.id);
     }
-    const width = Math.min(SLICE_MS, 2 * Math.max(SECOND_MS, before - lower));
-    Object.assign(progress, { look_before: new Date(lower).toISOString(), look_lower: new Date(Math.max(after, lower - width)).toISOString(), look_skipped: [] });
+    progress.look_page_done += 1;
+  }
+  if (answer.next !== null) {
+    Object.assign(progress, { look_page: answer.next, look_page_done: 0 });
     return 'again';
   }
-  for (const listed of fresh) {
-    if (!budget.allows(1, 0)) {
-      return 'limit';
-    }
-    const stop = await fetchOne(mailbox, listed, progress, budget, progress.look_skipped);
-    if (stop !== undefined) {
-      return stop;
-    }
+  // One whole listing has ended.
+  if (progress.look_found || progress.look_began_here) {
+    const now = progress.look_found;
+    Object.assign(progress, { look_page: null, look_page_done: 0, look_found: false });
+    return now ? 'again' : 'limit';
   }
-  // Something new was found, so the slice is listed again before it is done.
-  return 'again';
+  Object.assign(progress, NO_LOOK_BACK, { look_skipped: [] });
+  return 'limit';
 }
 
-// Asks for one message. Undefined when it was handled: noticed, or gone, or
-// left out, each of the last two added to `skipped` when one is given; or why
-// it stopped.
-async function fetchOne(mailbox: Mailbox, listed: Listed, progress: Progress, budget: Budget, skipped?: string[]): Promise<Stop | undefined> {
+// Asks for one message, in the `metadata` format with its Date header. It is
+// noticed, or not: left out by a label, or gone. `at` is when it happened, when
+// Gmail's answer said. Or why it stopped.
+async function fetchOne(mailbox: Mailbox, listed: Listed, progress: Progress, budget: Budget): Promise<{ stop: Stopped } | { noticed: boolean; at: number | null }> {
   budget.asked();
-  const got = await mailbox.ask({ call: 'message', id: listed.id });
+  const got = await mailbox.ask({ call: 'notice', id: listed.id });
   if (got.kind === 'gone') {
     // Gone before it was fetched: not noticed, and it does not hold the pass back.
-    skipped?.push(listed.id);
-  } else if (got.kind === 'message') {
-    // Whether it is left out is read from every label Gmail returned; only
-    // then is the list cut down to what is kept as hints.
-    if (got.labels.some((label) => (NOT_NOTICED as readonly string[]).includes(label))) {
-      skipped?.push(listed.id);
-    } else {
-      progress.noticed.push({
-        id: got.id,
-        // The thread from the answer, or from the list or history entry that
-        // named the message, or the message's own ID.
-        thread: got.thread ?? listed.thread ?? got.id,
-        hints: got.labels.filter((label) => isProviderId(label, SOURCE_LIMITS.hint)).slice(0, SOURCE_LIMITS.hints),
-        happened_at: got.happened_at,
-      });
-    }
-  } else {
-    return stopOf(got);
+    return { noticed: false, at: null };
   }
-  return undefined;
+  if (got.kind !== 'message') {
+    return { stop: stopOf(got) };
+  }
+  // Whether it is left out is read from every label Gmail returned; only
+  // then is the list cut down to what is kept as hints.
+  if (got.labels.some((label) => (NOT_NOTICED as readonly string[]).includes(label))) {
+    return { noticed: false, at: got.happened_at };
+  }
+  progress.noticed.push({
+    id: got.id,
+    // The thread from the answer, or from the list or history entry that
+    // named the message, or the message's own ID.
+    thread: got.thread ?? listed.thread ?? got.id,
+    hints: got.labels.filter((label) => isProviderId(label, SOURCE_LIMITS.hint)).slice(0, SOURCE_LIMITS.hints),
+    happened_at: got.happened_at,
+  });
+  return { noticed: true, at: got.happened_at };
 }
 
-function stopOf(answer: { kind: string; wait_seconds?: number | null }): Stop {
+function stopOf(answer: { kind: string; wait_seconds?: number | null }): Stopped {
   if (answer.kind === 'rate_limited') {
     return { result: 'rate_limited', wait_seconds: answer.wait_seconds ?? null };
   }
@@ -519,7 +601,8 @@ async function land(store: Store, connections: Connections, account: string, cla
     );
   }
   writes.push({
-    sql: `UPDATE sources_mail_checks SET bookmark = ?, history_end = ?, page = ?, page_done = ?, history_size = ?, look_after = ?, look_lower = ?, look_before = ?, look_skipped = ?,
+    sql: `UPDATE sources_mail_checks SET bookmark = ?, history_end = ?, page = ?, page_done = ?, history_size = ?,
+      look_after = ?, look_lower = ?, look_before = ?, look_skipped = ?, look_page = ?, look_page_done = ?, look_found = ?, look_size = ?,
       checked_at = CASE WHEN ? = 1 THEN MAX(COALESCE(checked_at, ''), ?) ELSE checked_at END,
       checked_by = CASE WHEN ? = 1 THEN ? ELSE checked_by END,
       tried_at = MAX(COALESCE(tried_at, ''), ?), tried = ?, tried_complete = ?, tried_by = ?,
@@ -535,6 +618,10 @@ async function land(store: Store, connections: Connections, account: string, cla
       progress.look_lower,
       progress.look_before,
       JSON.stringify(progress.look_skipped),
+      progress.look_page,
+      progress.look_page_done,
+      progress.look_found ? 1 : 0,
+      progress.look_size,
       complete ? 1 : 0,
       at.toISOString(),
       complete ? 1 : 0,
@@ -552,10 +639,10 @@ async function land(store: Store, connections: Connections, account: string, cla
     return entry(account, result, progress.noticed.length, complete, stop?.wait_seconds ?? null);
   }
   // It did not land: the claim ran out, whether or not another check took
-  // it, or the mailbox was disconnected or signed in again meanwhile. Nothing it found is
-  // kept, its try included. Its claim is let go, if it still holds it. The
-  // entry says the account's state as it then is, and `later` when it is
-  // still connected: it was not checked this time.
+  // it, or the mailbox was disconnected or signed in again meanwhile. Nothing
+  // it found is kept, its try included. Its claim is let go, if it still holds
+  // it. The entry says the account's state as it then is, and `later` when it
+  // is still connected: it was not checked this time.
   await store.landOne(letGo(account, claim));
   const state = (await connections.accountStates()).find((one) => one.id === account)?.state;
   if (state === 'disconnected' || state === undefined) {
@@ -566,12 +653,14 @@ async function land(store: Store, connections: Connections, account: string, cla
 
 // Checks mail for one account or for every account that is not disconnected,
 // as `by`. A mailbox that needs sign-in, or is disconnected, is answered from
-// what is known and takes no turn. The mailboxes that will be asked of Gmail
-// share the requests and the queries evenly, the one that least recently took
-// a turn first, then by account ID, as many as each gets at least its least
-// share. The others answer `later`.
-// A failure for one account, a thrown one included, does not stop the others.
-export async function checkMail(plain: Store, connections: Connections, options: { account?: string; by: Who }): Promise<Entry[] | 'unknown_account'> {
+// what is known and takes no turn. With `lookingBack`, only the connected
+// mailboxes whose look back is under way are checked, and only they are
+// answered. The mailboxes that will be asked of Gmail share the requests and
+// the queries evenly, the one that least recently took a turn first, then by
+// account ID, as many as each gets at least its least share. The others
+// answer `later`. A failure for one account, a thrown one included, does not
+// stop the others.
+export async function checkMail(plain: Store, connections: Connections, options: { account?: string; by: Who; lookingBack?: boolean }): Promise<Entry[] | 'unknown_account'> {
   const counter = counting(plain);
   const store = counter.store;
   const states = await connections.accountStates();
@@ -586,6 +675,9 @@ export async function checkMail(plain: Store, connections: Connections, options:
   } else {
     accounts = states.filter((state) => state.state !== 'disconnected');
   }
+  if (options.lookingBack === true) {
+    accounts = accounts.filter((account) => account.state === 'connected');
+  }
   const entries = new Map<string, Entry>();
   for (const account of accounts) {
     if (account.state === 'needs-sign-in') {
@@ -594,22 +686,30 @@ export async function checkMail(plain: Store, connections: Connections, options:
       entries.set(account.id, entry(account.id, 'disconnected'));
     }
   }
-  const asked = accounts.filter((account) => account.state === 'connected');
+  let asked = accounts.filter((account) => account.state === 'connected');
   if (asked.length > 0) {
     // When each took its last turn, as its claim recorded it: one that never
-    // has goes first.
-    const turned = new Map((await store.rows<{ account: string; turn_at: string | null }>('SELECT account, turn_at FROM sources_mail_checks')).map((row) => [row.account, row.turn_at]));
-    const { mail_look_back_days: lookBackDays } = await settingsOf(store);
-    const queries = QUERIES_AT_MOST - BEFORE_TURNS;
-    const most = Math.min(Math.floor(REQUESTS_AT_MOST / SHARE_AT_LEAST.requests), Math.floor(queries / SHARE_AT_LEAST.queries));
-    const turns = [...asked].sort((a, b) => (turned.get(a.id) ?? '').localeCompare(turned.get(b.id) ?? '') || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(0, most);
-    const share = { requests: Math.floor(REQUESTS_AT_MOST / turns.length), queries: Math.floor(queries / turns.length) };
-    for (const account of turns) {
-      try {
-        entries.set(account.id, await checkOne(plain, connections, account.id, share, options.by, lookBackDays));
-      } catch {
-        // A failure before anything could be recorded: not checked this time.
-        entries.set(account.id, entry(account.id, 'later'));
+    // has goes first. And which have a look back under way.
+    const rows = await store.rows<{ account: string; turn_at: string | null; looking: number }>('SELECT account, turn_at, look_after IS NOT NULL AS looking FROM sources_mail_checks');
+    const turned = new Map(rows.map((row) => [row.account, row.turn_at]));
+    if (options.lookingBack === true) {
+      const looking = new Set(rows.filter((row) => row.looking === 1).map((row) => row.account));
+      accounts = accounts.filter((account) => looking.has(account.id));
+      asked = asked.filter((account) => looking.has(account.id));
+    }
+    if (asked.length > 0) {
+      const { mail_look_back_days: lookBackDays } = await settingsOf(store);
+      const queries = QUERIES_AT_MOST - BEFORE_TURNS;
+      const most = Math.min(Math.floor(REQUESTS_AT_MOST / SHARE_AT_LEAST.requests), Math.floor(queries / SHARE_AT_LEAST.queries));
+      const turns = [...asked].sort((a, b) => (turned.get(a.id) ?? '').localeCompare(turned.get(b.id) ?? '') || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(0, most);
+      const share = { requests: Math.floor(REQUESTS_AT_MOST / turns.length), queries: Math.floor(queries / turns.length) };
+      for (const account of turns) {
+        try {
+          entries.set(account.id, await checkOne(plain, connections, account.id, share, options.by, lookBackDays));
+        } catch {
+          // A failure before anything could be recorded: not checked this time.
+          entries.set(account.id, entry(account.id, 'later'));
+        }
       }
     }
   }
@@ -618,14 +718,18 @@ export async function checkMail(plain: Store, connections: Connections, options:
 
 // The schedule's mail check: Diligent's own work, recorded as `diligent` on
 // its own rows, with no activity line and no kept answer, because no caller
-// asked. It checks only when the time the run was scheduled for falls on the
-// interval the setting gives. Only the host's scheduled handler calls it.
+// asked. When the time the run was scheduled for falls on the interval the
+// setting gives, it checks every account. On every other wake it checks only
+// the mailboxes whose look back is under way, so a look back moves on every
+// time the schedule wakes, and answers null when there are none. Only the
+// host's scheduled handler calls it.
 export async function scheduledMailCheck(store: Store, connections: Connections, scheduledFor: Date): Promise<Entry[] | null> {
   const { mail_check_minutes: minutes } = await settingsOf(store);
   const minute = Math.floor(scheduledFor.getTime() / 60_000);
-  if (minute % minutes !== 0) {
-    return null;
+  const onInterval = minute % minutes === 0;
+  const checked = await checkMail(store, connections, onInterval ? { by: 'diligent' } : { by: 'diligent', lookingBack: true });
+  if (checked === 'unknown_account') {
+    return [];
   }
-  const checked = await checkMail(store, connections, { by: 'diligent' });
-  return checked === 'unknown_account' ? [] : checked;
+  return !onInterval && checked.length === 0 ? null : checked;
 }

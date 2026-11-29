@@ -229,15 +229,17 @@ test("a request to Gmail goes to the person's own mailbox address only, as writt
   await client.mail('s', { call: 'history', start: '9876543', page: 'p2', size: 15 });
   await client.mail('s', { call: 'history', start: '9876543', page: null, size: 7 });
   await client.mail('s', { call: 'message', id: '18c0ffee00d1' });
+  await client.mail('s', { call: 'notice', id: '18c0ffee00d1' });
   assert.deepEqual(
     answered.sent.map((request) => request.url),
     [
-      `${GMAIL}messages?q=after%3A1795000000+before%3A1795090000+-in%3Aspam+-in%3Atrash+-in%3Adrafts+-in%3Achats&maxResults=500&fields=messages%28id%2CthreadId%29%2CnextPageToken`,
-      `${GMAIL}messages?q=after%3A1795000000+before%3A1795090000+-in%3Aspam+-in%3Atrash+-in%3Adrafts+-in%3Achats&maxResults=500&fields=messages%28id%2CthreadId%29%2CnextPageToken&pageToken=next-page.1`,
+      `${GMAIL}messages?q=after%3A1795000000+before%3A1795090000&includeSpamTrash=false&maxResults=500&fields=messages%28id%2CthreadId%29%2CnextPageToken`,
+      `${GMAIL}messages?q=after%3A1795000000+before%3A1795090000&includeSpamTrash=false&maxResults=500&fields=messages%28id%2CthreadId%29%2CnextPageToken&pageToken=next-page.1`,
       `${GMAIL}history?startHistoryId=9876543&historyTypes=messageAdded&maxResults=15&fields=history%28id%2CmessagesAdded%28message%28id%2CthreadId%29%29%29%2CnextPageToken%2ChistoryId`,
       `${GMAIL}history?startHistoryId=9876543&historyTypes=messageAdded&maxResults=15&fields=history%28id%2CmessagesAdded%28message%28id%2CthreadId%29%29%29%2CnextPageToken%2ChistoryId&pageToken=p2`,
       `${GMAIL}history?startHistoryId=9876543&historyTypes=messageAdded&maxResults=7&fields=history%28id%2CmessagesAdded%28message%28id%2CthreadId%29%29%29%2CnextPageToken%2ChistoryId`,
       `${GMAIL}messages/18c0ffee00d1?format=minimal&fields=id%2CthreadId%2ClabelIds%2CinternalDate`,
+      `${GMAIL}messages/18c0ffee00d1?format=metadata&metadataHeaders=Date&fields=id%2CthreadId%2ClabelIds%2CinternalDate%2Cpayload%2Fheaders`,
     ],
   );
   // What would make an address of anything else is refused before anything is sent.
@@ -247,6 +249,7 @@ test("a request to Gmail goes to the person's own mailbox address only, as writt
     { call: 'message', id: 'a/b' },
     { call: 'message', id: 'a.b' },
     { call: 'message', id: '' },
+    { call: 'notice', id: '../profile' },
     { call: 'history', start: '12ab', page: null, size: 15 },
     { call: 'history', start: '../x', page: null, size: 15 },
     { call: 'list', after: -1, before: 10, page: null, size: 500 },
@@ -276,6 +279,20 @@ test("Gmail's answers come to the named fields only, each checked, and none of G
   // is enough: the thread and the date are then not given.
   assert.deepEqual(await reply({ id: 'm1', labelIds: ['INBOX'] }).mail('s', { call: 'message', id: 'm1' }), { kind: 'message', id: 'm1', thread: null, labels: ['INBOX'], happened_at: null });
   assert.deepEqual(await reply({ id: 'm1', labelIds: [], threadId: 't 1', internalDate: 'soon' }).mail('s', { call: 'message', id: 'm1' }), { kind: 'message', id: 'm1', thread: null, labels: [], happened_at: null });
+  // The mail check's request: the internal date first; else the Date header,
+  // when it reads as a time not in the future; else none. Only it reads the
+  // Date header.
+  const dated = (header: string | null, internalDate?: string) => ({ id: 'm1', labelIds: ['INBOX'], ...(internalDate === undefined ? {} : { internalDate }), payload: { headers: header === null ? [] : [{ name: 'date', value: header }] } });
+  const notice = { call: 'notice', id: 'm1' } as const;
+  const timeOf = async (body: unknown, request: { call: 'notice' | 'message'; id: string } = notice) => ((await reply(body).mail('s', request)) as { happened_at: number | null }).happened_at;
+  assert.equal(await timeOf(dated('Tue, 24 Nov 2026 09:30:00 +0000', '1795000000000')), 1795000000000);
+  assert.equal(await timeOf(dated('Tue, 24 Nov 2026 09:30:00 +0000')), Date.UTC(2026, 10, 24, 9, 30));
+  assert.equal(await timeOf(dated('Tue, 24 Nov 2026 09:30:00 +0000', 'soon')), Date.UTC(2026, 10, 24, 9, 30));
+  assert.equal(await timeOf(dated(new Date(Date.now() + 86_400_000).toUTCString())), null, 'a Date header in the future');
+  assert.equal(await timeOf(dated('the day after the storm')), null, 'a Date header that is no time');
+  assert.equal(await timeOf(dated(null)), null, 'no Date header');
+  assert.equal(await timeOf(dated('Tue, 24 Nov 2026 09:30:00 +0000'), { call: 'message', id: 'm1' }), null, 'source_open does not read a Date header');
+  assert.deepEqual(await reply(dated(null)).mail('s', notice), { kind: 'message', id: 'm1', thread: null, labels: ['INBOX'], happened_at: null });
   // Every label is handed on, past the fifty a message keeps as hints.
   const many = [...Array.from({ length: 60 }, (_, at) => `Label_${at}`), 'SPAM'];
   assert.deepEqual(((await reply({ id: 'm1', labelIds: many }).mail('s', { call: 'message', id: 'm1' })) as { labels: string[] }).labels, many);
