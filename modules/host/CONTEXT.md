@@ -16,7 +16,7 @@ The routes and the timer.
 
 It never decides a message, a matter or a send. It never keeps a sign-in, and it never runs a database query: it hands the database to [store](../store/CONTEXT.md).
 
-## The running program (complete for slices 1 to 4b)
+## The running program (complete for slices 1 to 4c)
 
 ### Inputs
 
@@ -40,7 +40,7 @@ It never decides a message, a matter or a send. It never keeps a sign-in, and it
 
 The program is one Cloudflare Worker, set up by `wrangler.jsonc` at the repository root. The same code runs on Cloudflare and on Cloudflare's local runtime on a PC, where the database is one local file. It is bound to the database and to two secrets, and to nothing else: the set-up code, and `SIGN_IN_KEY`, the key [connections](../connections/CONTEXT.md) seals outside sign-ins with. Its one trigger wakes it every five minutes, for the schedule (step 9). The parts it is made of, each part's tables and the work behind each operation, are listed once in `src/parts.ts`.
 
-The program is built around one [reader](../../contracts/CONTEXT.md#reading), which reads a message's words at its source for [sorting](../sorting/CONTEXT.md). `program(reader, google)` in `src/worker.ts` builds it, and the file's own export, which is the entry the settings file names, is `program(noReaderYet, googleSignIn(...))`: until the part that reads a message's words is built, a running install can read none ([sources](../sources/CONTEXT.md)). It is also built around one way to reach Google, its sign-in and its mail, the [connections](../connections/CONTEXT.md) part's `Google`, its second argument. The real entry hands it `googleSignIn` with the runtime's own fetch, and is the only code that hands that client a way to send. An entry that names no Google has none. Which reader and which Google an install has is decided there, in code, and by nothing an install can be given: no setting, variable or header chooses them. The tests' pretend mail provider and pretend Google are reached only through test-only entry files, which a test names in place of the real one.
+The program is built around what makes a [reader](../../contracts/CONTEXT.md#reading) for each request, from that request's connections: the reader reads a message's words at its source for [sorting](../sorting/CONTEXT.md). `program(readerFor, google)` in `src/worker.ts` builds it, and the file's own export, which is the entry the settings file names, is `program(gmailReader, googleSignIn(...))`: the Gmail reader of [sources](../sources/CONTEXT.md), which reads through [connections](../connections/CONTEXT.md). It is also built around one way to reach Google, its sign-in and its mail, the [connections](../connections/CONTEXT.md) part's `Google`, its second argument. The real entry hands it `googleSignIn` with the runtime's own fetch, and is the only code that hands that client a way to send. An entry that names no Google has none. Which reader and which Google an install has is decided there, in code, and by nothing an install can be given: no setting, variable or header chooses them. The tests' pretend mail provider and pretend Google are reached only through test-only entry files, which a test names in place of the real one.
 
 For each request:
 
@@ -92,7 +92,7 @@ For each request:
 | On Cloudflare, no invocation log keeps a request's address | `test/routes.test.ts`: "the database is the only thing the program is bound to" (the setting only; what Cloudflare does with it is not tested) |
 | A test install takes its secrets only from what the test hands it | `test/routes.test.ts`: "a test install is handed its secrets by the test alone" |
 | Only the real entry hands the real Google client a way to send | [connections](../connections/CONTEXT.md)' `test/google.test.ts`: "only the real entry file hands" |
-| The real entry's reader is fixed in code, and nothing an install can be given chooses another | [sources](../sources/CONTEXT.md)' `test/sources.test.ts`: "the real entry has a reader that can read nothing" |
+| The real entry's reader is fixed in code, and nothing an install can be given chooses another | [sources](../sources/CONTEXT.md)' `test/sources.test.ts`: "the real entry's reader is the Gmail reader" |
 | A failure answers `unavailable` and says nothing about what failed | `test/routes.test.ts`: "when the install cannot finish", and "when the install cannot finish a tool call" for both forms of the agent protocol |
 | The same code runs on a PC with the database as a local file, which outlives a restart and holds no sign-in | `test/local-file.test.ts` |
 | The binding types file matches the settings file | `test/routes.test.ts`: "the binding types file matches the settings file" |

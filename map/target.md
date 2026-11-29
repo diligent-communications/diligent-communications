@@ -66,6 +66,7 @@ flowchart TB
   sorting --> links
   sorting --> people
   brief & people & plans --> links
+  brief --> sources
   sources --> connections
   effects --> connections
   connections --> google
@@ -181,7 +182,7 @@ Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **
 | connections | `account_list` | Connected accounts and their state | Read | `listed` |
 | connections | `account_disconnect` | Erase the sign-in. The account row stays | You | `disconnected`, `unknown_account` |
 | sources | `mail_check` | Look for new mail in one account or all. `checked` has one entry for each account it looked at, each with its own result: `checked`, `needs_sign_in`, `setup_refused`, `unreadable`, `not_reachable`, `refused_address`, `rate_limited`, `domain_policy`, `already_checking`, `later` or `disconnected` | You | `checked`, `unknown_account` |
-| sources | `source_open` | Where to open the original, checked live | You | `open_this`, `gone`, `not_reachable` |
+| sources | `source_open` | Where to open the original, checked live. A message found gone is marked so | You | `open_this`, `gone`, `not_reachable`, `unknown_message` |
 | sources | `text_add` | The phone app brings in a text | device or You | `added`, `already_have` |
 | sources | `call_add` | The phone app or a file brings in a transcript | device or You | `added`, `already_have` |
 | sorting | `sort_status` | Per account: waiting, held, last complete sort, last attempt. And the open run. The last mail check, the last try and a look back under way join it with `mail_check` | Read | `status` |
@@ -193,7 +194,7 @@ Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **
 | sorting | `sort_receipt` | The same receipt again | Read | `receipt`, `unknown_run` |
 | sorting | `held_list`, `held_release` | See held messages. Send one back to be sorted | Read, and You for release | `listed`, `released`, `not_held` |
 | brief | `brief_list` | The Brief, grouped by kind, or the matters marked waiting, in one lane or all. The caller asks `sort_status` for the freshness line | Read | `brief` |
-| brief | `matter_get` | One matter with its messages, its person links (the person's id and the link's state) and its history. The caller asks people for the name | Read | `matter`, `unknown_matter` |
+| brief | `matter_get` | One matter with its messages, each saying whether its source still has it, its person links (the person's id and the link's state) and its history. The caller asks people for the name | Read | `matter`, `unknown_matter` |
 | brief | `matter_search` | Find matters, including closed ones | Read | `found` |
 | brief | `matter_edit` | Change title, notes, due date, kind or lane, on the version the caller was shown | You | `changed`, `already_so`, `unknown_matter` |
 | brief | `matter_set_state` | Done, Waiting, snooze, dismiss or reopen. This stays the person's. The person reopens a done matter with one tap | You | `changed`, `already_so`, `unknown_matter` |

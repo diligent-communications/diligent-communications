@@ -1,7 +1,7 @@
 ---
 build_step: 1
 status: draft
-consumes: ["../links/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#history-line", "../../contracts/CONTEXT.md#matter", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
+consumes: ["../links/CONTEXT.md", "../sources/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#history-line", "../../contracts/CONTEXT.md#matter", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
 produces: ["The Brief, a matter and a search", "A matter's changes: edit in place and its state", "A message moved to another matter", "What a sort writes on a matter"]
 ---
 # brief — The matters
@@ -14,7 +14,7 @@ Each matter's fields, state and dated history, and how the Brief is grouped and 
 
 ## What it never does
 
-It never reads mail, and it never sends. It reads no other part's tables: what a matter's links hold comes from [links](../links/CONTEXT.md).
+It never reads mail, and it never sends. It reads no other part's tables: what a matter's links hold comes from [links](../links/CONTEXT.md), and whether each message can still be found at its source from [sources](../sources/CONTEXT.md).
 
 ## Slices 2 and 3: the Brief, and what a sort writes on it (complete)
 
@@ -22,6 +22,7 @@ It never reads mail, and it never sends. It reads no other part's tables: what a
 
 - Working: `src/brief.ts`, `src/operations.ts`
 - Reference: [links](../links/CONTEXT.md)
+- Reference: [sources](../sources/CONTEXT.md)
 - Reference: [store](../store/CONTEXT.md)
 - Reference: [Matter](../../contracts/CONTEXT.md#matter)
 - Reference: [History line](../../contracts/CONTEXT.md#history-line)
@@ -45,7 +46,7 @@ Operations, from the [operations table](../../map/target.md#operations):
 1. **Rows.** The matters are one table and their history another. A matter's row is never deleted: no operation removes one. Its ID is 16 random hexadecimal digits and is the row's key, so it never changes and is never used twice. The table refuses a field over its [limit](../../contracts/CONTEXT.md#matter), whoever writes it, and a snoozed matter without its time or another state with one. Each table step holds its limits written out, not read from contracts, so a step that has shipped never changes when a proposed limit does.
 2. **A new matter.** `newMatterWrites` makes the writes for a new matter and its first history line, "This matter was made.", under the name given. It refuses anything that is not exactly a matter within its limits. `sortedMatter` calls it for a matter a sort makes, and so does the tests' made-up Brief.
 3. **The Brief.** `brief_list` shows the open matters, and the snoozed ones whose time has come, which stay snoozed until the person changes them. With `show` set to `waiting` it shows the matters marked waiting instead. A `lane` narrows either to that lane. The matters come in three groups, money, do and reply in that order, each with its count, even when it is empty. Within a group the matter that has waited longest is first, counted from when it came back onto the Brief. Both are the owner's decisions, in the owner's words "Longest waiting on top" and "From when it came back", and this is the one place the order is stated. A matter that has never left the Brief counts from when it was made. One the person put back, by a reopen or from Waiting, counts from that moment. One reopened by a sort counts from the message that reopened it. One back from a snooze counts from the snooze's own time. A later message on a matter that is already on the Brief does not move it. The matters marked waiting are ordered the same way, from when each was marked. `lanes` lists the lanes of the matters on the Brief or marked waiting, whatever the filter, and `counts` gives how many are on the Brief and how many are waiting, in the lane given. Done and dismissed matters are not on it.
-4. **A matter.** `matter_get` returns the matter; `messages`, its message links in force, newest first, each with its link ID, message, quote, sender and time; `people`, its person links that are proposed or accepted, each with its link ID, the person's ID and the link's state; and `history`, newest first. The person's name comes from [people](../people/CONTEXT.md)'s `person_get`, which the caller asks.
+4. **A matter.** `matter_get` returns the matter; `messages`, its message links in force, newest first, each with its link ID, message, quote, sender and time, and `reachable`: `gone` when its source said it no longer has the message, and `yes` otherwise, read from sources in one query. A message that is gone changes nothing else: the matter keeps its summary, its quote and its history; `people`, its person links that are proposed or accepted, each with its link ID, the person's ID and the link's state; and `history`, newest first. The person's name comes from [people](../people/CONTEXT.md)'s `person_get`, which the caller asks.
 5. **History.** This part's changes add dated lines to its own table, under who made them: one for each field an edit changes, and one for each change of state. A link change is not written here: [links](../links/CONTEXT.md) keeps who made, accepted and removed each link and when, and `matter_get` shows those as dated lines on the matter each link belongs to. So a moved message shows on both matters.
 6. **Search.** `matter_search` finds matters in any state whose title, next action, who owes it, summary, latest update, timing or notes hold the words, at most 50, newest made first. When it finds 50, its description says there may be more. The words are bound as a value, never written into the query, and looked for as they are, with no pattern, so no character in them is special. Matching ignores the case of the letters A to Z only: any other letter matches only as it is written.
 7. **Edit in place.** `matter_edit` takes the `version` the caller was shown. A different current version answers `changed_since` with the matter as it is now. A field given its current value is not a change; when no field given differs, the answer is `already_so` and nothing is written. Each field that differs is changed, added to `set_by_you`, and given its own history line, and the version goes up by one. `notes` and `due` given empty clear them. `notes` is the one input here that may hold line breaks; how they are checked and kept is in [Operation](../../contracts/CONTEXT.md#operation). A `due` that is not a real `YYYY-MM-DD` date, or a `lane` that is not a lane, answers `invalid_input`. What the person set stays theirs ([rule 12](../../map/target.md#rules-every-part-keeps)): each field the person edits is recorded in `set_by_you`, and a sort leaves it, as "What a sort writes on a matter" says below.
@@ -87,6 +88,7 @@ Operations, from the [operations table](../../map/target.md#operations):
 | The lane is a filter, and the Waiting filter shows the matters marked waiting | "the lane is a filter" |
 | A read gives the same answer from the screen, the command line and an agent at either level, and leaves no record ([rule 3](../../map/target.md#rules-every-part-keeps)) | "each read gives the same answer" |
 | A matter's page holds its summary, latest update, people, messages and dated history | "a matter's page has" |
+| A message its source no longer has says `gone`, and its matter keeps its summary, quote and history | [sources](../sources/CONTEXT.md)' `test/read.test.ts`: "source_open: the address" |
 | Search finds matters in any state, and treats pattern characters as plain text | "search finds matters in any state" |
 | Search finds words of any length up to 200, past the 50 bytes a pattern may hold, in any characters, and matches the case of A to Z only | "search finds words of any length" |
 | Notes may hold line breaks, kept as plain ones, and other control characters are still refused | "notes may hold line breaks" |
@@ -111,7 +113,7 @@ Operations, from the [operations table](../../map/target.md#operations):
 
 ## Still to come in piece one (draft)
 
-Draft. "Source no longer available" for a message that is gone comes with mail. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
+Draft. The screen's "source no longer available" on a matter comes with the Brief's grid. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
 
 ### Open
 

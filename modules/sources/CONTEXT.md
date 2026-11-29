@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../store/CONTEXT.md", "../connections/CONTEXT.md", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check"]
+produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source"]
 ---
 # sources — What exists at each source
 
@@ -42,7 +42,7 @@ This slice writes the smallest part of this folder that [sorting](../sorting/CON
    - `stillWaitingThese` makes a landing clash unless every one of the messages named still waits, at most 50 of them. `goneWrites` rests on it.
 
    The first two refuse, before anything is written, an outcome whose reason does not fit it or that does not say who and in which run.
-5. **The reader.** A [reader](../../contracts/CONTEXT.md#reading) reads one message's words at its source. This part offers `noReaderYet`, which answers `not_reachable` for every message: nothing can be read, which is never the same as gone. Which reader a running install has is the [host](../host/CONTEXT.md)'s to say.
+5. **The reader.** A [reader](../../contracts/CONTEXT.md#reading) reads one message's words at its source. This part offers `noReaderYet`, which answers `not_reachable` for every message, for parts opened with no way to reach a mailbox, as some tests open them: nothing can be read, which is never the same as gone. The reader a running install has is slice 4c's, and the [host](../host/CONTEXT.md) names it.
 6. **The pretend mailbox** is test code, in `test/helpers/`. `pretend-mails.ts` holds made-up mail and a pretend mail provider, a reader that has those mails: a message it does not have is gone, and one account cannot be reached. Every pretend mail carries one marker sentence deep in its body. `pretend-mailbox.ts` notices pretend mail in a test install by writing rows straight into its database with `noticeWrite`. `pretend-entry.ts` is the test-only entry file the host contract speaks of, with the pretend provider as its reader. None of them adds an operation, a route or a door, and no program code imports them.
 
 ### Outputs
@@ -62,12 +62,12 @@ This slice writes the smallest part of this folder that [sorting](../sorting/CON
 | The table itself refuses a sentence where an ID belongs, an over-long ID, label list or reason, and an outcome that does not say who, when and in which run | the same test |
 | Waiting messages come oldest first, and the accounts named are left out | "waiting messages come oldest first" |
 | An outcome is given only to a message that still waits; gone lands only while every message it read still waits, and a release only while the message is held; a count is kept true, and a count as of a time holds only the messages, and so only the accounts, noticed by then; a write that rests on the messages named clashes when one of them has its outcome | the same test |
-| The real entry's reader can read nothing and is fixed in code; no program code names the pretend mailbox or imports from a test folder | "the real entry has a reader that can read nothing" |
-| On a real install a message cannot be read, which is never the same as gone, and it stays waiting | the same test |
+| The real entry's reader is the Gmail reader, fixed in code, and no setting, variable or header can choose another; no program code names the pretend mailbox or imports from a test folder | "the real entry's reader is the Gmail reader" |
+| On a real install with no mailbox connected a message cannot be read, which is never the same as gone, and it stays waiting | the same test |
 
 ## Slice 4b: noticing new mail (complete)
 
-This slice notices new mail in each connected mailbox, by the person's `mail_check` and on the schedule, against a pretend Gmail. It reads no message's words: that is the next slice.
+This slice notices new mail in each connected mailbox, by the person's `mail_check` and on the schedule, against a pretend Gmail. It reads no message's words: slice 4c does.
 
 ### Inputs
 
@@ -146,13 +146,73 @@ Every write, the read it rests on, and the guard that keeps it whole when two ar
 | The person checks from the screen and the command line; an agent is refused on its connection; a Read agent sees the last check | `test/mail-ways.test.ts`: "the person checks mail from the screen and the command line" |
 | No word of a pretend mail, its snippet, subject, sender, body or the mailbox's address, is in the database, an answer, the activity record or the logs, with Gmail answering each message whole and the words shown to have reached the client first | `test/mail-check.test.ts`: "a message whose words reach the program". `test/mail-ways.test.ts`: "after checks of every kind, no word of a pretend mail". `test/mail-check.test.ts`, after the checks that were cut off or refused: "after every kind of check in this file" |
 
+## Slice 4c: reading a message through, and opening the original (complete)
+
+This slice gives a running install the reader that reads each message from Gmail, and `source_open`, against a pretend Gmail. It changes nothing of the mail check.
+
+### Inputs
+
+- Working: `src/reader.ts`, `src/operations.ts`, `src/sources.ts`
+- Reference: [connections](../connections/CONTEXT.md)
+- Reference: [Reading](../../contracts/CONTEXT.md#reading)
+- Reference: [Source message](../../contracts/CONTEXT.md#source-message)
+
+### Process
+
+1. **The reader.** `gmailReader(connections)` is the [reader](../../contracts/CONTEXT.md#reading) of a running install, and [host](../host/CONTEXT.md) makes one for each request from that request's connections. This part never sees a sign-in. For a message of kind `mail`, it opens the message's mailbox through connections' `openMailbox` and asks for the message in the `full` format ([connections](../connections/CONTEXT.md), step 10). Each mailbox is opened once in a call, one opening at a time, and remembered for the rest of that call, in memory only, so ten messages of one mailbox cost one opening. A read comes to: the words, `read`; Gmail's answer that it does not have the message, `gone`; `rate_limited`, with the wait Gmail asked for; an answer that asked to be sent elsewhere, `refused_address`; a mailbox whose sign-in Google rejected, `needs_sign_in`; and everything else, `not_reachable`: no answer, a failure on Google's side, a refused Google set-up, a sign-in the key cannot open, a disconnected or unknown mailbox, an organisation's policy. Not reachable is never gone. A message too large to read whole is asked for once more, for its two headers and its snippet, and that answer is read like any other: if it fails, the message reads as that failure, never as an empty mail.
+2. **Limits.** The reader of one call makes at most 20 requests to Gmail, and its openings of mailboxes take at most 16 database queries, each counted as the four it may take until it has taken them. A message whose mailbox cannot be opened inside what is left, or whose request would pass the 20, reads `not_reachable` this time and stays waiting. An opening makes at most one request, to Google's token address, and takes at least one query, so a call makes at most 13 openings, and with the 20 to Gmail stays under the 50 outside requests the hosting plan allows a call. At the `reference` level [sorting](../sorting/CONTEXT.md) does not call the reader, so nothing an agent starts makes a request to Gmail.
+3. **`source_open`** is the person's (level You), so an agent is refused it on its connection. It is a read: it takes no request ID, keeps no answer and leaves no activity line, and the operations list marks it as a read that may write bookkeeping. Its input is `message`, Diligent's ID for a message. An ID no message has answers `unknown_message`. A message already marked gone answers `gone`, and nothing is asked of Gmail. Otherwise it opens the message's mailbox and asks for the message in the `minimal` format, the request the mail check already makes. Gmail's answer that it has it answers `open_this` with `address`, connections' address for opening it (step 12 there). Gmail's answer that it does not have it answers `gone`, and marks it gone. Anything else, a mailbox that cannot be opened included, answers `not_reachable` and marks nothing.
+4. **Gone.** `goneMarkWrite` marks one message gone, in one statement, only while it is not marked yet, so it is written once. It touches no outcome, link or matter: a linked message's link, its quote and its matter's history stay. Nothing writes the mark back, and no failure writes it. A waiting message that a sort finds gone is recorded by [sorting](../sorting/CONTEXT.md) as it was before this slice. In this slice a linked message is checked only by `source_open`, because a sort reads only messages with no outcome.
+5. **What the Brief shows.** `reachableOf` gives `yes` or `gone` for any number of messages, in one query, with the IDs sent as one value. [brief](../brief/CONTEXT.md)'s `matter_get` puts it on each of a matter's messages.
+
+Every write, the read it rests on, and the guard that keeps it whole when two arrive together:
+
+| Write | What it writes | Read it rests on | Guard |
+| --- | --- | --- | --- |
+| A message marked gone, by `source_open` | The message's `reachable`, `gone` | The message, as read; Gmail's answer; the mailbox's version, as the renewal handed it over at | One statement, only while the message is not marked gone, so of two that find it gone one writes and the other changes nothing. With it, in the same landing, connections' `stillConnected`, so a disconnect or a sign-in again that landed first makes it clash. The door then makes the call again, and it finds the mailbox as it is then |
+| A waiting message found gone by a sort | As [sorting](../sorting/CONTEXT.md)'s table of every landing says, through `goneWrites` | The messages read as waiting | `stillWaitingThese` |
+
+The reader itself writes nothing. Opening a mailbox can write connections' mark of a rejected sign-in, as its contract says.
+
+### Outputs
+
+- The reader a running install has
+- `source_open`
+- Whether each message can still be found at its source
+
+### Check
+
+`npm test` passes, and each hard rule below has a test that fails when the rule is broken. `test/read.test.ts` opens the parts in the test's own process over a test install's database, with the real reader and the real Gmail client, against the pretend Google and the pretend Gmail, so that one request can be held while another call lands. `test/read-ways.test.ts` uses the running program, with the real reader inside the runtime, through the three ways in.
+
+| Hard rule | Test |
+| --- | --- |
+| A full sort at `full` hands the agent each message's sender, subject and body, by the body's rule, with the expected words written in the test; a mail too large is read from its headers and snippet and stops nothing else; every message ends with one outcome; every marker, the attachment's name and the HTML's included, first reached the client | `test/read.test.ts`: "read through". `test/read-ways.test.ts`: "a full sort of connected pretend mailboxes at full", "the body's rule holds inside the runtime" |
+| A waiting message deleted in Gmail is recorded gone and the run goes on; no answer, a failure, a rate limit, a refused set-up and a rejected sign-in each read as their own name, and none marks anything gone; only the rejection changes a mailbox's state | `test/read.test.ts`: "a waiting message deleted in Gmail is recorded gone" |
+| `source_open`: the address for a message that is there, built from the mailbox's address and Gmail's ID only; `gone` for one deleted, marked gone, with the matter's summary, quote and history as they were and its message saying gone; gone again with no request; `not_reachable` when Gmail fails, marking nothing; `unknown_message`; an agent refused; no request ID, and no activity line | `test/read.test.ts`: "source_open: the address" |
+| `source_open` from the screen and the command line; refused on the agent connection at either level; `matter_get` gives each message's `reachable` | `test/read-ways.test.ts`: "source_open from the screen and the command line" |
+| At `reference`, a full sort makes no request to Gmail from anything an agent started | `test/read.test.ts`: "at reference" |
+| A `source_open` racing a disconnect changes nothing of the connection and stores nothing | `test/read.test.ts`: "a source_open racing a disconnect" |
+| A read racing a sign-in again changes nothing of the connection and stores nothing against it | `test/read.test.ts`: "a read racing a sign-in again" |
+| Two reads finding one message gone record it once | `test/read.test.ts`: "two reads finding one message gone" |
+| A `source_open` racing a mail check changes nothing of the check's | `test/read.test.ts`: "a source_open racing a mail check" |
+| One batch of 10 at `full`, counted as the host makes it: at most 20 requests to Gmail and under 50 database queries | `test/read.test.ts`: "one batch of 10 at full, counted" |
+| The reader of one call makes at most 20 requests to Gmail and spends at most 16 queries opening mailboxes, and the rest read `not_reachable` | `test/read.test.ts`: "the reader keeps to its limits in one call" |
+| Requests stay on Gmail's address, by GET, with no redirect followed, and no attachment is asked for | `test/read.test.ts`: "requests stay on Gmail's address" |
+| No word of a pretend mail, in its sender, subject, body, snippet, HTML or an attachment's name, is in the database, a kept answer, the activity record or the logs, after reads, opens and every failure | `test/read.test.ts`: "after every read, open and failure in this file". `test/read-ways.test.ts`: "after the reads and the opens" |
+
 ## Still to come in piece one (draft)
 
-Draft. Reading a real message through connections and `source_open` come with the next slice. Texts and calls are later pieces. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
+Draft. Texts and calls are later pieces. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
 
 ### Open
 
-- `noticeWrite` writes the `reachable` the message carries, and `goneWrites` writes `gone` when a read for a sort finds a message gone. No program code writes `not_reachable` yet: that comes with the live check of a source.
+- `noticeWrite` writes the `reachable` the message carries, `goneWrites` writes `gone` when a read for a sort finds a message gone, and `goneMarkWrite` when `source_open` does. No program code writes `not_reachable`: a source that cannot be reached changes nothing lasting.
+- A linked message deleted in Gmail shows as gone only once `source_open` has found it gone, because only `source_open` checks a linked message.
+- A message in Gmail's Trash still exists, so `source_open` answers `open_this` for it.
+- A batch that touches more mailboxes than one call's reader can open reads the rest later: their messages read `not_reachable`, so [sorting](../sorting/CONTEXT.md) offers that run no more of their accounts, and a later run reads them.
+- A reading already on its way when a disconnect or a sign-in again lands may still be handed to the agent that asked. Nothing of it is stored, and the connection is not changed by it.
+- The reader is remembered for one call, so when the door makes a call again after a clash, the second pass reads with the mailboxes the first opened.
+- Nothing of slice 4c has been tried against Gmail itself: what [connections](../connections/CONTEXT.md) says under Open applies here.
 - Nothing removes a source message for age yet. What decides which unlinked messages may go is settled with [store](../store/CONTEXT.md)'s clean-out.
 - `countsByAccount` reads every source message. It is one query, and its cost grows with the list.
 - Nothing here has been tried against Gmail itself. The trial must confirm the search words, `before:` included, that `fields` leaves out the snippet, what `minimal` really returns, the `CHAT` label, what Gmail answers when its interface is not switched on in the person's Google set-up (until then that reads as not reachable), and how page tokens behave: whether the history's keeps working between checks. The later pass's position rests on a history page answering the same entries in the same order each time it is asked for with the same token: the trial must confirm that too.
