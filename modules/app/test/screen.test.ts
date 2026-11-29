@@ -19,7 +19,6 @@ type ScreenScript = {
   CHANGES: string[];
   MAIN_ACTION_NAMES: Record<string, string>;
   MAIN_ACTION_LATER: Record<string, string>;
-  lineParts(matter: Record<string, unknown>): string[];
   laneName(lane: string): string;
   laneOf(typed: string): string;
   snoozeTimes(now: Date): Record<string, string>;
@@ -28,7 +27,7 @@ type ScreenScript = {
   offersUndo(matter: { state: string; snoozed_until: string | null }, answer: { result: string }, made: { to: string; until?: string }, now: Date): boolean;
   agentNamesFor(whos: string[], kept: Map<string, string> | null, load: () => Promise<Map<string, string> | null>): Promise<Map<string, string> | null>;
   pageState(matter: { state: string; snoozed_until: string | null }, now: Date): { badge: string; kind: string; main: string; offerBack: boolean };
-  emptyLine(lane: string, waiting: boolean): string;
+  emptyLine(waiting: boolean): string;
   personName(found: Record<string, unknown>): string;
   whoName(who: string, agents: Map<string, string> | null): string;
   freshnessLines(status: Record<string, unknown>, agents: Map<string, string> | null, labels?: Map<string, string>): { kind: string; text: string; held?: number; heldText?: string; run?: string }[];
@@ -303,9 +302,13 @@ test('the client secret is typed into a hidden field, cleared once sent, and kep
   assert.match(field, /type="password"/);
   assert.match(field, /autocomplete="off"/);
   const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
-  for (const keeper of ['localStorage', 'sessionStorage', 'indexedDB', 'document.cookie', 'history.pushState', 'history.replaceState']) {
+  for (const keeper of ['sessionStorage', 'indexedDB', 'document.cookie', 'history.pushState', 'history.replaceState']) {
     assert.equal(source.includes(keeper), false, keeper);
   }
+  // The browser's own storage keeps the grid's layout and nothing else: it is
+  // used only in the layout's one keeper, which the grid's tests read.
+  const keeper = source.slice(source.indexOf('function layoutStore('), source.indexOf('function screenIs('));
+  assert.equal(source.replace(keeper, '').includes('localStorage'), false, 'localStorage outside the layout keeper');
   const submitConnect = /async function submitConnect[\s\S]*?\n}/.exec(source)?.[0] ?? '';
   assert.match(submitConnect, /namedItem\('client_secret'\)\.value = ''/);
   assert.equal(/location|hash|drafts/.test(submitConnect), false);
@@ -323,14 +326,8 @@ test('nothing an operation returns is written into the page as HTML', async () =
   }
 });
 
-test('a line shows its next action, timing or due date, and who owes it; a lane is shown with a capital and stored in lowercase', () => {
-  const matter = { next_action: 'Pay the invoice', timing: 'by Friday', owed_by: 'you', due: null };
-  assert.deepEqual(script.lineParts(matter), ['Pay the invoice', 'by Friday', 'you']);
-  assert.deepEqual(script.lineParts({ ...matter, owed_by: 'A made-up supplier' }), ['Pay the invoice', 'by Friday', 'waiting on A made-up supplier']);
-  const due = script.lineParts({ ...matter, due: '2026-12-12' });
-  assert.equal(due.length, 3);
-  assert.match(due[1]!, /^due /);
-  assert.deepEqual(script.lineParts({ next_action: '', timing: '', owed_by: '', due: null }), []);
+test('a lane is shown with a capital and stored in lowercase, and each main action has its word', () => {
+  // A row's words, its timing or due date and who owes it are in test/grid.test.ts.
   assert.equal(script.laneName('job-114'), 'Job 114');
   assert.equal(script.laneName('work'), 'Work');
   assert.equal(script.laneOf(' Home Office '), 'home-office');
@@ -399,11 +396,12 @@ test("a matter's page has Done unless the matter is done or dismissed, and never
   }
 });
 
-test('an empty Brief says so about the filter chosen', () => {
-  assert.equal(script.emptyLine('', false), 'Nothing needs you right now.');
-  assert.equal(script.emptyLine('', true), 'Nothing is marked waiting.');
-  assert.equal(script.emptyLine('job-114', false), 'Nothing in Job 114 needs you right now.');
-  assert.equal(script.emptyLine('work', true), 'Nothing in Work is marked waiting.');
+test('an empty Brief says so, and so does an empty Waiting', async () => {
+  assert.equal(script.emptyLine(false), 'Nothing needs you right now.');
+  assert.equal(script.emptyLine(true), 'Nothing is marked waiting.');
+  // It is the line the Brief shows when brief_list returned no matter.
+  const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
+  assert.ok(source.includes('if (total === 0) {\n    state.textContent = emptyLine(view.waiting);'));
 });
 
 test('a name that could not be loaded is not shown as gone', () => {
@@ -542,7 +540,9 @@ test('what the person is typing is kept across a redraw, and the control says wh
   assert.ok(/cancel\.addEventListener\('click', \(\) => \{\s+view\.drafts\.delete\(key\);/.test(editable));
   const save = source.slice(source.indexOf('async function save(field, value, typed)'), source.indexOf('async function setState('));
   assert.ok(/answer\.result === 'changed_since'\) \{\s+showNotice\('Someone changed this matter first\. What you typed is kept\.'\);/.test(save));
-  assert.equal(Array.from(source.matchAll(/rebaseDrafts\(view\.drafts, matter\.id, matter\.version, answer\.matter\.version\);/g)).length, 3);
+  // Four changes the page makes itself: a save, a change of state on the
+  // matter's page, a choice in "more", and Done in the grid.
+  assert.equal(Array.from(source.matchAll(/rebaseDrafts\(view\.drafts, matter\.id, matter\.version, answer\.matter\.version\);/g)).length, 4);
 });
 
 test('a save that was made lets a draft go only when nothing more was typed while it was on its way', async () => {
@@ -586,18 +586,23 @@ test('a control with no note holds no stray text', async () => {
   }
 });
 
-test('a title link takes a tap at least 44 px tall without changing the layout', async () => {
+test('a title link in Search takes a tap at least 44 px tall, and a row of the grid on a phone is at least 44 px tall', async () => {
   const css = await readFile(path.join(publicFolder, 'app.css'), 'utf8');
   const rule = css.slice(css.indexOf('.line-title::after {'), css.indexOf('}', css.indexOf('.line-title::after {')));
   assert.ok(rule.length > 0, 'the title has a tap area');
   assert.ok(rule.includes('position: absolute'));
   assert.ok(rule.includes('inset-block: min(0px, calc((100% - var(--base-size-44)) / 2))'));
   assert.ok(/\.line-title \{[^}]*position: relative/.test(css));
-  // With an empty meta row, the reach below would land on the controls: the
-  // row is left out and the title's own row is 44 px, holding the tap area.
-  assert.ok(/\.meta:empty \{\s*display: none;/.test(css));
-  assert.ok(/\.line-head:has\(\+ \.meta:empty\) \{[^}]*min-height: var\(--base-size-44\)/.test(css));
-  assert.ok(/\.line-head:has\(\+ \.meta:empty\) \.line-title::after \{[^}]*inset-block: 0;/.test(css));
+  // A tap anywhere on a row of the grid opens its matter. On a phone, or with
+  // a thumb, the component makes every row at least 44 px tall, from the row
+  // height this program sets.
+  const component = await readFile(path.join(publicFolder, 'grid', 'dilli-grid.css'), 'utf8');
+  assert.ok(component.includes('@media(max-width:600px),(pointer:coarse){[data-grid-host] .tabulator-row:not(.tabulator-group),[data-grid-host] .tabulator-row .tabulator-cell{min-height:max(44px,var(--dg-row-min-height,40px))}'));
+  // The controls in a row are made smaller only with a mouse, on a wide screen.
+  assert.ok(/@media \(min-width: 601px\) and \(pointer: fine\) \{\s+\.cell \.button \{/.test(css));
+  assert.equal(Array.from(css.matchAll(/\.cell \.button \{/g)).length, 1);
+  const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
+  assert.ok(source.includes("const row = event.target.closest('.tabulator-row');"));
 });
 
 test('a snooze comes back at 8 in the morning, tomorrow, on the next Monday, or on a day picked', () => {
@@ -698,10 +703,20 @@ test('the install serves the screen to anyone, with rules that let it load only 
   // The page sets no cookie and says nothing about the install.
   assert.deepEqual(served.headers.getSetCookie(), []);
 
-  for (const [file, type] of [['/app.js', 'text/javascript'], ['/app.css', 'text/css']] as const) {
+  const files = [
+    ['/app.js', 'text/javascript'],
+    ['/app.css', 'text/css'],
+    ['/grid/tabulator.min.js', 'text/javascript'],
+    ['/grid/dilli-grid.browser.js', 'text/javascript'],
+    ['/grid/tabulator.min.css', 'text/css'],
+    ['/grid/dilli-grid.css', 'text/css'],
+  ] as const;
+  for (const [file, type] of files) {
     const response = await install.fetch(file);
     assert.equal(response.status, 200, file);
     assert.ok((response.headers.get('content-type') ?? '').startsWith(type), file);
+    // Each file the page loads carries the page's own rules.
+    assert.equal(response.headers.get('content-security-policy'), rules, file);
   }
 });
 

@@ -243,3 +243,32 @@ test('the wait for a held answer has a deadline: when no such call is answered, 
   await drawnAfter(before);
   assert.equal(((await it.onScreen.call('matter_get', { matter })).matter as Matter).notes, `${now.notes} Once more.`.trim());
 });
+
+// The stand-in page has no grid component, as a browser has none when its
+// script is missing: the Brief is drawn as it is when the grid cannot start.
+test('the grid cannot start: with no grid component, the Brief says so, and lists each matter in its kind with its link and Done', async () => {
+  page.go('#/');
+  await page.until(() => page.document.querySelectorAll('.fallback-row').length > 0, 'the Brief drawn without the grid');
+  assert.deepEqual(page.failures, [], 'nothing the script did failed');
+  assert.deepEqual(page.refused, [], 'every request was for the test install');
+  const state = page.document.querySelector('[data-brief-state]')!;
+  assert.deepEqual([state.hidden, state.textContent], [false, 'The grid could not start. Each matter is listed below.']);
+  // What brief_list returns, asked of the install, not of the screen's script.
+  const listed = await it.onScreen.call('brief_list');
+  const groups = listed.groups as { kind: string; matters: Matter[] }[];
+  assert.deepEqual(groups.map((group) => group.kind), ['money', 'do', 'reply']);
+  for (const group of groups) {
+    const section = page.document.querySelector(`[data-kind-section="${group.kind}"]`)!;
+    assert.equal(section.hidden, group.matters.length === 0, group.kind);
+    const rows = section.querySelectorAll('.fallback-row');
+    assert.deepEqual(
+      rows.map((one) => [one.querySelector('a')!.textContent, one.querySelector('a')!.getAttribute('href')]),
+      group.matters.map((one) => [one.title, `#/matter/${one.id}`]),
+      group.kind,
+    );
+    assert.deepEqual(
+      rows.map((one) => one.querySelector('button')!.getAttribute('aria-label')),
+      group.matters.map((one) => `Done: ${one.title}`),
+    );
+  }
+});

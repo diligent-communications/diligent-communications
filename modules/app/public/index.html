@@ -6,30 +6,73 @@
     <meta name="referrer" content="no-referrer">
     <meta name="color-scheme" content="light dark">
     <title>Diligent</title>
+    <!-- The grid component's own stylesheets first, then this program's, which gives them its look. -->
+    <link rel="stylesheet" href="/grid/tabulator.min.css">
+    <link rel="stylesheet" href="/grid/dilli-grid.css">
     <link rel="stylesheet" href="/app.css">
+    <!-- The grid component, a pinned copy, then the screen's script. They run in this order, after the page is read. -->
+    <script defer src="/grid/tabulator.min.js"></script>
+    <script defer src="/grid/dilli-grid.browser.js"></script>
     <script type="module" src="/app.js"></script>
   </head>
   <body>
     <header class="bar">
       <a class="home" href="#/">Diligent</a>
-      <nav class="bar-links" aria-label="Elsewhere">
-        <a class="bar-link" href="#/search">Search</a>
-        <a class="bar-link" href="#/settings">Settings</a>
+      <nav class="nav" aria-label="Views">
+        <a class="nav-link" href="#/" data-nav="brief">The Brief <span class="count" data-nav-count="brief"></span></a>
+        <a class="nav-link" href="#/?show=waiting" data-nav="waiting">Waiting <span class="count" data-nav-count="waiting"></span></a>
+        <a class="nav-link" href="#/search" data-nav="search">Search</a>
+        <a class="nav-link nav-wide" href="#/held" data-nav="held">Held</a>
+        <a class="nav-link nav-wide" href="#/accounts" data-nav="accounts">Mailboxes</a>
+        <a class="nav-link" href="#/settings" data-nav="settings">Settings</a>
       </nav>
     </header>
 
     <main>
-      <section data-view="brief" aria-label="The Brief">
-        <div class="chips" role="group" aria-label="Show">
-          <button type="button" class="chip" data-lane="" aria-pressed="true">All</button>
-          <span data-lanes></span>
-          <button type="button" class="chip chip-waiting" data-waiting aria-pressed="false">Waiting <span class="count" data-waiting-count></span></button>
+      <section data-view="brief" class="brief" aria-labelledby="brief-title">
+        <div class="brief-main">
+          <h1 id="brief-title" data-brief-title>The Brief</h1>
+          <!-- The freshness lines: how fresh the sorting is, from sort_status. -->
+          <div class="freshness" data-freshness role="status" aria-label="How fresh the Brief is"></div>
+          <p class="state-line" data-brief-state role="status" hidden></p>
+          <button type="button" class="button" data-retry hidden>Try again</button>
+          <div class="brief-tools" data-brief-tools hidden>
+            <label class="filter">
+              <span class="filter-label">Filter these matters</span>
+              <input type="search" data-filter maxlength="200" autocomplete="off" spellcheck="false">
+            </label>
+            <span class="filter-count" data-filter-count role="status"></span>
+            <!-- The grid component's own controls: grouping, columns and its layout. -->
+            <div class="grid-tools" data-grid-toolbar></div>
+          </div>
+          <!-- One grid for each kind, in this order whatever the sort. -->
+          <div class="kinds" data-kinds hidden>
+            <section class="kind" data-kind-section="money" aria-labelledby="kind-money" hidden>
+              <h2 class="kind-title" id="kind-money"><span>Money</span> <span class="count" data-kind-count></span></h2>
+              <div data-grid-host="money"></div>
+              <ul class="fallback" data-fallback></ul>
+            </section>
+            <section class="kind" data-kind-section="do" aria-labelledby="kind-do" hidden>
+              <h2 class="kind-title" id="kind-do"><span>Do</span> <span class="count" data-kind-count></span></h2>
+              <div data-grid-host="do"></div>
+              <ul class="fallback" data-fallback></ul>
+            </section>
+            <section class="kind" data-kind-section="reply" aria-labelledby="kind-reply" hidden>
+              <h2 class="kind-title" id="kind-reply"><span>Reply</span> <span class="count" data-kind-count></span></h2>
+              <div data-grid-host="reply"></div>
+              <ul class="fallback" data-fallback></ul>
+            </section>
+          </div>
         </div>
-        <!-- The freshness lines: how fresh the sorting is, from sort_status. -->
-        <div class="freshness" data-freshness role="status" aria-label="How fresh the Brief is"></div>
-        <p class="state-line" data-brief-state role="status" hidden></p>
-        <button type="button" class="button" data-retry hidden>Try again</button>
-        <div data-groups></div>
+        <!-- A matter's details, beside the grid on a wide screen. -->
+        <aside class="panel" data-panel aria-label="The matter" hidden>
+          <a class="back" href="#/" data-panel-close>
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Close
+          </a>
+          <p class="state-line" data-panel-state role="status" hidden></p>
+          <article data-panel-matter></article>
+        </aside>
       </section>
 
       <section data-view="matter" aria-label="A matter" hidden>

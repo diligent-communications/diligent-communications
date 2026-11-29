@@ -5,12 +5,12 @@ Diligent is an app that gathers what needs a person from their mail, texts and c
 > [!WARNING]
 > Early. Runs with made-up data only. Not ready for real mail.
 
-![The Brief on a phone, filled with made-up matters. Under Money are a lumber invoice, a water bill and a porch deposit. Under Do are a trailer registration and an order of deck sealant. Each line shows its next step, its lane, and Done and Source buttons.](.github/brief-phone.png)
+![The Brief on a phone, filled with made-up matters, one two-line row each. Under Money are a lumber invoice, a water bill and a porch deposit, each with its timing, who owes it and its lane under its title, and its next step at the right. Above them are when each mailbox was last checked, how fresh the sorting is, and a filter.](.github/brief-phone.png)
 
 ## Works today
 
 - The person sets a password, signs in, makes a sign-in with its own level for each agent, and sees a list of who did what.
-- The Brief: one line per matter, grouped Money, Do and Reply, with lane and Waiting filters. Each matter has a page where the person edits its details in place, moves a message to another matter, and accepts or removes a person.
+- The Brief: a grid, like a CRM tool's, with a row per matter in its kind, Money, Do and Reply, and the matters marked waiting under Waiting. On a phone each matter is a two-line row. Each matter has a page, beside the grid on a wide screen, where the person edits its details in place, moves a message to another matter, and accepts or removes a person.
 - The person does all of this from the screen or from a command line.
 - An agent, on its own connection, can read the Brief, search it, open a matter or a person, and ask who it is. Apart from sorting, it is refused everything else listed here. The [target map](map/target.md#rules-every-part-keeps) says how the three ways in share one set of operations.
 - An agent with the level prepare sorts mail into the Brief: it gives every message one outcome, no action, linked to a matter, or held with a reason, and the top of the Brief says how fresh that sorting is. This is proved on a pretend mailbox, which is test code only. The [sorting guide](guides/sorting.md) is what an agent follows.

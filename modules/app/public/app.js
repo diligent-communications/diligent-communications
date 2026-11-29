@@ -110,23 +110,37 @@ function dayName(date) {
   return new Date(year, month - 1, day).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-// The parts of a line's second row: the next action, its timing (the due date
-// when the person set one), who owes it, and the lane.
-export function lineParts(matter) {
-  const parts = [];
-  if (matter.next_action !== '') {
-    parts.push(matter.next_action);
-  }
-  if (matter.due !== null) {
-    // The person's due date reads the way a timing does.
-    parts.push(`due ${dayName(matter.due)}`);
-  } else if (matter.timing !== '') {
-    parts.push(matter.timing);
-  }
-  if (matter.owed_by !== '') {
-    parts.push(matter.owed_by === 'you' ? 'you' : `waiting on ${matter.owed_by}`);
-  }
-  return parts;
+// The words of one matter's row on the Brief: its title with the next action
+// under it, its timing (the due date when the person set one, read the way a
+// timing is), who owes it, and its lane. A narrow row puts the timing, who
+// owes it and the lane on its second line. Its main action is one of three,
+// or none. An empty part is left out, never shown as a mark.
+export function rowWords(matter) {
+  const timing = matter.due !== null ? `due ${dayName(matter.due)}` : matter.timing;
+  const owes = matter.owed_by === '' ? '' : matter.owed_by === 'you' ? 'you' : `waiting on ${matter.owed_by}`;
+  const lane = laneName(matter.lane);
+  return {
+    id: matter.id,
+    title: matter.title,
+    next: matter.next_action,
+    timing,
+    owes,
+    lane,
+    narrow: [timing, owes, lane].filter((part) => part !== '').join(' · '),
+    main: Object.hasOwn(MAIN_ACTION_NAMES, matter.main_action) ? matter.main_action : null,
+  };
+}
+
+// The controls of one row, the same on every row: the main action when the
+// matter has one, then Done and Source. A narrow row shows only the main
+// action; Done and Source are on the matter's page.
+export function rowControls(words) {
+  const page = `#/matter/${words.id}`;
+  return {
+    main: words.main === null ? null : { text: MAIN_ACTION_NAMES[words.main], href: `${page}?from=${words.main}` },
+    done: { text: 'Done', label: `Done: ${words.title}` },
+    source: { text: 'Source', label: `Source: ${words.title}`, href: `${page}?at=messages` },
+  };
 }
 
 // The times a snooze offers, in the person's own time zone: tomorrow at 8,
@@ -365,57 +379,15 @@ function showAnswer(answer) {
 // ---------------------------------------------------------------------------
 // The Brief.
 
-const view = { lane: '', waiting: false, lanes: [], agents: null, drafts: new Map() };
+// What the screen holds between draws: whether the Brief shows the matters
+// marked waiting, the lanes in use, the agents' names, what is being typed,
+// the words in the filter, the rows and matters brief_list last gave, and the
+// matter open beside the grid.
+const view = { waiting: false, lanes: [], agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null };
 
 function readRoute() {
   const [path, query = ''] = location.hash.replace(/^#/, '').split('?');
   return { path: path || '/', params: new URLSearchParams(query) };
-}
-
-function briefHash(lane, waiting) {
-  const params = new URLSearchParams();
-  if (lane !== '') {
-    params.set('lane', lane);
-  }
-  if (waiting) {
-    params.set('show', 'waiting');
-  }
-  const query = params.toString();
-  return query === '' ? '#/' : `#/?${query}`;
-}
-
-function lineOf(matter) {
-  const main = MAIN_ACTION_NAMES[matter.main_action];
-  const meta = el('p', { class: 'meta' });
-  for (const part of lineParts(matter)) {
-    meta.append(el('span', { text: part }));
-  }
-  const page = `#/matter/${matter.id}`;
-  return el(
-    'li',
-    { class: 'line' },
-    el('div', { class: 'line-head' }, el('a', { class: 'line-title', href: page, text: matter.title }), el('span', { class: 'lane', text: laneName(matter.lane) })),
-    meta,
-    el(
-      'div',
-      { class: 'controls' },
-      main === undefined
-        ? el('span', { class: 'control-gap' })
-        : el('a', { class: 'button button-main', href: `${page}?from=${matter.main_action}`, text: main }),
-      el(
-        'button',
-        { type: 'button', class: 'button button-plain', 'aria-label': `Done: ${matter.title}`, onclick: () => void markDone(matter) },
-        icon('done'),
-        el('span', { text: 'Done' }),
-      ),
-      el('a', { class: 'button button-plain', href: `${page}?at=messages`, 'aria-label': `Source: ${matter.title}`, text: 'Source' }),
-      el(
-        'button',
-        { type: 'button', class: 'button button-plain button-icon', 'aria-label': `More for ${matter.title}`, 'aria-haspopup': 'true', onclick: () => openMore(matter) },
-        icon('more'),
-      ),
-    ),
-  );
 }
 
 async function markDone(matter) {
@@ -424,7 +396,8 @@ async function markDone(matter) {
     showAnswer(answer);
     return;
   }
-  await renderBrief();
+  rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
+  await rerender();
   showNotice(`Done: ${matter.title}.`, undoFor(matter, answer, { to: 'done' }));
 }
 
@@ -482,12 +455,9 @@ export function pageState(matter, now) {
   return { badge: STATE_NAMES[matter.state], kind: matter.state, main: 'done', offerBack: matter.state === 'waiting' };
 }
 
-// The line an empty Brief shows, about the filter that is chosen.
-export function emptyLine(lane, waiting) {
-  if (lane === '') {
-    return waiting ? 'Nothing is marked waiting.' : 'Nothing needs you right now.';
-  }
-  return waiting ? `Nothing in ${laneName(lane)} is marked waiting.` : `Nothing in ${laneName(lane)} needs you right now.`;
+// The line an empty Brief shows, or an empty Waiting.
+export function emptyLine(waiting) {
+  return waiting ? 'Nothing is marked waiting.' : 'Nothing needs you right now.';
 }
 
 // A person's name as a matter's page shows it. A person that could not be
@@ -552,67 +522,341 @@ async function chooseMore(choice) {
   showNotice(words, undoFor(matter, answer, input));
 }
 
-function renderChips(answer) {
-  const lanes = document.querySelector('[data-lanes]');
-  lanes.replaceChildren(
-    ...answer.lanes.map((lane) =>
-      el('button', { type: 'button', class: 'chip', 'data-lane': lane, 'aria-pressed': String(view.lane === lane), text: laneName(lane) }),
+// ---------------------------------------------------------------------------
+// The Brief as a grid.
+//
+// The grid is the owner's grid component, a pinned copy in `public/grid/`,
+// in its plain mode: it makes no request, saves nothing itself, and draws
+// the rows it is given. Each kind is a grid of its own, Money, Do and Reply
+// in that order, so a sort never moves one kind above another. Every word in
+// a cell is a node this script builds with textContent.
+
+export const KIND_ORDER = ['money', 'do', 'reply'];
+
+// The rows of the Brief by kind, in the order brief_list gave them: within a
+// kind, the matter that has waited longest is first.
+export function briefRows(answer) {
+  const rows = { money: [], do: [], reply: [] };
+  for (const group of answer.groups) {
+    if (KIND_ORDER.includes(group.kind)) {
+      rows[group.kind] = group.matters.map(rowWords);
+    }
+  }
+  return rows;
+}
+
+// The rows whose title, next action, timing, who owes it or lane holds the
+// words typed into the filter, in any case. It narrows what brief_list
+// returned, and asks for nothing.
+export function filterRows(rows, words) {
+  const wanted = words.trim().toLowerCase();
+  if (wanted === '') {
+    return rows;
+  }
+  return rows.filter((row) => [row.title, row.next, row.timing, row.owes, row.lane].some((text) => text.toLowerCase().includes(wanted)));
+}
+
+// What the line beside the filter says: how many of the matters it shows,
+// when it hides any.
+export function filterLine(shown, total) {
+  return shown === total ? '' : `Showing ${shown} of ${total}`;
+}
+
+// The grid's columns, as the component takes them. Each says what it shows,
+// in the component's Columns menu. A column whose words are free text, and
+// the controls, do not sort.
+export const GRID_COLUMNS = [
+  { key: 'matter', title: 'Matter', type: 'text', width: 300, binding: { mode: 'source', summary: "the matter's title, with its next action under it" } },
+  { key: 'lane', title: 'Lane', type: 'text', width: 104, binding: { mode: 'source', summary: "the matter's lane" } },
+  { key: 'timing', title: 'Timing', type: 'text', width: 124, sortable: false, binding: { mode: 'source', summary: 'its timing, or the due date you set' } },
+  { key: 'owes', title: 'Owes', type: 'text', width: 156, binding: { mode: 'source', summary: 'who owes the next step' } },
+  { key: 'next', title: 'Next step', type: 'action', width: 108, sortable: false, binding: { mode: 'action', summary: "the matter's one prepared action" } },
+  { key: 'done', title: 'Done', type: 'action', width: 84, sortable: false, binding: { mode: 'action', summary: 'mark the matter done, with Undo' } },
+  { key: 'source', title: 'Source', type: 'action', width: 92, sortable: false, binding: { mode: 'action', summary: 'the messages behind the matter' } },
+];
+
+// What the person may group the rows of each kind by, besides no grouping.
+export const GRID_GROUPS = [
+  { key: 'lane', label: 'lane', empty: 'No lane' },
+  { key: 'owes', label: 'who owes it', empty: 'No one' },
+];
+
+// The values a row sorts and groups by: its own words.
+export function gridValues(words) {
+  return { matter: words.title, lane: words.lane, timing: words.timing, owes: words.owes };
+}
+
+// How the grid opens on each kind of screen. Wide: every column. Narrow: the
+// matter, whose cell holds both lines, and its one action beside it, with
+// the rest hidden; `width` is the room the grid has.
+export const NEXT_WIDTH = 112;
+export function defaultView(mode, width) {
+  if (mode === 'narrow') {
+    return { columns: [{ key: 'matter', width: Math.max(160, Math.floor(width) - NEXT_WIDTH - 2) }, { key: 'next', width: NEXT_WIDTH }], sort: [], group: '' };
+  }
+  return { columns: GRID_COLUMNS.map((column) => ({ key: column.key, width: column.width })), sort: [], group: '' };
+}
+
+// What is kept of a layout on this device: which columns, their order,
+// widths and pins, the sort and the grouping. Only the grid's own column and
+// group keys, numbers and fixed words are kept; anything else is left out.
+// Null when there is nothing to keep.
+export function keptLayout(layout) {
+  if (layout === null || typeof layout !== 'object' || !Array.isArray(layout.columns)) {
+    return null;
+  }
+  const known = new Map(GRID_COLUMNS.map((column) => [column.key, column]));
+  const seen = new Set();
+  const columns = [];
+  for (const column of layout.columns) {
+    if (column === null || typeof column !== 'object' || !known.has(column.key) || seen.has(column.key)) {
+      continue;
+    }
+    seen.add(column.key);
+    const kept = { key: known.get(column.key).key };
+    if (Number.isInteger(column.width) && column.width >= 40 && column.width <= 1200) {
+      kept.width = column.width;
+    }
+    if (column.hidden === true) {
+      kept.hidden = true;
+    }
+    if (column.pin === 'left' || column.pin === 'right') {
+      kept.pin = column.pin;
+    }
+    columns.push(kept);
+  }
+  const sorts = Array.isArray(layout.sort) ? layout.sort : [];
+  const sort = sorts
+    .filter((one) => one !== null && typeof one === 'object' && known.has(one.key) && known.get(one.key).sortable !== false && (one.dir === 'asc' || one.dir === 'desc'))
+    .slice(0, 1)
+    .map((one) => ({ key: known.get(one.key).key, dir: one.dir === 'asc' ? 'asc' : 'desc' }));
+  const group = GRID_GROUPS.find((one) => one.key === layout.group)?.key ?? '';
+  return { columns, sort, group, filters: [] };
+}
+
+// The one place a layout is kept: this browser's own storage, one layout for
+// a wide screen and one for a narrow one. A layout that cannot be read or
+// kept is the grid's own first layout. Nothing but keptLayout's answer is
+// written.
+const LAYOUT_KEY = 'diligent-brief-layout-';
+
+function layoutStore(mode) {
+  return {
+    load() {
+      try {
+        const raw = window.localStorage.getItem(LAYOUT_KEY + mode);
+        return raw === null ? null : keptLayout(JSON.parse(raw));
+      } catch {
+        return null;
+      }
+    },
+    save(layout) {
+      try {
+        const kept = keptLayout(layout);
+        if (kept === null) {
+          window.localStorage.removeItem(LAYOUT_KEY + mode);
+        } else {
+          window.localStorage.setItem(LAYOUT_KEY + mode, JSON.stringify(kept));
+        }
+      } catch {
+        // The layout is not kept on this device. The grid still works.
+      }
+      followLayout();
+    },
+  };
+}
+
+function screenIs(query) {
+  return typeof window.matchMedia === 'function' && window.matchMedia(query).matches;
+}
+
+// A narrow screen shows each matter as a two-line row. A wide one shows a
+// matter's details beside the grid.
+const NARROW = '(max-width: 600px)';
+const WIDE = '(min-width: 1000px)';
+
+const grid = { instance: null, mode: '', rows: null, follow: 0 };
+
+// The grid of each kind follows a layout changed in any one of them: a sort,
+// a column moved or resized. They are drawn again, from the same rows.
+function followLayout() {
+  if (grid.instance === null || grid.rows === null || grid.follow !== 0) {
+    return;
+  }
+  grid.follow = setTimeout(() => {
+    grid.follow = 0;
+    if (grid.instance !== null && grid.rows !== null) {
+      void grid.instance.render(grid.rows, { kind: 'loaded' });
+    }
+  }, 0);
+}
+
+// The cells of one row, as nodes. Each carries the matter's ID, so a tap on
+// the row finds the matter.
+function rowNodes(words) {
+  const controls = rowControls(words);
+  // Opened from Waiting, a matter keeps Waiting behind it on a wide screen.
+  const list = (href) => (view.waiting ? `${href}${href.includes('?') ? '&' : '?'}show=waiting` : href);
+  const page = list(`#/matter/${words.id}`);
+  const cell = (cls, ...children) => el('div', { class: `cell ${cls}`, 'data-row': words.id }, ...children);
+  const matter = cell(
+    'cell-matter',
+    el('a', { class: 'row-title', href: page, text: words.title }),
+    words.next === '' ? null : el('span', { class: 'row-next', text: words.next }),
+    words.narrow === '' ? null : el('span', { class: 'row-narrow', text: words.narrow }),
+  );
+  return {
+    matter: [matter],
+    lane: [cell('cell-lane', words.lane === '' ? null : el('span', { class: 'lane', text: words.lane }))],
+    timing: [cell('cell-text', el('span', { text: words.timing }))],
+    owes: [cell('cell-text', el('span', { text: words.owes }))],
+    next: [cell('cell-next', controls.main === null ? null : el('a', { class: 'button button-main row-main', href: list(controls.main.href), text: controls.main.text }))],
+    done: [
+      cell(
+        'cell-done',
+        el('button', { type: 'button', class: 'button button-plain', 'aria-label': controls.done.label, onclick: () => void markDone(view.matters.get(words.id)) }, icon('done'), el('span', { text: controls.done.text })),
+      ),
+    ],
+    source: [cell('cell-source', el('a', { class: 'button button-plain', href: list(controls.source.href), 'aria-label': controls.source.label, text: controls.source.text }))],
+  };
+}
+
+function gridRow(words) {
+  return { key: words.id, kind: 'matter', id: words.id, values: gridValues(words), nodes: rowNodes(words), className: words.id === view.open ? 'row-open' : '' };
+}
+
+// Draws the rows in the grid. False when the grid could not start: its
+// script is missing, or it would not mount or draw.
+async function drawGrid(byKind) {
+  if (typeof window.DilliGrid?.create !== 'function') {
+    return false;
+  }
+  const mode = screenIs(NARROW) ? 'narrow' : 'wide';
+  if (grid.instance !== null && grid.mode !== mode) {
+    grid.instance.destroy();
+    grid.instance = null;
+  }
+  if (grid.instance === null) {
+    const room = document.querySelector('[data-kinds]').clientWidth || document.documentElement.clientWidth;
+    let made;
+    let mounted = false;
+    try {
+      made = window.DilliGrid.create(document, {
+        table: 'brief',
+        presentation: true,
+        root: document.querySelector('[data-view="brief"]'),
+        sections: KIND_ORDER.map((kind) => ({ name: kind, placeholder: '' })),
+        columns: GRID_COLUMNS,
+        groups: GRID_GROUPS,
+        defaultView: defaultView(mode, room),
+        savedLayout: layoutStore(mode),
+        rowNoun: 'matters',
+        maxHeight: 'none',
+      });
+      mounted = (await made.mount(Promise.resolve())) === true;
+    } catch {
+      mounted = false;
+    }
+    if (!mounted) {
+      try {
+        made?.destroy();
+      } catch {
+        // Nothing more to end.
+      }
+      return false;
+    }
+    grid.instance = made;
+    grid.mode = mode;
+  }
+  grid.rows = byKind;
+  try {
+    return (await grid.instance.render(byKind, { kind: 'loaded' })) === true;
+  } catch {
+    return false;
+  }
+}
+
+// The Brief drawn without the grid, when the grid could not start: each
+// matter as a link to its page, with Done, in its kind.
+function fallbackList(rows) {
+  return rows.map((words) =>
+    el(
+      'li',
+      { class: 'fallback-row' },
+      el('a', { class: 'row-title', href: `#/matter/${words.id}`, text: words.title }),
+      el('button', { type: 'button', class: 'button button-plain', 'aria-label': rowControls(words).done.label, onclick: () => void markDone(view.matters.get(words.id)) }, icon('done'), el('span', { text: 'Done' })),
     ),
   );
-  document.querySelector('.chip[data-lane=""]').setAttribute('aria-pressed', String(view.lane === ''));
-  const waiting = document.querySelector('[data-waiting]');
-  waiting.setAttribute('aria-pressed', String(view.waiting));
-  document.querySelector('[data-waiting-count]').textContent = String(answer.counts.waiting);
-  // A chosen chip the row has scrolled past is brought into view.
-  for (const chip of document.querySelectorAll('.chip[aria-pressed="true"]')) {
-    chip.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }
 }
 
 async function renderBrief() {
   const state = document.querySelector('[data-brief-state]');
   const retry = document.querySelector('[data-retry]');
-  const groups = document.querySelector('[data-groups]');
-  const input = {};
-  if (view.lane !== '') {
-    input.lane = view.lane;
-  }
-  if (view.waiting) {
-    input.show = 'waiting';
-  }
-  const answer = await call('brief_list', input);
+  const answer = await call('brief_list', view.waiting ? { show: 'waiting' } : {});
   retry.hidden = true;
   if (answer.result === 'not_signed_in') {
     location.hash = '#/settings?signin=1';
     return;
   }
+  document.querySelector('[data-brief-title]').textContent = view.waiting ? 'Waiting' : 'The Brief';
   if (answer.result !== 'brief') {
+    view.brief = null;
     state.textContent = 'The Brief could not be loaded.';
     state.hidden = false;
     retry.hidden = false;
-    groups.replaceChildren();
+    document.querySelector('[data-kinds]').hidden = true;
+    document.querySelector('[data-brief-tools]').hidden = true;
     return;
   }
   view.lanes = answer.lanes;
-  renderChips(answer);
+  document.querySelector('[data-nav-count="brief"]').textContent = String(answer.counts.brief);
+  document.querySelector('[data-nav-count="waiting"]').textContent = String(answer.counts.waiting);
   await renderFreshness();
-  const shown = answer.groups.filter((group) => group.count > 0);
-  if (shown.length === 0) {
-    state.textContent = emptyLine(view.lane, view.waiting);
-    state.hidden = false;
-  } else {
-    state.hidden = true;
+  view.brief = briefRows(answer);
+  view.matters = new Map(answer.groups.flatMap((group) => group.matters).map((matter) => [matter.id, matter]));
+  await drawBrief();
+}
+
+// Draws the rows already loaded, through the filter: on each load, and when
+// the filter or the width of the screen changes.
+async function drawBrief() {
+  const state = document.querySelector('[data-brief-state]');
+  const kinds = document.querySelector('[data-kinds]');
+  const tools = document.querySelector('[data-brief-tools]');
+  if (view.brief === null || document.querySelector('[data-view="brief"]').hidden) {
+    return;
   }
-  groups.replaceChildren(
-    ...shown.map((group) =>
-      el(
-        'section',
-        { class: 'group', 'aria-labelledby': `group-${group.kind}` },
-        el('h2', { id: `group-${group.kind}`, class: 'group-title' }, el('span', { text: KIND_NAMES[group.kind] }), el('span', { class: 'count', text: String(group.count) })),
-        el('ul', { class: 'lines' }, ...group.matters.map(lineOf)),
-      ),
-    ),
-  );
+  const total = KIND_ORDER.reduce((sum, kind) => sum + view.brief[kind].length, 0);
+  const shown = Object.fromEntries(KIND_ORDER.map((kind) => [kind, filterRows(view.brief[kind], view.filter)]));
+  const showing = KIND_ORDER.reduce((sum, kind) => sum + shown[kind].length, 0);
+  tools.hidden = total === 0;
+  kinds.hidden = showing === 0;
+  document.querySelector('[data-filter-count]').textContent = filterLine(showing, total);
+  if (total === 0) {
+    state.textContent = emptyLine(view.waiting);
+  } else if (showing === 0) {
+    state.textContent = 'No matter here holds those words.';
+  }
+  state.hidden = showing !== 0;
+  if (showing === 0) {
+    return;
+  }
+  let first = true;
+  for (const kind of KIND_ORDER) {
+    const section = document.querySelector(`[data-kind-section="${kind}"]`);
+    section.hidden = shown[kind].length === 0;
+    section.setAttribute('data-first', first && shown[kind].length > 0 ? 'yes' : 'no');
+    first = first && shown[kind].length === 0;
+    section.querySelector('[data-kind-count]').textContent = String(shown[kind].length);
+  }
+  const drawn = await drawGrid(Object.fromEntries(KIND_ORDER.map((kind) => [kind, shown[kind].map(gridRow)])));
+  for (const kind of KIND_ORDER) {
+    document.querySelector(`[data-kind-section="${kind}"] [data-fallback]`).replaceChildren(...(drawn ? [] : fallbackList(shown[kind])));
+  }
+  if (!drawn) {
+    state.textContent = 'The grid could not start. Each matter is listed below.';
+    state.hidden = false;
+  }
 }
 
 // The freshness lines at the top of the Brief: sorting's own numbers, asked
@@ -792,9 +1036,10 @@ function editable({ label, shown, control, save, empty, key, version, shownAs = 
   return row;
 }
 
-async function renderMatter(id, params) {
-  const box = document.querySelector('[data-matter]');
-  const state = document.querySelector('[data-matter-state]');
+// A matter, drawn into `box` with its state line `state`: its own page on a
+// narrow screen, or the details beside the grid on a wide one. Both are this
+// one function, so they show the same matter with the same controls.
+async function renderMatter(id, params, box, state) {
   const got = await call('matter_get', { matter: id });
   if (got.result === 'not_signed_in') {
     location.hash = '#/settings?signin=1';
@@ -1433,16 +1678,32 @@ async function submit(form) {
 // ---------------------------------------------------------------------------
 // Which view is shown.
 
-async function rerender() {
-  const { path, params } = readRoute();
-  const views = {
-    brief: path === '/',
-    matter: path.startsWith('/matter/'),
+// Which views an address shows. A matter opens beside the Brief on a wide
+// screen, and on a page of its own otherwise.
+export function viewsFor(path, wide) {
+  const matter = path.startsWith('/matter/');
+  return {
+    brief: path === '/' || (matter && wide),
+    matter: matter && !wide,
     search: path === '/search',
     held: path === '/held',
     accounts: path === '/accounts',
     settings: path === '/settings',
   };
+}
+
+// The navigation entry an address belongs to.
+function navFor(path, params) {
+  if (path === '/' || path.startsWith('/matter/')) {
+    return params.get('show') === 'waiting' ? 'waiting' : 'brief';
+  }
+  return path.slice(1);
+}
+
+async function rerender() {
+  const { path, params } = readRoute();
+  const wide = screenIs(WIDE);
+  const views = viewsFor(path, wide);
   if (!Object.values(views).some(Boolean)) {
     location.hash = '#/';
     return;
@@ -1450,12 +1711,26 @@ async function rerender() {
   for (const [name, shown] of Object.entries(views)) {
     document.querySelector(`[data-view="${name}"]`).hidden = !shown;
   }
+  const here = navFor(path, params);
+  for (const link of document.querySelectorAll('[data-nav]')) {
+    link.setAttribute('aria-current', link.getAttribute('data-nav') === here ? 'page' : 'false');
+  }
+  const open = path.startsWith('/matter/') ? path.slice('/matter/'.length) : null;
+  const panel = document.querySelector('[data-panel]');
+  panel.hidden = !(views.brief && open !== null);
+  // One matter is drawn at a time, beside the grid or on its own page.
+  document.querySelector(views.matter ? '[data-panel-matter]' : '[data-matter]').replaceChildren();
   if (views.brief) {
-    view.lane = params.get('lane') ?? '';
     view.waiting = params.get('show') === 'waiting';
+    view.open = open;
+    document.querySelector('[data-panel-close]').setAttribute('href', view.waiting ? '#/?show=waiting' : '#/');
     await renderBrief();
+    if (open !== null) {
+      await renderMatter(open, params, document.querySelector('[data-panel-matter]'), document.querySelector('[data-panel-state]'));
+    }
   } else if (views.matter) {
-    await renderMatter(path.slice('/matter/'.length), params);
+    view.open = null;
+    await renderMatter(open, params, document.querySelector('[data-matter]'), document.querySelector('[data-matter-state]'));
   } else if (views.search) {
     await renderSearch(params.get('words') ?? '');
   } else if (views.held) {
@@ -1480,18 +1755,40 @@ if (typeof document !== 'undefined') {
     event.preventDefault();
     void submitConnect(event.currentTarget);
   });
-  document.querySelector('.chips').addEventListener('click', (event) => {
-    const chip = event.target.closest('.chip');
-    if (chip === null) {
+  document.querySelector('[data-retry]').addEventListener('click', () => void rerender());
+  document.querySelector('[data-filter]').addEventListener('input', (event) => {
+    view.filter = event.target.value;
+    void drawBrief();
+  });
+  // A tap anywhere on a row opens its matter; its own links and buttons keep
+  // their own work.
+  document.querySelector('[data-kinds]').addEventListener('click', (event) => {
+    if (event.target.closest('a, button, input, select, summary, label') !== null) {
       return;
     }
-    if (chip.hasAttribute('data-waiting')) {
-      location.hash = briefHash(view.lane, !view.waiting);
-    } else {
-      location.hash = briefHash(chip.dataset.lane, view.waiting);
+    const row = event.target.closest('.tabulator-row');
+    const id = row?.querySelector('[data-row]')?.getAttribute('data-row') ?? undefined;
+    if (id !== undefined) {
+      location.hash = `#/matter/${id}${view.waiting ? '?show=waiting' : ''}`;
     }
   });
-  document.querySelector('[data-retry]').addEventListener('click', () => void rerender());
+  // The grids of the three kinds scroll sideways together, under the one
+  // row of column titles.
+  document.querySelector('[data-kinds]').addEventListener(
+    'scroll',
+    (event) => {
+      const holder = event.target;
+      if (holder.classList === undefined || !holder.classList.contains('tabulator-tableholder')) {
+        return;
+      }
+      for (const other of document.querySelectorAll('[data-kinds] .tabulator-tableholder')) {
+        if (other !== holder && other.scrollLeft !== holder.scrollLeft) {
+          other.scrollLeft = holder.scrollLeft;
+        }
+      }
+    },
+    true,
+  );
   document.querySelector('[data-search]').addEventListener('submit', (event) => {
     event.preventDefault();
     const words = document.getElementById('search-words').value.trim();
@@ -1503,8 +1800,21 @@ if (typeof document !== 'undefined') {
       void chooseMore(choice.dataset.more);
     }
   });
+  // Crossing to a narrow screen or back draws the rows again in the other
+  // layout; crossing the wide line moves an open matter beside the grid or
+  // onto its own page.
+  if (typeof window.matchMedia === 'function') {
+    window.matchMedia(NARROW).addEventListener('change', () => void drawBrief());
+    window.matchMedia(WIDE).addEventListener('change', () => void rerender());
+  }
+  let shownBefore = readRoute();
   window.addEventListener('hashchange', () => {
-    window.scrollTo(0, 0);
+    // Opening a matter beside the grid, or closing it, keeps the Brief where it was.
+    const now = readRoute();
+    if (!(screenIs(WIDE) && viewsFor(shownBefore.path, true).brief && viewsFor(now.path, true).brief)) {
+      window.scrollTo(0, 0);
+    }
+    shownBefore = now;
     void rerender();
   });
   void rerender();
