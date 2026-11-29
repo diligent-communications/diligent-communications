@@ -174,6 +174,12 @@ test('the schedule checks every connected account as diligent, with no activity 
     assert.deepEqual([mixed!.find((entry) => entry.account === two)!.result, mixed!.find((entry) => entry.account === two)!.noticed], ['checked', 1]);
     const claim = (await it.database.prepare('SELECT claim FROM sources_mail_checks WHERE account = ?').bind(one).all<{ claim: string | null }>()).results[0]!;
     assert.equal(claim.claim, null, "the failed account's claim was let go");
+    // A failure in the database itself, at the first account's claim.
+    it.gmail.mailbox(second).add({ id: 'sch00004', at: hoursAgo(0.1) });
+    const failing = { ...it.store, landOne: async (write: { sql: string; values: unknown[] }) => (write.values.includes(one) ? Promise.reject(new Error('made to fail')) : it.store.landOne(write as never)) };
+    const thrown = await scheduledMailCheck(failing as typeof it.store, it.connections, new Date('2026-11-29T10:25:00.000Z'));
+    assert.equal(thrown!.find((entry) => entry.account === one)!.result, 'not_reachable');
+    assert.deepEqual([thrown!.find((entry) => entry.account === two)!.result, thrown!.find((entry) => entry.account === two)!.noticed], ['checked', 1]);
   } finally {
     await it.close();
     it = shared;
