@@ -63,6 +63,10 @@ export type MailSetup = {
   connect(sub: string, label?: string): Promise<string>;
   // Runs one operation as the caller, through the door.
   run(caller: Caller, operation: string, input?: Record<string, unknown>): Promise<Answer>;
+  // The parts of one request, shared by every call made through it, as the
+  // tool calls of one request to the agent connection share them: one door,
+  // one reader and its one budget.
+  request(): (caller: Caller, operation: string, input?: Record<string, unknown>) => Promise<Answer>;
   // Runs one call as the host would, counted: the tables are checked, the
   // door runs it, and every request to Google and every query is counted.
   counted(operation: string, input?: Record<string, unknown>): Promise<{ answer: Answer; requests: number; queries: number }>;
@@ -92,12 +96,13 @@ export async function mailSetUp(options: { waitMs?: number; key?: string; minima
   };
   const { connections, door } = open(store);
   let session: string | null = null;
-  const run = async (caller: Caller, operation: string, input: Record<string, unknown> = {}): Promise<Answer> => {
+  const through = (parts: { door: Door }) => async (caller: Caller, operation: string, input: Record<string, unknown> = {}): Promise<Answer> => {
     const takes = findOperation(operation)?.request_id === true;
-    // Each call has parts of its own, as each request to an install does, so
-    // what its reader remembers lasts that call only.
-    return (await open(store).door.run(caller, operation, takes && input.request_id === undefined ? { request_id: crypto.randomUUID(), ...input } : input)).answer;
+    return (await parts.door.run(caller, operation, takes && input.request_id === undefined ? { request_id: crypto.randomUUID(), ...input } : input)).answer;
   };
+  // Each call has parts of its own, as each request to an install does, so
+  // what its reader counts lasts that call only.
+  const run = (caller: Caller, operation: string, input: Record<string, unknown> = {}): Promise<Answer> => through(open(store))(caller, operation, input);
   return {
     install,
     database,
@@ -119,6 +124,7 @@ export async function mailSetUp(options: { waitMs?: number; key?: string; minima
       return (finish.answer.account as { id: string }).id;
     },
     run,
+    request: () => through(open(store)),
     async counted(operation, input = {}) {
       // The person's session, made once, as the screen's would be.
       if (session === null) {

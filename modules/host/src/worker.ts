@@ -11,6 +11,7 @@ import { openDoor, refusal } from '../../operations/src/door.ts';
 import type { Ran } from '../../operations/src/door.ts';
 import { scheduledMailCheck } from '../../sources/src/mail-check.ts';
 import { gmailReader } from '../../sources/src/reader.ts';
+import type { CallReader } from '../../sources/src/reader.ts';
 import { openStore } from '../../store/src/store.ts';
 import type { Answer } from '../../../contracts/operation.ts';
 import type { Reader } from '../../../contracts/source-message.ts';
@@ -199,8 +200,9 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, readerF
   return json(200, ran.answer, ran.session === undefined ? {} : { 'set-cookie': cookieHeader(ran.session, url) });
 }
 
-// What makes the reader for one request, from that request's connections.
-export type ReaderFor = (connections: Connections) => Reader;
+// What makes the reader for one request, from that request's connections:
+// one reader, or the reader of one call, whose passes share its budget.
+export type ReaderFor = (connections: Connections) => Reader | CallReader;
 
 // The program, built around what makes the reader of a message's words at its
 // source for each request, and the way it reaches Google, its sign-in and its

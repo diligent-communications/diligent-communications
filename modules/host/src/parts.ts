@@ -12,6 +12,7 @@ import { operationsTables } from '../../operations/src/door.ts';
 import { peopleTables, peopleWork } from '../../people/src/people.ts';
 import { sortingTables, sortingWork } from '../../sorting/src/sorting.ts';
 import { sourcesWork } from '../../sources/src/operations.ts';
+import type { CallReader } from '../../sources/src/reader.ts';
 import { sourcesTables } from '../../sources/src/sources.ts';
 import { storeTables, storeWork } from '../../store/src/activity.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
@@ -21,22 +22,30 @@ import type { Reader } from '../../../contracts/source-message.ts';
 export const PART_TABLES: readonly Tables[] = [storeTables, operationsTables, accessTables, briefTables, linksTables, peopleTables, sourcesTables, sortingTables, connectionsTables];
 
 // The work of every listed operation, with access's own as given. `reader`
-// is what reads one message's words at its source, for sorting. Connections
+// is what reads one message's words at its source, for sorting: one reader,
+// or the reader of one call, which gives each pass its own. Each time
+// sorting's work runs, a pass the door makes again after a clash and each of
+// the tool calls one request carries at once included, it reads through a
+// pass of its own, and every pass spends the call's one budget. Connections
 // are as given too. A test that gives none has connections with no key and no
 // way to reach Google, so they connect nothing.
 export function partsWork(
   store: Store,
   access: Access,
-  reader: Reader,
+  reader: Reader | CallReader,
   connections: Connections = openConnections({ store, key: null, google: noGoogleYet, returnTo: null }),
 ): Readonly<Record<string, Work>> {
+  const passOf = typeof reader === 'function' ? () => reader : () => reader.pass();
+  const sorting = Object.fromEntries(
+    Object.keys(sortingWork(store, passOf())).map((name): [string, Work] => [name, (call) => sortingWork(store, passOf())[name]!(call)]),
+  );
   return {
     ...access.work,
     ...storeWork(store),
     ...briefWork(store),
     ...linksWork(store),
     ...peopleWork(store),
-    ...sortingWork(store, reader),
+    ...sorting,
     ...connections.work,
     ...sourcesWork(store, connections),
   };
