@@ -5,7 +5,9 @@
 // redirect to the other. The other is "outside the install": a test passes
 // only if it hears nothing. The page is the screen's own HTML with the
 // screen's own script, as in `page.test.ts`, and the stand-in itself is in
-// `helpers/stand-in-page.ts`.
+// `helpers/stand-in-page.ts`. Each `fetch` called here is the stand-in page's
+// own, which is what is tested, so this file is listed in host's routes test
+// as one that calls a fetch of its own.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';

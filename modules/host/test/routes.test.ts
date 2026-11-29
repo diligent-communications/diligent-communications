@@ -206,3 +206,132 @@ test('the host reads a request body in one place only, the reader that stops at 
   assert.equal(worker.split('readBody(request)').length - 1, 2);
   assert.ok((await source('body.ts')).includes('received > limit'));
 });
+
+// The test files that send a request with a fetch of their own, each with the
+// reason, which is also written beside the call. Every other test file sends
+// through `sendHere` in helpers/local-install.ts, which never follows a
+// redirect, or through an install's own `fetch`, which uses it.
+const OWN_FETCH: Readonly<Record<string, string>> = {
+  'modules/host/test/helpers/local-install.ts': 'it is the helper, `sendHere` itself',
+  'modules/app/test/helpers/stand-in-page.ts': "while a page is open, its fetch stands in for the runtime's, so it keeps the runtime's own and sends with redirects not followed",
+  'modules/app/test/stand-in-network.test.ts': "it calls the stand-in page's fetch, which is what it tests",
+};
+
+// A file's code with its comments and the insides of its strings taken out,
+// so that a word in a comment or a string is not taken for code.
+// The code inside a template string's `${...}` is kept. A regular expression
+// is taken out too: a slash starts one where a value is expected, after one
+// of the marks or words below.
+const BEFORE_VALUE = /(^|[(,=:[!&|?{};+\-*%<>~^]|\b(return|typeof|case|do|else|in|of|new|delete|void|throw|yield|await))\s*$/;
+
+function codeOnly(text: string): string {
+  let code = '';
+  // For each `${` still open, how many braces of its own are open inside it.
+  const open: number[] = [];
+  let at = 0;
+  const template = (): void => {
+    // Inside a template string, up to its end or the next `${`.
+    for (; at < text.length; at += 1) {
+      if (text[at] === '\\') {
+        at += 1;
+      } else if (text[at] === '`') {
+        at += 1;
+        return;
+      } else if (text.startsWith('${', at)) {
+        open.push(0);
+        at += 2;
+        return;
+      }
+    }
+  };
+  while (at < text.length) {
+    const char = text[at]!;
+    if (text.startsWith('//', at)) {
+      const end = text.indexOf('\n', at);
+      at = end === -1 ? text.length : end;
+    } else if (text.startsWith('/*', at)) {
+      const end = text.indexOf('*/', at + 2);
+      at = end === -1 ? text.length : end + 2;
+    } else if (char === "'" || char === '"') {
+      for (at += 1; at < text.length && text[at] !== char; at += 1) {
+        if (text[at] === '\\') {
+          at += 1;
+        }
+      }
+      at += 1;
+      code += `${char}${char}`;
+    } else if (char === '/' && BEFORE_VALUE.test(code.slice(-40))) {
+      // A regular expression, up to the slash that ends it outside a class.
+      let inClass = false;
+      for (at += 1; at < text.length && (inClass || text[at] !== '/') && text[at] !== '\n'; at += 1) {
+        if (text[at] === '\\') {
+          at += 1;
+        } else if (text[at] === '[') {
+          inClass = true;
+        } else if (text[at] === ']') {
+          inClass = false;
+        }
+      }
+      at += 1;
+      code += '0';
+    } else if (char === '`') {
+      at += 1;
+      code += '``';
+      template();
+    } else if (char === '}' && open.length > 0 && open.at(-1) === 0) {
+      open.pop();
+      at += 1;
+      template();
+    } else {
+      if (open.length > 0 && (char === '{' || char === '}')) {
+        open[open.length - 1]! += char === '{' ? 1 : -1;
+      }
+      code += char;
+      at += 1;
+    }
+  }
+  return code;
+}
+
+// Where a file's code reaches the runtime's own fetch: a call of it, or the
+// bare name handed on as a value. A method named fetch, a key named fetch,
+// `typeof fetch` and an object's own `.fetch` are not the runtime's.
+const NAME = 'fetch';
+const METHOD = new RegExp(`^\\s*(async\\s+)?${NAME}\\s*\\([^)]*\\)\\s*(:[^{\\n]*)?\\{`, 'gm');
+const OF_TYPE = new RegExp(`typeof\\s+${NAME}\\b`, 'g');
+const KEY = new RegExp(`(?<![.\\w$])${NAME}\\s*\\??:(?!:)`, 'g');
+const REACHED = new RegExp(`(?<![.\\w$])(?:(?:globalThis|window|self)\\s*\\.\\s*)?${NAME}(?![\\w$])`, 'g');
+
+function runtimeFetches(text: string): string[] {
+  const code = codeOnly(text).replace(METHOD, '').replace(OF_TYPE, '').replace(KEY, '');
+  return [...code.matchAll(REACHED)].map((found) => found[0]);
+}
+
+test('no test sends a request with a fetch of its own, except the files listed with their reason', async () => {
+  // A request a test sends must not follow a redirect off this PC, so every
+  // test file sends through the one helper that refuses to follow one.
+  const files: string[] = [];
+  for (const folder of ['modules', 'contracts']) {
+    for (const entry of readdirSync(path.join(REPOSITORY, folder), { recursive: true }) as string[]) {
+      const parts = entry.split(path.sep);
+      if (entry.endsWith('.ts') && parts.includes('test') && !parts.includes('node_modules')) {
+        files.push([folder, ...parts].join('/'));
+      }
+    }
+  }
+  const reaching: string[] = [];
+  for (const file of files) {
+    if (runtimeFetches(await readFile(path.join(REPOSITORY, file), 'utf8')).length > 0) {
+      reaching.push(file);
+    }
+  }
+  assert.deepEqual(reaching.sort(), Object.keys(OWN_FETCH).sort());
+  // The check finds each way a file could reach the runtime's fetch, and none
+  // of the ways that are not it.
+  for (const reaches of ['await fetch(url)', 'return fetch(url, init);', 'fetch: fetch,', '{ fetch }', 'globalThis.fetch(url)', 'const send = fetch;', 'transport({ fetch: window.fetch })', 'const text = `${await fetch(url)}`;']) {
+    assert.notDeepEqual(runtimeFetches(reaches), [], reaches);
+  }
+  for (const not of ['install.fetch(path)', 'fetch: (url, init) => sendHere(url, init),', 'fetch?: typeof fetch', '// fetch(url)', "'fetch(url)'", 'async fetch(request, env) {', "headers: { 'sec-fetch-site': 'none' }", "const said = /fetch('x')/.test(text);", 'const text = `${install.fetch(path)}`;']) {
+    assert.deepEqual(runtimeFetches(not), [], not);
+  }
+});

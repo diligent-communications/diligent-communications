@@ -168,6 +168,29 @@ test('a request to Google, its answer included, stops when its wait runs out', a
   assert.deepEqual(await quickly(trickle.token({ grant_type: 'refresh_token' })), { kind: 'not_reachable' });
 });
 
+test('an answer whose body never lets go is answered at once: a redirect, and an answer over the limit', async () => {
+  // The wait is a minute, so only the answer itself can end these calls in time.
+  const quickly = <T>(work: Promise<T>): Promise<T | 'still waiting'> =>
+    Promise.race([work, new Promise<'still waiting'>((resolve) => setTimeout(() => resolve('still waiting'), 1000))]);
+  let cancels = 0;
+  // A body that, asked to let go, never says it has.
+  const clinging = (first: Uint8Array) =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(first);
+      },
+      cancel() {
+        cancels += 1;
+        return new Promise<void>(() => {});
+      },
+    });
+  const redirect = googleSignIn(async () => new Response(clinging(new Uint8Array(8)), { status: 307, headers: { location: 'https://somewhere.example/' } }), 60_000);
+  assert.deepEqual(await quickly(redirect.token({ grant_type: 'refresh_token' })), { kind: 'refused_address' });
+  const long = googleSignIn(async () => new Response(clinging(new Uint8Array(SIXTEEN_KB + 1).fill(120)), { status: 200 }), 60_000);
+  assert.deepEqual(await quickly(long.token({ grant_type: 'refresh_token' })), { kind: 'not_reachable' });
+  assert.equal(cancels, 2, 'each body was asked to let go');
+});
+
 test('only the real entry file hands the real Google client a way to send', async () => {
   const sources: string[] = [];
   for (const folder of ['modules', 'contracts']) {

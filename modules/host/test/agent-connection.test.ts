@@ -15,7 +15,7 @@ import type { Agent } from '../../../contracts/agent.ts';
 import { AGENT_CONNECTION_PATH } from '../../mcp/src/address.ts';
 import { MESSAGES_AT_MOST } from '../../mcp/src/tools.ts';
 import { BODY_LIMIT, readBody } from '../src/body.ts';
-import { madeUp, startInstall } from './helpers/local-install.ts';
+import { madeUp, sendHere, startInstall } from './helpers/local-install.ts';
 import type { Install } from './helpers/local-install.ts';
 import { agentClient, isNewerForm, newerCall, screen } from './helpers/ways.ts';
 import type { Form } from './helpers/ways.ts';
@@ -138,8 +138,10 @@ async function asARealClientSendsIt(form: Form): Promise<Sent> {
       if (typeof init?.body === 'string') {
         bodies.push({ body: init.body, headers: Object.fromEntries(new Headers(init.headers)) });
       }
-      return fetch(url, init);
+      // A redirect is never followed.
+      return sendHere(url, init);
     },
+    requestInit: { redirect: 'manual' },
   });
   await client.connect(transport);
   try {

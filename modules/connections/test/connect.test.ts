@@ -12,7 +12,6 @@ import { noReaderYet } from '../../sources/src/sources.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { agentConnection, commandLine, post, screen } from '../../host/test/helpers/ways.ts';
 import type { Screen } from '../../host/test/helpers/ways.ts';
-import { ONE_TIME_MINUTES } from '../src/connections.ts';
 import { connect, returnFromGoogle, signedInScreen } from './helpers/connect.ts';
 import { MARKS, PRETEND_ACCOUNTS, PRETEND_ADDRESSES, PRETEND_PAGE, pretendAllow, pretendGoogle, pretendSetup } from './helpers/pretend-google.ts';
 
@@ -123,10 +122,17 @@ test('the right one-time value connects; a wrong, used or expired one is refused
     (await returnFromGoogle(install, pretendAllow(String(unticked.address), { as: PRETEND_ACCOUNTS.home, grant: 'openid' }))).location,
     '/#/accounts?returned=refused',
   );
-  // Expired: a value made more than the limit ago.
-  const late = await person.call('account_connect_start', { label: 'Late', ...pretendSetup(madeUp('secret')) });
+  // A value works for ten minutes, written here rather than taken from the
+  // code. Made nine minutes and fifty seconds ago, it still connects: here a
+  // sign-in again of the Work mailbox.
   const database = await install.database();
-  const past = new Date(Date.now() - (ONE_TIME_MINUTES * 60_000 + 1000)).toISOString();
+  const inTime = await person.call('account_connect_start', { account: work.id });
+  const lately = new Date(Date.now() - (9 * 60_000 + 50_000)).toISOString();
+  await database.prepare('UPDATE connections_pending SET made_at = ?').bind(lately).run();
+  assert.equal((await returnFromGoogle(install, pretendAllow(String(inTime.address), { as: PRETEND_ACCOUNTS.work }))).location, '/#/accounts?returned=connected');
+  // Expired: a value made ten minutes and one second ago.
+  const late = await person.call('account_connect_start', { label: 'Late', ...pretendSetup(madeUp('secret')) });
+  const past = new Date(Date.now() - (10 * 60_000 + 1000)).toISOString();
   await database.prepare('UPDATE connections_pending SET made_at = ?').bind(past).run();
   assert.equal((await returnFromGoogle(install, pretendAllow(String(late.address), { as: PRETEND_ACCOUNTS.home }))).location, '/#/accounts?returned=refused');
 
@@ -134,7 +140,10 @@ test('the right one-time value connects; a wrong, used or expired one is refused
   // return by a stranger leaves no line.
   assert.equal((await accounts()).length, before + 1);
   const finishes = (await lines()).filter((line) => line.operation === 'account_connect_finish');
-  assert.deepEqual(finishes.map((line) => [line.who, line.result, line.on]), [['you', 'connected', `account:${work.id}`]]);
+  assert.deepEqual(finishes.map((line) => [line.who, line.result, line.on]), [
+    ['you', 'connected', `account:${work.id}`],
+    ['you', 'connected', `account:${work.id}`],
+  ]);
   // A start that has run out is removed by the next start.
   await person.call('account_connect_start', { label: 'Next', ...pretendSetup(madeUp('secret')) });
   assert.equal((await database.prepare('SELECT COUNT(*) AS n FROM connections_pending WHERE made_at = ?').bind(past).all<{ n: number }>()).results[0]!.n, 0);
@@ -213,20 +222,57 @@ test('every return ends with the 303 that takes the query out of the address, a 
   await asked.body?.cancel();
 });
 
-test("the local runtime keeps no record of a return's address, its code and one-time value", async () => {
-  const start = await person.call('account_connect_start', { label: 'Traced', ...pretendSetup(madeUp('secret')) });
-  const values = pretendAllow(String(start.address), { as: PRETEND_ACCOUNTS.home });
-  assert.equal((await returnFromGoogle(install, values)).status, 303);
-  // The record the local tooling would keep is asked for by its own address.
-  const asked = await install.fetch('/cdn-cgi/local/explorer/api/local/observability/query', {
+// What the local tooling's own address answers for its record of requests.
+async function localRecord(on: Install): Promise<{ status: number; text: string; code: unknown }> {
+  const asked = await on.fetch('/cdn-cgi/local/explorer/api/local/observability/query', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ sql: 'SELECT * FROM logs' }),
   });
-  const record = await asked.text();
-  assert.equal(record.includes(values.state), false);
-  assert.equal(record.includes(values.code!), false);
-  assert.equal(record.includes(MARKS.code), false);
+  const text = await asked.text();
+  let code: unknown = null;
+  try {
+    code = (JSON.parse(text) as { errors?: { code?: unknown }[] }).errors?.[0]?.code ?? null;
+  } catch {
+    code = null;
+  }
+  return { status: asked.status, text, code };
+}
+
+test("the local runtime keeps no record of a return's address, its code and one-time value", async () => {
+  const start = await person.call('account_connect_start', { label: 'Traced', ...pretendSetup(madeUp('secret')) });
+  const values = pretendAllow(String(start.address), { as: PRETEND_ACCOUNTS.home });
+  assert.equal((await returnFromGoogle(install, values)).status, 303);
+  // The tooling itself answers that its record is off for this install: 404,
+  // with its own error code for "Local observability is not enabled".
+  const record = await localRecord(install);
+  assert.equal(record.status, 404);
+  assert.equal(record.code, 10130);
+  assert.equal(record.text.includes(values.state), false);
+  assert.equal(record.text.includes(values.code!), false);
+  assert.equal(record.text.includes(MARKS.code), false);
+
+  // The control, on the same harness: an install started without the setting
+  // keeps the return's address in that record, found within five seconds.
+  const kept = await startInstall({ pretendGoogle: true, localRecord: true });
+  try {
+    const keeper = await signedInScreen(kept);
+    const begun = await keeper.call('account_connect_start', { label: 'Traced', ...pretendSetup(madeUp('secret')) });
+    const returned = pretendAllow(String(begun.address), { as: PRETEND_ACCOUNTS.home });
+    assert.equal((await returnFromGoogle(kept, returned)).status, 303);
+    let found = false;
+    for (const until = Date.now() + 5_000; !found && Date.now() < until; ) {
+      const seen = await localRecord(kept);
+      assert.equal(seen.status, 200);
+      found = seen.text.includes(returned.state);
+      if (!found) {
+        await new Promise((done) => setTimeout(done, 100));
+      }
+    }
+    assert.equal(found, true, "the record kept the return's one-time value");
+  } finally {
+    await kept.close();
+  }
 });
 
 test('a request that arrives at another address is answered without a redirect being followed', async () => {
@@ -311,6 +357,36 @@ test('two accounts connect and list apart, and connecting the first again keeps 
   } finally {
     await fresh.close();
   }
+});
+
+test('signing in again to a connected mailbox keeps the time it has been connected since; one that was not connected takes a time no earlier than its own', async () => {
+  const { location } = await connect(install, person, { label: 'Since', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.work);
+  assert.equal(location, '/#/accounts?returned=connected');
+  const since = (await accounts()).find((account) => account.label === 'Since')!;
+  const database = await install.database();
+  const timeOf = async (): Promise<string> =>
+    (await database.prepare('SELECT state_at FROM connections_accounts WHERE id = ?').bind(since.id).all<{ state_at: string }>()).results[0]!.state_at;
+  // Connected since a day written here.
+  await database.prepare('UPDATE connections_accounts SET state_at = ? WHERE id = ?').bind('2026-01-05T09:00:00.000Z', since.id).run();
+  const again = await connect(install, person, { account: since.id }, PRETEND_ACCOUNTS.work);
+  assert.equal(again.location, '/#/accounts?returned=connected');
+  assert.equal(await timeOf(), '2026-01-05T09:00:00.000Z');
+  assert.equal((await accounts()).find((account) => account.id === since.id)!.state_at, '2026-01-05T09:00:00.000Z');
+
+  // Disconnected, with a time later than the return's: signing in again
+  // changes the state and leaves the time no earlier than it was.
+  assert.equal((await person.call('account_disconnect', { account: since.id })).result, 'disconnected');
+  await database.prepare('UPDATE connections_accounts SET state_at = ? WHERE id = ?').bind('2999-01-01T00:00:00.000Z', since.id).run();
+  await connect(install, person, { account: since.id }, PRETEND_ACCOUNTS.work);
+  assert.equal(await timeOf(), '2999-01-01T00:00:00.000Z');
+  // Disconnected again, with a time in the past: the return's own time.
+  assert.equal((await person.call('account_disconnect', { account: since.id })).result, 'disconnected');
+  await database.prepare('UPDATE connections_accounts SET state_at = ? WHERE id = ?').bind('2026-01-05T09:00:00.000Z', since.id).run();
+  const before = Date.now();
+  const back = await connect(install, person, { account: since.id }, PRETEND_ACCOUNTS.work);
+  assert.equal(back.location, '/#/accounts?returned=connected');
+  const at = Date.parse(await timeOf());
+  assert.ok(at >= before - 1000 && at <= Date.now(), 'the time of the return');
 });
 
 test('a disconnect erases the sign-in and keeps the row; an unknown account is said so', async () => {

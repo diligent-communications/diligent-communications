@@ -369,13 +369,16 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         });
       } else {
         const id = byProvider.id;
-        // A sign-in again takes the address the new ID token gives.
-        account = { id, label: pending.label ?? byProvider.label, address, state: 'connected', state_at: later(at, byProvider.state_at) };
+        // A sign-in again takes the address the new ID token gives. A mailbox
+        // that was connected stays so, and its state's time stays as it was.
+        const stateAt = byProvider.state === 'connected' ? byProvider.state_at : later(at, byProvider.state_at);
+        account = { id, label: pending.label ?? byProvider.label, address, state: 'connected', state_at: stateAt };
         writes.push(
           // Lands only while the row is as it was read.
           stillTrue('SELECT 1 FROM connections_accounts WHERE id = ? AND version = ?', [id, byProvider.version]),
           {
-            sql: "UPDATE connections_accounts SET label = ?, address = ?, state = 'connected', state_at = MAX(state_at, ?), setup = ?, sign_in = ?, version = version + 1 WHERE id = ?",
+            // The row is at the version read, so its state is the one read.
+            sql: "UPDATE connections_accounts SET label = ?, address = ?, state_at = CASE WHEN state = 'connected' THEN state_at ELSE MAX(state_at, ?) END, state = 'connected', setup = ?, sign_in = ?, version = version + 1 WHERE id = ?",
             values: [
               account.label,
               address,

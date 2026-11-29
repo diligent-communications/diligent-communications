@@ -164,7 +164,14 @@ function rawSettings(): Record<string, unknown> {
 // pretend Google, and the install is given a key made for the test. An install
 // started from the real entry is given no key, so it can start no connection
 // and has nothing to send to Google.
-export async function startInstall(options: { setupCode?: string; pretendMailbox?: boolean; pretendGoogle?: boolean; signInKey?: string } = {}): Promise<Install> {
+//
+// With `localRecord`, the local tooling keeps its record of each request, as
+// it does when the setting that turns it off is not given. Only the test that
+// shows what that setting does starts one. Its record is kept inside the test
+// folder, with the rest of that install.
+export async function startInstall(
+  options: { setupCode?: string; pretendMailbox?: boolean; pretendGoogle?: boolean; signInKey?: string; localRecord?: boolean } = {},
+): Promise<Install> {
   const { createTestHarness, experimental_readRawConfig } = await import('wrangler');
   raw ??= experimental_readRawConfig({ config: path.join(REPOSITORY, 'wrangler.jsonc') }).rawConfig as Record<string, unknown>;
   const setupCode = options.setupCode ?? madeUp('setup-code');
@@ -174,7 +181,14 @@ export async function startInstall(options: { setupCode?: string; pretendMailbox
   // connection and has nothing to send to Google.
   const settings = (code: string) => installSettings(entry, signInKey === null ? { SETUP_CODE: code } : { SETUP_CODE: code, SIGN_IN_KEY: signInKey });
   const server = createTestHarness(settings(setupCode) as never);
-  const { url } = await server.listen();
+  // The tooling reads the setting when the install starts.
+  process.env.X_LOCAL_OBSERVABILITY = options.localRecord === true ? 'true' : 'false';
+  let url: URL;
+  try {
+    ({ url } = await server.listen());
+  } finally {
+    process.env.X_LOCAL_OBSERVABILITY = 'false';
+  }
   const install: Install = {
     origin: url.origin,
     setupCode,

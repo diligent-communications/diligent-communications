@@ -360,6 +360,9 @@ export async function openPage(options: { html: string; script: URL; hash: strin
   };
 
   let waiting: { operation: string; arrive(): void; gate: Promise<void> } | undefined;
+  // A fetch of its own, listed in host's routes test: while the page is open,
+  // the page's fetch stands in for the runtime's, so the runtime's is kept
+  // here, and every request is sent with redirects not followed.
   const realFetch = globalThis.fetch;
   const realSetTimeout = globalThis.setTimeout;
   const timers: ReturnType<typeof setTimeout>[] = [];

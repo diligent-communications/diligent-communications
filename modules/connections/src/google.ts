@@ -81,7 +81,8 @@ async function readCapped(response: Response, limit: number, signal: AbortSignal
     }
     received += value.byteLength;
     if (received > limit) {
-      await reader.cancel().catch(() => undefined);
+      // The rest is let go without waiting for it to be.
+      void reader.cancel().catch(() => undefined);
       return null;
     }
     text += decoder.decode(value, { stream: true });
@@ -136,7 +137,9 @@ export function googleSignIn(send: Send, waitMs: number = TOKEN_WAIT_MS): Google
         return { kind: 'not_reachable' };
       }
       if (response.status >= 300 && response.status < 400) {
-        await response.body?.cancel().catch(() => undefined);
+        // The answer is let go without waiting for it to be, so a body whose
+        // cancel never settles cannot hold the call past its wait.
+        void response.body?.cancel().catch(() => undefined);
         return { kind: 'refused_address' };
       }
       const text = await Promise.race([readCapped(response, ANSWER_LIMIT, signal), ranOut]).catch(() => null);
