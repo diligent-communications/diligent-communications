@@ -112,7 +112,11 @@ export function googleSignIn(send: Send, waitMs: number = TOKEN_WAIT_MS): Google
         return { kind: 'refused_address' };
       }
       // The request and the reading of its answer stop when the wait runs out.
+      // Once it has, the answer is not reachable, whatever was read: nothing
+      // read before or after the stop is parsed.
       const signal = AbortSignal.timeout(waitMs);
+      const ranOut = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
+      ranOut.catch(() => undefined);
       let response: Response;
       try {
         response = await Promise.race([
@@ -126,7 +130,7 @@ export function googleSignIn(send: Send, waitMs: number = TOKEN_WAIT_MS): Google
               signal,
             }),
           ),
-          new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true })),
+          ranOut,
         ]);
       } catch {
         return { kind: 'not_reachable' };
@@ -135,7 +139,10 @@ export function googleSignIn(send: Send, waitMs: number = TOKEN_WAIT_MS): Google
         await response.body?.cancel().catch(() => undefined);
         return { kind: 'refused_address' };
       }
-      const text = await readCapped(response, ANSWER_LIMIT, signal).catch(() => null);
+      const text = await Promise.race([readCapped(response, ANSWER_LIMIT, signal), ranOut]).catch(() => null);
+      if (signal.aborted) {
+        return { kind: 'not_reachable' };
+      }
       let fields: unknown = null;
       try {
         fields = text === null ? null : JSON.parse(text);

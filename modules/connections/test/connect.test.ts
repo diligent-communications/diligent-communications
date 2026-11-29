@@ -6,13 +6,15 @@ import { after, before, test } from 'node:test';
 import { isAccount } from '../../../contracts/account.ts';
 import type { Account } from '../../../contracts/account.ts';
 import { RETURN_PATH } from '../../host/src/addresses.ts';
-import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
+import { program } from '../../host/src/worker.ts';
+import { madeUp, madeUpKey, startInstall } from '../../host/test/helpers/local-install.ts';
+import { noReaderYet } from '../../sources/src/sources.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { agentConnection, commandLine, post, screen } from '../../host/test/helpers/ways.ts';
 import type { Screen } from '../../host/test/helpers/ways.ts';
 import { ONE_TIME_MINUTES } from '../src/connections.ts';
 import { connect, returnFromGoogle, signedInScreen } from './helpers/connect.ts';
-import { PRETEND_ACCOUNTS, PRETEND_ADDRESSES, PRETEND_PAGE, pretendAllow, pretendSetup } from './helpers/pretend-google.ts';
+import { MARKS, PRETEND_ACCOUNTS, PRETEND_ADDRESSES, PRETEND_PAGE, pretendAllow, pretendGoogle, pretendSetup } from './helpers/pretend-google.ts';
 
 let install: Install;
 let person: Screen;
@@ -209,6 +211,52 @@ test('every return ends with the 303 that takes the query out of the address, a 
   const asked = await install.fetch(`${RETURN_PATH}?state=${'d'.repeat(43)}`, { redirect: 'follow' });
   assert.equal(asked.status, 303);
   await asked.body?.cancel();
+});
+
+test("the local runtime keeps no record of a return's address, its code and one-time value", async () => {
+  const start = await person.call('account_connect_start', { label: 'Traced', ...pretendSetup(madeUp('secret')) });
+  const values = pretendAllow(String(start.address), { as: PRETEND_ACCOUNTS.home });
+  assert.equal((await returnFromGoogle(install, values)).status, 303);
+  // The record the local tooling would keep is asked for by its own address.
+  const asked = await install.fetch('/cdn-cgi/local/explorer/api/local/observability/query', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sql: 'SELECT * FROM logs' }),
+  });
+  const record = await asked.text();
+  assert.equal(record.includes(values.state), false);
+  assert.equal(record.includes(values.code!), false);
+  assert.equal(record.includes(MARKS.code), false);
+});
+
+test('a request that arrives at another address is answered without a redirect being followed', async () => {
+  const arrived = await install.arriveAt(`https://diligent.example${RETURN_PATH}?state=${'e'.repeat(43)}`);
+  assert.equal(arrived.status, 303);
+  assert.equal(arrived.headers.get('location'), '/#/accounts?returned=refused');
+  await arrived.body?.cancel();
+});
+
+test("a return that carries Google's error is refused before storage is opened or anything is sent to Google", async () => {
+  // The program itself, in this process, with a pretend Google whose every
+  // request is counted, and storage that fails if it is touched.
+  const google = pretendGoogle();
+  const handler = program(noReaderYet, google);
+  let touched = 0;
+  const storage = new Proxy({}, {
+    get() {
+      touched += 1;
+      throw new Error('Storage was opened.');
+    },
+  });
+  const env = { DB: storage, SETUP_CODE: madeUp('setup-code'), SIGN_IN_KEY: madeUpKey() } as unknown as Env;
+  const ctx = { waitUntil() {}, passThroughOnException() {}, props: {} } as unknown as ExecutionContext;
+  for (const query of ['error=access_denied', 'error=access_denied&state=x', `error=access_denied&state=${'f'.repeat(43)}&code=pretend-code.x`]) {
+    const answer = await handler.fetch!(new Request(`http://127.0.0.1${RETURN_PATH}?${query}`) as never, env, ctx);
+    assert.equal(answer.status, 303, query);
+    assert.equal(answer.headers.get('location'), '/#/accounts?returned=refused', query);
+  }
+  assert.equal(touched, 0);
+  assert.equal(google.forms.length, 0);
 });
 
 test('the address is shown and never identifies an account: Google\'s lasting ID alone does', async () => {

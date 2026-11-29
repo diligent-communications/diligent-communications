@@ -74,7 +74,9 @@ test('after connecting, renewing and listing, no sign-in, set-up secret, one-tim
     const work = ((await onScreen.call('account_list')).accounts as Account[])[0]!;
     // Signed in again with a new set-up, and a start that is never finished.
     remember(await connect(running, onScreen, { account: work.id, ...setups[2]! }, PRETEND_ACCOUNTS.work));
-    const unfinished = await onScreen.call('account_connect_start', { label: 'Never finished', ...pretendSetup(madeUp('SECRETMARK')) });
+    const unfinishedSecret = madeUp('SECRETMARK');
+    secrets.push(unfinishedSecret);
+    const unfinished = await onScreen.call('account_connect_start', { label: 'Never finished', ...pretendSetup(unfinishedSecret) });
     states.push(pretendAllow(String(unfinished.address), 'decline').state);
     // A refused return that carries a code.
     const refusedCode = `pretend-code.${MARKS.code}.refused`;
@@ -98,7 +100,9 @@ test('after connecting, renewing and listing, no sign-in, set-up secret, one-tim
 
     // A return called directly at its operation's address, so its own answer
     // is searched too, not only the browser's redirect.
-    const direct = await onScreen.call('account_connect_start', { label: 'Direct', ...pretendSetup(madeUp('SECRETMARK')) });
+    const directSecret = madeUp('SECRETMARK');
+    secrets.push(directSecret);
+    const direct = await onScreen.call('account_connect_start', { label: 'Direct', ...pretendSetup(directSecret) });
     const directReturn = pretendAllow(String(direct.address), { as: PRETEND_ACCOUNTS.work });
     states.push(directReturn.state);
     codes.push(directReturn.code ?? '');

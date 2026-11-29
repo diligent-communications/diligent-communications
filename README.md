@@ -45,10 +45,16 @@ The later pieces, in order, are in the [target map](map/target.md#which-piece-fi
    node -e "const fs = require('node:fs'); if (!/^SIGN_IN_KEY=/m.test(fs.readFileSync('.dev.vars', 'utf8'))) fs.appendFileSync('.dev.vars', 'SIGN_IN_KEY=' + require('node:crypto').randomBytes(32).toString('base64url') + '\n')"
    ```
 
-3. Start it:
+3. Start it. The setting before the command stops the local tooling from keeping a record of each request's address, which for Google's return holds a sign-in code. On Linux or macOS:
 
    ```sh
-   npx wrangler dev
+   X_LOCAL_OBSERVABILITY=false npx wrangler dev
+   ```
+
+   In Windows PowerShell:
+
+   ```powershell
+   $env:X_LOCAL_OBSERVABILITY='false'; npx wrangler dev
    ```
 
    It prints the address it answers on, usually `http://localhost:8787`. The database is a local file under `.wrangler/`, which git also ignores.

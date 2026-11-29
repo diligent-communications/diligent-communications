@@ -19,6 +19,7 @@ import { openStore } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
 import { openConnections } from '../src/connections.ts';
 import type { Connections } from '../src/connections.ts';
+import { googleSignIn } from '../src/google.ts';
 import { readKey, seal, unseal } from '../src/seal.ts';
 import { PRETEND_ACCOUNTS, pretendAllow, pretendGoogle, pretendSetup } from './helpers/pretend-google.ts';
 import type { Behaviour } from './helpers/pretend-google.ts';
@@ -218,10 +219,17 @@ test('a disconnect answers about the row it changed, a sign-in again that lands 
   const held = setup.hold();
   const disconnect = setup.held.run(YOU, 'account_disconnect', { request_id: madeUp('request'), account: id });
   await reaches(held.reached, disconnect);
+  // The sign-in again lands later than the disconnect's first try began.
+  await new Promise((resolve) => setTimeout(resolve, 20));
   const finish = await setup.door.run(NOBODY, 'account_connect_finish', pretendAllow(String(again.answer.address), { as: PRETEND_ACCOUNTS.work, email: 'renamed@harbour-joinery.example' }));
   assert.equal(finish.answer.result, 'connected');
+  const connectedAt = (await setup.row(id)).state_at;
   held.release();
   const answered = (await disconnect).answer;
+  // The state's time never goes backwards: the disconnect made again writes no
+  // time earlier than the sign-in again's, and answers with the time it wrote.
+  assert.ok((await setup.row(id)).state_at >= connectedAt);
+  assert.equal((answered.account as { state_at: string }).state_at, (await setup.row(id)).state_at);
   assert.equal(answered.result, 'disconnected');
   assert.deepEqual([(answered.account as { label: string }).label, (answered.account as { address: string }).address], ['Renamed', 'renamed@harbour-joinery.example']);
   const row = await setup.row(id);
@@ -247,6 +255,42 @@ test('a disconnect answers about the row it changed, a sign-in again that lands 
   const after = await setup.row(id);
   assert.equal(after.state, 'connected');
   assert.notEqual(await lastingOf(after.sign_in), erasedLasting);
+});
+
+test('an ID token that expires while its exchange is on its way is refused', async () => {
+  const setup = await setUp();
+  const start = await setup.door.run(YOU, 'account_connect_start', { label: 'Work', ...pretendSetup(madeUp('secret')) });
+  // The token is still current when the return arrives, and runs out while
+  // the exchange is held.
+  const exp = Math.floor(Date.now() / 1000) + 2;
+  const google = setup.holdGoogle();
+  const finish = setup.door.run(NOBODY, 'account_connect_finish', pretendAllow(String(start.answer.address), { as: PRETEND_ACCOUNTS.work, claims: { exp } }));
+  await reaches(google.reached, finish);
+  await new Promise((resolve) => setTimeout(resolve, Math.max(0, exp * 1000 - Date.now()) + 1100));
+  google.release('answer');
+  assert.equal((await finish).answer.result, 'refused');
+  assert.equal((await setup.store.rows('SELECT 1 FROM connections_accounts')).length, 0);
+});
+
+test('a rejection whose answer never ends is not reachable, and the row does not change', async () => {
+  const setup = await setUp();
+  const id = await setup.connect(PRETEND_ACCOUNTS.work);
+  const before = await setup.row(id);
+  const neverEnds = googleSignIn(
+    async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(JSON.stringify({ error: 'invalid_grant' })));
+          },
+        }),
+        { status: 400 },
+      ),
+    50,
+  );
+  const real = openConnections({ store: setup.store, key: await readKey(setup.install.signInKey!), google: neverEnds, returnTo: `${setup.install.origin}${RETURN_PATH}` });
+  assert.deepEqual(await real.signIn(id), { kind: 'not_reachable' });
+  assert.deepEqual(await setup.row(id), before);
 });
 
 test('a set-up Google refuses changes nothing, and only a whole renewal answer is usable', async () => {

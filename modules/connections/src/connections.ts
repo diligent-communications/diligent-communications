@@ -158,6 +158,13 @@ function accountInToken(token: unknown, clientId: string, now: Date): { sub: str
   return { sub, email, nonce };
 }
 
+// The later of two UTC times written the one way. A state's time is never
+// written earlier than the one already on the row, so when the door makes a
+// call again after a clash, the time does not go backwards.
+function later(at: string, kept: string): string {
+  return at > kept ? at : kept;
+}
+
 function answer(result: string, description: string, fields: Record<string, unknown> = {}): Outcome {
   return { answer: { result, description, ...fields } };
 }
@@ -313,7 +320,9 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       if (typeof lasting !== 'string' || !GOOGLE_VALUE.test(lasting)) {
         return refused('Google gave no lasting sign-in');
       }
-      const named = accountInToken(idToken, setup.client_id, now);
+      // The token's expiry is read against the time it is read, after the
+      // exchange. The one-time value's age was checked against the arrival.
+      const named = accountInToken(idToken, setup.client_id, new Date());
       if (named === null) {
         return refused("Google's answer did not say which account this is");
       }
@@ -361,12 +370,12 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       } else {
         const id = byProvider.id;
         // A sign-in again takes the address the new ID token gives.
-        account = { id, label: pending.label ?? byProvider.label, address, state: 'connected', state_at: at };
+        account = { id, label: pending.label ?? byProvider.label, address, state: 'connected', state_at: later(at, byProvider.state_at) };
         writes.push(
           // Lands only while the row is as it was read.
           stillTrue('SELECT 1 FROM connections_accounts WHERE id = ? AND version = ?', [id, byProvider.version]),
           {
-            sql: "UPDATE connections_accounts SET label = ?, address = ?, state = 'connected', state_at = ?, setup = ?, sign_in = ?, version = version + 1 WHERE id = ?",
+            sql: "UPDATE connections_accounts SET label = ?, address = ?, state = 'connected', state_at = MAX(state_at, ?), setup = ?, sign_in = ?, version = version + 1 WHERE id = ?",
             values: [
               account.label,
               address,
@@ -423,13 +432,13 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         answer: {
           result: 'disconnected',
           description: `The sign-in of the mailbox "${row.label}" was erased. The account stays, disconnected. ${kept}`,
-          account: { ...accountOf(row), state: 'disconnected', state_at: at },
+          account: { ...accountOf(row), state: 'disconnected', state_at: later(at, row.state_at) },
         },
         on: `account:${row.id}`,
         writes: [
           asRead,
           {
-            sql: "UPDATE connections_accounts SET state = 'disconnected', state_at = ?, sign_in = NULL, version = version + 1 WHERE id = ?",
+            sql: "UPDATE connections_accounts SET state = 'disconnected', state_at = MAX(state_at, ?), sign_in = NULL, version = version + 1 WHERE id = ?",
             values: [at, row.id],
           },
         ],
@@ -482,7 +491,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       // The dead sign-in is erased in the same statement, and the set-up kept.
       // It lands only while the row is still connected at the version read.
       const changed = await store.landOne<{ id: string }>({
-        sql: "UPDATE connections_accounts SET state = 'needs-sign-in', state_at = ?, sign_in = NULL, version = version + 1 WHERE id = ? AND version = ? AND state = 'connected' RETURNING id",
+        sql: "UPDATE connections_accounts SET state = 'needs-sign-in', state_at = MAX(state_at, ?), sign_in = NULL, version = version + 1 WHERE id = ? AND version = ? AND state = 'connected' RETURNING id",
         values: [at.toISOString(), row.id, row.version],
       });
       return changed.length === 1 ? { kind: 'needs_sign_in' } : asItIsNow(row.id);

@@ -31,6 +31,10 @@ process.env.CLOUDFLARE_CF_FETCH_ENABLED = 'false';
 // this, the tooling reads no `.env` file and nothing from this process's
 // environment in place of a secrets file.
 process.env.CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV = 'false';
+// The local runtime records every request's full address for its Local
+// Explorer unless this is set when it starts. Google's return carries its code
+// and one-time value in its address, so no test install keeps that record.
+process.env.X_LOCAL_OBSERVABILITY = 'false';
 process.env.DO_NOT_TRACK = '1';
 
 function removeTestFolder(): void {
@@ -176,7 +180,7 @@ export async function startInstall(options: { setupCode?: string; pretendMailbox
     setupCode,
     signInKey,
     fetch: (target, init) => sendHere(new URL(target, url), init),
-    arriveAt: (address, init) => server.fetch(address, init) as unknown as Promise<Response>,
+    arriveAt: (address, init) => server.fetch(address, { ...init, redirect: 'manual' }) as unknown as Promise<Response>,
     async changeSetupCode(code) {
       await server.update(settings(code) as never);
       install.setupCode = code;

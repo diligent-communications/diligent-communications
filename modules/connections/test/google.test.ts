@@ -26,6 +26,14 @@ function recorder(reply: (request: Request) => Response): { send: Send; sent: Re
   };
 }
 
+// A good answer in valid JSON of exactly `length` bytes.
+function jsonOfLength(length: number): string {
+  const empty = JSON.stringify({ access_token: 'a', padding: '' });
+  const text = JSON.stringify({ access_token: 'a', padding: 'x'.repeat(length - empty.length) });
+  assert.equal(new TextEncoder().encode(text).length, length);
+  return text;
+}
+
 const json = (status: number, body: unknown, headers: Record<string, string> = {}): Response =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 
@@ -67,7 +75,7 @@ test("a request goes to Google's token address only, over HTTPS, and a redirect 
   assert.equal(onGoogle(TOKEN_ADDRESS, [TOKEN_ADDRESS])?.href, TOKEN_ADDRESS);
 });
 
-test("Google's answers come to one of four names, and none carries Google's own words", async () => {
+test("Google's answers come to one of five names, and none carries Google's own words", async () => {
   const words = 'PRETEND-GOOGLE-WORDS that could hold a sign-in';
   const cases: [Response | 'throws', string][] = [
     [json(200, { access_token: 'a', error_description: words }), 'answered'],
@@ -80,8 +88,9 @@ test("Google's answers come to one of four names, and none carries Google's own 
     [json(429, { error: 'rate_limit_exceeded' }), 'not_reachable'],
     [json(500, { error: 'internal_failure', error_description: words }), 'not_reachable'],
     [new Response(words, { status: 200 }), 'not_reachable'],
-    [new Response('x'.repeat(SIXTEEN_KB + 1), { status: 200 }), 'not_reachable'],
-    [new Response(JSON.stringify({ access_token: 'a', padding: 'x'.repeat(SIXTEEN_KB - 40) }), { status: 200 }), 'answered'],
+    // Valid JSON exactly at the limit is read, and one byte over it is not.
+    [new Response(jsonOfLength(SIXTEEN_KB), { status: 200 }), 'answered'],
+    [new Response(jsonOfLength(SIXTEEN_KB + 1), { status: 200 }), 'not_reachable'],
     [new Response(null, { status: 307, headers: { location: '/token' } }), 'refused_address'],
     ['throws', 'not_reachable'],
   ];
@@ -140,6 +149,20 @@ test('a request to Google, its answer included, stops when its wait runs out', a
   }, 50);
   assert.deepEqual(await quickly(silent.token({ grant_type: 'refresh_token' })), { kind: 'not_reachable' });
   assert.equal(handed?.signal.aborted, true);
+  // A complete-looking rejection that never reaches its end is not read as one.
+  const unended = googleSignIn(
+    async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(JSON.stringify({ error: 'invalid_grant' })));
+          },
+        }),
+        { status: 400 },
+      ),
+    50,
+  );
+  assert.deepEqual(await quickly(unended.token({ grant_type: 'refresh_token' })), { kind: 'not_reachable' });
   // An answer that begins and never ends.
   const trickle = googleSignIn(async () => new Response(new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new TextEncoder().encode('{')); } }), { status: 200 }), 50);
   assert.deepEqual(await quickly(trickle.token({ grant_type: 'refresh_token' })), { kind: 'not_reachable' });

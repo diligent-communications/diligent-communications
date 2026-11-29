@@ -124,6 +124,11 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, reader:
   if (!isReturn && fromAnotherSite(request, url)) {
     return json(403, refusal('not_allowed', 'The request came from another site.'));
   }
+  // A return that carries Google's `error` is refused before storage is
+  // opened and before anything is sent to Google, whatever else it carries.
+  if (isReturn && url.searchParams.has('error')) {
+    return returned('refused');
+  }
 
   const store = await openStore(env.DB, PART_TABLES);
   const access = openAccess({ store, setupCode: env.SETUP_CODE });
@@ -132,12 +137,9 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, reader:
 
   if (isReturn) {
     // The return carries no session: the session cookie is never sent with a
-    // request another site started. A return that carries Google's `error` is
-    // handed on without its code, so it is refused before anything is sent to
-    // Google, whatever else it carries.
+    // request another site started.
     const input: Record<string, string> = {};
-    const names = url.searchParams.has('error') ? ['state'] : ['state', 'code'];
-    for (const name of names) {
+    for (const name of ['state', 'code']) {
       const value = url.searchParams.get(name);
       if (value !== null) {
         input[name] = value;
