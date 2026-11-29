@@ -141,6 +141,7 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'sorting_history',
     'sorting_offers',
     'sorting_runs',
+    'sources_mail_checks',
     'sources_messages',
     'store_guard',
     'store_settings',

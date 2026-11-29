@@ -1,0 +1,71 @@
+import type { Operation, Work } from '../../../contracts/operation.ts';
+import type { Connections } from '../../connections/src/connections.ts';
+import type { Store } from '../../store/src/store.ts';
+import { checkMail } from './mail-check.ts';
+import type { Entry, EntryResult } from './mail-check.ts';
+
+// The operations sources offers in this slice, as the operations list shows them.
+export const sourcesOperations: readonly Operation[] = [
+  {
+    name: 'mail_check',
+    part: 'sources',
+    meaning:
+      'Look for new mail in one mailbox, or in every mailbox that is not disconnected. New messages are noticed, by their IDs only, to wait to be sorted. A first check looks back as far as mail_look_back_days says.',
+    level: 'you',
+    changes: true,
+    request_id: true,
+    input: {
+      account: { kind: 'text', meaning: 'The ID of one mailbox to check. Every mailbox that is not disconnected, when not given.', required: false, max: 64 },
+    },
+    results: {
+      checked: 'The mailboxes were looked at. Each entry says what was found for one of them.',
+      unknown_account: 'No account has that ID.',
+    },
+  },
+];
+
+// What each entry's result means, in words that name what was found.
+export const ENTRY_WORDS: Readonly<Record<EntryResult, string>> = {
+  checked: 'checked',
+  needs_sign_in: 'Google rejected its sign-in, so it needs to be signed in again',
+  setup_refused: 'Google refused its Google set-up',
+  unreadable: "this install's key cannot open its sign-in",
+  not_reachable: 'Gmail could not be reached',
+  refused_address: 'Gmail answered with an address elsewhere, which was not followed',
+  rate_limited: 'Gmail asked for a wait before more requests',
+  domain_policy: "its organisation's administrator does not let this app reach Gmail",
+  already_checking: 'another check of it is under way',
+  later: 'it was left for the next check, which takes it first',
+  disconnected: 'it is disconnected',
+};
+
+function sentence(entries: readonly Entry[]): string {
+  if (entries.length === 0) {
+    return 'No mailbox is connected, so none was checked.';
+  }
+  const noticed = entries.reduce((sum, one) => sum + one.noticed, 0);
+  const each = entries.map((one) => {
+    const words = one.result === 'checked' ? (one.complete ? 'checked to the end' : 'checked in part, with more to look at') : ENTRY_WORDS[one.result];
+    return `${one.account}: ${words}`;
+  });
+  return `${entries.length === 1 ? '1 mailbox' : `${entries.length} mailboxes`} looked at. New messages noticed: ${noticed}. ${each.join('; ')}.`;
+}
+
+export function sourcesWork(store: Store, connections: Connections): Readonly<Record<string, Work>> {
+  return {
+    async mail_check({ input }) {
+      const account = input.account as string | undefined;
+      // Only the person reaches this operation: its level is the person's.
+      const checked = await checkMail(store, connections, { ...(account === undefined ? {} : { account }), by: 'you' });
+      if (checked === 'unknown_account') {
+        return { answer: { result: 'unknown_account', description: 'No account has that ID.' } };
+      }
+      // Each account's check landed by itself, as it finished. This answer
+      // and its activity line are the operation's own landing.
+      return {
+        answer: { result: 'checked', description: sentence(checked), entries: checked },
+        ...(account === undefined ? {} : { on: `account:${account}` }),
+      };
+    },
+  };
+}

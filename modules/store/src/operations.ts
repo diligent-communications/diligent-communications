@@ -1,5 +1,6 @@
 import type { Operation } from '../../../contracts/operation.ts';
 import { HANDOVER_LEVELS } from '../../../contracts/source-message.ts';
+import { CHECK_MINUTES, LOOK_BACK_DAYS } from './settings.ts';
 
 export const ACTIVITY_LIMIT = { default: 50, most: 200 } as const;
 
@@ -26,7 +27,8 @@ export const storeOperations: readonly Operation[] = [
   {
     name: 'settings_get',
     part: 'store',
-    meaning: 'The settings of this install. One so far: handover_level, how much of a message sort_next hands over.',
+    meaning:
+      'The settings of this install: handover_level, how much of a message sort_next hands over; mail_look_back_days, how far back a newly connected mailbox is looked at; and mail_check_minutes, how often mail is checked on the schedule.',
     level: 'read',
     changes: false,
     request_id: false,
@@ -36,7 +38,8 @@ export const storeOperations: readonly Operation[] = [
   {
     name: 'settings_set',
     part: 'store',
-    meaning: 'Change a setting. handover_level is full, which hands an agent the words of each message, or reference, which hands it only the IDs.',
+    meaning:
+      'Change one setting. handover_level is full, which hands an agent the words of each message, or reference, which hands it only the IDs. mail_look_back_days is how far back a newly connected mailbox is looked at. mail_check_minutes is how often mail is checked on the schedule.',
     level: 'you',
     changes: true,
     request_id: true,
@@ -46,6 +49,20 @@ export const storeOperations: readonly Operation[] = [
         meaning: 'full hands over the words of each message. reference hands over only its IDs, and no request is made to the mail provider because an agent asked.',
         required: false,
         choices: HANDOVER_LEVELS,
+      },
+      mail_look_back_days: {
+        kind: 'count',
+        meaning: `How many days back a newly connected mailbox is looked at, ${LOOK_BACK_DAYS.min} to ${LOOK_BACK_DAYS.max}. 14 unless changed.`,
+        required: false,
+        min: LOOK_BACK_DAYS.min,
+        max: LOOK_BACK_DAYS.max,
+      },
+      mail_check_minutes: {
+        kind: 'count',
+        meaning: `How many minutes apart the schedule checks mail: ${CHECK_MINUTES.join(', ')}. 15 unless changed.`,
+        required: false,
+        min: CHECK_MINUTES[0],
+        max: CHECK_MINUTES[CHECK_MINUTES.length - 1]!,
       },
     },
     results: {

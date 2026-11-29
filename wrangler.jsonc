@@ -26,6 +26,11 @@
       "database_name": "diligent"
     }
   ],
+  // The schedule wakes the program every five minutes. How often mail is
+  // checked is a setting, a multiple of five minutes.
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
   "secrets": {
     "required": ["SETUP_CODE", "SIGN_IN_KEY"]
   }

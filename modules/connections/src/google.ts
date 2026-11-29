@@ -1,20 +1,28 @@
-// How the program reaches Google's sign-in. The program reaches Google only
-// through a `Google` the entry file hands it, so which one an install has is
-// decided in code and by nothing an install can be given. The real one is
-// `googleSignIn`. It sends to one address, fixed below, over HTTPS, refuses a
-// redirect, and never passes on what Google wrote.
+// How the program reaches Google. The program reaches Google only through a
+// `Google` the entry file hands it, so which one an install has is decided in
+// code and by nothing an install can be given. The real one is `googleSignIn`.
+// It sends only to the addresses fixed below, over HTTPS, refuses a redirect,
+// and never passes on what Google wrote. Every request it sends goes through
+// `askGoogle`, the one place that holds the wait, the size limit and the
+// refusal of a redirect.
+import { SOURCE_LIMITS, isProviderId } from '../../../contracts/source-message.ts';
 
 // Google's sign-in page, where the person allows the permission, and the
-// address a sign-in is fetched and renewed at. Nothing else is ever sent to.
+// address a sign-in is fetched and renewed at.
 export const SIGN_IN_PAGE = 'https://accounts.google.com/o/oauth2/v2/auth';
 export const TOKEN_ADDRESS = 'https://oauth2.googleapis.com/token';
+// Where mail is read: the signed-in person's own mailbox, and nowhere else.
+export const GMAIL_ADDRESS = 'https://gmail.googleapis.com/gmail/v1/users/me/';
 
 // The most of Google's answer that is read. Anything longer is not read on.
 export const ANSWER_LIMIT = 16_384;
 
-// How long one request to Google's token address may take, its answer
-// included, in milliseconds (a proposal). After that it is not reachable.
-export const TOKEN_WAIT_MS = 10_000;
+// How long one request to Google may take, its answer included, in
+// milliseconds (a proposal). After that it is not reachable.
+export const REQUEST_WAIT_MS = 10_000;
+
+// How many message IDs one page of a list or of the history asks for.
+export const PAGE_SIZE = 15;
 
 // What one request to Google's token address came to. `answered` holds the
 // fields of Google's answer, which the caller reads only for what it needs.
@@ -31,20 +39,59 @@ export type TokenAnswer =
   | { kind: 'not_reachable' }
   | { kind: 'refused_address' };
 
+// One request to Gmail. `list` is the look back: the messages since `after`,
+// in whole seconds since 1970. `history` is what was added to the mailbox
+// since the history ID `start`. `page` is a page token Gmail gave, or null for
+// the first page. `message` is one message, by Gmail's ID.
+export type MailCall =
+  | { call: 'profile' }
+  | { call: 'list'; after: number; page: string | null }
+  | { call: 'history'; start: string; page: string | null }
+  | { call: 'message'; id: string };
+
+// A message as a list or the history names it.
+export type Listed = { id: string; thread: string };
+
+// What one request to Gmail came to. Only these fields of Gmail's answer are
+// handed on, each checked for its form. `gone` is a message Gmail no longer
+// has. `too_old` is a history ID Gmail no longer keeps history from.
+// `page_refused` is a page token Gmail would not take. `domain_policy` is the
+// administrator of the mailbox's organisation not letting this app reach
+// Gmail. `rate_limited` carries the wait Gmail asked for, in seconds, or null.
+export type MailAnswer =
+  | { kind: 'profile'; history_id: string }
+  | { kind: 'list'; messages: Listed[]; next: string | null }
+  | { kind: 'history'; messages: Listed[]; next: string | null; history_id: string }
+  | { kind: 'message'; id: string; thread: string; labels: string[]; happened_at: number }
+  | { kind: 'gone' }
+  | { kind: 'too_old' }
+  | { kind: 'page_refused' }
+  | { kind: 'rate_limited'; wait_seconds: number | null }
+  | { kind: 'domain_policy' }
+  | { kind: 'not_reachable' }
+  | { kind: 'refused_address' };
+
 export type Google = {
   // The address of the sign-in page with these values, or null when this
   // program has no way to reach Google.
   signInPage(values: URLSearchParams): string | null;
   // Sends one form to the token address.
   token(form: Readonly<Record<string, string>>): Promise<TokenAnswer>;
+  // Sends one request to Gmail with a short-lived sign-in. Only connections'
+  // own code holds one to give.
+  mail(bearer: string, request: MailCall): Promise<MailAnswer>;
 };
 
-// The fields of a good answer that the callers use. No other is handed on.
+// The fields of a good token answer that the callers use. No other is handed on.
 const USED_FIELDS = ['access_token', 'token_type', 'expires_in', 'refresh_token', 'id_token', 'scope'] as const;
 
 // The errors with which Google refuses a set-up, as the OAuth rules name them.
 // `invalid_grant` alone refuses the sign-in. Any other failure changes nothing.
 const SETUP_REFUSALS = new Set(['invalid_client', 'unauthorized_client']);
+
+// The reasons Gmail gives, with 403, for a limit on how much may be asked, as
+// its page on errors lists them.
+const RATE_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'dailyLimitExceeded']);
 
 // The address as a URL, only when it is exactly one of `allowed`: HTTPS, no
 // user name or password, no port, and no query beyond what is added later.
@@ -59,6 +106,54 @@ export function onGoogle(address: string, allowed: readonly string[]): URL | nul
     return null;
   }
   return allowed.includes(`${url.origin}${url.pathname}`) ? url : null;
+}
+
+// The address of one request to Gmail, or null when it would not be on
+// Gmail's own address. The query is written here and nowhere else.
+export function gmailAddress(request: MailCall): URL | null {
+  const query = new URLSearchParams();
+  let path: string;
+  if (request.call === 'profile') {
+    path = 'profile';
+    query.set('fields', 'historyId');
+  } else if (request.call === 'list') {
+    if (!Number.isSafeInteger(request.after) || request.after < 0) {
+      return null;
+    }
+    path = 'messages';
+    query.set('q', `after:${request.after} -in:spam -in:trash -in:drafts -in:chats`);
+    query.set('maxResults', String(PAGE_SIZE));
+    query.set('fields', 'messages(id,threadId),nextPageToken');
+  } else if (request.call === 'history') {
+    if (!/^[0-9]{1,30}$/.test(request.start)) {
+      return null;
+    }
+    path = 'history';
+    query.set('startHistoryId', request.start);
+    query.set('historyTypes', 'messageAdded');
+    query.set('maxResults', String(PAGE_SIZE));
+    query.set('fields', 'history(messagesAdded(message(id,threadId))),nextPageToken,historyId');
+  } else {
+    if (!MESSAGE_ID.test(request.id)) {
+      return null;
+    }
+    path = `messages/${encodeURIComponent(request.id)}`;
+    query.set('format', 'minimal');
+    query.set('fields', 'id,threadId,labelIds,internalDate');
+  }
+  if (request.call !== 'profile' && request.call !== 'message' && request.page !== null) {
+    query.set('pageToken', request.page);
+  }
+  const base = onGoogle(GMAIL_ADDRESS, [GMAIL_ADDRESS]);
+  if (base === null) {
+    return null;
+  }
+  const url = new URL(path, base);
+  if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname)) {
+    return null;
+  }
+  url.search = query.toString();
+  return url;
 }
 
 export type Send = (request: Request) => Promise<Response>;
@@ -93,11 +188,162 @@ function isFields(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+// What one request came to: Google's status, the wait it asked for if it gave
+// one in whole seconds, and its answer's fields when the answer was JSON.
+type Asked = { kind: 'answer'; status: number; retry_after: number | null; fields: Record<string, unknown> | null } | { kind: 'not_reachable' } | { kind: 'refused_address' };
+
+// Sends one request and reads its answer, for every request the client makes.
+// The request and the reading of its answer stop when the wait runs out. Once
+// it has, the answer is not reachable, whatever was read: nothing read before
+// or after the stop is parsed. A redirect is never followed, so nothing is sent
+// to another address and nothing is attached to one.
+async function askGoogle(send: Send, waitMs: number, address: URL, init: { method: string; headers: Record<string, string>; body?: string }): Promise<Asked> {
+  const signal = AbortSignal.timeout(waitMs);
+  const ranOut = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
+  ranOut.catch(() => undefined);
+  let response: Response;
+  try {
+    response = await Promise.race([send(new Request(address.href, { ...init, redirect: 'manual', signal })), ranOut]);
+  } catch {
+    return { kind: 'not_reachable' };
+  }
+  if (response.status >= 300 && response.status < 400) {
+    // The answer is let go without waiting for it to be, so a body whose
+    // cancel never settles cannot hold the call past its wait.
+    void response.body?.cancel().catch(() => undefined);
+    return { kind: 'refused_address' };
+  }
+  const text = await Promise.race([readCapped(response, ANSWER_LIMIT, signal), ranOut]).catch(() => null);
+  if (signal.aborted) {
+    return { kind: 'not_reachable' };
+  }
+  let fields: unknown = null;
+  try {
+    fields = text === null ? null : JSON.parse(text);
+  } catch {
+    fields = null;
+  }
+  const wait = response.headers.get('retry-after');
+  return {
+    kind: 'answer',
+    status: response.status,
+    retry_after: wait !== null && /^[0-9]{1,6}$/.test(wait.trim()) ? Number(wait.trim()) : null,
+    fields: isFields(fields) ? fields : null,
+  };
+}
+
+const HISTORY_ID = /^[0-9]{1,30}$/;
+// A Gmail message ID: letters, digits, dashes and underscores, so that it is
+// one part of an address and nothing more.
+const MESSAGE_ID = /^[A-Za-z0-9_-]{1,200}$/;
+// A page token: printable, with no space, and not longer than this.
+const PAGE_TOKEN = /^[\x21-\x7e]{1,512}$/;
+export const PAGE_TOKEN_LIMIT = 512;
+
+function listedOf(value: unknown): Listed | null {
+  if (!isFields(value) || typeof value.id !== 'string' || !MESSAGE_ID.test(value.id) || !isProviderId(value.threadId)) {
+    return null;
+  }
+  return { id: value.id, thread: value.threadId };
+}
+
+function nextOf(value: unknown): string | null | undefined {
+  if (value === undefined) {
+    return null;
+  }
+  return typeof value === 'string' && PAGE_TOKEN.test(value) ? value : undefined;
+}
+
+// The named fields of a good answer to a request to Gmail, each checked for
+// its form, or null when any is missing or not of its form. Nothing else of
+// Gmail's answer is handed on.
+function goodMailAnswer(request: MailCall, fields: Record<string, unknown>): MailAnswer | null {
+  if (request.call === 'profile') {
+    return typeof fields.historyId === 'string' && HISTORY_ID.test(fields.historyId) ? { kind: 'profile', history_id: fields.historyId } : null;
+  }
+  if (request.call === 'list') {
+    const raw = fields.messages ?? [];
+    const next = nextOf(fields.nextPageToken);
+    if (!Array.isArray(raw) || next === undefined) {
+      return null;
+    }
+    const messages = raw.map(listedOf);
+    return messages.every((message) => message !== null) ? { kind: 'list', messages: messages as Listed[], next } : null;
+  }
+  if (request.call === 'history') {
+    const records = fields.history ?? [];
+    const next = nextOf(fields.nextPageToken);
+    if (!Array.isArray(records) || next === undefined || typeof fields.historyId !== 'string' || !HISTORY_ID.test(fields.historyId)) {
+      return null;
+    }
+    const messages: (Listed | null)[] = [];
+    for (const record of records) {
+      if (!isFields(record)) {
+        return null;
+      }
+      const added = record.messagesAdded ?? [];
+      if (!Array.isArray(added)) {
+        return null;
+      }
+      for (const entry of added) {
+        messages.push(isFields(entry) ? listedOf(entry.message) : null);
+      }
+    }
+    return messages.every((message) => message !== null) ? { kind: 'history', messages: messages as Listed[], next, history_id: fields.historyId } : null;
+  }
+  const listed = listedOf(fields);
+  const labels = fields.labelIds ?? [];
+  const at = typeof fields.internalDate === 'string' && /^[0-9]{1,16}$/.test(fields.internalDate) ? Number(fields.internalDate) : null;
+  if (listed === null || listed.id !== request.id || !Array.isArray(labels) || at === null || !Number.isFinite(new Date(at).getTime())) {
+    return null;
+  }
+  // Label IDs are kept as hints, as many as a source message holds.
+  const hints = labels.filter((label): label is string => isProviderId(label, SOURCE_LIMITS.hint)).slice(0, SOURCE_LIMITS.hints);
+  return { kind: 'message', id: listed.id, thread: listed.thread, labels: hints, happened_at: at };
+}
+
+// The reasons a refusal from Gmail gives, as its page on errors shows them.
+function reasonsOf(fields: Record<string, unknown> | null): string[] {
+  const error = fields?.error;
+  const errors = isFields(error) && Array.isArray(error.errors) ? error.errors : [];
+  return errors.map((entry: unknown) => (isFields(entry) && typeof entry.reason === 'string' ? entry.reason : '')).filter((reason) => reason !== '');
+}
+
+// What Gmail's answer means, from its page on errors and nothing guessed.
+function mailAnswerOf(request: MailCall, asked: Asked): MailAnswer {
+  if (asked.kind !== 'answer') {
+    return { kind: asked.kind };
+  }
+  const { status, fields } = asked;
+  if (status === 200) {
+    return (fields === null ? null : goodMailAnswer(request, fields)) ?? { kind: 'not_reachable' };
+  }
+  const reasons = reasonsOf(fields);
+  if (status === 429 || (status === 403 && reasons.some((reason) => RATE_REASONS.has(reason)))) {
+    return { kind: 'rate_limited', wait_seconds: asked.retry_after };
+  }
+  if (status === 403 && reasons.includes('domainPolicy')) {
+    return { kind: 'domain_policy' };
+  }
+  if (status === 404 && request.call === 'message') {
+    return { kind: 'gone' };
+  }
+  if (status === 404 && request.call === 'history') {
+    return { kind: 'too_old' };
+  }
+  if (status === 400 && (request.call === 'list' || request.call === 'history') && request.page !== null) {
+    return { kind: 'page_refused' };
+  }
+  // A 401 after a fresh renewal, any other refusal, a failure on Google's
+  // side and anything unclear change nothing.
+  return { kind: 'not_reachable' };
+}
+
 // Google, as a real install reaches it. `send` is how a request is sent. It has
 // no default: only the real entry file hands it the runtime's own fetch, and a
 // test hands it a function that records and never sends. `waitMs` is how long
 // one request may take; a test may give a shorter wait.
-export function googleSignIn(send: Send, waitMs: number = TOKEN_WAIT_MS): Google {
+export function googleSignIn(send: Send, waitMs: number = REQUEST_WAIT_MS): Google {
   return {
     signInPage(values) {
       const page = onGoogle(SIGN_IN_PAGE, [SIGN_IN_PAGE]);
@@ -112,50 +358,19 @@ export function googleSignIn(send: Send, waitMs: number = TOKEN_WAIT_MS): Google
       if (address === null) {
         return { kind: 'refused_address' };
       }
-      // The request and the reading of its answer stop when the wait runs out.
-      // Once it has, the answer is not reachable, whatever was read: nothing
-      // read before or after the stop is parsed.
-      const signal = AbortSignal.timeout(waitMs);
-      const ranOut = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
-      ranOut.catch(() => undefined);
-      let response: Response;
-      try {
-        response = await Promise.race([
-          send(
-            new Request(address.href, {
-              method: 'POST',
-              headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-              body: new URLSearchParams(form).toString(),
-              // A redirect is never followed, so nothing is sent to another address.
-              redirect: 'manual',
-              signal,
-            }),
-          ),
-          ranOut,
-        ]);
-      } catch {
+      const asked = await askGoogle(send, waitMs, address, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+        body: new URLSearchParams(form).toString(),
+      });
+      if (asked.kind !== 'answer') {
+        return { kind: asked.kind };
+      }
+      const { status, fields } = asked;
+      if (fields === null) {
         return { kind: 'not_reachable' };
       }
-      if (response.status >= 300 && response.status < 400) {
-        // The answer is let go without waiting for it to be, so a body whose
-        // cancel never settles cannot hold the call past its wait.
-        void response.body?.cancel().catch(() => undefined);
-        return { kind: 'refused_address' };
-      }
-      const text = await Promise.race([readCapped(response, ANSWER_LIMIT, signal), ranOut]).catch(() => null);
-      if (signal.aborted) {
-        return { kind: 'not_reachable' };
-      }
-      let fields: unknown = null;
-      try {
-        fields = text === null ? null : JSON.parse(text);
-      } catch {
-        fields = null;
-      }
-      if (!isFields(fields)) {
-        return { kind: 'not_reachable' };
-      }
-      if (response.status === 200) {
+      if (status === 200) {
         // Only the fields the callers use are handed on, so no other words of
         // Google's go anywhere.
         const used: Record<string, unknown> = {};
@@ -166,13 +381,24 @@ export function googleSignIn(send: Send, waitMs: number = TOKEN_WAIT_MS): Google
         }
         return { kind: 'answered', fields: used };
       }
-      if ((response.status === 400 || response.status === 401) && fields.error === 'invalid_grant') {
+      if ((status === 400 || status === 401) && fields.error === 'invalid_grant') {
         return { kind: 'rejected' };
       }
-      if ((response.status === 400 || response.status === 401) && typeof fields.error === 'string' && SETUP_REFUSALS.has(fields.error)) {
+      if ((status === 400 || status === 401) && typeof fields.error === 'string' && SETUP_REFUSALS.has(fields.error)) {
         return { kind: 'setup_refused' };
       }
       return { kind: 'not_reachable' };
+    },
+    async mail(bearer, request) {
+      const address = gmailAddress(request);
+      if (address === null) {
+        return { kind: 'refused_address' };
+      }
+      const asked = await askGoogle(send, waitMs, address, {
+        method: 'GET',
+        headers: { authorization: `Bearer ${bearer}`, accept: 'application/json' },
+      });
+      return mailAnswerOf(request, asked);
     },
   };
 }
@@ -182,4 +408,5 @@ export function googleSignIn(send: Send, waitMs: number = TOKEN_WAIT_MS): Google
 export const noGoogleYet: Google = {
   signInPage: () => null,
   token: async () => ({ kind: 'not_reachable' }),
+  mail: async () => ({ kind: 'not_reachable' }),
 };

@@ -643,9 +643,10 @@ test('the handover level is the person\'s setting: at reference only IDs are han
   assert.equal(Object.keys(ids).length, BATCH + 1);
   const before = (await it.activity()).length;
 
-  assert.deepEqual((await it.reader.call('settings_get')).settings, { handover_level: 'full' });
+  const others = { mail_look_back_days: 14, mail_check_minutes: 15 };
+  assert.deepEqual((await it.reader.call('settings_get')).settings, { handover_level: 'full', ...others });
   const changed = await it.onScreen.call('settings_set', { handover_level: 'reference' });
-  assert.deepEqual([changed.result, changed.settings], ['changed', { handover_level: 'reference' }]);
+  assert.deepEqual([changed.result, changed.settings], ['changed', { handover_level: 'reference', ...others }]);
   assert.equal((await it.atCommandLine.call('settings_set', { handover_level: 'reference' })).result, 'already_so');
   // A setting it does not know is refused, and so is no setting at all.
   assert.equal((await it.onScreen.call('settings_set', { check_minutes: 5 })).result, 'invalid_input');
@@ -663,7 +664,11 @@ test('the handover level is the person\'s setting: at reference only IDs are han
     [`agent:${it.sorterAgent.id}`, 'settings_set', 'not_allowed'],
   ]);
   for (const way of [it.onScreen, it.atCommandLine, it.sorter, it.reader]) {
-    assert.deepEqual(await way.call('settings_get'), { result: 'settings', description: 'The settings: handover_level is reference.', settings: { handover_level: 'reference' } });
+    assert.deepEqual(await way.call('settings_get'), {
+      result: 'settings',
+      description: 'The settings: handover_level is reference, mail_look_back_days is 14, mail_check_minutes is 15.',
+      settings: { handover_level: 'reference', ...others },
+    });
   }
 
   // At reference, a batch is the message's IDs and nothing of its words.

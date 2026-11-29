@@ -358,6 +358,7 @@ h3 {
 }
 
 .fresh-attempt,
+.fresh-mail-try,
 .fresh-unknown {
   color: var(--fgColor-attention);
 }
@@ -450,6 +451,15 @@ h3 {
 
 .account-address {
   overflow-wrap: anywhere;
+}
+
+/* The last try of a mail check, when it did not finish. */
+.account-try {
+  color: var(--fgColor-attention);
+}
+
+[data-check-now] {
+  margin: var(--base-size-8) 0;
 }
 
 .account-actions {

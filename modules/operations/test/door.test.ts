@@ -76,6 +76,7 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'sorting.sort_start',
     'sorting.sort_status',
     'sorting.sort_stop',
+    'sources.mail_check',
     'store.activity_list',
     'store.settings_get',
     'store.settings_set',
@@ -117,6 +118,8 @@ test('the levels, request IDs and named results are the ones the operations tabl
     sort_receipt: ['read', false, 'receipt unknown_run'],
     held_list: ['read', false, 'listed'],
     held_release: ['you', true, 'not_held released'],
+    // Each entry of its answer has its own result: see the sources contract.
+    mail_check: ['you', true, 'checked unknown_account'],
     // Neither takes a request ID: start's answer carries the one-time value,
     // and finish is Google's return.
     account_connect_start: ['you', false, 'no_google_setup no_key open_this'],
@@ -306,7 +309,7 @@ test('a switched-off agent is refused several calls in one landing: one line for
   await assert.rejects(door.refuseSwitchedOff({ kind: 'nobody' }, ['agent_set']));
 });
 
-test("outside the door, a landing is made in three places: access counts a password try, sorting closes a quiet run, and connections marks a sign-in Google rejected", async () => {
+test("outside the door, a landing is made in four places: access counts a password try, sorting closes a quiet run, connections marks a sign-in Google rejected, and a mail check claims an account and lands each account's check", async () => {
   // A part hands its writes to the door, which lands them with the record of
   // the call. What a part lands by itself stands when the call then fails, so
   // each place that does it is named here, and in step 7 of the contract.
@@ -334,5 +337,15 @@ test("outside the door, a landing is made in three places: access counts a passw
     }
   }
   assert.ok(files > 20);
-  assert.deepEqual(found, ['access/src/access.ts: landOne', 'connections/src/connections.ts: landOne', 'sorting/src/sorting.ts: land']);
+  // The mail check: the claim, letting a claim go (twice), and the landing
+  // of one account's check.
+  assert.deepEqual(found, [
+    'access/src/access.ts: landOne',
+    'connections/src/connections.ts: landOne',
+    'sorting/src/sorting.ts: land',
+    'sources/src/mail-check.ts: landOne',
+    'sources/src/mail-check.ts: landOne',
+    'sources/src/mail-check.ts: land',
+    'sources/src/mail-check.ts: landOne',
+  ]);
 });

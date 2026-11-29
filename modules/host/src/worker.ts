@@ -8,6 +8,7 @@ import { answerAgent } from '../../mcp/src/connection.ts';
 import { toolsCalledIn } from '../../mcp/src/tools.ts';
 import { openDoor, refusal } from '../../operations/src/door.ts';
 import type { Ran } from '../../operations/src/door.ts';
+import { scheduledMailCheck } from '../../sources/src/mail-check.ts';
 import { noReaderYet } from '../../sources/src/sources.ts';
 import { openStore } from '../../store/src/store.ts';
 import type { Answer } from '../../../contracts/operation.ts';
@@ -198,7 +199,7 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, reader:
 }
 
 // The program, built around what reads one message's words at its source and
-// the way it reaches Google's sign-in. Which reader and which Google a running
+// the way it reaches Google, its sign-in and its mail. Which reader and which Google a running
 // install has is decided here in code, by the entry file its settings name,
 // and by nothing an install can be given: no setting, variable or header
 // chooses them. An entry that names no Google has none.
@@ -216,10 +217,23 @@ export function program(reader: Reader, google: Google = noGoogleYet): ExportedH
         return json(503, refusal('unavailable'));
       }
     },
+    // The schedule: the settings file wakes the program every five minutes.
+    // It hands the mail check the time the run was scheduled for, and decides
+    // nothing itself. The check is Diligent's own work, so no caller is made,
+    // nothing goes through the door, and a failure is not logged.
+    async scheduled(controller, env): Promise<void> {
+      try {
+        const store = await openStore(env.DB, PART_TABLES);
+        const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google, returnTo: null });
+        await scheduledMailCheck(store, connections, new Date(controller.scheduledTime));
+      } catch {
+        // Nothing is logged: a failure could hold what was read.
+      }
+    },
   };
 }
 
-// The real entry. Until the part that reaches a mailbox is built, its reader
-// can read nothing. It reaches Google's sign-in with the runtime's own fetch,
-// and this is the only place that hands it one.
+// The real entry. Until the part that reads a message's words is built, its
+// reader can read nothing. It reaches Google, its sign-in and its mail, with
+// the runtime's own fetch, and this is the only place that hands it one.
 export default program(noReaderYet, googleSignIn((request) => fetch(request)));

@@ -4,7 +4,7 @@ import type { Account, AccountState } from '../../../contracts/account.ts';
 import type { Outcome, Work, Write } from '../../../contracts/operation.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
-import type { Google } from './google.ts';
+import type { Google, MailAnswer, MailCall } from './google.ts';
 import { randomValue, seal, sha256, unseal } from './seal.ts';
 
 // What Diligent asks Google for: which account this is and its address, and
@@ -88,11 +88,28 @@ export type SignIn =
   | { kind: 'disconnected' }
   | { kind: 'unknown_account' };
 
+// One mailbox, open for the length of one call: each request to Gmail is
+// made with a short-lived sign-in its caller never sees. `stillConnected` is
+// a write that changes nothing and makes a landing clash unless the account is
+// still connected with the sign-in this was opened with, so a disconnect or a
+// sign-in again that lands first wins.
+export type Mailbox = {
+  ask(request: MailCall): Promise<MailAnswer>;
+  stillConnected: Write;
+};
+
+export type MailboxOpened = { kind: 'ready'; mailbox: Mailbox } | { kind: Exclude<SignIn['kind'], 'ready'> };
+
 export type Connections = {
   work: Readonly<Record<string, Work>>;
   // A usable short-lived sign-in for one account, renewed from the lasting one
-  // each time it is asked for, and kept by nobody. See the contract, step 6.
+  // each time it is asked for, and kept by nobody. See the contract, step 7.
   signIn(account: string, now?: Date): Promise<SignIn>;
+  // One mailbox, open for one call, for another part's requests to Gmail. It
+  // renews the sign-in once, as `signIn` does. See the contract, step 7.
+  openMailbox(account: string): Promise<MailboxOpened>;
+  // The accounts and their states, in the order they were made. One query.
+  accountStates(): Promise<{ id: string; state: AccountState }[]>;
 };
 
 const ACCOUNT_COLUMNS = 'id, provider_id, label, address, state, state_at, setup, sign_in, version';
@@ -461,22 +478,26 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
     return row.state === 'needs-sign-in' ? { kind: 'needs_sign_in' } : { kind: 'not_reachable' };
   }
 
-  async function signIn(id: string, at: Date = new Date()): Promise<SignIn> {
+  // A renewal of one account's sign-in, with the version of the row it was
+  // handed over at. A sign-in is handed over only while the row is still
+  // connected at the version read.
+  async function renewal(id: string, at: Date): Promise<{ answer: SignIn; version: number }> {
     const row = await accountRow(id);
     if (row === undefined) {
-      return { kind: 'unknown_account' };
+      return { answer: { kind: 'unknown_account' }, version: 0 };
     }
+    const now = (answer: SignIn): { answer: SignIn; version: number } => ({ answer, version: row.version });
     if (row.state === 'disconnected') {
-      return { kind: 'disconnected' };
+      return now({ kind: 'disconnected' });
     }
     if (row.state === 'needs-sign-in') {
-      return { kind: 'needs_sign_in' };
+      return now({ kind: 'needs_sign_in' });
     }
     const setup = await openedJson(row.setup, where('connections_accounts', row.id, 'setup'));
     const held = await openedJson(row.sign_in, where('connections_accounts', row.id, 'sign_in'));
     const lasting = (held as { lasting?: unknown } | null)?.lasting;
     if (!isSetup(setup) || typeof lasting !== 'string') {
-      return { kind: 'unreadable' };
+      return now({ kind: 'unreadable' });
     }
     const reply = await google.token({
       grant_type: 'refresh_token',
@@ -487,36 +508,62 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
     if (reply.kind === 'setup_refused') {
       // Google refused the person's set-up, which says nothing of the sign-in:
       // nothing is erased and nothing changes.
-      return { kind: 'setup_refused' };
+      return now({ kind: 'setup_refused' });
     }
     if (reply.kind === 'rejected') {
       // Google's refusal of the sign-in: the account needs the person to sign in again.
       // The dead sign-in is erased in the same statement, and the set-up kept.
       // It lands only while the row is still connected at the version read.
+      // Its time is read when it is written.
       const changed = await store.landOne<{ id: string }>({
         sql: "UPDATE connections_accounts SET state = 'needs-sign-in', state_at = MAX(state_at, ?), sign_in = NULL, version = version + 1 WHERE id = ? AND version = ? AND state = 'connected' RETURNING id",
-        values: [at.toISOString(), row.id, row.version],
+        values: [new Date(Math.max(at.getTime(), Date.now())).toISOString(), row.id, row.version],
       });
-      return changed.length === 1 ? { kind: 'needs_sign_in' } : asItIsNow(row.id);
+      return now(changed.length === 1 ? { kind: 'needs_sign_in' } : await asItIsNow(row.id));
     }
     if (reply.kind !== 'answered') {
       // Not reachable, or an answer that asked to be sent elsewhere: nothing changes.
-      return { kind: reply.kind };
+      return now({ kind: reply.kind });
     }
     // A renewal is usable only whole: a token, of the Bearer kind, with a
     // lifetime still to run. Anything else is not reachable and changes nothing.
     const { access_token: bearer, token_type: kind, expires_in: lifetime } = reply.fields;
     if (typeof bearer !== 'string' || !GOOGLE_VALUE.test(bearer) || typeof kind !== 'string' || kind.toLowerCase() !== 'bearer') {
-      return { kind: 'not_reachable' };
+      return now({ kind: 'not_reachable' });
     }
     if (typeof lifetime !== 'number' || !Number.isFinite(lifetime) || lifetime <= 0) {
-      return { kind: 'not_reachable' };
+      return now({ kind: 'not_reachable' });
     }
     // A sign-in is handed over only while the account is still as it was
     // read: a disconnect or a new sign-in that landed meanwhile wins.
     const still = await store.rows('SELECT 1 FROM connections_accounts WHERE id = ? AND version = ? AND state = ?', row.id, row.version, 'connected');
-    return still.length === 1 ? { kind: 'ready', bearer } : asItIsNow(row.id);
+    return now(still.length === 1 ? { kind: 'ready', bearer } : await asItIsNow(row.id));
   }
 
-  return { work, signIn };
+  async function signIn(id: string, at: Date = new Date()): Promise<SignIn> {
+    return (await renewal(id, at)).answer;
+  }
+
+  async function openMailbox(id: string): Promise<MailboxOpened> {
+    const { answer, version } = await renewal(id, new Date());
+    if (answer.kind !== 'ready') {
+      return { kind: answer.kind };
+    }
+    const { bearer } = answer;
+    return {
+      kind: 'ready',
+      mailbox: {
+        // The short-lived sign-in stays in this closure, for these requests only.
+        ask: (request) => google.mail(bearer, request),
+        stillConnected: stillTrue("SELECT 1 FROM connections_accounts WHERE id = ? AND version = ? AND state = 'connected'", [id, version]),
+      },
+    };
+  }
+
+  async function accountStates(): Promise<{ id: string; state: AccountState }[]> {
+    const rows = await store.rows<{ id: string; state: string }>('SELECT id, state FROM connections_accounts ORDER BY made_at, id');
+    return rows.filter((row): row is { id: string; state: AccountState } => isAccountState(row.state));
+  }
+
+  return { work, signIn, openMailbox, accountStates };
 }

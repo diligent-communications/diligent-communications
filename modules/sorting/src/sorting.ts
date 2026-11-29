@@ -12,6 +12,7 @@ import { linkWrite, newLinkId, personLinksOfMatter, stillPersonLinks } from '../
 import { newPersonId, peopleByIds, personWrite } from '../../people/src/people.ts';
 import { countsByAccount, goneWrites, heldMessages, messageById, outcomeWrites, releaseWrites, stillWaiting, stillWaitingThese, waitingMessages } from '../../sources/src/sources.ts';
 import type { Given } from '../../sources/src/sources.ts';
+import { mailCheckStates } from '../../sources/src/mail-check.ts';
 import { settingsOf } from '../../store/src/settings.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
@@ -467,12 +468,25 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       const run = await settle(store, now);
       const counts = await countsByAccount(store);
       const fresh = new Map((await store.rows<FreshRow>('SELECT * FROM sorting_freshness')).map((row) => [row.account, row]));
-      const accounts = counts.map(({ account, waiting, held }) => {
+      // Each account's mail check, from sources. An account that has been
+      // checked and has no message yet is listed too, with nothing waiting.
+      const checks = new Map((await mailCheckStates(store)).map((state) => [state.account, state]));
+      const known = new Map(counts.map((count) => [count.account, count]));
+      for (const account of checks.keys()) {
+        if (!known.has(account)) {
+          known.set(account, { account, waiting: 0, held: 0 });
+        }
+      }
+      const listed = [...known.values()].sort((a, b) => (a.account < b.account ? -1 : a.account > b.account ? 1 : 0));
+      const accounts = listed.map(({ account, waiting, held }) => {
         const row = fresh.get(account);
+        const check = checks.get(account);
         return {
           account,
           waiting,
           held,
+          last_mail_check: check?.last_mail_check ?? null,
+          last_mail_attempt: check?.last_mail_attempt ?? null,
           last_complete_sort: row === undefined || row.complete_at === null ? null : { at: row.complete_at, by: row.complete_by, run: row.complete_run },
           last_attempt:
             row === undefined ? null : { at: row.attempt_at, ended: row.attempt_ended, complete: row.attempt_complete === 1, by: row.attempt_by, run: row.attempt_run },

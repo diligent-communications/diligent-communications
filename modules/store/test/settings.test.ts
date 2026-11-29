@@ -27,22 +27,47 @@ after(async () => {
 
 const you: Caller = { kind: 'you', session: 'ab12' };
 
-test('a setting holds its default until the person changes it, and one setting is all there is so far', async () => {
-  assert.deepEqual(SETTING_DEFAULTS, { handover_level: 'full' });
+test('a setting holds its default until the person changes it, and these three are all there are so far', async () => {
+  // The defaults, written here: full, 14 days back, every 15 minutes.
+  const defaults = { handover_level: 'full', mail_look_back_days: 14, mail_check_minutes: 15 };
+  assert.deepEqual(SETTING_DEFAULTS, defaults);
   assert.deepEqual(Object.keys(SETTING_CHOICES), ['handover_level']);
-  // `settings_set` takes that one setting and no other.
-  assert.deepEqual(Object.keys(storeOperations.find((operation) => operation.name === 'settings_set')!.input), ['handover_level']);
-  assert.deepEqual(await settingsOf(store), { handover_level: 'full' });
+  // `settings_set` takes those three settings and no other.
+  assert.deepEqual(Object.keys(storeOperations.find((operation) => operation.name === 'settings_set')!.input), ['handover_level', 'mail_look_back_days', 'mail_check_minutes']);
+  assert.deepEqual(await settingsOf(store), defaults);
   assert.deepEqual(await store.rows('SELECT * FROM store_settings'), []);
 
   const door = openDoor({ store, work: partsWork(store, openAccess({ store, setupCode: madeUp('setup-code') }), noReaderYet) });
-  const changed = await door.run(you, 'settings_set', { request_id: crypto.randomUUID(), handover_level: 'reference' });
-  assert.deepEqual(changed.answer, { result: 'changed', description: 'The settings are now: handover_level is reference.', settings: { handover_level: 'reference' } });
-  assert.deepEqual(await settingsOf(store), { handover_level: 'reference' });
-  assert.equal((await store.rows('SELECT name, value FROM store_settings')).length, 1);
+  const set = async (input: Record<string, unknown>) => (await door.run(you, 'settings_set', { request_id: crypto.randomUUID(), ...input })).answer;
+  const changed = await set({ handover_level: 'reference' });
+  assert.deepEqual(changed, {
+    result: 'changed',
+    description: 'The settings are now: handover_level is reference, mail_look_back_days is 14, mail_check_minutes is 15.',
+    settings: { ...defaults, handover_level: 'reference' },
+  });
+  assert.equal((await set({ mail_look_back_days: 30 })).result, 'changed');
+  assert.equal((await set({ mail_check_minutes: 5 })).result, 'changed');
+  assert.deepEqual(await settingsOf(store), { handover_level: 'reference', mail_look_back_days: 30, mail_check_minutes: 5 });
+  assert.equal((await store.rows('SELECT name, value FROM store_settings')).length, 3);
+  // The bounds: 1 to 90 days, and an interval of 5, 10, 15, 20, 30 or 60
+  // minutes. One setting a call.
+  for (const [days, answer] of [[1, 'changed'], [90, 'changed'], [0, 'invalid_input'], [91, 'invalid_input'], [2.5, 'invalid_input']] as const) {
+    assert.equal((await set({ mail_look_back_days: days })).result, answer, `${days} days`);
+  }
+  for (const minutes of [5, 10, 15, 20, 30, 60]) {
+    assert.notEqual((await set({ mail_check_minutes: minutes })).result, 'invalid_input', `${minutes} minutes`);
+  }
+  for (const minutes of [4, 7, 25, 45, 61]) {
+    assert.equal((await set({ mail_check_minutes: minutes })).result, 'invalid_input', `${minutes} minutes`);
+  }
+  assert.equal((await set({ mail_check_minutes: 30, mail_look_back_days: 10 })).result, 'invalid_input');
   // A value the table holds that is not one of the setting's is not believed.
-  await store.land([{ sql: "UPDATE store_settings SET value = 'everything' WHERE name = 'handover_level'", values: [] }]);
-  assert.deepEqual(await settingsOf(store), { handover_level: 'full' });
+  await store.land([
+    { sql: "UPDATE store_settings SET value = 'everything' WHERE name = 'handover_level'", values: [] },
+    { sql: "UPDATE store_settings SET value = '400' WHERE name = 'mail_look_back_days'", values: [] },
+    { sql: "UPDATE store_settings SET value = '7' WHERE name = 'mail_check_minutes'", values: [] },
+  ]);
+  assert.deepEqual(await settingsOf(store), defaults);
 });
 
 test('two changes of one setting sent at once: one changes it, and the other finds it already so', async () => {

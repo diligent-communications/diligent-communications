@@ -122,6 +122,7 @@ test('every operation is offered as a tool on the agent connection, in either fo
     'link_accept_person',
     'link_move_message',
     'link_remove_person',
+    'mail_check',
     'matter_edit',
     'matter_get',
     'matter_search',

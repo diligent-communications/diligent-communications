@@ -1,4 +1,5 @@
-// A pretend Google sign-in, for tests and for looking at the screen.
+// A pretend Google sign-in, for tests and for looking at the screen, with
+// the pretend Gmail beside it.
 //
 // It is a plain function: it never sends a request and never listens. A test
 // hands it to the parts it opens in its own process. The test-only entry file
@@ -9,7 +10,10 @@
 //
 // This file is test code: no program code imports it. It imports nothing that
 // needs Node.js, because the test-only entry file runs it inside the runtime.
+import { googleSignIn } from '../../src/google.ts';
 import type { Google, TokenAnswer } from '../../src/google.ts';
+import { pretendGmail } from './pretend-gmail.ts';
+import type { PretendGmail } from './pretend-gmail.ts';
 
 // The markers each kind of pretend value carries.
 export const MARKS = {
@@ -113,14 +117,28 @@ export type Behaviour = 'answer' | 'reject' | 'reject_setup' | 'not_reachable' |
 export type PretendGoogle = Google & {
   // Every form sent to the pretend token address, in order.
   forms: Readonly<Record<string, string>>[];
+  // The pretend Gmail its mail requests go to.
+  gmail: PretendGmail;
 };
 
-// The pretend Google. `page` is where its sign-in page is: by default the
-// pretend page on the install the return address names. `behave` decides
-// each answer: by default every request is answered.
-export function pretendGoogle(options: { behave?: (form: Readonly<Record<string, string>>) => Behaviour | Promise<Behaviour> } = {}): PretendGoogle {
+// A short-lived sign-in for one pretend account. It names the account, so the
+// pretend Gmail knows whose mailbox a request is for.
+function shortFor(sub: string): string {
+  return `pretend-short.${sub}.${MARKS.short}.${randomPart()}`;
+}
+
+// The pretend Google. Its sign-in page is the pretend page on the install the
+// return address names. `behave` decides each answer of its token address: by
+// default every request is answered. Mail requests go to `gmail`, a pretend
+// Gmail of its own unless one is given, through the real Gmail client, which
+// waits `waitMs` for each answer (10 seconds unless given).
+export function pretendGoogle(
+  options: { behave?: (form: Readonly<Record<string, string>>) => Behaviour | Promise<Behaviour>; gmail?: PretendGmail; waitMs?: number } = {},
+): PretendGoogle {
   const forms: Readonly<Record<string, string>>[] = [];
   const behave = options.behave ?? (() => 'answer');
+  const gmail = options.gmail ?? pretendGmail();
+  const mailClient = options.waitMs === undefined ? googleSignIn(gmail.send) : googleSignIn(gmail.send, options.waitMs);
 
   function idToken(granted: Granted): string {
     const header = base64url(new TextEncoder().encode(JSON.stringify({ alg: 'none' })));
@@ -154,7 +172,7 @@ export function pretendGoogle(options: { behave?: (form: Readonly<Record<string,
         return { kind: 'rejected' };
       }
       const fields: Record<string, unknown> = {
-        access_token: `pretend-short.${MARKS.short}.${randomPart()}`,
+        access_token: shortFor(granted.sub),
         expires_in: 3599,
         refresh_token: `pretend-lasting.${granted.sub}.${MARKS.lasting}.${randomPart()}`,
         scope: granted.scope,
@@ -166,13 +184,16 @@ export function pretendGoogle(options: { behave?: (form: Readonly<Record<string,
       return { kind: 'answered', fields };
     }
     if (form.grant_type === 'refresh_token' && (form.refresh_token ?? '').startsWith('pretend-lasting.')) {
-      return { kind: 'answered', fields: { access_token: `pretend-short.${MARKS.short}.${randomPart()}`, expires_in: 3599, scope: GMAIL_READ, token_type: 'Bearer' } };
+      const sub = (form.refresh_token ?? '').split('.')[1] ?? '';
+      return { kind: 'answered', fields: { access_token: shortFor(sub), expires_in: 3599, scope: GMAIL_READ, token_type: 'Bearer' } };
     }
     return { kind: 'rejected' };
   }
 
   return {
     forms,
+    gmail,
+    mail: (bearer, request) => mailClient.mail(bearer, request),
     signInPage(values) {
       const back = new URL(values.get('redirect_uri') ?? '');
       const page = new URL(PRETEND_PAGE, back.origin);

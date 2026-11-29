@@ -1468,6 +1468,9 @@ const PROBES: readonly Probe[] = [
   { operation: 'account_connect_finish', input: () => ({ state: 'a'.repeat(43), code: 'made-up-code' }), result: 'refused', changes: false },
   { operation: 'account_list', result: 'listed', changes: false },
   { operation: 'account_disconnect', input: () => ({ account: 'ffffffffffffffff' }), result: 'unknown_account', changes: false },
+  // No mailbox is connected here, so a check looks at none. That a check
+  // notices mail and changes no run is sources' test of a check racing a sort.
+  { operation: 'mail_check', result: 'checked', changes: false, why: 'with no mailbox connected' },
 ];
 
 test('every operation that changes what a run was offered, or the outcome of a message, moves the open run\'s count of changes and the floor of its end, together', async () => {
@@ -1579,9 +1582,10 @@ test('the close of a quiet run takes at most nine queries of a call: three looks
   const door = openDoor({ store: setup.store, work: partsWork(counted, openAccess({ store: setup.store, setupCode: setup.setupCode }), pretendReader()), now: () => setup.clock.now });
   const status = async () => (await door.run(reader, 'sort_status', {})).answer;
 
-  // A run that is not quiet: one look at it, and the status's own two reads.
+  // A run that is not quiet: one look at it, and the status's own three
+  // reads: the counts, the freshness and the mail checks.
   assert.notEqual((await status()).run, null);
-  assert.equal(asked, 1 + 2);
+  assert.equal(asked, 1 + 3);
 
   // Quiet, and its close cannot be written. Each try is two reads and a
   // landing. After two tries and a third look the call stops.
@@ -1593,10 +1597,10 @@ test('the close of a quiet run takes at most nine queries of a call: three looks
   await setup.database.prepare('DROP TRIGGER fail_close').run();
 
   // Quiet, and the close lands on its first try: two looks and one try, and
-  // then the status's two reads.
+  // then the status's three reads.
   asked = 0;
   assert.equal((await status()).run, null);
-  assert.equal(asked, 2 + 3 + 2);
+  assert.equal(asked, 2 + 3 + 3);
   assert.deepEqual((await runs(setup)).map((one) => one.ended), ['timed_out']);
 });
 
@@ -1669,7 +1673,7 @@ test('an account is part of a run\'s end only when it has a message noticed by t
     assert.deepEqual(receipt.accounts.map((counts) => counts.account), [WORK], noticed);
     assert.deepEqual(await rows(setup, 'SELECT account, attempt_complete, complete_at FROM sorting_freshness'), [{ account: WORK, attempt_complete: 1, complete_at: at(2) }], noticed);
     const status = (await run(setup.door, reader, 'sort_status')).accounts as { account: string; waiting: number; last_complete_sort: unknown; last_attempt: unknown }[];
-    assert.deepEqual(status.find((one) => one.account === 'home'), { account: 'home', waiting: 1, held: 0, last_complete_sort: null, last_attempt: null }, noticed);
+    assert.deepEqual(status.find((one) => one.account === 'home'), { account: 'home', waiting: 1, held: 0, last_mail_check: null, last_mail_attempt: null, last_complete_sort: null, last_attempt: null }, noticed);
     await assertOutcomesMatchHistory(setup.database);
   }
 });

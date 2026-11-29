@@ -86,6 +86,7 @@
         </section>
 
         <p class="state-line" data-accounts-state role="status" hidden></p>
+        <button type="button" class="button" data-check-now hidden>Check now</button>
         <ul class="account-list" data-accounts></ul>
 
         <section aria-labelledby="connect-mailbox">
@@ -212,6 +213,30 @@
                 <option value="reference">reference: only its IDs</option>
               </select>
             </label>
+            <button type="submit">Change the setting</button>
+            <output></output>
+          </form>
+
+          <form data-operation="settings_set" data-request-id>
+            <h3>How often mail is checked</h3>
+            <label>Every
+              <select name="mail_check_minutes" data-kind="count">
+                <option value="">leave as it is</option>
+                <option value="5">5 minutes</option>
+                <option value="10">10 minutes</option>
+                <option value="15">15 minutes</option>
+                <option value="20">20 minutes</option>
+                <option value="30">30 minutes</option>
+                <option value="60">hour</option>
+              </select>
+            </label>
+            <button type="submit">Change the setting</button>
+            <output></output>
+          </form>
+
+          <form data-operation="settings_set" data-request-id>
+            <h3>How far back a new mailbox is looked at</h3>
+            <label>Days back <input name="mail_look_back_days" type="number" data-kind="count" min="1" max="90" placeholder="14"></label>
             <button type="submit">Change the setting</button>
             <output></output>
           </form>

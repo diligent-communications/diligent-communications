@@ -11,6 +11,7 @@ import { linksTables, linksWork } from '../../links/src/links.ts';
 import { operationsTables } from '../../operations/src/door.ts';
 import { peopleTables, peopleWork } from '../../people/src/people.ts';
 import { sortingTables, sortingWork } from '../../sorting/src/sorting.ts';
+import { sourcesWork } from '../../sources/src/operations.ts';
 import { sourcesTables } from '../../sources/src/sources.ts';
 import { storeTables, storeWork } from '../../store/src/activity.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
@@ -37,5 +38,6 @@ export function partsWork(
     ...peopleWork(store),
     ...sortingWork(store, reader),
     ...connections.work,
+    ...sourcesWork(store, connections),
   };
 }

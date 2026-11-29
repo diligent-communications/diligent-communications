@@ -79,7 +79,7 @@ export function inputOf(fields) {
 // The operations the Brief and a matter's page call that change something.
 // Each takes a request ID, made up once per change and sent again unchanged
 // if the change is tried again.
-export const CHANGES = ['matter_edit', 'matter_set_state', 'link_move_message', 'link_accept_person', 'link_remove_person', 'held_release', 'sort_stop', 'account_disconnect'];
+export const CHANGES = ['matter_edit', 'matter_set_state', 'link_move_message', 'link_accept_person', 'link_remove_person', 'held_release', 'sort_stop', 'account_disconnect', 'mail_check'];
 
 export const KIND_NAMES = { money: 'Money', do: 'Do', reply: 'Reply' };
 export const MAIN_ACTION_NAMES = { reply: 'Reply', schedule: 'Schedule', contact: 'Contact' };
@@ -615,10 +615,12 @@ async function renderBrief() {
 // its Stop.
 async function renderFreshness() {
   const box = document.querySelector('[data-freshness]');
-  const status = await call('sort_status');
+  const [status, listed] = await Promise.all([call('sort_status'), call('account_list')]);
   const whos = status.result !== 'status' ? [] : [...status.accounts.map((account) => account.last_complete_sort?.by), status.run?.by].filter((who) => typeof who === 'string');
   view.agents = await agentNamesFor(whos, view.agents, loadAgents);
+  const mailboxes = listed.result === 'listed' ? listed.accounts : null;
   box.replaceChildren(
+    ...mailLines(status, mailboxes).map((line) => el('p', { class: `fresh fresh-${line.kind}` }, el('span', { text: line.text }))),
     ...freshnessLines(status, view.agents).map((line) => {
       const row = el('p', { class: `fresh fresh-${line.kind}` }, el('span', { text: line.text }));
       if (line.kind === 'counts') {
@@ -1084,9 +1086,100 @@ export const RETURN_PATH = '/connect/google';
 
 const ACCOUNT_STATES = { connected: 'Connected', 'needs-sign-in': 'Needs sign-in', disconnected: 'Disconnected' };
 
+// What the last try of a mail check found for one mailbox, in the screen's
+// words. The names are those of the entries `mail_check` answers with.
+export const MAIL_TRIES = {
+  checked: 'checked',
+  needs_sign_in: 'Google rejected its sign-in',
+  setup_refused: 'Google refused its Google set-up',
+  unreadable: "this install's key cannot open its sign-in",
+  not_reachable: 'Gmail could not be reached',
+  refused_address: 'Gmail answered with an address elsewhere, which was not followed',
+  rate_limited: 'Gmail asked for a wait',
+  domain_policy: "the mailbox's organisation does not let Diligent reach Gmail",
+  already_checking: 'another check of it was under way',
+  later: 'it was left for the next check',
+  disconnected: 'it is disconnected',
+};
+
+// What to do about each of them. The advice is the screen's.
+export const MAIL_ADVICE = {
+  needs_sign_in: 'Sign it in again.',
+  setup_refused: 'Check the client ID and client secret in your Google set-up, then sign it in again.',
+  unreadable: 'Sign it in again. A key that was changed or lost means every mailbox signs in again.',
+  not_reachable: 'The next check tries again.',
+  refused_address: 'The next check tries again.',
+  rate_limited: 'The next check tries again.',
+  domain_policy: "Ask the organisation's administrator to let Diligent read its mail, or connect another mailbox.",
+  already_checking: 'Wait a few minutes, then check again.',
+};
+
+// What the last try says, when it did not finish a check: what it found, and
+// when. Null when the last try finished, or is older than the last complete check.
+function unfinishedTry(check) {
+  const attempt = check?.last_mail_attempt ?? null;
+  if (attempt === null || (attempt.result === 'checked' && attempt.complete)) {
+    return null;
+  }
+  const last = check.last_mail_check;
+  if (last !== null && last.at >= attempt.at) {
+    return null;
+  }
+  const words = attempt.result === 'checked' ? 'checked in part, with more to come' : (MAIL_TRIES[attempt.result] ?? 'it ended in a way this screen does not know');
+  return { result: attempt.result, text: `last try ${whenName(attempt.at)}: ${words}` };
+}
+
+function checkedWords(check) {
+  const last = check?.last_mail_check ?? null;
+  return last === null ? 'mail not checked yet' : `mail last checked ${whenName(last.at)}`;
+}
+
+// The lines at the top of the Brief about mail: when each mailbox's mail was
+// last checked to the end, and the last try beside it when that try did not
+// finish. `mailboxes` are the accounts `account_list` gave, or null when they
+// could not be loaded; a disconnected mailbox has no line.
+export function mailLines(status, mailboxes) {
+  if (status.result !== 'status') {
+    return [];
+  }
+  const checks = new Map(status.accounts.map((account) => [account.account, account]));
+  const shown =
+    mailboxes === null
+      ? status.accounts.filter((account) => account.last_mail_check !== null || account.last_mail_attempt !== null).map((account) => ({ id: account.account, label: account.account }))
+      : mailboxes.filter((mailbox) => mailbox.state !== 'disconnected');
+  return shown.map((mailbox) => {
+    const check = checks.get(mailbox.id);
+    const tried = unfinishedTry(check);
+    const words = [checkedWords(check), tried?.text].filter(Boolean).join('; ');
+    const text = shown.length === 1 ? words : `${mailbox.label}: ${words}`;
+    return { kind: tried === null ? 'mail' : 'mail-try', text: text.charAt(0).toUpperCase() + text.slice(1) };
+  });
+}
+
+// What the notice says after Check now: how many new messages were noticed,
+// and what was found for each mailbox that was not checked to the end, with
+// the advice for it. `labels` names each mailbox by its ID.
+export function mailCheckNotice(answer, labels) {
+  if (answer.result !== 'checked') {
+    return [answer.description, ADVICE[answer.result]].filter(Boolean).join(' ');
+  }
+  const noticed = answer.entries.reduce((sum, entry) => sum + entry.noticed, 0);
+  const parts = [answer.entries.length === 0 ? 'No mailbox is connected.' : `Mail checked. New messages: ${noticed}.`];
+  for (const entry of answer.entries) {
+    if (entry.result === 'checked' && entry.complete) {
+      continue;
+    }
+    const name = labels.get(entry.account) ?? entry.account;
+    const words = entry.result === 'checked' ? 'checked in part, with more to come on the next check' : (MAIL_TRIES[entry.result] ?? entry.result);
+    const wait = entry.result === 'rate_limited' && entry.wait_seconds !== null ? ` It asked for ${entry.wait_seconds} seconds.` : '';
+    parts.push(`${name}: ${words}.${wait}`, MAIL_ADVICE[entry.result] ?? '');
+  }
+  return parts.filter(Boolean).join(' ');
+}
+
 // What one mailbox's line says, and which controls it has: Disconnect while
 // it holds a sign-in, and Sign in again when it has no working one.
-export function accountLine(account) {
+export function accountLine(account, check) {
   const controls =
     {
       connected: ['disconnect'],
@@ -1098,6 +1191,13 @@ export function accountLine(account) {
     address: account.address,
     state: ACCOUNT_STATES[account.state] ?? 'In a state this screen does not know',
     since: whenName(account.state_at),
+    // When its mail was last checked, and the last try when it did not finish,
+    // with the advice for it. A disconnected mailbox is not checked.
+    checked: account.state === 'disconnected' ? null : checkedWords(check).replace(/^m/, 'M'),
+    tried: account.state === 'disconnected' ? null : (() => {
+      const tried = unfinishedTry(check);
+      return tried === null ? null : [`${tried.text.charAt(0).toUpperCase()}${tried.text.slice(1)}.`, MAIL_ADVICE[tried.result] ?? ''].filter(Boolean).join(' ');
+    })(),
     controls,
   };
 }
@@ -1149,7 +1249,7 @@ async function renderAccounts(params) {
   returned.hidden = returned.textContent === '';
   const state = document.querySelector('[data-accounts-state]');
   const list = document.querySelector('[data-accounts]');
-  const listed = await call('account_list');
+  const [listed, status] = await Promise.all([call('account_list'), call('sort_status')]);
   if (listed.result === 'not_signed_in') {
     location.hash = '#/settings?signin=1';
     return;
@@ -1162,9 +1262,24 @@ async function renderAccounts(params) {
   }
   state.textContent = listed.accounts.length === 0 ? 'No mailbox is connected yet.' : '';
   state.hidden = state.textContent === '';
+  const checks = new Map(status.result === 'status' ? status.accounts.map((account) => [account.account, account]) : []);
+  const labels = new Map(listed.accounts.map((account) => [account.id, account.label]));
+  // One Check now, for every mailbox, when there is one to check.
+  const checkNow = document.querySelector('[data-check-now]');
+  checkNow.hidden = !listed.accounts.some((account) => account.state !== 'disconnected');
+  checkNow.onclick = async () => {
+    checkNow.disabled = true;
+    try {
+      const answer = await change('mail_check', {});
+      await rerender();
+      showNotice(mailCheckNotice(answer, labels));
+    } finally {
+      checkNow.disabled = false;
+    }
+  };
   list.replaceChildren(
     ...listed.accounts.map((account) => {
-      const line = accountLine(account);
+      const line = accountLine(account, checks.get(account.id));
       const output = el('output');
       const buttons = line.controls.map((control) =>
         control === 'disconnect'
@@ -1186,6 +1301,8 @@ async function renderAccounts(params) {
         el('p', { class: 'account-title', text: line.title }),
         el('p', { class: 'account-address', text: line.address }),
         el('p', { class: 'meta', text: `${line.state} since ${line.since}` }),
+        line.checked === null ? null : el('p', { class: 'meta', 'data-mail-checked': '', text: line.checked }),
+        line.tried === null ? null : el('p', { class: 'account-try', 'data-mail-try': '', text: line.tried }),
         el('div', { class: 'account-actions' }, ...buttons),
         output,
       );

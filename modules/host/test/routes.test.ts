@@ -77,11 +77,12 @@ test('every answer is a named result with a description, and is never stored by 
   assert.ok((response.headers.get('content-type') ?? '').startsWith('application/json'));
 });
 
-test('the database is the only thing the program is bound to, besides its two secrets', async () => {
+test('the database is the only thing the program is bound to, besides its two secrets, and the schedule wakes it every five minutes', async () => {
   // Read from the settings file as written. Comments are whole lines there.
   const text = await readFile(path.join(REPOSITORY, 'wrangler.jsonc'), 'utf8');
   const settings = JSON.parse(text.split('\n').filter((line) => !line.trim().startsWith('//')).join('\n')) as Record<string, unknown>;
-  assert.deepEqual(Object.keys(settings).sort(), ['$schema', 'assets', 'compatibility_date', 'd1_databases', 'main', 'name', 'observability', 'secrets', 'send_metrics']);
+  assert.deepEqual(Object.keys(settings).sort(), ['$schema', 'assets', 'compatibility_date', 'd1_databases', 'main', 'name', 'observability', 'secrets', 'send_metrics', 'triggers']);
+  assert.deepEqual(settings.triggers, { crons: ['*/5 * * * *'] });
   // On Cloudflare no invocation log keeps a request's address.
   assert.deepEqual(settings.observability, { logs: { enabled: true, invocation_logs: false } });
   assert.deepEqual(settings.d1_databases, [{ binding: 'DB', database_name: 'diligent' }]);

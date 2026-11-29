@@ -38,6 +38,31 @@ export const sourcesTables: Tables = {
     ) STRICT`,
     'CREATE INDEX sources_waiting ON sources_messages (happened_at, id) WHERE outcome IS NULL',
     "CREATE INDEX sources_held ON sources_messages (outcome_at, id) WHERE outcome = 'held'",
+    // The mail check of each account: its bookmark, the pass under way, its
+    // last complete check, its last attempt and its claim. See mail-check.ts.
+    `CREATE TABLE sources_mail_checks (
+      account TEXT PRIMARY KEY CHECK (length(account) BETWEEN 1 AND 64),
+      bookmark TEXT CHECK (bookmark IS NULL OR (length(bookmark) BETWEEN 1 AND 30 AND bookmark NOT GLOB '*[^0-9]*')),
+      pass TEXT CHECK (pass IN ('look_back', 'history')),
+      pass_after TEXT,
+      pass_end TEXT CHECK (pass_end IS NULL OR (length(pass_end) BETWEEN 1 AND 30 AND pass_end NOT GLOB '*[^0-9]*')),
+      page TEXT CHECK (page IS NULL OR (length(page) BETWEEN 1 AND 512 AND instr(page, ' ') = 0)),
+      skipped TEXT NOT NULL DEFAULT '[]' CHECK (length(skipped) <= 120000 AND instr(skipped, ' ') = 0),
+      checked_at TEXT,
+      checked_by TEXT,
+      tried_at TEXT,
+      tried TEXT CHECK (tried IN ('checked', 'needs_sign_in', 'setup_refused', 'unreadable', 'not_reachable', 'refused_address', 'rate_limited', 'domain_policy', 'already_checking', 'later', 'disconnected')),
+      tried_complete INTEGER CHECK (tried_complete IN (0, 1)),
+      tried_by TEXT,
+      claim TEXT,
+      claim_until TEXT,
+      CHECK ((claim IS NULL) = (claim_until IS NULL)),
+      CHECK ((pass IS NULL) = (pass_end IS NULL)),
+      CHECK ((pass IS 'look_back') = (pass_after IS NOT NULL)),
+      CHECK (pass IS NOT NULL OR page IS NULL),
+      CHECK ((checked_at IS NULL) = (checked_by IS NULL)),
+      CHECK ((tried_at IS NULL) = (tried IS NULL) AND (tried IS NULL) = (tried_by IS NULL) AND (tried IS NULL) = (tried_complete IS NULL))
+    ) STRICT`,
   ],
 };
 
