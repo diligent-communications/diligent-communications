@@ -18,7 +18,7 @@
 // mailbox finds its Google set-up refused, and the pretend Google rejects the
 // second one's sign-in, so Mailboxes shows a mailbox that could not be
 // checked and one that needs a sign-in. With `looking-back`, mail is checked
-// once only, so a look back is still under way, and nothing is refused.
+// once only, so a look back is still under way, and nothing is sorted or refused.
 //
 // It makes a new random password each run and prints it with the address.
 // The install answers on this PC's own address only. Its database lives in
@@ -96,15 +96,19 @@ try {
   const listed = (await person.call('account_list')).accounts as Account[];
   const [work, home] = ['Work', 'Home'].map((label) => listed.find((account) => account.label === label)!);
 
-  // The mail, sorted by the pretend agent on the agent connection.
-  const connection = await agentConnection(install, String(made.token));
-  try {
-    await sortAll(newAgent(), connection);
-  } finally {
-    await connection.close();
+  // The mail, sorted by the pretend agent on the agent connection. With a
+  // look back still under way, part of a thread may not be noticed yet, so
+  // nothing is sorted and the mail waits.
+  if (!lookingBack) {
+    const connection = await agentConnection(install, String(made.token));
+    try {
+      await sortAll(newAgent(), connection);
+    } finally {
+      await connection.close();
+    }
+    // One more mail arrives at the work mailbox after the sort, and waits.
+    await loadMails(database, [{ ...LATER.landed, account: work!.id }]);
   }
-  // One more mail arrives at the work mailbox after the sort, and waits.
-  await loadMails(database, [{ ...LATER.landed, account: work!.id }]);
 
   // Then a check of the work mailbox finds its Google set-up refused, and the
   // pretend Google rejects the home one's sign-in when it is renewed.
