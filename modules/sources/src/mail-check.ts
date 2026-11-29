@@ -193,8 +193,10 @@ function counting(store: Store): { store: Store; queries(): number; add(more: nu
   };
 }
 
-// Checks one account with at most these requests and queries, as `by`.
-async function checkOne(plain: Store, connections: Connections, account: string, share: { requests: number; queries: number }, by: Who, lookBackDays: number): Promise<Entry> {
+// Checks one account with at most these requests and queries, as `by`. With
+// `lookingBack`, it is checked only while its look back is still under way
+// when its claim is taken, and null says it was not: it had no turn.
+async function checkOne(plain: Store, connections: Connections, account: string, share: { requests: number; queries: number }, by: Who, lookBackDays: number, lookingBack = false): Promise<Entry | null> {
   const counter = counting(plain);
   const store = counter.store;
   // The claim: one statement, before any request. It takes the account only
@@ -204,14 +206,31 @@ async function checkOne(plain: Store, connections: Connections, account: string,
   // stands whatever the check then records, nothing included.
   const claim = newMessageId();
   const claimedAt = Date.now();
-  const [row] = await store.landOne<CheckRow>({
-    sql: `INSERT INTO sources_mail_checks (account, claim, claim_until, turn_at) VALUES (?, ?, ${CLAIM_RUNS_OUT}, ?)
-      ON CONFLICT (account) DO UPDATE SET claim = excluded.claim, claim_until = excluded.claim_until, turn_at = excluded.turn_at
-      WHERE sources_mail_checks.claim IS NULL OR sources_mail_checks.claim_until <= ${DATABASE_NOW}
-      RETURNING ${COLUMNS}`,
-    values: [account, claim, new Date(claimedAt).toISOString()],
-  });
+  // Off the interval, the look back being under way is part of the claim's
+  // own statement, so a look back that ended after the mailbox was chosen,
+  // as when the person's check finished it, takes no claim and sends nothing.
+  const [row] = await store.landOne<CheckRow>(
+    lookingBack
+      ? {
+          sql: `UPDATE sources_mail_checks SET claim = ?, claim_until = ${CLAIM_RUNS_OUT}, turn_at = ?
+            WHERE account = ? AND look_after IS NOT NULL AND (claim IS NULL OR claim_until <= ${DATABASE_NOW})
+            RETURNING ${COLUMNS}`,
+          values: [claim, new Date(claimedAt).toISOString(), account],
+        }
+      : {
+          sql: `INSERT INTO sources_mail_checks (account, claim, claim_until, turn_at) VALUES (?, ?, ${CLAIM_RUNS_OUT}, ?)
+            ON CONFLICT (account) DO UPDATE SET claim = excluded.claim, claim_until = excluded.claim_until, turn_at = excluded.turn_at
+            WHERE sources_mail_checks.claim IS NULL OR sources_mail_checks.claim_until <= ${DATABASE_NOW}
+            RETURNING ${COLUMNS}`,
+          values: [account, claim, new Date(claimedAt).toISOString()],
+        },
+  );
   if (row === undefined) {
+    if (lookingBack) {
+      // Not taken: another check holds it, or the look back has ended.
+      const [now] = await store.rows<{ looking: number }>('SELECT look_after IS NOT NULL AS looking FROM sources_mail_checks WHERE account = ?', account);
+      return now?.looking === 1 ? entry(account, 'already_checking') : null;
+    }
     return entry(account, 'already_checking');
   }
   const progress: Progress = {
@@ -720,7 +739,12 @@ export async function checkMail(plain: Store, connections: Connections, options:
       const share = { requests: Math.floor(REQUESTS_AT_MOST / turns.length), queries: Math.floor(queries / turns.length) };
       for (const account of turns) {
         try {
-          entries.set(account.id, await checkOne(plain, connections, account.id, share, options.by, lookBackDays));
+          const checked = await checkOne(plain, connections, account.id, share, options.by, lookBackDays, options.lookingBack === true);
+          if (checked === null) {
+            accounts = accounts.filter((one) => one.id !== account.id);
+          } else {
+            entries.set(account.id, checked);
+          }
         } catch {
           // A failure before anything could be recorded: not checked this time.
           entries.set(account.id, entry(account.id, 'later'));

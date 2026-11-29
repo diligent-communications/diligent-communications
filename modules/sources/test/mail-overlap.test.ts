@@ -294,6 +294,45 @@ test('the schedule checks a mailbox whose look back is under way on every wake, 
   }
 });
 
+test('off the interval, a mailbox is claimed only while its look back is still under way: one the person\'s check finished after it was chosen is not checked', async () => {
+  const shared = it;
+  it = await mailSetUp();
+  try {
+    // An empty mailbox: its look back ends at its second check.
+    const account = await it.connect(newSub());
+    await it.run(you, 'mail_check', { account });
+    const rowOf = async () => (await it.database.prepare('SELECT look_before, tried_by, tried_at, turn_at, claim FROM sources_mail_checks WHERE account = ?').bind(account).all<Record<string, unknown>>()).results[0]!;
+    assert.notEqual((await rowOf()).look_before, null);
+    // The schedule chooses it as looking back; then, before it takes its
+    // claim, the person's check finishes the look back.
+    let finished: { sent: number; row: Record<string, unknown> } | null = null;
+    const racing: typeof it.store = {
+      async rows(sql, ...values) {
+        const found = await it.store.rows(sql, ...values);
+        if (finished === null && sql.includes('AS looking FROM sources_mail_checks')) {
+          const [mine] = (await it.run(you, 'mail_check', { account })).entries as { result: string }[];
+          assert.equal(mine!.result, 'checked');
+          finished = { sent: it.sent(), row: await rowOf() };
+          assert.equal(finished.row.look_before, null, 'the look back ended');
+        }
+        return found as never;
+      },
+      land: (writes) => it.store.land(writes),
+      landOne: (write) => it.store.landOne(write),
+    };
+    const scheduled = await scheduledMailCheck(racing, it.connections, new Date('2026-11-29T10:05:00.000Z'));
+    assert.notEqual(finished, null, 'the person\'s check ran between the choice and the claim');
+    // The schedule took no claim and no turn, sent nothing, renewed no
+    // sign-in, and recorded nothing: it answers that nothing was looking back.
+    assert.equal(scheduled, null);
+    assert.equal(it.sent(), finished!.sent);
+    assert.deepEqual(await rowOf(), finished!.row);
+  } finally {
+    await it.close();
+    it = shared;
+  }
+});
+
 test('only the host\'s scheduled handler calls the schedule\'s mail check', async () => {
   const calling: string[] = [];
   for (const folder of ['modules', 'contracts']) {
