@@ -106,3 +106,57 @@ test('two changes of one setting sent at once: one changes it, and the other fin
     await fresh.close();
   }
 });
+
+test('two changes of different settings at once each answer the settings as they landed, and both are kept', async () => {
+  const fresh = await startInstall();
+  try {
+    const mine = await openStore((await fresh.database()) as unknown as D1Database, PART_TABLES);
+    const work = partsWork(mine, openAccess({ store: mine, setupCode: madeUp('setup-code') }), noReaderYet);
+    // The first change, of the handover level, is held just before it lands
+    // while a change of the look back lands.
+    const held = (writes: number) => {
+      let arrive!: () => void;
+      let release!: () => void;
+      const reached = new Promise<void>((resolve) => (arrive = resolve));
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let waiting = true;
+      const store: Store = {
+        rows: (sql, ...values) => mine.rows(sql, ...values),
+        landOne: (write) => mine.landOne(write),
+        async land(landing: readonly Write[]) {
+          if (waiting && landing.length >= writes) {
+            waiting = false;
+            arrive();
+            await gate;
+          }
+          return mine.land(landing);
+        },
+      };
+      return { store, reached, release: () => release() };
+    };
+    const first = held(1);
+    const changing = openDoor({ store: first.store, work }).run(you, 'settings_set', { request_id: crypto.randomUUID(), handover_level: 'reference' });
+    await first.reached;
+    const other = await openDoor({ store: mine, work }).run(you, 'settings_set', { request_id: crypto.randomUUID(), mail_look_back_days: 30 });
+    assert.deepEqual(other.answer.settings, { handover_level: 'full', mail_look_back_days: 30, mail_check_minutes: 15 });
+    first.release();
+    // The held one ran again on the settings as they then were, so what it
+    // says is true when it landed.
+    const answer = (await changing).answer;
+    assert.equal(answer.result, 'changed');
+    assert.deepEqual(answer.settings, { handover_level: 'reference', mail_look_back_days: 30, mail_check_minutes: 15 });
+    assert.equal(answer.description, 'The settings are now: handover_level is reference, mail_look_back_days is 30, mail_check_minutes is 15.');
+    assert.deepEqual(await settingsOf(mine), { handover_level: 'reference', mail_look_back_days: 30, mail_check_minutes: 15 });
+    // An answer that the settings already were is true when it is given too.
+    const second = held(1);
+    const already = openDoor({ store: second.store, work }).run(you, 'settings_set', { request_id: crypto.randomUUID(), handover_level: 'reference' });
+    await second.reached;
+    assert.equal((await openDoor({ store: mine, work }).run(you, 'settings_set', { request_id: crypto.randomUUID(), mail_check_minutes: 5 })).answer.result, 'changed');
+    second.release();
+    const said = (await already).answer;
+    assert.equal(said.result, 'already_so');
+    assert.deepEqual(said.settings, { handover_level: 'reference', mail_look_back_days: 30, mail_check_minutes: 5 });
+  } finally {
+    await fresh.close();
+  }
+});
