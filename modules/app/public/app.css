@@ -728,16 +728,6 @@ body:has(> .status-bar:not([hidden])) > .notice {
   }
 }
 
-@media (min-width: 1000px) {
-  .status-bar {
-    left: var(--sidebar-width);
-  }
-
-  .status-detail {
-    margin-left: calc(var(--sidebar-width) + var(--base-size-8));
-  }
-}
-
 /* The held list. */
 
 .held-list {
