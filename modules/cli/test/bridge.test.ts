@@ -12,7 +12,7 @@ import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotoc
 import { ANY_OPERATION_RESULTS, isAnswer } from '../../../contracts/operation.ts';
 import type { Answer } from '../../../contracts/operation.ts';
 import type { Agent } from '../../../contracts/agent.ts';
-import { REPOSITORY, newFolder } from '../../host/test/helpers/local-install.ts';
+import { REPOSITORY, newFolder, sendHere } from '../../host/test/helpers/local-install.ts';
 import { toolList } from '../../mcp/src/tools.ts';
 import { findOperation, operationList } from '../../operations/src/list.ts';
 import { newAgent, sortAll } from '../../sorting/test/helpers/pretend-agent.ts';
@@ -55,7 +55,8 @@ function watched(home: string, answer: string): { said: string[]; printed: strin
     say: (text) => void said.push(text),
     fetch: (async (url: string, init: RequestInit) => {
       sent.push({ url, headers: { ...(init.headers as Record<string, string>) } });
-      return fetch(url, init);
+      // Sent with redirects not followed, as every request a test sends is.
+      return sendHere(url, init);
     }) as typeof fetch,
   });
   return { said, printed, sent, asked, run: (args) => run(surroundings(args)) };
