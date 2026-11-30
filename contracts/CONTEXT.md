@@ -73,6 +73,28 @@ The limits on the summary and the quote are the target map's proposals. The othe
 - `from`: where it came from, the `kind` (`mail`, `text` or `call`) of the matter's newest message in force and this install's ID for that message's `account`, never a mail address. Empty when the matter has no message in force.
 - `person`: who it is with, the matter's first person in force, an accepted one before a proposed one: the person's `id` and `name` (at most 100 characters), the link's `state` (`active` or `proposed`), and `more`, how many other people are in force on the matter. Empty when there is none. It is never a sender's name.
 
+### View
+
+`view.ts`. A saved layout of the Brief's grid, under a name the person gave.
+
+- `id`, which never changes, `version`, a whole number from 1 that goes up with every change to the view, and `name`, 1 to 60 characters on one line, with no space at either end.
+- `layout`: `columns`, `sort` and `group`, and nothing else. `columns` lists columns in their order, each once, each with its `key` and, when given, its `width` (a whole number of pixels from 40 to 1,200), `hidden` (only ever true) and `pin` (`left` or `right`). `sort` holds at most one sort, its `key` and `dir` (`asc` or `desc`). `group` is a key, or empty for no grouping.
+- A key is one of the grid's own columns, in lowercase letters, or `f-` and the 16-digit ID of one of the person's [fields](#field). So a layout holds no word of a matter or a message, no row, no filter words and nothing about the install. Which keys a stored view may hold is said by [brief](../modules/brief/CONTEXT.md).
+- Written as JSON, a layout is at most 4,000 characters.
+
+The limits here, with how many views there may be, were chosen while building and are proposals. They are one constant in `view.ts`.
+
+### Field
+
+`field.ts`. One of the person's own fields on matters.
+
+- `id`, which never changes, `version`, which goes up with every change to the field, and `name`, 1 to 40 characters on one line.
+- `type`: `text`, `number`, `date` or `choice`. `choices`: for a choice field, 1 to 20 choices, each an `id` (`c` and a number) and a `name` of 1 to 40 characters, no two alike in A to Z case; any other field has none.
+- `archived`: true once the person removed it. A field is never deleted.
+- A value of a field, as `isFieldValue` checks it, is text of 1 to 200 characters on one line, a number of at most 13 digits with at most 4 after the point, a real date written `YYYY-MM-DD`, or the ID of one of the field's choices. An empty value is no value and is never kept.
+
+The limits here, with how many fields there may be, were chosen while building and are proposals. They are one constant in `field.ts`.
+
 ### Person
 
 `person.ts`. As much of a person as a matter needs: `id`, `name` (at most 100 characters) and `confirmed`, `yes` or `no`. The person's page and ways to reach them are added in a later piece.
