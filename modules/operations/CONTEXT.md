@@ -52,7 +52,7 @@ The operations list is `src/list.ts`. Each part describes its own operations, an
 
    Four things land by themselves, apart from the rest of a call, and each stands when the call then fails. [access](../access/CONTEXT.md) counts a password try before it checks the password, as its contract says under "Wrong passwords". [sorting](../sorting/CONTEXT.md) closes a sort run that has gone quiet before the work of the call that found it, as step 9 of its contract says. [connections](../connections/CONTEXT.md) marks an account `needs-sign-in` when Google rejects its sign-in, as step 7 of its contract says. [sources](../sources/CONTEXT.md) claims an account before a mail check asks Gmail anything, and lands each account's check by itself when it stops, as steps 4 and 10 of its slice 4b say; the operation's own landing is then its activity line, and `mail_check` keeps no answer. [Rule 11](../../map/target.md#rules-every-part-keeps) names all four.
 
-`calls` takes the caller and what [access](../access/CONTEXT.md) notes of it being seen, and gives the calls of one request: each is a `run`, and only the first carries that note, so a request's calls note the caller seen once, however many it makes.
+What [access](../access/CONTEXT.md) notes of the caller being seen, handed to `run`, lands with the call's first landing, or by itself after the call when it made none, whatever the call answers: a name that is no operation, a refusal and a failure included. `calls` takes the caller and that note, and gives the calls of one request: each is a `run`, and the note lands once, with the request's first landing that lands, or by itself after the first call that made none, whether the calls run one after another or at the same time.
 
 What is recorded, one [activity line](../../contracts/CONTEXT.md#activity-line) each:
 
@@ -85,7 +85,7 @@ A read is an operation whose caller asks for no change: the door keeps no answer
 | Every answer is a named result with a description that says what was found, never what to do ([rule 9](../../map/target.md#rules-every-part-keeps)) | `test/door.test.ts`: "an answer that is not one of the named results", "a refusal says what was found" |
 | The change and its record land together ([rule 11](../../map/target.md#rules-every-part-keeps)) | `test/door.test.ts`: "the door writes the record in the same landing as the change" |
 | Several refused calls land together, one line for each that would change something | `test/door.test.ts`: "a switched-off agent is refused several calls in one landing" |
-| One request's calls note the caller seen once, with the first call's landing | `test/door.test.ts`: "one request's calls note that the caller was seen once" |
+| One request's calls note the caller seen once, whatever its first call is: a read, a name that is no operation, a refused change, a switched-off agent's call or a call that fails, one after another or at the same time; one call on its own notes it with a name that is no operation | `test/door.test.ts`: "one request's calls note that the caller was seen once" |
 | Every listed operation has its work, and no work is unlisted | `test/door.test.ts`: "the door opens only when" |
 | The levels and named results are the ones the operations table gives | `test/door.test.ts`: "the levels, request IDs and named results" |
 

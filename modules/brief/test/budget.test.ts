@@ -94,10 +94,14 @@ test("no cell of a read of the Brief holds more than one matter's values: the la
   const listed = await it.onScreen.call('brief_list');
   const ids = (listed.groups as { matters: Matter[] }[]).flatMap((group) => group.matters.map((matter) => matter.id));
   assert.ok(ids.length >= 5);
-  // Every field the limits allow in use, each holding its longest value on every matter shown.
-  const inUse = ((await it.onScreen.call('field_list')).fields as Field[]).filter((field) => !field.archived).length;
+  // Every field the limits allow in use, each a text field holding its
+  // longest value on every matter shown: a field already in use is removed
+  // first, so all of them can.
+  for (const field of ((await it.onScreen.call('field_list')).fields as Field[]).filter((one) => !one.archived)) {
+    assert.equal((await it.onScreen.call('field_change', { field: field.id, version: field.version, archived: true })).result, 'changed');
+  }
   const fields: Field[] = [];
-  for (let n = inUse; n < FIELD_LIMITS.live; n += 1) {
+  for (let n = 0; n < FIELD_LIMITS.live; n += 1) {
     fields.push((await it.onScreen.call('field_add', { name: `Long ${n}`, type: 'text' })).field as Field);
   }
   const longest = (count: number): Promise<number> => {
@@ -121,7 +125,9 @@ test("no cell of a read of the Brief holds more than one matter's values: the la
         },
       };
       const answer = (await briefWork(measured).brief_list!({ caller: { kind: 'you', session: 'ab12' }, input: {}, now: new Date() })).answer;
-      assert.ok(Object.keys(answer.values as object).length >= count);
+      // The matters filled each hold every field's longest value.
+      const values = answer.values as Record<string, Record<string, string>>;
+      assert.deepEqual(ids.slice(0, count).map((matter) => Object.values(values[matter] ?? {}).filter((value) => value.length === FIELD_LIMITS.value).length), ids.slice(0, count).map(() => FIELD_LIMITS.live));
       return largest;
     })();
   };

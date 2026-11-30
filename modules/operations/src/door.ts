@@ -21,11 +21,13 @@ export type Ran = { answer: Answer; session?: Outcome['session'] };
 
 export type Door = {
   // `seen` are access's own writes that note the caller was seen. They land
-  // with the call's other writes.
+  // with the call's first landing, or by themselves when the call makes none,
+  // whatever it answers: an unknown name, a refusal and a failure included.
   run(caller: Caller, name: string, input: unknown, seen?: readonly Write[]): Promise<Ran>;
   // The calls one request carries, as one function: each runs as `run` does,
-  // and what access noted of the caller being seen lands with the first only,
-  // so a batch of reads costs one write for it, not one for each call.
+  // and what access noted of the caller being seen lands once, with the
+  // request's first landing, so a batch of reads costs one write for it, not
+  // one for each call.
   calls(caller: Caller, seen?: readonly Write[]): (name: string, input: unknown) => Promise<Ran>;
   // Refuses, in one landing, every call a switched-off agent made in one
   // request, and returns the one answer they all get. Each call that names an
@@ -63,8 +65,49 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
     return [activityWrite({ at: at.toISOString(), who, operation: operation.name, on: on ?? null, result })];
   }
 
-  async function refuse(operation: Operation, who: Who | null, at: Date, answer: Answer, seen: readonly Write[]): Promise<Ran> {
-    await store.land([...record(operation, who, at, answer.result), ...seen]);
+  // A request's landings. What access noted of the caller being seen goes
+  // with the first landing that starts, and comes back for the next if that
+  // one does not land, so it lands once, even while the request's calls run
+  // at the same time. `after` lands it by itself when no landing of a call
+  // has, so no answer, failure or early return of a call can leave it out.
+  type Landing = (writes: readonly Write[]) => Promise<'landed' | 'clash'>;
+  function noting(seen: readonly Write[]): { land: Landing; after(): Promise<void> } {
+    let unseen = seen;
+    const land: Landing = async (writes) => {
+      const taken = unseen;
+      unseen = [];
+      let landed: 'landed' | 'clash' = 'clash';
+      try {
+        landed = await store.land([...writes, ...taken]);
+        return landed;
+      } finally {
+        if (landed !== 'landed') {
+          unseen = [...taken, ...unseen];
+        }
+      }
+    };
+    return {
+      land,
+      async after() {
+        if (unseen.length > 0) {
+          await land([]);
+        }
+      },
+    };
+  }
+
+  // Runs one call with the request's landings, and lands the note of the
+  // caller being seen after it if the call did not.
+  async function within(notes: ReturnType<typeof noting>, caller: Caller, name: string, input: unknown): Promise<Ran> {
+    try {
+      return await attempt(notes.land, caller, name, input);
+    } finally {
+      await notes.after();
+    }
+  }
+
+  async function refuse(land: Landing, operation: Operation, who: Who | null, at: Date, answer: Answer): Promise<Ran> {
+    await land(record(operation, who, at, answer.result));
     return { answer };
   }
 
@@ -74,12 +117,12 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
 
   const door: Door = {
     calls(caller, seen = []) {
-      let unseen = seen;
-      return (name, input) => {
-        const once = unseen;
-        unseen = [];
-        return door.run(caller, name, input, once);
-      };
+      const notes = noting(seen);
+      return (name, input) => within(notes, caller, name, input);
+    },
+
+    run(caller, name, input, seen = []) {
+      return within(noting(seen), caller, name, input);
     },
 
     async refuseSwitchedOff(caller, names, seen = []) {
@@ -96,84 +139,85 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
       await store.land([...activityWrites(lines), ...seen]);
       return answer;
     },
-
-    async run(caller, name, input, seen = []) {
-      const operation = operations.get(name);
-      if (operation === undefined) {
-        return { answer: refusal('invalid_input', 'There is no operation with that name.') };
-      }
-      const at = now();
-      const who = whoOf(caller);
-      const level = levelOf(caller);
-
-      if (caller.kind === 'agent' && !caller.on) {
-        return refuse(operation, who, at, switchedOff(caller.name), seen);
-      }
-      if (operation.level === 'none') {
-        if (caller.kind === 'agent') {
-          return refuse(operation, who, at, refusal('not_allowed', `\`${name}\` is the person's.`), seen);
-        }
-      } else if (level === null) {
-        return { answer: refusal('not_signed_in', `\`${name}\` needs a sign-in.`) };
-      } else if (!levelReaches(level, operation.level)) {
-        return refuse(operation, who, at, refusal('not_allowed', `\`${name}\` needs the level ${operation.level}.`), seen);
-      }
-
-      const check = checkInput(operation, input);
-      if (!check.ok) {
-        return refuse(operation, who, at, refusal('invalid_input', `For \`${name}\`, ${check.about}.`), seen);
-      }
-      const requestId = operation.request_id ? String(check.input[REQUEST_ID_FIELD]) : null;
-      const fingerprint = requestId === null ? null : await fingerprintOf(name, who, check.input);
-
-      // A clash means another request landed first. The second pass then finds
-      // what that request left, such as its kept answer.
-      for (let pass = 0; pass < 2; pass += 1) {
-        if (requestId !== null && fingerprint !== null) {
-          const kept = await store.rows<{ fingerprint: string; answer: string }>(
-            'SELECT fingerprint, answer FROM operations_requests WHERE request_id = ?',
-            requestId,
-          );
-          if (kept[0] !== undefined) {
-            if (kept[0].fingerprint !== fingerprint) {
-              return refuse(operation, who, at, refusal('request_id_reused'), seen);
-            }
-            // The repeat: the same answer. The change is not made again and no
-            // line is written for it. That the caller was seen is still noted.
-            await store.land(seen);
-            return { answer: JSON.parse(kept[0].answer) as Answer };
-          }
-        }
-
-        const outcome = await work[name]!({ caller, input: check.input, now: at });
-        const { answer } = outcome;
-        if (!Object.hasOwn(operation.results, answer.result) && !Object.hasOwn(ANY_OPERATION_RESULTS, answer.result)) {
-          throw new Error(`${name} answered ${answer.result}, which is not one of its named results.`);
-        }
-        const writes: Write[] = [
-          ...(outcome.writes ?? []),
-          ...record(operation, outcome.as ?? who, at, answer.result, outcome.on),
-          ...seen,
-        ];
-        if (requestId !== null && fingerprint !== null) {
-          const kept: Answer = { ...answer };
-          for (const field of operation.shown_once ?? []) {
-            delete kept[field];
-          }
-          writes.push({
-            sql: 'INSERT INTO operations_requests (request_id, fingerprint, answer, kept_at) VALUES (?, ?, ?, ?)',
-            values: [requestId, fingerprint, JSON.stringify(kept), at.toISOString()],
-          });
-        }
-        if ((await store.land(writes)) === 'landed') {
-          return outcome.session === undefined ? { answer } : { answer, session: outcome.session };
-        }
-      }
-      // Two clashes in a row: nothing of the call landed. It is a refused
-      // attempt like any other, so it leaves its line.
-      return refuse(operation, who, at, refusal('unavailable'), seen);
-    },
   };
+
+  // One call, every landing of it through `land`.
+  async function attempt(land: Landing, caller: Caller, name: string, input: unknown): Promise<Ran> {
+    const operation = operations.get(name);
+    if (operation === undefined) {
+      return { answer: refusal('invalid_input', 'There is no operation with that name.') };
+    }
+    const at = now();
+    const who = whoOf(caller);
+    const level = levelOf(caller);
+
+    if (caller.kind === 'agent' && !caller.on) {
+      return refuse(land, operation, who, at, switchedOff(caller.name));
+    }
+    if (operation.level === 'none') {
+      if (caller.kind === 'agent') {
+        return refuse(land, operation, who, at, refusal('not_allowed', `\`${name}\` is the person's.`));
+      }
+    } else if (level === null) {
+      return { answer: refusal('not_signed_in', `\`${name}\` needs a sign-in.`) };
+    } else if (!levelReaches(level, operation.level)) {
+      return refuse(land, operation, who, at, refusal('not_allowed', `\`${name}\` needs the level ${operation.level}.`));
+    }
+
+    const check = checkInput(operation, input);
+    if (!check.ok) {
+      return refuse(land, operation, who, at, refusal('invalid_input', `For \`${name}\`, ${check.about}.`));
+    }
+    const requestId = operation.request_id ? String(check.input[REQUEST_ID_FIELD]) : null;
+    const fingerprint = requestId === null ? null : await fingerprintOf(name, who, check.input);
+
+    // A clash means another request landed first. The second pass then finds
+    // what that request left, such as its kept answer.
+    for (let pass = 0; pass < 2; pass += 1) {
+      if (requestId !== null && fingerprint !== null) {
+        const kept = await store.rows<{ fingerprint: string; answer: string }>(
+          'SELECT fingerprint, answer FROM operations_requests WHERE request_id = ?',
+          requestId,
+        );
+        if (kept[0] !== undefined) {
+          if (kept[0].fingerprint !== fingerprint) {
+            return refuse(land, operation, who, at, refusal('request_id_reused'));
+          }
+          // The repeat: the same answer. The change is not made again and no
+          // line is written for it. That the caller was seen is still noted,
+          // after it, as after any call.
+          return { answer: JSON.parse(kept[0].answer) as Answer };
+        }
+      }
+
+      const outcome = await work[name]!({ caller, input: check.input, now: at });
+      const { answer } = outcome;
+      if (!Object.hasOwn(operation.results, answer.result) && !Object.hasOwn(ANY_OPERATION_RESULTS, answer.result)) {
+        throw new Error(`${name} answered ${answer.result}, which is not one of its named results.`);
+      }
+      const writes: Write[] = [
+        ...(outcome.writes ?? []),
+        ...record(operation, outcome.as ?? who, at, answer.result, outcome.on),
+      ];
+      if (requestId !== null && fingerprint !== null) {
+        const kept: Answer = { ...answer };
+        for (const field of operation.shown_once ?? []) {
+          delete kept[field];
+        }
+        writes.push({
+          sql: 'INSERT INTO operations_requests (request_id, fingerprint, answer, kept_at) VALUES (?, ?, ?, ?)',
+          values: [requestId, fingerprint, JSON.stringify(kept), at.toISOString()],
+        });
+      }
+      if ((await land(writes)) === 'landed') {
+        return outcome.session === undefined ? { answer } : { answer, session: outcome.session };
+      }
+    }
+    // Two clashes in a row: nothing of the call landed. It is a refused
+    // attempt like any other, so it leaves its line.
+    return refuse(land, operation, who, at, refusal('unavailable'));
+  }
+
   return door;
 }
 

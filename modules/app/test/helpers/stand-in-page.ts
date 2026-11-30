@@ -95,8 +95,16 @@ export class PageNode {
   }
 
   // What a control holds: what was typed into it, or else what it was made
-  // with. A list of choices holds its chosen option.
+  // with. A list of choices holds its chosen option. A date control holds a
+  // date only as a browser's does, a real day from the year 1, and is empty
+  // given anything else.
   get value(): string {
+    if (this.tag === 'input' && this.attributes.get('type') === 'date') {
+      const held = this.#value ?? this.attributes.get('value') ?? '';
+      const day = new Date(`${held}T00:00:00Z`);
+      const real = /^\d{4}-\d{2}-\d{2}$/.test(held) && !held.startsWith('0000-') && !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === held;
+      return real ? held : '';
+    }
     if (this.#value !== undefined) {
       return this.#value;
     }

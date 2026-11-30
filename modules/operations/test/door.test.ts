@@ -5,14 +5,19 @@ import { test } from 'node:test';
 import { ANY_OPERATION_RESULTS, isOperation } from '../../../contracts/operation.ts';
 import type { Work, Write } from '../../../contracts/operation.ts';
 import type { Caller } from '../../../contracts/who.ts';
+import { activityWrite } from '../../store/src/activity.ts';
 import type { Store } from '../../store/src/store.ts';
 import { openDoor } from '../src/door.ts';
 import { operationList } from '../src/list.ts';
 
 // A stand-in store that keeps what it was asked to land. The door's own rules
 // are checked here. The real database is behind the tests that start an install.
+// With `clash`, every landing that holds a write of the work's own clashes. A
+// landing of activity lines and the note that the caller was seen alone lands,
+// as in the real store, where only a write the work guarded can clash.
 function standIn(landing: 'landed' | 'clash' = 'landed'): Store & { landed: Write[][] } {
   const landed: Write[][] = [];
+  const bookkeeping = (write: Write): boolean => write.sql.startsWith('INSERT INTO activity ') || write.sql === 'UPDATE seen';
   return {
     landed,
     async rows() {
@@ -23,7 +28,7 @@ function standIn(landing: 'landed' | 'clash' = 'landed'): Store & { landed: Writ
       if (writes.length > 0) {
         landed.push([...writes]);
       }
-      return landing;
+      return landing === 'clash' && !writes.every(bookkeeping) ? 'clash' : 'landed';
     },
     async landOne() {
       return [];
@@ -394,13 +399,53 @@ test("outside the door, a landing is made in four places: access counts a passwo
   ]);
 });
 
-test("one request's calls note that the caller was seen once, with the first call's landing, however many calls it makes", async () => {
-  const store = standIn();
-  const door = openDoor({ store, work: workFor() });
+test("one request's calls note that the caller was seen once, with the request's first landing, whatever its first call is", async () => {
   const seen = [{ sql: 'UPDATE seen', values: [] }];
-  const call = door.calls(you, seen);
-  for (let one = 0; one < 3; one += 1) {
-    assert.equal((await call('whoami', {})).answer.result, 'you');
+  const reader: Caller = { kind: 'agent', id: 'abc', name: 'reader', level: 'read', on: true };
+  const off: Caller = { ...reader, on: false };
+  const at = new Date('2026-01-02T03:04:05.006Z');
+  const line = (who: string, result: string): Write => activityWrite({ at: at.toISOString(), who: who as never, operation: 'agent_set', on: null, result });
+  const failing = workFor({
+    whoami: async () => {
+      throw new Error('The work failed.');
+    },
+  });
+  const change = (id: string): [string, Record<string, unknown>] => ['agent_set', { request_id: id, agent: 'abc', on: true }];
+  const read: [string, Record<string, unknown>] = ['agent_list', {}];
+  const batches: { first: string; caller: Caller; work?: Record<string, Work>; calls: [string, Record<string, unknown>][]; landed: Write[][] }[] = [
+    { first: 'a read', caller: you, calls: [read, read, read], landed: [seen] },
+    { first: 'a name that is no operation', caller: reader, calls: [['no_such_operation', {}], read, read], landed: [seen] },
+    { first: 'a refused change', caller: reader, calls: [change('request-0001'), read, read], landed: [[line('agent:abc', 'not_allowed'), ...seen]] },
+    // A switched-off agent is refused each call, each change with its line.
+    { first: 'a call from a switched-off agent', caller: off, calls: [change('request-0001'), read, change('request-0002')], landed: [[line('agent:abc', 'switched_off'), ...seen], [line('agent:abc', 'switched_off')]] },
+    { first: 'a call whose work fails', caller: you, work: failing, calls: [['whoami', {}], read, read], landed: [seen] },
+  ];
+  // Each batch made one call after another, and all at the same time, as the
+  // agent connection may run them.
+  for (const batch of batches) {
+    for (const together of [false, true]) {
+      const store = standIn();
+      const call = openDoor({ store, now: () => at, work: batch.work ?? workFor() }).calls(batch.caller, seen);
+      const made = (name: string, input: Record<string, unknown>): Promise<unknown> => call(name, input).catch((failure: Error) => assert.equal(failure.message, 'The work failed.', batch.first));
+      if (together) {
+        await Promise.all(batch.calls.map(([name, input]) => made(name, input)));
+      } else {
+        for (const [name, input] of batch.calls) {
+          await made(name, input);
+        }
+      }
+      // At the same time, which call lands first is not fixed, so only how
+      // often the note landed is.
+      const noted = store.landed.flat().filter((write) => write.sql === 'UPDATE seen').length;
+      assert.equal(noted, 1, `${batch.first}, ${together ? 'at the same time' : 'one after another'}`);
+      if (!together) {
+        assert.deepEqual(store.landed, batch.landed, batch.first);
+      }
+    }
   }
+  // One call on its own, as the operation address makes, notes the caller seen
+  // even when its name is no operation.
+  const store = standIn();
+  assert.equal((await openDoor({ store, work: workFor() }).run(reader, 'no_such_operation', {}, seen)).answer.result, 'invalid_input');
   assert.deepEqual(store.landed, [seen]);
 });

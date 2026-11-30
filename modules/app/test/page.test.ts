@@ -244,6 +244,31 @@ test('the wait for a held answer has a deadline: when no such call is answered, 
   assert.equal(((await it.onScreen.call('matter_get', { matter })).matter as Matter).notes, `${now.notes} Once more.`.trim());
 });
 
+test('a due date in the year 0, which a matter has always taken and a date control cannot hold, survives a save of another field and a Save of Due untouched', async () => {
+  const database = await it.install.database();
+  const before = (await current()).due;
+  await database.prepare("UPDATE brief_matters SET due = '0000-06-01' WHERE id = ?").bind(matter).run();
+  try {
+    let drawn = drawings();
+    page.go(`#/matter/${matter}?due=year-0`);
+    drawn = await drawnAfter(drawn);
+    // Another field is saved: the due date is left as it is.
+    await row('Notes').row.querySelector('button[aria-label="Edit notes"]')!.fire('click');
+    row('Notes').control!.value = 'A note beside a due date in the year 0.';
+    await row('Notes').row.querySelector('form')!.fire('submit');
+    drawn = await drawnAfter(drawn);
+    assert.equal((await current()).due, '0000-06-01');
+    // Due is opened and saved as it is: its control holds the date as written.
+    await row('Due').row.querySelector('button[aria-label="Edit due"]')!.fire('click');
+    assert.equal(row('Due').control!.value, '0000-06-01');
+    await row('Due').row.querySelector('form')!.fire('submit');
+    await drawnAfter(drawn);
+    assert.equal((await current()).due, '0000-06-01');
+  } finally {
+    await database.prepare('UPDATE brief_matters SET due = ? WHERE id = ?').bind(before, matter).run();
+  }
+});
+
 // The stand-in page has no grid component, as a browser has none when its
 // script is missing: the Brief is drawn as it is when the grid cannot start.
 test('the grid cannot start: with no grid component, the Brief says so, and lists each matter in its kind with its link and Done', async () => {

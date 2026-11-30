@@ -2039,7 +2039,7 @@ async function renderMatter(id, params, box, state, token) {
     version: matter.version,
     shown: matter.due === null ? '' : dayName(matter.due),
     empty: 'No due date',
-    control: () => el('input', { type: 'date', value: matter.due ?? '' }),
+    control: () => dateControl(matter.due ?? ''),
     save: (value, sent) => save('due', value, sent),
   });
   const notes = editable({
@@ -2188,6 +2188,15 @@ async function renderMatter(id, params, box, state, token) {
   if (params.get('at') === 'messages') {
     document.getElementById('messages').scrollIntoView();
   }
+}
+
+// A control for a date, holding `value`. A browser's date control holds a day
+// from the year 1 only, and is empty given any other, so a due date a matter
+// has always taken that it cannot hold, one in the year 0, is held as written
+// in a text control instead: a Save never sends it away empty.
+function dateControl(value) {
+  const day = el('input', { type: 'date', value });
+  return day.value === value ? day : el('input', { type: 'text', value, maxlength: 10, autocomplete: 'off' });
 }
 
 // The control for a value of one of the person's fields: words, a number, a

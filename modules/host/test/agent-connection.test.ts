@@ -21,6 +21,7 @@ import { agentClient, isNewerForm, newerCall, screen } from './helpers/ways.ts';
 import type { Form } from './helpers/ways.ts';
 
 let install: Install;
+let person: ReturnType<typeof screen>;
 let working: { id: string; token: string };
 let refused: { id: string; token: string };
 
@@ -107,7 +108,7 @@ function callOfSize(bytes: number): string {
 
 before(async () => {
   install = await startInstall();
-  const person = screen(install);
+  person = screen(install);
   assert.equal((await person.call('password_set', { code: install.setupCode, password: madeUp('password') })).result, 'set');
   const make = async (name: string): Promise<{ id: string; token: string }> => {
     const created = await person.call('agent_create', { name, level: 'prepare' });
@@ -336,4 +337,35 @@ test('a body is read up to the limit and no further, whatever length it declares
   assert.equal(await readBody(long, 10), null);
   assert.equal(long.pulled(), 3);
   assert.equal(long.stopped(), true);
+});
+
+test('an agent is noted as seen by a request that calls a tool, whatever its first call: one that names no operation, one refused, or one from a switched-off agent; on the agent connection and on the operation address', async () => {
+  const database = await install.database();
+  const lastUsed = async (id: string): Promise<string | null> =>
+    (await database.prepare('SELECT last_used_at FROM access_agents WHERE id = ?').bind(id).all<{ last_used_at: string | null }>()).results[0]!.last_used_at;
+  const unknown = (): Record<string, unknown> => ({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name: 'no_such_operation', arguments: {} } });
+  const operation = async (token: string, name: string, input: Record<string, unknown>): Promise<unknown> =>
+    (await install.fetch(`/api/${name}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(input) })).text();
+  const requests: { first: string; on: boolean; send: (token: string) => Promise<unknown> }[] = [
+    { first: 'a name that is no operation, on the agent connection', on: true, send: (token) => send(token, { body: text([unknown(), read()]) }) },
+    { first: 'a refused change, on the agent connection', on: true, send: (token) => send(token, { body: text([call('agent_set'), read()]) }) },
+    { first: 'any call from a switched-off agent, on the agent connection', on: false, send: (token) => send(token, { body: text([call('agent_set'), read()]) }) },
+    { first: 'a name that is no operation, on the operation address', on: true, send: (token) => operation(token, 'no_such_operation', {}) },
+    { first: 'a refused change, on the operation address', on: true, send: (token) => operation(token, 'agent_set', { request_id: crypto.randomUUID(), agent: 'abc', on: true }) },
+    { first: 'a call from a switched-off agent, on the operation address', on: false, send: (token) => operation(token, 'whoami', {}) },
+  ];
+  for (const request of requests) {
+    const created = await person.call('agent_create', { name: `seen-${crypto.randomUUID().slice(0, 8)}`, level: 'prepare' });
+    const agent = { id: (created.agent as Agent).id, token: String(created.token) };
+    if (!request.on) {
+      assert.equal((await person.call('agent_set', { agent: agent.id, on: false })).result, 'changed');
+    }
+    // Never seen, and then seen long ago: each time the request notes it.
+    assert.equal(await lastUsed(agent.id), null, request.first);
+    await request.send(agent.token);
+    assert.notEqual(await lastUsed(agent.id), null, `never seen: ${request.first}`);
+    await database.prepare("UPDATE access_agents SET last_used_at = '2020-01-01T00:00:00.000Z' WHERE id = ?").bind(agent.id).run();
+    await request.send(agent.token);
+    assert.ok(String(await lastUsed(agent.id)) > '2020-01-01T00:00:00.000Z', `seen long ago: ${request.first}`);
+  }
 });

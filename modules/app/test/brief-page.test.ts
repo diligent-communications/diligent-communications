@@ -1576,11 +1576,11 @@ test("a Source answer shows on the box on screen now, after the screen crosses t
       await withPage(`#/matter/${fence.matter.id}`, screen, async (page) => {
         const boxOf = (wide: boolean): PageNode => q(page, wide ? '[data-panel-matter]' : '[data-matter]');
         await page.until(() => boxOf(startWide).getAttribute('data-shows') === fence.matter.id, 'the matter');
-        let again = 0;
-        const cross = (): void => {
+        // The screen crosses the wide line, and the browser tells the page by
+        // its media queries.
+        const cross = (): Promise<void> => {
           screen.wide = !screen.wide;
-          again += 1;
-          page.go(`#/matter/${fence.matter.id}?again=${again}`);
+          return page.mediaChanged();
         };
 
         // The other box finishes drawing first, the answer last.
@@ -1589,7 +1589,7 @@ test("a Source answer shows on the box on screen now, after the screen crosses t
           const asked = page.hold('source_open');
           const pressed = boxOf(screen.wide).querySelector(`[data-message-source="${link}"] button`)!.fire('click');
           await asked.reached;
-          cross();
+          await cross();
           const now = boxOf(screen.wide);
           await page.until(() => now.getAttribute('data-shows') === fence.matter.id, 'the matter in the other box');
           asked.release();
@@ -1605,11 +1605,12 @@ test("a Source answer shows on the box on screen now, after the screen crosses t
           const pressed = boxOf(screen.wide).querySelector(`[data-message-source="${link}"] button`)!.fire('click');
           await asked.reached;
           const redraw = page.hold('matter_get');
-          cross();
+          const crossed = cross();
           await redraw.reached;
           asked.release();
           await pressed;
           redraw.release();
+          await crossed;
           const now = boxOf(screen.wide);
           await page.until(() => now.getAttribute('data-shows') === fence.matter.id, 'the matter in the other box');
           await page.idle();
@@ -2218,8 +2219,9 @@ test("a choice keeps the field's version it was chosen against across a redraw, 
       // The choice is renamed at the command line, and then the screen
       // crosses to a phone, so the matter is drawn again on its own page.
       assert.equal((await own.atCommandLine.call('field_change', { field: stage.id, version: stage.version, choices: 'Estimate\nBooked' })).result, 'changed');
+      // Told by the media queries, as a browser tells it.
       screenNow.wide = false;
-      page.go(`#/matter/${id}?narrow=1`);
+      await page.mediaChanged();
       const box = q(page, '[data-matter]');
       const stageControl = (): PageNode | null => box.querySelector('.field-edit [aria-label="Stage"]');
       await page.until(
@@ -2285,8 +2287,9 @@ test("a conflict a save finds is kept with the choice, so it is said after the s
       const held = page.hold('matter_field_set');
       await panel.querySelector('.field-edit')!.fire('submit');
       await held.reached;
+      // Told by the media queries, as a browser tells it.
       screenNow.wide = false;
-      page.go(`#/matter/${id}?narrow=1`);
+      await page.mediaChanged();
       const box = q(page, '[data-matter]');
       await page.until(() => box.getAttribute('data-shows') === id, 'the matter on its own page');
       held.release();
