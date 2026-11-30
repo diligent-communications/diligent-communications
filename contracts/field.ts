@@ -90,7 +90,9 @@ export function isFieldValue(field: Field, value: unknown): value is string {
     case 'number':
       return typeof value === 'string' && NUMBER.test(value);
     case 'date':
-      return isDate(value);
+      // From the year 1: what a browser's date control can show. A date it
+      // cannot hold would come back from it empty and be saved as cleared.
+      return isDate(value) && !value.startsWith('0000-');
     case 'choice':
       return field.choices.some((choice) => choice.id === value);
   }

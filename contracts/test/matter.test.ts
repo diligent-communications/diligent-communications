@@ -66,9 +66,9 @@ test('a lane is a short lowercase tag, and a date is a real calendar day', () =>
     assert.equal(isLane(lane), false, String(lane));
   }
   assert.equal(isDate('2028-02-29'), true);
-  // From the year 1: a browser's date control cannot hold year 0.
+  // Any year from 0, as a matter's due date has always taken.
   assert.equal(isDate('0001-01-01'), true);
-  assert.equal(isDate('0000-12-31'), false);
+  assert.equal(isDate('0000-12-31'), true);
   for (const day of ['2027-02-29', '2026-13-01', '2026-1-01', '2026-01-01T00:00:00Z', '']) {
     assert.equal(isDate(day), false, day);
   }

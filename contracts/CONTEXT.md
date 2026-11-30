@@ -47,7 +47,7 @@ A caller kind `device` is named in the [target map](../map/target.md#the-parts) 
 - The line: `title` (1 to 200 characters), `next_action` (at most 200), `owed_by` (at most 100: `you` for the person, or the other party's name), `summary` (at most 1,200), `latest_update` (at most 600) and `timing` (at most 100). All but `title` may be empty.
 - `state`: `open`, `waiting`, `snoozed`, `done` or `dismissed`. `snoozed_until` is the UTC time a snoozed matter comes back, and is empty in every other state.
 - `main_action`: `reply`, `schedule`, `contact` or `none`.
-- `notes` (at most 2,000, may be empty) and `due` (a calendar date from the year 1, `YYYY-MM-DD`, or empty) are the person's only.
+- `notes` (at most 2,000, may be empty) and `due` (a calendar date, `YYYY-MM-DD`, or empty) are the person's only.
 - `set_by_you`: the fields the person has edited, each once, from `title`, `notes`, `due`, `kind` and `lane`.
 
 The limits on the summary and the quote are the target map's proposals. The others were chosen while building and are proposals too. Each is one constant, in `matter.ts` or `link.ts`.

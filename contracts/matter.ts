@@ -39,15 +39,14 @@ export function isLane(value: unknown): value is string {
   return typeof value === 'string' && LANE.test(value);
 }
 
-// A real calendar date, written YYYY-MM-DD, from the year 1: what a browser's
-// date control can show. Year 0 is a date the control cannot hold, so it
-// would come back empty and be saved as cleared.
+// A real calendar date, written YYYY-MM-DD. A matter's due date has always
+// taken any year from 0, so a due date stored before stays a matter's.
 export function isDate(value: unknown): value is string {
   if (typeof value !== 'string' || !DATE.test(value)) {
     return false;
   }
   const day = new Date(`${value}T00:00:00Z`);
-  return !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === value && day.getUTCFullYear() >= 1;
+  return !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === value;
 }
 
 // One matter: one line on the Brief, however many messages are behind it.
