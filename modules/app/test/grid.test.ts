@@ -556,8 +556,10 @@ test('the check for inline style and handlers reads each start tag whole, past a
 });
 
 // The rules of a stylesheet, each with the media query it sits in ('' for
-// none) and its declarations. Only plain rules and @media blocks are read. A
-// block or a comment left open fails at once, never reading past the end.
+// none) and its declarations. Only plain rules, @media blocks and @supports
+// blocks are read; a rule in an @supports block has the condition after its
+// media query. A block or a comment left open fails at once, never reading
+// past the end.
 function cssRules(text: string): { media: string; selectors: string[]; declarations: Map<string, string> }[] {
   const rules: { media: string; selectors: string[]; declarations: Map<string, string> }[] = [];
   const walk = (body: string, media: string): void => {
@@ -580,8 +582,10 @@ function cssRules(text: string): { media: string; selectors: string[]; declarati
       const inner = body.slice(open + 1, end - 1);
       if (head.startsWith('@media')) {
         walk(inner, head.slice('@media'.length).trim());
+      } else if (head.startsWith('@supports')) {
+        walk(inner, `${media} ${head}`.trim());
       } else {
-        assert.ok(!head.startsWith('@'), `the stylesheet has only plain rules and @media blocks: ${head}`);
+        assert.ok(!head.startsWith('@'), `the stylesheet has only plain rules, @media and @supports blocks: ${head}`);
         const declarations = new Map(
           inner
             .split(';')
@@ -602,15 +606,16 @@ function cssRules(text: string): { media: string; selectors: string[]; declarati
   return rules;
 }
 
-test('the stylesheet reader fails at once on a block or a comment left open, and reads rules in @media', () => {
+test('the stylesheet reader fails at once on a block or a comment left open, and reads rules in @media and @supports', () => {
   assert.throws(() => cssRules('a { color: red;'), /left open: a \{/);
   assert.throws(() => cssRules('@media (max-width: 600px) { a { color: red; }'), /left open/);
   assert.throws(() => cssRules('a { color: red; } /* never closed'), /comment .* left open/);
   assert.deepEqual(
-    cssRules('/* a note */ a, b { min-height: 1px; } @media (x) { c { width: 2px; } }').map((rule) => [rule.media, rule.selectors, [...rule.declarations]]),
+    cssRules('/* a note */ a, b { min-height: 1px; } @media (x) { c { width: 2px; } @supports (y: z) { d { height: 3px; } } }').map((rule) => [rule.media, rule.selectors, [...rule.declarations]]),
     [
       ['', ['a', 'b'], [['min-height', '1px']]],
       ['(x)', ['c'], [['width', '2px']]],
+      ['(x) @supports (y: z)', ['d'], [['height', '3px']]],
     ],
   );
 });
@@ -671,6 +676,65 @@ test("the grid's own controls take a thumb's tap of at least 44 by 44 px: Group,
   const tabulator = await readFile(path.join(publicFolder, 'grid', 'tabulator.min.js'), 'utf8');
   assert.ok(tabulator.includes('registerTableOption("groupToggleElement","arrow")'));
   assert.ok(tabulator.includes('this.arrowElement=document.createElement("div"),this.arrowElement.classList.add("tabulator-group-toggle"),this.arrowElement.appendChild(e)'));
+});
+
+test("the page's own controls take a thumb's tap 44 px tall: buttons, the navigation, each control of a row, a closed row, the parts of Settings, the walk's steps and the status bar's items; only a mouse on a screen wider than 600 px makes them smaller", () => {
+  const MOUSE = '(min-width: 601px) and (pointer: fine)';
+  const FULL = 'var(--base-size-44)';
+  const rules = cssRules(css);
+  const controls = [
+    '.button',
+    '.nav-link',
+    '.row-control input',
+    '.row-control select',
+    '.agents select',
+    'details.op > summary',
+    '.part-link',
+    '.walk-nav a',
+    '.status-item',
+    '.status-item a',
+    '.fresh-link',
+    'details.setup-again summary',
+    'form.setup-again input',
+  ];
+  for (const control of controls) {
+    // On every screen a rule makes it 44 px tall.
+    const everywhere = rules.filter((rule) => rule.media === '' && rule.selectors.includes(control)).map((rule) => rule.declarations.get('min-height')).filter((value) => value !== undefined);
+    assert.deepEqual(everywhere, [FULL], `${control} is 44 px tall`);
+  }
+  // A button is as wide as it is tall, and an icon's button is square.
+  assert.equal(rules.find((rule) => rule.media === '' && rule.selectors.includes('.button'))!.declarations.get('min-width'), FULL);
+  assert.equal(rules.find((rule) => rule.media === '' && rule.selectors.includes('.button-icon'))!.declarations.get('width'), FULL);
+  // No rule makes one of them shorter or narrower but for a mouse on a
+  // screen wider than 600 px.
+  for (const rule of rules) {
+    if (rule.media === MOUSE || !rule.selectors.some((selector) => controls.includes(selector) || selector === '.button-icon')) {
+      continue;
+    }
+    for (const name of ['min-height', 'height', 'min-width']) {
+      const value = rule.declarations.get(name);
+      assert.ok(value === undefined || value === FULL, `${rule.selectors.join(', ')} sets ${name}: ${value} for a thumb`);
+    }
+  }
+  // The bar at the foot of the window is 44 px tall to a thumb too, and the
+  // page keeps that room at its foot while the bar is shown.
+  assert.equal(rules.find((rule) => rule.media === '' && rule.selectors.includes('.status-bar'))!.declarations.get('min-height'), FULL);
+  const room = rules.find((rule) => rule.media === '' && rule.selectors.includes('body:has(> .status-bar:not([hidden])) main'));
+  assert.ok(room?.declarations.get('padding-bottom')?.includes(FULL), 'the page keeps room for the bar');
+});
+
+test('"more" is a menu under the button that opened it only with a mouse on a screen wider than 600 px, in a browser that can anchor it; otherwise it is the sheet', () => {
+  const ANCHORED = '(min-width: 601px) and (pointer: fine) @supports (anchor-name: --more)';
+  const rules = cssRules(css);
+  const anchor = rules.find((rule) => rule.selectors.includes('[data-more-anchor="on"]'));
+  assert.equal(anchor?.media, ANCHORED);
+  assert.equal(anchor?.declarations.get('anchor-name'), '--more');
+  const menu = rules.filter((rule) => rule.selectors.includes('#more'));
+  assert.deepEqual(menu.map((rule) => rule.media), [ANCHORED], 'no other rule moves the sheet');
+  assert.deepEqual(['position-anchor', 'top', 'right'].map((name) => menu[0]!.declarations.get(name)), ['--more', 'anchor(bottom)', 'anchor(right)']);
+  // The sheet's own rule, for every other screen, is the one it always had.
+  const sheet = rules.find((rule) => rule.media === '' && rule.selectors.includes('.sheet'))!;
+  assert.equal(sheet.declarations.get('margin'), 'auto auto 0');
 });
 
 // ---------------------------------------------------------------------------

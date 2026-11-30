@@ -11,6 +11,8 @@ import type { Install } from '../../host/test/helpers/local-install.ts';
 import { PASSWORD_LENGTH } from '../../access/src/limits.ts';
 import { operationList } from '../../operations/src/list.ts';
 
+type StatusItem = { key: string; name: string; short: string; attention: boolean; lines: { kind: string; text: string; heldText?: string; run?: string }[] };
+
 type ScreenScript = {
   OPERATION_PATH: string;
   ADVICE: Record<string, string>;
@@ -41,7 +43,10 @@ type ScreenScript = {
   RETURN_PATH: string;
   RETURNED_LINES: Record<string, string>;
   accountLine(account: Record<string, unknown>, check?: Record<string, unknown>): { title: string; address: string; state: string; since: string; checked: string | null; tried: string | null; controls: string[] };
-  mailLines(status: Record<string, unknown>, mailboxes: Record<string, unknown>[] | null): { kind: string; text: string }[];
+  mailLines(status: Record<string, unknown>, mailboxes: Record<string, unknown>[] | null): { kind: string; text: string; id: string; label: string; short: string }[];
+  statusItems(status: Record<string, unknown>, mailboxes: Record<string, unknown>[] | null, agents: Map<string, string> | null, labels?: Map<string, string>): StatusItem[];
+  statusTitle(item: StatusItem): string;
+  settingWords(answer: Record<string, unknown>): Record<string, string> | null;
   mailCheckNotice(answer: Record<string, unknown>, labels: Map<string, string>): string;
   MAIL_TRIES: Record<string, string>;
   MAIL_ADVICE: Record<string, string>;
@@ -605,6 +610,82 @@ test('the freshness lines say how fresh each account is, count to sort and held 
   for (const result of ['unavailable', 'not_allowed']) {
     assert.deepEqual(script.freshnessLines({ result }, agents), [{ kind: 'unknown', text: 'How fresh the Brief is could not be loaded.' }]);
   }
+});
+
+test('the status bar has an item for each mailbox and one for sorting, each with a short word, in the attention colour when it needs the person, and its lines in full', () => {
+  const agents = new Map([['agent:a1', 'sorter']]);
+  const at = '2026-12-02T14:10:00.000Z';
+  const later = '2026-12-02T14:40:00.000Z';
+  const sorted = { at, by: 'agent:a1', run: 'r1' };
+  const finished = { at, ended: 'finished', complete: true, by: 'agent:a1', run: 'r1' };
+  const work = { id: 'a1', label: 'Work', address: 'office@harbour-joinery.example', state: 'connected', state_at: at };
+  const home = { ...work, id: 'a2', label: 'Home', address: 'robin@mailbox.example' };
+  const account = (id: string, over: Record<string, unknown> = {}) => ({ account: id, waiting: 0, held: 0, last_complete_sort: sorted, last_attempt: finished, last_mail_check: { at, by: 'you' }, last_mail_attempt: null, ...over });
+  const status = (accounts: unknown[], run: unknown = null) => ({ result: 'status', accounts, run });
+  const labels = new Map([['a1', 'Work'], ['a2', 'Home']]);
+  const shape = (items: StatusItem[]) => items.map((item) => [item.key, item.name, item.attention]);
+
+  // Two mailboxes and sorting, each an item. A mailbox whose last try did not
+  // finish needs the person; one still looking back does not.
+  const refused = { at: later, result: 'setup_refused', complete: false, by: 'diligent' };
+  const looking = { reached: '2026-11-30T14:10:00.000Z', reaches: '2026-11-02T14:10:00.000Z' };
+  const two = script.statusItems(status([account('a1', { waiting: 1, last_mail_attempt: refused }), account('a2', { look_back: looking })]), [work, home], agents, labels);
+  assert.deepEqual(shape(two), [['mail:a1', 'Work', true], ['mail:a2', 'Home', false], ['sorting', 'Sorting', false]]);
+  assert.deepEqual(two.map((item) => item.short), ['last try did not finish', 'still looking back', 'to sort 1 · held 0']);
+  // On hover each item says its lines in full: a mailbox its mail line, and
+  // sorting its freshness lines, the held count beside the count to sort.
+  assert.match(script.statusTitle(two[0]!), /^Work: mail last checked .+; last try .+: Google refused its Google set-up$/);
+  assert.match(script.statusTitle(two[1]!), /^Home: mail last checked .+; still looking back, so far to .+$/);
+  assert.match(script.statusTitle(two[2]!), /^Last complete sort .+ \(Agent sorter\)\nTo sort 1: Work 1 · Held 0$/);
+  assert.deepEqual(two[2]!.lines.map((line) => line.kind), ['sorted', 'counts']);
+
+  // Checked to the end, and never checked: what the short word says.
+  const plain = script.statusItems(status([account('a1'), account('a2', { last_mail_check: null })]), [work, home], agents, labels);
+  assert.match(plain[0]!.short, /^checked .+/);
+  assert.equal(plain[1]!.short, 'not checked yet');
+  assert.deepEqual(shape(plain).map(([, , attention]) => attention), [false, false, false]);
+
+  // A held message, a sort that left mail to sort, and a status that could
+  // not be loaded each put sorting in the attention colour.
+  const held = script.statusItems(status([account('a1', { held: 2 })]), [work], agents, labels).at(-1)!;
+  assert.deepEqual([held.attention, held.short], [true, 'to sort 0 · held 2']);
+  const left = script.statusItems(status([account('a1', { waiting: 3, last_attempt: { ...finished, ended: 'stopped', complete: false } })]), [work], agents, labels).at(-1)!;
+  assert.equal(left.attention, true);
+  assert.ok(left.lines.some((line) => line.kind === 'attempt'));
+  const unknown = script.statusItems({ result: 'unavailable' }, [work], agents, labels);
+  assert.deepEqual(shape(unknown), [['sorting', 'Sorting', true]]);
+  assert.equal(unknown[0]!.short, 'not known');
+  // A running sort is said in the short word, and its line keeps its run for Stop.
+  const running = script.statusItems(status([account('a1', { waiting: 1 })], { id: 'r3', by: 'agent:a1', started_at: at }), [work], agents, labels).at(-1)!;
+  assert.equal(running.short, 'to sort 1 · held 0 · a sort is running');
+  assert.equal(running.lines.at(-1)!.run, 'r3');
+
+  // No mailbox connected, none or only disconnected ones: the bar starts with
+  // an item that says so and needs the person. Mailboxes that could not be
+  // loaded say nothing of the kind.
+  for (const mailboxes of [[], [{ ...work, state: 'disconnected' }]]) {
+    const none = script.statusItems(status([]), mailboxes, agents, labels);
+    assert.deepEqual(shape(none), [['setup', 'No mailbox is connected yet.', true], ['sorting', 'Sorting', false]]);
+  }
+  assert.deepEqual(shape(script.statusItems(status([account('a1')]), null, agents, labels)).map(([key]) => key), ['mail:a1', 'sorting']);
+});
+
+test('each setting says what it is now in words, and that it could not be loaded when the settings could not be', () => {
+  const words = script.settingWords({ result: 'settings', settings: { handover_level: 'full', mail_check_minutes: 15, lanes: ['work', 'home-jobs'], mail_look_back_days: 14 } });
+  assert.deepEqual(words, { handover_level: 'full: the words of each message', mail_check_minutes: 'every 15 minutes', lanes: 'Work, Home jobs', mail_look_back_days: '14 days' });
+  assert.deepEqual(script.settingWords({ result: 'settings', settings: { handover_level: 'reference', mail_check_minutes: 60, lanes: [], mail_look_back_days: 1 } }), {
+    handover_level: 'reference: only its IDs',
+    mail_check_minutes: 'every hour',
+    lanes: 'none picked',
+    mail_look_back_days: '1 day',
+  });
+  for (const result of ['unavailable', 'not_allowed', 'session_ended']) {
+    assert.equal(script.settingWords({ result }), null);
+  }
+  // Each setting the page shows beside its control is one these words name,
+  // and each sits in the form that changes that setting.
+  const shown = Array.from(page.matchAll(/<form class="row" data-operation="settings_set"[^>]*>([\s\S]*?)<\/form>/g), ([, body]) => [/data-setting-now="([a-z_]+)"/.exec(body!)?.[1], /<(?:input|select) [^>]*name="([a-z_]+)"/.exec(body!)?.[1]]);
+  assert.deepEqual(shown.filter(([now]) => now !== undefined), Object.keys(words!).map((name) => [name, name]));
 });
 
 test('Stop names the run its line showed, so a stale Stop can never stop a later run', async () => {

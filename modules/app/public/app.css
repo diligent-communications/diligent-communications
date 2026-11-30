@@ -28,10 +28,12 @@
   --base-text-weight-normal: 400;
   --base-text-weight-medium: 500;
   --base-text-weight-semibold: 600;
+  --borderRadius-small: 0.1875rem;
   --borderRadius-medium: 0.375rem;
   --borderRadius-large: 0.75rem;
   --borderRadius-full: 624.9375rem;
   --borderWidth-thin: 0.0625rem;
+  --control-small-size: 1.75rem;
   --control-medium-size: 2rem;
   --breakpoint-medium: 48rem;
   --fontStack-system: "Mona Sans VF", -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans Backtick Fix", "Noto Sans", Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
@@ -44,8 +46,10 @@
   --fgColor-attention: #9a6700;
   --fgColor-done: #8250df;
   --fgColor-success: #1a7f37;
+  --fgColor-danger: #d1242f;
   --bgColor-default: #ffffff;
   --bgColor-muted: #f6f8fa;
+  --bgColor-inset: #f6f8fa;
   --bgColor-accent-emphasis: #0969da;
   --bgColor-accent-muted: #ddf4ff;
   --bgColor-attention-muted: #fff8c5;
@@ -59,6 +63,8 @@
   --control-bgColor-rest: #f6f8fa;
   --control-bgColor-hover: #eff2f5;
   --control-bgColor-active: #e6eaef;
+  --control-transparent-bgColor-hover: #818b981a;
+  --control-transparent-bgColor-selected: #818b9826;
   --overlay-backdrop-bgColor: #c8d1da66;
   --shadow-floating-small: 0 0 0 1px #d1d9e040, 0 6px 12px -3px #25292e0a, 0 6px 18px 0 #25292e1f;
   --shadow-floating-large: 0 0 0 1px #d1d9e000, 0 40px 80px 0 #25292e3d;
@@ -73,8 +79,10 @@
     --fgColor-attention: #d29922;
     --fgColor-done: #ab7df8;
     --fgColor-success: #3fb950;
+    --fgColor-danger: #f85149;
     --bgColor-default: #0d1117;
     --bgColor-muted: #151b23;
+    --bgColor-inset: #010409;
     --bgColor-accent-emphasis: #1f6feb;
     --bgColor-accent-muted: #388bfd1a;
     --bgColor-attention-muted: #bb800926;
@@ -88,6 +96,8 @@
     --control-bgColor-rest: #212830;
     --control-bgColor-hover: #262c36;
     --control-bgColor-active: #2a313c;
+    --control-transparent-bgColor-hover: #656c7633;
+    --control-transparent-bgColor-selected: #656c7640;
     --overlay-backdrop-bgColor: #21283066;
     --shadow-floating-small: 0 0 0 1px #3d444d, 0 6px 12px -3px #01040966, 0 6px 18px 0 #01040966;
     --shadow-floating-large: 0 0 0 1px #3d444d, 0 24px 48px 0 #010409;
@@ -99,7 +109,7 @@ body {
   background: var(--bgColor-default);
   color: var(--fgColor-default);
   font-family: var(--fontStack-system);
-  font-size: var(--base-text-size-md);
+  font-size: var(--base-text-size-sm);
   line-height: var(--base-text-lineHeight-normal);
   -webkit-text-size-adjust: 100%;
 }
@@ -124,13 +134,14 @@ main {
 }
 
 h1 {
-  font-size: var(--base-text-size-lg);
+  margin: 0;
+  font-size: var(--base-text-size-md);
   font-weight: var(--base-text-weight-semibold);
   line-height: var(--base-text-lineHeight-tight);
 }
 
 h2 {
-  font-size: var(--base-text-size-md);
+  font-size: var(--base-text-size-sm);
   font-weight: var(--base-text-weight-semibold);
   margin: var(--base-size-24) 0 var(--base-size-8);
 }
@@ -139,6 +150,12 @@ h3 {
   font-size: var(--base-text-size-sm);
   font-weight: var(--base-text-weight-semibold);
   margin: 0 0 var(--base-size-8);
+}
+
+code,
+pre {
+  font-family: var(--fontStack-monospace);
+  font-size: var(--base-text-size-xs);
 }
 
 .muted {
@@ -151,8 +168,33 @@ h3 {
   flex: none;
 }
 
-/* The navigation: a bar at the top, and a column down the left on a wide
-   screen. It shows only the views that exist. */
+/* Every view opens with one quiet line: its name, and what belongs beside it. */
+.view-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--base-size-4) var(--base-size-12);
+  min-height: calc(var(--base-size-44) + var(--base-size-4));
+  margin: 0 calc(var(--base-size-16) * -1) var(--base-size-8);
+  padding: var(--base-size-4) var(--base-size-16);
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
+}
+
+.view-head .back {
+  margin: 0;
+}
+
+.head-link {
+  margin-left: auto;
+}
+
+.head-link + .button {
+  margin-left: 0;
+}
+
+/* The navigation: a bar at the top, and a quiet column down the left on a
+   wide screen, as a developer tool's sidebar. It shows only the views that
+   exist, each with its icon. */
 
 .bar {
   position: sticky;
@@ -162,16 +204,32 @@ h3 {
   align-items: center;
   gap: var(--base-size-8);
   padding: 0 var(--base-size-8) 0 var(--base-size-16);
-  background: var(--bgColor-default);
-  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
+  background: var(--bgColor-inset);
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
 }
 
 .home {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--base-size-8);
   color: var(--fgColor-default);
-  font-size: var(--base-text-size-md);
+  font-size: var(--base-text-size-sm);
   font-weight: var(--base-text-weight-semibold);
   line-height: var(--base-size-44);
   text-decoration: none;
+}
+
+.home-mark {
+  display: inline-grid;
+  place-items: center;
+  width: var(--base-size-20);
+  height: var(--base-size-20);
+  border-radius: var(--borderRadius-small);
+  background: var(--fgColor-default);
+  color: var(--bgColor-default);
+  font-size: var(--base-text-size-xs);
+  font-weight: var(--base-text-weight-semibold);
+  line-height: 1;
 }
 
 .nav {
@@ -180,6 +238,7 @@ h3 {
 }
 
 .nav-link {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: var(--base-size-6);
@@ -196,28 +255,73 @@ h3 {
   font-weight: var(--base-text-weight-semibold);
 }
 
+.nav-link:hover {
+  color: var(--fgColor-default);
+}
+
+.nav-link .icon {
+  color: var(--fgColor-muted);
+}
+
+.nav-short {
+  display: none;
+}
+
 .nav-link .count:empty,
+.nav-head,
 .nav-wide {
   display: none;
 }
 
 @media (max-width: 600px) {
-  /* On a phone the four links fill the bar; "The Brief" is the way home. */
+  /* On a phone the four links fill the bar, each with its icon over a short
+     name; "The Brief" is the way home. */
   .home {
     display: none;
+  }
+
+  .bar {
+    padding: 0 var(--base-size-4);
   }
 
   .nav {
     flex: 1;
     justify-content: space-between;
-    margin-left: calc(var(--base-size-8) * -1);
+    margin-left: 0;
+  }
+
+  .nav-link {
+    flex: 1;
+    justify-content: center;
+    gap: var(--base-size-4);
+    padding: 0 var(--base-size-4);
+    font-size: var(--base-text-size-xs);
+  }
+
+  .nav-link:has(.nav-short) .nav-name {
+    display: none;
+  }
+
+  .nav-short {
+    display: inline;
+  }
+
+  .nav-link[aria-current="page"]::after {
+    content: "";
+    position: absolute;
+    right: var(--base-size-8);
+    bottom: 0;
+    left: var(--base-size-8);
+    height: var(--base-size-2);
+    border-radius: var(--borderRadius-full);
+    background: var(--borderColor-accent-emphasis);
   }
 }
 
 @media (min-width: 1000px) {
   body {
     display: grid;
-    grid-template-columns: calc(var(--base-size-32) * 6) minmax(0, 1fr);
+    grid-template-columns: calc(var(--base-size-20) * 10) minmax(0, 1fr);
     min-height: 100vh;
   }
 
@@ -226,47 +330,77 @@ h3 {
     align-items: stretch;
     gap: var(--base-size-2);
     height: 100vh;
-    padding: var(--base-size-12) var(--base-size-8);
+    padding: var(--base-size-8);
     box-sizing: border-box;
-    background: var(--bgColor-muted);
     border-bottom: 0;
     border-right: var(--borderWidth-thin) solid var(--borderColor-default);
   }
 
   .home {
-    padding: 0 var(--base-size-8) var(--base-size-8);
+    padding: 0 var(--base-size-8);
+    line-height: var(--base-size-32);
+    margin-bottom: var(--base-size-8);
   }
 
   .nav {
+    flex: 1;
     flex-direction: column;
     gap: var(--base-size-2);
     margin-left: 0;
   }
 
   .nav-link {
-    min-height: var(--base-size-32);
+    padding: 0 var(--base-size-8);
     border-radius: var(--borderRadius-medium);
+    font-size: var(--base-text-size-sm);
   }
 
   .nav-link:hover {
-    background: var(--control-bgColor-hover);
+    background: var(--control-transparent-bgColor-hover);
   }
 
   .nav-link[aria-current="page"] {
-    background: var(--control-bgColor-active);
-    box-shadow: inset calc(var(--borderWidth-thin) * 2) 0 0 var(--borderColor-accent-emphasis);
+    background: var(--control-transparent-bgColor-selected);
+  }
+
+  .nav-link[aria-current="page"]::before {
+    content: "";
+    position: absolute;
+    top: var(--base-size-6);
+    bottom: var(--base-size-6);
+    left: calc(var(--base-size-8) * -1);
+    width: var(--base-size-2);
+    border-radius: var(--borderRadius-full);
+    background: var(--borderColor-accent-emphasis);
   }
 
   .nav-link .count {
     margin-left: auto;
+    background: transparent;
+    color: var(--fgColor-muted);
+    font-weight: var(--base-text-weight-normal);
   }
 
   .nav-wide {
     display: inline-flex;
   }
+
+  .nav-head {
+    display: block;
+    margin: var(--base-size-12) 0 var(--base-size-4);
+    padding: 0 var(--base-size-8);
+    color: var(--fgColor-muted);
+    font-size: var(--base-text-size-xs);
+    font-weight: var(--base-text-weight-semibold);
+  }
+
+  .nav-foot {
+    margin-top: auto;
+  }
 }
 
-/* Buttons. Every control a thumb uses is at least 44 by 44 CSS pixels. */
+/* Buttons. Every control a thumb uses is at least 44 by 44 CSS pixels. With a
+   mouse on a screen wider than a phone's, they are Primer's small control. */
 
 .button {
   display: inline-flex;
@@ -296,6 +430,11 @@ h3 {
 
 .button:active {
   background: var(--control-bgColor-active);
+}
+
+.button:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
 
 /* The main action carries the one accent colour, quietly, so a column of
@@ -348,6 +487,24 @@ h3 {
   background: var(--bgColor-accent-muted);
 }
 
+@media (min-width: 601px) and (pointer: fine) {
+  .nav-link {
+    min-height: var(--control-small-size);
+  }
+
+  .button {
+    min-width: 0;
+    min-height: var(--control-small-size);
+    padding: 0 var(--base-size-8);
+    font-size: var(--base-text-size-xs);
+  }
+
+  .button-icon {
+    width: var(--control-small-size);
+    padding: 0;
+  }
+}
+
 :focus-visible {
   outline: calc(var(--borderWidth-thin) * 2) solid var(--borderColor-accent-emphasis);
   outline-offset: calc(var(--borderWidth-thin) * 2);
@@ -367,17 +524,118 @@ h3 {
   font-variant-numeric: tabular-nums;
 }
 
-/* The freshness lines: quiet text under the title, one line each. A line
-   that holds a control is as tall as the control. */
+/* How fresh the Brief is: a slim bar along the foot of the window, as an
+   editor's status bar, while the Brief is shown. One short item for each
+   mailbox and one for sorting; one that needs attention takes the attention
+   colour. Each item names its whole line on hover and opens it in full on a
+   tap. The bar sits under the page: the page keeps room for it at its foot,
+   so it never covers a row or a control. To a thumb each item is 44 px tall. */
 
-.freshness {
-  margin: var(--base-size-8) 0 0;
+.status-bar {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 3;
+  display: flex;
+  align-items: stretch;
+  min-height: var(--base-size-44);
+  padding: 0 var(--base-size-4) env(safe-area-inset-bottom);
+  border-top: var(--borderWidth-thin) solid var(--borderColor-default);
+  background: var(--bgColor-inset);
   color: var(--fgColor-muted);
-  font-size: var(--base-text-size-sm);
+  font-size: var(--base-text-size-xs);
 }
 
-.freshness:empty {
-  display: none;
+body:has(> .status-bar:not([hidden])) main {
+  padding-bottom: calc(var(--base-size-32) * 3 + var(--base-size-44));
+}
+
+.status-items {
+  display: flex;
+  align-items: stretch;
+  gap: var(--base-size-2);
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.status-item {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--base-size-6);
+  box-sizing: border-box;
+  min-width: var(--base-size-44);
+  min-height: var(--base-size-44);
+  padding: 0 var(--base-size-8);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--fgColor-muted);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.status-item:hover,
+.status-item[aria-expanded="true"] {
+  background: var(--control-transparent-bgColor-hover);
+  color: var(--fgColor-default);
+}
+
+.status-name {
+  font-weight: var(--base-text-weight-medium);
+}
+
+.status-short::before {
+  content: "·";
+  margin-right: var(--base-size-6);
+}
+
+.row a {
+  text-decoration: none;
+}
+
+.row a:hover {
+  text-decoration: underline;
+}
+
+.status-dot {
+  width: var(--base-size-6);
+  height: var(--base-size-6);
+  flex: none;
+  border-radius: var(--borderRadius-full);
+  background: var(--fgColor-muted);
+}
+
+.status-attention,
+.status-attention:hover {
+  color: var(--fgColor-attention);
+}
+
+.status-attention .status-dot {
+  background: var(--fgColor-attention);
+}
+
+.status-item a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--base-size-44);
+  font-weight: var(--base-text-weight-semibold);
+}
+
+/* What an item said in full, over the bar. */
+.status-detail {
+  box-sizing: border-box;
+  width: min(36rem, calc(100vw - var(--base-size-16)));
+  margin: auto auto calc(var(--base-size-44) + var(--base-size-8) + env(safe-area-inset-bottom)) var(--base-size-8);
+  padding: var(--base-size-8) var(--base-size-12);
+  border: 0;
+  border-radius: var(--borderRadius-large);
+  background: var(--bgColor-default);
+  color: var(--fgColor-default);
+  box-shadow: var(--shadow-floating-small);
+  font-size: var(--base-text-size-sm);
 }
 
 .fresh {
@@ -386,6 +644,7 @@ h3 {
   align-items: center;
   gap: 0 var(--base-size-6);
   margin: 0;
+  padding: var(--base-size-2) 0;
   font-variant-numeric: tabular-nums;
 }
 
@@ -406,6 +665,48 @@ h3 {
 .fresh-link {
   color: var(--fgColor-accent);
   font-weight: var(--base-text-weight-medium);
+}
+
+@media (min-width: 601px) and (pointer: fine) {
+  .status-bar {
+    min-height: var(--base-size-24);
+  }
+
+  body:has(> .status-bar:not([hidden])) main {
+    padding-bottom: calc(var(--base-size-32) * 3 + var(--base-size-24));
+  }
+
+  .status-item,
+  .status-item a {
+    min-height: var(--base-size-24);
+  }
+
+  .status-detail {
+    margin-bottom: calc(var(--base-size-24) + var(--base-size-6));
+  }
+
+  .fresh-link,
+  .fresh-stop {
+    min-width: 0;
+    min-height: var(--control-small-size);
+  }
+}
+
+/* On a phone a mailbox's item names it alone; its short word is on a tap. */
+@media (max-width: 600px) {
+  [data-status-item^="mail:"] .status-short {
+    display: none;
+  }
+}
+
+@media (min-width: 1000px) {
+  .status-bar {
+    left: calc(var(--base-size-20) * 10);
+  }
+
+  .status-detail {
+    margin-left: calc(var(--base-size-20) * 10 + var(--base-size-8));
+  }
 }
 
 /* The held list. */
@@ -439,40 +740,386 @@ h3 {
   margin-top: var(--base-size-8);
 }
 
-/* The first-run walk: one step to a page, and a list of what is set up. */
+/* Rows: Settings, Mailboxes and the walk are rows of a label and its
+   control, under small headings, as a developer tool's settings are. A form
+   is one row; the answer it shows is under it, the width of the row. */
 
-.walk {
-  max-width: 44rem;
+.subhead {
+  margin: var(--base-size-24) 0 0;
+  padding: 0 0 var(--base-size-6);
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
+  font-size: var(--base-text-size-sm);
+  font-weight: var(--base-text-weight-semibold);
 }
 
-.walk-count {
+.subhead-note {
+  margin: var(--base-size-6) 0 0;
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+}
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(10rem, 2fr) minmax(0, 3fr);
+  align-items: center;
+  gap: var(--base-size-4) var(--base-size-16);
+  margin: 0;
+  padding: var(--base-size-8) 0;
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
+}
+
+.row-label {
+  margin: 0;
+  font-size: var(--base-text-size-sm);
+  font-weight: var(--base-text-weight-medium);
+}
+
+.row-title {
+  display: block;
+}
+
+.row-help {
+  display: block;
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  font-weight: var(--base-text-weight-normal);
+}
+
+.row-control {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--base-size-6) var(--base-size-8);
+  min-width: 0;
+}
+
+/* A row with no label of its own, inside a closed row that opened. */
+.row > .row-control:first-child {
+  grid-column: 1 / -1;
+}
+
+.row-fields {
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.row > output {
+  grid-column: 1 / -1;
+  margin-top: 0;
+}
+
+.row-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin: var(--base-size-8) 0 0;
+}
+
+.field-pair {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--base-size-8);
   margin: 0;
   color: var(--fgColor-muted);
-  font-size: var(--text-body-size-small, 0.875rem);
+  font-size: var(--base-text-size-xs);
+}
+
+.row-control input,
+.row-control select,
+.row-control textarea {
+  box-sizing: border-box;
+  width: 15rem;
+  max-width: 100%;
+  min-height: var(--base-size-44);
+  padding: 0 var(--base-size-8);
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-medium);
+  background: var(--bgColor-default);
+  color: var(--fgColor-default);
+  font: inherit;
+  font-size: var(--base-text-size-sm);
+}
+
+.row-control textarea {
+  padding: var(--base-size-6) var(--base-size-8);
+}
+
+.row-control input.wide {
+  width: 22rem;
+}
+
+.row-control input.narrow {
+  width: 6rem;
+}
+
+.row-control code {
+  padding: var(--base-size-2) var(--base-size-6);
+  border-radius: var(--borderRadius-medium);
+  background: var(--bgColor-muted);
+  overflow-wrap: anywhere;
+}
+
+/* A form an agent mostly uses: one closed row that opens into its form. */
+details.op {
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
+}
+
+details.op > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--base-size-8);
+  min-height: var(--base-size-44);
+  cursor: pointer;
+  list-style: none;
+}
+
+details.op > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.op > summary::before {
+  content: "";
+  width: var(--base-size-6);
+  height: var(--base-size-6);
+  margin: 0 var(--base-size-4);
+  border-right: calc(var(--borderWidth-thin) * 1.5) solid var(--fgColor-muted);
+  border-bottom: calc(var(--borderWidth-thin) * 1.5) solid var(--fgColor-muted);
+  transform: rotate(-45deg);
+  transition: transform 120ms ease-out;
+}
+
+details.op[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+details.op > summary:hover .op-title {
+  color: var(--fgColor-accent);
+}
+
+.op-title {
+  font-weight: var(--base-text-weight-medium);
+}
+
+details.op > summary code {
+  margin-left: auto;
+  color: var(--fgColor-muted);
+}
+
+details.op > .row {
+  padding-left: var(--base-size-20);
+  border-bottom: 0;
+}
+
+/* Settings: its parts listed beside them on a wide screen. */
+.settings-parts {
+  display: none;
+}
+
+@media (min-width: 1000px) {
+  .settings-layout {
+    display: grid;
+    grid-template-columns: 11rem minmax(0, 1fr);
+    gap: var(--base-size-32);
+    align-items: start;
+  }
+
+  .settings-parts {
+    position: sticky;
+    top: var(--base-size-8);
+    display: grid;
+    gap: var(--base-size-2);
+    padding-top: var(--base-size-16);
+  }
+}
+
+.part-link {
+  display: flex;
+  align-items: center;
+  min-height: var(--base-size-44);
+  padding: 0 var(--base-size-8);
+  border: 0;
+  border-radius: var(--borderRadius-medium);
+  background: transparent;
+  color: var(--fgColor-muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.part-link:hover {
+  background: var(--control-transparent-bgColor-hover);
+  color: var(--fgColor-default);
+}
+
+/* The agents, one to a row, from agent_list. */
+.agents table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--base-text-size-sm);
+}
+
+.agents th {
+  padding: var(--base-size-6) var(--base-size-8) var(--base-size-6) 0;
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  font-weight: var(--base-text-weight-semibold);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.agents td {
+  padding: var(--base-size-4) var(--base-size-8) var(--base-size-4) 0;
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
+  vertical-align: middle;
+}
+
+.agents th:last-child,
+.agents td:last-child {
+  padding-right: 0;
+  text-align: right;
+}
+
+.agent-name {
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.agent-id {
+  display: block;
+  color: var(--fgColor-muted);
+}
+
+.agent-when {
+  color: var(--fgColor-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.agents select {
+  box-sizing: border-box;
+  min-height: var(--base-size-44);
+  padding: 0 var(--base-size-8);
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-medium);
+  background: var(--bgColor-default);
+  color: var(--fgColor-default);
+  font: inherit;
+}
+
+.agent-said td {
+  padding-top: 0;
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  text-align: left !important;
+}
+
+.agent-said td:empty {
+  display: none;
+}
+
+/* The first-run walk: one step to a page, its steps listed beside it on a
+   wide screen, and a list of what is set up. */
+
+.walk-count {
+  margin-left: var(--base-size-8);
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  font-weight: var(--base-text-weight-normal);
+}
+
+.walk-text {
+  max-width: 72ch;
+  margin: var(--base-size-8) 0;
+}
+
+.walk-nav ol {
+  display: flex;
+  gap: var(--base-size-2);
+  margin: 0 0 var(--base-size-8);
+  padding: 0;
+  overflow-x: auto;
+  list-style: none;
+}
+
+.walk-nav a {
+  display: flex;
+  align-items: center;
+  gap: var(--base-size-8);
+  min-height: var(--base-size-44);
+  padding: 0 var(--base-size-8);
+  border-radius: var(--borderRadius-medium);
+  color: var(--fgColor-muted);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.walk-nav a:hover {
+  background: var(--control-transparent-bgColor-hover);
+  color: var(--fgColor-default);
+}
+
+.walk-nav a[aria-current="step"] {
+  background: var(--control-transparent-bgColor-selected);
+  color: var(--fgColor-default);
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.walk-nav-count {
+  margin-left: auto;
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  font-weight: var(--base-text-weight-normal);
+}
+
+@media (min-width: 1000px) {
+  .walk-layout:has(> .walk-nav:not([hidden])) {
+    display: grid;
+    grid-template-columns: 14rem minmax(0, 46rem);
+    gap: var(--base-size-32);
+    align-items: start;
+  }
+
+  .walk-nav ol {
+    position: sticky;
+    top: var(--base-size-8);
+    flex-direction: column;
+    padding-top: var(--base-size-16);
+  }
 }
 
 .walk-steps,
 .walk-list {
-  margin: var(--base-size-16) 0;
+  margin: var(--base-size-12) 0;
   padding-left: var(--base-size-20);
 }
 
 .walk-steps {
+  margin-top: 0;
   padding: 0;
   list-style: none;
 }
 
 .walk-step {
-  padding: var(--base-size-12) 0;
+  display: grid;
+  grid-template-columns: 10rem minmax(0, 1fr) 10rem;
+  align-items: center;
+  gap: var(--base-size-4) var(--base-size-16);
+  padding: var(--base-size-8) 0;
   border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
 }
 
 .walk-step p {
-  margin: 0 0 var(--base-size-6);
+  margin: 0;
+}
+
+.walk-step > .button {
+  justify-self: end;
 }
 
 .walk-step-title {
-  font-weight: var(--base-text-weight-semibold);
+  font-weight: var(--base-text-weight-medium);
 }
 
 .walk-done .walk-step-title {
@@ -490,12 +1137,13 @@ h3 {
 .walk-actions {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--base-size-8);
 }
 
 .walk-commands {
   margin: var(--base-size-8) 0;
-  padding: var(--base-size-12);
+  padding: var(--base-size-8) var(--base-size-12);
   overflow-x: auto;
   border: var(--borderWidth-thin) solid var(--borderColor-default);
   border-radius: var(--borderRadius-medium);
@@ -503,58 +1151,41 @@ h3 {
   white-space: pre;
 }
 
-.walk form {
-  margin: var(--base-size-16) 0;
-  padding: var(--base-size-12);
-  border: var(--borderWidth-thin) solid var(--borderColor-default);
-  border-radius: var(--borderRadius-medium);
-}
-
-.walk form h3 {
-  margin-top: 0;
-}
-
-.walk label {
-  display: block;
-  margin-bottom: var(--base-size-8);
-}
-
-.walk input,
-.walk select {
-  display: block;
-  box-sizing: border-box;
-  width: 100%;
-  min-height: var(--base-size-44);
-  margin-top: var(--base-size-4);
-  padding: 0 var(--base-size-8);
-  border: var(--borderWidth-thin) solid var(--borderColor-default);
-  border-radius: var(--borderRadius-medium);
-  background: var(--bgColor-default);
-  color: var(--fgColor-default);
-  font: inherit;
-}
-
-/* Mailboxes: the notice before Google's page, and one line per mailbox. */
+/* Mailboxes: the notice before Google's page, and one row per mailbox. */
 
 .google-notice {
-  margin: var(--base-size-16) 0;
-  padding: var(--base-size-12) var(--base-size-16);
+  margin: var(--base-size-8) 0 0;
+  padding: var(--base-size-8) var(--base-size-12);
   border: var(--borderWidth-thin) solid var(--borderColor-default);
   border-radius: var(--borderRadius-medium);
   background: var(--bgColor-muted);
+  font-size: var(--base-text-size-xs);
 }
 
 .google-notice h2 {
-  margin-top: 0;
+  margin: 0 0 var(--base-size-4);
+  font-size: var(--base-text-size-xs);
 }
 
 .google-notice ul {
   margin: 0;
-  padding-left: var(--base-size-20);
+  padding-left: var(--base-size-16);
+  color: var(--fgColor-muted);
 }
 
 .google-notice li + li {
-  margin-top: var(--base-size-6);
+  margin-top: var(--base-size-4);
+}
+
+@media (min-width: 1000px) {
+  .google-notice ul {
+    columns: 2;
+    column-gap: var(--base-size-32);
+  }
+
+  .google-notice li {
+    break-inside: avoid;
+  }
 }
 
 .account-list {
@@ -564,7 +1195,11 @@ h3 {
 }
 
 .account {
-  padding: var(--base-size-12) 0;
+  display: grid;
+  grid-template-columns: 16rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--base-size-2) var(--base-size-16);
+  padding: var(--base-size-8) 0;
   border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
 }
 
@@ -573,27 +1208,55 @@ h3 {
 }
 
 .account-title {
+  grid-column: 1;
+  grid-row: 1;
   font-weight: var(--base-text-weight-semibold);
 }
 
 .account-address {
+  grid-column: 1;
+  grid-row: 2;
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
   overflow-wrap: anywhere;
+}
+
+.account > .meta {
+  grid-column: 2;
+  grid-row: 1;
+  margin: 0;
+  font-size: var(--base-text-size-xs);
+}
+
+.account > .meta[data-mail-checked] {
+  grid-row: 2;
 }
 
 /* The last try of a mail check, when it did not finish. */
 .account-try {
+  grid-column: 1 / -1;
   color: var(--fgColor-attention);
-}
-
-[data-check-now] {
-  margin: var(--base-size-8) 0;
+  font-size: var(--base-text-size-xs);
 }
 
 .account-actions {
+  grid-column: 3;
+  grid-row: 1 / span 2;
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
   gap: var(--base-size-8);
-  margin-top: var(--base-size-8);
+}
+
+/* Entering the set-up again opens under the mailbox, the width of its row. */
+.account-actions:has(> details[open]) {
+  grid-column: 1 / -1;
+  grid-row: auto;
+}
+
+.account > output {
+  grid-column: 1 / -1;
 }
 
 [data-return-address] {
@@ -602,34 +1265,184 @@ h3 {
 
 /* A mailbox's Google set-up entered again, under its line. */
 details.setup-again {
+  flex-basis: auto;
+}
+
+details.setup-again[open] {
   flex-basis: 100%;
 }
 
 details.setup-again summary {
-  min-height: var(--base-size-44);
-  line-height: var(--base-size-44);
-  cursor: pointer;
-}
-
-[data-connect] label,
-form.setup-again label {
-  display: block;
-  margin-bottom: var(--base-size-12);
-}
-
-[data-connect] input,
-form.setup-again input {
-  display: block;
+  display: inline-flex;
+  align-items: center;
   box-sizing: border-box;
-  width: 100%;
   min-height: var(--base-size-44);
-  margin-top: var(--base-size-4);
+  padding: 0 var(--base-size-12);
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-medium);
+  background: var(--control-bgColor-rest);
+  font-size: var(--base-text-size-sm);
+  font-weight: var(--base-text-weight-medium);
+  cursor: pointer;
+  list-style: none;
+}
+
+details.setup-again summary::-webkit-details-marker {
+  display: none;
+}
+
+form.setup-again {
+  display: grid;
+  gap: var(--base-size-8);
+  justify-items: end;
+  margin-top: var(--base-size-8);
+  padding-left: var(--base-size-12);
+  border-left: var(--borderWidth-thin) solid var(--borderColor-default);
+}
+
+form.setup-again label {
+  display: flex;
+  align-items: center;
+  gap: var(--base-size-8);
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+}
+
+form.setup-again input {
+  box-sizing: border-box;
+  width: 22rem;
+  max-width: 100%;
+  min-height: var(--base-size-44);
   padding: 0 var(--base-size-8);
   border: var(--borderWidth-thin) solid var(--borderColor-default);
   border-radius: var(--borderRadius-medium);
   background: var(--bgColor-default);
   color: var(--fgColor-default);
   font: inherit;
+  font-size: var(--base-text-size-sm);
+}
+
+@media (min-width: 601px) and (pointer: fine) {
+  .row-control input,
+  .row-control select,
+  .agents select,
+  form.setup-again input {
+    min-height: var(--control-small-size);
+  }
+
+  .row-control textarea {
+    min-height: calc(var(--control-small-size) * 2);
+  }
+
+  details.op > summary,
+  .part-link,
+  .walk-nav a {
+    min-height: var(--control-small-size);
+  }
+
+  details.setup-again summary {
+    min-height: var(--control-small-size);
+    padding: 0 var(--base-size-8);
+    font-size: var(--base-text-size-xs);
+  }
+}
+
+/* A phone: a row's label above its control, each control the width of the
+   screen, every one of them 44 px tall. */
+@media (max-width: 600px) {
+  .row,
+  .walk-step,
+  .account {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .row-control {
+    grid-column: 1;
+    justify-content: flex-start;
+  }
+
+  .row-fields,
+  .field-pair {
+    align-items: stretch;
+    width: 100%;
+  }
+
+  .field-pair {
+    flex-direction: column;
+    gap: var(--base-size-4);
+  }
+
+  .row-control input,
+  .row-control select,
+  .row-control textarea,
+  .row-control input.wide,
+  .row-control input.narrow,
+  form.setup-again input {
+    width: 100%;
+    font-size: var(--base-text-size-md);
+  }
+
+  .account-title,
+  .account-address,
+  .account > .meta,
+  .account > .meta[data-mail-checked],
+  .account-actions {
+    grid-column: 1;
+    grid-row: auto;
+  }
+
+  .account-actions {
+    justify-content: flex-start;
+  }
+
+  form.setup-again {
+    justify-items: stretch;
+  }
+
+  form.setup-again label {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .agents thead {
+    display: none;
+  }
+
+  .agents tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--base-size-6) var(--base-size-8);
+    padding: var(--base-size-8) 0;
+    border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
+  }
+
+  .agents td {
+    padding: 0;
+    border: 0;
+    text-align: left !important;
+  }
+
+  .agents td:first-child,
+  .agents td.agent-when,
+  .agents td:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .agents select {
+    width: 100%;
+  }
+
+  .agent-when::before {
+    content: attr(data-label) " ";
+  }
+
+  .row-fields > .button {
+    align-self: flex-start;
+  }
+
+  .walk-actions {
+    justify-content: flex-start;
+  }
 }
 
 /* What a field's edit says when the matter changed while it was open. */
@@ -641,7 +1454,7 @@ form.setup-again input {
 }
 
 .state-line {
-  margin: var(--base-size-24) 0 var(--base-size-12);
+  margin: var(--base-size-12) 0 var(--base-size-8);
   color: var(--fgColor-muted);
 }
 
@@ -781,6 +1594,57 @@ form.setup-again input {
   background: var(--bgColor-default);
   color: var(--fgColor-default);
   font: inherit;
+}
+
+/* With a mouse on a screen wider than a phone's, "more" is a compact menu
+   under its button, as a developer tool's menus are: the button that opened
+   it is its anchor. A browser that cannot anchor keeps the sheet. */
+@media (min-width: 601px) and (pointer: fine) {
+  @supports (anchor-name: --more) {
+    [data-more-anchor="on"] {
+      anchor-name: --more;
+    }
+
+    #more {
+      position-anchor: --more;
+      inset: auto;
+      top: anchor(bottom);
+      right: anchor(right);
+      width: calc(var(--base-size-32) * 8);
+      margin: var(--base-size-4) 0 0;
+      padding: var(--base-size-4);
+      border-radius: var(--borderRadius-large);
+      box-shadow: var(--shadow-floating-small);
+      font-size: var(--base-text-size-sm);
+    }
+
+    #more::backdrop {
+      background: transparent;
+    }
+
+    #more .sheet-title {
+      margin: var(--base-size-4) var(--base-size-8);
+      font-size: var(--base-text-size-xs);
+    }
+
+    #more .sheet-item {
+      min-height: var(--base-size-32);
+      padding: 0 var(--base-size-8);
+    }
+
+    #more .sheet-pick {
+      padding: var(--base-size-4) var(--base-size-8);
+    }
+
+    #more .sheet-pick input {
+      min-height: var(--control-small-size);
+      font-size: var(--base-text-size-xs);
+    }
+
+    #more .sheet-cancel {
+      display: none;
+    }
+  }
 }
 
 /* The sheets for saving a view and for the person's own fields: the same
@@ -965,7 +1829,7 @@ form.setup-again input {
 }
 
 .field-title .field-value {
-  font-size: var(--base-text-size-lg);
+  font-size: var(--base-text-size-md);
   font-weight: var(--base-text-weight-semibold);
   line-height: var(--base-text-lineHeight-tight);
   text-wrap: balance;
@@ -1199,50 +2063,6 @@ p.message-source {
   content: none;
 }
 
-/* Settings: the forms of the first slice, as they were. */
-
-[data-view="settings"] {
-  font-size: var(--base-text-size-sm);
-}
-
-[data-view="settings"] form {
-  border: var(--borderWidth-thin) solid var(--borderColor-default);
-  border-radius: var(--borderRadius-medium);
-  padding: var(--base-size-12);
-  margin-bottom: var(--base-size-12);
-}
-
-[data-view="settings"] label {
-  display: block;
-  margin-bottom: var(--base-size-8);
-}
-
-[data-view="settings"] input,
-[data-view="settings"] select {
-  display: block;
-  box-sizing: border-box;
-  width: 100%;
-  min-height: var(--base-size-44);
-  margin-top: var(--base-size-4);
-  padding: 0 var(--base-size-8);
-  border: var(--borderWidth-thin) solid var(--borderColor-default);
-  border-radius: var(--borderRadius-medium);
-  background: var(--bgColor-default);
-  color: var(--fgColor-default);
-  font: inherit;
-}
-
-[data-view="settings"] button {
-  min-height: var(--base-size-44);
-  padding: 0 var(--base-size-12);
-  border: var(--borderWidth-thin) solid var(--borderColor-accent-emphasis);
-  border-radius: var(--borderRadius-medium);
-  background: var(--bgColor-accent-emphasis);
-  color: var(--fgColor-onEmphasis);
-  font: inherit;
-  font-weight: var(--base-text-weight-semibold);
-}
-
 output {
   display: block;
   margin-top: var(--base-size-8);
@@ -1296,15 +2116,19 @@ main > section:not(.brief) {
   margin: 0 auto;
 }
 
+/* Settings, Mailboxes and the walk have rows of a label and its control,
+   so they take a wider column. */
+main > section[data-view="settings"],
+main > section[data-view="accounts"],
+main > section[data-view="start"] {
+  max-width: calc(var(--breakpoint-medium) * 1.5);
+}
+
 .brief {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--base-size-16);
   align-items: start;
-}
-
-.brief h1 {
-  margin: var(--base-size-16) 0 var(--base-size-4);
 }
 
 /* The saved views, as the grid component's own tabs, with Save view and
@@ -1677,6 +2501,11 @@ main > section:not(.brief) {
     box-sizing: border-box;
     padding: 0 var(--base-size-4) var(--base-size-32) var(--base-size-16);
     border-left: var(--borderWidth-thin) solid var(--borderColor-default);
+  }
+
+  /* The status bar keeps its height free at the foot of the matter beside the grid. */
+  body:has(> .status-bar:not([hidden])) .panel {
+    max-height: calc(100vh - var(--base-size-44));
   }
 
   main {

@@ -1963,6 +1963,157 @@ test('when every mailbox is disconnected the Brief says no mailbox is connected,
   }
 });
 
+test("the status bar is shown with the Brief only, on a wide screen and on a phone: an item for each mailbox and one for sorting, each saying its lines on hover, and a tap opens them in full in place of another's", async () => {
+  const mail = await mailBrief();
+  try {
+    const [work, home] = [mail.accounts.find((one) => one.label === 'Work')!, mail.accounts.find((one) => one.label === 'Home')!];
+    for (const wide of [true, false]) {
+      await withPage('#/', { wide, on: mail }, async (page) => {
+        const bar = q(page, '[data-status-bar]');
+        const detail = q(page, '[id="status-detail"]');
+        await page.until(() => page.document.querySelectorAll('[data-status-item]').length === 3, "the status bar's items");
+        assert.equal(bar.hidden, false, 'the bar is shown with the Brief');
+        const items = page.document.querySelectorAll('[data-status-item]');
+        assert.deepEqual(items.map((item) => item.getAttribute('data-status-item')), [`mail:${work.id}`, `mail:${home.id}`, 'sorting']);
+        assert.deepEqual(items.map((item) => item.querySelector('.status-name')!.textContent), ['Work', 'Home', 'Sorting']);
+        // On hover each says its lines in full.
+        assert.match(items[0]!.getAttribute('title')!, /^Work: mail last checked /);
+        assert.match(items[2]!.getAttribute('title')!, /^Last complete sort .+\nTo sort \d+.* · Held \d+/);
+        // A tap opens sorting's lines in full, the count held beside the count to sort.
+        await items[2]!.fire('click');
+        assert.equal(detail.popoverOpen, true, 'the detail is open');
+        assert.equal(items[2]!.getAttribute('aria-expanded'), 'true');
+        const box = q(page, '[data-status-detail]');
+        assert.deepEqual(box.querySelectorAll('.fresh').map((line) => line.getAttribute('class')), ['fresh fresh-sorted', 'fresh fresh-counts']);
+        assert.match(box.textContent, /To sort .*Held/);
+        // A tap on a mailbox's item shows its line in place of sorting's.
+        await items[1]!.fire('click');
+        assert.deepEqual([items[1]!.getAttribute('aria-expanded'), items[2]!.getAttribute('aria-expanded')], ['true', 'false']);
+        assert.match(box.textContent, /^Home: mail last checked /);
+        assert.equal(box.querySelectorAll('.fresh').length, 1);
+        // Another view has no bar, and the detail is closed and empty.
+        page.go('#/settings');
+        await page.until(() => bar.hidden, 'the bar hidden away from the Brief');
+        assert.equal(detail.popoverOpen, false, 'the detail is closed');
+        assert.equal(box.children.length, 0, 'the detail holds nothing');
+        await page.until(() => page.document.querySelector('[data-agent]') !== null, 'Settings drawn');
+        const drawn = q(page, '[data-freshness]').replaced;
+        page.go('#/');
+        await page.until(() => q(page, '[data-freshness]').replaced > drawn, 'the bar drawn again with the Brief');
+        assert.equal(bar.hidden, false);
+        await page.idle();
+      });
+    }
+  } finally {
+    await mail.close();
+  }
+});
+
+test("Settings says what each setting is now and lists the agents, a row each; a row's Change the agent sends agent_set for its agent once until answered, and its answer after signing out writes nothing", async () => {
+  const mail = await mailBrief();
+  try {
+    assert.equal((await mail.onScreen.call('settings_set', { lanes: 'work, home-jobs', request_id: madeUp('lanes') })).result, 'changed');
+    assert.equal((await mail.onScreen.call('settings_set', { mail_check_minutes: 30, request_id: madeUp('minutes') })).result, 'changed');
+    const handover = ((await mail.onScreen.call('settings_get')).settings as { handover_level: string }).handover_level;
+    await withPage('#/held', { wide: true, on: mail, keepCookies: true }, async (page) => {
+      // An answer for Settings that comes back after another view was opened writes nothing.
+      const late = page.hold('settings_get');
+      page.go('#/settings');
+      await late.reached;
+      page.go('#/held');
+      late.release();
+      await page.idle();
+      assert.ok(page.document.querySelectorAll('[data-setting-now]').every((now) => now.textContent === ''), 'no setting is said from a late answer');
+      assert.equal(q(page, '[data-agents]').children.length, 0, 'no agent is drawn from a late answer');
+
+      page.go('#/settings');
+      await page.until(() => page.document.querySelector('[data-agent]') !== null, "the agents' rows");
+      const now = (name: string): string => q(page, `[data-setting-now="${name}"]`).textContent;
+      assert.deepEqual([now('lanes'), now('mail_check_minutes'), now('mail_look_back_days')], ['Work, Home jobs', 'every 30 minutes', '14 days']);
+      assert.ok(now('handover_level').startsWith(`${handover}: `));
+      // The controls still offer "leave as it is": nothing settings_get gave is written into them.
+      for (const control of page.document.querySelectorAll('[data-view="settings"] form[data-operation="settings_set"] select')) {
+        assert.equal(control.value, '', "a setting's control is left as it is");
+      }
+      assert.equal(q(page, '[data-view="settings"] input[name="lanes"]').value, '');
+
+      // The agent made for this install, on a row of its own.
+      const agents = (await mail.onScreen.call('agent_list')).agents as { id: string; name: string; level: string; on: boolean }[];
+      const sorter = agents.find((one) => one.name === 'sorter')!;
+      const row = q(page, `[data-agent="${sorter.id}"]`);
+      assert.equal(row.querySelector('.agent-name')!.textContent, 'sorter');
+      assert.equal(row.querySelector('.agent-id')!.textContent, sorter.id);
+      const [level, on] = row.querySelectorAll('select');
+      assert.deepEqual([level!.value, on!.value], [sorter.level, String(sorter.on)]);
+
+      // Switched off from its row: on its way until answered, and not sent again meanwhile.
+      on!.value = 'false';
+      const button = row.querySelector('button')!;
+      const said = q(page, '.agent-said td');
+      const held = page.hold('agent_set');
+      await button.fire('click');
+      await held.reached;
+      assert.equal((button as PageNode & { disabled?: boolean }).disabled, true, 'the button is off while the change is on its way');
+      assert.equal(said.textContent, screenScript.WAITING_LINE);
+      await new Promise((resolve) => setTimeout(resolve, PAST_ANY_LIMIT));
+      const sent = page.sent();
+      await button.fire('click');
+      assert.equal(page.sent(), sent, 'a change on its way is not sent again');
+      held.release();
+      await page.until(() => said.textContent.startsWith('changed'), 'the answer on the row');
+      assert.equal((button as PageNode & { disabled?: boolean }).disabled, false);
+      const changed = ((await mail.onScreen.call('agent_list')).agents as { id: string; on: boolean; level: string }[]).find((one) => one.id === sorter.id)!;
+      assert.deepEqual([changed.on, changed.level], [false, sorter.level], 'agent_set changed that agent, as its row showed');
+
+      // Switched on again, and the person signs out while it is on its way:
+      // its answer writes nothing, and the rows and the settings are gone.
+      on!.value = 'true';
+      const again = page.hold('agent_set');
+      await button.fire('click');
+      await again.reached;
+      const out = q(page, 'form[data-operation="sign_out"]');
+      await out.fire('submit');
+      await page.until(() => out.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out answered');
+      again.release();
+      await page.idle();
+      assert.equal(q(page, '[data-agents]').children.length, 0, "the agents' rows are gone");
+      assert.equal(said.textContent, screenScript.WAITING_LINE, 'the late answer wrote nothing on the row it left');
+      assert.ok(page.document.querySelectorAll('[data-setting-now]').every((one) => one.textContent === ''), 'what each setting is now is gone');
+    });
+  } finally {
+    await mail.close();
+  }
+});
+
+test('"more" is anchored to the one button that opened it, and the walk lists its steps beside each one but the password, the one shown marked', async () => {
+  const lumber = it.brief.matters.lumber!;
+  await withPage(`#/matter/${lumber}`, { wide: true }, async (page) => {
+    const panel = q(page, '[data-panel-matter]');
+    await page.until(() => panel.getAttribute('data-shows') === lumber, 'the matter beside the grid');
+    const more = panel.querySelector('button[aria-label="More for this matter"]')!;
+    assert.equal(more.getAttribute('data-more-anchor'), 'off', 'no anchor before it opens');
+    await more.fire('click');
+    assert.equal(q(page, '[id="more"]').popoverOpen, true);
+    assert.equal(more.getAttribute('data-more-anchor'), 'on', 'the button that opened it is its anchor');
+    assert.equal(page.document.querySelectorAll('[data-more-anchor="on"]').length, 1, 'and no other');
+    await page.idle();
+  });
+  for (const [hash, step] of [['#/start', 'overview'], ['#/start/mailbox', 'mailbox'], ['#/start/agent', 'agent'], ['#/start/lanes', 'lanes']] as const) {
+    await withPage(hash, { wide: true }, async (page) => {
+      const nav = q(page, '[data-walk-nav]');
+      await page.until(() => !nav.hidden, `the steps listed beside ${step}`);
+      const marked = page.document.querySelectorAll('[data-walk-link]').filter((link) => link.getAttribute('aria-current') === 'step');
+      assert.deepEqual(marked.map((link) => link.getAttribute('data-walk-link')), [step]);
+      assert.equal(q(page, '[data-nav="start"]').getAttribute('aria-current'), 'page', 'Set-up steps is the navigation entry shown');
+      await page.idle();
+    });
+  }
+  await withPage('#/start?signin=1', { wide: true }, async (page) => {
+    await page.until(() => !q(page, '[data-step="signin"]').hidden, 'the first step');
+    assert.equal(q(page, '[data-walk-nav]').hidden, true, 'no steps are offered before the password');
+  });
+});
+
 // This test signs the person out, so it is the last.
 test('signing out takes everything of the session off the screen: the counts, the grid and its rows, the details, the filter; an answer still on its way is let go; and the Brief shows nothing while it asks again', async () => {
   const grid = stubGrid(WORKS);
@@ -1984,6 +2135,10 @@ test('signing out takes everything of the session off the screen: the counts, th
     const filter = q(page, '[data-filter]');
     filter.value = 'Pellworth';
     await filter.fire('input');
+    // Sorting's lines are open in full over the status bar.
+    await page.until(() => page.document.querySelector('[data-status-item="sorting"]') !== null, 'the status bar');
+    await q(page, '[data-status-item="sorting"]').fire('click');
+    assert.equal(q(page, '[id="status-detail"]').popoverOpen, true);
 
     // Another row is selected, and its matter is still on its way when the
     // person signs out.
@@ -2003,7 +2158,9 @@ test('signing out takes everything of the session off the screen: the counts, th
       assert.equal(page.document.querySelectorAll('.fallback-row').length, 0, `${when}: no row of the plain list`);
       assert.equal(panel.children.length, 0, `${when}: the details are empty`);
       assert.equal(q(page, '[data-matter]').children.length, 0, `${when}: the matter's page is empty`);
-      assert.equal(q(page, '[data-freshness]').children.length, 0, `${when}: no freshness line`);
+      assert.equal(q(page, '[data-freshness]').children.length, 0, `${when}: no item in the status bar`);
+      assert.equal(q(page, '[id="status-detail"]').popoverOpen, false, `${when}: the detail over the status bar is closed`);
+      assert.equal(q(page, '[data-status-detail]').children.length, 0, `${when}: and holds no line`);
       assert.equal(q(page, '[data-kinds]').hidden, true, `${when}: the kinds are hidden`);
       assert.equal(q(page, '[data-filter]').value, '', `${when}: the filter is empty`);
       assert.equal(page.document.textContent.includes(token), false, `${when}: the new agent's token is gone`);

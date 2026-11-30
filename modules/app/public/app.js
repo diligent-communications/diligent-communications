@@ -95,6 +95,7 @@ export const CHANGES = [
   'held_release',
   'sort_stop',
   'account_disconnect',
+  'agent_set',
   'view_save',
   'view_remove',
   'field_add',
@@ -680,8 +681,19 @@ function forgetSession() {
   for (const box of document.querySelectorAll('[data-fallback]')) {
     box.replaceChildren();
   }
-  for (const selector of ['[data-freshness]', '[data-filter-count]', '[data-panel-matter]', '[data-matter]', '[data-held]', '[data-found]', '[data-accounts]', '[data-views]', '[data-steps]', '[data-start-lanes]', '[data-start-keep]', '[data-start-serve]']) {
+  for (const selector of ['[data-freshness]', '[data-filter-count]', '[data-panel-matter]', '[data-matter]', '[data-held]', '[data-found]', '[data-accounts]', '[data-views]', '[data-steps]', '[data-start-lanes]', '[data-start-keep]', '[data-start-serve]', '[data-agents]']) {
     document.querySelector(selector).replaceChildren();
+  }
+  // The status bar and the detail over it, the agents' rows and what each
+  // setting is now.
+  closeStatus();
+  document.querySelector('[data-status-bar]').hidden = true;
+  agentsBusy.clear();
+  for (const now of document.querySelectorAll('[data-setting-now]')) {
+    now.textContent = '';
+  }
+  for (const anchor of document.querySelectorAll('[data-more-anchor]')) {
+    anchor.setAttribute('data-more-anchor', 'off');
   }
   for (const selector of ['[data-panel-matter]', '[data-matter]']) {
     document.querySelector(selector).setAttribute('data-shows', '');
@@ -694,7 +706,7 @@ function forgetSession() {
   for (const output of document.querySelectorAll('output')) {
     output.replaceChildren();
   }
-  for (const selector of ['[data-brief-state]', '[data-held-state]', '[data-search-state]', '[data-accounts-state]', '[data-accounts-returned]', '[data-matter-state]', '[data-panel-state]', '[data-notice-text]']) {
+  for (const selector of ['[data-brief-state]', '[data-held-state]', '[data-search-state]', '[data-accounts-state]', '[data-accounts-returned]', '[data-matter-state]', '[data-panel-state]', '[data-notice-text]', '[data-agents-state]']) {
     const line = document.querySelector(selector);
     line.textContent = '';
     line.hidden = true;
@@ -822,8 +834,15 @@ export function personName(found) {
 
 let moreFor = null;
 
-function openMore(matter) {
+// "More" opens as a sheet from the foot of a phone's screen, and with a mouse
+// as a compact menu under the button that opened it: that button, and only
+// it, is the menu's anchor.
+function openMore(matter, button) {
   moreFor = matter;
+  for (const anchor of document.querySelectorAll('[data-more-anchor]')) {
+    anchor.setAttribute('data-more-anchor', 'off');
+  }
+  button.setAttribute('data-more-anchor', 'on');
   const sheet = document.getElementById('more');
   sheet.querySelector('[data-more-title]').textContent = matter.title;
   // A matter that is off the Brief is offered the way back instead.
@@ -1668,9 +1687,11 @@ async function drawBrief() {
   }
 }
 
-// The freshness lines at the top of the Brief: sorting's own numbers, asked
-// for with `sort_status`. Held opens the held list, and a running sort has
-// its Stop.
+// How fresh the Brief is, in the status bar along the foot of the window:
+// sorting's own numbers, asked for with `sort_status`, and the mailboxes, with
+// `account_list`. Each item names its whole line on hover and opens it in
+// full on a tap, where Held opens the held list and a running sort has its
+// Stop.
 async function renderFreshness(token) {
   const box = document.querySelector('[data-freshness]');
   const [status, listed] = await Promise.all([call('sort_status'), call('account_list')]);
@@ -1682,22 +1703,77 @@ async function renderFreshness(token) {
   view.agents = agents;
   const mailboxes = listed.result === 'listed' ? listed.accounts : null;
   view.labels = new Map((mailboxes ?? []).map((mailbox) => [mailbox.id, mailbox.label]));
+  const items = statusItems(status, mailboxes, view.agents, view.labels);
+  // A detail still open shows the item it was opened for, drawn again.
+  const open = items.find((item) => item.key === statusShown.key);
+  closeStatus();
   box.replaceChildren(
-    ...(mailboxes !== null && mailboxes.every((mailbox) => mailbox.state === 'disconnected') ? [el('p', { class: 'fresh fresh-setup', 'data-no-mailbox': '' }, el('span', { text: 'No mailbox is connected yet.' }), ' ', el('a', { class: 'fresh-link', href: '#/start', text: 'Set up' }))] : []),
-    ...mailLines(status, mailboxes).map((line) => el('p', { class: `fresh fresh-${line.kind}` }, el('span', { text: line.text }))),
-    ...freshnessLines(status, view.agents, view.labels).map((line) => {
-      const row = el('p', { class: `fresh fresh-${line.kind}` }, el('span', { text: line.text }));
-      if (line.kind === 'counts') {
-        row.append(el('span', { class: 'fresh-dot', 'aria-hidden': 'true', text: '\u00b7' }), line.held === 0 ? el('span', { text: line.heldText }) : el('a', { class: 'fresh-link', href: '#/held', text: line.heldText }));
+    ...items.map((item) => {
+      const dot = el('span', { class: 'status-dot', 'aria-hidden': 'true' });
+      const attention = item.attention ? ' status-attention' : '';
+      if (item.key === 'setup') {
+        return el('span', { class: `status-item${attention}`, 'data-no-mailbox': '' }, dot, el('span', { text: item.name }), ' ', el('a', { class: 'fresh-link', href: '#/start', text: 'Set up' }));
       }
-      if (line.kind === 'run') {
-        // Stop names the run this line shows. If that run has ended since, and
-        // another has opened, Stop stops nothing.
-        row.append(el('button', { type: 'button', class: 'button button-quiet fresh-stop', text: 'Stop', onclick: () => void stopRun(line.run) }));
-      }
-      return row;
+      const button = el(
+        'button',
+        { type: 'button', class: `status-item${attention}`, 'data-status-item': item.key, title: statusTitle(item), 'aria-expanded': 'false', popovertarget: 'status-detail', popovertargetaction: 'show' },
+        dot,
+        el('span', { class: 'status-name', text: item.name }),
+        item.short === '' ? null : el('span', { class: 'status-short', text: item.short }),
+      );
+      button.addEventListener('click', () => openStatus(item, button));
+      return button;
     }),
   );
+  if (open !== undefined) {
+    openStatus(open, box.querySelector(`[data-status-item="${open.key}"]`));
+  }
+}
+
+// The item whose lines the detail over the status bar shows, if it is open.
+const statusShown = { key: null };
+
+// One line of an item in full, as the detail over the status bar shows it.
+function freshnessRow(line) {
+  const row = el('p', { class: `fresh fresh-${line.kind}` }, el('span', { text: line.text }));
+  if (line.kind === 'counts') {
+    row.append(el('span', { class: 'fresh-dot', 'aria-hidden': 'true', text: '\u00b7' }), line.held === 0 ? el('span', { text: line.heldText }) : el('a', { class: 'fresh-link', href: '#/held', text: line.heldText }));
+  }
+  if (line.kind === 'run') {
+    // Stop names the run this line shows. If that run has ended since, and
+    // another has opened, Stop stops nothing.
+    row.append(el('button', { type: 'button', class: 'button button-quiet fresh-stop', text: 'Stop', onclick: () => void stopRun(line.run) }));
+  }
+  return row;
+}
+
+// A tap on an item opens its lines in full over the bar, in place of any
+// other item's. A tap elsewhere, or Escape, closes them, as for any popover.
+function openStatus(item, button) {
+  for (const other of document.querySelectorAll('[data-status-item]')) {
+    other.setAttribute('aria-expanded', 'false');
+  }
+  statusShown.key = item.key;
+  document.querySelector('[data-status-detail]').replaceChildren(...item.lines.map(freshnessRow));
+  button.setAttribute('aria-expanded', 'true');
+  try {
+    document.getElementById('status-detail').showPopover();
+  } catch {
+    // It was open already, and now shows this item.
+  }
+}
+
+function closeStatus() {
+  statusShown.key = null;
+  for (const button of document.querySelectorAll('[data-status-item]')) {
+    button.setAttribute('aria-expanded', 'false');
+  }
+  document.querySelector('[data-status-detail]').replaceChildren();
+  try {
+    document.getElementById('status-detail').hidePopover();
+  } catch {
+    // It was not open.
+  }
 }
 
 async function stopRun(run) {
@@ -1988,6 +2064,8 @@ async function renderMatter(id, params, box, state, token) {
 
   const later = MAIN_ACTION_LATER[params.get('from') ?? ''];
   const shown = pageState(matter, new Date());
+  const more = shown.main === 'reopen' ? null : el('button', { type: 'button', class: 'button button-icon', 'aria-label': 'More for this matter', 'aria-haspopup': 'true', 'data-more-anchor': 'off' }, icon('more'));
+  more?.addEventListener('click', () => openMore(matter, more));
   const stateRow = el(
     'div',
     { class: 'state-row' },
@@ -1996,9 +2074,7 @@ async function renderMatter(id, params, box, state, token) {
       ? el('button', { type: 'button', class: 'button', text: 'Reopen', onclick: () => void setState('open') })
       : // Done here is the Brief's own Done, with its notice and Undo.
         el('button', { type: 'button', class: 'button', onclick: () => void markDone(matter) }, icon('done'), el('span', { text: 'Done' })),
-    shown.main === 'reopen'
-      ? null
-      : el('button', { type: 'button', class: 'button button-icon', 'aria-label': 'More for this matter', 'aria-haspopup': 'true', onclick: () => openMore(matter) }, icon('more')),
+    more,
   );
 
   const title = editable({
@@ -2474,10 +2550,13 @@ function checkedWords(check) {
   return look === null ? words : `${words}; still looking back, so far to ${whenName(look.reached)}`;
 }
 
-// The lines at the top of the Brief about mail: when each mailbox's mail was
-// last checked to the end, and the last try beside it when that try did not
-// finish. `mailboxes` are the accounts `account_list` gave, or null when they
-// could not be loaded; a disconnected mailbox has no line.
+// The lines about mail, one for each mailbox, in the status bar under the
+// Brief: when each mailbox's mail was last checked to the end, and the last
+// try beside it when that try did not finish. Each also has the mailbox's
+// label and a short word for the bar: when it was checked, that it is still
+// looking back, or that its last try did not finish. `mailboxes` are the
+// accounts `account_list` gave, or null when they could not be loaded; a
+// disconnected mailbox has no line.
 export function mailLines(status, mailboxes) {
   if (status.result !== 'status') {
     return [];
@@ -2492,8 +2571,44 @@ export function mailLines(status, mailboxes) {
     const tried = unfinishedTry(check);
     const words = [checkedWords(check), tried?.text].filter(Boolean).join('; ');
     const text = shown.length === 1 ? words : `${mailbox.label}: ${words}`;
-    return { kind: tried === null ? 'mail' : 'mail-try', text: text.charAt(0).toUpperCase() + text.slice(1) };
+    const last = check?.last_mail_check ?? null;
+    const short = tried !== null ? 'last try did not finish' : (check?.look_back ?? null) !== null ? 'still looking back' : last === null ? 'not checked yet' : `checked ${whenName(last.at)}`;
+    return { kind: tried === null ? 'mail' : 'mail-try', text: text.charAt(0).toUpperCase() + text.slice(1), id: mailbox.id, label: mailbox.label, short };
   });
+}
+
+// The items of the status bar along the foot of the window while the Brief
+// is shown, from what `sort_status` and `account_list` returned: when no
+// mailbox is connected, one item that says so, with Set up; one item for each
+// mailbox the mail lines name; and one for sorting, whose lines are the
+// freshness lines. Each has a name and a short word for the bar, whether it
+// needs the person's attention, and its lines in full. A mailbox whose last
+// try did not finish needs attention, and so does sorting when how fresh it
+// is could not be loaded, when a sort left mail to sort, or when a message is
+// held for the person.
+export function statusItems(status, mailboxes, agents, labels = new Map()) {
+  const items = [];
+  if (mailboxes !== null && mailboxes.every((mailbox) => mailbox.state === 'disconnected')) {
+    items.push({ key: 'setup', name: 'No mailbox is connected yet.', short: '', attention: true, lines: [] });
+  }
+  for (const line of mailLines(status, mailboxes)) {
+    items.push({ key: `mail:${line.id}`, name: line.label, short: line.short, attention: line.kind === 'mail-try', lines: [line] });
+  }
+  const lines = freshnessLines(status, agents, labels);
+  const counts = lines.find((line) => line.kind === 'counts');
+  const short =
+    counts === undefined
+      ? lines[0].kind === 'unknown'
+        ? 'not known'
+        : ''
+      : [`to sort ${status.accounts.reduce((sum, account) => sum + account.waiting, 0)}`, `held ${counts.held}`, ...(lines.some((line) => line.kind === 'run') ? ['a sort is running'] : [])].join(' · ');
+  items.push({ key: 'sorting', name: 'Sorting', short, attention: lines.some((line) => line.kind === 'unknown' || line.kind === 'attempt') || (counts?.held ?? 0) > 0, lines });
+  return items;
+}
+
+// What an item of the status bar says on hover: each of its lines in full.
+export function statusTitle(item) {
+  return item.lines.map((line) => (line.kind === 'counts' ? `${line.text} · ${line.heldText}` : line.text)).join('\n');
 }
 
 // What the notice says after Check now: how many new messages were noticed,
@@ -2715,7 +2830,104 @@ async function submitConnect(form) {
 }
 
 // ---------------------------------------------------------------------------
-// Settings: the forms of the first slice, each sending its form as one call.
+// Settings: rows of a label and its control, each form sending itself as one
+// call. Opening Settings asks for the settings and the agents, so each
+// setting says what it is now beside its control, and each agent has a row
+// of its own.
+
+const HANDOVER_WORDS = { full: 'full: the words of each message', reference: 'reference: only its IDs' };
+
+// What each setting is now, in words, from what `settings_get` returned, or
+// null when it could not be loaded.
+export function settingWords(answer) {
+  if (answer.result !== 'settings') {
+    return null;
+  }
+  const { handover_level: level, mail_check_minutes: minutes, lanes, mail_look_back_days: days } = answer.settings;
+  return {
+    handover_level: HANDOVER_WORDS[level] ?? String(level),
+    mail_check_minutes: minutes === 60 ? 'every hour' : `every ${minutes} minutes`,
+    lanes: lanes.length === 0 ? 'none picked' : lanes.map(laneName).join(', '),
+    mail_look_back_days: days === 1 ? '1 day' : `${days} days`,
+  };
+}
+
+async function renderSettings(token) {
+  const [settings, agents] = await Promise.all([call('settings_get'), call('agent_list')]);
+  if (!latest(token)) {
+    return;
+  }
+  const words = settingWords(settings);
+  for (const now of document.querySelectorAll('[data-setting-now]')) {
+    now.textContent = words === null ? 'could not be loaded' : words[now.getAttribute('data-setting-now')];
+  }
+  drawAgents(agents);
+}
+
+// The agents, one to a row: its name and ID, its level and whether it is on,
+// each a control, when it was made and last used, and Change the agent,
+// which sends `agent_set` for that row's agent.
+function drawAgents(listed) {
+  const box = document.querySelector('[data-agents]');
+  const state = document.querySelector('[data-agents-state]');
+  const agents = listed.result === 'listed' ? listed.agents : null;
+  state.textContent = agents === null ? 'The agents could not be loaded.' : agents.length === 0 ? 'No agent is made yet.' : '';
+  state.hidden = state.textContent === '';
+  if (agents === null || agents.length === 0) {
+    box.replaceChildren();
+    return;
+  }
+  box.replaceChildren(
+    el(
+      'table',
+      {},
+      el('thead', {}, el('tr', {}, ...['Name', 'Level', 'On or off', 'Made', 'Last used', ''].map((title) => el('th', { scope: 'col', text: title })))),
+      el('tbody', {}, ...agents.flatMap(agentRows)),
+    ),
+  );
+}
+
+function agentRows(agent) {
+  const level = el('select', { 'aria-label': `Level of ${agent.name}` }, ...['read', 'prepare'].map((value) => el('option', { value, selected: agent.level === value, text: value })));
+  const on = el('select', { 'aria-label': `${agent.name}, on or off` }, el('option', { value: 'true', selected: agent.on, text: 'on' }), el('option', { value: 'false', selected: !agent.on, text: 'off' }));
+  const said = el('td', { colspan: '6', role: 'status' });
+  const button = el('button', { type: 'button', class: 'button', text: 'Change the agent' });
+  button.addEventListener('click', () => void setAgent(agent, level, on, button, said));
+  return [
+    el(
+      'tr',
+      { 'data-agent': agent.id },
+      el('td', {}, el('span', { class: 'agent-name', text: agent.name }), el('code', { class: 'agent-id', text: agent.id })),
+      el('td', {}, level),
+      el('td', {}, on),
+      el('td', { class: 'agent-when', 'data-label': 'Made', text: whenName(agent.made_at) }),
+      el('td', { class: 'agent-when', 'data-label': 'Last used', text: agent.last_used_at === null ? 'never' : whenName(agent.last_used_at) }),
+      el('td', {}, button),
+    ),
+    el('tr', { class: 'agent-said' }, said),
+  ];
+}
+
+// The agents whose change is on its way: each row's change is sent once, and
+// its button is off until the install answers or the request fails.
+const agentsBusy = new Set();
+
+async function setAgent(agent, level, on, button, said) {
+  if (agentsBusy.has(agent.id)) {
+    return;
+  }
+  agentsBusy.add(agent.id);
+  button.disabled = true;
+  said.textContent = WAITING_LINE;
+  const answer = await change('agent_set', { agent: agent.id, level: level.value, on: on.value === 'true' });
+  agentsBusy.delete(agent.id);
+  button.disabled = false;
+  // An answer after the person signed out writes nothing.
+  if (endedAnswer(answer)) {
+    return;
+  }
+  said.textContent = [answer.result, answer.description, ADVICE[answer.result]].filter(Boolean).join(' ');
+}
 
 function show(output, answer) {
   if (endedAnswer(answer)) {
@@ -2937,6 +3149,12 @@ async function renderStart(path, params, token) {
   for (const section of document.querySelectorAll('[data-view="start"] [data-step]')) {
     section.hidden = section.getAttribute('data-step') !== step;
   }
+  // The steps beside the step shown, the one shown marked. They are not
+  // offered before the password, the one step that cannot wait.
+  document.querySelector('[data-walk-nav]').hidden = step === 'signin';
+  for (const link of document.querySelectorAll('[data-walk-link]')) {
+    link.setAttribute('aria-current', link.getAttribute('data-walk-link') === step ? 'step' : 'false');
+  }
   if (step === 'mailbox') {
     document.querySelector('[data-start-return]').textContent = returnAddress();
   } else if (step === 'agent') {
@@ -2995,7 +3213,8 @@ function navFor(path, params) {
   if (path === '/' || path.startsWith('/matter/')) {
     return params.get('show') === 'waiting' ? 'waiting' : 'brief';
   }
-  return path.slice(1);
+  // Every step of the walk belongs to its one entry, Set-up steps.
+  return path.startsWith('/start') ? 'start' : path.slice(1);
 }
 
 async function rerender() {
@@ -3010,6 +3229,12 @@ async function rerender() {
   }
   for (const [name, shown] of Object.entries(views)) {
     document.querySelector(`[data-view="${name}"]`).hidden = !shown;
+  }
+  // The status bar is the Brief's: it is shown with the Brief, beside a
+  // matter open on it too, and with no other view.
+  document.querySelector('[data-status-bar]').hidden = !views.brief;
+  if (!views.brief) {
+    closeStatus();
   }
   const here = navFor(path, params);
   for (const link of document.querySelectorAll('[data-nav]')) {
@@ -3063,6 +3288,7 @@ async function rerender() {
     const state = document.querySelector('[data-settings-state]');
     state.textContent = params.get('signin') === '1' ? 'Sign in to see the Brief.' : '';
     state.hidden = state.textContent === '';
+    await renderSettings(token);
   }
 }
 
@@ -3118,6 +3344,23 @@ if (typeof document !== 'undefined') {
     event.preventDefault();
     const words = document.getElementById('search-words').value.trim();
     location.hash = `#/search?${new URLSearchParams({ words })}`;
+  });
+  // The detail over the status bar closes by a tap elsewhere or Escape, as
+  // any popover does; its item then says it is closed.
+  document.getElementById('status-detail').addEventListener('toggle', (event) => {
+    if (event.newState === 'closed') {
+      statusShown.key = null;
+      for (const button of document.querySelectorAll('[data-status-item]')) {
+        button.setAttribute('aria-expanded', 'false');
+      }
+    }
+  });
+  // Each part of Settings named beside them brings its part into view.
+  document.querySelector('[data-settings-parts]').addEventListener('click', (event) => {
+    const part = event.target.closest('[data-goto]');
+    if (part !== null) {
+      document.getElementById(part.dataset.goto).scrollIntoView({ block: 'start' });
+    }
   });
   document.getElementById('more').addEventListener('click', (event) => {
     const choice = event.target.closest('[data-more]');
