@@ -37,7 +37,7 @@ async function got(label: string): Promise<{ matter: Matter; history: HistoryLin
 
 async function set(label: string, field: Field, value: string): Promise<Answer> {
   const { matter } = await got(label);
-  return it.onScreen.call('matter_field_set', { matter: matter.id, version: matter.version, field: field.id, value });
+  return it.onScreen.call('matter_field_set', { matter: matter.id, version: matter.version, field: field.id, field_version: field.version, value });
 }
 
 async function allFields(): Promise<Field[]> {
@@ -116,9 +116,24 @@ test('a value is set and cleared on the version of the matter shown, raises its 
   assert.equal((await set('water', budget, '')).result, 'already_so');
 
   // On a copy that is no longer current: the matter and its values as they are now.
-  const stale = await it.onScreen.call('matter_field_set', { matter: now.matter.id, version: now.matter.version, field: budget.id, value: '5' });
+  const stale = await it.onScreen.call('matter_field_set', { matter: now.matter.id, version: now.matter.version, field: budget.id, field_version: budget.version, value: '5' });
   assert.equal(stale.result, 'changed_since');
   assert.deepEqual(stale.values, (await got('water')).values);
+
+  // On a field changed since it was shown: a choice renamed under the same ID
+  // answers as changed, with the field as it is now, and nothing is written.
+  const renamed = await it.onScreen.call('field_change', { field: stage.id, version: stage.version, choices: 'Estimate\nBooked\nPaid' });
+  assert.equal(renamed.result, 'changed');
+  const shownBefore = stage;
+  stage = renamed.field as Field;
+  const unchanged = await got('water');
+  const old = await it.onScreen.call('matter_field_set', { matter: unchanged.matter.id, version: unchanged.matter.version, field: stage.id, field_version: shownBefore.version, value: 'c1' });
+  assert.equal(old.result, 'changed_since');
+  assert.deepEqual(old.field, stage);
+  assert.deepEqual((await got('water')).values, unchanged.values);
+  assert.equal((await got('water')).matter.version, unchanged.matter.version);
+  assert.equal((await it.onScreen.call('field_change', { field: stage.id, version: stage.version, choices: 'Quoted\nBooked\nPaid' })).result, 'changed');
+  stage = (await allFields()).find((field) => field.id === stage.id)!;
 
   for (const [field, value] of [
     [budget, '1,200'],
@@ -131,7 +146,7 @@ test('a value is set and cleared on the version of the matter shown, raises its 
     const answer = await set('water', field, value);
     assert.ok(['invalid_input'].includes(String(answer.result)), `${field.name} ${value}: ${String(answer.result)}`);
   }
-  assert.equal((await it.onScreen.call('matter_field_set', { matter: 'nosuchmatter', version: 1, field: budget.id, value: '1' })).result, 'unknown_matter');
+  assert.equal((await it.onScreen.call('matter_field_set', { matter: 'nosuchmatter', version: 1, field: budget.id, field_version: 1, value: '1' })).result, 'unknown_matter');
   assert.equal((await set('water', { ...budget, id: 'nosuchfield' }, '1')).result, 'unknown_field');
 
   // The longest name and the longest value still make one history line.
@@ -143,7 +158,7 @@ test('a value is set and cleared on the version of the matter shown, raises its 
 
 test('removing a field archives it: its values are kept and not shown, it takes no value, its name is free, and it comes back with them', async () => {
   const { matter } = await got('lumber');
-  assert.equal((await it.onScreen.call('matter_field_set', { matter: matter.id, version: matter.version, field: notes.id, value: 'Kept while removed' })).result, 'changed');
+  assert.equal((await it.onScreen.call('matter_field_set', { matter: matter.id, version: matter.version, field: notes.id, field_version: notes.version, value: 'Kept while removed' })).result, 'changed');
   const removed = await it.onScreen.call('field_change', { field: notes.id, version: notes.version, archived: true });
   assert.equal(removed.result, 'changed');
   notes = removed.field as Field;
@@ -217,6 +232,11 @@ test('brief_list and matter_get carry the fields in use and the values beside th
   assert.equal(await reads('brief_list', { lane: 'no-such-lane' }), 4);
   // The Brief's four reads, three for its lines and one for the values.
   assert.equal(await reads('brief_list', {}), 8);
+  // A matter: itself, its links, its history, whether its messages can still
+  // be found, the fields in use and its values in them.
+  assert.equal(await reads('matter_get', { matter: it.brief.matters.water }), 6);
+  // An unknown matter is one read.
+  assert.equal(await reads('matter_get', { matter: 'nosuchmatter' }), 1);
 });
 
 test('an agent reads the fields and values and never changes them: each change is refused and recorded, and a sort leaves every value', async () => {
@@ -231,7 +251,7 @@ test('an agent reads the fields and values and never changes them: each change i
   const changes: [string, Record<string, unknown>][] = [
     ['field_add', { name: 'By an agent', type: 'text' }],
     ['field_change', { field: budget.id, version: budget.version, name: 'Renamed by an agent' }],
-    ['matter_field_set', { matter: matter.id, version: matter.version, field: stage.id, value: 'c1' }],
+    ['matter_field_set', { matter: matter.id, version: matter.version, field: stage.id, field_version: stage.version, value: 'c1' }],
   ];
   for (const agent of [it.reader, it.preparer]) {
     for (const [operation, input] of changes) {

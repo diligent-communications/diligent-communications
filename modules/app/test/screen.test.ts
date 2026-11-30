@@ -15,7 +15,7 @@ type ScreenScript = {
   OPERATION_PATH: string;
   ADVICE: Record<string, string>;
   requestFor(operation: string, input: unknown): { path: string; init: { method: string; headers: Record<string, string>; body: string } };
-  inputOf(fields: { name: string; value: string; kind: string }[]): Record<string, unknown>;
+  inputOf(fields: { name: string; value: string; kind: string; sendsEmpty?: boolean }[]): Record<string, unknown>;
   CHANGES: string[];
   MAIN_ACTION_NAMES: Record<string, string>;
   MAIN_ACTION_LATER: Record<string, string>;
@@ -55,7 +55,7 @@ let script: ScreenScript;
 let page: string;
 let install: Install;
 
-type Form = { operation: string; takesRequestId: boolean; fields: { name: string; kind: string; required: boolean }[] };
+type Form = { operation: string; takesRequestId: boolean; fields: { name: string; kind: string; required: boolean; sendsEmpty: boolean }[] };
 
 // The forms on the page, read from its HTML.
 function formsOf(html: string): Form[] {
@@ -67,6 +67,7 @@ function formsOf(html: string): Form[] {
       name: /name="([^"]+)"/.exec(field!)?.[1] ?? '',
       kind: /data-kind="([^"]+)"/.exec(field!)?.[1] ?? 'text',
       required: /\srequired/.test(` ${field}`),
+      sendsEmpty: /\sdata-empty/.test(` ${field}`),
     }));
     forms.push({ operation, takesRequestId: attributes!.includes('data-request-id'), fields });
   }
@@ -111,9 +112,12 @@ test('every operation is called from the screen, by a form or by the script, and
         assert.equal(field.kind, kindOnScreen(input), `${operation.name}.${field.name} kind`);
       }
       // Every input the operation requires can be given.
+      // A required text that may be empty, such as the value that clears a
+      // field, is sent even when it is left empty.
       for (const [name, input] of Object.entries(operation.input)) {
         if (input.required) {
-          assert.ok(form.fields.some((field) => field.name === name && field.required), `${operation.name} asks for ${name}`);
+          const mayBeEmpty = input.kind === 'text' && input.min === 0;
+          assert.ok(form.fields.some((field) => field.name === name && (mayBeEmpty ? field.sendsEmpty : field.required)), `${operation.name} asks for ${name}`);
         }
       }
     }
@@ -667,7 +671,8 @@ test('what the person is typing is kept across a redraw, and the control says wh
   assert.equal(Array.from(source.matchAll(/view\.drafts\.delete\(/g)).length, 1);
   assert.ok(/cancel\.addEventListener\('click', \(\) => \{\s+view\.drafts\.delete\(key\);/.test(editable));
   const save = source.slice(source.indexOf('async function save(field, value, sent)'), source.indexOf('async function setState('));
-  assert.ok(/answer\.result === 'changed_since'\) \{\s+if \(box\.getAttribute\('data-shows'\) === matter\.id\) \{\s+showNotice\('Someone changed this matter first\. What you typed is kept\.'\);/.test(save));
+  // A save refused as changed gives its notice only while the box shows the matter: the matter's own words, or the field's.
+  assert.ok(/answer\.result === 'changed_since'\) \{\s+if \(box\.getAttribute\('data-shows'\) === matter\.id\) \{\s+showNotice\(answer\.field === undefined \? 'Someone changed this matter first\. What you typed is kept\.' :/.test(save));
   // Five changes the page makes itself: a save, a change of state on the
   // matter's page, a choice in "more", Done in the grid, and Undo, which is
   // made on the matter as the change it undoes left it.
@@ -814,6 +819,8 @@ test('a form sends each filled field as the kind its operation takes and leaves 
     { agent: 'abc', on: false, limit: 20 },
   );
   assert.deepEqual(script.inputOf([{ name: 'on', value: 'true', kind: 'yes_no' }]), { on: true });
+  // A field sent empty, such as the value that clears a field on a matter, is kept when empty; any other is left out.
+  assert.deepEqual(script.inputOf([{ name: 'value', value: '', kind: 'text', sendsEmpty: true }, { name: 'note', value: '', kind: 'text' }]), { value: '' });
 });
 
 test('the advice beside a result is the screen\'s own, and every result that refuses has some', () => {

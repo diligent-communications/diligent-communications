@@ -99,6 +99,43 @@ function viewOf(row: ViewRow): View {
 
 type Checked = { layout: ViewLayout; text: string; guards: Write[] } | { problem: string };
 
+// Whether JSON text names one key twice in one object. JSON.parse keeps only
+// the last of them, so a layout could hide a member that is not allowed
+// behind one that is. The text has parsed already, so it is valid JSON.
+export function hasDuplicateKeys(text: string): boolean {
+  const open: (Set<string> | null)[] = [];
+  let expectKey = false;
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at];
+    if (char === '{') {
+      open.push(new Set());
+      expectKey = true;
+    } else if (char === '[') {
+      open.push(null);
+    } else if (char === '}' || char === ']') {
+      open.pop();
+    } else if (char === ',') {
+      expectKey = open.at(-1) instanceof Set;
+    } else if (char === '"') {
+      let end = at + 1;
+      while (text[end] !== '"') {
+        end += text[end] === '\\' ? 2 : 1;
+      }
+      const top = open.at(-1);
+      if (expectKey && top instanceof Set) {
+        const key = JSON.parse(text.slice(at, end + 1)) as string;
+        if (top.has(key)) {
+          return true;
+        }
+        top.add(key);
+        expectKey = false;
+      }
+      at = end;
+    }
+  }
+  return false;
+}
+
 // A layout from its JSON text, only when it is exactly a layout and every key
 // in it is one a view may hold: the grid's own columns, those it sorts by and
 // those it groups by, and the person's fields, by `f-` and the field's ID. A
@@ -113,7 +150,7 @@ async function checkLayout(store: Store, text: string): Promise<Checked> {
   } catch {
     return { problem: rule };
   }
-  if (!isViewLayout(parsed)) {
+  if (!isViewLayout(parsed) || hasDuplicateKeys(text)) {
     return { problem: rule };
   }
   const keys = [...parsed.columns.map((column) => column.key), ...parsed.sort.map((one) => one.key), ...(parsed.group === '' ? [] : [parsed.group])];
@@ -184,14 +221,17 @@ export function viewsWork(store: Store, matters: MatterRows): Readonly<Record<st
       const live = await liveViews();
       if (input.view !== undefined) {
         const [row] = await store.rows<ViewRow>(`SELECT ${VIEW_ROW} FROM brief_views WHERE id = ?`, String(input.view));
-        if (row === undefined || row.removed_at !== null) {
+        const found = row !== undefined && row.removed_at === null;
+        // A layout that is not one a view may hold is refused first, whatever
+        // else is stale: the answer is about what was sent.
+        if ('problem' in checked) {
+          return invalid(checked.problem, found ? on : undefined);
+        }
+        if (!found) {
           return unknownView();
         }
         if (row.version !== input.version) {
           return { on, answer: { result: 'changed_since', description: `Someone changed this view first. It is now at version ${row.version}.`, view: viewOf(row) } };
-        }
-        if ('problem' in checked) {
-          return invalid(checked.problem, on);
         }
         if (row.name === name && row.layout === checked.text) {
           return { on, answer: { result: 'already_so', description: `The view "${name}" already has that name and layout.`, view: viewOf(row) } };
@@ -353,6 +393,12 @@ export function viewsWork(store: Store, matters: MatterRows): Readonly<Record<st
       const field = await fieldById(String(input.field));
       if (field === undefined) {
         return unknownField(on);
+      }
+      // The value is the field as it was shown: renamed, given choices or
+      // removed since, it answers as changed, so a choice is never saved
+      // under a name the person did not see.
+      if (field.version !== input.field_version) {
+        return { on, answer: { result: 'changed_since', description: `Someone changed the field "${field.name}" first. It is now at version ${field.version}.`, matter, values, field } };
       }
       if (field.archived) {
         return invalid('That field was removed. Bring it back before setting it.', on);

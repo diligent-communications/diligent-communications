@@ -474,7 +474,8 @@
             <label>Matter ID <input name="matter" type="text" autocomplete="off" maxlength="64" required></label>
             <label>The matter's version <input name="version" type="number" data-kind="count" min="1" required></label>
             <label>Field ID <input name="field" type="text" autocomplete="off" maxlength="64" required></label>
-            <label>Value <input name="value" type="text" autocomplete="off" maxlength="200" required></label>
+            <label>The field's version <input name="field_version" type="number" data-kind="count" min="1" required></label>
+            <label>Value, or empty to clear it <input name="value" type="text" autocomplete="off" maxlength="200" data-empty></label>
             <button type="submit">Set the value</button>
             <output></output>
           </form>

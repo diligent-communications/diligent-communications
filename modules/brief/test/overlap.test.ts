@@ -302,7 +302,7 @@ test('a value set on a matter or a field another change moved on answers as thin
   // The matter changed between the read and the landing.
   let version = await at();
   let held = setup.hold();
-  const late = setup.held.run(you, 'matter_field_set', { request_id: id(), matter: target, version, field: field.id, value: '10' });
+  const late = setup.held.run(you, 'matter_field_set', { request_id: id(), matter: target, version, field: field.id, field_version: field.version, value: '10' });
   await held.reached;
   assert.equal((await setup.door.run(you, 'matter_edit', { request_id: id(), matter: target, version, title: 'Edited first' })).answer.result, 'changed');
   held.release();
@@ -312,11 +312,12 @@ test('a value set on a matter or a field another change moved on answers as thin
   // The field was removed between the read and the landing.
   version = await at();
   held = setup.hold();
-  const removed = setup.held.run(you, 'matter_field_set', { request_id: id(), matter: target, version, field: field.id, value: '20' });
+  const removed = setup.held.run(you, 'matter_field_set', { request_id: id(), matter: target, version, field: field.id, field_version: field.version, value: '20' });
   await held.reached;
   assert.equal((await setup.door.run(you, 'field_change', { request_id: id(), field: field.id, version: field.version, archived: true })).answer.result, 'changed');
   held.release();
-  assert.equal((await removed).answer.result, 'invalid_input');
+  // Landed again on the field as it is now, which is not the field shown.
+  assert.equal((await removed).answer.result, 'changed_since');
   assert.deepEqual(await setup.store.rows('SELECT value FROM brief_field_values WHERE matter = ?', target), []);
   assert.equal(await at(), version);
 });

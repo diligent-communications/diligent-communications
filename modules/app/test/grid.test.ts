@@ -53,6 +53,9 @@ type GridScript = {
   gridColumns(fields: Field[]): Column[];
   gridGroups(fields: Field[]): { key: string; label: string; empty: string }[];
   FIELD_WIDTH: number;
+  columnTitle(name: string): string;
+  numberSortKey(value: string): string;
+  NO_CHOICE: string;
   viewLayout(kept: Record<string, unknown>): Record<string, unknown>;
   chosenLayout(mode: string, device: unknown, chosen: unknown, first: View, columns: Column[], groups: { key: string; label: string; empty: string }[]): Record<string, unknown>;
   isChosen(mode: string, device: unknown, chosen: unknown, first: View, columns: Column[], groups: { key: string; label: string; empty: string }[]): boolean;
@@ -676,21 +679,77 @@ test("the person's fields are columns after Owes, titled with their names, which
   const columns = script.gridColumns([BUDGET, STAGE]);
   assert.deepEqual(columns.map((column) => column.key), ['matter', 'person', 'from', 'wait', 'lane', 'timing', 'owes', 'f-0123456789abcdef', 'f-fedcba9876543210', 'next', 'done', 'source']);
   assert.deepEqual(columns.find((column) => column.key === 'f-0123456789abcdef'), { key: 'f-0123456789abcdef', title: 'Budget', type: 'text', width: script.FIELD_WIDTH, binding: { mode: 'source', summary: 'your own field, kept on the matter' } });
-  assert.deepEqual(script.gridGroups([BUDGET, STAGE]).slice(-1), [{ key: 'f-fedcba9876543210', label: 'Stage', empty: 'No value' }]);
+  assert.deepEqual(script.gridGroups([BUDGET, STAGE]).slice(-1), [{ key: 'f-fedcba9876543210', label: 'Stage', empty: script.NO_CHOICE }]);
   assert.deepEqual(script.gridColumns([]), script.GRID_COLUMNS);
   // A field's name is the one word an operation returned that reaches the
-  // component outside a node: as a column title, which the component escapes
-  // before Tabulator writes it, and as a group's name and a column's name in
-  // its menus, which it sets as text.
-  const markup = { ...BUDGET, name: '<img src=x onerror=MARK>' };
-  assert.equal(script.gridColumns([markup]).find((column) => column.key === 'f-0123456789abcdef')?.title, '<img src=x onerror=MARK>');
+  // component outside a node. As a column's title, the component escapes it
+  // before Tabulator writes the header; but it also hands the same title,
+  // unescaped, to Tabulator as the header's tooltip, which Tabulator writes
+  // with innerHTML. So the title the screen hands holds no `&`, `<` or `>`,
+  // and text with none of them is read by innerHTML as exactly that text.
+  // Here the tooltip is made as the pinned files make it.
   const component = await readFile(path.join(publicFolder, 'grid', 'dilli-grid.browser.js'), 'utf8');
-  const line = component.split('\n').find((one) => one.trim().startsWith('var esc = function (s)'))!;
+  const tabulator = await readFile(path.join(publicFolder, 'grid', 'tabulator.min.js'), 'utf8');
+  assert.ok(component.includes("headerTooltip: def && def.description ? def.description : bound ? text + ' — ' + bindingLine(bound) : text,"));
+  assert.ok(component.includes('var text = m ? (titles[c.key] || m.title) :'));
+  assert.ok(tabulator.includes(':i=t.definition.title),s.innerHTML=i)'), 'Tabulator writes a tooltip string as HTML');
+  const lineOf = (start: string): string => component.split('\n').find((one) => one.trim().startsWith(start))!.trim();
+  const bindingLine = new Function(`${lineOf('var MODES =')} ${lineOf('function bindingLine(b)')} return bindingLine;`)() as (binding: unknown) => string;
+  for (const name of ['<img src=x onerror=MARK>', 'R&D budget', 'a > b', '&lt;b&gt;', 'Plain']) {
+    const column = script.gridColumns([{ ...BUDGET, name }]).find((one) => one.key === 'f-0123456789abcdef')!;
+    const tooltip = `${column.title} — ${bindingLine(column.binding)}`;
+    assert.equal(/[&<>]/.test(tooltip), false, `${name}: the tooltip holds no markup`);
+    assert.equal(column.title, script.columnTitle(name));
+    // It reads the same: each such character in its full-width form.
+    assert.equal(column.title.normalize('NFKC'), name);
+  }
+  // The other places the name reaches the component set it as text: a
+  // group's name in the Group menu, and a column's name in the Columns menu.
+  const line = lineOf('var esc = function (s)');
   const esc = new Function(`${line} return esc;`)() as (text: string) => string;
-  assert.equal(esc(markup.name), '&lt;img src=x onerror=MARK&gt;');
+  assert.equal(esc('<img src=x onerror=MARK>'), '&lt;img src=x onerror=MARK&gt;');
   assert.ok(component.includes("var base = { title: esc(text), field: c.key,"));
   assert.ok(component.includes("function optionEl(value, label, current) { var x = el('option', label);"));
   assert.ok(component.includes("var label = el('span', name, 'dg-col-name');"));
+  // The grid's own fixed words hold no markup either.
+  for (const column of script.GRID_COLUMNS) {
+    assert.equal(/[&<>]/.test(`${column.title} — ${bindingLine(column.binding)}`), false, column.key);
+  }
+});
+
+test("a field of choices groups its matters with no value apart from every choice, and a number sorts exactly across every value a field holds", async () => {
+  // The group of matters with no value is named so no choice can be: the
+  // component puts a matter whose value is empty under the group's `empty`.
+  const { isChoiceName } = (await import(pathToFileURL(path.join(publicFolder, '..', '..', '..', 'contracts', 'field.ts')).href)) as { isChoiceName(value: unknown): boolean };
+  const empty = script.gridGroups([STAGE]).find((group) => group.key === `f-${STAGE.id}`)!.empty;
+  assert.equal(empty, script.NO_CHOICE);
+  assert.equal(isChoiceName(empty), false);
+  assert.equal(empty.trim(), 'No value');
+  const component = await readFile(path.join(publicFolder, 'grid', 'dilli-grid.browser.js'), 'utf8');
+  assert.ok(component.includes("seen[v === null || v === undefined || v === '' ? builtin.empty || 'Not recorded' : String(v)] = 1;"));
+  const named = { ...STAGE, choices: [{ id: 'c1', name: 'No value' }] };
+  const rows = script.briefRows(ANSWER, { ...SEEN, fields: [named], values: { m1: { [STAGE.id]: 'c1' } } });
+  assert.equal(script.gridValues(rows.money![0]!)[`f-${STAGE.id}`], 'No value');
+  assert.equal(script.gridValues(rows.money![1]!)[`f-${STAGE.id}`], '');
+
+  // Every number a field holds, near its limits and with its forms: the sort
+  // values compare, as the component compares two texts, in exactly the order
+  // of the numbers, and two ways of writing one number compare equal.
+  const values = ['9999999999999.9999', '9999999999999.9998', '9999999999999', '1234567890123.4567', '1234567890123.4566', '-9999999999999.9999', '-9999999999999.9998', '-1', '-0.0001', '-0', '0', '0.0001', '1.5', '1.50', '007', '7', '0000000000000.0000'];
+  const exact = (value: string): bigint => {
+    const [, sign, whole, fraction = ''] = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value)!;
+    const n = BigInt(whole!) * 10_000n + BigInt(fraction.padEnd(4, '0'));
+    return sign === '-' ? -n : n;
+  };
+  const compare = (a: string, b: string): number => String(script.numberSortKey(a)).localeCompare(String(script.numberSortKey(b)));
+  for (const a of values) {
+    for (const b of values) {
+      const want = Math.sign(Number(exact(a) - exact(b)));
+      assert.equal(Math.sign(compare(a, b)), want, `${a} against ${b}`);
+    }
+  }
+  // As two floats, two of these would compare equal.
+  assert.equal(Number('9999999999999.9999'), Number('9999999999999.9998'));
 });
 
 test("a row shows each field's value as words, and sorts and groups by it: a number as a number, a date in time, a choice by its name", () => {
@@ -698,11 +757,11 @@ test("a row shows each field's value as words, and sorts and groups by it: a num
   const rows = script.briefRows(ANSWER, { ...SEEN, fields: [BUDGET, STAGE, CALL], values });
   const words = rows.money![0]!;
   assert.deepEqual(words.fields, {
-    'f-0123456789abcdef': { words: '1200.5', value: 1200.5 },
+    'f-0123456789abcdef': { words: '1200.5', value: script.numberSortKey('1200.5') },
     'f-fedcba9876543210': { words: 'Booked', value: 'Booked' },
     'f-aaaabbbbccccdddd': { words: new Date(2026, 11, 14).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), value: '2026-12-14' },
   });
-  assert.deepEqual(Object.fromEntries(Object.entries(script.gridValues(words)).filter(([key]) => key.startsWith('f-'))), { 'f-0123456789abcdef': 1200.5, 'f-fedcba9876543210': 'Booked', 'f-aaaabbbbccccdddd': '2026-12-14' });
+  assert.deepEqual(Object.fromEntries(Object.entries(script.gridValues(words)).filter(([key]) => key.startsWith('f-'))), { 'f-0123456789abcdef': script.numberSortKey('1200.5'), 'f-fedcba9876543210': 'Booked', 'f-aaaabbbbccccdddd': '2026-12-14' });
   // A matter with no value shows nothing, and sorts as empty.
   assert.deepEqual(rows.money![1]!.fields!['f-0123456789abcdef'], { words: '', value: '' });
 });

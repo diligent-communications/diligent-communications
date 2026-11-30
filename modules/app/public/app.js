@@ -61,11 +61,12 @@ export const ADVICE = {
 };
 
 // The input of one form: each filled field, as the kind the operation takes.
-// An empty field is left out.
+// An empty field is left out, unless it is one sent empty, such as the value
+// that clears a field on a matter.
 export function inputOf(fields) {
   const input = {};
-  for (const { name, value, kind } of fields) {
-    if (name === '' || value === '') {
+  for (const { name, value, kind, sendsEmpty } of fields) {
+    if (name === '' || (value === '' && sendsEmpty !== true)) {
       continue;
     }
     if (kind === 'yes_no') {
@@ -231,10 +232,37 @@ export function fieldSortValue(field, value) {
     return '';
   }
   if (field.type === 'number') {
-    return Number(value);
+    return numberSortKey(value);
   }
   return field.type === 'choice' ? fieldWords(field, value) : value;
 }
+
+// A number as a field holds it, written as digits that sort as text in the
+// order of the numbers, exactly: a sign digit, then the 13 digits before the
+// point and the 4 after it, each place turned round for a number below zero.
+// A number made into a float could not tell apart two values this long.
+export function numberSortKey(value) {
+  const [, sign, whole, fraction = ''] = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value);
+  const digits = whole.padStart(13, '0') + fraction.padEnd(4, '0');
+  if (sign === '' || /^0+$/.test(digits)) {
+    return `1${digits}`;
+  }
+  return `0${Array.from(digits, (digit) => String(9 - Number(digit))).join('')}`;
+}
+
+// A column title as the grid is handed it. The component escapes a title
+// before Tabulator writes it into the header, and hands Tabulator the same
+// title unescaped as the header's tooltip, which Tabulator writes as HTML.
+// So a title holds no character that starts markup there: `&`, `<` and `>`
+// in a field's name are handed in their full-width forms, which read the same.
+export function columnTitle(name) {
+  return name.replaceAll('&', '\uff06').replaceAll('<', '\uff1c').replaceAll('>', '\uff1e');
+}
+
+// The group of the matters with no value in a field of choices. It starts with
+// a space, which no choice's name may, so it is never the group of a choice;
+// a space at the start of a group's band is not seen.
+export const NO_CHOICE = ' No value';
 
 // The controls of one row, the same on every row: the main action when the
 // matter has one, then Done and Source. A narrow row shows only the main
@@ -594,9 +622,12 @@ function forgetSession() {
   sheet.querySelector('[data-more-day]').value = '';
   // The views and fields sheets are closed and hold nothing, what was typed
   // into them included.
+  sheets.pending = null;
   for (const id of ['views-sheet', 'fields-sheet']) {
     closeSheet(id);
-    document.getElementById(id).replaceChildren();
+    const sheet = document.getElementById(id);
+    sheet.replaceChildren();
+    sheet.setAttribute('aria-busy', 'false');
   }
   // What was typed into a form of Settings or Mailboxes goes back to what the
   // form holds when the page loads, and no form keeps a request ID: one kept
@@ -900,12 +931,12 @@ export function gridValues(words) {
 // Tabulator writes it. A field of choices can also be a grouping.
 export function gridColumns(fields) {
   const at = GRID_COLUMNS.findIndex((column) => column.key === 'next');
-  const own = fields.map((field) => ({ key: fieldKey(field), title: field.name, type: 'text', width: FIELD_WIDTH, binding: { mode: 'source', summary: 'your own field, kept on the matter' } }));
+  const own = fields.map((field) => ({ key: fieldKey(field), title: columnTitle(field.name), type: 'text', width: FIELD_WIDTH, binding: { mode: 'source', summary: 'your own field, kept on the matter' } }));
   return [...GRID_COLUMNS.slice(0, at), ...own, ...GRID_COLUMNS.slice(at)];
 }
 
 export function gridGroups(fields) {
-  return [...GRID_GROUPS, ...fields.filter((field) => field.type === 'choice').map((field) => ({ key: fieldKey(field), label: field.name, empty: 'No value' }))];
+  return [...GRID_GROUPS, ...fields.filter((field) => field.type === 'choice').map((field) => ({ key: fieldKey(field), label: field.name, empty: NO_CHOICE }))];
 }
 
 export const FIELD_WIDTH = 120;
@@ -1302,10 +1333,24 @@ function closeSheet(id) {
   }
 }
 
-// A sheet whose change is on its way: its buttons that send are off until the
-// answer comes or the request fails. No timer frees them.
+// The sheet whose change is on its way, or null. It belongs to the session:
+// a sign-out or a new sign-in sets it back to null, and the answer of a change
+// sent before then touches nothing.
+const sheets = { pending: null };
+
+// A sheet whose change is on its way: what it holds cannot be changed, and its
+// buttons that send are off, until the answer comes or the request fails. No
+// timer frees it, and it cannot be opened again meanwhile.
 function sheetBusy(sheet, on) {
   sheet.setAttribute('aria-busy', on ? 'true' : 'false');
+  for (const tag of ['input', 'textarea']) {
+    for (const control of sheet.querySelectorAll(tag)) {
+      control.readOnly = on;
+    }
+  }
+  for (const control of sheet.querySelectorAll('select')) {
+    control.disabled = on;
+  }
   for (const button of sheet.querySelectorAll('[data-sends]')) {
     button.disabled = on;
   }
@@ -1323,16 +1368,23 @@ async function sendFromSheet(id, ask, made) {
     closeSheet(id);
     return;
   }
-  if (sheet.getAttribute('aria-busy') === 'true') {
+  if (sheets.pending !== null) {
     return;
   }
+  // This change is the one on its way until its own answer frees it: a later
+  // session's change is another, which this answer cannot free.
+  const mine = { id };
+  sheets.pending = mine;
   sheetBusy(sheet, true);
   const session = drawn.session;
   const answer = await ask();
-  sheetBusy(sheet, false);
-  if (endedAnswer(answer)) {
+  // An answer from a session that has ended touches nothing: the end of the
+  // session already freed the sheet and emptied it.
+  if (endedAnswer(answer) || sheets.pending !== mine) {
     return;
   }
+  sheets.pending = null;
+  sheetBusy(sheet, false);
   const words = Object.hasOwn(made, answer.result) ? made[answer.result](answer) : ['changed_since', 'unknown_view', 'unknown_field'].includes(answer.result) ? SHEET_WORDS.changed : null;
   if (words === null) {
     const said = sheet.querySelector('[data-sheet-said]');
@@ -1359,8 +1411,8 @@ function sheetParts(id, title, ...parts) {
   ];
 }
 
-function sendButton(sheet, text, onclick, main = false) {
-  return el('button', { type: 'button', class: main ? 'button button-main' : 'button', 'data-sends': '', disabled: sheet.getAttribute('aria-busy') === 'true', text, onclick });
+function sendButton(text, onclick, main = false) {
+  return el('button', { type: 'button', class: main ? 'button button-main' : 'button', 'data-sends': '', text, onclick });
 }
 
 // Saving the device's layout as a view, on a wider screen: as a new view, or
@@ -1368,7 +1420,7 @@ function sendButton(sheet, text, onclick, main = false) {
 // drawn when it opens, with the versions shown then.
 function openViews() {
   const sheet = document.getElementById('views-sheet');
-  if (view.views === null || screenIs(NARROW)) {
+  if (view.views === null || screenIs(NARROW) || sheets.pending !== null) {
     return;
   }
   const { device, first, columns, groups } = layoutNow('wide');
@@ -1381,7 +1433,7 @@ function openViews() {
   const name = el('input', { type: 'text', maxlength: 60, autocomplete: 'off', 'data-view-name': '' });
   const parts = [
     el('label', { class: 'sheet-field' }, el('span', { text: 'Name of a new view' }), name),
-    sendButton(sheet, 'Save as a new view', () => {
+    sendButton('Save as a new view', () => {
       const typed = name.value.trim();
       if (typed === '') {
         name.focus();
@@ -1397,12 +1449,12 @@ function openViews() {
       el('p', { class: 'sheet-target', text: `The view "${target.name}"` }),
       shows === target
         ? null
-        : sendButton(sheet, `Update "${target.name}" to this layout`, () =>
+        : sendButton(`Update "${target.name}" to this layout`, () =>
             void sendFromSheet('views-sheet', () => change('view_save', { view: target.id, version: target.version, name: target.name, layout: layout() }), {
               saved: (answer) => ((view.from = answer.view.id), `Updated the view "${answer.view.name}".`),
             }),
           ),
-      sendButton(sheet, `Remove "${target.name}"`, () =>
+      sendButton(`Remove "${target.name}"`, () =>
         void sendFromSheet('views-sheet', () => change('view_remove', { view: target.id, version: target.version }), {
           removed: () => ((view.from = null), `Removed the view "${target.name}".`),
         }),
@@ -1420,10 +1472,18 @@ export const FIELD_TYPE_NAMES = { text: 'Text', number: 'A number', date: 'A dat
 // Remove. A removed field keeps its values. The sheet is drawn when it opens.
 function openFields() {
   const sheet = document.getElementById('fields-sheet');
+  if (sheets.pending !== null) {
+    return;
+  }
   const name = el('input', { type: 'text', maxlength: 40, autocomplete: 'off', 'data-field-name': '' });
   const type = el('select', { 'data-field-type': '' }, ...Object.entries(FIELD_TYPE_NAMES).map(([value, text]) => el('option', { value, text })));
   const choices = el('textarea', { rows: 3, maxlength: 1000, 'data-field-choices': '' });
-  const add = sendButton(sheet, 'Add field', () => {
+  // The choices are asked for only when the field holds one choice.
+  const choicesLabel = el('label', { class: 'sheet-field', hidden: true, 'data-field-choices-label': '' }, el('span', { text: 'Choices, one to a line' }), choices);
+  type.addEventListener('change', () => {
+    choicesLabel.hidden = type.value !== 'choice';
+  });
+  const add = sendButton('Add field', () => {
     const typed = name.value.trim();
     if (typed === '') {
       name.focus();
@@ -1440,7 +1500,7 @@ function openFields() {
       { class: 'sheet-row', 'data-field-row': field.id },
       el('span', { class: 'sheet-row-name', text: `${field.name} · ${FIELD_TYPE_NAMES[field.type] ?? field.type}` }),
       renamed,
-      sendButton(sheet, 'Rename', () => {
+      sendButton('Rename', () => {
         const typed = renamed.value.trim();
         if (typed === '' || typed === field.name) {
           renamed.focus();
@@ -1448,7 +1508,7 @@ function openFields() {
         }
         void sendFromSheet('fields-sheet', () => change('field_change', { field: field.id, version: field.version, name: typed }), { changed: (answer) => `Renamed the field to "${answer.field.name}".` });
       }),
-      sendButton(sheet, 'Remove', () =>
+      sendButton('Remove', () =>
         void sendFromSheet('fields-sheet', () => change('field_change', { field: field.id, version: field.version, archived: true }), {
           changed: () => `Removed the field "${field.name}". The values it held are kept.`,
         }),
@@ -1461,7 +1521,7 @@ function openFields() {
       'Your fields',
       el('label', { class: 'sheet-field' }, el('span', { text: 'Name' }), name),
       el('label', { class: 'sheet-field' }, el('span', { text: 'It holds' }), type),
-      el('label', { class: 'sheet-field' }, el('span', { text: 'Choices, one to a line, for one choice' }), choices),
+      choicesLabel,
       add,
       rows.length === 0 ? el('p', { class: 'muted', text: 'No field of your own yet.' }) : el('ul', { class: 'sheet-rows' }, ...rows),
     ),
@@ -1804,7 +1864,7 @@ async function renderMatter(id, params, box, state, token) {
 
   // A value of one of the person's fields, on the same rule as a field of the matter's own.
   async function saveValue(field, value, sent) {
-    return saved(draftKey(fieldKey(field)), sent, await change('matter_field_set', { matter: matter.id, version: matter.version, field: field.id, value }));
+    return saved(draftKey(fieldKey(field)), sent, await change('matter_field_set', { matter: matter.id, version: matter.version, field: field.id, field_version: field.version, value }));
   }
 
   async function saved(key, sent, answer) {
@@ -1814,7 +1874,7 @@ async function renderMatter(id, params, box, state, token) {
     }
     if (answer.result === 'changed_since') {
       if (box.getAttribute('data-shows') === matter.id) {
-        showNotice('Someone changed this matter first. What you typed is kept.');
+        showNotice(answer.field === undefined ? 'Someone changed this matter first. What you typed is kept.' : `Someone changed the field "${answer.field.name}" first. What you chose is kept.`);
       }
     } else if (answer.result !== 'changed' && answer.result !== 'already_so') {
       showAnswer(answer);
@@ -2619,7 +2679,7 @@ async function submit(form) {
   }
   const fields = Array.from(form.elements)
     .filter((element) => element.name)
-    .map((element) => ({ name: element.name, value: element.value, kind: element.dataset.kind ?? 'text' }));
+    .map((element) => ({ name: element.name, value: element.value, kind: element.dataset.kind ?? 'text', sendsEmpty: 'empty' in element.dataset }));
   const input = inputOf(fields);
   if ('requestId' in form.dataset) {
     // The same ID is sent again until an answer arrives: rule 5 of the target map.

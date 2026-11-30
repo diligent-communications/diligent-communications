@@ -1424,9 +1424,9 @@ const PROBES: readonly Probe[] = [
   {
     operation: 'matter_field_set',
     input: async (it) => {
-      const [field] = (await run(it.setup.door, you, 'field_list')).fields as { id: string }[];
+      const [field] = (await run(it.setup.door, you, 'field_list')).fields as { id: string; version: number }[];
       const { version } = (await run(it.setup.door, you, 'matter_get', { matter: it.fence })).matter as Matter;
-      return { matter: it.fence, version, field: field!.id, value: '12' };
+      return { matter: it.fence, version, field: field!.id, field_version: field!.version, value: '12' };
     },
     result: 'changed',
     changes: false,

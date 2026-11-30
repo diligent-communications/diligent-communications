@@ -206,7 +206,7 @@ export const briefOperations: readonly Operation[] = [
   {
     name: 'matter_field_set',
     part: 'brief',
-    meaning: "Set the value of one of your fields on a matter, or clear it with an empty value. Give the matter's version that was shown. A choice is given by its ID.",
+    meaning: "Set the value of one of your fields on a matter, or clear it with an empty value. Give the matter's version and the field's version that were shown. A choice is given by its ID.",
     level: 'you',
     changes: true,
     request_id: true,
@@ -214,6 +214,7 @@ export const briefOperations: readonly Operation[] = [
       matter: matterInput,
       version: versionOf('matter', true),
       field: fieldInput,
+      field_version: versionOf('field', true),
       value: { kind: 'text', meaning: `The value, at most ${FIELD_LIMITS.value} characters. Empty clears it.`, required: true, min: 0, max: FIELD_LIMITS.value },
     },
     results: {

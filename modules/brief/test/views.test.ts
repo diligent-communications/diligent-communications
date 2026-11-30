@@ -101,6 +101,11 @@ test('a layout holding anything a view may not hold is refused, not dropped, and
     { ...layout, group: `f-${field.id}` },
     { ...layout, sort: [{ key: 'wait', dir: 'asc' }, { key: 'lane', dir: 'desc' }] },
     `{"columns":[],"sort":[],"group":"${mark}"`,
+    // A key given twice, which JSON reading would keep only the last of, is refused.
+    `{"columns":[{"key":"${mark}"}],"columns":[],"sort":[],"group":""}`,
+    `{"columns":[{"key":"matter","key":"wait"}],"sort":[],"group":""}`,
+    `{"columns":[],"sort":[],"\\u0063olumns":[{"key":"${mark}"}],"group":""}`,
+    `{"columns":[],"sort":[{"key":"wait","dir":"asc","dir":"desc"}],"group":""}`,
   ];
   for (const value of bad) {
     const answer = await save({ name: `View ${mark}`, layout: typeof value === 'string' ? value : JSON.stringify(value) });
@@ -113,12 +118,22 @@ test('a layout holding anything a view may not hold is refused, not dropped, and
   assert.equal(spaced.result, 'saved');
   const [kept] = await rows('SELECT layout FROM brief_views WHERE id = ?', (spaced.view as View).id);
   assert.equal(kept?.layout, '{"columns":[{"key":"matter","width":200}],"sort":[],"group":""}');
+  // A layout that is not one a view may hold is refused first, whatever else
+  // is stale: on a version no longer current, and on a view that is gone.
+  const keptView = (await save({ name: `Kept ${mark.slice(5)}` })).view as View;
+  assert.equal((await save({ view: keptView.id, version: 1, name: 'Kept', layout: JSON.stringify({ ...layout, group: 'owes' }) })).result, 'saved');
+  for (const target of [{ view: keptView.id, version: 1 }, { view: 'nosuchview', version: 1 }]) {
+    const answer = await save({ ...target, name: 'Stale', layout: `{"columns":[{"key":"${mark}"}],"sort":[],"group":""}` });
+    assert.equal(answer.result, 'invalid_input', JSON.stringify(target));
+  }
   const database = await it.install.database();
   const tables = (await database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all<{ name: string }>()).results;
   for (const { name } of tables) {
     const all = (await database.prepare(`SELECT * FROM "${name}"`).all()).results;
     assert.equal(JSON.stringify(all).includes(mark), false, `${name} holds no mark`);
   }
+  // Nor does anything the install logged.
+  assert.equal(it.install.logs().includes(mark), false, 'the log holds no mark');
 });
 
 test('view names are one each among the views not removed, the case of A to Z aside; at most 20 views and 100 made in all', async () => {
