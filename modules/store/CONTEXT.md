@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../../contracts/CONTEXT.md#activity-line", "../../contracts/CONTEXT.md#handover-level", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#work"]
-produces: ["A store a part reads its own rows from and lands its writes through", "The activity record and `activity_list`", "The settings, and the three settings so far"]
+produces: ["A store a part reads its own rows from and lands its writes through", "The activity record and `activity_list`", "The settings, and the four settings so far"]
 ---
 # store — The database
 
@@ -34,7 +34,7 @@ It never calls a model. What the program stores of a mail, and what it does not,
 4. `stillTrue` makes a write that changes nothing and makes the whole landing clash unless a query still finds a row. A part adds one when its writes rest on something it read earlier, so a change made in between is never written over.
 5. `landOne` lands one write by itself, at once, and returns the rows it names. A store `openStore` opens counts every query it sends from its first, its upgrade's batches included, a batch as one, as D1 counts them, so a part can keep inside the invocation's own limit. The database runs one statement whole, so a write that counts and decides in the same statement cannot be split by another request.
 6. `activityWrite` makes the write for one activity line and refuses anything that is not exactly an [activity line](../../contracts/CONTEXT.md#activity-line). `activityWrites` does the same for many lines at once, at most 20 to a statement.
-7. **Settings.** Three settings exist so far: `handover_level`, the [handover level](../../contracts/CONTEXT.md#handover-level), `full` unless changed; `mail_look_back_days`, how far back a newly connected mailbox is looked at, 1 to 90, 14 unless changed; and `mail_check_minutes`, how often the schedule checks mail, one of 5, 10, 15, 20, 30 or 60, 15 unless changed. A setting the person has changed is one row; one with no row holds its default, and so does a row that holds a value its setting cannot take. `settingsOf` gives the settings as they are, in one query, for a part that needs one: [sorting](../sorting/CONTEXT.md) reads the handover level this way, and [sources](../sources/CONTEXT.md) the other two. `settings_get` returns them. `settings_set` changes one setting in each call. A value the setting already has answers `already_so` and writes nothing. It takes no setting but those, so any other input, more than one, none, or a value out of bounds answers `invalid_input`. It is the person's, and the [door](../operations/CONTEXT.md) records it like any change. Its answer lists all three settings, so it lands only while all three are as they were read, compared as stored, a setting with no row included; `already_so` rests on the same read, so it lands that guard and nothing else. When another change lands first, of the same setting or another, the landing clashes, the door runs the call again on the settings as they then are, and the answer it gives is true when it lands.
+7. **Settings.** Four settings exist so far: `handover_level`, the [handover level](../../contracts/CONTEXT.md#handover-level), `full` unless changed; `mail_look_back_days`, how far back a newly connected mailbox is looked at, 1 to 90, 14 unless changed; `mail_check_minutes`, how often the schedule checks mail, one of 5, 10, 15, 20, 30 or 60, 15 unless changed; and `lanes`, the lanes the person picked, none unless changed. The lanes are suggestions: a lane outside them is still a lane, and nothing refuses one. They are given to `settings_set` as one text with a comma between lanes; each is taken without its spaces at either end, in lowercase, once, in the order given, and nothing between two commas is no lane, so an empty text picks none. At most 12 lanes, each of at most 30 characters, in a text of at most 400 (proposals); more, or a longer one, answers `invalid_input`. They are stored as a list in one row, and `settings_get` returns them as a list; a row that is not a list the setting can take is read as none. A setting the person has changed is one row; one with no row holds its default, and so does a row that holds a value its setting cannot take. `settingsOf` gives the settings as they are, in one query, for a part that needs one: [sorting](../sorting/CONTEXT.md) reads the handover level this way, and [sources](../sources/CONTEXT.md) the other two. `settings_get` returns them. `settings_set` changes one setting in each call. A value the setting already has answers `already_so` and writes nothing. It takes no setting but those, so any other input, more than one, none, or a value out of bounds answers `invalid_input`. It is the person's, and the [door](../operations/CONTEXT.md) records it like any change. Its answer lists every setting, so it lands only while all of them are as they were read, compared as stored, a setting with no row included; `already_so` rests on the same read, so it lands that guard and nothing else. When another change lands first, of the same setting or another, the landing clashes, the door runs the call again on the settings as they then are, and the answer it gives is true when it lands.
 
 Operations, from the [operations table](../../map/target.md#operations):
 
@@ -42,13 +42,13 @@ Operations, from the [operations table](../../map/target.md#operations):
 | --- | --- | --- | --- |
 | `activity_list` | `limit`, 1 to 200, 50 unless given | You | `listed`, with `entries`, newest first |
 | `settings_get` | none | Read | `settings`, with `settings` |
-| `settings_set` | `request_id`, and one of `handover_level`, `mail_look_back_days` or `mail_check_minutes` | You | `changed` and `already_so`, each with `settings` |
+| `settings_set` | `request_id`, and one of `handover_level`, `mail_look_back_days`, `mail_check_minutes` or `lanes` | You | `changed` and `already_so`, each with `settings` |
 
 ### Outputs
 
 - A store a part reads its own rows from and lands its writes through
 - The activity record and `activity_list`
-- The settings, and the three settings so far
+- The settings, and the four settings so far
 
 ### Check
 
@@ -66,14 +66,15 @@ Operations, from the [operations table](../../map/target.md#operations):
 | Many lines are written in few statements | `test/store.test.ts`: "many activity lines are written in few statements" |
 | No sign-in is in any row | `test/nothing-secret.test.ts`, and [host](../host/CONTEXT.md)'s local-file test for the file on a PC |
 | Reading the record adds no line to it | `test/store.test.ts`: "activity_list returns the newest lines first" |
-| A setting holds its default until the person changes it, its bounds are kept, one changes in each call, and these three are all there are | `test/settings.test.ts`: "a setting holds its default" |
+| A setting holds its default until the person changes it, its bounds are kept, one changes in each call, and these four are all there are | `test/settings.test.ts`: "a setting holds its default" |
+| The picked lanes are kept in lowercase, once each, in the order given; more than 12, or one of more than 30 characters, is refused and changes nothing; the same lanes however written are already so; an empty text picks none; a stored row that is not a list the setting can take is read as none | `test/settings.test.ts`: "the picked lanes are one setting" |
 | Two changes of one setting at once: one changes it and the other finds it already so | `test/settings.test.ts`: "two changes of one setting sent at once" |
-| Two changes of different settings at once: each answers the settings as they landed, and both are kept | `test/settings.test.ts`: "two changes of different settings at once" |
+| Two changes of different settings at once, the lanes and the handover level: each answers the settings as they landed, and both are kept | `test/settings.test.ts`: "two changes of different settings at once" |
 | `settings_set` is the person's, is recorded whatever the answer, and refuses a setting it does not know; the settings are the same from every way in | [sorting](../sorting/CONTEXT.md)'s `test/sorting.test.ts`: "the handover level is the person's setting" |
 
 ## Still to come in piece one (draft)
 
-Draft. The other settings (lanes, how long each kind is kept), the export file, the clean-out of rows whose kept period has ended, and their operations are not written. The [target map](../../map/target.md#what-is-stored-and-for-how-long) is the plan for them. Until the clean-out exists, no row is removed for age: the activity record and kept answers only grow.
+Draft. The other settings (how long each kind is kept), the export file, the clean-out of rows whose kept period has ended, and their operations are not written. The [target map](../../map/target.md#what-is-stored-and-for-how-long) is the plan for them. Until the clean-out exists, no row is removed for age: the activity record and kept answers only grow.
 
 ### Open
 

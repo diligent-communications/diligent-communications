@@ -643,7 +643,7 @@ test('the handover level is the person\'s setting: at reference only IDs are han
   assert.equal(Object.keys(ids).length, BATCH + 1);
   const before = (await it.activity()).length;
 
-  const others = { mail_look_back_days: 14, mail_check_minutes: 15 };
+  const others = { mail_look_back_days: 14, mail_check_minutes: 15, lanes: [] };
   assert.deepEqual((await it.reader.call('settings_get')).settings, { handover_level: 'full', ...others });
   const changed = await it.onScreen.call('settings_set', { handover_level: 'reference' });
   assert.deepEqual([changed.result, changed.settings], ['changed', { handover_level: 'reference', ...others }]);
@@ -666,7 +666,7 @@ test('the handover level is the person\'s setting: at reference only IDs are han
   for (const way of [it.onScreen, it.atCommandLine, it.sorter, it.reader]) {
     assert.deepEqual(await way.call('settings_get'), {
       result: 'settings',
-      description: 'The settings: handover_level is reference, mail_look_back_days is 14, mail_check_minutes is 15.',
+      description: 'The settings: handover_level is reference, mail_look_back_days is 14, mail_check_minutes is 15, and no lanes are picked.',
       settings: { handover_level: 'reference', ...others },
     });
   }

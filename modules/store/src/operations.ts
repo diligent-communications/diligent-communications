@@ -1,6 +1,6 @@
 import type { Operation } from '../../../contracts/operation.ts';
 import { HANDOVER_LEVELS } from '../../../contracts/source-message.ts';
-import { CHECK_MINUTES, LOOK_BACK_DAYS } from './settings.ts';
+import { CHECK_MINUTES, LANES, LOOK_BACK_DAYS } from './settings.ts';
 
 export const ACTIVITY_LIMIT = { default: 50, most: 200 } as const;
 
@@ -28,7 +28,7 @@ export const storeOperations: readonly Operation[] = [
     name: 'settings_get',
     part: 'store',
     meaning:
-      'The settings of this install: handover_level, how much of a message sort_next hands over; mail_look_back_days, how far back a newly connected mailbox is looked at; and mail_check_minutes, how often mail is checked on the schedule.',
+      'The settings of this install: handover_level, how much of a message sort_next hands over; mail_look_back_days, how far back a newly connected mailbox is looked at; mail_check_minutes, how often mail is checked on the schedule; and lanes, the lanes the person picked, which are suggestions: a lane outside them is still a lane.',
     level: 'read',
     changes: false,
     request_id: false,
@@ -39,7 +39,7 @@ export const storeOperations: readonly Operation[] = [
     name: 'settings_set',
     part: 'store',
     meaning:
-      'Change one setting. handover_level is full, which hands an agent the words of each message, or reference, which hands it only the IDs. mail_look_back_days is how far back a newly connected mailbox is looked at. mail_check_minutes is how often mail is checked on the schedule.',
+      'Change one setting. handover_level is full, which hands an agent the words of each message, or reference, which hands it only the IDs. mail_look_back_days is how far back a newly connected mailbox is looked at. mail_check_minutes is how often mail is checked on the schedule. lanes are the lanes the person picks, as suggestions.',
     level: 'you',
     changes: true,
     request_id: true,
@@ -63,6 +63,13 @@ export const storeOperations: readonly Operation[] = [
         required: false,
         min: CHECK_MINUTES[0],
         max: CHECK_MINUTES[CHECK_MINUTES.length - 1]!,
+      },
+      lanes: {
+        kind: 'text',
+        meaning: `The lanes the person picks, with a comma between them, such as "work, home": at most ${LANES.most}, each of at most ${LANES.longest} characters, kept in lowercase. Nothing given picks none.`,
+        required: false,
+        min: 0,
+        max: LANES.text,
       },
     },
     results: {

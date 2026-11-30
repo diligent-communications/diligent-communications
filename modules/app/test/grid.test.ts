@@ -415,9 +415,13 @@ test('what is kept for a device is its layout only: no row, no word an operation
 });
 
 test('a matter opens beside the grid on a wide screen, and on its own page otherwise', () => {
-  assert.deepEqual(script.viewsFor('/matter/m1', true), { brief: true, matter: false, search: false, held: false, accounts: false, settings: false });
-  assert.deepEqual(script.viewsFor('/matter/m1', false), { brief: false, matter: true, search: false, held: false, accounts: false, settings: false });
-  assert.deepEqual(script.viewsFor('/', false), { brief: true, matter: false, search: false, held: false, accounts: false, settings: false });
+  assert.deepEqual(script.viewsFor('/matter/m1', true), { brief: true, matter: false, search: false, held: false, accounts: false, settings: false, start: false });
+  assert.deepEqual(script.viewsFor('/matter/m1', false), { brief: false, matter: true, search: false, held: false, accounts: false, settings: false, start: false });
+  assert.deepEqual(script.viewsFor('/', false), { brief: true, matter: false, search: false, held: false, accounts: false, settings: false, start: false });
+  // The walk is a view of its own, at each of its steps.
+  for (const step of ['/start', '/start/mailbox', '/start/agent', '/start/lanes']) {
+    assert.deepEqual(script.viewsFor(step, true), { brief: false, matter: false, search: false, held: false, accounts: false, settings: false, start: true }, step);
+  }
   assert.equal(Object.values(script.viewsFor('/elsewhere', true)).some(Boolean), false);
   // Both are drawn by the one function, into the box it is given.
   assert.equal(Array.from(source.matchAll(/await renderMatter\(/g)).length, 2);

@@ -9,7 +9,9 @@ Diligent is an app that gathers what needs a person from their mail, texts and c
 
 ## Works today
 
+- A first-run walk on the screen, from an empty install: set the password with the set-up code, or sign in; connect a mailbox; make an agent, with the commands its recipe needs; and pick lanes. Every step but the password can be left for later, and each says what is set up, worked out from the install itself; a skipped step is found again from the Brief, Settings and Mailboxes.
 - The person sets a password, signs in, makes a sign-in with its own level for each agent, and sees a list of who did what.
+- The person picks lanes, such as Work and Home. They are suggestions: a matter's Lane offers them first, the sorting guide asks an agent to use one when it fits, and any other lane is still a lane.
 - The Brief: a grid, like a CRM tool's, with a row per matter in its kind, Money, Do and Reply, and the matters marked waiting under Waiting. Each row says who the matter is with, where it came from and how long it has waited. On a phone each matter is a two-line row. Each matter has a page, beside the grid on a wide screen, where the person edits its details in place, moves a message to another matter, and accepts or removes a person.
 - The person does all of this from the screen or from a command line.
 - An agent, on its own connection, can read the Brief, search it, open a matter or a person, and ask who it is. Apart from sorting, it is refused everything else listed here. The [target map](map/target.md#rules-every-part-keeps) says how the three ways in share one set of operations.
@@ -23,7 +25,7 @@ Diligent is an app that gathers what needs a person from their mail, texts and c
 ## Next
 
 1. Hardening how mail is noticed.
-2. The first-run walk, then a trial.
+2. A trial on a real mailbox.
 
 The later pieces, in order, are in the [target map](map/target.md#which-piece-first-touches-each-part), and so is the [outside rule](map/target.md#one-outside-rule) that applies before others use Diligent with their mail.
 
@@ -61,7 +63,7 @@ The later pieces, in order, are in the [target map](map/target.md#which-piece-fi
 
    It prints the address it answers on, usually `http://localhost:8787`. The database is a local file under `.wrangler/`, which git also ignores. The local runtime does not run the schedule by itself: Check now on Mailboxes, or `node modules/cli/src/bin.ts mail_check`, checks mail.
 
-4. Open that address in a browser. Copy the set-up code from `.dev.vars` and set a password of 16 characters or more. That signs this browser in. A set-up code works once. If the password is ever forgotten, put a new code in `.dev.vars` and set the password again.
+4. Open that address in a browser. The first-run walk asks for the set-up code: copy it from `.dev.vars` and set a password of 16 characters or more. That signs this browser in, and the walk goes on to a mailbox, an agent and lanes. A set-up code works once. If the password is ever forgotten, put a new code in `.dev.vars` and set the password again.
 
 5. From a command line, the same operations are commands. The password is asked for, never typed as an argument:
 

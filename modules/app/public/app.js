@@ -616,7 +616,7 @@ function showAnswer(answer) {
 // `views` are the saved views view_list gave, or null when they could not be
 // loaded; `fields` the person's fields in use; and `from` the view last chosen
 // on this page, which Update offers once the layout has changed.
-const view = { waiting: false, lanes: [], agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), views: null, fields: [], from: null };
+const view = { waiting: false, lanes: [], picked: [], agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), views: null, fields: [], from: null };
 
 // Which draw of the screen is the latest, and which session. Each draw of a
 // view takes the next number, and so does signing out. What a draw loaded is
@@ -639,7 +639,7 @@ function latest(token) {
 function forgetSession() {
   drawn.latest += 1;
   drawn.session += 1;
-  Object.assign(view, { lanes: [], agents: null, filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), views: null, fields: [], from: null });
+  Object.assign(view, { lanes: [], picked: [], agents: null, filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), views: null, fields: [], from: null });
   view.drafts.clear();
   moreFor = null;
   // The sheet of "more" is closed, and holds no title and no day.
@@ -663,7 +663,7 @@ function forgetSession() {
   // What was typed into a form of Settings or Mailboxes goes back to what the
   // form holds when the page loads, and no form keeps a request ID: one kept
   // would be sent again with what is typed after the next sign-in.
-  for (const form of [...document.querySelectorAll('[data-view="settings"] form'), ...document.querySelectorAll('[data-view="accounts"] form')]) {
+  for (const form of [...document.querySelectorAll('[data-view="settings"] form'), ...document.querySelectorAll('[data-view="accounts"] form'), ...document.querySelectorAll('[data-view="start"] form')]) {
     form.reset();
     if ('requestId' in form.dataset) {
       form.dataset.requestId = '';
@@ -678,7 +678,7 @@ function forgetSession() {
   for (const box of document.querySelectorAll('[data-fallback]')) {
     box.replaceChildren();
   }
-  for (const selector of ['[data-freshness]', '[data-filter-count]', '[data-panel-matter]', '[data-matter]', '[data-held]', '[data-found]', '[data-accounts]', '[data-views]']) {
+  for (const selector of ['[data-freshness]', '[data-filter-count]', '[data-panel-matter]', '[data-matter]', '[data-held]', '[data-found]', '[data-accounts]', '[data-views]', '[data-steps]', '[data-start-lanes]']) {
     document.querySelector(selector).replaceChildren();
   }
   for (const selector of ['[data-panel-matter]', '[data-matter]']) {
@@ -710,8 +710,13 @@ function forgetSession() {
 // nothing of the session left on the screen. Only `send` calls this.
 function signInFirst() {
   forgetSession();
-  location.hash = '#/settings?signin=1';
+  location.hash = SIGN_IN_FIRST;
 }
+
+// Where someone who is not signed in is sent: the walk's first step, which
+// offers setting the password the first time and signing in, and asks the
+// install nothing.
+export const SIGN_IN_FIRST = '#/start?signin=1';
 
 function readRoute() {
   const [path, query = ''] = location.hash.replace(/^#/, '').split('?');
@@ -1580,7 +1585,7 @@ function openFields() {
 async function renderBrief(token) {
   const state = document.querySelector('[data-brief-state]');
   const retry = document.querySelector('[data-retry]');
-  const [answer, listed] = await Promise.all([call('brief_list', view.waiting ? { show: 'waiting' } : {}), call('view_list')]);
+  const [answer, listed, settings] = await Promise.all([call('brief_list', view.waiting ? { show: 'waiting' } : {}), call('view_list'), call('settings_get')]);
   if (!latest(token)) {
     return;
   }
@@ -1597,6 +1602,7 @@ async function renderBrief(token) {
     return;
   }
   view.lanes = answer.lanes;
+  view.picked = settings.result === 'settings' && Array.isArray(settings.settings?.lanes) ? settings.settings.lanes : [];
   view.fields = Array.isArray(answer.fields) ? answer.fields : [];
   view.views = listed.result === 'listed' ? listed.views : null;
   document.querySelector('[data-nav-count="brief"]').textContent = String(answer.counts.brief);
@@ -1675,6 +1681,7 @@ async function renderFreshness(token) {
   const mailboxes = listed.result === 'listed' ? listed.accounts : null;
   view.labels = new Map((mailboxes ?? []).map((mailbox) => [mailbox.id, mailbox.label]));
   box.replaceChildren(
+    ...(mailboxes !== null && mailboxes.length === 0 ? [el('p', { class: 'fresh fresh-setup', 'data-no-mailbox': '' }, el('span', { text: 'No mailbox is connected yet.' }), ' ', el('a', { class: 'fresh-link', href: '#/start', text: 'Set up' }))] : []),
     ...mailLines(status, mailboxes).map((line) => el('p', { class: `fresh fresh-${line.kind}` }, el('span', { text: line.text }))),
     ...freshnessLines(status, view.agents, view.labels).map((line) => {
       const row = el('p', { class: `fresh fresh-${line.kind}` }, el('span', { text: line.text }));
@@ -2026,9 +2033,10 @@ async function renderMatter(id, params, box, state, token) {
     shown: laneName(matter.lane),
     empty: '',
     control: () => {
-      // One list of the lanes in use, made anew each time the control opens.
+      // One list of lanes, made anew each time the control opens: the ones
+      // the person picked first, then the others in use.
       document.getElementById('lanes-in-use')?.remove();
-      document.body.append(el('datalist', { id: 'lanes-in-use' }, ...view.lanes.map((name) => el('option', { value: laneName(name) }))));
+      document.body.append(el('datalist', { id: 'lanes-in-use' }, ...laneChoices(view.picked, view.lanes).map((name) => el('option', { value: laneName(name) }))));
       return el('input', { type: 'text', value: laneName(matter.lane), list: 'lanes-in-use', maxlength: 40, required: true, autocomplete: 'off' });
     },
     save: (value, sent) => save('lane', laneOf(value), sent),
@@ -2405,6 +2413,12 @@ async function renderSearch(words, token) {
 // The path on this install that Google sends the browser back to.
 export const RETURN_PATH = '/connect/google';
 
+// The return address to give Google: this install's own address, as the page
+// was reached, and Google's return path. Mailboxes and the walk show the same.
+function returnAddress() {
+  return `${location.origin}${RETURN_PATH}`;
+}
+
 const ACCOUNT_STATES = { connected: 'Connected', 'needs-sign-in': 'Needs sign-in', disconnected: 'Disconnected' };
 
 // What the last try of a mail check found for one mailbox, in the screen's
@@ -2582,7 +2596,7 @@ async function startConnect(input, output) {
 }
 
 async function renderAccounts(params, token) {
-  document.querySelector('[data-return-address]').textContent = `${location.origin}${RETURN_PATH}`;
+  document.querySelector('[data-return-address]').textContent = returnAddress();
   const returned = document.querySelector('[data-accounts-returned]');
   returned.textContent = returnedLine(params.get('returned') ?? '') ?? '';
   returned.hidden = returned.textContent === '';
@@ -2757,7 +2771,7 @@ async function submit(form) {
   // A form on its way is not sent again until it is answered, and while one
   // form that can change the session is on its way, none of them is sent.
   const together = SESSION_OPERATIONS.includes(form.dataset.operation)
-    ? [...document.querySelectorAll('[data-view="settings"] form')].filter((one) => SESSION_OPERATIONS.includes(one.dataset.operation))
+    ? [...document.querySelectorAll('[data-view="settings"] form'), ...document.querySelectorAll('[data-view="start"] form')].filter((one) => SESSION_OPERATIONS.includes(one.dataset.operation))
     : [form];
   if (together.some((one) => busy.has(one))) {
     return;
@@ -2796,10 +2810,124 @@ async function submit(form) {
     }
   }
   show(output, answer);
-  // Once the person is signed in, the Brief is the next thing to see.
-  if (answer.result === 'signed_in' || (answer.result === 'set' && form.querySelector('[name="code"]') !== null)) {
+  // Once the person is signed in, the Brief is the next thing to see; after
+  // the first password, set with the set-up code, the walk's next step.
+  if (answer.result === 'signed_in') {
     view.agents = null;
     location.hash = '#/';
+  } else if (answer.result === 'set' && form.querySelector('[name="code"]') !== null) {
+    view.agents = null;
+    location.hash = '#/start/mailbox';
+  } else if ('rerender' in form.dataset && (answer.result === 'changed' || answer.result === 'already_so')) {
+    // The walk's step shows what is picked now, asked for again.
+    void rerender();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The first-run walk: one page for each step, and one that says what is set
+// up. Every step but the password can be left for later; nothing is kept of a
+// step that is skipped, so what each step shows is worked out each time from
+// what the install says is there.
+
+export const WALK_STEPS = ['signin', 'overview', 'mailbox', 'agent', 'lanes'];
+
+// The lanes a matter's Lane offers: the ones the person picked first, then
+// the others in use, each once.
+export function laneChoices(picked, inUse) {
+  return [...picked, ...inUse.filter((lane) => !picked.includes(lane))];
+}
+
+function counted(count, one, many) {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+// What the walk's own page says of each step, from what four reads answered.
+// A read that could not be answered says so, and is never shown as nothing.
+export function startSteps(accounts, agents, settings, status) {
+  const mailboxes = accounts.result === 'listed' ? accounts.accounts.filter((account) => account.state !== 'disconnected') : null;
+  const made = agents.result === 'listed' ? agents.agents : null;
+  const lanes = settings.result === 'settings' ? settings.settings.lanes : null;
+  const sorting = status.result === 'status' ? status.accounts : null;
+  return [
+    {
+      step: 'mailbox',
+      title: 'Mailboxes',
+      state: mailboxes === null ? 'The mailboxes could not be loaded.' : mailboxes.length === 0 ? 'No mailbox is connected yet.' : `${counted(mailboxes.length, 'mailbox', 'mailboxes')} connected: ${mailboxes.map((mailbox) => mailbox.label).join(', ')}.`,
+      done: mailboxes !== null && mailboxes.length > 0,
+      href: '#/start/mailbox',
+      link: mailboxes !== null && mailboxes.length > 0 ? 'Connect another' : 'Connect a mailbox',
+    },
+    {
+      step: 'agent',
+      title: 'Agents',
+      state: made === null ? 'The agents could not be loaded.' : made.length === 0 ? 'No agent is made yet.' : `${counted(made.length, 'agent', 'agents')}: ${made.map((agent) => agent.name).join(', ')}.`,
+      done: made !== null && made.length > 0,
+      href: '#/start/agent',
+      link: made !== null && made.length > 0 ? 'Make another' : 'Make an agent',
+    },
+    {
+      step: 'lanes',
+      title: 'Lanes',
+      state: lanes === null ? 'The lanes could not be loaded.' : lanes.length === 0 ? 'No lanes are picked yet.' : `Picked: ${lanes.map(laneName).join(', ')}.`,
+      done: lanes !== null && lanes.length > 0,
+      href: '#/start/lanes',
+      link: lanes !== null && lanes.length > 0 ? 'Change them' : 'Pick lanes',
+    },
+    {
+      step: 'sorting',
+      title: 'Sorting',
+      state:
+        sorting === null
+          ? 'How the sorting stands could not be loaded.'
+          : `To sort: ${sorting.reduce((sum, account) => sum + account.waiting, 0)}. Held: ${sorting.reduce((sum, account) => sum + account.held, 0)}. Your agent sorts when you ask it to, or on its own schedule; Diligent never starts it.`,
+      done: sorting !== null && sorting.length > 0 && sorting.every((account) => account.waiting === 0),
+      href: '#/',
+      link: 'Open the Brief',
+    },
+  ];
+}
+
+// The commands that keep a new agent's token for the local bridge, with this
+// install's own address. No token is ever written into one.
+export function bridgeCommands(origin) {
+  return [`node modules/cli/src/bin.ts --install ${origin} mcp --token`, 'node modules/cli/src/bin.ts mcp --agent <its name>'].join('\n');
+}
+
+async function renderStart(path, params, token) {
+  const asked = path === '/start' ? (params.get('signin') === '1' ? 'signin' : 'overview') : path.slice('/start/'.length);
+  const step = WALK_STEPS.includes(asked) ? asked : 'overview';
+  for (const section of document.querySelectorAll('[data-view="start"] [data-step]')) {
+    section.hidden = section.getAttribute('data-step') !== step;
+  }
+  if (step === 'mailbox') {
+    document.querySelector('[data-start-return]').textContent = returnAddress();
+  } else if (step === 'agent') {
+    document.querySelector('[data-start-commands]').textContent = bridgeCommands(location.origin);
+  } else if (step === 'lanes') {
+    const settings = await call('settings_get');
+    if (!latest(token)) {
+      return;
+    }
+    const lanes = settings.result === 'settings' ? settings.settings.lanes : null;
+    document.querySelector('[data-start-lanes]').textContent =
+      lanes === null ? 'The lanes picked now could not be loaded.' : lanes.length === 0 ? 'No lanes are picked yet.' : `Picked now: ${lanes.map(laneName).join(', ')}.`;
+  } else if (step === 'overview') {
+    const [accounts, agents, settings, status] = await Promise.all([call('account_list'), call('agent_list'), call('settings_get'), call('sort_status')]);
+    if (!latest(token)) {
+      return;
+    }
+    document.querySelector('[data-steps]').replaceChildren(
+      ...startSteps(accounts, agents, settings, status).map((line) =>
+        el(
+          'li',
+          { class: `walk-step${line.done ? ' walk-done' : ''}`, 'data-walk-step': line.step },
+          el('p', { class: 'walk-step-title', text: line.title }),
+          el('p', { class: 'meta', text: line.state }),
+          el('a', { class: 'button button-quiet', href: line.href, text: line.link }),
+        ),
+      ),
+    );
   }
 }
 
@@ -2817,6 +2945,7 @@ export function viewsFor(path, wide) {
     held: path === '/held',
     accounts: path === '/accounts',
     settings: path === '/settings',
+    start: path === '/start' || path.startsWith('/start/'),
   };
 }
 
@@ -2887,6 +3016,8 @@ async function rerender() {
     await renderHeld(token);
   } else if (views.accounts) {
     await renderAccounts(params, token);
+  } else if (views.start) {
+    await renderStart(path, params, token);
   } else {
     const state = document.querySelector('[data-settings-state]');
     state.textContent = params.get('signin') === '1' ? 'Sign in to see the Brief.' : '';
@@ -2895,7 +3026,7 @@ async function rerender() {
 }
 
 if (typeof document !== 'undefined') {
-  for (const form of document.querySelectorAll('[data-view="settings"] form[data-operation]')) {
+  for (const form of [...document.querySelectorAll('[data-view="settings"] form[data-operation]'), ...document.querySelectorAll('[data-view="start"] form[data-operation]')]) {
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       void submit(form);

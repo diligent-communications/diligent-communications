@@ -551,7 +551,7 @@ for (const [how, end] of [
       // The session the page uses ends, as it would from another tab.
       assert.equal((await own.onScreen.call('sign_out')).result, 'signed_out');
       page.go('#/?again=1');
-      await page.until(() => !q(page, '[data-view="settings"]').hidden, 'the settings view, to sign in');
+      await page.until(() => !q(page, '[data-view="start"]').hidden && !q(page, '[data-step="signin"]').hidden, 'the walk\'s first step, to sign in');
     },
   ],
 ] as const) {
@@ -1227,7 +1227,7 @@ for (const [way, act, answered] of [
           assert.equal((await own.onScreen.call('sign_out')).result, 'signed_out');
           await act(page);
           await page.until(() => answered(page), 'the answer that no one is signed in');
-          assert.equal(q(page, '[data-view="settings"]').hidden, false, 'the person is sent to sign in');
+          assert.equal(q(page, '[data-step="signin"]').hidden || q(page, '[data-view="start"]').hidden, false, 'the person is sent to sign in');
         } catch (error) {
           // The held answer is let in, and the script finishes with it before the page closes.
           held.release();
@@ -1625,6 +1625,7 @@ test("a Source answer shows on the box on screen now, after the screen crosses t
 
 // A wait longer than the 8 seconds after which a form could once be sent again.
 const PAST_ANY_LIMIT = 9_000;
+const SIGN_IN_STEP = '#/start?signin=1';
 
 test("a form on its way is not sent again until it is answered, however long that takes, so a new agent's token is always shown; and a request that fails frees the form", async () => {
   const own = await startBriefInstall();
@@ -1733,13 +1734,151 @@ test('only one form that can change the session is on its way at a time, so a si
       await page.until(() => signOut.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out');
       // The sign-in already went to the Brief, so the Brief is asked for again at an address of its own.
       page.go('#/?again=1');
-      await page.until(() => !q(page, '[data-view="settings"]').hidden && page.document.querySelectorAll('.fallback-row').length === 0, 'sent to sign in');
+      await page.until(() => !q(page, '[data-view="start"]').hidden && !q(page, '[data-step="signin"]').hidden && page.document.querySelectorAll('.fallback-row').length === 0, 'sent to sign in');
       await page.idle();
       assert.equal((await mail.onScreen.call('brief_list')).result, 'not_signed_in', 'the cookie the page holds has no session');
     });
   } finally {
     await mail.close();
   }
+});
+
+// ---------------------------------------------------------------------------
+// The first-run walk, from an empty install.
+
+const inWalk = (page: StandInPage, step: string): boolean => !q(page, '[data-view="start"]').hidden && !q(page, `[data-step="${step}"]`).hidden;
+const walkForm = (page: StandInPage, operation: string): PageNode => q(page, `[data-view="start"] form[data-operation="${operation}"]`);
+const stepLine = (page: StandInPage, step: string): string => page.document.querySelector(`[data-walk-step="${step}"] .meta`)?.textContent ?? '';
+
+test('from an empty install the walk sets the password with the set-up code, says what each step has, and finds a skipped step again', async () => {
+  const empty = await startInstall();
+  try {
+    const on = { install: empty, onScreen: screen(empty) };
+    await withPage('#/', { wide: true, on, keepCookies: true }, async (page) => {
+      // No one is signed in: the Brief sends the person to the walk's first
+      // step, which offers the first password and signing in, and asks nothing.
+      await page.until(() => inWalk(page, 'signin'), "the walk's first step");
+      await page.idle();
+      const sent = page.sent();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      assert.equal(page.sent(), sent, 'the first step asks the install nothing');
+      assert.ok(walkForm(page, 'sign_in'), 'it offers signing in');
+
+      // The first password, with the set-up code, then the next step.
+      const first = walkForm(page, 'password_set');
+      first.querySelector('input[name="code"]')!.value = empty.setupCode;
+      first.querySelector('input[name="password"]')!.value = madeUp('a-long-password');
+      await first.fire('submit');
+      await page.until(() => inWalk(page, 'mailbox'), 'the mailbox step');
+      // The return address, made as Mailboxes makes it: the page's own address and Google's return path.
+      assert.ok(q(page, '[data-start-return]').textContent.endsWith('/connect/google'));
+      // It goes to Mailboxes, where a connection starts behind its notice, or on.
+      const links = page.document.querySelectorAll('[data-step="mailbox"] a').map((link) => link.getAttribute('href'));
+      assert.ok(links.includes('#/accounts') && links.includes('#/start/agent'));
+
+      // What is set up: nothing yet, each step said so.
+      page.go('#/start');
+      await page.until(() => stepLine(page, 'lanes') !== '', 'the steps');
+      assert.deepEqual(['mailbox', 'agent', 'lanes'].map((step) => stepLine(page, step)), ['No mailbox is connected yet.', 'No agent is made yet.', 'No lanes are picked yet.']);
+      assert.match(stepLine(page, 'sorting'), /^To sort: 0\. Held: 0\./);
+
+      // An agent, made from the walk: its token is shown once, and the bridge's command names this install.
+      page.go('#/start/agent');
+      await page.until(() => inWalk(page, 'agent'), 'the agent step');
+      assert.match(q(page, '[data-start-commands]').textContent, /^node modules\/cli\/src\/bin\.ts --install \S+ mcp --token\n/);
+      const agent = walkForm(page, 'agent_create');
+      assert.equal(agent.querySelector('input[name="name"]')!.value, 'sorter');
+      await agent.fire('submit');
+      await page.until(() => agent.querySelector('output')!.textContent.includes('"token"'), 'the new token');
+
+      // Lanes, picked from the walk, are said back as they are kept.
+      page.go('#/start/lanes');
+      await page.until(() => q(page, '[data-start-lanes]').textContent === 'No lanes are picked yet.', 'the lanes step');
+      const lanes = walkForm(page, 'settings_set');
+      lanes.querySelector('input[name="lanes"]')!.value = 'Work, home, work';
+      await lanes.fire('submit');
+      await page.until(() => q(page, '[data-start-lanes]').textContent === 'Picked now: Work, Home.', 'the picked lanes');
+
+      page.go('#/start?again=1');
+      await page.until(() => stepLine(page, 'agent') === '1 agent: sorter.', 'the steps again');
+      assert.equal(stepLine(page, 'lanes'), 'Picked: Work, Home.');
+      assert.equal(stepLine(page, 'mailbox'), 'No mailbox is connected yet.');
+
+      // A skipped step is found again: the Brief says no mailbox is connected, with the way back.
+      page.go('#/');
+      await page.until(() => page.document.querySelector('[data-no-mailbox]') !== null, 'the Brief');
+      assert.equal(page.document.querySelector('[data-no-mailbox] a')!.getAttribute('href'), '#/start');
+      // And Settings and Mailboxes each lead to the steps.
+      assert.equal(page.document.querySelectorAll('[data-start-link]').filter((link) => link.getAttribute('href') === '#/start').length, 2);
+    });
+  } finally {
+    await empty.close();
+  }
+});
+
+test("an answer to the walk's form that comes back after signing out writes nothing, and one form that can change the session is on its way at a time across Settings and the walk", async () => {
+  const own = await startBriefInstall();
+  try {
+    await withPage('#/start/agent', { wide: true, on: own }, async (page) => {
+      await page.until(() => inWalk(page, 'agent'), 'the agent step');
+      const agent = walkForm(page, 'agent_create');
+      agent.querySelector('input[name="name"]')!.value = 'late-walk-agent';
+      const made = page.hold('agent_create');
+      await agent.fire('submit');
+      await made.reached;
+      assert.equal(agent.getAttribute('aria-busy'), 'true', 'the form waits for its answer');
+      // Signing out from Settings while the walk's answer is held.
+      const out = q(page, 'form[data-operation="sign_out"]');
+      await out.fire('submit');
+      await page.until(() => out.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out');
+      made.release();
+      await page.idle();
+      assert.equal(agent.querySelector('output')!.children.length, 0, "the walk's answer is not shown");
+      assert.equal(page.document.textContent.includes('"token"'), false, 'no token anywhere on the page');
+      assert.equal(agent.querySelector('input[name="name"]')!.value, 'sorter', 'what was typed is let go');
+    });
+  } finally {
+    await own.close();
+  }
+  const mail = await mailBrief();
+  try {
+    await withPage(SIGN_IN_STEP, { wide: true, on: mail, keepCookies: true }, async (page) => {
+      await page.until(() => inWalk(page, 'signin'), "the walk's first step");
+      const signIn = walkForm(page, 'sign_in');
+      signIn.querySelector('input[name="password"]')!.value = mail.password;
+      const held = page.hold('sign_in');
+      await signIn.fire('submit');
+      await held.reached;
+      // While the walk's sign-in is on its way, no form of Settings or the walk that changes the session is sent.
+      for (const form of [...page.document.querySelectorAll('[data-view="settings"] form'), ...page.document.querySelectorAll('[data-view="start"] form')]) {
+        if (['sign_in', 'sign_out', 'password_set'].includes(form.getAttribute('data-operation')!)) {
+          assert.equal(form.getAttribute('aria-busy'), 'true', `${form.getAttribute('data-operation')} waits`);
+        }
+      }
+      const sent = page.sent();
+      await q(page, 'form[data-operation="sign_out"]').fire('submit');
+      assert.equal(page.sent(), sent, 'the sign-out is not sent while the sign-in is on its way');
+      held.release();
+      await page.until(() => !q(page, '[data-view="brief"]').hidden, 'the Brief, once signed in');
+      await page.idle();
+    });
+  } finally {
+    await mail.close();
+  }
+});
+
+test("the walk's list of what is set up is drawn only while it is the latest draw: one left before its answers came is let go", async () => {
+  await withPage('#/start/lanes', { wide: true }, async (page) => {
+    await page.until(() => q(page, '[data-start-lanes]').textContent !== '', 'the lanes step');
+    const held = page.hold('agent_list');
+    page.go('#/start');
+    await held.reached;
+    page.go('#/start/agent');
+    await page.until(() => inWalk(page, 'agent'), 'the agent step');
+    held.release();
+    await page.idle();
+    assert.equal(q(page, '[data-steps]').children.length, 0, 'nothing of the list asked for before is drawn');
+  });
 });
 
 // This test signs the person out, so it is the last.
@@ -1801,7 +1940,7 @@ test('signing out takes everything of the session off the screen: the counts, th
     // asked, and the install sends the person to sign in.
     page.go('#/');
     nothingShown('while the Brief is asked for');
-    await page.until(() => !q(page, '[data-view="settings"]').hidden, 'the settings view, to sign in');
+    await page.until(() => !q(page, '[data-view="start"]').hidden && !q(page, '[data-step="signin"]').hidden, 'the walk\'s first step, to sign in');
     await page.idle();
     nothingShown('once sent to sign in');
   });

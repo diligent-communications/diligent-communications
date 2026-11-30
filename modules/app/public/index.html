@@ -120,6 +120,7 @@
           Settings
         </a>
         <h1>Mailboxes</h1>
+        <p><a href="#/start" data-start-link>Set-up steps</a></p>
         <p class="state-line" data-accounts-returned role="status" hidden></p>
 
         <!-- The notice comes before every control that opens Google's page. -->
@@ -154,6 +155,8 @@
       <section data-view="settings" aria-label="Settings" hidden>
         <h1>Settings</h1>
         <p class="state-line" data-settings-state role="status" hidden></p>
+
+        <p><a href="#/start" data-start-link>Set-up steps</a></p>
 
         <section aria-labelledby="mailboxes">
           <h2 id="mailboxes">Mailboxes</h2>
@@ -279,6 +282,13 @@
                 <option value="60">hour</option>
               </select>
             </label>
+            <button type="submit">Change the setting</button>
+            <output></output>
+          </form>
+
+          <form data-operation="settings_set" data-request-id>
+            <h3>Your lanes</h3>
+            <label>Lanes, with a comma between them; empty picks none <input name="lanes" type="text" autocomplete="off" maxlength="400" placeholder="work, home" data-empty></label>
             <button type="submit">Change the setting</button>
             <output></output>
           </form>
@@ -490,6 +500,86 @@
             <button type="submit">List</button>
             <output></output>
           </form>
+        </section>
+      </section>
+
+      <!-- The first-run walk. Each step is a page of its own; every step but the password can be left for later. -->
+      <section data-view="start" class="walk" aria-labelledby="start-title" hidden>
+        <h1 id="start-title">Set up Diligent</h1>
+
+        <section data-step="signin" aria-labelledby="step-signin" hidden>
+          <p class="walk-count">Step 1 of 4</p>
+          <h2 id="step-signin">Your password</h2>
+          <p>The first time, set a password with this install's set-up code. On a PC the code is the <code>SETUP_CODE</code> line in <code>.dev.vars</code>; on Cloudflare it is the install's secret of that name, which only its hosting account can set. A code works once.</p>
+          <form data-operation="password_set">
+            <h3>First time here</h3>
+            <label>Set-up code <input name="code" type="password" autocomplete="off" required></label>
+            <label>New password, 16 characters or more <input name="password" type="password" autocomplete="new-password" minlength="16" required></label>
+            <button type="submit" class="button button-main">Set the password</button>
+            <output></output>
+          </form>
+          <form data-operation="sign_in">
+            <h3>Already set up</h3>
+            <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+            <button type="submit" class="button">Sign in</button>
+            <output></output>
+          </form>
+        </section>
+
+        <section data-step="overview" aria-labelledby="step-overview" hidden>
+          <h2 id="step-overview">What is set up</h2>
+          <p class="muted">Each step can be done now or later, in any order. Nothing is kept of a step you skip.</p>
+          <ol class="walk-steps" data-steps></ol>
+          <p><a class="button button-main" href="#/">Open the Brief</a></p>
+        </section>
+
+        <section data-step="mailbox" aria-labelledby="step-mailbox" hidden>
+          <p class="walk-count">Step 2 of 4</p>
+          <h2 id="step-mailbox">Connect a Gmail mailbox</h2>
+          <p>Diligent reads Gmail through a Google set-up of your own, made in Google's console while signed in as the mailbox's own account. One set-up serves one mailbox.</p>
+          <ol class="walk-list">
+            <li>Open Google's <a href="https://console.cloud.google.com/auth/overview/personal" target="_blank" rel="noopener noreferrer">Personal mode page</a>. It makes a project and its sign-in set-up in one step.</li>
+            <li>Choose "Web application", and give it this return address, exactly: <code data-start-return></code></li>
+            <li>Leave "Use this client for an AI-powered agent" unticked. Diligent itself reads Gmail with this set-up; no agent ever holds it.</li>
+            <li>Agree to Google's terms and continue, then copy the client ID and the client secret. Google shows the secret only once.</li>
+            <li>Switch on the Gmail API for the project: in the console's menu, APIs &amp; Services, Library, Gmail API, Enable.</li>
+          </ol>
+          <p class="muted">A mailbox of a Google Workspace organisation may also need its administrator to allow the set-up.</p>
+          <p class="walk-actions"><a class="button button-main" href="#/accounts">Continue to Mailboxes</a> <a class="button button-quiet" href="#/start/agent">Skip for now</a></p>
+        </section>
+
+        <section data-step="agent" aria-labelledby="step-agent" hidden>
+          <p class="walk-count">Step 3 of 4</p>
+          <h2 id="step-agent">Connect an agent</h2>
+          <p>An agent sorts your mail into the Brief, with a sign-in of its own at the level prepare. Its token is shown once, below.</p>
+          <form data-operation="agent_create" data-request-id>
+            <label>Name <input name="name" type="text" autocomplete="off" maxlength="64" value="sorter" required></label>
+            <label>Level
+              <select name="level" required>
+                <option value="prepare" selected>prepare: it may sort</option>
+                <option value="read">read: it may only look</option>
+              </select>
+            </label>
+            <button type="submit" class="button button-main">Make the agent</button>
+            <output></output>
+          </form>
+          <p>Then keep its token for Diligent's local bridge, which your agent's tool starts. From the folder this repository is checked out in:</p>
+          <pre class="walk-commands" data-start-commands></pre>
+          <p>The recipe for your agent's tool says the rest: <a href="https://github.com/diligent-communications/diligent-communications/blob/main/guides/recipes/claude-code.md" target="_blank" rel="noopener noreferrer">Claude Code</a>, <a href="https://github.com/diligent-communications/diligent-communications/blob/main/guides/recipes/codex.md" target="_blank" rel="noopener noreferrer">Codex</a> or <a href="https://github.com/diligent-communications/diligent-communications/blob/main/guides/recipes/orca.md" target="_blank" rel="noopener noreferrer">Orca</a>.</p>
+          <p class="walk-actions"><a class="button button-quiet" href="#/start/lanes">Next: lanes</a></p>
+        </section>
+
+        <section data-step="lanes" aria-labelledby="step-lanes" hidden>
+          <p class="walk-count">Step 4 of 4</p>
+          <h2 id="step-lanes">Your lanes</h2>
+          <p>A lane is a tag on each matter, such as Work or Home, and the Brief can be filtered and grouped by it. The lanes you pick are offered first; an agent may still use another.</p>
+          <p class="state-line" data-start-lanes role="status"></p>
+          <form data-operation="settings_set" data-request-id data-rerender>
+            <label>Lanes, with a comma between them <input name="lanes" type="text" autocomplete="off" maxlength="400" placeholder="work, home" data-empty></label>
+            <button type="submit" class="button button-main">Pick these lanes</button>
+            <output></output>
+          </form>
+          <p class="walk-actions"><a class="button button-quiet" href="#/start">See what is set up</a> <a class="button button-quiet" href="#/">Open the Brief</a></p>
         </section>
       </section>
     </main>

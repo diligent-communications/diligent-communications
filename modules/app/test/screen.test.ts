@@ -48,6 +48,11 @@ type ScreenScript = {
   returnedLine(name: string): string | null;
   googlePage(address: string, here: string): string | null;
   gmailOriginal(address: unknown): string | null;
+  startSteps(accounts: Record<string, unknown>, agents: Record<string, unknown>, settings: Record<string, unknown>, status: Record<string, unknown>): { step: string; title: string; state: string; done: boolean; href: string; link: string }[];
+  laneChoices(picked: string[], inUse: string[]): string[];
+  bridgeCommands(origin: string): string;
+  SIGN_IN_FIRST: string;
+  WALK_STEPS: string[];
 };
 
 const publicFolder = path.join(import.meta.dirname, '..', 'public');
@@ -135,7 +140,7 @@ test('every operation is called from the screen, by a form or by the script, and
   );
   // A new password's shortest length is the one access sets.
   const lengths = Array.from(page.matchAll(/autocomplete="new-password" minlength="(\d+)"/g), ([, length]) => Number(length));
-  assert.deepEqual(lengths, [PASSWORD_LENGTH.min, PASSWORD_LENGTH.min]);
+  assert.deepEqual(lengths, [PASSWORD_LENGTH.min, PASSWORD_LENGTH.min, PASSWORD_LENGTH.min]);
   // A secret is typed into a field that hides it.
   for (const [, field] of page.matchAll(/<input\s([^>]*)>/g)) {
     const name = /name="([^"]+)"/.exec(field!)?.[1];
@@ -907,4 +912,80 @@ test('the stylesheet uses the Primer tokens and carries its licence notice besid
   const rules = css.slice(css.indexOf('body {'));
   assert.equal(/#[0-9a-f]{3,8}\b/i.test(rules), false);
   assert.equal(/\brgb|hsl\(/.test(rules), false);
+});
+
+test('the walk says what each step has from what the install answered, and a read it could not have says so', () => {
+  const none = script.startSteps(
+    { result: 'listed', accounts: [] },
+    { result: 'listed', agents: [] },
+    { result: 'settings', settings: { lanes: [] } },
+    { result: 'status', accounts: [], run: null },
+  );
+  assert.deepEqual(
+    none.map((line) => [line.step, line.state, line.done, line.href]),
+    [
+      ['mailbox', 'No mailbox is connected yet.', false, '#/start/mailbox'],
+      ['agent', 'No agent is made yet.', false, '#/start/agent'],
+      ['lanes', 'No lanes are picked yet.', false, '#/start/lanes'],
+      ['sorting', 'To sort: 0. Held: 0. Your agent sorts when you ask it to, or on its own schedule; Diligent never starts it.', false, '#/'],
+    ],
+  );
+  const some = script.startSteps(
+    { result: 'listed', accounts: [{ label: 'Work', state: 'connected' }, { label: 'Old', state: 'disconnected' }, { label: 'Home', state: 'needs-sign-in' }] },
+    { result: 'listed', agents: [{ name: 'sorter' }] },
+    { result: 'settings', settings: { lanes: ['work', 'home'] } },
+    { result: 'status', accounts: [{ waiting: 3, held: 1 }, { waiting: 0, held: 0 }], run: null },
+  );
+  assert.deepEqual(
+    some.map((line) => [line.state, line.done]),
+    [
+      ['2 mailboxes connected: Work, Home.', true],
+      ['1 agent: sorter.', true],
+      ['Picked: Work, Home.', true],
+      ['To sort: 3. Held: 1. Your agent sorts when you ask it to, or on its own schedule; Diligent never starts it.', false],
+    ],
+  );
+  // A read that could not be answered is said, never shown as nothing.
+  const failed = { result: 'unavailable', description: 'x' };
+  assert.deepEqual(
+    script.startSteps(failed, failed, failed, failed).map((line) => [line.state, line.done]),
+    [
+      ['The mailboxes could not be loaded.', false],
+      ['The agents could not be loaded.', false],
+      ['The lanes could not be loaded.', false],
+      ['How the sorting stands could not be loaded.', false],
+    ],
+  );
+});
+
+test('the walk asks a signed-out caller nothing: it is sent to a first step that offers the first password and signing in', async () => {
+  assert.equal(script.SIGN_IN_FIRST, '#/start?signin=1');
+  assert.deepEqual(script.WALK_STEPS, ['signin', 'overview', 'mailbox', 'agent', 'lanes']);
+  const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
+  // The first step's branch of the walk calls nothing.
+  const walk = /async function renderStart\([\s\S]*?\r?\n}\r?\n/.exec(source)?.[0] ?? '';
+  assert.ok(walk.length > 0);
+  assert.equal(/if \(step === 'signin'\)/.test(walk), false, 'the first step has no branch that asks the install anything');
+  // Every step but the password is left for later by a link, and skipping writes nothing.
+  const start = /<section data-view="start"[\s\S]*?\r?\n      <\/section>/.exec(page)?.[0] ?? '';
+  for (const [step, next] of [['mailbox', '#/start/agent'], ['agent', '#/start/lanes'], ['lanes', '#/start']]) {
+    const section = new RegExp(`<section data-step="${step}"[\\s\\S]*?</section>`).exec(start)?.[0] ?? '';
+    assert.ok(section.includes(`href="${next}"`), `${step} can be left for later`);
+  }
+  // The walk's two session forms are its first step's only forms.
+  const signin = /<section data-step="signin"[\s\S]*?<\/section>/.exec(start)?.[0] ?? '';
+  assert.deepEqual(Array.from(signin.matchAll(/data-operation="([a-z_]+)"/g), ([, name]) => name), ['password_set', 'sign_in']);
+});
+
+test("the lanes a matter's Lane offers are the picked ones first, then the others in use, each once", async () => {
+  assert.deepEqual(script.laneChoices(['home', 'work'], ['family', 'work']), ['home', 'work', 'family']);
+  assert.deepEqual(script.laneChoices([], ['family']), ['family']);
+  const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
+  assert.ok(source.includes("...laneChoices(view.picked, view.lanes).map((name) => el('option', { value: laneName(name) }))"));
+});
+
+test("the walk's commands keep a token for the bridge at this install's own address, and hold no token", () => {
+  const commands = script.bridgeCommands('http://127.0.0.1:8787');
+  assert.equal(commands, 'node modules/cli/src/bin.ts --install http://127.0.0.1:8787 mcp --token\nnode modules/cli/src/bin.ts mcp --agent <its name>');
+  assert.equal(/dla_/.test(commands), false);
 });

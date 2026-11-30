@@ -337,3 +337,10 @@ test('each recipe and the set-up guide send a trial to the commands the trial pr
     assert.equal(words[0], '--install', words.join(' '));
   }
 });
+
+test('the sorting guide names the lanes the person picked as suggestions, before the lanes in use', () => {
+  const line = guide.split('\n').find((one) => one.startsWith('3. If it does not, leave `matter` out.')) ?? '';
+  assert.ok(line.includes('call `settings_get` and use one of the `lanes` in its answer when one fits: those are the lanes the person picked, offered as suggestions.'), line);
+  assert.ok(line.indexOf('`settings_get`') < line.indexOf('`brief_list`'));
+  assert.ok(line.trimEnd().endsWith('and otherwise a short tag of your own.'));
+});
