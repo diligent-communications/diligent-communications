@@ -2130,7 +2130,8 @@ output pre {
   --dg-cell-inline-padding: var(--base-size-8);
 }
 
-main > section:not(.brief) {
+/* The Brief and Mail are grids and take the whole width. */
+main > section:not(.brief):not(.mail) {
   max-width: var(--breakpoint-medium);
   margin: 0 auto;
 }
@@ -2529,5 +2530,316 @@ main > section[data-view="start"] {
 
   main {
     padding-top: 0;
+  }
+}
+
+/* ------------------------------------------------------------------------
+   Mail: the tabs, folders and labels in a column beside the conversations,
+   and a conversation beside them on a wide screen. Rows, small type and thin
+   rules, as the Brief's. On a phone the places fold into one row that opens,
+   each conversation is a two-line row, and a conversation opens in place of
+   the list. */
+.mail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--base-size-8) var(--base-size-16);
+}
+
+.mail-box select {
+  min-height: var(--control-small-size);
+  font: inherit;
+  font-size: var(--base-text-size-sm);
+}
+
+.mail-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--base-size-12);
+  align-items: start;
+}
+
+.mail-places-summary {
+  display: flex;
+  align-items: center;
+  min-height: var(--base-size-44);
+  padding: 0 var(--base-size-8);
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  font-weight: var(--base-text-weight-semibold);
+  cursor: pointer;
+}
+
+.mail-place-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mail-place {
+  display: flex;
+  align-items: center;
+  gap: var(--base-size-8);
+  box-sizing: border-box;
+  min-height: var(--base-size-44);
+  padding: 0 var(--base-size-8);
+  border-radius: var(--borderRadius-medium);
+  color: var(--fgColor-default);
+  font-size: var(--base-text-size-sm);
+  text-decoration: none;
+}
+
+.mail-place:hover {
+  background: var(--control-transparent-bgColor-hover);
+}
+
+.mail-place[aria-current="page"] {
+  background: var(--control-transparent-bgColor-selected);
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.mail-place-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mail-place-count {
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.mail-place-head {
+  margin: var(--base-size-8) 0 0;
+  padding: 0 var(--base-size-8);
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.mail-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--base-size-8);
+  margin: 0 0 var(--base-size-8);
+}
+
+.mail-search .filter {
+  flex: 1 1 16rem;
+}
+
+.mail-place-title {
+  margin: var(--base-size-8) 0;
+  font-size: var(--base-text-size-sm);
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.mail-empty {
+  margin: var(--base-size-8) 0;
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-sm);
+}
+
+/* One conversation's row. Its cells are the script's own nodes, every word set as text. */
+.mail-who,
+.mail-subject,
+.mail-when,
+.mail-labels,
+.mail-matter {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--base-text-size-sm);
+}
+
+.mail-subject {
+  display: flex;
+  gap: var(--base-size-6);
+}
+
+.mail-snippet {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--fgColor-muted);
+}
+
+.mail-when {
+  color: var(--fgColor-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mail-unread .mail-who,
+.mail-unread .mail-subject-words,
+.mail-unread .mail-when {
+  font-weight: var(--base-text-weight-semibold);
+  color: var(--fgColor-default);
+}
+
+.mail-label {
+  display: inline-block;
+  margin-right: var(--base-size-4);
+  padding: 0 var(--base-size-6);
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-full);
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+}
+
+.mail-matter a {
+  color: var(--fgColor-accent);
+}
+
+/* The two-line row of a phone: who and when, then the subject and snippet. */
+.mail-two {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--base-size-8);
+  width: 100%;
+  min-height: var(--base-size-44);
+  align-content: center;
+}
+
+.mail-two .mail-subject {
+  grid-column: 1 / -1;
+}
+
+.mail-fallback .fallback-row a {
+  display: grid;
+  grid-template-columns: minmax(0, 12rem) minmax(0, 1fr) auto;
+  gap: var(--base-size-8);
+  width: 100%;
+  color: inherit;
+  text-decoration: none;
+}
+
+/* A conversation. */
+.mail-reading {
+  min-width: 0;
+}
+
+.mail-thread-subject {
+  margin: var(--base-size-8) 0 var(--base-size-12);
+  font-size: var(--base-text-size-lg);
+  font-weight: var(--base-text-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.mail-message {
+  border-top: var(--borderWidth-thin) solid var(--borderColor-muted);
+  padding: var(--base-size-8) 0;
+}
+
+.mail-message-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--base-size-4) var(--base-size-12);
+  font-size: var(--base-text-size-sm);
+}
+
+.mail-message-from {
+  font-weight: var(--base-text-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.mail-message-meta {
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.mail-text {
+  margin: var(--base-size-8) 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--base-text-size-sm);
+}
+
+.mail-pictures {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--base-size-8);
+  margin: var(--base-size-8) 0;
+  padding: var(--base-size-4) var(--base-size-8);
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-medium);
+  background: var(--bgColor-muted);
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+}
+
+/* The locked frame: the mail as its sender laid it out, on its own white page. */
+.mail-frame {
+  display: block;
+  width: 100%;
+  margin: var(--base-size-8) 0 0;
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-medium);
+}
+
+.mail-attachments {
+  margin: var(--base-size-8) 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+}
+
+.mail-message-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--base-size-8);
+  margin: var(--base-size-8) 0 0;
+}
+
+@media (min-width: 1000px) {
+  .mail-layout {
+    grid-template-columns: calc(var(--base-size-32) * 6) minmax(0, 1fr);
+  }
+
+  .mail-layout:has(> .mail-reading:not([hidden])) {
+    grid-template-columns: calc(var(--base-size-32) * 6) minmax(0, 1fr) minmax(0, 1.2fr);
+  }
+
+  .mail-places-summary {
+    display: none;
+  }
+
+  .mail-places {
+    position: sticky;
+    top: 0;
+  }
+
+  .mail-reading {
+    position: sticky;
+    top: 0;
+    max-height: var(--page-room);
+    overflow: auto;
+    box-sizing: border-box;
+    padding: 0 var(--base-size-4) var(--base-size-32) var(--base-size-16);
+    border-left: var(--borderWidth-thin) solid var(--borderColor-default);
+  }
+}
+
+/* A phone shows the conversation in place of the list. */
+@media (max-width: 999px) {
+  .mail-layout:has(> .mail-reading:not([hidden])) > .mail-places,
+  .mail-layout:has(> .mail-reading:not([hidden])) > .mail-list {
+    display: none;
+  }
+}
+
+/* To a thumb every control of Mail is 44 px tall; with a mouse on a wider screen, a small control. */
+@media (min-width: 601px) and (hover: hover) and (pointer: fine) {
+  .mail-place,
+  .mail-places-summary {
+    min-height: var(--control-medium-size);
   }
 }

@@ -58,7 +58,7 @@ after(async () => {
 // options it was made with. `rows` keeps the last set handed to it.
 type Behaviour = { mount(): unknown; render(paint: () => void): unknown; late?: boolean; seen?(rows: Record<string, Row[]>, options: GridOptions): void };
 type Row = { id: string; values: Record<string, string>; nodes: Record<string, PageNode[]> & { matter: PageNode[]; done: PageNode[] } };
-type GridOptions = { savedLayout: { load(): unknown; save(layout: unknown): void }; columns: { key: string }[] };
+type GridOptions = { savedLayout: { load(): unknown; save(layout: unknown): void }; columns: { key: string }[]; root?: PageNode };
 
 function stubGrid(behaviour: Behaviour) {
   const made = { created: 0, destroyed: 0, rendered: 0, drawn: [] as string[][], rows: {} as Record<string, Row[]> };
@@ -67,7 +67,9 @@ function stubGrid(behaviour: Behaviour) {
       made.created += 1;
       return {
         mount() {
-          for (const host of document.querySelectorAll('[data-grid-host]')) {
+          // As the component does, it fills only the slots inside its own root.
+          const root = options.root ?? document;
+          for (const host of root.querySelectorAll('[data-grid-host]')) {
             const table = document.createElement('div');
             table.setAttribute('class', 'stub-table');
             host.append(table);
@@ -75,7 +77,7 @@ function stubGrid(behaviour: Behaviour) {
           const control = document.createElement('button');
           control.setAttribute('class', 'dg-mini');
           control.textContent = 'Columns';
-          document.querySelector('[data-grid-toolbar]')!.append(control);
+          root.querySelector('[data-grid-toolbar]')!.append(control);
           return behaviour.mount();
         },
         render(rows: Record<string, Row[]>) {

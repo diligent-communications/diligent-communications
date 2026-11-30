@@ -100,7 +100,8 @@ after(async () => {
 
 // The operations the script calls by name, read from its source.
 function calledByScript(source: string): Set<string> {
-  return new Set(Array.from(source.matchAll(/\b(?:call|change)\('([a-z_]+)'/g), ([, name]) => name!));
+  // The Mail tab's reads go through mailRead, which paces them and then calls.
+  return new Set(Array.from(source.matchAll(/\b(?:call|change|mailRead)\('([a-z_]+)'/g), ([, name]) => name!));
 }
 
 test('every operation is called from the screen, by a form or by the script, and each form takes inputs its operation takes', async () => {
@@ -111,13 +112,9 @@ test('every operation is called from the screen, by a form or by the script, and
   // to the return address, which the screen shows the person to give Google.
   assert.equal(script.RETURN_PATH, RETURN_PATH);
   const reachedByReturn = new Set(['account_connect_finish']);
-  // The Mail tab's reads, which the screen's own slice of issue 67 calls: until
-  // it lands they are reached from the command line and the agent connection.
-  // That slice removes this list.
-  const comingWithTheMailTab = new Set(['mail_labels', 'mail_changes', 'mail_list', 'thread_get', 'matter_by_thread']);
   for (const operation of operationList) {
     const mine = forms.filter((form) => form.operation === operation.name);
-    assert.ok(mine.length >= 1 || called.has(operation.name) || reachedByReturn.has(operation.name) || comingWithTheMailTab.has(operation.name), `${operation.name} can be called from the screen`);
+    assert.ok(mine.length >= 1 || called.has(operation.name) || reachedByReturn.has(operation.name),`${operation.name} can be called from the screen`);
     for (const form of mine) {
       assert.equal(form.takesRequestId, operation.request_id, `${operation.name} request ID`);
       for (const field of form.fields) {
@@ -405,6 +402,14 @@ test('the client secret is typed into a hidden field, cleared once sent, and kep
   const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
   for (const keeper of ['sessionStorage', 'indexedDB', 'document.cookie', 'history.pushState', 'history.replaceState']) {
     assert.equal(source.includes(keeper), false, keeper);
+  }
+  // IndexedDB is named in one place only, the Mail tab's cache in mail.js,
+  // which keeps mail this device has shown for a day at most: its own tests
+  // say what it keeps. Nothing else of the screen keeps anything there.
+  const mailSource = await readFile(path.join(publicFolder, 'mail.js'), 'utf8');
+  assert.equal(mailSource.match(/indexedDB/g)?.length, 2, 'mail.js names IndexedDB in deviceBackend and wipeDevice only');
+  for (const keeper of ['sessionStorage', 'localStorage', 'document.cookie']) {
+    assert.equal(mailSource.includes(keeper), false, keeper);
   }
   // The browser's own storage keeps the grid's layout and nothing else: it is
   // used only in the layout's one keeper, which the grid's tests read.
@@ -870,6 +875,35 @@ test('a title link in Search takes a tap at least 44 px tall, and a row of the g
   assert.ok(source.includes("const row = event.target.closest('.tabulator-row');"));
 });
 
+test("Mail's targets are 44 px to a thumb: a place, the places' fold, a phone's row, and its buttons and links", async () => {
+  const css = (await readFile(path.join(publicFolder, 'app.css'), 'utf8')).replaceAll('\r\n', '\n');
+  const ruleOf = (selector: string) => {
+    const at = css.indexOf(`\n${selector} {`);
+    assert.ok(at >= 0, `a rule for ${selector}`);
+    return css.slice(at, css.indexOf('}', at));
+  };
+  for (const selector of ['.mail-place', '.mail-places-summary', '.mail-two']) {
+    assert.ok(ruleOf(selector).includes('min-height: var(--base-size-44);'), `${selector} is 44 px tall`);
+  }
+  // Smaller only with a mouse on a screen wider than a phone's.
+  const mouse = css.indexOf('@media (min-width: 601px) and (hover: hover) and (pointer: fine) {\n  .mail-place,\n  .mail-places-summary {');
+  assert.ok(mouse >= 0);
+  assert.equal(Array.from(css.matchAll(/\.mail-place,\n\s+\.mail-places-summary \{/g)).length, 1, 'made smaller in that one place');
+  // Its buttons and links are the shared ones, each 44 by 44 px.
+  for (const selector of ['.button', '.back']) {
+    assert.ok(ruleOf(selector).includes('min-height: var(--base-size-44);'), `${selector} is 44 px tall`);
+  }
+  const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
+  const mailPart = source.slice(source.indexOf('function drawThread('), source.indexOf('function heardFromFrame('));
+  for (const words of ["'data-mail-show': message", "'data-mail-pictures-on': message.id", "text: 'Open in Gmail'"]) {
+    const at = mailPart.indexOf(words);
+    assert.ok(at >= 0, words);
+    assert.ok(mailPart.slice(mailPart.lastIndexOf('el(', at), at).includes("class: 'button"), `${words} is a .button`);
+  }
+  assert.ok(/<button type="button" class="button button-quiet" data-mail-more hidden>/.test(page));
+  assert.ok(/<a class="back" href="#\/mail" data-mail-back>/.test(page));
+});
+
 test('a snooze comes back at 8 in the morning, tomorrow, on the next Monday, or on a day picked', () => {
   // A Wednesday afternoon.
   const now = new Date(2026, 11, 2, 15, 30);
@@ -993,7 +1027,7 @@ test("every entry of the navigation has a name a screen reader says, on a phone 
   // On a phone the Brief's long name is not shown, and its short one is.
   assert.ok(css.includes('.nav-link:has(.nav-short) .nav-name {\n    display: none;\n  }') || css.includes('.nav-link:has(.nav-short) .nav-name {\r\n    display: none;\r\n  }'));
   const links = Array.from(page.matchAll(/<a class="nav-link[^"]*"[^>]*>([\s\S]*?)<\/a>/g), ([, inner]) => inner!);
-  assert.equal(links.length, 7);
+  assert.equal(links.length, 8);
   for (const inner of links) {
     // Each has a name as words, and no name is hidden from a screen reader.
     assert.match(inner, /<span class="nav-name">[^<]+<\/span>/);

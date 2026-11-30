@@ -342,7 +342,7 @@ This slice gives the Mail tab its server side ([issue 67](https://github.com/dil
 
 ### Open
 
-- **The screen.** The four reads are not yet reached from the screen. The screen's slice adds the Mail tab, its cache on the device (24 hours, wiped at sign-out) and the locked frame, and removes the app check's list of operations coming with it. Until then [rule 3](../../map/target.md#rules-every-part-keeps) is not met for them.
+- **The screen.** The four reads are reached from the screen by [app](../app/CONTEXT.md)'s Mail tab, item 16, which also says what the device keeps of them, for how long, and the locked frame a mail's HTML is shown in.
 - **What no page promises, and how the code copes**, each from the page as read on 2026-11-30:
   - **Primary.** No page says `CATEGORY_PERSONAL` is Primary, or that every Primary conversation carries it ([labels](https://developers.google.com/workspace/gmail/api/guides/labels) says only that it "Corresponds to messages that are displayed in the Personal tab"). So Primary is found by Gmail's own search words, and shows what Gmail's box shows for them.
   - **`includeSpamTrash`.** Its default is not stated ([threads.list](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.threads/list)), so it is always sent.

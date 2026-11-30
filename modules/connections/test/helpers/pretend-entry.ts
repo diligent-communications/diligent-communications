@@ -36,6 +36,13 @@ function fill(): void {
     boxes[mail.account]?.add({ id: mail.provider_id, ...(mail.thread === null ? {} : { thread: mail.thread }), labels: mail.hints, at: now - mail.hoursAgo * hour, says: mail.says, words });
   }
   boxes[WORK]!.add({ id: 'pw-old-0001', at: now - 20 * 24 * hour, says: 'An old quote from last month.' });
+  // A newsletter laid out as its sender laid it out, with an outside picture
+  // and the parts the Mail tab's locked frame holds back. It is older than the
+  // look back, so no check notices it and no sort is handed it: only the Mail
+  // tab, which reads the mailbox live, shows it.
+  boxes[WORK]!.add({ id: 'pw-pictures-0001', thread: 'pt-work-timber', labels: ['INBOX', 'CATEGORY_PERSONAL', 'Label_billing'], at: now - 16 * 24 * hour, body: 'pictures', words: { sender: 'Timber Yard <orders@pretend-pictures.example>', subject: 'Your timber order is confirmed', body: 'Your order for the porch steps ships on Tuesday.' }, says: 'Your order for the porch steps ships on Tuesday.' });
+  // The person's own label the pretend mail carries.
+  boxes[WORK]!.labels.push({ id: 'Label_billing', name: 'Billing', type: 'user', labelListVisibility: 'labelShow' });
   boxes[WORK]!.add({ id: 'pw-spam-0001', at: now - 2 * hour, labels: ['SPAM'], says: 'You have won a cruise.' });
   boxes[HOME]!.add({ id: 'ph-draft-0001', at: now - 1 * hour, labels: ['DRAFT'], says: 'A note not yet sent.' });
   // One message of each shape the body's rule names, in a mailbox of its own.

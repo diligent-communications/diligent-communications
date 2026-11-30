@@ -22,6 +22,7 @@
       <nav class="nav" aria-label="Views">
         <a class="nav-link" href="#/" data-nav="brief"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span class="nav-name">The Brief</span><span class="nav-short">Brief</span> <span class="count" data-nav-count="brief"></span></a>
         <a class="nav-link" href="#/?show=waiting" data-nav="waiting"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.75V8l2.25 1.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="nav-name">Waiting</span> <span class="count" data-nav-count="waiting"></span></a>
+        <a class="nav-link" href="#/mail" data-nav="mail"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 9.5h3l1 1.5h3l1-1.5h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.5 9.5 4 3.5h8l1.5 6v3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="nav-name">Mail</span></a>
         <a class="nav-link" href="#/search" data-nav="search"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.25 10.25 3.25 3.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span class="nav-name">Search</span></a>
         <a class="nav-link nav-wide" href="#/held" data-nav="held"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="3.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 6.5v5.5a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V6.5M6.5 9h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="nav-name">Held</span></a>
         <p class="nav-head nav-wide" aria-hidden="true">Set-up</p>
@@ -82,6 +83,44 @@
           <p class="state-line" data-panel-state role="status" hidden></p>
           <article data-panel-matter></article>
         </aside>
+      </section>
+
+      <!-- Mail: a mailbox's tabs, folders and labels beside its conversations, read live from Gmail and kept on this device for a day at most. A conversation opens beside the list on a wide screen, and in its place otherwise. -->
+      <section data-view="mail" class="mail" aria-labelledby="mail-title" hidden>
+        <header class="view-head mail-head">
+          <h1 id="mail-title">Mail</h1>
+          <label class="mail-box" data-mail-box-row hidden><span class="filter-label">Mailbox</span> <select data-mail-box></select></label>
+        </header>
+        <p class="state-line" data-mail-state role="status" hidden></p>
+        <div class="mail-layout" data-mail-layout hidden>
+          <nav class="mail-places" aria-label="Tabs, folders and labels">
+            <details class="mail-places-box" data-mail-places-box open>
+              <summary class="mail-places-summary">Tabs, folders and labels</summary>
+              <ul class="mail-place-list" data-mail-places></ul>
+            </details>
+          </nav>
+          <div class="mail-list" data-mail-list>
+            <form class="mail-search" role="search" data-mail-search data-operation="mail_list">
+              <input type="hidden" name="account" data-mail-account required>
+              <label class="filter"><span class="filter-label">Search mail, in Gmail's own words</span> <input type="search" name="search" data-mail-words maxlength="500" autocomplete="off" spellcheck="false"></label>
+              <button type="submit" class="button">Search</button>
+            </form>
+            <h2 class="mail-place-title" data-mail-place-title></h2>
+            <div class="grid-tools" data-grid-toolbar></div>
+            <div data-grid-host="mail"></div>
+            <ul class="fallback mail-fallback" data-mail-fallback></ul>
+            <p class="mail-empty" data-mail-empty hidden></p>
+            <button type="button" class="button button-quiet" data-mail-more hidden>Show more</button>
+          </div>
+          <article class="mail-reading" data-mail-reading aria-label="The conversation" hidden>
+            <a class="back" href="#/mail" data-mail-back>
+              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Close
+            </a>
+            <p class="state-line" data-mail-reading-state role="status" hidden></p>
+            <div data-mail-thread></div>
+          </article>
+        </div>
       </section>
 
       <section data-view="matter" aria-label="A matter" hidden>
@@ -712,6 +751,10 @@
     <!-- How fresh the Brief is, along the foot of the window while the Brief is shown: one short item for each mailbox and one for sorting. Each says its whole line on hover, and opens it in full on a tap. -->
     <footer class="status-bar" data-status-bar hidden>
       <div class="status-items" data-freshness role="status" aria-label="How fresh the Brief is"></div>
+    </footer>
+    <!-- How fresh the Mail tab's list is: from this device, or read from Gmail, and when. -->
+    <footer class="status-bar mail-status" data-mail-status hidden>
+      <div class="status-items"><span class="status-item mail-status-item" data-mail-status-text role="status"></span></div>
     </footer>
     <div id="status-detail" class="status-detail" popover aria-label="How fresh the Brief is, in full">
       <div data-status-detail></div>

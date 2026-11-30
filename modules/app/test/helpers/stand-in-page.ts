@@ -349,6 +349,9 @@ export type StandInPage = {
   // operations may be held at once; a second hold of one operation replaces
   // the first.
   hold(operation: string, within?: number): { reached: Promise<void>; release(): void };
+  // Hands the window's listeners of `type` this event, as the browser would,
+  // and settles when each has returned.
+  windowEvent(type: string, event: unknown): Promise<void>;
   // What the script threw outside any call the test made, such as a redraw that failed.
   failures: unknown[];
   // Each request that was refused: one that was not for the test install,
@@ -357,6 +360,8 @@ export type StandInPage = {
   refused: string[];
   // How many requests were sent on to the test install.
   sent(): number;
+  // Each call the script made, in order: the operation and what it sent.
+  requests: { operation: string; input: unknown }[];
   // Waits until the page is quiet: no request it started is still in the
   // air, and none was started, for a tenth of a second, so what the script
   // does with its last answers is done. It is how a test sees that a late
@@ -428,6 +433,9 @@ export async function openPage(options: {
   });
 
   const hashListeners: (() => unknown)[] = [];
+  // The window's other listeners, such as for a frame's message, which a test
+  // hands an event with `windowEvent`.
+  const windowListeners: { type: string; listener: (event?: unknown) => unknown }[] = [];
   let hash = options.hash;
   const failures: unknown[] = [];
   const location = {
@@ -449,9 +457,11 @@ export async function openPage(options: {
   const window = {
     location,
     scrollTo: () => {},
-    addEventListener: (type: string, listener: () => unknown) => {
+    addEventListener: (type: string, listener: (event?: unknown) => unknown) => {
       if (type === 'hashchange') {
         hashListeners.push(listener);
+      } else {
+        windowListeners.push({ type, listener });
       }
     },
     ...(options.media === undefined
@@ -481,6 +491,7 @@ export async function openPage(options: {
   const timers: ReturnType<typeof setTimeout>[] = [];
   const scriptPath = options.script.href;
   const refused: string[] = [];
+  const requests: { operation: string; input: unknown }[] = [];
   let sent = 0;
   // The script takes a failed request as an install that did not answer, so
   // each refusal is also noted, for the test to fail on.
@@ -506,6 +517,15 @@ export async function openPage(options: {
         ? new Request(url, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), ...options.headers() } })
         : new Request(new Request(url, target instanceof Request ? target : undefined), init);
     sent += 1;
+    if (typeof target === 'string' && target.startsWith('/')) {
+      let input: unknown = null;
+      try {
+        input = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+      } catch {
+        input = init?.body ?? null;
+      }
+      requests.push({ operation: url.pathname.split('/').pop() ?? '', input });
+    }
     const response = await realFetch(new Request(given, { redirect: 'manual' }));
     // The app never redirects. A redirect is refused, and not followed. Here
     // a redirect not followed comes back as itself, with its own status.
@@ -574,6 +594,7 @@ export async function openPage(options: {
     document,
     failures,
     refused,
+    requests,
     sent: () => sent,
     until,
     async idle() {
@@ -591,6 +612,11 @@ export async function openPage(options: {
     },
     go(next) {
       location.hash = next;
+    },
+    async windowEvent(type, event) {
+      for (const one of windowListeners.filter((listener) => listener.type === type)) {
+        await one.listener(event);
+      }
     },
     async mediaChanged() {
       const changed = mediaListeners.filter((one) => options.media!(one.query) !== one.was);

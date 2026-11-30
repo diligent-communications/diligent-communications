@@ -60,6 +60,8 @@ type GridScript = {
   viewLayout(kept: Record<string, unknown>): Record<string, unknown>;
   chosenLayout(mode: string, device: unknown, chosen: unknown, first: View, columns: Column[], groups: { key: string; label: string; empty: string }[]): Record<string, unknown>;
   isChosen(mode: string, device: unknown, chosen: unknown, first: View, columns: Column[], groups: { key: string; label: string; empty: string }[]): boolean;
+  MAIL_COLUMNS: Column[];
+  mailView(mode: string, width: number): View;
 };
 
 const publicFolder = path.join(import.meta.dirname, '..', 'public');
@@ -215,6 +217,18 @@ test('a narrow row: the matter on the first line; its wait, who it is with, the 
   // next action on a wide screen and the narrow line on a narrow one.
   assert.match(css, /@media \(max-width: 600px\) \{\s+\.row-next \{\s+display: none;\s+\}\s+\.row-narrow \{\s+display: block;/);
   assert.match(css, /\.row-narrow \{\s+display: none;\s+\}/);
+});
+
+test("Mail's list opens with every column in the room it has, the subject taking what the others leave; on a phone, one cell", () => {
+  const widths = (view: View) => view.columns.map((column) => column.width ?? 0);
+  assert.deepEqual(
+    script.mailView('wide', 1012).columns.map((column) => column.key),
+    script.MAIL_COLUMNS.map((column) => column.key),
+  );
+  assert.equal(widths(script.mailView('wide', 1012)).reduce((sum, width) => sum + width, 0), 1010);
+  assert.equal(script.mailView('wide', 1600).columns.find((column) => column.key === 'subject')!.width, 1600 - 2 - 616);
+  assert.equal(script.mailView('wide', 500).columns.find((column) => column.key === 'subject')!.width, 240);
+  assert.deepEqual(script.mailView('narrow', 390).columns, [{ key: 'subject', width: 388 }]);
 });
 
 test("the grid's columns and groups, and how it opens on a wide screen", () => {
@@ -430,12 +444,16 @@ test('what is kept for a device is its layout only: no row, no word an operation
 });
 
 test('a matter opens beside the grid on a wide screen, and on its own page otherwise', () => {
-  assert.deepEqual(script.viewsFor('/matter/m1', true), { brief: true, matter: false, search: false, held: false, accounts: false, settings: false, start: false });
-  assert.deepEqual(script.viewsFor('/matter/m1', false), { brief: false, matter: true, search: false, held: false, accounts: false, settings: false, start: false });
-  assert.deepEqual(script.viewsFor('/', false), { brief: true, matter: false, search: false, held: false, accounts: false, settings: false, start: false });
+  assert.deepEqual(script.viewsFor('/matter/m1', true), { brief: true, matter: false, mail: false, search: false, held: false, accounts: false, settings: false, start: false });
+  assert.deepEqual(script.viewsFor('/matter/m1', false), { brief: false, matter: true, mail: false, search: false, held: false, accounts: false, settings: false, start: false });
+  assert.deepEqual(script.viewsFor('/', false), { brief: true, matter: false, mail: false, search: false, held: false, accounts: false, settings: false, start: false });
+  // Mail is a view of its own, with a conversation open in it or not.
+  for (const address of ['/mail', '/mail/thread/t1']) {
+    assert.deepEqual(script.viewsFor(address, true), { brief: false, matter: false, mail: true, search: false, held: false, accounts: false, settings: false, start: false }, address);
+  }
   // The walk is a view of its own, at each of its steps.
   for (const step of ['/start', '/start/mailbox', '/start/agent', '/start/lanes']) {
-    assert.deepEqual(script.viewsFor(step, true), { brief: false, matter: false, search: false, held: false, accounts: false, settings: false, start: true }, step);
+    assert.deepEqual(script.viewsFor(step, true), { brief: false, matter: false, mail: false, search: false, held: false, accounts: false, settings: false, start: true }, step);
   }
   assert.equal(Object.values(script.viewsFor('/elsewhere', true)).some(Boolean), false);
   // Both are drawn by the one function, into the box it is given.
@@ -446,31 +464,41 @@ test('a matter opens beside the grid on a wide screen, and on its own page other
   assert.ok(source.includes('await renderMatter(open, params, boxes[1].box, boxes[1].state, token);'));
 });
 
-test("the page's rules do not loosen: _headers is as it was, the page loads only files of this install, and the screen's own script never sets a style attribute, cssText or innerHTML", async () => {
+test("the page's rules do not loosen: _headers is as it was but for the one frame the Mail tab needs, the page loads only files of this install, and the screen's own script never sets a style attribute, cssText or innerHTML", async () => {
   const headers = (await readFile(path.join(publicFolder, '_headers'), 'utf8')).replaceAll('\r\n', '\n');
+  // The page's rule before the Mail tab, and after it: the one difference is
+  // `frame-src 'self'`, so the page may show the locked frame and no other.
+  const before = "  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  const after = "  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  assert.equal(after.replace(" frame-src 'self';", ''), before);
+  // Each frame page detaches the page's rule and has its own, after the page's
+  // rule, as Cloudflare's page on headers says a narrower rule must be.
+  const frame = (pictures: string) =>
+    `  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src ${pictures}; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox`;
   assert.equal(
     headers,
-    [
-      '/*',
-      "  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-      '  X-Content-Type-Options: nosniff',
-      '  Referrer-Policy: no-referrer',
-      '  Cache-Control: no-cache',
-      '',
-    ].join('\n'),
+    ['/*', after, '  X-Content-Type-Options: nosniff', '  Referrer-Policy: no-referrer', '  Cache-Control: no-cache', '/mail-frame', '  ! Content-Security-Policy', frame('data:'), '/mail-frame-pictures', '  ! Content-Security-Policy', frame('data: https:'), ''].join('\n'),
   );
   const page = await readFile(path.join(publicFolder, 'index.html'), 'utf8');
   const loaded = Array.from(page.matchAll(/<(?:script|link)\s[^>]*(?:src|href)="([^"]+)"/g), ([, address]) => address);
   assert.deepEqual(loaded, ['/grid/tabulator.min.css', '/grid/dilli-grid.css', '/app.css', '/grid/tabulator.min.js', '/grid/dilli-grid.browser.js', '/app.js']);
   assert.equal(/<style|\sstyle=/.test(page), false);
+  const mailSource = await readFile(path.join(publicFolder, 'mail.js'), 'utf8');
+  const frameSource = await readFile(path.join(publicFolder, 'mail-frame.js'), 'utf8');
   for (const way of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'cssText', '.style.', '.style[', "'style'", '"style"', 'style:']) {
     assert.equal(source.includes(way), false, `app.js uses ${way}`);
+    assert.equal(mailSource.includes(way), false, `mail.js uses ${way}`);
+  }
+  // The frame's own script writes no HTML as text and sets no style: it
+  // parses the mail and moves its nodes, in the frame, and only there.
+  for (const way of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'cssText', 'eval(', 'Function(']) {
+    assert.equal(frameSource.includes(way), false, `mail-frame.js uses ${way}`);
   }
 });
 
 test('the HTML of this part holds no script, style or handler of its own: every script is a file of this install, with nothing written inside it', async () => {
-  const pages = (await readdir(publicFolder, { recursive: true })).filter((name) => name.endsWith('.html'));
-  assert.deepEqual(pages, ['index.html'], 'every HTML file of this part is checked here');
+  const pages = (await readdir(publicFolder, { recursive: true })).filter((name) => name.endsWith('.html')).sort();
+  assert.deepEqual(pages, ['index.html', 'mail-frame-pictures.html', 'mail-frame.html'], 'every HTML file of this part is checked here');
   for (const name of pages) {
     const page = (await readFile(path.join(publicFolder, name), 'utf8')).replace(/<!--[\s\S]*?-->/g, '');
     const scripts = Array.from(page.matchAll(/<script\b[^>]*>[\s\S]*?<\/script\s*>|<script\b[^>]*>/gi), ([tag]) => tag);

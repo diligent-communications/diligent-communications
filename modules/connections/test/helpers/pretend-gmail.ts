@@ -60,8 +60,40 @@ export type PretendWords = { sender: string; subject: string; body: string };
 // multipart/alternative of text/plain and text/html, the HTML holding one more
 // line; `html`, text/html only; `neither`, no text at all, only an image;
 // `latin1`, text/plain in ISO-8859-1, which its Content-Type names; `huge`,
-// `both` with an HTML part long enough to put the answer over 256 KB.
-export type BodyShape = 'plain' | 'both' | 'html' | 'neither' | 'latin1' | 'huge';
+// `both` with an HTML part long enough to put the answer over 256 KB;
+// `pictures`, `both` with an HTML part laid out as a sender's newsletter is,
+// with its own styles, an outside picture, an outside background, and every
+// part the Mail tab's locked frame must hold back: a script, a handler, a
+// refresh, an outside stylesheet and a form.
+export type BodyShape = 'plain' | 'both' | 'html' | 'neither' | 'latin1' | 'huge' | 'pictures';
+
+// The outside picture of a `pictures` mail: a public-domain image on
+// Wikimedia Commons, so that a person looking at the screen sees one arrive
+// after the tap. Nothing in the tests loads it.
+export const OUTSIDE_PICTURE = 'https://upload.wikimedia.org/wikipedia/commons/thumb/4/47/PNG_transparency_demonstration_1.png/250px-PNG_transparency_demonstration_1.png';
+
+// The HTML of a `pictures` mail.
+export function picturesPage(text: string): string {
+  return [
+    '<html><head>',
+    `<title>${WORDS.html}</title>`,
+    '<style>.card{max-width:520px;border:1px solid #d0d7de;border-radius:8px;padding:16px 20px;font-family:Arial,sans-serif;color:#1f2328}.card h1{margin:0 0 8px;font-size:20px;color:#0969da}.card p{line-height:1.5}.band{height:12px;margin:12px 0;background:url(https://pretend-pictures.example/band.png) #ddf4ff}</style>',
+    '<meta http-equiv="refresh" content="0;url=https://pretend-pictures.example/moved">',
+    '<link rel="stylesheet" href="https://pretend-pictures.example/style.css">',
+    '</head><body>',
+    '<div class="card">',
+    `<h1>Timber order confirmed</h1>`,
+    `<p>${escaped(text)}</p>`,
+    `<img src="${OUTSIDE_PICTURE}" alt="A picture from outside the mail" width="240" height="180">`,
+    '<div class="band"></div>',
+    `<p><a href="https://pretend-pictures.example/order">See the order</a> · <a href="javascript:parent.postMessage('pretend-link-ran','*')">A link that runs a script</a></p>`,
+    `<script>parent.postMessage('pretend-script-ran','*')</script>`,
+    `<img src="pretend-missing.png" alt="" onerror="parent.postMessage('pretend-handler-ran','*')">`,
+    '<form action="https://pretend-pictures.example/form"><input name="q" value="pretend"><button>Send</button></form>',
+    `<!-- ${WORDS.html} -->`,
+    '</div></body></html>',
+  ].join('\r\n');
+}
 
 type NewMessage = { id: string; thread?: string; labels?: string[]; at: number; says?: string; words?: PretendWords; body?: BodyShape; snippet?: boolean; date?: string | null };
 
@@ -206,7 +238,7 @@ function partsOf(message: PretendMessage, body: string, full: boolean): Record<s
   const utf8 = new TextEncoder().encode(body);
   const plain = textPart('0.0', 'text/plain', 'UTF-8', base64url(body), utf8.length);
   const html = (extra: readonly string[]) => {
-    const page = htmlOf(body, extra);
+    const page = message.body === 'pictures' ? picturesPage(body) : htmlOf(body, extra);
     return textPart('0.1', 'text/html', 'UTF-8', base64url(page), new TextEncoder().encode(page).length);
   };
   const file = (name: string, type: string) => ({
@@ -229,6 +261,8 @@ function partsOf(message: PretendMessage, body: string, full: boolean): Record<s
     case 'huge':
       // Enough paragraphs to put the answer over 256 KB.
       return [alternative(Array.from({ length: 4_000 }, (_, index) => `Line ${index} of the price list, kept in the HTML part only.`)), attachment];
+    case 'pictures':
+      return [alternative([])];
     case 'html':
       return [{ ...html([HTML_ONLY]), partId: '0' }, attachment];
     case 'neither':
