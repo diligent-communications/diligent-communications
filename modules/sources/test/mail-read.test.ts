@@ -196,7 +196,13 @@ test('one conversation: every message by its headers, the newest and the unread 
   assert.match(Buffer.from(html.data, 'base64url').toString('utf8'), new RegExp(WORDS.html));
   assert.deepEqual(messages[1]!.attachments, [{ name: `quote-${WORDS.attachment}.pdf`, type: 'application/pdf', size: 48_213 }]);
   // The messages asked for, and only those of this conversation.
+  const callsBefore = it.gmail.calls.length;
   const asked = await read(you, 'thread_get', { thread: 'tPrimary', open: 'pa1,pp1' });
+  // A message of another conversation is not even asked for.
+  assert.deepEqual(
+    it.gmail.calls.slice(callsBefore).map((call) => new URL(call.url).pathname).filter((one) => one.includes('/messages/')),
+    ['/gmail/v1/users/me/messages/pa1'],
+  );
   assert.deepEqual((asked.messages as Record<string, unknown>[]).map((message) => message.read), ['read', 'not_asked']);
   assert.equal('html' in (asked.messages as Record<string, unknown>[])[0]!, false);
   // An agent is given text, never HTML, whatever it asks for.
