@@ -984,6 +984,20 @@ test('the install serves the screen to anyone, with rules that let it load only 
   }
 });
 
+test("every entry of the navigation has a name a screen reader says, on a phone too, where the Brief's is its short name", async () => {
+  const css = await readFile(path.join(publicFolder, 'app.css'), 'utf8');
+  // On a phone the Brief's long name is not shown, and its short one is.
+  assert.ok(css.includes('.nav-link:has(.nav-short) .nav-name {\n    display: none;\n  }') || css.includes('.nav-link:has(.nav-short) .nav-name {\r\n    display: none;\r\n  }'));
+  const links = Array.from(page.matchAll(/<a class="nav-link[^"]*"[^>]*>([\s\S]*?)<\/a>/g), ([, inner]) => inner!);
+  assert.equal(links.length, 7);
+  for (const inner of links) {
+    // Each has a name as words, and no name is hidden from a screen reader.
+    assert.match(inner, /<span class="nav-name">[^<]+<\/span>/);
+    assert.equal(/<span class="nav-(?:name|short)"[^>]*aria-hidden/.test(inner), false, inner);
+  }
+  assert.match(page, /<span class="nav-short">Brief<\/span>/);
+});
+
 test('the stylesheet uses the Primer tokens and carries its licence notice beside it', async () => {
   const css = await readFile(path.join(publicFolder, 'app.css'), 'utf8');
   assert.ok(css.includes('@primer/primitives 11.10.0'));

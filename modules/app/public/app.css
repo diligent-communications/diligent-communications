@@ -34,6 +34,8 @@
   --borderRadius-full: 624.9375rem;
   --borderWidth-thin: 0.0625rem;
   --control-small-size: 1.75rem;
+  /* The navigation column on a wide screen, as the Brief's grid was measured beside it (WIDE_ROOM in app.js). */
+  --sidebar-width: calc(var(--base-size-32) * 6);
   --control-medium-size: 2rem;
   --breakpoint-medium: 48rem;
   --fontStack-system: "Mona Sans VF", -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans Backtick Fix", "Noto Sans", Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
@@ -321,7 +323,7 @@ pre {
 @media (min-width: 1000px) {
   body {
     display: grid;
-    grid-template-columns: calc(var(--base-size-20) * 10) minmax(0, 1fr);
+    grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
     min-height: 100vh;
   }
 
@@ -334,6 +336,11 @@ pre {
     box-sizing: border-box;
     border-bottom: 0;
     border-right: var(--borderWidth-thin) solid var(--borderColor-default);
+  }
+
+  /* Above the status bar, the column is as tall as the room the page has. */
+  body:has(> .status-bar:not([hidden])) > .bar {
+    height: var(--page-room);
   }
 
   .home {
@@ -547,8 +554,30 @@ pre {
   font-size: var(--base-text-size-xs);
 }
 
-body:has(> .status-bar:not([hidden])) main {
-  padding-bottom: calc(var(--base-size-32) * 3 + var(--base-size-44));
+/* While the bar is shown the page scrolls in the room above it, so the bar
+   never covers a row or a control, however far the page is scrolled. The
+   room is the window's height less the bar's: its items, its rule and the
+   phone's safe area at the foot. */
+:root {
+  --status-room: var(--base-size-44);
+  --page-room: calc(100dvh - var(--status-room) - var(--borderWidth-thin) - env(safe-area-inset-bottom));
+}
+
+html:has(> body > .status-bar:not([hidden])) {
+  height: 100%;
+  overflow: hidden;
+}
+
+body:has(> .status-bar:not([hidden])) {
+  box-sizing: border-box;
+  height: var(--page-room);
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* A notice sits above the bar, never over it. */
+body:has(> .status-bar:not([hidden])) > .notice {
+  bottom: calc(var(--base-size-16) + var(--status-room) + var(--borderWidth-thin) + env(safe-area-inset-bottom));
 }
 
 .status-items {
@@ -672,8 +701,8 @@ body:has(> .status-bar:not([hidden])) main {
     min-height: var(--base-size-24);
   }
 
-  body:has(> .status-bar:not([hidden])) main {
-    padding-bottom: calc(var(--base-size-32) * 3 + var(--base-size-24));
+  :root {
+    --status-room: var(--base-size-24);
   }
 
   .status-item,
@@ -701,11 +730,11 @@ body:has(> .status-bar:not([hidden])) main {
 
 @media (min-width: 1000px) {
   .status-bar {
-    left: calc(var(--base-size-20) * 10);
+    left: var(--sidebar-width);
   }
 
   .status-detail {
-    margin-left: calc(var(--base-size-20) * 10 + var(--base-size-8));
+    margin-left: calc(var(--sidebar-width) + var(--base-size-8));
   }
 }
 
@@ -2505,7 +2534,7 @@ main > section[data-view="start"] {
 
   /* The status bar keeps its height free at the foot of the matter beside the grid. */
   body:has(> .status-bar:not([hidden])) .panel {
-    max-height: calc(100vh - var(--base-size-44));
+    max-height: var(--page-room);
   }
 
   main {

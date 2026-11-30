@@ -245,8 +245,23 @@ test("the grid's columns and groups, and how it opens on a wide screen", () => {
   assert.deepEqual(wide.columns.filter((column) => column.pin !== undefined).map((column) => [column.key, column.pin]), [['matter', 'left'], ['done', 'right'], ['source', 'right']]);
   assert.deepEqual(script.WIDE_PINS, { matter: 'left', done: 'right', source: 'right' });
   // With nothing open, the first widths fit the room the grid has on a
-  // screen 1440 px wide, as measured in a browser, so nothing scrolls.
-  assert.equal(script.WIDE_ROOM, 1199);
+  // screen 1440 px wide, so nothing scrolls. That room is worked out from the
+  // stylesheet: the screen, less the navigation column beside the grid, the
+  // page's padding at either side, the browser's scrollbar (15 px, measured in
+  // a browser) and the ruled block's border at either side (1 px each). A
+  // change to the column's width or the padding that WIDE_ROOM does not follow
+  // fails here.
+  const px = (value: string): number => {
+    const sized = /^var\(--base-size-(\d+)\)$/.exec(value) ?? /^calc\(var\(--base-size-(\d+)\) \* (\d+)\)$/.exec(value);
+    assert.ok(sized, `a size this test can read: ${value}`);
+    return Number(sized[1]) * Number(sized[2] ?? 1);
+  };
+  const plain = cssRules(css).filter((rule) => rule.media === '');
+  const sidebar = px(plain.find((rule) => rule.selectors.includes(':root') && rule.declarations.has('--sidebar-width'))!.declarations.get('--sidebar-width')!);
+  const wideBody = cssRules(css).find((rule) => rule.media === '(min-width: 1000px)' && rule.selectors.includes('body'))!;
+  assert.equal(wideBody.declarations.get('grid-template-columns'), 'var(--sidebar-width) minmax(0, 1fr)', 'the column beside the grid is the sidebar width');
+  const padding = px(plain.find((rule) => rule.selectors.includes('main'))!.declarations.get('padding')!.split(' ')[1]!);
+  assert.equal(script.WIDE_ROOM, 1440 - sidebar - 2 * padding - 15 - 2, 'WIDE_ROOM is the room the stylesheet leaves the grid at 1440 px');
   assert.ok(wide.columns.reduce((sum, column) => sum + column.width!, 0) <= script.WIDE_ROOM, 'the first widths fit at 1440 px');
   // Pins are kept for a device, as a layout the person makes keeps them.
   assert.deepEqual(script.keptLayout(wide)!.columns, wide.columns);
@@ -719,8 +734,22 @@ test("the page's own controls take a thumb's tap 44 px tall: buttons, the naviga
   // The bar at the foot of the window is 44 px tall to a thumb too, and the
   // page keeps that room at its foot while the bar is shown.
   assert.equal(rules.find((rule) => rule.media === '' && rule.selectors.includes('.status-bar'))!.declarations.get('min-height'), FULL);
-  const room = rules.find((rule) => rule.media === '' && rule.selectors.includes('body:has(> .status-bar:not([hidden])) main'));
-  assert.ok(room?.declarations.get('padding-bottom')?.includes(FULL), 'the page keeps room for the bar');
+  // While the bar is shown the page scrolls in the room above it, so the bar
+  // covers no row or control however far the page is scrolled: the window
+  // itself does not scroll, and the page is as tall as the window less the
+  // bar, which is the bar's own height in each case, 44 px to a thumb and 24
+  // px with a mouse, with its rule and the phone's safe area.
+  const shown = 'body:has(> .status-bar:not([hidden]))';
+  const page = rules.find((rule) => rule.media === '' && rule.selectors.includes(shown))!;
+  assert.deepEqual(['height', 'min-height', 'overflow-y'].map((name) => page.declarations.get(name)), ['var(--page-room)', '0', 'auto']);
+  assert.equal(rules.find((rule) => rule.media === '' && rule.selectors.includes('html:has(> body > .status-bar:not([hidden]))'))!.declarations.get('overflow'), 'hidden');
+  const root = (media: string): Map<string, string> => rules.find((rule) => rule.media === media && rule.selectors.includes(':root') && rule.declarations.has('--status-room'))!.declarations;
+  assert.equal(root('').get('--page-room'), 'calc(100dvh - var(--status-room) - var(--borderWidth-thin) - env(safe-area-inset-bottom))');
+  assert.equal(root('').get('--status-room'), FULL);
+  assert.equal(root(MOUSE).get('--status-room'), rules.find((rule) => rule.media === MOUSE && rule.selectors.includes('.status-bar'))!.declarations.get('min-height'), 'with a mouse the room left is the bar as it is then');
+  assert.equal(rules.find((rule) => rule.media === '(min-width: 1000px)' && rule.selectors.includes(`${shown} > .bar`))!.declarations.get('height'), 'var(--page-room)', 'the navigation column ends above the bar');
+  // A notice sits above the bar.
+  assert.equal(rules.find((rule) => rule.media === '' && rule.selectors.includes(`${shown} > .notice`))!.declarations.get('bottom'), 'calc(var(--base-size-16) + var(--status-room) + var(--borderWidth-thin) + env(safe-area-inset-bottom))');
 });
 
 test('"more" is a menu under the button that opened it only with a mouse on a screen wider than 600 px, in a browser that can anchor it; otherwise it is the sheet', () => {

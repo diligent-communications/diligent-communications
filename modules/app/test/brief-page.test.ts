@@ -2085,6 +2085,83 @@ test("Settings says what each setting is now and lists the agents, a row each; a
   }
 });
 
+test("an agent's change on its way shows on the row drawn again after leaving Settings and coming back, and its answer is said there", async () => {
+  const mail = await mailBrief();
+  try {
+    await withPage('#/settings', { wide: true, on: mail }, async (page) => {
+      await page.until(() => page.document.querySelector('[data-agent]') !== null, "the agents' rows");
+      const first = q(page, '[data-agent]');
+      const id = first.getAttribute('data-agent')!;
+      const said = (): PageNode => q(page, '.agent-said td');
+      const button = (): PageNode & { disabled?: boolean } => q(page, `[data-agent="${id}"] button`);
+      const firstSaid = said();
+      first.querySelectorAll('select')[1]!.value = 'false';
+      const held = page.hold('agent_set');
+      await button().fire('click');
+      await held.reached;
+      // Settings is left and opened again while the change is on its way.
+      page.go('#/held');
+      await page.until(() => !q(page, '[data-view="held"]').hidden, 'the held list');
+      page.go('#/settings');
+      await page.until(() => page.document.querySelector(`[data-agent="${id}"]`) !== null && q(page, `[data-agent="${id}"]`) !== first, 'the row drawn again');
+      assert.equal(button().disabled, true, 'the row drawn again is busy');
+      assert.equal(said().textContent, screenScript.WAITING_LINE, 'and says it is waiting');
+      const sent = page.sent();
+      await button().fire('click');
+      assert.equal(page.sent(), sent, 'its button sends nothing while the change is on its way');
+      held.release();
+      await page.until(() => said().textContent.startsWith('changed'), 'the answer on the row on screen');
+      assert.equal(button().disabled, false);
+      assert.equal(firstSaid.textContent, screenScript.WAITING_LINE, 'the row that was left says nothing more');
+      await page.idle();
+    });
+  } finally {
+    await mail.close();
+  }
+});
+
+test("a late answer to an agent's change from a session that ended frees nothing in the next one: its change for the same agent stays on its way", async () => {
+  const mail = await mailBrief();
+  try {
+    await withPage('#/settings', { wide: true, on: mail, keepCookies: true }, async (page) => {
+      await page.until(() => page.document.querySelector('[data-agent]') !== null, "the agents' rows");
+      const id = q(page, '[data-agent]').getAttribute('data-agent')!;
+      const button = (): PageNode & { disabled?: boolean } => q(page, `[data-agent="${id}"] button`);
+      // The first session sends a change, and signs out while it is on its way.
+      const old = page.hold('agent_set');
+      await button().fire('click');
+      await old.reached;
+      const out = q(page, 'form[data-operation="sign_out"]');
+      await out.fire('submit');
+      await page.until(() => out.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out answered');
+      // A new session signs in, and sends a change for the same agent.
+      const signIn = q(page, '[data-view="settings"] form[data-operation="sign_in"]');
+      signIn.querySelector('input[name="password"]')!.value = mail.password;
+      await signIn.fire('submit');
+      await page.until(() => !q(page, '[data-view="brief"]').hidden && signIn.querySelector('output')!.textContent.includes('signed_in'), 'the Brief after signing in');
+      page.go('#/settings');
+      await page.until(() => page.document.querySelector(`[data-agent="${id}"]`) !== null, "the new session's rows");
+      const now = page.hold('agent_set');
+      await button().fire('click');
+      await now.reached;
+      // The first session's answer arrives now.
+      old.release();
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      assert.equal(button().disabled, true, "the new session's change is still on its way");
+      assert.equal(q(page, '.agent-said td').textContent, screenScript.WAITING_LINE);
+      const sent = page.sent();
+      await button().fire('click');
+      assert.equal(page.sent(), sent, 'and is not sent again');
+      now.release();
+      await page.until(() => q(page, '.agent-said td').textContent.startsWith('changed'), "the new session's answer");
+      assert.equal(button().disabled, false);
+      await page.idle();
+    });
+  } finally {
+    await mail.close();
+  }
+});
+
 test('"more" is anchored to the one button that opened it, and the walk lists its steps beside each one but the password, the one shown marked', async () => {
   const lumber = it.brief.matters.lumber!;
   await withPage(`#/matter/${lumber}`, { wide: true }, async (page) => {
@@ -2096,6 +2173,12 @@ test('"more" is anchored to the one button that opened it, and the walk lists it
     assert.equal(q(page, '[id="more"]').popoverOpen, true);
     assert.equal(more.getAttribute('data-more-anchor'), 'on', 'the button that opened it is its anchor');
     assert.equal(page.document.querySelectorAll('[data-more-anchor="on"]').length, 1, 'and no other');
+    // Another matter beside the grid takes the button away: the menu closes with it.
+    const water = it.brief.matters.water!;
+    page.go(`#/matter/${water}`);
+    await page.until(() => panel.getAttribute('data-shows') === water, 'the other matter beside the grid');
+    assert.equal(q(page, '[id="more"]').popoverOpen, false, 'no menu is left open without its button');
+    assert.equal(page.document.querySelectorAll('[data-more-anchor="on"]').length, 0);
     await page.idle();
   });
   for (const [hash, step] of [['#/start', 'overview'], ['#/start/mailbox', 'mailbox'], ['#/start/agent', 'agent'], ['#/start/lanes', 'lanes']] as const) {

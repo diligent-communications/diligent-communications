@@ -310,9 +310,10 @@ function whenName(at) {
 // How a run ended, in words.
 const RUN_ENDS = { finished: 'finished', stopped: 'was stopped', timed_out: 'timed out' };
 
-// The freshness lines at the top of the Brief, from what `sort_status`
-// returned. They say how fresh the Brief is and never round it up: an account
-// that was never completely sorted says so, and a status that could not be
+// The freshness lines, sorting's item in the status bar along the foot of the
+// window, from what `sort_status` returned. They say how fresh the Brief is
+// and never round it up: an account that was never completely sorted says
+// so, and a status that could not be
 // loaded says that, never nothing. `agents` are the agents' names, or null.
 // `labels` names a mailbox by its ID; an account with no label is shown by
 // its ID, with a capital.
@@ -689,6 +690,7 @@ function forgetSession() {
   closeStatus();
   document.querySelector('[data-status-bar]').hidden = true;
   agentsBusy.clear();
+  agentsShown.clear();
   for (const now of document.querySelectorAll('[data-setting-now]')) {
     now.textContent = '';
   }
@@ -857,6 +859,20 @@ function openMore(matter, button) {
   day.value = '';
   sheet.showPopover();
   sheet.querySelector('.sheet-item').focus();
+}
+
+// "More" is closed when the button that opened it goes: when its matter's box
+// is emptied or drawn again, the screen crossing the wide line among the
+// reasons. No menu is left open with nothing to stand under.
+function closeMore() {
+  try {
+    document.getElementById('more').hidePopover();
+  } catch {
+    // It was not open.
+  }
+  for (const anchor of document.querySelectorAll('[data-more-anchor]')) {
+    anchor.setAttribute('data-more-anchor', 'off');
+  }
 }
 
 async function chooseMore(choice) {
@@ -1982,6 +1998,7 @@ async function renderMatter(id, params, box, state, token) {
   }
   if (got.result !== 'matter' || got.matter.id !== id) {
     say(state, got.result === 'unknown_matter' ? got : { result: '', description: 'The matter could not be loaded.' });
+    closeMore();
     box.replaceChildren(el('button', { type: 'button', class: 'button', text: 'Try again', onclick: () => void rerender() }));
     box.setAttribute('data-shows', id);
     return;
@@ -2268,6 +2285,7 @@ async function renderMatter(id, params, box, state, token) {
     el('section', { class: 'part', id: 'messages', 'aria-labelledby': 'messages-title' }, el('h2', { id: 'messages-title', text: 'Messages' }), got.messages.length === 0 ? el('p', { class: 'muted', text: 'No messages are behind this matter now.' }) : messages),
     el('section', { class: 'part', 'aria-labelledby': 'history-title' }, el('h2', { id: 'history-title', text: 'History' }), history),
   ];
+  closeMore();
   box.replaceChildren(...parts.filter((part) => part !== null));
   box.setAttribute('data-shows', matter.id);
   state.hidden = true;
@@ -2868,6 +2886,7 @@ async function renderSettings(token) {
 // each a control, when it was made and last used, and Change the agent,
 // which sends `agent_set` for that row's agent.
 function drawAgents(listed) {
+  agentsShown.clear();
   const box = document.querySelector('[data-agents]');
   const state = document.querySelector('[data-agents-state]');
   const agents = listed.result === 'listed' ? listed.agents : null;
@@ -2892,7 +2911,15 @@ function agentRows(agent) {
   const on = el('select', { 'aria-label': `${agent.name}, on or off` }, el('option', { value: 'true', selected: agent.on, text: 'on' }), el('option', { value: 'false', selected: !agent.on, text: 'off' }));
   const said = el('td', { colspan: '6', role: 'status' });
   const button = el('button', { type: 'button', class: 'button', text: 'Change the agent' });
-  button.addEventListener('click', () => void setAgent(agent, level, on, button, said));
+  button.addEventListener('click', () => void setAgent(agent, level, on));
+  // The row on screen now for this agent. A change still on its way from an
+  // earlier drawing of Settings, in this session, shows on it: its button is
+  // off, it says it is waiting, and its answer is said here.
+  agentsShown.set(agent.id, { button, said });
+  if (agentsBusy.has(agent.id)) {
+    button.disabled = true;
+    said.textContent = WAITING_LINE;
+  }
   return [
     el(
       'tr',
@@ -2908,25 +2935,42 @@ function agentRows(agent) {
   ];
 }
 
-// The agents whose change is on its way: each row's change is sent once, and
-// its button is off until the install answers or the request fails.
-const agentsBusy = new Set();
+// The agents whose change is on its way, each with its own request: a row's
+// change is sent once, and its button is off until the install answers or the
+// request fails. Signing out lets go of them all.
+const agentsBusy = new Map();
 
-async function setAgent(agent, level, on, button, said) {
+// Each agent's row on screen now, by its ID: its button and where its answer
+// is said. Each drawing of the agents replaces it.
+const agentsShown = new Map();
+
+async function setAgent(agent, level, on) {
   if (agentsBusy.has(agent.id)) {
     return;
   }
-  agentsBusy.add(agent.id);
-  button.disabled = true;
-  said.textContent = WAITING_LINE;
+  const request = {};
+  agentsBusy.set(agent.id, request);
+  const asked = agentsShown.get(agent.id);
+  if (asked !== undefined) {
+    asked.button.disabled = true;
+    asked.said.textContent = WAITING_LINE;
+  }
   const answer = await change('agent_set', { agent: agent.id, level: level.value, on: on.value === 'true' });
-  agentsBusy.delete(agent.id);
-  button.disabled = false;
-  // An answer after the person signed out writes nothing.
+  // An answer after the person signed out writes nothing, and frees nothing:
+  // the session after it keeps its own changes on their way.
   if (endedAnswer(answer)) {
     return;
   }
-  said.textContent = [answer.result, answer.description, ADVICE[answer.result]].filter(Boolean).join(' ');
+  if (agentsBusy.get(agent.id) === request) {
+    agentsBusy.delete(agent.id);
+  }
+  // The answer is said on the row on screen now, which may have been drawn
+  // again since the change was sent.
+  const row = agentsShown.get(agent.id);
+  if (row !== undefined) {
+    row.button.disabled = false;
+    row.said.textContent = [answer.result, answer.description, ADVICE[answer.result]].filter(Boolean).join(' ');
+  }
 }
 
 function show(output, answer) {
@@ -3259,6 +3303,7 @@ async function rerender() {
   for (const { box, state, used } of boxes) {
     if (!used || open === null || box.getAttribute('data-shows') !== open) {
       if (box.children.length > 0) {
+        closeMore();
         box.replaceChildren();
       }
       box.setAttribute('data-shows', '');
