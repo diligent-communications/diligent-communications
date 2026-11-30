@@ -75,6 +75,11 @@ export type PretendMailbox = {
   history: number;
   // The oldest history ID Gmail still keeps history from. A start before it is answered 404.
   kept_from: number;
+  // The order Gmail does not promise: of the messages inside one history
+  // record, and of messages of one internal date in a listing. 'one_way', the
+  // default, gives them as added and by ID from the last; 'other_way' turns
+  // both, for a test that sees nothing rests on that order.
+  ties: 'one_way' | 'other_way';
   // Adds a message, as mail arriving or sent, in a history record of its own, and returns it.
   add(message: NewMessage): PretendMessage;
   // Adds many messages in one history record, as one change can.
@@ -249,6 +254,7 @@ function newMailbox(): PretendMailbox {
     changes: [],
     history: 1000,
     kept_from: 0,
+    ties: 'one_way',
     add(message) {
       return mailbox.addTogether([message])[0]!;
     },
@@ -462,7 +468,8 @@ export function pretendGmail(
         return error(400, 'badRequest', 'Invalid value');
       }
       // Newest first, as Gmail lists, counted in what is there now.
-      const listed = box.messages.filter((message) => !message.deleted && search(message)).sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : -1));
+      const tie = box.ties === 'one_way' ? 1 : -1;
+      const listed = box.messages.filter((message) => !message.deleted && search(message)).sort((a, b) => b.at - a.at || (a.id < b.id ? tie : -tie));
       const page = listed.slice(start, start + max);
       const next = start + max < listed.length ? { nextPageToken: `pretend-page-${start + max}` } : {};
       return { messages: page.map((message) => ({ id: message.id, threadId: message.thread })), ...next, resultSizeEstimate: listed.length };
@@ -489,7 +496,8 @@ export function pretendGmail(
       const next = start + max < records.length ? { nextPageToken: `pretend-page-${start + max}` } : {};
       return {
         history: page.map((record) => {
-          const these = added.filter((message) => message.history === record);
+          const inOrder = added.filter((message) => message.history === record);
+          const these = box.ties === 'one_way' ? inOrder : [...inOrder].reverse();
           const changed = (kind: PretendChange['kind']) => changes.filter((change) => change.history === record && change.kind === kind);
           return {
             id: String(record),

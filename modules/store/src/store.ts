@@ -82,33 +82,33 @@ async function appliedSteps(db: D1Database): Promise<Set<string>> {
   return new Set((applied?.results ?? []).map((row) => `${row.part}:${row.step}`));
 }
 
-// Applies every step not yet applied, and says how many queries that took: a
-// batch counts as one, as D1 counts them.
+// Applies every step not yet applied, in order, in one batch with their
+// records, so that they land together or none does, and says how many
+// queries that took: a batch counts as one, as D1 counts them. One reads the
+// steps applied and one applies the rest, however many: a blank database
+// takes two. When the batch fails because another opening applied the same
+// steps first, the steps are read again, and the open carries on only when
+// every one is there; otherwise it fails, and nothing of its batch is kept,
+// so the next open applies them.
 async function upgrade(db: D1Database, tables: readonly Tables[], now: Date): Promise<number> {
-  let queries = 1;
-  let done = await appliedSteps(db);
-  for (const { part, steps } of tables) {
-    for (const [index, sql] of steps.entries()) {
-      const step = index + 1;
-      if (done.has(`${part}:${step}`)) {
-        continue;
-      }
-      queries += 1;
-      try {
-        // The step and its record land together.
-        await db.batch([
-          db.prepare(sql),
-          db.prepare('INSERT INTO store_upgrades (part, step, applied_at) VALUES (?, ?, ?)').bind(part, step, now.toISOString()),
-        ]);
-      } catch (error) {
-        // Another request may have applied this step first.
-        queries += 1;
-        done = await appliedSteps(db);
-        if (!done.has(`${part}:${step}`)) {
-          throw error;
-        }
-      }
-    }
+  const done = await appliedSteps(db);
+  const missing = tables.flatMap(({ part, steps }) => steps.map((sql, index) => ({ part, step: index + 1, sql }))).filter(({ part, step }) => !done.has(`${part}:${step}`));
+  if (missing.length === 0) {
+    return 1;
   }
-  return queries;
+  try {
+    await db.batch(
+      missing.flatMap(({ part, step, sql }) => [
+        db.prepare(sql),
+        db.prepare('INSERT INTO store_upgrades (part, step, applied_at) VALUES (?, ?, ?)').bind(part, step, now.toISOString()),
+      ]),
+    );
+    return 2;
+  } catch (error) {
+    const after = await appliedSteps(db);
+    if (missing.some(({ part, step }) => !after.has(`${part}:${step}`))) {
+      throw error;
+    }
+    return 3;
+  }
 }

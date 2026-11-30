@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import type { ActivityEntry } from '../../../contracts/activity.ts';
+import { PART_TABLES } from '../../host/src/parts.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { screen } from '../../host/test/helpers/ways.ts';
@@ -47,11 +48,97 @@ test('each table step is applied once, in order, and a later step is applied on 
   assert.equal((await later.rows("SELECT step FROM store_upgrades WHERE part = 'sample'")).length, 3);
 });
 
-test('a step that cannot be applied stops the open and is not recorded', async () => {
+test('a step that cannot be applied stops the open, and nothing of the steps sent with it is applied or recorded', async () => {
   const broken: Tables = { part: 'broken', steps: ['CREATE TABLE broken_one (id TEXT) STRICT', 'THIS IS NOT SQL'] };
   await assert.rejects(openStore(database, [broken]));
   const store = await openStore(database, []);
-  assert.deepEqual(await store.rows("SELECT step FROM store_upgrades WHERE part = 'broken'"), [{ step: 1 }]);
+  assert.deepEqual(await store.rows("SELECT step FROM store_upgrades WHERE part = 'broken'"), []);
+  assert.deepEqual(await store.rows("SELECT name FROM sqlite_master WHERE name = 'broken_one'"), []);
+});
+
+// The database as one opening sees it, its batches held where the test says:
+// `read` settles when its first batch, the read of the steps applied, has
+// answered, and its second batch is not sent until `go` settles.
+function heldAfterRead(db: D1Database, go: Promise<void>): { db: D1Database; read: Promise<void> } {
+  let readDone = () => {};
+  const read = new Promise<void>((resolve) => {
+    readDone = resolve;
+  });
+  let batches = 0;
+  const held = new Proxy(db, {
+    get(target, name) {
+      if (name === 'batch') {
+        return async (statements: D1PreparedStatement[]) => {
+          batches += 1;
+          if (batches === 2) {
+            await go;
+          }
+          const answer = await target.batch(statements);
+          if (batches === 1) {
+            readDone();
+          }
+          return answer;
+        };
+      }
+      const value = Reflect.get(target, name) as unknown;
+      return typeof value === 'function' ? (value as (...values: unknown[]) => unknown).bind(target) : value;
+    },
+  });
+  return { db: held, read };
+}
+
+test("two first openings of a blank database at once, the worst way round, each stay well inside the invocation's queries: one applies every step, and the other finds them applied and carries on", async () => {
+  const blank = await startInstall();
+  try {
+    const db = (await blank.database()) as unknown as D1Database;
+    let go = () => {};
+    const gate = new Promise<void>((resolve) => {
+      go = resolve;
+    });
+    // The second reads which steps are applied, finds none, and waits; the
+    // first opens whole; then the second sends every step.
+    const second = heldAfterRead(db, gate);
+    const opening = openStore(second.db, PART_TABLES);
+    await second.read;
+    const first = await openStore(db, PART_TABLES);
+    go();
+    const late = await opening;
+    assert.deepEqual([first.queries!(), late.queries!()], [2, 3]);
+    const steps = PART_TABLES.reduce((sum, tables) => sum + tables.steps.length, 0);
+    assert.deepEqual(await late.rows('SELECT COUNT(*) AS steps, COUNT(DISTINCT part || step) AS once FROM store_upgrades'), [{ steps, once: steps }]);
+    // Each can use the tables.
+    for (const store of [first, late]) {
+      assert.deepEqual(await store.rows('SELECT COUNT(*) AS rows FROM sources_mail_checks'), [{ rows: 0 }]);
+    }
+  } finally {
+    await blank.close();
+  }
+});
+
+test('an opening that finds another applied only some of its steps first stops, with nothing of its own kept, and the next opening applies the rest', async () => {
+  const blank = await startInstall();
+  try {
+    const db = (await blank.database()) as unknown as D1Database;
+    let go = () => {};
+    const gate = new Promise<void>((resolve) => {
+      go = resolve;
+    });
+    // The second opening has a step more than the first, as a newer Worker
+    // starting beside an older one would.
+    const more: Tables[] = [...PART_TABLES, { part: 'sample_later', steps: ['CREATE TABLE sample_later_things (id TEXT PRIMARY KEY) STRICT'] }];
+    const second = heldAfterRead(db, gate);
+    const opening = openStore(second.db, more);
+    await second.read;
+    await openStore(db, PART_TABLES);
+    go();
+    await assert.rejects(opening);
+    const next = await openStore(db, more);
+    assert.equal(next.queries!(), 2);
+    assert.deepEqual(await next.rows("SELECT step FROM store_upgrades WHERE part = 'sample_later'"), [{ step: 1 }]);
+    assert.deepEqual(await next.rows('SELECT COUNT(*) AS rows FROM sample_later_things'), [{ rows: 0 }]);
+  } finally {
+    await blank.close();
+  }
 });
 
 test("one operation's writes land together or not at all", async () => {

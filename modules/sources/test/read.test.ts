@@ -37,12 +37,12 @@ function written(parts: readonly unknown[]): string {
 const FALLBACK_ERROR = 'PRETENDFALLBACKERRORMARK';
 
 before(async () => {
-  // The install's own wait on a request to Google, ten seconds. Tests here
-  // hold an answer while other calls land, and a slow machine can take longer
-  // than a short wait to land them: the held request would then run out of
-  // time before the test lets it go. The one case that needs the wait to run
-  // out has an install of its own, with a short one.
-  it = await mailSetUp();
+  // Tests here hold an answer while other calls land, and let it go when
+  // those have landed, whatever the time: the wait on a request to Google is
+  // ten minutes, so no held request runs out of time on a slow machine before
+  // the test lets it go. The one case that needs the wait to run out has an
+  // install of its own, with a short one.
+  it = await mailSetUp({ waitMs: 600_000 });
   for (const kind of kinds) {
     console[kind] = (...parts: unknown[]) => void logged.push(written(parts));
   }

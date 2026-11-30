@@ -57,7 +57,6 @@ test('the upgrade adds the new columns to the mail checks there are, with their 
   assert.deepEqual(after, {
     ...row,
     look_page: null,
-    look_page_done: 0,
     look_found: 0,
     look_size: 500,
     history_size: 15,
@@ -69,9 +68,11 @@ test('the upgrade adds the new columns to the mail checks there are, with their 
     look_settle: 0,
     look_begun_at: null,
     look_kept: 0,
+    page_skipped: '[]',
+    look_page_skipped: '[]',
   });
   // The new columns keep to their bounds.
-  for (const [column, value] of [['look_size', 0], ['look_size', 501], ['history_size', 16], ['look_found', 2], ['look_page_done', -1], ['look_page', 'a b'], ['look_watch', '12x'], ['look_shifted', 2], ['look_settle', 4]] as const) {
+  for (const [column, value] of [['look_size', 0], ['look_size', 501], ['history_size', 16], ['look_found', 2], ['page_skipped', '["a b"]'], ['look_page_skipped', '["a b"]'], ['page_skipped', `"${'x'.repeat(120_000)}"`], ['look_page', 'a b'], ['look_watch', '12x'], ['look_shifted', 2], ['look_settle', 4]] as const) {
     await assert.rejects(database.prepare(`UPDATE sources_mail_checks SET ${column} = ?`).bind(value).run(), /CHECK/, column);
   }
   // Opening again applies no step twice.
@@ -79,21 +80,27 @@ test('the upgrade adds the new columns to the mail checks there are, with their 
   assert.equal((await upgraded.rows("SELECT step FROM store_upgrades WHERE part = 'sources'")).length, PART_TABLES.find((tables) => tables.part === 'sources')!.steps.length);
 });
 
-test('a look back that was under way in slices carries on as a listing: its reach is kept, what it left out stays set aside, and nothing in the reach is missed', async () => {
+test('a look back that was under way in slices carries on as a listing: its reach is kept, what it set aside is asked for again, and nothing in the reach is missed', async () => {
   const it: MailSetup = await mailSetUp();
   installs.push(it);
   const sub = newSub();
   const box = it.gmail.mailbox(sub);
   const ids = box.addTogether(Array.from({ length: 120 }, (_, one) => ({ id: `upg${String(one).padStart(4, '0')}`, at: hoursAgo(1) - one * 3_600_000 }))).map((message) => message.id);
-  box.add({ id: 'upgspam1', at: hoursAgo(3), labels: ['SPAM'] });
+  const back = box.add({ id: 'upgback1', at: hoursAgo(3) });
   const account = await it.connect(sub);
   await it.run(you, 'mail_check', { account });
   // As the upgrade leaves a row whose look back was under way in slices: the
   // slice's lower edge where how far back it has got is now kept, its IDs
-  // looked at and not noticed, and the new columns at their defaults.
+  // looked at and not noticed, and the new columns at their defaults. One of
+  // them is in the inbox now, as a message put in Spam and taken out again
+  // while the code before was looking back would be, and no history names it.
+  back.history = 0;
+  await it.database.prepare("DELETE FROM sources_messages WHERE provider_id = 'upgback1'").run();
   const reach = (await it.database.prepare('SELECT look_after, look_before FROM sources_mail_checks WHERE account = ?').bind(account).all<{ look_after: string; look_before: string }>()).results[0]!;
   await it.database
-    .prepare("UPDATE sources_mail_checks SET look_lower = ?, look_skipped = '[\"upgspam1\"]', look_page = NULL, look_page_done = 0, look_found = 0, look_size = 500 WHERE account = ?")
+    .prepare(
+      "UPDATE sources_mail_checks SET look_lower = ?, look_skipped = '[\"upgback1\"]', look_page = NULL, look_found = 0, look_size = 500, look_watch = NULL, look_shifted = 0, look_settle = 0, look_begun_at = NULL, look_kept = 0 WHERE account = ?",
+    )
     .bind(new Date(Date.parse(reach.look_before) - 86_400_000).toISOString(), account)
     .run();
   const from = it.gmail.requests.length;
@@ -109,29 +116,30 @@ test('a look back that was under way in slices carries on as a listing: its reac
     assert.equal(row.look_after, reach.look_after, 'the reach is kept');
   }
   const noticed = (await it.database.prepare('SELECT provider_id FROM sources_messages WHERE account = ? ORDER BY provider_id').bind(account).all<{ provider_id: string }>()).results.map((one) => one.provider_id);
-  assert.deepEqual(noticed, [...ids].sort());
-  // What the slice had set aside was not asked for again.
-  assert.equal(it.gmail.requests.slice(from).some((request) => request.url.includes('/messages/upgspam1?')), false);
+  assert.deepEqual(noticed, [...ids, 'upgback1'].sort());
+  // What the slice had set aside was asked for again.
+  assert.ok(it.gmail.requests.slice(from).some((request) => request.url.includes('/messages/upgback1?')));
 });
 
-test('a listing under way on a row from before the watch was kept cannot end the look back: a new, watched listing follows it', async () => {
+test('a listing on a row from before the watch was kept is read again from its first page, watched from then, before it can end the look back', async () => {
   const it: MailSetup = await mailSetUp();
   installs.push(it);
   const sub = newSub();
   it.gmail.mailbox(sub).addTogether(Array.from({ length: 3 }, (_, one) => ({ id: `wch${one}`, at: hoursAgo(2) - one * 60_000 })));
   const account = await it.connect(sub);
   await it.run(you, 'mail_check', { account });
-  // As the upgrade leaves such a row: part way down its listing's first page,
-  // its reach's end passed, walking, with no watch.
+  // As the upgrade leaves such a row: on its listing's first page, its
+  // reach's end passed, walking, with no watch.
   await it.database
-    .prepare('UPDATE sources_mail_checks SET look_page = NULL, look_page_done = 1, look_found = 0, look_watch = NULL, look_shifted = 0, look_settle = 0, look_before = ?, look_lower = ? WHERE account = ?')
+    .prepare('UPDATE sources_mail_checks SET look_page = NULL, look_found = 0, look_watch = NULL, look_shifted = 0, look_settle = 0, look_begun_at = NULL, look_before = ?, look_lower = ? WHERE account = ?')
     .bind(new Date(Date.now() - 1000).toISOString(), new Date(Date.now() - 1000).toISOString(), account)
     .run();
   const from = it.gmail.requests.length;
   await it.run(you, 'mail_check', { account });
   const kinds = it.gmail.requests.slice(from).map((request) => new URL(request.url).pathname.split('/').at(-1));
-  // Its listing ends noticing nothing, and is not watched: a watched one follows, then a later pass.
-  assert.deepEqual(kinds, ['history', 'messages', 'messages', 'history']);
+  // Its listing is read whole from its first page, watched from then, and
+  // notices nothing; then a later pass begun after it.
+  assert.deepEqual(kinds, ['history', 'messages', 'history']);
   const row = (await it.database.prepare('SELECT look_before FROM sources_mail_checks WHERE account = ?').bind(account).all<{ look_before: string | null }>()).results[0]!;
   assert.equal(row.look_before, null);
 });
@@ -209,10 +217,35 @@ test('what a look back from before the upgrade set aside is not trusted: a messa
   // that is in the inbox now, as one put in Spam and taken out again would be.
   await it.run(you, 'mail_check', { account });
   await it.database.prepare("DELETE FROM sources_messages WHERE provider_id = 'kptback1'").run();
-  await it.database.prepare('UPDATE sources_mail_checks SET look_skipped = ?, look_kept = 0, look_settle = 0, look_page = NULL, look_page_done = 0, look_watch = NULL WHERE account = ?').bind('["kptback1"]', account).run();
+  await it.database.prepare('UPDATE sources_mail_checks SET look_skipped = ?, look_kept = 0, look_settle = 0, look_page = NULL, look_watch = NULL WHERE account = ?').bind('["kptback1"]', account).run();
   await toTheEnd(it, account);
   const noticed = (await it.database.prepare('SELECT provider_id FROM sources_messages WHERE account = ?').bind(account).all<{ provider_id: string }>()).results.map((one) => one.provider_id);
   assert.ok(noticed.includes('kptback1'));
+});
+
+test("a row from before the upgrade whose history ID Gmail refuses before any new pass recovers over the whole 90 days: when its bookmark was fixed is not known", async () => {
+  const it: MailSetup = await mailSetUp({ tables: tablesBefore });
+  installs.push(it);
+  const sub = newSub();
+  const box = it.gmail.mailbox(sub);
+  const account = await it.connect(sub);
+  // The row as the code before left it: its later pass complete, its last
+  // complete check ten minutes ago, and no time for its bookmark. Mail dated
+  // 60 days ago came after that bookmark, and Gmail no longer keeps the
+  // history that names it.
+  await it.database
+    .prepare("INSERT INTO sources_mail_checks (account, bookmark, checked_at, checked_by, tried_at, tried, tried_complete, tried_by) VALUES (?, ?, ?, 'diligent', ?, 'checked', 1, 'diligent')")
+    .bind(account, String(box.history), new Date(Date.now() - 600_000).toISOString(), new Date(Date.now() - 600_000).toISOString())
+    .run();
+  box.add({ id: 'lgy60day', at: Date.now() - 60 * 86_400_000 });
+  box.forgetHistory();
+  // The first check after the upgrade, which it makes, is the first to ask for the history.
+  assert.equal((await it.counted('mail_check', { account })).answer.result, 'checked');
+  const reach = (await it.database.prepare('SELECT look_after FROM sources_mail_checks WHERE account = ?').bind(account).all<{ look_after: string }>()).results[0]!.look_after;
+  assert.ok(Math.abs(Date.parse(reach) - (Date.now() - 90 * 86_400_000)) < 60_000, `the reach starts 90 days back: ${reach}`);
+  await toTheEnd(it, account);
+  const noticed = (await it.database.prepare('SELECT provider_id FROM sources_messages WHERE account = ?').bind(account).all<{ provider_id: string }>()).results.map((one) => one.provider_id);
+  assert.ok(noticed.includes('lgy60day'), 'the message of 60 days ago is noticed');
 });
 
 // A busy first check after the upgrade, made as one invocation and counted

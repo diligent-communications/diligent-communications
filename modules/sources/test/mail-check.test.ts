@@ -40,7 +40,6 @@ type CheckRow = {
   bookmark: string | null;
   history_end: string | null;
   page: string | null;
-  page_done: number;
   history_size: number;
   look_after: string | null;
   look_lower: string | null;
@@ -999,7 +998,7 @@ test("a listing begun before the reach's end and finished on a later check after
   assert.equal((await rowOf(account))!.look_settle, 1);
   // As after a page too large to read: two IDs a page, and walking a new
   // listing. It begins now, before the reach's end, and its second page fails.
-  await it.database.prepare('UPDATE sources_mail_checks SET look_size = 2, look_settle = 0, look_page = NULL, look_page_done = 0, look_found = 0 WHERE account = ?').bind(account).run();
+  await it.database.prepare('UPDATE sources_mail_checks SET look_size = 2, look_settle = 0, look_page = NULL, look_found = 0 WHERE account = ?').bind(account).run();
   it.gmailBehaves((_, url) => (url.pathname.endsWith('/messages') && url.searchParams.has('pageToken') ? { status: 503 } : 'answer'));
   await check(account);
   it.gmailBehaves(() => 'answer');
@@ -1038,7 +1037,7 @@ test('a full sync while the look back waits for a new pass starts it walking aga
   assert.equal(after.bookmark, String(box.history));
 });
 
-test("a full sync's reach covers the gap: a 20-day gap under a 14-day setting, a look back under way taken over, and never more than 90 days back", async () => {
+test("a full sync's reach covers the gap: a 20-day gap under a 14-day setting, a look back under way taken over, a bookmark with no time the whole 90 days, and never more than 90 days back", async () => {
   const day = 86_400_000;
   const known = async (prefix: string) => {
     const sub = newSub();
@@ -1071,13 +1070,19 @@ test("a full sync's reach covers the gap: a 20-day gap under a 14-day setting, a
   await checkToTheEnd(over.account);
   assert.ok((await messagesOf(over.account)).some((message) => message.provider_id === 'ovr24day'));
 
-  // A row from before the bookmark's time was kept: its last complete check, less the hour.
+  // A bookmark with no time of when it was known good, as on a row from
+  // before that time was kept: its last complete check was moments ago, but
+  // a message of 60 days ago is named only by the history Gmail no longer
+  // keeps. The reach is the whole 90 days.
   const older = await known('old');
-  await it.database.prepare('UPDATE sources_mail_checks SET bookmark_at = NULL, checked_at = ? WHERE account = ?').bind(new Date(Date.now() - 30 * day).toISOString(), older.account).run();
+  await it.database.prepare('UPDATE sources_mail_checks SET bookmark_at = NULL, checked_at = ? WHERE account = ?').bind(new Date(Date.now() - 600_000).toISOString(), older.account).run();
+  older.box.add({ id: 'old60day', at: Date.now() - 60 * day });
   older.box.forgetHistory();
   await check(older.account);
-  const fromCheck = Date.parse((await rowOf(older.account))!.look_after!);
-  assert.ok(Math.abs(fromCheck - (Date.now() - 30 * day - 3_600_000)) < 60_000, 'an hour before the last complete check');
+  const whole = Date.parse((await rowOf(older.account))!.look_after!);
+  assert.ok(Math.abs(whole - (Date.now() - 90 * day)) < 60_000, 'ninety days back, whatever the last complete check');
+  await checkToTheEnd(older.account);
+  assert.ok((await messagesOf(older.account)).some((message) => message.provider_id === 'old60day'), 'the gap\'s message is noticed');
 
   // A gap of 120 days reaches 90 days back, no further.
   const long = await known('lng');
@@ -1719,4 +1724,49 @@ test('after every kind of check in this file, cut off, refused and complete, no 
     assert.equal(everything.includes(marker), false, `the ${kind} marker`);
   }
   assert.ok(everything.includes('new0001'), 'the checks did notice mail');
+});
+
+test('a history record read across two checks is walked by its IDs, not their place: its messages come in another order the second time, and every one is noticed once', async () => {
+  const sub = newSub();
+  const box = it.gmail.mailbox(sub);
+  box.add({ id: 'rcd00000', at: hoursAgo(5) });
+  const account = await it.connect(sub);
+  await checkToTheEnd(account);
+  // Seventy messages added in one record: more than one check may ask for.
+  const ids = box.addTogether(Array.from({ length: 70 }, (_, one) => ({ id: `rcd1${String(one).padStart(3, '0')}`, at: hoursAgo(1) - one * 1000 }))).map((message) => message.id);
+  const [first] = await check(account);
+  assert.equal(first!.complete, false, 'the first check stops part way through the record');
+  const part = (await messagesOf(account)).filter((message) => ids.includes(message.provider_id)).length;
+  assert.ok(part > 0 && part < ids.length, `${part} of the record noticed by the first check`);
+  // Gmail promises no order inside a record: the second read gives it turned.
+  box.ties = 'other_way';
+  await checkToTheEnd(account);
+  const noticed = (await messagesOf(account)).map((message) => message.provider_id).filter((id) => ids.includes(id));
+  assert.deepEqual([...noticed].sort(), [...ids].sort(), 'every message of the record is noticed, once');
+});
+
+test("a confirming listing's page read across two checks is walked by its IDs, not their place: messages of one time come in another order the second time, and none is missed", async () => {
+  const sub = newSub();
+  const box = it.gmail.mailbox(sub);
+  const account = await it.connect(sub);
+  await check(account);
+  assert.equal((await rowOf(account))!.look_settle, 1, 'the first listing, over an empty mailbox, waits for the reach\'s end');
+  // Sixty drafts and one message, all of one time, that search shows and no
+  // history names: in the first order the message is listed last.
+  const at = hoursAgo(2);
+  const quiet = box.addTogether([...Array.from({ length: 60 }, (_, one) => ({ id: `lsd${String(one).padStart(3, '0')}`, at, labels: ['DRAFT'] })), { id: 'lsa00000', at }]);
+  for (const message of quiet) {
+    message.history = 0;
+  }
+  // The reach's end passes; the next listing can confirm the look back, and
+  // its page is more than one check may ask for: it sets aside drafts, and stops.
+  await it.passReachEnds();
+  const [first] = await check(account);
+  assert.equal(first!.result, 'checked');
+  assert.equal((await rowOf(account))!.look_settle, 0, 'the confirming listing is part way down its page');
+  assert.equal((await messagesOf(account)).some((message) => message.provider_id === 'lsa00000'), false);
+  // Gmail promises no order among messages of one time: the page comes again turned.
+  box.ties = 'other_way';
+  await checkToTheEnd(account);
+  assert.ok((await messagesOf(account)).some((message) => message.provider_id === 'lsa00000'), 'the message is noticed');
 });

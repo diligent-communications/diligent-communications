@@ -28,7 +28,7 @@ It never calls a model. What the program stores of a mail, and what it does not,
 
 ### Process
 
-1. A part keeps its table definitions in its own folder as numbered steps, one SQL statement each. `openStore` applies every step that is not yet applied, in order, and records each one with the step it applied. A shipped step is never edited. A change is a new step.
+1. A part keeps its table definitions in its own folder as numbered steps, one SQL statement each. `openStore` applies every step that is not yet applied, in order, in one batch with a record of each, so they land together or none does: one query reads which steps are applied, and one more applies all that are missing, however many, so a blank database takes two. When that batch fails because another opening applied the same steps first, the steps are read again, a third query, and the open carries on when every one is there. Otherwise the open fails and nothing of its batch is kept, so the next opening applies the steps: no install is left part set up. A request whose open fails is answered `unavailable` by the [host](../host/CONTEXT.md), and the schedule's run does nothing. A shipped step is never edited. A change is a new step.
 2. A part reads its own rows with `rows` and hands its writes to the door, which lands them with `land`.
 3. `land` lands every write of one call together or none of them. `clash` means a rule of the tables refused one, so nothing was written. Any other failure is an error.
 4. `stillTrue` makes a write that changes nothing and makes the whole landing clash unless a query still finds a row. A part adds one when its writes rest on something it read earlier, so a change made in between is never written over.
@@ -59,7 +59,9 @@ Operations, from the [operations table](../../map/target.md#operations):
 | One operation's changes land together or not at all ([rule 11](../../map/target.md#rules-every-part-keeps)) | `test/store.test.ts`: "one operation's writes land together or not at all" |
 | Writes that rest on an earlier read land only while it is still true | `test/store.test.ts`: "writes that rest on something read earlier land only while it is still true" |
 | One write landed by itself counts whole when many arrive together | `test/store.test.ts`: "one write landed by itself returns the rows it names" |
-| A table step is applied once, and a failed step is not recorded | `test/store.test.ts`: the two tests about steps |
+| A table step is applied once; a step that fails stops the open, and nothing of the steps sent with it is applied or recorded | `test/store.test.ts`: "each table step is applied once", "a step that cannot be applied stops the open" |
+| Two first openings of a blank database at once, the second reading the steps before the first opens and sending its own after: the first takes 2 queries, the second 3 and carries on, and every step is applied once | `test/store.test.ts`: "two first openings of a blank database at once" |
+| An opening that finds another applied only some of its steps stops with nothing of its own kept, and the next opening applies the rest in 2 queries | `test/store.test.ts`: "an opening that finds another applied only some of its steps first stops" |
 | The activity record holds time, who, which operation, on what and the result's name, and has nowhere to put anything else | `test/store.test.ts`: "an activity line is written only when it is exactly an activity line" |
 | Many lines are written in few statements | `test/store.test.ts`: "many activity lines are written in few statements" |
 | No sign-in is in any row | `test/nothing-secret.test.ts`, and [host](../host/CONTEXT.md)'s local-file test for the file on a PC |
@@ -77,3 +79,4 @@ Draft. The other settings (lanes, how long each kind is kept), the export file, 
 
 - `activity_list` returns the newest lines only. Reading further back needs a second input, to be added with the screen that shows the record.
 - The table steps are checked on every request, which costs one database query each time. Checking once per start is a hardening item.
+- Cloudflare's [D1 limits](https://developers.cloudflare.com/d1/platform/limits/) name no number of statements in one batch. A blank database's upgrade sends every step and its record in one, 90 statements for the 45 steps there are now; the local runtime runs it, and a deployed install has not been tried.

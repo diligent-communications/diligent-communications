@@ -95,14 +95,14 @@ type CheckRow = {
   bookmark: string | null;
   history_end: string | null;
   page: string | null;
-  page_done: number;
+  page_skipped: string;
   history_size: number;
   look_after: string | null;
   look_lower: string | null;
   look_before: string | null;
   look_skipped: string;
   look_page: string | null;
-  look_page_done: number;
+  look_page_skipped: string;
   look_found: number;
   look_size: number;
   bookmark_at: string | null;
@@ -112,11 +112,10 @@ type CheckRow = {
   look_settle: number;
   look_begun_at: string | null;
   look_kept: number;
-  checked_at: string | null;
 };
 
 const COLUMNS =
-  'account, bookmark, history_end, page, page_done, history_size, look_after, look_lower, look_before, look_skipped, look_page, look_page_done, look_found, look_size, bookmark_at, history_end_at, look_watch, look_shifted, look_settle, look_begun_at, look_kept, checked_at';
+  'account, bookmark, history_end, page, page_skipped, history_size, look_after, look_lower, look_before, look_skipped, look_page, look_page_skipped, look_found, look_size, bookmark_at, history_end_at, look_watch, look_shifted, look_settle, look_begun_at, look_kept';
 
 // Each account's last complete check, last attempt and look back under way,
 // as sorting shows them. `look_back` says how far back it has got, and to
@@ -157,24 +156,25 @@ export async function mailCheckStates(store: Store): Promise<MailCheckState[]> {
 type Found = { id: string; thread: string; hints: string[]; happened_at: number | null };
 
 // The progress of one account's check in this call, as it will land. The
-// later pass: the bookmark, the history ID it will end at, its page token, how
-// many entries of that page are done, and its page size. The look back: its
-// reach, from `look_after` to `look_before`; how far back it has got,
-// `look_lower`; the IDs it has set aside, and how many characters they take
-// as stored; its listing's page token, how many entries of that page are
-// done, whether this listing has noticed anything, and its page size; the
+// later pass: the bookmark, the history ID it will end at, its page token, the
+// IDs it set aside on that page, and its page size. The look back: its reach,
+// from `look_after` to `look_before`; how far back it has got, `look_lower`;
+// the IDs it has set aside, and how many characters they take as stored; its
+// listing's page token, the IDs set aside on that page, whether this listing
+// has noticed anything, and its page size; the
 // bookmark its listing is watched from, whether a shift was seen, and its
 // state. `bookmark_at` is when the bookmark was known good, and
-// `history_end_at` when the pass under way read its end. `checked_at` is the
-// row's last complete check, read only. `completed_at` is when the later pass
-// reached its end in this call, which is "mail last checked".
+// `history_end_at` when the pass under way read its end. `page_skipped` and
+// `look_page_skipped` are the IDs each set aside on its page under way.
+// `completed_at` is when the end of the later pass that completed in this
+// call was read, which is "mail last checked".
 type Progress = {
   bookmark: string | null;
   bookmark_at: string | null;
   history_end: string | null;
   history_end_at: string | null;
   page: string | null;
-  page_done: number;
+  page_skipped: string[];
   history_size: number;
   look_after: string | null;
   look_lower: string | null;
@@ -182,14 +182,13 @@ type Progress = {
   look_skipped: string[];
   skipped_characters: number;
   look_page: string | null;
-  look_page_done: number;
+  look_page_skipped: string[];
   look_found: boolean;
   look_size: number;
   look_watch: string | null;
   look_shifted: boolean;
   look_settle: number;
   look_begun_at: string | null;
-  checked_at: string | null;
   complete: boolean;
   completed_at: number | null;
   noticed: Found[];
@@ -275,7 +274,7 @@ async function checkOne(plain: Store, connections: Connections, account: string,
     history_end: row.history_end,
     history_end_at: row.history_end_at,
     page: row.page,
-    page_done: row.page_done,
+    page_skipped: JSON.parse(row.page_skipped) as string[],
     history_size: row.history_size,
     look_after: row.look_after,
     look_lower: row.look_lower,
@@ -283,14 +282,13 @@ async function checkOne(plain: Store, connections: Connections, account: string,
     look_skipped: JSON.parse(row.look_skipped) as string[],
     skipped_characters: row.look_skipped.length,
     look_page: row.look_page,
-    look_page_done: row.look_page_done,
+    look_page_skipped: JSON.parse(row.look_page_skipped) as string[],
     look_found: row.look_found === 1,
     look_size: row.look_size,
     look_watch: row.look_watch,
     look_shifted: row.look_shifted === 1,
     look_settle: row.look_settle,
     look_begun_at: row.look_begun_at,
-    checked_at: row.checked_at,
     complete: false,
     completed_at: null,
     noticed: [],
@@ -302,7 +300,7 @@ async function checkOne(plain: Store, connections: Connections, account: string,
   // then never had what it set aside watched for mail coming back from Spam or
   // Trash: its set-aside list starts empty.
   if (progress.history_end !== null && progress.history_end_at === null) {
-    Object.assign(progress, { history_end: null, page: null, page_done: 0 });
+    Object.assign(progress, { history_end: null, page: null, page_skipped: [] });
   }
   if (progress.look_after !== null && row.look_kept === 0) {
     Object.assign(progress, { look_skipped: [], skipped_characters: 2 });
@@ -358,22 +356,22 @@ async function notNoticed(store: Store, account: string, ids: readonly string[])
   return new Set(rows.map((row) => row.id));
 }
 
-// The look back's state when none is under way.
-const NO_LOOK_BACK = {
+// The look back's state when none is under way, with lists of its own.
+const noLookBack = () => ({
   look_after: null,
   look_lower: null,
   look_before: null,
   look_skipped: [],
   skipped_characters: 2,
   look_page: null,
-  look_page_done: 0,
+  look_page_skipped: [],
   look_found: false,
   look_size: LIST_PAGE_SIZE,
   look_watch: null,
   look_shifted: false,
   look_settle: LOOK_STATES.walking,
   look_begun_at: null,
-} as const;
+});
 
 // Starts a look back walking, over a reach from `from` to an hour after now.
 // Both edges are fixed here, so a setting changed meanwhile does not move
@@ -381,31 +379,33 @@ const NO_LOOK_BACK = {
 // skipped as it goes.
 function startLookBack(progress: Progress, from: number): void {
   const before = new Date(Date.now() + AHEAD_MS).toISOString();
-  Object.assign(progress, { ...NO_LOOK_BACK, look_skipped: [], look_after: new Date(from).toISOString(), look_before: before, look_lower: before });
+  Object.assign(progress, { ...noLookBack(), look_after: new Date(from).toISOString(), look_before: before, look_lower: before });
 }
 
 // Where a full sync's reach starts, so it drops no mail of the gap no history
 // names any more: the earliest of the usual start, the start of a look back
-// under way, and the time the old bookmark was known good less the margin
-// (on a row from before that was kept, its last complete check less the
-// margin); never earlier than FULL_SYNC_DAYS_AT_MOST days back.
+// under way, and the time the old bookmark was known good less the margin;
+// never earlier than FULL_SYNC_DAYS_AT_MOST days back. A row with no time for
+// its bookmark, as one from before that was kept, reaches back that whole
+// limit: when the bookmark was fixed is not known.
 function fullSyncFrom(progress: Progress, lookBackDays: number): number {
   const now = Date.now();
-  const starts = [now - lookBackDays * DAY_MS];
+  const limit = now - FULL_SYNC_DAYS_AT_MOST * DAY_MS;
+  const good = progress.bookmark_at === null ? Number.NaN : Date.parse(progress.bookmark_at);
+  if (!Number.isFinite(good)) {
+    return limit;
+  }
+  const starts = [now - lookBackDays * DAY_MS, good - KNOWN_GOOD_MARGIN_MS];
   if (progress.look_after !== null) {
     starts.push(Date.parse(progress.look_after));
   }
-  const good = progress.bookmark_at ?? progress.checked_at;
-  if (good !== null && Number.isFinite(Date.parse(good))) {
-    starts.push(Date.parse(good) - KNOWN_GOOD_MARGIN_MS);
-  }
-  return Math.max(now - FULL_SYNC_DAYS_AT_MOST * DAY_MS, Math.min(...starts));
+  return Math.max(limit, Math.min(...starts));
 }
 
 // A new listing of the whole reach, from its first page, walking. Its watch is
 // taken when its first page is asked for.
 function newListing(progress: Progress): void {
-  Object.assign(progress, { look_page: null, look_page_done: 0, look_found: false, look_watch: null, look_shifted: false, look_settle: LOOK_STATES.walking, look_begun_at: null });
+  Object.assign(progress, { look_page: null, look_page_skipped: [], look_found: false, look_watch: null, look_shifted: false, look_settle: LOOK_STATES.walking, look_begun_at: null });
 }
 
 // Takes the messages that came back from Spam or Trash off the set-aside list,
@@ -454,7 +454,7 @@ async function walk(store: Store, mailbox: Mailbox, account: string, progress: P
         if (profile.kind !== 'profile') {
           return stopOf(profile);
         }
-        Object.assign(progress, { bookmark: profile.history_id, bookmark_at: askedAt, history_end: null, history_end_at: null, page: null, page_done: 0, history_size: HISTORY_PAGE_SIZE });
+        Object.assign(progress, { bookmark: profile.history_id, bookmark_at: askedAt, history_end: null, history_end_at: null, page: null, page_skipped: [], history_size: HISTORY_PAGE_SIZE });
         startLookBack(progress, from);
         continue;
       }
@@ -472,7 +472,7 @@ async function walk(store: Store, mailbox: Mailbox, account: string, progress: P
       // shift seen since the listing's watch, the look back ends. After a
       // shift, a new listing starts.
       if (!progress.look_shifted) {
-        Object.assign(progress, NO_LOOK_BACK, { look_skipped: [] });
+        Object.assign(progress, noLookBack());
         return null;
       }
       newListing(progress);
@@ -508,9 +508,10 @@ function laterThan(id: string, than: string): boolean {
 
 // One page of the later pass: the history of added messages since the
 // bookmark. The pass fixes the history ID it will end at when its first page
-// is read, and keeps its page token and how many of that page's entries are
-// done between calls: the entries before that position were noticed, gone or
-// left out. Gmail gives the records in order, so the first one past the end
+// is read, and keeps its page token and the IDs it set aside on that page
+// between calls. A page read again is walked whole: Gmail promises no order
+// inside a record, so what is done is known by each message's ID, never by
+// its place. Gmail gives the records in order, so the first one past the end
 // ends the pass, and the rest is the next pass's. A record with no ID of
 // digits counts as inside the end. 'done' when the pass has reached its end.
 // While a look back is under way, every page is also read for a shift (the
@@ -532,12 +533,12 @@ async function historyStep(store: Store, mailbox: Mailbox, account: string, prog
     if (progress.history_size <= 1) {
       return 'tooOld';
     }
-    Object.assign(progress, { page: null, page_done: 0, history_size: Math.floor(progress.history_size / 2) });
+    Object.assign(progress, { page: null, page_skipped: [], history_size: Math.floor(progress.history_size / 2) });
     return 'again';
   }
   if (answer.kind === 'page_refused') {
     // The pass starts again from its first page, with the same end.
-    Object.assign(progress, { page: null, page_done: 0 });
+    Object.assign(progress, { page: null, page_skipped: [] });
     return 'again';
   }
   if (answer.kind !== 'history') {
@@ -570,19 +571,22 @@ async function historyStep(store: Store, mailbox: Mailbox, account: string, prog
   // ID of digits.
   const watch = progress.look_before !== null ? progress.look_watch : null;
   const changes = watch === null ? [] : answer.changes.filter((change) => inside(change.record) && (change.record === null || laterThan(change.record, watch)));
-  const unseen = await notNoticed(store, account, [...entries.slice(progress.page_done).map((one) => one.id), ...changes.map((change) => change.id)]);
+  const unseen = await notNoticed(store, account, [...entries.map((one) => one.id), ...changes.map((change) => change.id)]);
   const met = new Set(progress.noticed.map((message) => message.id));
   if (changes.some((change) => change.change === 'returned' || setAsideFull(progress) || !unseen.has(change.id) || met.has(change.id) || progress.look_skipped.includes(change.id))) {
     progress.look_shifted = true;
   }
+  // Every entry inside the end is dealt with once: noticed, met in this call,
+  // or set aside on this page. A page read again is walked whole, so what was
+  // dealt with is known by its ID, whatever order the page comes in.
+  const asideHere = new Set(progress.page_skipped);
   let past = false;
-  while (progress.page_done < entries.length) {
-    const listed = entries[progress.page_done]!;
+  for (const listed of entries) {
     if (!inside(listed.record)) {
       past = true;
-      break;
+      continue;
     }
-    if (unseen.has(listed.id) && !met.has(listed.id)) {
+    if (unseen.has(listed.id) && !met.has(listed.id) && !asideHere.has(listed.id)) {
       if (!budget.allows(1, 0)) {
         return 'limit';
       }
@@ -590,12 +594,15 @@ async function historyStep(store: Store, mailbox: Mailbox, account: string, prog
       if ('stop' in got) {
         return got.stop;
       }
+      if (!got.noticed) {
+        asideHere.add(listed.id);
+        progress.page_skipped.push(listed.id);
+      }
       met.add(listed.id);
     }
-    progress.page_done += 1;
   }
   if (!past && !pastEnd && answer.next !== null) {
-    Object.assign(progress, { page: answer.next, page_done: 0 });
+    Object.assign(progress, { page: answer.next, page_skipped: [] });
     return 'again';
   }
   // The pass reached its end, or a record past it: the bookmark is the ID it
@@ -608,7 +615,7 @@ async function historyStep(store: Store, mailbox: Mailbox, account: string, prog
     history_end: null,
     history_end_at: null,
     page: null,
-    page_done: 0,
+    page_skipped: [],
     history_size: HISTORY_PAGE_SIZE,
     complete: true,
     completed_at: Date.parse(knownAt),
@@ -644,8 +651,9 @@ function reached(progress: Progress, at: number): void {
 }
 
 // One step of the look back: one page of the one listing of its whole reach,
-// from its position on the page. Each entry not yet noticed, not set aside
-// and not met in this call is asked for: noticed, or set aside. With no next
+// walked whole. Each entry not yet noticed, not set aside and not met in this
+// call is asked for: noticed, or set aside. A first page read again, as after
+// a call ended part way through it, begins the listing again. With no next
 // page, one whole listing has ended. If it noticed something, a shift was
 // seen, or it had no watch, another listing starts from the first page, in
 // this call if the budget allows. If it noticed nothing before the reach's
@@ -665,8 +673,9 @@ async function lookStep(store: Store, mailbox: Mailbox, account: string, progres
   if (!budget.allows(1, 1)) {
     return 'limit';
   }
-  if (progress.look_page === null && progress.look_page_done === 0) {
-    // A listing's first page: it is watched from the bookmark now, and it
+  if (progress.look_page === null) {
+    // A listing's first page, asked for afresh or read again: the listing is
+    // walked from here, whole, so it is watched from the bookmark now, and it
     // began now.
     Object.assign(progress, { look_watch: progress.bookmark, look_shifted: false, look_begun_at: new Date().toISOString() });
   }
@@ -691,17 +700,19 @@ async function lookStep(store: Store, mailbox: Mailbox, account: string, progres
       }
       progress.look_size = Math.floor(progress.look_size / 2);
     }
-    Object.assign(progress, { look_page: null, look_page_done: 0, look_found: true });
+    Object.assign(progress, { look_page: null, look_page_skipped: [], look_found: true });
     return 'again';
   }
   if (answer.kind !== 'list') {
     return stopOf(answer);
   }
+  // Every entry of the page is dealt with once, known by its ID: noticed, set
+  // aside by the look back or on this page, or met in this call. A page read
+  // again is walked whole, whatever order it comes in.
   const entries = answer.messages;
-  const unseen = await notNoticed(store, account, entries.slice(progress.look_page_done).map((one) => one.id));
-  const known = new Set([...progress.look_skipped, ...progress.noticed.map((message) => message.id)]);
-  while (progress.look_page_done < entries.length) {
-    const listed = entries[progress.look_page_done]!;
+  const unseen = await notNoticed(store, account, entries.map((one) => one.id));
+  const known = new Set([...progress.look_skipped, ...progress.look_page_skipped, ...progress.noticed.map((message) => message.id)]);
+  for (const listed of entries) {
     if (unseen.has(listed.id) && !known.has(listed.id)) {
       if (!budget.allows(1, 0)) {
         return 'limit';
@@ -714,16 +725,16 @@ async function lookStep(store: Store, mailbox: Mailbox, account: string, progres
         progress.look_found = true;
       } else {
         setAside(progress, listed.id);
+        progress.look_page_skipped.push(listed.id);
       }
       if (got.at !== null) {
         reached(progress, got.at);
       }
       known.add(listed.id);
     }
-    progress.look_page_done += 1;
   }
   if (answer.next !== null) {
-    Object.assign(progress, { look_page: answer.next, look_page_done: 0 });
+    Object.assign(progress, { look_page: answer.next, look_page_skipped: [] });
     return 'again';
   }
   // One whole listing has ended.
@@ -743,7 +754,7 @@ async function lookStep(store: Store, mailbox: Mailbox, account: string, progres
     }
     return 'again';
   }
-  Object.assign(progress, { look_page: null, look_page_done: 0, look_settle: LOOK_STATES.awaitingPass });
+  Object.assign(progress, { look_page: null, look_page_skipped: [], look_settle: LOOK_STATES.awaitingPass });
   return 'confirm';
 }
 
@@ -827,8 +838,8 @@ async function land(store: Store, connections: Connections, account: string, cla
     );
   }
   writes.push({
-    sql: `UPDATE sources_mail_checks SET bookmark = ?, bookmark_at = ?, history_end = ?, history_end_at = ?, page = ?, page_done = ?, history_size = ?,
-      look_after = ?, look_lower = ?, look_before = ?, look_skipped = ?, look_page = ?, look_page_done = ?, look_found = ?, look_size = ?,
+    sql: `UPDATE sources_mail_checks SET bookmark = ?, bookmark_at = ?, history_end = ?, history_end_at = ?, page = ?, page_done = 0, page_skipped = ?, history_size = ?,
+      look_after = ?, look_lower = ?, look_before = ?, look_skipped = ?, look_page = ?, look_page_skipped = ?, look_found = ?, look_size = ?,
       look_watch = ?, look_shifted = ?, look_settle = ?, look_begun_at = ?, look_kept = 1,
       checked_at = CASE WHEN ? = 1 THEN MAX(COALESCE(checked_at, ''), ?) ELSE checked_at END,
       checked_by = CASE WHEN ? = 1 THEN ? ELSE checked_by END,
@@ -841,14 +852,14 @@ async function land(store: Store, connections: Connections, account: string, cla
       progress.history_end,
       progress.history_end_at,
       progress.page,
-      progress.page_done,
+      JSON.stringify(progress.page_skipped),
       progress.history_size,
       progress.look_after,
       progress.look_lower,
       progress.look_before,
       JSON.stringify(progress.look_skipped),
       progress.look_page,
-      progress.look_page_done,
+      JSON.stringify(progress.look_page_skipped),
       progress.look_found ? 1 : 0,
       progress.look_size,
       progress.look_watch,

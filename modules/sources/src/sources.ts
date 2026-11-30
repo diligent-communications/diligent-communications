@@ -70,7 +70,6 @@ export const sourcesTables: Tables = {
     // account last took a turn. Each is added to the rows there are, with its
     // default, and nothing else of them changes.
     "ALTER TABLE sources_mail_checks ADD COLUMN look_page TEXT CHECK (look_page IS NULL OR (length(look_page) BETWEEN 1 AND 512 AND instr(look_page, ' ') = 0))",
-    'ALTER TABLE sources_mail_checks ADD COLUMN look_page_done INTEGER NOT NULL DEFAULT 0 CHECK (look_page_done >= 0)',
     'ALTER TABLE sources_mail_checks ADD COLUMN look_found INTEGER NOT NULL DEFAULT 0 CHECK (look_found IN (0, 1))',
     'ALTER TABLE sources_mail_checks ADD COLUMN look_size INTEGER NOT NULL DEFAULT 500 CHECK (look_size BETWEEN 1 AND 500)',
     'ALTER TABLE sources_mail_checks ADD COLUMN history_size INTEGER NOT NULL DEFAULT 15 CHECK (history_size BETWEEN 1 AND 15)',
@@ -89,6 +88,12 @@ export const sourcesTables: Tables = {
     // a row from before is 0, and what it set aside is not trusted.
     'ALTER TABLE sources_mail_checks ADD COLUMN look_begun_at TEXT',
     'ALTER TABLE sources_mail_checks ADD COLUMN look_kept INTEGER NOT NULL DEFAULT 0 CHECK (look_kept IN (0, 1))',
+    // The IDs the later pass, and the look back's listing, set aside on their
+    // page under way: what was dealt with on a page read again is known by
+    // its ID, never by its place, since Gmail promises no order inside a
+    // record nor among messages of one time.
+    "ALTER TABLE sources_mail_checks ADD COLUMN page_skipped TEXT NOT NULL DEFAULT '[]' CHECK (length(page_skipped) <= 120000 AND instr(page_skipped, ' ') = 0)",
+    "ALTER TABLE sources_mail_checks ADD COLUMN look_page_skipped TEXT NOT NULL DEFAULT '[]' CHECK (length(look_page_skipped) <= 120000 AND instr(look_page_skipped, ' ') = 0)",
   ],
 };
 
