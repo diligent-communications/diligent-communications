@@ -37,6 +37,12 @@
           <p class="state-line" data-brief-state role="status" hidden></p>
           <button type="button" class="button" data-retry hidden>Try again</button>
           <div class="brief-tools" data-brief-tools hidden>
+            <!-- The saved views, then the controls for views and for the person's own fields. -->
+            <div class="views-bar">
+              <div class="view-strip dg-tabs" data-views role="group" aria-label="Saved views"></div>
+              <button type="button" class="button button-quiet" data-views-open aria-haspopup="dialog" hidden>Save view</button>
+              <button type="button" class="button button-quiet" data-fields-open aria-haspopup="dialog">Add field</button>
+            </div>
             <label class="filter">
               <span class="filter-label">Filter these matters</span>
               <input type="search" data-filter maxlength="200" autocomplete="off" spellcheck="false">
@@ -499,6 +505,10 @@
       <button type="button" class="sheet-item" data-more="dismissed">Dismiss</button>
       <button type="button" class="sheet-item sheet-cancel" data-more="cancel">Cancel</button>
     </div>
+
+    <!-- Saving the layout as a view, and the person's own fields. The script draws each as it opens. -->
+    <div id="views-sheet" class="sheet sheet-form" popover aria-label="Save this layout as a view"></div>
+    <div id="fields-sheet" class="sheet sheet-form" popover aria-label="Your fields"></div>
 
     <div class="notice" data-notice role="status" aria-live="polite" hidden>
       <span data-notice-text></span>

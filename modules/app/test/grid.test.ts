@@ -24,9 +24,11 @@ type Words = {
   lane: string;
   narrow: string;
   main: string | null;
+  fields?: Record<string, { words: string; value: string | number }>;
 };
 type Line = { since: string; from: { kind: string; account: string } | null; person: { id: string; name: string; state: string; more: number } | null };
-type Seen = { now?: Date; labels?: Map<string, string> };
+type Field = { id: string; version: number; name: string; type: string; choices: { id: string; name: string }[]; archived: boolean };
+type Seen = { now?: Date; labels?: Map<string, string>; fields?: Field[]; values?: Record<string, Record<string, string>> };
 type Column = { key: string; title: string; type: string; width: number; sortable?: boolean; binding: { mode: string; summary: string } };
 type View = { columns: { key: string; width?: number; pin?: string }[]; sort: unknown[]; group: string };
 
@@ -45,9 +47,15 @@ type GridScript = {
   GRID_GROUPS: { key: string; label: string; empty: string }[];
   gridValues(words: Words): Record<string, string>;
   NEXT_WIDTH: number;
-  defaultView(mode: string, width: number): View;
-  keptLayout(layout: unknown): Record<string, unknown> | null;
+  defaultView(mode: string, width: number, columns?: Column[]): View;
+  keptLayout(layout: unknown, columns?: Column[], groups?: { key: string; label: string; empty: string }[]): Record<string, unknown> | null;
   viewsFor(path: string, wide: boolean): Record<string, boolean>;
+  gridColumns(fields: Field[]): Column[];
+  gridGroups(fields: Field[]): { key: string; label: string; empty: string }[];
+  FIELD_WIDTH: number;
+  viewLayout(kept: Record<string, unknown>): Record<string, unknown>;
+  chosenLayout(mode: string, device: unknown, chosen: unknown, first: View, columns: Column[], groups: { key: string; label: string; empty: string }[]): Record<string, unknown>;
+  isChosen(mode: string, device: unknown, chosen: unknown, first: View, columns: Column[], groups: { key: string; label: string; empty: string }[]): boolean;
 };
 
 const publicFolder = path.join(import.meta.dirname, '..', 'public');
@@ -145,6 +153,7 @@ test("each row's words: the title with the next action under it, who it is with,
     lane: 'Job 12',
     narrow: '9 days · Job 12 · Mail · Work',
     main: 'reply',
+    fields: {},
   });
   assert.deepEqual(rows.money![1]!.owes, 'waiting on Ada Okonkwo');
   // Who it is with is the matter's person, with how many more; a proposed one is marked so.
@@ -396,7 +405,7 @@ test('what is kept for a device is its layout only: no row, no word an operation
   // The one place the layout is kept writes nothing but what keptLayout gave,
   // under the layout's own name.
   const store = source.slice(source.indexOf('function layoutStore('), source.indexOf('function screenIs('));
-  assert.ok(store.includes('const kept = keptLayout(layout);'));
+  assert.ok(store.includes('const kept = keptLayout(layout, columns, groups);'));
   assert.deepEqual(Array.from(store.matchAll(/setItem\(([^)]*)\)/g), ([, args]) => args), ['LAYOUT_KEY + mode, JSON.stringify(kept']);
   assert.equal(Array.from(source.matchAll(/localStorage/g)).length, Array.from(store.matchAll(/localStorage/g)).length, 'localStorage is used only there');
 });
@@ -616,6 +625,8 @@ test("the grid's own controls take a thumb's tap of at least 44 by 44 px: Group,
     // sorts sorts from its whole cell.
     '[data-grid-host] .tabulator-row.tabulator-group .tabulator-group-toggle',
     '[data-grid-host] .tabulator .tabulator-header .tabulator-col.tabulator-sortable',
+    // A saved view's tab in the strip above the grid.
+    '.view-strip .dg-tab',
   ];
   // Restore standard layout is the component's own button in that menu, by
   // that class.
@@ -631,7 +642,7 @@ test("the grid's own controls take a thumb's tap of at least 44 by 44 px: Group,
   // No rule of this part makes a control of the grid's toolbar, a group's
   // toggle or a header cell smaller, but for a mouse on a screen wider than 600 px.
   for (const rule of rules) {
-    const grid = (selector: string): boolean => ['[data-grid-toolbar]', '.dg-menu-panel', '.dg-col-row', '.tabulator-group', '.tabulator-col'].some((part) => selector.includes(part));
+    const grid = (selector: string): boolean => ['[data-grid-toolbar]', '.dg-menu-panel', '.dg-col-row', '.tabulator-group', '.tabulator-col', '.view-strip .dg-tab'].some((part) => selector.includes(part));
     if (rule.media === MOUSE || !rule.selectors.some(grid)) {
       continue;
     }
@@ -652,4 +663,88 @@ test("the grid's own controls take a thumb's tap of at least 44 by 44 px: Group,
   const tabulator = await readFile(path.join(publicFolder, 'grid', 'tabulator.min.js'), 'utf8');
   assert.ok(tabulator.includes('registerTableOption("groupToggleElement","arrow")'));
   assert.ok(tabulator.includes('this.arrowElement=document.createElement("div"),this.arrowElement.classList.add("tabulator-group-toggle"),this.arrowElement.appendChild(e)'));
+});
+
+// ---------------------------------------------------------------------------
+// The person's own fields, and saved views.
+
+const BUDGET: Field = { id: '0123456789abcdef', version: 1, name: 'Budget', type: 'number', choices: [], archived: false };
+const STAGE: Field = { id: 'fedcba9876543210', version: 2, name: 'Stage', type: 'choice', choices: [{ id: 'c1', name: 'Quote' }, { id: 'c2', name: 'Booked' }], archived: false };
+const CALL: Field = { id: 'aaaabbbbccccdddd', version: 1, name: 'Call back', type: 'date', choices: [], archived: false };
+
+test("the person's fields are columns after Owes, titled with their names, which the component escapes; a field of choices can also group", async () => {
+  const columns = script.gridColumns([BUDGET, STAGE]);
+  assert.deepEqual(columns.map((column) => column.key), ['matter', 'person', 'from', 'wait', 'lane', 'timing', 'owes', 'f-0123456789abcdef', 'f-fedcba9876543210', 'next', 'done', 'source']);
+  assert.deepEqual(columns.find((column) => column.key === 'f-0123456789abcdef'), { key: 'f-0123456789abcdef', title: 'Budget', type: 'text', width: script.FIELD_WIDTH, binding: { mode: 'source', summary: 'your own field, kept on the matter' } });
+  assert.deepEqual(script.gridGroups([BUDGET, STAGE]).slice(-1), [{ key: 'f-fedcba9876543210', label: 'Stage', empty: 'No value' }]);
+  assert.deepEqual(script.gridColumns([]), script.GRID_COLUMNS);
+  // A field's name is the one word an operation returned that reaches the
+  // component outside a node: as a column title, which the component escapes
+  // before Tabulator writes it, and as a group's name and a column's name in
+  // its menus, which it sets as text.
+  const markup = { ...BUDGET, name: '<img src=x onerror=MARK>' };
+  assert.equal(script.gridColumns([markup]).find((column) => column.key === 'f-0123456789abcdef')?.title, '<img src=x onerror=MARK>');
+  const component = await readFile(path.join(publicFolder, 'grid', 'dilli-grid.browser.js'), 'utf8');
+  const line = component.split('\n').find((one) => one.trim().startsWith('var esc = function (s)'))!;
+  const esc = new Function(`${line} return esc;`)() as (text: string) => string;
+  assert.equal(esc(markup.name), '&lt;img src=x onerror=MARK&gt;');
+  assert.ok(component.includes("var base = { title: esc(text), field: c.key,"));
+  assert.ok(component.includes("function optionEl(value, label, current) { var x = el('option', label);"));
+  assert.ok(component.includes("var label = el('span', name, 'dg-col-name');"));
+});
+
+test("a row shows each field's value as words, and sorts and groups by it: a number as a number, a date in time, a choice by its name", () => {
+  const values = { m1: { [BUDGET.id]: '1200.5', [STAGE.id]: 'c2', [CALL.id]: '2026-12-14' } };
+  const rows = script.briefRows(ANSWER, { ...SEEN, fields: [BUDGET, STAGE, CALL], values });
+  const words = rows.money![0]!;
+  assert.deepEqual(words.fields, {
+    'f-0123456789abcdef': { words: '1200.5', value: 1200.5 },
+    'f-fedcba9876543210': { words: 'Booked', value: 'Booked' },
+    'f-aaaabbbbccccdddd': { words: new Date(2026, 11, 14).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), value: '2026-12-14' },
+  });
+  assert.deepEqual(Object.fromEntries(Object.entries(script.gridValues(words)).filter(([key]) => key.startsWith('f-'))), { 'f-0123456789abcdef': 1200.5, 'f-fedcba9876543210': 'Booked', 'f-aaaabbbbccccdddd': '2026-12-14' });
+  // A matter with no value shows nothing, and sorts as empty.
+  assert.deepEqual(rows.money![1]!.fields!['f-0123456789abcdef'], { words: '', value: '' });
+});
+
+test("the grid's columns, sorts and groups a view may name are the ones brief allows", async () => {
+  const brief = (await import(pathToFileURL(path.join(publicFolder, '..', '..', 'brief', 'src', 'views.ts')).href)) as { VIEW_COLUMNS: string[]; VIEW_SORTS: string[]; VIEW_GROUPS: string[] };
+  assert.deepEqual(script.GRID_COLUMNS.map((column) => column.key), brief.VIEW_COLUMNS);
+  assert.deepEqual(script.GRID_COLUMNS.filter((column) => column.sortable !== false).map((column) => column.key), brief.VIEW_SORTS);
+  assert.deepEqual(script.GRID_GROUPS.map((group) => group.key), brief.VIEW_GROUPS);
+});
+
+test("choosing a view copies its layout into the device's, on a narrow screen its sort and grouping only, and its tab is chosen while the device's layout is that", () => {
+  const columns = script.gridColumns([BUDGET, STAGE]);
+  const groups = script.gridGroups([BUDGET, STAGE]);
+  const wide = script.defaultView('wide', 1440, columns);
+  const narrow = script.defaultView('narrow', 390, columns);
+  const saved = { columns: [{ key: 'matter', width: 300, pin: 'left' }, { key: 'f-0123456789abcdef', width: 90 }, { key: 'lane', hidden: true }], sort: [{ key: 'f-0123456789abcdef', dir: 'desc' }], group: 'f-fedcba9876543210' };
+
+  // A wider screen takes the whole layout, as the device keeps it.
+  const chosen = script.chosenLayout('wide', null, saved, wide, columns, groups);
+  assert.deepEqual(chosen, { ...saved, filters: [] });
+  assert.equal(script.isChosen('wide', chosen, saved, wide, columns, groups), true);
+  assert.equal(script.isChosen('wide', chosen, null, wide, columns, groups), false);
+  // A tweak afterwards is the device's alone: the tab is no longer chosen.
+  const tweaked = { ...chosen, sort: [{ key: 'wait', dir: 'asc' }] };
+  assert.equal(script.isChosen('wide', tweaked, saved, wide, columns, groups), false);
+  // Standard is the grid's first layout, and a device that kept none has it.
+  assert.equal(script.isChosen('wide', null, null, wide, columns, groups), true);
+  assert.deepEqual(script.chosenLayout('wide', tweaked, null, wide, columns, groups), script.keptLayout(wide, columns, groups));
+
+  // A narrow screen keeps its own columns and takes only the sort and grouping.
+  const phone = { columns: [{ key: 'matter', width: 276 }, { key: 'next', width: 112 }], sort: [], group: 'lane', filters: [] };
+  const onPhone = script.chosenLayout('narrow', phone, saved, narrow, columns, groups);
+  assert.deepEqual(onPhone, { ...phone, sort: saved.sort, group: saved.group });
+  assert.equal(script.isChosen('narrow', onPhone, saved, narrow, columns, groups), true);
+  assert.equal(script.isChosen('narrow', { ...onPhone, columns: [{ key: 'matter', width: 200 }] }, saved, narrow, columns, groups), true, 'widths are the phone\'s own');
+  assert.equal(script.isChosen('narrow', phone, saved, narrow, columns, groups), false);
+
+  // A view naming a field that is no longer in use draws without it.
+  const without = script.gridColumns([STAGE]);
+  const lessGroups = script.gridGroups([STAGE]);
+  assert.deepEqual(script.chosenLayout('wide', null, saved, script.defaultView('wide', 1440, without), without, lessGroups), { columns: [{ key: 'matter', width: 300, pin: 'left' }, { key: 'lane', hidden: true }], sort: [], group: 'f-fedcba9876543210', filters: [] });
+  // A view as brief keeps it is exactly its columns, sort and grouping.
+  assert.deepEqual(script.viewLayout(chosen), saved);
 });

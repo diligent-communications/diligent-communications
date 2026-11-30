@@ -82,7 +82,21 @@ export function inputOf(fields) {
 // The operations the Brief and a matter's page call that change something.
 // Each takes a request ID, made up once per change and sent again unchanged
 // if the change is tried again.
-export const CHANGES = ['matter_edit', 'matter_set_state', 'link_move_message', 'link_accept_person', 'link_remove_person', 'held_release', 'sort_stop', 'account_disconnect'];
+export const CHANGES = [
+  'matter_edit',
+  'matter_set_state',
+  'matter_field_set',
+  'link_move_message',
+  'link_accept_person',
+  'link_remove_person',
+  'held_release',
+  'sort_stop',
+  'account_disconnect',
+  'view_save',
+  'view_remove',
+  'field_add',
+  'field_change',
+];
 
 export const KIND_NAMES = { money: 'Money', do: 'Do', reply: 'Reply' };
 export const MAIN_ACTION_NAMES = { reply: 'Reply', schedule: 'Schedule', contact: 'Contact' };
@@ -156,6 +170,7 @@ export function fromWords(from, labels = new Map(), lane = '') {
 // the mailboxes' labels.
 export function rowWords(matter, line = null, seen = {}) {
   const now = seen.now ?? new Date();
+  const own = seen.values?.[matter.id] ?? {};
   const timing = matter.due !== null ? `due ${dayName(matter.due)}` : matter.timing;
   const owes = matter.owed_by === '' ? '' : matter.owed_by === 'you' ? 'you' : `waiting on ${matter.owed_by}`;
   const lane = laneName(matter.lane);
@@ -180,7 +195,45 @@ export function rowWords(matter, line = null, seen = {}) {
     lane,
     narrow: [wait, withWho, lane, fromWords(line?.from ?? null, seen.labels, lane)].filter((part) => part !== '').join(' · '),
     main: Object.hasOwn(MAIN_ACTION_NAMES, matter.main_action) ? matter.main_action : null,
+    // The matter's values in the person's fields, by column key: the words
+    // shown, and what the column sorts and groups by.
+    fields: Object.fromEntries((seen.fields ?? []).map((field) => [fieldKey(field), { words: fieldWords(field, own[field.id] ?? ''), value: fieldSortValue(field, own[field.id] ?? '') }])),
   };
+}
+
+// ---------------------------------------------------------------------------
+// The person's own fields.
+
+// The grid's key for one of the person's fields.
+export function fieldKey(field) {
+  return `f-${field.id}`;
+}
+
+// A field's value in words: the text, the number, the date as a day, or the
+// choice's name. Empty when the matter holds none.
+export function fieldWords(field, value) {
+  if (value === '' || value === undefined || value === null) {
+    return '';
+  }
+  if (field.type === 'date') {
+    return dayName(value);
+  }
+  if (field.type === 'choice') {
+    return field.choices.find((choice) => choice.id === value)?.name ?? '';
+  }
+  return value;
+}
+
+// What a field's column sorts and groups by: a number as a number, a date as
+// it is written, which sorts in time, and a choice by its name.
+export function fieldSortValue(field, value) {
+  if (value === '' || value === undefined || value === null) {
+    return '';
+  }
+  if (field.type === 'number') {
+    return Number(value);
+  }
+  return field.type === 'choice' ? fieldWords(field, value) : value;
 }
 
 // The controls of one row, the same on every row: the main action when the
@@ -501,7 +554,10 @@ function showAnswer(answer) {
 // marked waiting, the lanes in use, the agents' names, what is being typed,
 // the words in the filter, the rows and matters brief_list last gave, and the
 // matter open beside the grid, and the mailboxes' labels.
-const view = { waiting: false, lanes: [], agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null, labels: new Map() };
+// `views` are the saved views view_list gave, or null when they could not be
+// loaded; `fields` the person's fields in use; and `from` the view last chosen
+// on this page, which Update offers once the layout has changed.
+const view = { waiting: false, lanes: [], agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), views: null, fields: [], from: null };
 
 // Which draw of the screen is the latest, and which session. Each draw of a
 // view takes the next number, and so does signing out. What a draw loaded is
@@ -524,7 +580,7 @@ function latest(token) {
 function forgetSession() {
   drawn.latest += 1;
   drawn.session += 1;
-  Object.assign(view, { lanes: [], agents: null, filter: '', brief: null, matters: new Map(), open: null, labels: new Map() });
+  Object.assign(view, { lanes: [], agents: null, filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), views: null, fields: [], from: null });
   view.drafts.clear();
   moreFor = null;
   // The sheet of "more" is closed, and holds no title and no day.
@@ -536,6 +592,12 @@ function forgetSession() {
   }
   sheet.querySelector('[data-more-title]').textContent = '';
   sheet.querySelector('[data-more-day]').value = '';
+  // The views and fields sheets are closed and hold nothing, what was typed
+  // into them included.
+  for (const id of ['views-sheet', 'fields-sheet']) {
+    closeSheet(id);
+    document.getElementById(id).replaceChildren();
+  }
   // What was typed into a form of Settings or Mailboxes goes back to what the
   // form holds when the page loads, and no form keeps a request ID: one kept
   // would be sent again with what is typed after the next sign-in.
@@ -554,7 +616,7 @@ function forgetSession() {
   for (const box of document.querySelectorAll('[data-fallback]')) {
     box.replaceChildren();
   }
-  for (const selector of ['[data-freshness]', '[data-filter-count]', '[data-panel-matter]', '[data-matter]', '[data-held]', '[data-found]', '[data-accounts]']) {
+  for (const selector of ['[data-freshness]', '[data-filter-count]', '[data-panel-matter]', '[data-matter]', '[data-held]', '[data-found]', '[data-accounts]', '[data-views]']) {
     document.querySelector(selector).replaceChildren();
   }
   for (const selector of ['[data-panel-matter]', '[data-matter]']) {
@@ -821,8 +883,32 @@ export const GRID_GROUPS = [
 // person's name alone, and its wait is the time the Brief orders it by, which
 // sorts as text in the order of time: the one that has waited longest first.
 export function gridValues(words) {
-  return { matter: words.title, person: words.personName, from: words.from, wait: words.since, lane: words.lane, timing: words.timing, owes: words.owes };
+  return {
+    matter: words.title,
+    person: words.personName,
+    from: words.from,
+    wait: words.since,
+    lane: words.lane,
+    timing: words.timing,
+    owes: words.owes,
+    ...Object.fromEntries(Object.entries(words.fields ?? {}).map(([key, field]) => [key, field.value])),
+  };
 }
+
+// The grid's columns with the person's fields in use: each field is a column
+// after Owes, titled with its name, which the component escapes before
+// Tabulator writes it. A field of choices can also be a grouping.
+export function gridColumns(fields) {
+  const at = GRID_COLUMNS.findIndex((column) => column.key === 'next');
+  const own = fields.map((field) => ({ key: fieldKey(field), title: field.name, type: 'text', width: FIELD_WIDTH, binding: { mode: 'source', summary: 'your own field, kept on the matter' } }));
+  return [...GRID_COLUMNS.slice(0, at), ...own, ...GRID_COLUMNS.slice(at)];
+}
+
+export function gridGroups(fields) {
+  return [...GRID_GROUPS, ...fields.filter((field) => field.type === 'choice').map((field) => ({ key: fieldKey(field), label: field.name, empty: 'No value' }))];
+}
+
+export const FIELD_WIDTH = 120;
 
 // On a wide screen the matter is pinned at the left, and Done and Source at the
 // right: with a matter open beside the grid, the columns between them scroll
@@ -836,48 +922,79 @@ export const WIDE_ROOM = 1199;
 // matter, whose cell holds both lines, and its one action beside it, with
 // the rest hidden; `width` is the room the grid has.
 export const NEXT_WIDTH = 112;
-export function defaultView(mode, width) {
+export function defaultView(mode, width, columns = GRID_COLUMNS) {
   if (mode === 'narrow') {
     return { columns: [{ key: 'matter', width: Math.max(160, Math.floor(width) - NEXT_WIDTH - 2) }, { key: 'next', width: NEXT_WIDTH }], sort: [], group: '' };
   }
-  return { columns: GRID_COLUMNS.map((column) => ({ key: column.key, width: column.width, ...(Object.hasOwn(WIDE_PINS, column.key) ? { pin: WIDE_PINS[column.key] } : {}) })), sort: [], group: '' };
+  return { columns: columns.map((column) => ({ key: column.key, width: column.width, ...(Object.hasOwn(WIDE_PINS, column.key) ? { pin: WIDE_PINS[column.key] } : {}) })), sort: [], group: '' };
 }
 
 // What is kept of a layout on this device: which columns, their order,
 // widths and pins, the sort and the grouping. Only the grid's own column and
-// group keys, numbers and fixed words are kept; anything else is left out.
-// Null when there is nothing to keep.
-export function keptLayout(layout) {
+// group keys, the keys of the person's fields in use, numbers and fixed words
+// are kept; anything else is left out. Null when there is nothing to keep.
+// `columns` and `groups` are the grid's, the person's fields among them.
+export function keptLayout(layout, columns = GRID_COLUMNS, groups = GRID_GROUPS) {
   if (layout === null || typeof layout !== 'object' || !Array.isArray(layout.columns)) {
     return null;
   }
-  const known = new Map(GRID_COLUMNS.map((column) => [column.key, column]));
+  const known = new Map(columns.map((column) => [column.key, column]));
   const seen = new Set();
-  const columns = [];
+  const kept = [];
   for (const column of layout.columns) {
     if (column === null || typeof column !== 'object' || !known.has(column.key) || seen.has(column.key)) {
       continue;
     }
     seen.add(column.key);
-    const kept = { key: known.get(column.key).key };
+    const one = { key: known.get(column.key).key };
     if (Number.isInteger(column.width) && column.width >= 40 && column.width <= 1200) {
-      kept.width = column.width;
+      one.width = column.width;
     }
     if (column.hidden === true) {
-      kept.hidden = true;
+      one.hidden = true;
     }
     if (column.pin === 'left' || column.pin === 'right') {
-      kept.pin = column.pin;
+      one.pin = column.pin;
     }
-    columns.push(kept);
+    kept.push(one);
   }
   const sorts = Array.isArray(layout.sort) ? layout.sort : [];
   const sort = sorts
     .filter((one) => one !== null && typeof one === 'object' && known.has(one.key) && known.get(one.key).sortable !== false && (one.dir === 'asc' || one.dir === 'desc'))
     .slice(0, 1)
     .map((one) => ({ key: known.get(one.key).key, dir: one.dir === 'asc' ? 'asc' : 'desc' }));
-  const group = GRID_GROUPS.find((one) => one.key === layout.group)?.key ?? '';
-  return { columns, sort, group, filters: [] };
+  const group = groups.find((one) => one.key === layout.group)?.key ?? '';
+  return { columns: kept, sort, group, filters: [] };
+}
+
+// ---------------------------------------------------------------------------
+// Saved views. The grid always draws this device's own layout. Choosing a
+// view copies it into that layout: all of it on a wider screen, and only its
+// sort and grouping on a narrow one, which keeps its two-line rows. A tweak
+// afterwards stays on this device until the person saves it. Nothing about
+// a view, its ID or its name among them, is written to the browser's storage.
+
+// A layout as a view holds it: exactly its columns, sort and grouping.
+export function viewLayout(kept) {
+  return { columns: kept.columns, sort: kept.sort, group: kept.group };
+}
+
+// The layout choosing `chosen` gives this device. `device` is the layout the
+// device has now, as kept. Null `chosen` is the grid's first layout.
+export function chosenLayout(mode, device, chosen, first, columns, groups) {
+  const from = keptLayout(chosen ?? first, columns, groups);
+  if (mode === 'narrow') {
+    return { ...(device ?? keptLayout(first, columns, groups)), sort: from.sort, group: from.group };
+  }
+  return from;
+}
+
+// Whether the device's layout is what choosing `chosen` gives it, so its
+// tab shows as chosen: on a narrow screen, the same sort and grouping.
+export function isChosen(mode, device, chosen, first, columns, groups) {
+  const now = device ?? keptLayout(first, columns, groups);
+  const would = chosenLayout(mode, now, chosen, first, columns, groups);
+  return JSON.stringify(viewLayout(now)) === JSON.stringify(viewLayout(would));
 }
 
 // The one place a layout is kept: this browser's own storage, one layout for
@@ -886,19 +1003,19 @@ export function keptLayout(layout) {
 // written.
 const LAYOUT_KEY = 'diligent-brief-layout-';
 
-function layoutStore(mode) {
-  return {
+function layoutStore(mode, columns = GRID_COLUMNS, groups = GRID_GROUPS) {
+  const store = {
     load() {
       try {
         const raw = window.localStorage.getItem(LAYOUT_KEY + mode);
-        return raw === null ? null : keptLayout(JSON.parse(raw));
+        return raw === null ? null : keptLayout(JSON.parse(raw), columns, groups);
       } catch {
         return null;
       }
     },
-    save(layout) {
+    keep(layout) {
       try {
-        const kept = keptLayout(layout);
+        const kept = keptLayout(layout, columns, groups);
         if (kept === null) {
           window.localStorage.removeItem(LAYOUT_KEY + mode);
         } else {
@@ -907,9 +1024,13 @@ function layoutStore(mode) {
       } catch {
         // The layout is not kept on this device. The grid still works.
       }
+    },
+    save(layout) {
+      store.keep(layout);
       followLayout();
     },
   };
+  return store;
 }
 
 function screenIs(query) {
@@ -924,7 +1045,7 @@ const WIDE = '(min-width: 1000px)';
 // The grid while it works: `broken` once it could not start or draw, after
 // which the Brief is the plain list until the page is loaded again. `queue`
 // keeps one start or draw at a time, and `draws` counts the Brief's draws.
-const grid = { instance: null, mode: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), draws: 0 };
+const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), draws: 0 };
 
 // How long the grid has to mount or to draw, in milliseconds. One that has
 // not answered by then is taken down, and the Brief is the plain list.
@@ -1008,6 +1129,7 @@ function rowNodes(words) {
       ),
     ],
     source: [cell('cell-source', el('a', { class: 'button button-plain', href: list(controls.source.href), 'aria-label': controls.source.label, text: controls.source.text }))],
+    ...Object.fromEntries(Object.entries(words.fields).map(([key, field]) => [key, [cell('cell-text', el('span', { text: field.words }))]])),
   };
 }
 
@@ -1045,7 +1167,12 @@ async function drawGridNow(byKind, fence) {
     return false;
   }
   const mode = screenIs(NARROW) ? 'narrow' : 'wide';
-  if (grid.instance !== null && grid.mode !== mode) {
+  // The person's fields are columns: when they change, the grid is made again
+  // with them, as it is when the screen crosses to the other layout.
+  const columns = gridColumns(view.fields);
+  const groups = gridGroups(view.fields);
+  const shape = JSON.stringify([columns.map((column) => [column.key, column.title]), groups.map((group) => [group.key, group.label])]);
+  if (grid.instance !== null && (grid.mode !== mode || grid.shape !== shape)) {
     takeDownGrid(false);
   }
   if (grid.instance === null) {
@@ -1058,10 +1185,10 @@ async function drawGridNow(byKind, fence) {
         presentation: true,
         root: document.querySelector('[data-view="brief"]'),
         sections: KIND_ORDER.map((kind) => ({ name: kind, placeholder: '' })),
-        columns: GRID_COLUMNS,
-        groups: GRID_GROUPS,
-        defaultView: defaultView(mode, room),
-        savedLayout: layoutStore(mode),
+        columns,
+        groups,
+        defaultView: defaultView(mode, room, columns),
+        savedLayout: layoutStore(mode, columns, groups),
         rowNoun: 'matters',
         maxHeight: 'none',
       });
@@ -1079,6 +1206,7 @@ async function drawGridNow(byKind, fence) {
     }
     grid.instance = made;
     grid.mode = mode;
+    grid.shape = shape;
   }
   // A newer draw is queued: it draws its own rows into this grid.
   if (!current()) {
@@ -1115,12 +1243,239 @@ function fallbackList(rows) {
   });
 }
 
+// The layout this device has for `mode`, with what it is made from: the grid's
+// columns and groups, the person's fields among them, and its first layout.
+function layoutNow(mode) {
+  const columns = gridColumns(view.fields);
+  const groups = gridGroups(view.fields);
+  const room = document.querySelector('[data-kinds]').clientWidth || document.documentElement.clientWidth;
+  const store = layoutStore(mode, columns, groups);
+  return { store, device: store.load(), first: defaultView(mode, room, columns), columns, groups };
+}
+
+// The strip of saved views above the grid: Standard, the grid's first
+// layout, then each view by name. A tab shows as chosen when this device's
+// layout is what choosing it gives. Saving, updating and removing a view are
+// on a wider screen only; a narrow one only chooses.
+function drawViews() {
+  const strip = document.querySelector('[data-views]');
+  const narrow = screenIs(NARROW);
+  document.querySelector('[data-views-open]').hidden = narrow || view.views === null;
+  if (view.views === null) {
+    strip.replaceChildren();
+    return;
+  }
+  // A narrow screen only chooses: a sheet of views left open closes.
+  if (narrow) {
+    closeSheet('views-sheet');
+  }
+  const mode = narrow ? 'narrow' : 'wide';
+  const { device, first, columns, groups } = layoutNow(mode);
+  const tab = (name, chosen, choose) =>
+    el('button', { type: 'button', class: 'dg-tab', 'aria-pressed': isChosen(mode, device, chosen, first, columns, groups) ? 'true' : 'false', text: name, onclick: choose });
+  strip.replaceChildren(tab('Standard', null, () => chooseView(null)), ...view.views.map((one) => tab(one.name, one.layout, () => chooseView(one))));
+}
+
+// Choosing a view copies it into this device's layout, and the grid is made
+// again with it. Null is Standard, the grid's first layout.
+function chooseView(chosen) {
+  const mode = screenIs(NARROW) ? 'narrow' : 'wide';
+  const { store, device, first, columns, groups } = layoutNow(mode);
+  view.from = chosen?.id ?? null;
+  store.keep(chosenLayout(mode, device, chosen?.layout ?? null, first, columns, groups));
+  const next = grid.queue.then(() => takeDownGrid(false));
+  grid.queue = next.catch(() => false);
+  void drawBrief();
+}
+
+// The words a sheet of views or fields says after its change was refused
+// because someone changed or removed the thing first.
+export const SHEET_WORDS = {
+  changed: 'Someone changed this first, on another device or at the command line. What you typed here was not saved. It is shown as it is now.',
+};
+
+function closeSheet(id) {
+  try {
+    document.getElementById(id).hidePopover();
+  } catch {
+    // It was not open.
+  }
+}
+
+// A sheet whose change is on its way: its buttons that send are off until the
+// answer comes or the request fails. No timer frees them.
+function sheetBusy(sheet, on) {
+  sheet.setAttribute('aria-busy', on ? 'true' : 'false');
+  for (const button of sheet.querySelectorAll('[data-sends]')) {
+    button.disabled = on;
+  }
+}
+
+// Sends one change from a sheet. A change that was made closes the sheet and
+// draws the Brief again with a notice. One refused because someone changed or
+// removed the thing first does the same, saying that nothing typed was saved.
+// Any other answer is said in the sheet, with what was typed kept.
+async function sendFromSheet(id, ask, made) {
+  const sheet = document.getElementById(id);
+  // A view is saved, updated or removed on a wider screen only: once the
+  // screen is narrow, its sheet closes and sends nothing.
+  if (id === 'views-sheet' && screenIs(NARROW)) {
+    closeSheet(id);
+    return;
+  }
+  if (sheet.getAttribute('aria-busy') === 'true') {
+    return;
+  }
+  sheetBusy(sheet, true);
+  const session = drawn.session;
+  const answer = await ask();
+  sheetBusy(sheet, false);
+  if (endedAnswer(answer)) {
+    return;
+  }
+  const words = Object.hasOwn(made, answer.result) ? made[answer.result](answer) : ['changed_since', 'unknown_view', 'unknown_field'].includes(answer.result) ? SHEET_WORDS.changed : null;
+  if (words === null) {
+    const said = sheet.querySelector('[data-sheet-said]');
+    if (said !== null) {
+      say(said, answer);
+    }
+    return;
+  }
+  closeSheet(id);
+  await rerender();
+  if (session === drawn.session) {
+    showNotice(words);
+  }
+}
+
+// What a sheet holds: its title, its parts, the line it says an answer in,
+// and Close. A button that sends is off while the sheet's change is on its way.
+function sheetParts(id, title, ...parts) {
+  return [
+    el('h2', { class: 'sheet-title', text: title }),
+    ...parts,
+    el('p', { class: 'sheet-said', 'data-sheet-said': '', role: 'status', hidden: true }),
+    el('button', { type: 'button', class: 'button', text: 'Close', onclick: () => closeSheet(id) }),
+  ];
+}
+
+function sendButton(sheet, text, onclick, main = false) {
+  return el('button', { type: 'button', class: main ? 'button button-main' : 'button', 'data-sends': '', disabled: sheet.getAttribute('aria-busy') === 'true', text, onclick });
+}
+
+// Saving the device's layout as a view, on a wider screen: as a new view, or
+// over the view it came from or shows, and removing that view. The sheet is
+// drawn when it opens, with the versions shown then.
+function openViews() {
+  const sheet = document.getElementById('views-sheet');
+  if (view.views === null || screenIs(NARROW)) {
+    return;
+  }
+  const { device, first, columns, groups } = layoutNow('wide');
+  const shows = view.views.find((one) => isChosen('wide', device, one.layout, first, columns, groups));
+  const target = shows ?? view.views.find((one) => one.id === view.from);
+  const layout = () => {
+    const now = layoutNow('wide');
+    return JSON.stringify(viewLayout(now.device ?? keptLayout(now.first, now.columns, now.groups)));
+  };
+  const name = el('input', { type: 'text', maxlength: 60, autocomplete: 'off', 'data-view-name': '' });
+  const parts = [
+    el('label', { class: 'sheet-field' }, el('span', { text: 'Name of a new view' }), name),
+    sendButton(sheet, 'Save as a new view', () => {
+      const typed = name.value.trim();
+      if (typed === '') {
+        name.focus();
+        return;
+      }
+      void sendFromSheet('views-sheet', () => change('view_save', { name: typed, layout: layout() }), {
+        saved: (answer) => ((view.from = answer.view.id), `Saved the view "${answer.view.name}".`),
+      });
+    }, true),
+  ];
+  if (target !== undefined) {
+    parts.push(
+      el('p', { class: 'sheet-target', text: `The view "${target.name}"` }),
+      shows === target
+        ? null
+        : sendButton(sheet, `Update "${target.name}" to this layout`, () =>
+            void sendFromSheet('views-sheet', () => change('view_save', { view: target.id, version: target.version, name: target.name, layout: layout() }), {
+              saved: (answer) => ((view.from = answer.view.id), `Updated the view "${answer.view.name}".`),
+            }),
+          ),
+      sendButton(sheet, `Remove "${target.name}"`, () =>
+        void sendFromSheet('views-sheet', () => change('view_remove', { view: target.id, version: target.version }), {
+          removed: () => ((view.from = null), `Removed the view "${target.name}".`),
+        }),
+      ),
+    );
+  }
+  sheet.replaceChildren(...sheetParts('views-sheet', 'Save this layout', ...parts.filter((part) => part !== null)));
+  sheet.showPopover();
+  name.focus();
+}
+
+export const FIELD_TYPE_NAMES = { text: 'Text', number: 'A number', date: 'A date', choice: 'One choice' };
+
+// The person's own fields: Add field, and each field in use with Rename and
+// Remove. A removed field keeps its values. The sheet is drawn when it opens.
+function openFields() {
+  const sheet = document.getElementById('fields-sheet');
+  const name = el('input', { type: 'text', maxlength: 40, autocomplete: 'off', 'data-field-name': '' });
+  const type = el('select', { 'data-field-type': '' }, ...Object.entries(FIELD_TYPE_NAMES).map(([value, text]) => el('option', { value, text })));
+  const choices = el('textarea', { rows: 3, maxlength: 1000, 'data-field-choices': '' });
+  const add = sendButton(sheet, 'Add field', () => {
+    const typed = name.value.trim();
+    if (typed === '') {
+      name.focus();
+      return;
+    }
+    const lines = choices.value.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '').join('\n');
+    const input = type.value === 'choice' ? { name: typed, type: type.value, choices: lines } : { name: typed, type: type.value };
+    void sendFromSheet('fields-sheet', () => change('field_add', input), { added: (answer) => `Added the field "${answer.field.name}".` });
+  }, true);
+  const rows = view.fields.map((field) => {
+    const renamed = el('input', { type: 'text', maxlength: 40, autocomplete: 'off', value: field.name, 'aria-label': `New name for ${field.name}` });
+    return el(
+      'li',
+      { class: 'sheet-row', 'data-field-row': field.id },
+      el('span', { class: 'sheet-row-name', text: `${field.name} · ${FIELD_TYPE_NAMES[field.type] ?? field.type}` }),
+      renamed,
+      sendButton(sheet, 'Rename', () => {
+        const typed = renamed.value.trim();
+        if (typed === '' || typed === field.name) {
+          renamed.focus();
+          return;
+        }
+        void sendFromSheet('fields-sheet', () => change('field_change', { field: field.id, version: field.version, name: typed }), { changed: (answer) => `Renamed the field to "${answer.field.name}".` });
+      }),
+      sendButton(sheet, 'Remove', () =>
+        void sendFromSheet('fields-sheet', () => change('field_change', { field: field.id, version: field.version, archived: true }), {
+          changed: () => `Removed the field "${field.name}". The values it held are kept.`,
+        }),
+      ),
+    );
+  });
+  sheet.replaceChildren(
+    ...sheetParts(
+      'fields-sheet',
+      'Your fields',
+      el('label', { class: 'sheet-field' }, el('span', { text: 'Name' }), name),
+      el('label', { class: 'sheet-field' }, el('span', { text: 'It holds' }), type),
+      el('label', { class: 'sheet-field' }, el('span', { text: 'Choices, one to a line, for one choice' }), choices),
+      add,
+      rows.length === 0 ? el('p', { class: 'muted', text: 'No field of your own yet.' }) : el('ul', { class: 'sheet-rows' }, ...rows),
+    ),
+  );
+  sheet.showPopover();
+  name.focus();
+}
+
 // `token` is the number of the draw this belongs to, as for a matter: an
 // answer that comes back after a newer draw began is let go.
 async function renderBrief(token) {
   const state = document.querySelector('[data-brief-state]');
   const retry = document.querySelector('[data-retry]');
-  const answer = await call('brief_list', view.waiting ? { show: 'waiting' } : {});
+  const [answer, listed] = await Promise.all([call('brief_list', view.waiting ? { show: 'waiting' } : {}), call('view_list')]);
   if (!latest(token)) {
     return;
   }
@@ -1136,13 +1491,15 @@ async function renderBrief(token) {
     return;
   }
   view.lanes = answer.lanes;
+  view.fields = Array.isArray(answer.fields) ? answer.fields : [];
+  view.views = listed.result === 'listed' ? listed.views : null;
   document.querySelector('[data-nav-count="brief"]').textContent = String(answer.counts.brief);
   document.querySelector('[data-nav-count="waiting"]').textContent = String(answer.counts.waiting);
   await renderFreshness(token);
   if (!latest(token)) {
     return;
   }
-  view.brief = briefRows(answer, { now: new Date(), labels: view.labels });
+  view.brief = briefRows(answer, { now: new Date(), labels: view.labels, fields: view.fields, values: answer.values ?? {} });
   view.matters = new Map(answer.groups.flatMap((group) => group.matters).map((matter) => [matter.id, matter]));
   await drawBrief();
 }
@@ -1172,6 +1529,7 @@ async function drawBrief() {
     state.textContent = 'No matter here holds those words.';
   }
   state.hidden = showing !== 0;
+  drawViews();
   if (showing === 0) {
     return;
   }
@@ -1441,7 +1799,15 @@ async function renderMatter(id, params, box, state, token) {
   // the matter changed first, the page is shown as it is now with what was
   // typed still in its control.
   async function save(field, value, sent) {
-    const answer = await change('matter_edit', { matter: matter.id, version: matter.version, [field]: value });
+    return saved(draftKey(field), sent, await change('matter_edit', { matter: matter.id, version: matter.version, [field]: value }));
+  }
+
+  // A value of one of the person's fields, on the same rule as a field of the matter's own.
+  async function saveValue(field, value, sent) {
+    return saved(draftKey(fieldKey(field)), sent, await change('matter_field_set', { matter: matter.id, version: matter.version, field: field.id, value }));
+  }
+
+  async function saved(key, sent, answer) {
     sent.draft.saving = false;
     if (endedAnswer(answer)) {
       return;
@@ -1453,7 +1819,7 @@ async function renderMatter(id, params, box, state, token) {
     } else if (answer.result !== 'changed' && answer.result !== 'already_so') {
       showAnswer(answer);
     } else {
-      settleDraft(view.drafts, draftKey(field), sent, answer.result, answer.matter.version);
+      settleDraft(view.drafts, key, sent, answer.result, answer.matter.version);
       if (answer.result === 'changed') {
         rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
       }
@@ -1554,6 +1920,20 @@ async function renderMatter(id, params, box, state, token) {
     },
     save: (value, sent) => save('notes', value.trim(), sent),
   });
+
+  // The person's own fields, one row each, edited in place like the others.
+  const values = got.values !== null && typeof got.values === 'object' ? got.values : {};
+  const own = (Array.isArray(got.fields) ? got.fields : []).map((field) =>
+    editable({
+      label: field.name,
+      key: draftKey(fieldKey(field)),
+      version: matter.version,
+      shown: fieldWords(field, values[field.id] ?? ''),
+      empty: 'Not set',
+      control: () => fieldControl(field, values[field.id] ?? ''),
+      save: (value, sent) => saveValue(field, value.trim(), sent),
+    }),
+  );
 
   const whoList = el(
     'ul',
@@ -1661,7 +2041,7 @@ async function renderMatter(id, params, box, state, token) {
     later === undefined ? null : el('p', { class: 'later muted', text: later }),
     stateRow,
     el('section', { class: 'part', 'aria-labelledby': 'summary' }, el('h2', { id: 'summary', text: 'Summary' }), el('p', { text: matter.summary || 'No summary yet.' }), matter.latest_update === '' ? null : el('p', { class: 'latest' }, el('span', { class: 'field-label', text: 'Latest ' }), el('span', { text: matter.latest_update }))),
-    el('section', { class: 'part fields', 'aria-label': 'Details' }, kind, lane, due, notes),
+    el('section', { class: 'part fields', 'aria-label': 'Details' }, kind, lane, due, notes, ...own),
     el('section', { class: 'part', 'aria-labelledby': 'with' }, el('h2', { id: 'with', text: 'With' }), people.length === 0 ? el('p', { class: 'muted', text: 'No one is on this matter yet.' }) : whoList),
     el('section', { class: 'part', id: 'messages', 'aria-labelledby': 'messages-title' }, el('h2', { id: 'messages-title', text: 'Messages' }), got.messages.length === 0 ? el('p', { class: 'muted', text: 'No messages are behind this matter now.' }) : messages),
     el('section', { class: 'part', 'aria-labelledby': 'history-title' }, el('h2', { id: 'history-title', text: 'History' }), history),
@@ -1672,6 +2052,21 @@ async function renderMatter(id, params, box, state, token) {
   if (params.get('at') === 'messages') {
     document.getElementById('messages').scrollIntoView();
   }
+}
+
+// The control for a value of one of the person's fields: words, a number, a
+// date, or one of its choices, with Not set to clear it.
+function fieldControl(field, value) {
+  if (field.type === 'choice') {
+    return el('select', {}, el('option', { value: '', selected: value === '', text: 'Not set' }), ...field.choices.map((choice) => el('option', { value: choice.id, selected: choice.id === value, text: choice.name })));
+  }
+  if (field.type === 'number') {
+    return el('input', { type: 'number', step: 'any', value });
+  }
+  if (field.type === 'date') {
+    return el('input', { type: 'date', value });
+  }
+  return el('input', { type: 'text', maxlength: 200, value });
 }
 
 // What a message offers to open its original. A message its source said it no
@@ -2367,6 +2762,8 @@ if (typeof document !== 'undefined') {
     void submitConnect(connectForm);
   });
   document.querySelector('[data-retry]').addEventListener('click', () => void rerender());
+  document.querySelector('[data-views-open]').addEventListener('click', () => openViews());
+  document.querySelector('[data-fields-open]').addEventListener('click', () => openFields());
   document.querySelector('[data-filter]').addEventListener('input', (event) => {
     view.filter = event.target.value;
     void drawBrief();
@@ -2415,7 +2812,11 @@ if (typeof document !== 'undefined') {
   // layout; crossing the wide line moves an open matter beside the grid or
   // onto its own page.
   if (typeof window.matchMedia === 'function') {
-    window.matchMedia(NARROW).addEventListener('change', () => void drawBrief());
+    // A sheet of views open when the screen goes narrow closes, sending nothing.
+    window.matchMedia(NARROW).addEventListener('change', () => {
+      closeSheet('views-sheet');
+      void drawBrief();
+    });
     window.matchMedia(WIDE).addEventListener('change', () => void rerender());
   }
   let shownBefore = readRoute();

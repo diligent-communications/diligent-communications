@@ -143,7 +143,7 @@ test('view names are one each among the views not removed, the case of A to Z as
   assert.equal((await save({ name: 'In its place' })).result, 'saved');
   // Removed views count toward the 100 made in all.
   const [{ n } = { n: 0 }] = (await rows('SELECT COUNT(*) AS n FROM brief_views')) as { n: number }[];
-  const database = await it.install.database();
+  const database = (await it.install.database()) as unknown as D1Database;
   const fill = Array.from({ length: VIEW_LIMITS.all - n }, (_, index) =>
     database.prepare("INSERT INTO brief_views (id, version, name, layout, made_at, removed_at) VALUES (?, 2, ?, '{}', ?, ?)").bind(`f${String(index).padStart(15, '0')}`, `Gone ${index}`, new Date().toISOString(), new Date().toISOString()),
   );

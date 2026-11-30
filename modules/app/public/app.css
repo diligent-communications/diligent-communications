@@ -688,6 +688,88 @@ form.setup-again input {
   font: inherit;
 }
 
+/* The sheets for saving a view and for the person's own fields: the same
+   sheet, holding a short form. */
+.sheet-form {
+  display: none;
+  flex-direction: column;
+  gap: var(--base-size-8);
+  max-height: 85vh;
+  overflow: auto;
+  padding: var(--base-size-8) var(--base-size-16) calc(var(--base-size-16) + env(safe-area-inset-bottom));
+}
+
+.sheet-form:popover-open {
+  display: flex;
+}
+
+.sheet-form .sheet-title {
+  margin: var(--base-size-8) 0 0;
+  color: var(--fgColor-default);
+  font-size: var(--base-text-size-md);
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.sheet-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--base-size-4);
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-sm);
+}
+
+.sheet-field input,
+.sheet-field select,
+.sheet-field textarea,
+.sheet-row input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--base-size-44);
+  padding: var(--base-size-6) var(--base-size-12);
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-medium);
+  background: var(--bgColor-default);
+  color: var(--fgColor-default);
+  font: inherit;
+}
+
+.sheet-target {
+  margin: var(--base-size-8) 0 0;
+  padding-top: var(--base-size-8);
+  border-top: var(--borderWidth-thin) solid var(--borderColor-muted);
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-sm);
+}
+
+.sheet-said {
+  margin: 0;
+  color: var(--fgColor-danger);
+  font-size: var(--base-text-size-sm);
+}
+
+.sheet-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--base-size-8);
+  margin: var(--base-size-8) 0 0;
+  padding: var(--base-size-8) 0 0;
+  border-top: var(--borderWidth-thin) solid var(--borderColor-muted);
+  list-style: none;
+}
+
+.sheet-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: var(--base-size-4) var(--base-size-8);
+}
+
+.sheet-row-name {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+  font-size: var(--base-text-size-sm);
+}
+
 /* A short notice at the foot of the screen, with Undo when there is one. */
 
 .notice {
@@ -1130,6 +1212,29 @@ main > section:not(.brief) {
   margin: var(--base-size-16) 0 var(--base-size-4);
 }
 
+/* The saved views, as the grid component's own tabs, with Save view and
+   Add field beside them, on a row of their own above the filter. */
+.views-bar {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--base-size-8);
+  min-width: 0;
+}
+
+.views-bar .view-strip {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.view-strip .dg-tab {
+  box-sizing: border-box;
+  min-width: var(--base-size-44);
+  min-height: var(--base-size-44);
+  overflow-wrap: anywhere;
+}
+
 /* The filter, its count, and the grid's own controls, on one row. */
 .brief-tools {
   display: flex;
@@ -1249,6 +1354,7 @@ main > section:not(.brief) {
     min-height: 0;
   }
 
+  .view-strip .dg-tab,
   [data-grid-toolbar] .dg-toolbar select,
   [data-grid-toolbar] .dg-mini,
   [data-grid-toolbar] .dg-tab,

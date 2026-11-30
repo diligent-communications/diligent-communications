@@ -32,7 +32,7 @@ const script = pathToFileURL(path.join(publicFolder, 'app.js'));
 let it: BriefInstall;
 let html: string;
 let limit: number;
-let screenScript: { GRID_START_LIMIT: number; waitWords(since: string, now: Date): string; SOURCE_WORDS: Record<string, string>; WAITING_LINE: string };
+let screenScript: { GRID_START_LIMIT: number; waitWords(since: string, now: Date): string; SOURCE_WORDS: Record<string, string>; WAITING_LINE: string; SHEET_WORDS: Record<string, string> };
 
 before(async () => {
   it = await startBriefInstall();
@@ -1803,4 +1803,269 @@ test('signing out takes everything of the session off the screen: the counts, th
     await page.idle();
     nothingShown('once sent to sign in');
   });
+});
+
+// ---------------------------------------------------------------------------
+// Saved views and the person's own fields, on the running screen. Each test
+// has an install of its own, as its views and fields are the install's.
+
+type ViewOnScreen = { id: string; version: number; name: string; layout: { columns: { key: string }[]; sort: { key: string; dir: string }[]; group: string } };
+type FieldOnScreen = { id: string; version: number; name: string };
+
+const tabsOf = (page: StandInPage): string[] => page.document.querySelectorAll('[data-views] .dg-tab').map((tab) => `${tab.textContent}:${tab.getAttribute('aria-pressed')}`);
+const buttonIn = (box: PageNode, text: string): PageNode => {
+  const found = box.querySelectorAll('button').find((button) => button.textContent === text);
+  assert.ok(found, `a button "${text}"`);
+  return found;
+};
+
+// A grid that keeps the options of each grid made, so a test can hand over
+// a layout as the component's own does when the person tweaks it.
+function keepingGrid(): ReturnType<typeof stubGrid> & { options: GridOptions[] } {
+  const options: GridOptions[] = [];
+  const grid = stubGrid({ ...WORKS, seen: (_rows, given) => void (options.at(-1) === given ? undefined : options.push(given)) });
+  return Object.assign(grid, { options });
+}
+
+test("choosing a saved view copies it into this device's layout and makes the grid again with it; a tweak stays on the device, and on a phone a view brings its sort and grouping only, with nothing to save", async () => {
+  const own = await startBriefInstall();
+  try {
+    const stage = (await own.atCommandLine.call('field_add', { name: 'Stage', type: 'choice', choices: 'Quote\nBooked' })).field as FieldOnScreen;
+    const layout = { columns: [{ key: 'matter', width: 300, pin: 'left' }, { key: `f-${stage.id}`, width: 100 }, { key: 'wait', width: 80 }], sort: [{ key: 'wait', dir: 'desc' }], group: `f-${stage.id}` };
+    const view = (await own.atCommandLine.call('view_save', { name: 'By stage', layout: JSON.stringify(layout) })).view as ViewOnScreen;
+    const local = recordingStorage();
+    const grid = keepingGrid();
+    await withPage('#/', { wide: true, grid, on: own, window: { localStorage: local.storage } }, async (page) => {
+      await page.until(() => tabsOf(page).length === 2, 'the saved views');
+      assert.deepEqual(tabsOf(page), ['Standard:true', 'By stage:false']);
+      assert.equal(q(page, '[data-views-open]').hidden, false, 'a wider screen can save');
+      const [made, rendered] = [grid.made.created, grid.made.rendered];
+      await buttonIn(q(page, '[data-views]'), 'By stage').fire('click');
+      await page.until(() => grid.made.created === made + 1 && grid.made.rendered === rendered + 1 && tabsOf(page)[1] === 'By stage:true', 'the grid made again and drawn, with the view chosen');
+      assert.deepEqual(JSON.parse(local.kept.get('diligent-brief-layout-wide')!), { ...layout, filters: [] });
+      assert.deepEqual(grid.options.at(-1)!.savedLayout.load(), { ...layout, filters: [] }, 'the grid draws the device\'s layout, which is now the view\'s');
+      // A tweak afterwards is this device's alone, and the tab is no longer chosen.
+      grid.options.at(-1)!.savedLayout.save({ ...layout, sort: [{ key: 'matter', dir: 'asc' }] });
+      await page.until(() => tabsOf(page)[1] === 'By stage:false', 'the tab no longer chosen');
+      assert.deepEqual(((await own.atCommandLine.call('view_list')).views as ViewOnScreen[])[0]!.layout, layout, 'the view itself is as it was saved');
+      // Standard is the grid's first layout again.
+      const before = grid.made.rendered;
+      await buttonIn(q(page, '[data-views]'), 'Standard').fire('click');
+      await page.until(() => tabsOf(page)[0] === 'Standard:true' && grid.made.rendered > before, 'Standard chosen, and the grid drawn again');
+    });
+    const phoneGrid = keepingGrid();
+    await withPage('#/', { wide: false, grid: phoneGrid, on: own, window: { localStorage: local.storage } }, async (page) => {
+      await page.until(() => tabsOf(page).length === 2 && phoneGrid.made.rendered === 1, 'the saved views on a phone');
+      assert.equal(q(page, '[data-views-open]').hidden, true, 'a phone only chooses');
+      await buttonIn(q(page, '[data-views]'), 'By stage').fire('click');
+      await page.until(() => tabsOf(page)[1] === 'By stage:true' && phoneGrid.made.rendered === 2, 'the view chosen on a phone, and the grid drawn again');
+      const phone = JSON.parse(local.kept.get('diligent-brief-layout-narrow')!) as typeof layout;
+      assert.deepEqual(phone.columns.map((column) => column.key), ['matter', 'next'], 'the phone keeps its two-line rows');
+      assert.deepEqual([phone.sort, phone.group], [layout.sort, layout.group]);
+    });
+    // No ID or name of a view is in the browser's storage.
+    for (const write of local.writes) {
+      assert.match(write.key, /^diligent-brief-layout-(wide|narrow)$/);
+      assert.equal(write.value?.includes(view.id) ?? false, false);
+      assert.equal(write.value?.includes('By stage') ?? false, false);
+    }
+  } finally {
+    await own.close();
+  }
+});
+
+test('the views sheet saves the layout as a new view, and updates or removes the one chosen; a refusal is said in it; a change made elsewhere first closes it, saying nothing typed was saved; it sends one change at a time', async () => {
+  const own = await startBriefInstall();
+  try {
+    const local = recordingStorage();
+    const listed = async (): Promise<ViewOnScreen[]> => (await own.atCommandLine.call('view_list')).views as ViewOnScreen[];
+    await withPage('#/', { wide: true, grid: keepingGrid(), on: own, window: { localStorage: local.storage } }, async (page) => {
+      const sheet = q(page, '[id="views-sheet"]');
+      const notice = q(page, '[data-notice-text]');
+      await page.until(() => tabsOf(page).length === 1, 'the strip');
+      await q(page, '[data-views-open]').fire('click');
+      assert.equal(sheet.popoverOpen, true);
+      q(page, '[data-view-name]').value = 'Mine';
+      await buttonIn(sheet, 'Save as a new view').fire('click');
+      await page.until(() => notice.textContent === 'Saved the view "Mine".', 'the notice');
+      assert.equal(sheet.popoverOpen, false);
+      const [mine] = await listed();
+      assert.equal(mine!.name, 'Mine');
+      await page.until(() => tabsOf(page).includes('Mine:true'), 'the new view chosen, as the device shows it');
+
+      // A refusal is said in the sheet, and what was typed is kept.
+      await q(page, '[data-views-open]').fire('click');
+      q(page, '[data-view-name]').value = 'MINE';
+      await buttonIn(sheet, 'Save as a new view').fire('click');
+      await page.until(() => sheet.querySelector('[data-sheet-said]')!.textContent.includes('Another saved view') || sheet.querySelector('[data-sheet-said]')!.textContent.includes('already called'), 'the refusal in the sheet');
+      assert.equal(sheet.popoverOpen, true);
+      assert.equal(q(page, '[data-view-name]').value, 'MINE');
+
+      // Changed at the command line first: the sheet closes, saying nothing was saved.
+      assert.equal((await own.atCommandLine.call('view_save', { view: mine!.id, version: 1, name: 'Mine', layout: JSON.stringify({ columns: [], sort: [], group: 'lane' }) })).result, 'saved');
+      await buttonIn(sheet, 'Remove "Mine"').fire('click');
+      await page.until(() => notice.textContent === screenScript.SHEET_WORDS.changed, 'the notice that nothing was saved');
+      assert.equal(sheet.popoverOpen, false);
+      assert.equal((await listed()).length, 1, 'the view is still there');
+
+      // One change at a time: a second press while one is on its way sends nothing.
+      await page.until(() => tabsOf(page).includes('Mine:false'), 'the view as it is now');
+      await q(page, '[data-views-open]').fire('click');
+      const held = page.hold('view_save');
+      const update = buttonIn(sheet, 'Update "Mine" to this layout');
+      const pressed = update.fire('click');
+      await held.reached;
+      assert.equal((update as PageNode & { disabled?: boolean }).disabled, true, 'busy while on its way');
+      const sent = page.sent();
+      await update.fire('click');
+      await buttonIn(sheet, 'Remove "Mine"').fire('click');
+      assert.equal(page.sent(), sent, 'nothing more was sent');
+      held.release();
+      await pressed;
+      await page.until(() => notice.textContent === 'Updated the view "Mine".', 'the update');
+      await q(page, '[data-views-open]').fire('click');
+      await buttonIn(sheet, 'Remove "Mine"').fire('click');
+      await page.until(() => notice.textContent === 'Removed the view "Mine".', 'the removal');
+      assert.deepEqual(await listed(), []);
+    });
+  } finally {
+    await own.close();
+  }
+});
+
+test('a views sheet open when the screen goes narrow closes, and sends nothing', async () => {
+  const own = await startBriefInstall();
+  try {
+    const screenNow = { wide: true, on: own, grid: keepingGrid(), window: { localStorage: recordingStorage().storage } };
+    await withPage('#/', screenNow, async (page) => {
+      const sheet = q(page, '[id="views-sheet"]');
+      await page.until(() => tabsOf(page).length === 1, 'the strip');
+      await q(page, '[data-views-open]').fire('click');
+      q(page, '[data-view-name]').value = 'Typed wide';
+      const save = buttonIn(sheet, 'Save as a new view');
+      screenNow.wide = false;
+      page.go('#/?narrow=1');
+      await page.until(() => !sheet.popoverOpen, 'the sheet closed');
+      assert.equal(q(page, '[data-views-open]').hidden, true);
+      await save.fire('click');
+      await page.idle();
+      assert.deepEqual((await own.atCommandLine.call('view_list')).views, [], 'nothing was saved');
+    });
+  } finally {
+    await own.close();
+  }
+});
+
+test("the person's fields: Add field gives the grid a column titled with the name as words, Rename renames it, and Remove takes the column away while its values are kept", async () => {
+  const own = await startBriefInstall();
+  try {
+    const grid = keepingGrid();
+    const titles = (): string[] => grid.options.at(-1)!.columns.map((column) => (column as { title?: string }).title ?? '');
+    const markup = '<img src=x onerror=MARK>';
+    await withPage(`#/matter/${own.brief.matters.water}`, { wide: true, grid, on: own }, async (page) => {
+      const sheet = q(page, '[id="fields-sheet"]');
+      const notice = q(page, '[data-notice-text]');
+      await page.until(() => q(page, '[data-panel-matter]').getAttribute('data-shows') === own.brief.matters.water, 'the matter beside the grid');
+      await q(page, '[data-fields-open]').fire('click');
+      assert.equal(sheet.popoverOpen, true);
+      q(page, '[data-field-name]').value = markup;
+      await buttonIn(sheet, 'Add field').fire('click');
+      await page.until(() => notice.textContent === `Added the field "${markup}".`, 'the notice');
+      await page.until(() => titles().includes(markup), 'the column');
+      const panel = q(page, '[data-panel-matter]');
+      await page.until(() => panel.querySelectorAll('.field-label').some((label) => label.textContent === markup), 'the field on the matter');
+      // The name is words everywhere: no node was made from it.
+      assert.equal(page.document.querySelectorAll('img').length, 0);
+      const [field] = (await own.atCommandLine.call('field_list')).fields as FieldOnScreen[];
+      assert.equal((await own.atCommandLine.call('matter_field_set', { matter: own.brief.matters.water, version: ((await own.atCommandLine.call('matter_get', { matter: own.brief.matters.water })).matter as Matter).version, field: field!.id, value: 'Kept' })).result, 'changed');
+
+      await q(page, '[data-fields-open]').fire('click');
+      const row = sheet.querySelector(`[data-field-row="${field!.id}"]`)!;
+      row.querySelector('input')!.value = 'Gate code';
+      await buttonIn(row, 'Rename').fire('click');
+      await page.until(() => notice.textContent === 'Renamed the field to "Gate code".', 'the rename');
+      await page.until(() => titles().includes('Gate code'), 'the column renamed');
+
+      await q(page, '[data-fields-open]').fire('click');
+      await buttonIn(sheet.querySelector(`[data-field-row="${field!.id}"]`)!, 'Remove').fire('click');
+      await page.until(() => notice.textContent === 'Removed the field "Gate code". The values it held are kept.', 'the removal');
+      await page.until(() => !titles().includes('Gate code'), 'the column gone');
+      const all = (await own.atCommandLine.call('field_list')).fields as (FieldOnScreen & { archived: boolean })[];
+      assert.equal(all[0]!.archived, true);
+      assert.deepEqual((await own.atCommandLine.call('field_change', { field: field!.id, version: all[0]!.version, archived: false })).result, 'changed');
+      assert.equal(((await own.atCommandLine.call('matter_get', { matter: own.brief.matters.water })).values as Record<string, string>)[field!.id], 'Kept');
+    });
+  } finally {
+    await own.close();
+  }
+});
+
+test("a field's value is edited on the matter beside the grid and on its own page, under the draft and version rule of the matter's own fields", async () => {
+  const own = await startBriefInstall();
+  try {
+    const budget = (await own.atCommandLine.call('field_add', { name: 'Budget', type: 'number' })).field as FieldOnScreen;
+    const id = own.brief.matters.water!;
+    const valuesNow = async (): Promise<Record<string, string>> => (await own.atCommandLine.call('matter_get', { matter: id })).values as Record<string, string>;
+    const editBudget = async (box: PageNode, value: string): Promise<PageNode> => {
+      await box.querySelector('button[aria-label="Edit budget"]')!.fire('click');
+      const control = box.querySelector('.field-edit [aria-label="Budget"]')!;
+      control.value = value;
+      await control.fire('input');
+      return control;
+    };
+    await withPage(`#/matter/${id}`, { wide: true, grid: keepingGrid(), on: own }, async (page) => {
+      const panel = q(page, '[data-panel-matter]');
+      await page.until(() => panel.getAttribute('data-shows') === id, 'the matter beside the grid');
+      await editBudget(panel, '1200');
+      await panel.querySelector('.field-edit')!.fire('submit');
+      await page.until(() => panel.querySelectorAll('.field-value').some((value) => value.textContent === '1200'), 'the value shown');
+      assert.equal((await valuesNow())[budget.id], '1200');
+
+      // Typed, then the matter changes elsewhere before the save is sent: the
+      // save is refused, nothing is written over, and the typing is kept and
+      // says the matter changed.
+      await editBudget(panel, '1300');
+      const version = ((await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter).version;
+      assert.equal((await own.atCommandLine.call('matter_edit', { matter: id, version, title: 'Water bill, changed elsewhere' })).result, 'changed');
+      await panel.querySelector('.field-edit')!.fire('submit');
+      await page.until(() => q(page, '[data-notice-text]').textContent === 'Someone changed this matter first. What you typed is kept.', 'the notice');
+      assert.equal((await valuesNow())[budget.id], '1200', 'nothing written over');
+      await page.until(() => noteOf(panel) !== null && panel.querySelector('.field-edit [aria-label="Budget"]')?.value === '1300', 'the typing kept, with the note');
+    });
+    await withPage(`#/matter/${id}`, { wide: false, grid: keepingGrid(), on: own }, async (page) => {
+      const box = q(page, '[data-matter]');
+      await page.until(() => box.getAttribute('data-shows') === id, 'the matter on its own page');
+      await editBudget(box, '-3.25');
+      await box.querySelector('.field-edit')!.fire('submit');
+      await page.until(() => box.querySelectorAll('.field-value').some((value) => value.textContent === '-3.25'), 'the value on the page');
+      assert.equal((await valuesNow())[budget.id], '-3.25');
+    });
+  } finally {
+    await own.close();
+  }
+});
+
+test('signing out closes the views and fields sheets, and lets go of what was typed in them and of the saved views', async () => {
+  const own = await startBriefInstall();
+  try {
+    assert.equal((await own.atCommandLine.call('view_save', { name: 'Kept views', layout: JSON.stringify({ columns: [], sort: [], group: '' }) })).result, 'saved');
+    await withPage('#/', { wide: true, grid: keepingGrid(), on: own, window: { localStorage: recordingStorage().storage } }, async (page) => {
+      await page.until(() => tabsOf(page).length === 2, 'the strip');
+      await q(page, '[data-fields-open]').fire('click');
+      q(page, '[data-field-name]').value = 'MARK-typed';
+      await q(page, '[data-views-open]').fire('click');
+      const form = q(page, 'form[data-operation="sign_out"]');
+      await form.fire('submit');
+      await page.until(() => form.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out answered');
+      for (const id of ['[id="views-sheet"]', '[id="fields-sheet"]']) {
+        assert.equal(q(page, id).popoverOpen, false, id);
+        assert.equal(q(page, id).children.length, 0, id);
+      }
+      assert.deepEqual(tabsOf(page), []);
+      assert.equal(page.document.textContent.includes('MARK-typed'), false);
+      assert.equal(page.document.textContent.includes('Kept views'), false);
+    });
+  } finally {
+    await own.close();
+  }
 });

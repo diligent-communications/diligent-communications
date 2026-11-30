@@ -702,7 +702,7 @@ test('a save that was made lets a draft go only when nothing more was typed whil
   // hands that over.
   const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
   const save = source.slice(source.indexOf('async function save(field, value, sent)'), source.indexOf('async function setState('));
-  assert.ok(save.includes('settleDraft(view.drafts, draftKey(field), sent, answer.result, answer.matter.version);'));
+  assert.ok(save.includes('settleDraft(view.drafts, key, sent, answer.result, answer.matter.version);'));
   assert.equal(save.includes('view.drafts.delete'), false);
   assert.equal(Array.from(source.matchAll(/save: \(value, sent\) => save\('(title|kind|lane|due|notes)', [^)]*\)?, sent\),/g)).length, 5);
   const editable = source.slice(source.indexOf('function editable('), source.indexOf('async function renderMatter('));
