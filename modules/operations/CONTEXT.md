@@ -38,7 +38,7 @@ It never contains the work itself. The work of an operation belongs to the part 
 
 ### Process
 
-The operations list is `src/list.ts`. Each part describes its own operations, and the list joins them. It holds [access](../access/CONTEXT.md)'s seven, [store](../store/CONTEXT.md)'s three, [brief](../brief/CONTEXT.md)'s six, [links](../links/CONTEXT.md)' two, [people](../people/CONTEXT.md)'s one, [sorting](../sorting/CONTEXT.md)'s nine and [connections](../connections/CONTEXT.md)' four. The screen's forms, the commands and the agent tools are all made from it.
+The operations list is `src/list.ts`. Each part describes its own operations, and the list joins them. It holds [access](../access/CONTEXT.md)'s seven, [store](../store/CONTEXT.md)'s three, [brief](../brief/CONTEXT.md)'s thirteen, [links](../links/CONTEXT.md)' two, [people](../people/CONTEXT.md)'s one, [sorting](../sorting/CONTEXT.md)'s nine and [connections](../connections/CONTEXT.md)' four. The screen's forms, the commands and the agent tools are all made from it.
 
 `run` takes the caller, an operation's name and an input, and returns one answer. In order:
 

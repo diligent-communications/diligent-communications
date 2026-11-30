@@ -117,6 +117,9 @@ test('every operation is offered as a tool on the agent connection, in either fo
     'agent_list',
     'agent_set',
     'brief_list',
+    'field_add',
+    'field_change',
+    'field_list',
     'held_list',
     'held_release',
     'link_accept_person',
@@ -124,6 +127,7 @@ test('every operation is offered as a tool on the agent connection, in either fo
     'link_remove_person',
     'mail_check',
     'matter_edit',
+    'matter_field_set',
     'matter_get',
     'matter_search',
     'matter_set_state',
@@ -141,6 +145,9 @@ test('every operation is offered as a tool on the agent connection, in either fo
     'sort_status',
     'sort_stop',
     'source_open',
+    'view_list',
+    'view_remove',
+    'view_save',
     'whoami',
   ]);
 });

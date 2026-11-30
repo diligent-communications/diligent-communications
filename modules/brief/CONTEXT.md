@@ -1,8 +1,8 @@
 ---
 build_step: 1
 status: draft
-consumes: ["../links/CONTEXT.md", "../people/CONTEXT.md", "../sources/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#history-line", "../../contracts/CONTEXT.md#matter", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["The Brief, a matter and a search", "A matter's changes: edit in place and its state", "A message moved to another matter", "What a sort writes on a matter"]
+consumes: ["../links/CONTEXT.md", "../people/CONTEXT.md", "../sources/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#field", "../../contracts/CONTEXT.md#history-line", "../../contracts/CONTEXT.md#matter", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#view", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
+produces: ["The Brief, a matter and a search", "A matter's changes: edit in place and its state", "A message moved to another matter", "What a sort writes on a matter", "Saved views", "The person's own fields and their values"]
 ---
 # brief — The matters
 
@@ -10,7 +10,7 @@ One job: the matters on the Brief.
 
 ## What it owns
 
-Each matter's fields, state and dated history, and how the Brief is grouped and filtered.
+Each matter's fields, state and dated history, how the Brief is grouped and filtered, the person's saved views of it, and the person's own fields on matters with their values.
 
 ## What it never does
 
@@ -20,12 +20,14 @@ It never reads mail, and it never sends. It reads no other part's tables: what a
 
 ### Inputs
 
-- Working: `src/brief.ts`, `src/operations.ts`
+- Working: `src/brief.ts`, `src/operations.ts`, `src/views.ts`
 - Reference: [links](../links/CONTEXT.md)
 - Reference: [people](../people/CONTEXT.md)
 - Reference: [sources](../sources/CONTEXT.md)
 - Reference: [store](../store/CONTEXT.md)
 - Reference: [Brief line](../../contracts/CONTEXT.md#brief-line)
+- Reference: [Field](../../contracts/CONTEXT.md#field)
+- Reference: [View](../../contracts/CONTEXT.md#view)
 - Reference: [Matter](../../contracts/CONTEXT.md#matter)
 - Reference: [History line](../../contracts/CONTEXT.md#history-line)
 - Reference: [Operation](../../contracts/CONTEXT.md#operation)
@@ -38,8 +40,8 @@ Operations, from the [operations table](../../map/target.md#operations):
 
 | Operation | Input | Level | Named results |
 | --- | --- | --- | --- |
-| `brief_list` | `show` (`brief` or `waiting`, `brief` unless given), `lane` | Read | `brief` with `groups`, `lines`, `lanes` and `counts` |
-| `matter_get` | `matter` | Read | `matter` with `matter`, `messages`, `people` and `history`; `unknown_matter` |
+| `brief_list` | `show` (`brief` or `waiting`, `brief` unless given), `lane` | Read | `brief` with `groups`, `lines`, `fields`, `values`, `lanes` and `counts` |
+| `matter_get` | `matter` | Read | `matter` with `matter`, `messages`, `people`, `history`, `fields` and `values`; `unknown_matter` |
 | `matter_search` | `words`, 1 to 200 characters | Read | `found` with `matters` |
 | `matter_edit` | `request_id`, `matter`, `version`, and any of `title`, `notes` (many-lined), `due`, `kind`, `lane` | You | `changed` with `matter`; `already_so`; `unknown_matter` |
 | `matter_set_state` | `request_id`, `matter`, `to` (`open`, `waiting`, `snoozed`, `done` or `dismissed`), `until` | You | `changed` with `matter`; `already_so`; `unknown_matter` |
@@ -56,6 +58,29 @@ Operations, from the [operations table](../../map/target.md#operations):
 9. **Moving a message.** `link_move_message`'s work is here, because only brief knows whether the matter a message goes to exists, and links reads no other part. A link that is not a message link answers `unknown_link`; one already moved or removed answers `changed_since`; a matter that does not exist answers `unknown_matter`; the matter the message is already on answers `same_matter`. Otherwise links' `moveWrites` marks the old link removed and adds the new one, and nothing is deleted.
 10. **Two changes at once.** Each change rests on what its work read: the matter at a version, or a link in a state. Its writes begin with [store](../store/CONTEXT.md)'s `stillTrue` on exactly that, so if another change landed first the whole landing clashes and nothing is written. The [door](../operations/CONTEXT.md) then runs the work once more, and the answer is about how things are now: `changed_since` for an edit on the old version, `already_so` for a state already set, `changed_since` for a link already moved. A move also rests on the matter it goes to still being there.
 11. **Who.** The [door](../operations/CONTEXT.md) records the changes and refused changes, as its contract says. What a line names depends on what this part's work found. When `matter_edit` or `matter_set_state` found the matter, every answer it gives is recorded on `matter:<id>`, `invalid_input` and `changed_since` included; their `unknown_matter` names no matter. When `link_move_message` found the message link, every answer it gives is recorded on the matter the message was on, `unknown_matter` for a target that does not exist included; its `unknown_link` names no matter. A refusal the door makes before the work runs, such as `not_allowed` or `invalid_input` for an input the operation does not take, names no matter. The history line names the caller as [who did it](../../contracts/CONTEXT.md#who-did-it). An agent is answered `not_allowed` on the three changes here, which are the person's. What a sort writes is recorded by [sorting](../sorting/CONTEXT.md)'s `sort_record`, and its history lines name the caller of that record.
+
+### Saved views and the person's own fields
+
+Operations, from the [operations table](../../map/target.md#operations). Every change here is the person's: an agent at either level is answered `not_allowed`, and the [door](../operations/CONTEXT.md) records it.
+
+| Operation | Input | Level | Named results |
+| --- | --- | --- | --- |
+| `view_list` | none | Read | `listed` with `views` |
+| `view_save` | `request_id`, `name`, `layout` (JSON text), and `view` with `version` to change one | You | `saved` with `view`; `already_so` with `view`; `name_taken`; `too_many`; `unknown_view` |
+| `view_remove` | `request_id`, `view`, `version` | You | `removed`; `unknown_view` |
+| `field_list` | none | Read | `listed` with `fields`, removed ones included |
+| `field_add` | `request_id`, `name`, `type`, and `choices`, one to a line, for a choice | You | `added` with `field`; `name_taken`; `too_many` |
+| `field_change` | `request_id`, `field`, `version`, and any of `name`, `choices`, `archived` | You | `changed` with `field`; `already_so` with `field`; `name_taken`; `too_many`; `unknown_field` |
+| `matter_field_set` | `request_id`, `matter`, `version` (the matter's), `field`, `value` (empty clears it) | You | `changed` with `matter` and `values`; `already_so` with `matter` and `values`; `unknown_matter`; `unknown_field` |
+
+1. **A saved view** is a [View](../../contracts/CONTEXT.md#view): a name and a layout of the Brief's grid, and nothing else. `view_list` lists the views not removed, oldest first. A name is used once among the views not removed, the case of A to Z aside, as the table's own index keeps it. There are at most 20 views not removed and 100 made in all, removed ones counted.
+2. **What a layout may hold.** `view_save` takes the layout as JSON text and refuses it with `invalid_input` unless it is exactly a layout and every key in it is one a view may name, written out in `src/views.ts`. A column is one of the grid's ten (`matter`, `person`, `from`, `wait`, `lane`, `timing`, `owes`, `next`, `done`, `source`) or a field of the person's that exists when the view is saved, in use or removed. A sort is by `matter`, `person`, `from`, `wait`, `lane` or `owes`, or by such a field. A grouping is by `lane`, `owes`, `person` or `from`, or by such a field of choices. Nothing is dropped to make a layout fit, and the refusal does not repeat it. It is kept as the JSON the check writes, within 4,000 characters. A view keeps the keys it was saved with: one naming a field still names it after the field is removed.
+3. **Changing and removing a view.** `view_save` with `view` and the `version` shown changes that view's name and layout, and its version goes up by one. A different current version answers `changed_since` with the view as it is now, and the name and layout it already has answer `already_so`. `view_remove` on the version shown marks the view removed, with the time, and raises its version: its row is kept, it is no longer listed, and its name is free again. A removed view, or an ID no view has, is `unknown_view` to both.
+4. **A field** is a [Field](../../contracts/CONTEXT.md#field): `text`, `number`, `date` or `choice`. A name is used once among the fields in use, the case of A to Z aside. There are at most 20 fields in use and 50 made in all. `field_list` lists every field, oldest first. `field_change` on the version shown renames a field, renames its choices or adds to them, removes it (`archived` true) or brings it back (false), and its version goes up by one. Every choice stays in its place: line n of `choices` renames choice n, lines after the last add new ones, and fewer lines than there are choices answer `invalid_input`, so no value can name a choice that is gone. A field comes back only under a name no field in use has, and only while fewer than 20 are in use. A field is never deleted.
+5. **A value** is what one matter holds in one field, as `isFieldValue` checks it; a choice is given by its ID. `matter_field_set` on the matter's version shown sets it, or clears it when given empty, raises the matter's version by one and writes one history line, `The field "Budget" was set to 1200.`, naming a choice by its name, or `The field "Budget" was cleared.` A different current version answers `changed_since` with the matter and its values as they are now, and the value the field already holds answers `already_so`. A removed field takes no value (`invalid_input`). The values of a removed field are kept and not shown, and bringing it back shows them again. A value is the person's alone: no sort writes one. The [Matter](../../contracts/CONTEXT.md#matter) shape and its `set_by_you` do not change.
+6. **Reading them.** `brief_list` gives, beside the groups, `fields`, the fields in use, oldest first, and `values`, the values in them of the matters shown, by matter and then by field; a matter with none has no entry. `matter_get` gives the same two for its matter. Each takes one read for the fields, and one for the values, which is skipped when there is no matter or no field to ask about.
+7. **Two changes at once.** Each change lands only while what its work read is still so, through [store](../store/CONTEXT.md)'s `stillTrue`, so a change that landed first is never written over: the door runs the work again, and its answer is about how things are then. A new view or field lands only while there is still room for it, and a field brought back only while fewer than 20 are in use. A change to a view or a field lands only on the version read. A view naming fields lands only while each is still there. A name another view or field in use took first clashes with the table's index. A value lands only while the matter is at the version read, which every value set raises, so the value read is covered too, and only while the field is at the version read, so a field removed in between takes nothing.
+8. **Who.** The door records each change and refused change. A change to a view is recorded on `view:<id>` once its work found or made the view, a change to a field on `field:<id>`, and a value on `matter:<id>`.
 
 ### What a sort writes on a matter
 
@@ -76,6 +101,8 @@ Operations, from the [operations table](../../map/target.md#operations):
 - A matter's changes: edit in place and its state
 - A message moved to another matter
 - What a sort writes on a matter
+- Saved views
+- The person's own fields and their values
 
 ### Check
 
@@ -93,6 +120,19 @@ Operations, from the [operations table](../../map/target.md#operations):
 | Each matter's line says who it is with: its person record, accepted before proposed, oldest first, with how many more; never a sender's name | `test/lines.test.ts`: "each matter's line says who it is with" |
 | Waiting has a line for each matter marked waiting, and a read of the lines writes nothing | `test/lines.test.ts`: "Waiting has a line for each matter" |
 | The lines take at most three reads, past 50 people on one matter; none for an empty Brief; no read of people when no person is in force | `test/lines.test.ts`: "the Brief's lines take at most three reads" |
+| A view is saved, listed, and changed only on the version shown; one given what it holds is already so | `test/views.test.ts`: "a view is saved, listed" |
+| A removed view is marked so and kept, is listed and changed no more, and its name is free again | `test/views.test.ts`: "a removed view is marked so" |
+| A layout holding anything a view may not hold is refused, not dropped, and no mark of it is in any table; a layout is kept as the JSON the check writes | `test/views.test.ts`: "a layout holding anything" |
+| View names are one each among the views not removed, the case of A to Z aside; at most 20 views and 100 made in all | `test/views.test.ts`: "view names are one each" |
+| A view may name a field, and keeps naming it once the field is removed; only a field of choices groups | `test/views.test.ts`: "a view may name a field" |
+| The views are read the same from every way in; an agent changes none, and every change and refusal is recorded on the view | `test/views.test.ts`: "the views are read the same" |
+| A field is added with its type and listed; it is renamed and given choices only on the version shown, and a choice is never taken away | `test/fields.test.ts`: "a field is added" |
+| A value is set and cleared on the matter's version shown, raises it and adds a history line within its limit; a value its field cannot hold is refused | `test/fields.test.ts`: "a value is set and cleared" |
+| A removed field keeps its values, shows none, takes none and frees its name; it comes back with them, only under a free name | `test/fields.test.ts`: "removing a field archives it" |
+| Field names are one each among the fields in use, the case of A to Z aside; at most 20 in use and 50 made in all, and a field comes back only with room | `test/fields.test.ts`: "field names are one each" |
+| `brief_list` and `matter_get` carry the fields and values beside the shapes they returned, in one read more each, and none for values with no matter | `test/fields.test.ts`: "brief_list and matter_get carry the fields" |
+| An agent reads the fields and values as the person does and changes none, each refusal recorded; a sort writes no value | `test/fields.test.ts`: "an agent reads the fields" |
+| A new view or field lands only while there is room and its name is free; a field comes back only while there is room; a change to a view or field lands only on its version; a view naming a field lands only while the field is there; a value lands only on the matter's version and the field's | `test/overlap.test.ts`: the five tests after "Saved views and the person's fields" |
 | A read gives the same answer from the screen, the command line and an agent at either level, and leaves no record ([rule 3](../../map/target.md#rules-every-part-keeps)) | "each read gives the same answer" |
 | A matter's page holds its summary, latest update, people, messages and dated history | "a matter's page has" |
 | A message its source no longer has says `gone`, and its matter keeps its summary, quote and history | [sources](../sources/CONTEXT.md)' `test/read.test.ts`: "source_open: the address" |
@@ -113,17 +153,20 @@ Operations, from the [operations table](../../map/target.md#operations):
 | Moving a message works, adds a line on both matters, deletes nothing, and refuses a bad move; one message moved twice at once is moved once | [links](../links/CONTEXT.md)' `test/links.test.ts`: the three tests about moving |
 | A summary over 1,200 characters is refused, by `newMatterWrites` and by the table | `test/limits.test.ts`: the first two tests |
 | The made-up Brief cannot reach a real install: no program code imports from a test folder | `test/limits.test.ts`: "no program code imports from a test folder" |
-| The table steps hold their limits written out, equal to the limits in contracts | `test/limits.test.ts`: "the table steps hold their limits written out" |
+| The table steps hold their limits written out, equal to the limits in contracts, a view's and a field's among them | `test/limits.test.ts`: "the table steps hold their limits written out" |
 | A sort makes a matter or updates one's sorted fields, and leaves a field the person set while the rest lands | [sorting](../sorting/CONTEXT.md)'s `test/sorting.test.ts`: "a full sort leaves every message", "what the person set stays theirs" |
 | A sort closes and reopens under its two rules and no others, and never changes a dismissed matter | [sorting](../sorting/CONTEXT.md)'s `test/sorting.test.ts`: "an agent may close a matter" |
 | A sort's writes land only on the matter as it was read | [sorting](../sorting/CONTEXT.md)'s `test/overlap.test.ts`: "a record racing the person's edit of the same matter", and for a close and a reopen at once, "a close racing a reopen" |
 
 ## Still to come in piece one (draft)
 
-Draft. The Brief's saved views and the person's own fields come next. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
+Draft. A contact field waits for the person's page, in piece six. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
 
 ### Open
 
 - A change is dated when its call began, as the [door](../operations/CONTEXT.md) gives the time once per call. A change that waited behind another and was made on its second pass can carry an earlier time than the change that landed first, so the history can list the two in the other order.
 - The step that carries earlier times over reads the history by its wording. A line of an earlier matter in other words would not be read; the code has written no other.
+- A layout is checked against its 4,000 characters again once the check has written it, which is longer than what was sent when a width is written with an exponent. No test reaches that length.
+- Clearing a value deletes its row. The history line says it was cleared, and the line that set it says what it held.
+- A removed field is brought back with `field_change`, from the command line or its form in Settings. The Brief's own controls only remove one.
 - Counted as characters divided by four, this contract with its references and working files is about 28,700 tokens, above the 8,000-token guide for one read. Without the working files it is about 20,700, most of it the contracts it reads.

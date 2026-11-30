@@ -13,6 +13,7 @@ import { reachableOf } from '../../sources/src/sources.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 import { SEARCH_LIMIT } from './operations.ts';
+import { liveFields, liveValuesOf, viewsWork } from './views.ts';
 
 // The matters and their dated history. A matter's row is never deleted, and
 // its ID is never used again. The limits of the text fields are also rules of
@@ -56,6 +57,30 @@ export const briefTables: Tables = {
         AND (h.what IN ('Marked done.', 'Marked waiting.', 'Dismissed.', 'Reopened.', 'Back on the Brief.') OR substr(h.what, 1, 14) = 'Snoozed until ')
       ORDER BY h.id DESC LIMIT 1
     ) WHERE state_as_of IS NULL`,
+    // The person's saved views of the Brief: a name and a layout. A view the
+    // person removes is marked so and kept, and its name is free again.
+    `CREATE TABLE brief_views (
+      id TEXT PRIMARY KEY,
+      version INTEGER NOT NULL CHECK (version >= 1),
+      name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 60),
+      layout TEXT NOT NULL CHECK (length(layout) BETWEEN 2 AND 4000 AND json_valid(layout)),
+      made_at TEXT NOT NULL,
+      removed_at TEXT
+    ) STRICT`,
+    'CREATE UNIQUE INDEX brief_views_live_name ON brief_views (lower(name)) WHERE removed_at IS NULL',
+    // The person's own fields on matters. A field the person removes is
+    // archived and kept, with its values, and its name is free again.
+    `CREATE TABLE brief_fields (
+      id TEXT PRIMARY KEY,
+      version INTEGER NOT NULL CHECK (version >= 1),
+      name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 40),
+      type TEXT NOT NULL CHECK (type IN ('text', 'number', 'date', 'choice')),
+      choices TEXT NOT NULL CHECK (length(choices) BETWEEN 2 AND 2100 AND json_valid(choices)),
+      archived INTEGER NOT NULL CHECK (archived IN (0, 1)),
+      made_at TEXT NOT NULL
+    ) STRICT`,
+    'CREATE UNIQUE INDEX brief_fields_live_name ON brief_fields (lower(name)) WHERE archived = 0',
+    'CREATE TABLE brief_field_values (matter TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL CHECK (length(value) BETWEEN 1 AND 200), PRIMARY KEY (matter, field)) STRICT',
   ],
 };
 
@@ -217,6 +242,7 @@ async function briefLines(store: Store, shown: readonly { id: string; since: str
 
 export function briefWork(store: Store): Readonly<Record<string, Work>> {
   return {
+    ...viewsWork(store, { matterAt: (id) => matterById(store, id), stillAt, historyWrite }),
     async brief_list({ input, now }) {
       const show = input.show === 'waiting' ? 'waiting' : 'brief';
       const lane = typeof input.lane === 'string' ? input.lane : null;
@@ -244,6 +270,10 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
       );
       const matters = shown.map(({ since: _since, ...row }) => matterOf(row));
       const lines = await briefLines(store, shown);
+      // The person's fields, and the values the matters shown hold in them:
+      // no read of values when there is no matter or no field to ask about.
+      const fields = await liveFields(store);
+      const values = matters.length === 0 || fields.length === 0 ? {} : await liveValuesOf(store, matters.map((matter) => matter.id));
       const groups = MATTER_KINDS.map((kind) => {
         const inGroup = matters.filter((matter) => matter.kind === kind);
         return { kind, count: inGroup.length, matters: inGroup };
@@ -257,6 +287,8 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
           lane,
           groups,
           lines,
+          fields,
+          values,
           lanes: lanes.map((row) => row.lane),
           counts: { brief: counts?.brief ?? 0, waiting: counts?.waiting ?? 0 },
         },
@@ -284,8 +316,10 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
       const people = links
         .filter((link) => link.kind === 'person' && link.state !== 'removed')
         .map(({ id, person, state }) => ({ link: id, person, state }));
+      const fields = await liveFields(store);
+      const values = fields.length === 0 ? {} : ((await liveValuesOf(store, [matter.id]))[matter.id] ?? {});
       return {
-        answer: { result: 'matter', description: `The matter "${matter.title}".`, matter, messages, people, history },
+        answer: { result: 'matter', description: `The matter "${matter.title}".`, matter, messages, people, history, fields, values },
       };
     },
 

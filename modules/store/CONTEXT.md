@@ -79,4 +79,4 @@ Draft. The other settings (lanes, how long each kind is kept), the export file, 
 
 - `activity_list` returns the newest lines only. Reading further back needs a second input, to be added with the screen that shows the record.
 - The table steps are checked on every request, which costs one database query each time. Checking once per start is a hardening item.
-- Cloudflare's [D1 limits](https://developers.cloudflare.com/d1/platform/limits/) name no number of statements in one batch. A blank database's upgrade sends every step and its record in one, 90 statements for the 45 steps there are now; the local runtime runs it, and a deployed install has not been tried.
+- Cloudflare's [D1 limits](https://developers.cloudflare.com/d1/platform/limits/) name no number of statements in one batch. A blank database's upgrade sends every step and its record in one, two statements for each step there is; the local runtime runs it, and a deployed install has not been tried.

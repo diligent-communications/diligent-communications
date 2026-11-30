@@ -1,11 +1,16 @@
+import { FIELD_LIMITS, FIELD_TYPES } from '../../../contracts/field.ts';
 import { MATTER_KINDS, MATTER_LIMITS, MATTER_STATES } from '../../../contracts/matter.ts';
 import type { Operation } from '../../../contracts/operation.ts';
+import { VIEW_LIMITS } from '../../../contracts/view.ts';
 
 // How many matters `matter_search` returns at most.
 export const SEARCH_LIMIT = 50;
 export const WORDS_LIMIT = 200;
 
 const matterInput = { kind: 'text', meaning: 'The ID of the matter.', required: true, max: 64 } as const;
+const versionOf = (what: string, required: boolean) => ({ kind: 'count', meaning: `The version of the ${what} that was shown.`, required, min: 1, max: 2_147_483_647 }) as const;
+const fieldInput = { kind: 'text', meaning: 'The ID of the field.', required: true, max: 64 } as const;
+const choicesMeaning = `One choice to a line, at most ${FIELD_LIMITS.choices}, each 1 to ${FIELD_LIMITS.choice} characters.`;
 
 const unknownMatter = 'No matter has that ID.';
 
@@ -55,7 +60,7 @@ export const briefOperations: readonly Operation[] = [
     request_id: true,
     input: {
       matter: matterInput,
-      version: { kind: 'count', meaning: 'The version of the matter that was shown.', required: true, min: 1, max: 2_147_483_647 },
+      version: versionOf('matter', true),
       title: { kind: 'text', meaning: `The title, 1 to ${MATTER_LIMITS.title} characters.`, required: false, max: MATTER_LIMITS.title },
       notes: { kind: 'text', meaning: `Notes, at most ${MATTER_LIMITS.notes} characters, on as many lines as needed. Empty clears them.`, required: false, min: 0, max: MATTER_LIMITS.notes, lines: 'many' },
       due: { kind: 'text', meaning: 'The due date, as YYYY-MM-DD. Empty clears it.', required: false, min: 0, max: 10 },
@@ -104,6 +109,118 @@ export const briefOperations: readonly Operation[] = [
       same_matter: 'The message already belongs to that matter.',
       unknown_link: 'No message link has that ID.',
       unknown_matter: 'No matter has the ID it was to go to.',
+    },
+  },
+  {
+    name: 'view_list',
+    part: 'brief',
+    meaning: 'The saved views of the Brief, each a name and a grid layout, oldest first. A removed view is not listed.',
+    level: 'read',
+    changes: false,
+    request_id: false,
+    input: {},
+    results: { listed: 'The saved views.' },
+  },
+  {
+    name: 'view_save',
+    part: 'brief',
+    meaning:
+      'Save a view of the Brief: a name and a grid layout, written as JSON with exactly columns, sort and group. Without view, a new view is made. With view and the version that was shown, that view is changed.',
+    level: 'you',
+    changes: true,
+    request_id: true,
+    input: {
+      view: { kind: 'text', meaning: 'The ID of the view to change. Left out, a new view is made.', required: false, max: 64 },
+      version: versionOf('view', false),
+      name: { kind: 'text', meaning: `The view's name, 1 to ${VIEW_LIMITS.name} characters.`, required: true, max: VIEW_LIMITS.name },
+      layout: { kind: 'text', meaning: `The grid layout, as JSON, at most ${VIEW_LIMITS.layout} characters.`, required: true, max: VIEW_LIMITS.layout },
+    },
+    results: {
+      saved: 'The view was saved.',
+      already_so: 'The view already had that name and layout. Nothing was changed.',
+      name_taken: 'Another saved view has that name.',
+      too_many: 'No more views can be made.',
+      unknown_view: 'No saved view has that ID.',
+    },
+  },
+  {
+    name: 'view_remove',
+    part: 'brief',
+    meaning: 'Remove a saved view. It is marked removed and kept, and its name is free again.',
+    level: 'you',
+    changes: true,
+    request_id: true,
+    input: {
+      view: { kind: 'text', meaning: 'The ID of the view.', required: true, max: 64 },
+      version: versionOf('view', true),
+    },
+    results: { removed: 'The view was removed.', unknown_view: 'No saved view has that ID.' },
+  },
+  {
+    name: 'field_list',
+    part: 'brief',
+    meaning: "The person's own fields on matters, oldest first, removed ones included.",
+    level: 'read',
+    changes: false,
+    request_id: false,
+    input: {},
+    results: { listed: 'The fields.' },
+  },
+  {
+    name: 'field_add',
+    part: 'brief',
+    meaning: 'Add a field of your own to every matter: text, a number, a date, or one choice from a list.',
+    level: 'you',
+    changes: true,
+    request_id: true,
+    input: {
+      name: { kind: 'text', meaning: `The field's name, 1 to ${FIELD_LIMITS.name} characters.`, required: true, max: FIELD_LIMITS.name },
+      type: { kind: 'choice', meaning: 'What the field holds.', required: true, choices: FIELD_TYPES },
+      choices: { kind: 'text', meaning: `With the type choice only: ${choicesMeaning}`, required: false, max: 1_000, lines: 'many' },
+    },
+    results: { added: 'The field was added.', name_taken: 'A field not removed has that name.', too_many: 'No more fields can be added.' },
+  },
+  {
+    name: 'field_change',
+    part: 'brief',
+    meaning:
+      'Rename a field, rename or add its choices, or remove it or bring it back. Give the version that was shown. A removed field keeps its values. Every choice stays in its place: give one line for each, then any new ones.',
+    level: 'you',
+    changes: true,
+    request_id: true,
+    input: {
+      field: fieldInput,
+      version: versionOf('field', true),
+      name: { kind: 'text', meaning: `The new name, 1 to ${FIELD_LIMITS.name} characters.`, required: false, max: FIELD_LIMITS.name },
+      choices: { kind: 'text', meaning: `For a field of choices: ${choicesMeaning}`, required: false, max: 1_000, lines: 'many' },
+      archived: { kind: 'yes_no', meaning: 'True removes the field; false brings it back.', required: false },
+    },
+    results: {
+      changed: 'The field was changed.',
+      already_so: 'The field already was as given. Nothing was changed.',
+      name_taken: 'Another field not removed has that name.',
+      too_many: 'No more fields can be in use.',
+      unknown_field: 'No field has that ID.',
+    },
+  },
+  {
+    name: 'matter_field_set',
+    part: 'brief',
+    meaning: "Set the value of one of your fields on a matter, or clear it with an empty value. Give the matter's version that was shown. A choice is given by its ID.",
+    level: 'you',
+    changes: true,
+    request_id: true,
+    input: {
+      matter: matterInput,
+      version: versionOf('matter', true),
+      field: fieldInput,
+      value: { kind: 'text', meaning: `The value, at most ${FIELD_LIMITS.value} characters. Empty clears it.`, required: true, min: 0, max: FIELD_LIMITS.value },
+    },
+    results: {
+      changed: 'The value was set or cleared.',
+      already_so: 'The field already held that. Nothing was changed.',
+      unknown_matter: unknownMatter,
+      unknown_field: 'No field has that ID.',
     },
   },
 ];

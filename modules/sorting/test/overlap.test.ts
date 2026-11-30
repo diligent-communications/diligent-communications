@@ -1398,6 +1398,39 @@ const PROBES: readonly Probe[] = [
   { operation: 'link_move_message', input: (it) => ({ link: it.messageLink, to: it.stone }), result: 'moved', changes: false },
   { operation: 'link_accept_person', input: (it) => ({ link: it.personLink }), result: 'accepted', changes: false },
   { operation: 'link_remove_person', input: (it) => ({ link: it.personLink }), result: 'removed', changes: false },
+  // The saved views and the person's fields read and write brief's own rows only.
+  { operation: 'view_list', result: 'listed', changes: false },
+  { operation: 'view_save', input: () => ({ name: 'A view', layout: '{"columns":[],"sort":[],"group":""}' }), result: 'saved', changes: false },
+  {
+    operation: 'view_remove',
+    input: async (it) => {
+      const [view] = (await run(it.setup.door, you, 'view_list')).views as { id: string; version: number }[];
+      return { view: view!.id, version: view!.version };
+    },
+    result: 'removed',
+    changes: false,
+  },
+  { operation: 'field_list', result: 'listed', changes: false },
+  { operation: 'field_add', input: () => ({ name: 'Budget', type: 'number' }), result: 'added', changes: false },
+  {
+    operation: 'field_change',
+    input: async (it) => {
+      const [field] = (await run(it.setup.door, you, 'field_list')).fields as { id: string; version: number }[];
+      return { field: field!.id, version: field!.version, name: 'Cost' };
+    },
+    result: 'changed',
+    changes: false,
+  },
+  {
+    operation: 'matter_field_set',
+    input: async (it) => {
+      const [field] = (await run(it.setup.door, you, 'field_list')).fields as { id: string }[];
+      const { version } = (await run(it.setup.door, you, 'matter_get', { matter: it.fence })).matter as Matter;
+      return { matter: it.fence, version, field: field!.id, value: '12' };
+    },
+    result: 'changed',
+    changes: false,
+  },
   { operation: 'person_get', input: (it) => ({ person: it.person }), result: 'person', changes: false },
   { operation: 'password_set', caller: nobody, input: (it) => ({ code: it.setup.setupCode, password: (it.made.password = madeUp('password')) }), result: 'set', changes: false },
   { operation: 'sign_in', caller: nobody, input: (it) => ({ password: it.made.password }), result: 'signed_in', changes: false },

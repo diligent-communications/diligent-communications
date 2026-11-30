@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
+import { FIELD_LIMITS } from '../../../contracts/field.ts';
 import { LINK_LIMITS } from '../../../contracts/link.ts';
 import { HISTORY_LIMIT, MATTER_LIMITS } from '../../../contracts/matter.ts';
 import { PERSON_NAME_LIMIT } from '../../../contracts/person.ts';
+import { VIEW_LIMITS } from '../../../contracts/view.ts';
 import { REPOSITORY } from '../../host/test/helpers/local-install.ts';
 import { linkWrite, linksTables } from '../../links/src/links.ts';
 import { peopleTables } from '../../people/src/people.ts';
@@ -136,6 +138,11 @@ test('the table steps hold their limits written out, the same as the limits in c
     assert.ok(written.some((rule) => brief.includes(rule)), `${field} ${limit}`);
   }
   assert.ok(brief.includes(`length(what) BETWEEN 1 AND ${HISTORY_LIMIT})`));
+  // A saved view's name and layout, and a field's name and value.
+  assert.ok(brief.includes(`name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND ${VIEW_LIMITS.name})`));
+  assert.ok(brief.includes(`length(layout) BETWEEN 2 AND ${VIEW_LIMITS.layout} AND json_valid(layout)`));
+  assert.ok(brief.includes(`name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND ${FIELD_LIMITS.name})`));
+  assert.ok(brief.includes(`length(value) BETWEEN 1 AND ${FIELD_LIMITS.value})`));
   const links = linksTables.steps.join(' ');
   assert.ok(links.includes(`length(quote) <= ${LINK_LIMITS.quote})`));
   assert.ok(links.includes(`length(sender) <= ${LINK_LIMITS.sender})`));

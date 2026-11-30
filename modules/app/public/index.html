@@ -396,6 +396,84 @@
           </form>
         </section>
 
+        <section aria-labelledby="views-fields">
+          <h2 id="views-fields">Views and fields</h2>
+          <p class="muted">The Brief's saved views and your own fields on matters. The Brief has its own controls for them; these forms are each operation as it is.</p>
+
+          <form data-operation="view_list">
+            <h3>The saved views</h3>
+            <button type="submit">List the views</button>
+            <output></output>
+          </form>
+
+          <form data-operation="view_save" data-request-id>
+            <h3>Save a view</h3>
+            <label>View ID, to change one <input name="view" type="text" autocomplete="off" maxlength="64"></label>
+            <label>Its version, to change one <input name="version" type="number" data-kind="count" min="1"></label>
+            <label>Name <input name="name" type="text" autocomplete="off" maxlength="60" required></label>
+            <label>Layout, as JSON <input name="layout" type="text" autocomplete="off" spellcheck="false" maxlength="4000" required></label>
+            <button type="submit">Save the view</button>
+            <output></output>
+          </form>
+
+          <form data-operation="view_remove" data-request-id>
+            <h3>Remove a view</h3>
+            <label>View ID <input name="view" type="text" autocomplete="off" maxlength="64" required></label>
+            <label>Its version <input name="version" type="number" data-kind="count" min="1" required></label>
+            <button type="submit">Remove the view</button>
+            <output></output>
+          </form>
+
+          <form data-operation="field_list">
+            <h3>Your fields</h3>
+            <button type="submit">List the fields</button>
+            <output></output>
+          </form>
+
+          <form data-operation="field_add" data-request-id>
+            <h3>Add a field</h3>
+            <label>Name <input name="name" type="text" autocomplete="off" maxlength="40" required></label>
+            <label>It holds
+              <select name="type" required>
+                <option value="text">text</option>
+                <option value="number">a number</option>
+                <option value="date">a date</option>
+                <option value="choice">one choice</option>
+              </select>
+            </label>
+            <label>Choices, one to a line <textarea name="choices" rows="3" maxlength="1000"></textarea></label>
+            <button type="submit">Add the field</button>
+            <output></output>
+          </form>
+
+          <form data-operation="field_change" data-request-id>
+            <h3>Change a field</h3>
+            <label>Field ID <input name="field" type="text" autocomplete="off" maxlength="64" required></label>
+            <label>Its version <input name="version" type="number" data-kind="count" min="1" required></label>
+            <label>New name <input name="name" type="text" autocomplete="off" maxlength="40"></label>
+            <label>Choices, one to a line, each in its place <textarea name="choices" rows="3" maxlength="1000"></textarea></label>
+            <label>Removed
+              <select name="archived" data-kind="yes_no">
+                <option value="">leave as it is</option>
+                <option value="true">remove it</option>
+                <option value="false">bring it back</option>
+              </select>
+            </label>
+            <button type="submit">Change the field</button>
+            <output></output>
+          </form>
+
+          <form data-operation="matter_field_set" data-request-id>
+            <h3>Set a field on a matter</h3>
+            <label>Matter ID <input name="matter" type="text" autocomplete="off" maxlength="64" required></label>
+            <label>The matter's version <input name="version" type="number" data-kind="count" min="1" required></label>
+            <label>Field ID <input name="field" type="text" autocomplete="off" maxlength="64" required></label>
+            <label>Value <input name="value" type="text" autocomplete="off" maxlength="200" required></label>
+            <button type="submit">Set the value</button>
+            <output></output>
+          </form>
+        </section>
+
         <section aria-labelledby="activity">
           <h2 id="activity">Activity</h2>
 

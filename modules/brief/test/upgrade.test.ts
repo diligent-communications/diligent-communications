@@ -128,7 +128,7 @@ test('a database made new has the same tables as one upgraded, and its step that
   assert.deepEqual(await store.rows('SELECT id FROM brief_matters'), []);
   // The step names every line the earlier slice wrote for a change of state,
   // in the words the code still writes.
-  const step = briefTables.steps.at(-1)!;
+  const step = briefTables.steps.find((one) => one.startsWith('UPDATE brief_matters SET state_as_of'))!;
   for (const line of ['Marked done.', 'Marked waiting.', 'Dismissed.', 'Reopened.', 'Back on the Brief.', 'Snoozed until ']) {
     assert.ok(step.includes(`'${line}'`), line);
   }

@@ -178,3 +178,145 @@ test('a removal read before another removal landed answers already_so, and who r
   assert.equal(after!.state, 'removed');
   assert.deepEqual([after!.removed_by, after!.removed_at], [first!.removed_by, first!.removed_at]);
 });
+
+// ---------------------------------------------------------------------------
+// Saved views and the person's fields: each change lands only on what its
+// work read.
+
+const LAYOUT = JSON.stringify({ columns: [{ key: 'matter' }], sort: [], group: '' });
+
+async function idOf(setup: Setup, table: 'brief_views' | 'brief_fields', name: string): Promise<string> {
+  const [row] = await setup.store.rows<{ id: string }>(`SELECT id FROM ${table} WHERE name = ?`, name);
+  return row!.id;
+}
+
+test('a view made while another took the last place, or its name, answers as things are once that one landed', async () => {
+  const setup = await setUp();
+  for (let n = 0; n < 19; n += 1) {
+    assert.equal((await setup.door.run(you, 'view_save', { request_id: id(), name: `Before ${n}`, layout: LAYOUT })).answer.result, 'saved');
+  }
+  // Two views made at once when there is room for one: the one held finds no room.
+  let held = setup.hold();
+  const late = setup.held.run(you, 'view_save', { request_id: id(), name: 'Held back', layout: LAYOUT });
+  await held.reached;
+  assert.equal((await setup.door.run(you, 'view_save', { request_id: id(), name: 'Landed first', layout: LAYOUT })).answer.result, 'saved');
+  held.release();
+  assert.equal((await late).answer.result, 'too_many');
+  assert.deepEqual(await setup.store.rows('SELECT COUNT(*) AS n FROM brief_views WHERE removed_at IS NULL'), [{ n: 20 }]);
+
+  // Two views of one name at once: the one held finds the name taken.
+  for (const name of ['Before 0', 'Before 1']) {
+    assert.equal((await setup.door.run(you, 'view_remove', { request_id: id(), view: await idOf(setup, 'brief_views', name), version: 1 })).answer.result, 'removed');
+  }
+  held = setup.hold();
+  const same = setup.held.run(you, 'view_save', { request_id: id(), name: 'One name', layout: LAYOUT });
+  await held.reached;
+  assert.equal((await setup.door.run(you, 'view_save', { request_id: id(), name: 'ONE NAME', layout: LAYOUT })).answer.result, 'saved');
+  held.release();
+  assert.equal((await same).answer.result, 'name_taken');
+  assert.deepEqual(await setup.store.rows("SELECT COUNT(*) AS n FROM brief_views WHERE lower(name) = 'one name'"), [{ n: 1 }]);
+});
+
+test('a view changed or removed while another change to it landed answers changed_since, and nothing is written over', async () => {
+  const setup = await setUp();
+  const view = (await setup.door.run(you, 'view_save', { request_id: id(), name: 'Mine', layout: LAYOUT })).answer.view as { id: string };
+  let held = setup.hold();
+  const late = setup.held.run(you, 'view_save', { request_id: id(), view: view.id, version: 1, name: 'Written over', layout: LAYOUT });
+  await held.reached;
+  assert.equal((await setup.door.run(you, 'view_save', { request_id: id(), view: view.id, version: 1, name: 'Landed first', layout: LAYOUT })).answer.result, 'saved');
+  held.release();
+  assert.equal((await late).answer.result, 'changed_since');
+  held = setup.hold();
+  const removing = setup.held.run(you, 'view_remove', { request_id: id(), view: view.id, version: 2 });
+  await held.reached;
+  assert.equal((await setup.door.run(you, 'view_save', { request_id: id(), view: view.id, version: 2, name: 'Landed again', layout: LAYOUT })).answer.result, 'saved');
+  held.release();
+  assert.equal((await removing).answer.result, 'changed_since');
+  assert.deepEqual(await setup.store.rows('SELECT version, name, removed_at FROM brief_views WHERE id = ?', view.id), [{ version: 3, name: 'Landed again', removed_at: null }]);
+});
+
+test('a view that names a field lands only while that field is still there', async () => {
+  const setup = await setUp();
+  const field = (await setup.door.run(you, 'field_add', { request_id: id(), name: 'Budget', type: 'number' })).answer.field as { id: string };
+  const held = setup.hold();
+  const naming = setup.held.run(you, 'view_save', { request_id: id(), name: 'By budget', layout: JSON.stringify({ columns: [{ key: `f-${field.id}` }], sort: [], group: '' }) });
+  await held.reached;
+  // No operation deletes a field: the test takes its row away to see the guard hold.
+  assert.equal(await setup.store.land([{ sql: 'DELETE FROM brief_fields WHERE id = ?', values: [field.id] }]), 'landed');
+  held.release();
+  assert.equal((await naming).answer.result, 'invalid_input');
+  assert.deepEqual(await setup.store.rows('SELECT COUNT(*) AS n FROM brief_views'), [{ n: 0 }]);
+});
+
+test('a field added, brought back or renamed while another change landed answers as things are once that one landed', async () => {
+  const setup = await setUp();
+  const add = (name: string) => ({ request_id: id(), name, type: 'text' });
+  for (let n = 0; n < 19; n += 1) {
+    assert.equal((await setup.door.run(you, 'field_add', add(`Before ${n}`))).answer.result, 'added');
+  }
+  let held = setup.hold();
+  const late = setup.held.run(you, 'field_add', add('Held back'));
+  await held.reached;
+  assert.equal((await setup.door.run(you, 'field_add', add('Landed first'))).answer.result, 'added');
+  held.release();
+  assert.equal((await late).answer.result, 'too_many');
+
+  // Brought back while another field took the last place.
+  const one = await idOf(setup, 'brief_fields', 'Before 0');
+  assert.equal((await setup.door.run(you, 'field_change', { request_id: id(), field: one, version: 1, archived: true })).answer.result, 'changed');
+  held = setup.hold();
+  const back = setup.held.run(you, 'field_change', { request_id: id(), field: one, version: 2, archived: false });
+  await held.reached;
+  assert.equal((await setup.door.run(you, 'field_add', add('Took its place'))).answer.result, 'added');
+  held.release();
+  assert.equal((await back).answer.result, 'too_many');
+  assert.deepEqual(await setup.store.rows('SELECT COUNT(*) AS n FROM brief_fields WHERE archived = 0'), [{ n: 20 }]);
+
+  // Renamed on a version another change moved on.
+  const two = await idOf(setup, 'brief_fields', 'Before 1');
+  held = setup.hold();
+  const rename = setup.held.run(you, 'field_change', { request_id: id(), field: two, version: 1, name: 'Written over' });
+  await held.reached;
+  assert.equal((await setup.door.run(you, 'field_change', { request_id: id(), field: two, version: 1, name: 'Landed first too' })).answer.result, 'changed');
+  held.release();
+  assert.equal((await rename).answer.result, 'changed_since');
+
+  // Two fields given one name at once.
+  for (const name of ['Before 2', 'Before 3']) {
+    assert.equal((await setup.door.run(you, 'field_change', { request_id: id(), field: await idOf(setup, 'brief_fields', name), version: 1, archived: true })).answer.result, 'changed');
+  }
+  held = setup.hold();
+  const same = setup.held.run(you, 'field_add', add('One name'));
+  await held.reached;
+  assert.equal((await setup.door.run(you, 'field_add', add('one NAME'))).answer.result, 'added');
+  held.release();
+  assert.equal((await same).answer.result, 'name_taken');
+});
+
+test('a value set on a matter or a field another change moved on answers as things are then, and nothing is written over', async () => {
+  const setup = await setUp();
+  const target = setup.brief.matters.water!;
+  const field = (await setup.door.run(you, 'field_add', { request_id: id(), name: 'Budget', type: 'number' })).answer.field as { id: string; version: number };
+  const at = async () => (await matter(setup, target)).matter.version;
+
+  // The matter changed between the read and the landing.
+  let version = await at();
+  let held = setup.hold();
+  const late = setup.held.run(you, 'matter_field_set', { request_id: id(), matter: target, version, field: field.id, value: '10' });
+  await held.reached;
+  assert.equal((await setup.door.run(you, 'matter_edit', { request_id: id(), matter: target, version, title: 'Edited first' })).answer.result, 'changed');
+  held.release();
+  assert.equal((await late).answer.result, 'changed_since');
+  assert.deepEqual(await setup.store.rows('SELECT value FROM brief_field_values WHERE matter = ?', target), []);
+
+  // The field was removed between the read and the landing.
+  version = await at();
+  held = setup.hold();
+  const removed = setup.held.run(you, 'matter_field_set', { request_id: id(), matter: target, version, field: field.id, value: '20' });
+  await held.reached;
+  assert.equal((await setup.door.run(you, 'field_change', { request_id: id(), field: field.id, version: field.version, archived: true })).answer.result, 'changed');
+  held.release();
+  assert.equal((await removed).answer.result, 'invalid_input');
+  assert.deepEqual(await setup.store.rows('SELECT value FROM brief_field_values WHERE matter = ?', target), []);
+  assert.equal(await at(), version);
+});
