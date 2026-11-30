@@ -1722,12 +1722,15 @@ test('only one form that can change the session is on its way at a time, so a si
       assert.equal(page.sent(), sent, 'the sign-out is not sent while the sign-in is on its way');
       held.release();
       await page.until(() => signIn.querySelector('output')!.textContent.includes('signed_in'), 'the sign-in');
+      // The Brief the sign-in opens is answered before the sign-out is sent.
+      await page.idle();
       // Then the sign-out, and the session it ended stays ended: the next
       // load is answered that no one is signed in.
-      await page.until(() => signOut.getAttribute('aria-busy') === 'false', 'the sign-out ready');
+      assert.equal(signOut.getAttribute('aria-busy'), 'false', 'the sign-out ready');
       await signOut.fire('submit');
       await page.until(() => signOut.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out');
-      page.go('#/');
+      // The sign-in already went to the Brief, so the Brief is asked for again at an address of its own.
+      page.go('#/?again=1');
       await page.until(() => !q(page, '[data-view="settings"]').hidden && page.document.querySelectorAll('.fallback-row').length === 0, 'sent to sign in');
       await page.idle();
       assert.equal((await mail.onScreen.call('brief_list')).result, 'not_signed_in', 'the cookie the page holds has no session');
