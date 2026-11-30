@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../store/CONTEXT.md", "../connections/CONTEXT.md", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from"]
+produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "The mail of one account in a list of conversations"]
 ---
 # sources — What exists at each source
 
@@ -257,6 +257,111 @@ The reader itself writes nothing. Opening a mailbox can write connections' mark 
 | An opening reserves the four queries it may take before it starts, so a check before a second read made while another mailbox opens cannot pass the 16 | `test/read.test.ts`: "an opening reserves the four queries it may take before it starts" |
 | Requests stay on Gmail's address, by GET, with no redirect followed, and no attachment is asked for | `test/read.test.ts`: "requests stay on Gmail's address" |
 | No word of a pretend mail, in its sender, subject, body, snippet, HTML or an attachment's name, nor Gmail's marked words of a failed second read, is in the database, a kept answer, the activity record or the logs, after reads, opens and every failure; the logs are searched whole, every field of a logged object or error included | `test/read.test.ts`: "after every read, open and failure in this file". `test/read-ways.test.ts`: "after the reads and the opens" |
+
+## Piece two, slice 1: reading mail for the Mail tab (in review)
+
+This slice gives the Mail tab its server side ([issue 67](https://github.com/diligent-communications/diligent-communications/issues/67)): four reads of a mailbox, live from Gmail, that keep nothing. The screen that calls them, its cache on the device and the locked frame for formatted mail come in the screen's own slice, after the compact look. Until then the four are reached from the command line and the agent connection, and the app's check names them as coming with the Mail tab.
+
+### Inputs
+
+- Working: `src/mail-read.ts`, `src/operations.ts`, `src/sources.ts`
+- Reference: [connections](../connections/CONTEXT.md)
+- Reference: [store](../store/CONTEXT.md)
+
+### Process
+
+1. **Four reads**, each a read as [rule 5](../../map/target.md#rules-every-part-keeps) means one: no request ID, no kept answer, no activity line. Their work hands the door no write, so nothing of a mail reaches a table, a kept answer, an activity line or a log. Opening a mailbox can write connections' mark of a sign-in Google rejected, as its contract says, apart from the door.
+2. **`mail_labels`** (Read), for `account`, and `page`, where the counts carry on from.
+   - It lists the folders Inbox, Starred, Important, Sent, Drafts, Spam and Trash in that order, then the person's own labels by name.
+   - It counts up to 40 shown labels a page, and gives `next` when more are shown.
+   - The three tabs get Gmail's estimate of their unread conversations, `unread_about`, on the first page only. The tab's search words with `is:unread`, since no label counts a tab.
+   - A label the person hid from Gmail's label list is named and not counted.
+   - The counts and the estimates go to Gmail in one bundle.
+3. **`mail_changes`** (Read), for `account`, `since` and `page`.
+   - With no `since`, it answers `start` with the mailbox's change number now, from the profile.
+   - With `since`, it follows up to three pages of the history and answers `changes`: the conversations changed, the labels added or removed, `unplaced` when a change named no conversation, the change number now, and `next` when the history goes on.
+   - A change number Gmail no longer keeps is `too_old`, and the caller reads every place again.
+4. **`mail_list`** (Prepare), for `account` and exactly one of `place`, `label` and `search`, with `page`, `size` (1 to 50, 25 unless given) and `known`.
+   - **Places.** `place` is one of `primary`, `updates`, `promotions`, `inbox`, `starred`, `important`, `sent`, `drafts`, `all`, `spam` and `trash`. A tab is the Inbox with Gmail's own search words: `category:primary`, `category:promotions`, and `{category:updates category:social category:forums}` for Updates, which takes in Social and Forums as legacy Dili's did. [Gmail's search help](https://support.google.com/mail/answer/7190) lists `category:primary` and the rest, and says of "OR or { }": "Find emails that match one or more of your search criteria". Spam and Trash are in only for themselves and their own label; a search leaves them out, as Gmail's own box does.
+   - **Reading only what moved.** It asks for one page, then reads by their headers, in bundles of up to 50, only the conversations that are not in `known` at the same change number. `known` is up to 50 pairs of a conversation's ID and change number. A conversation whose number Gmail did not give is read again. One read alone goes alone.
+   - **The answer, `listed`.**
+     - `order`: the page's conversations.
+     - `rows`: a row for each one read: the first three senders by name, the subject, the snippet, when its newest message came, how many messages it has, its labels, and whether it is unread.
+     - `same`: the ones held at the same change number.
+     - `not_read`: the ones Gmail did not answer this time, with `wait_seconds` when it asked for a wait.
+     - `next`, and Gmail's `estimate`.
+   - **Gone.** A conversation gone between the page and its reading is left off the page.
+   - **A bundle too long to read.** Its conversations are asked for one at a time, at most 10, and the rest are not read.
+5. **`thread_get`** (Prepare), for `account`, `thread`, `open` and `formatted`.
+   - **Messages.** It gives every message of the conversation by its headers, oldest first, with `read` saying whether it was read whole: `read`, `not_asked`, `too_large`, `gone` or `not_read`.
+   - **What is read whole.** The messages named in `open`, up to 10, those of this conversation only; else the newest and the unread, newest first, up to 5.
+   - **What a message read whole carries.** Its text, `text_cut`, and its attachments by name. With `formatted`, also its HTML as Gmail sent it, base64url, with its character set, for the screen to decode and show in its locked frame.
+   - **Agents.** An agent is never given HTML, whatever it asks for.
+   - **Gone.** A conversation Gmail no longer has is `gone`.
+6. **The handover level.** For an agent caller, the level is read first. At `reference`, each of the four answers `reference_level` and sends no request to Google at all, the sign-in's renewal included, as the [target map](../../map/target.md#one-outside-rule) says of `reference`. The person, on any way in, is read as at `full`. `matter_by_thread` asks Google nothing, so it is the same at both levels.
+7. **Levels.** `mail_list` and `thread_get` carry a mail's words, so they are at Prepare, as `sort_next` is: an agent at Read is answered `not_allowed`. The counts and the changes carry IDs, names of labels and numbers, and are at Read.
+8. **What a read could not do** is one of the results `mail_check` names: `unknown_account`, `disconnected`, `needs_sign_in`, `setup_refused`, `unreadable`, `not_reachable`, `refused_address`, `rate_limited` with `wait_seconds`, or `domain_policy`. A refused page is `page_refused`. Each description names the mailbox.
+9. **Bounds of one call.**
+
+   | Read | Requests to Google, the renewal included | Database queries |
+   | --- | --- | --- |
+   | `mail_list` | At most 13: the renewal, the page, one bundle, and 10 alone | Under 10 |
+   | `thread_get` | At most 13 | Under 10 |
+   | `mail_labels` | At most 3 | Under 10 |
+   | `mail_changes` | At most 4 | Under 10 |
+
+   Each stays far inside the 50 the free plan allows. `mailOfThreads` gives [brief](../brief/CONTEXT.md) the mail of one account in a list of conversations, by Diligent's ID and the conversation's, in one query.
+
+### Outputs
+
+- `mail_labels`, `mail_changes`, `mail_list` and `thread_get`
+- The mail of one account in a list of conversations
+
+### Check
+
+`npm test` passes, and each hard rule below has a test that fails when the rule is broken. `test/mail-read.test.ts` opens the parts in the test's own process over a test install's database, with the real Gmail client against the pretend Google and the pretend Gmail. `test/mail-read-ways.test.ts` uses the running program, through the three ways in.
+
+| Hard rule | Test |
+| --- | --- |
+| Each place lists its conversations, newest first, with a row each; Updates takes in Social; Spam is only in Spam; a search; pages carry on; one read alone goes alone; several go in one bundle | `test/mail-read.test.ts`: "a page of each place" |
+| A conversation held at the same change number is named, not read again, and no bundle is sent; one whose number moved is read again | `test/mail-read.test.ts`: "a page names each conversation already held" |
+| What changed names the conversations and labels; a number Gmail no longer keeps is `too_old`; a change with no thread is unplaced | `test/mail-read.test.ts`: "what changed since a change number", "a change whose thread Gmail leaves out" |
+| The labels in their order with their counts, a hidden one not counted, and the tabs' estimates | `test/mail-read.test.ts`: "the labels" |
+| One conversation: its messages by their headers, the newest and the unread read whole, the HTML for the person only, never for an agent | `test/mail-read.test.ts`: "one conversation"; `test/mail-read-ways.test.ts`: "the screen, the command line and an agent at full" |
+| `mail_list` and `thread_get` refused to an agent at Read; the counts and changes not | `test/mail-read.test.ts`: "the two reads that carry a mail's words"; `test/mail-read-ways.test.ts`: "the screen, the command line and an agent at full" |
+| At `reference`, an agent is answered `reference_level` and no request goes to Google; the person is answered as before | `test/mail-read.test.ts`: "at reference"; `test/mail-read-ways.test.ts`: "at reference" |
+| Answers in a bundle matched by Content-ID whatever their order | `test/mail-read.test.ts`: "answers inside a bundle are matched" |
+| A conversation Gmail could not answer is named not read, with its wait; a bundle refused whole; the page refused is `rate_limited` | `test/mail-read.test.ts`: "a conversation Gmail could not answer" |
+| A bundle too long to read: 10 asked alone, the rest not read | `test/mail-read.test.ts`: "a bundle whose answer is too long to read" |
+| No word of a mail is in the database, the activity record, a kept answer or the logs, and the reads leave no line | `test/mail-read.test.ts`: "nothing of a mail is kept"; `test/mail-read-ways.test.ts`: "after the reads" |
+| Every operation is reached from the command line and the agent connection | `test/mail-read-ways.test.ts`; [operations](../operations/CONTEXT.md)' `test/three-ways.test.ts` |
+
+### Open
+
+- **The screen.** The four reads are not yet reached from the screen. The screen's slice adds the Mail tab, its cache on the device (24 hours, wiped at sign-out) and the locked frame, and removes the app check's list of operations coming with it. Until then [rule 3](../../map/target.md#rules-every-part-keeps) is not met for them.
+- **What no page promises, and how the code copes**, each from the page as read on 2026-11-30:
+  - **Primary.** No page says `CATEGORY_PERSONAL` is Primary, or that every Primary conversation carries it ([labels](https://developers.google.com/workspace/gmail/api/guides/labels) says only that it "Corresponds to messages that are displayed in the Personal tab"). So Primary is found by Gmail's own search words, and shows what Gmail's box shows for them.
+  - **`includeSpamTrash`.** Its default is not stated ([threads.list](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.threads/list)), so it is always sent.
+  - **A change's thread.** History "typically" carries a change's thread: a change without one is `unplaced`, and the screen reads what it shows again.
+  - **Which lists a new message joins.** Nothing promises it: `messagesAdded` names the message and its thread only. The screen reads any place it shows again when anything changed since it last listed it, which costs one page (10 units); conversations whose number did not move are not read again.
+  - **Order.** The order of a conversation's messages is not promised, so they are put in order by their time. The order of a bundle's answers is not trusted (step 15 in connections).
+  - **Tab counts.** No label counts a tab; Gmail calls the estimate an estimate, and so does the answer (`unread_about`).
+- **The bundle's address.** The bundle goes to the discovery document's `batch`; the guide's default would be `/batch/gmail/v1`. Neither has been tried against Gmail itself. The trial must confirm it, with the `fields` paths and `format=metadata` on `threads.get`.
+- **Processing time** on the free plan, which allows 10 ms a request. Measured on this PC inside the local runtime, workerd, by `test/time-mail-read.ts`, over 200 runs in blocks of 10, against answers made up at Gmail's sizes. The runtime's clock moves in whole milliseconds, so each figure is the mean of a block.
+
+  | Read | Mean | Slowest block |
+  | --- | --- | --- |
+  | A page of 25 read cold | about 0.8 ms | 1.0 ms |
+  | A page of 25 with 22 known | about 0.3 ms | — |
+  | A page of 50 read cold | about 1.4 ms | 1.5 ms |
+  | A page of 25 conversations of 20 messages | about 2.7 ms | 3.2 ms |
+  | One message with 100 KB of HTML | about 0.8 ms | — |
+  | One message with 700 KB of HTML | about 4.5 ms | 5.6 ms |
+  | 500 records of changes | about 0.5 ms | — |
+
+  Single runs in the same loop reached 17 to 22 ms now and then, also for small answers, which looks like the runtime collecting memory after hundreds of runs in one isolate. Decoding a large page's HTML was most of the processing of reading it (about 2.6 ms of 6.5 for 700 KB before the change), so the HTML is handed to the screen undecoded and the screen decodes it. These are local figures: the read-only measurement on the trial install, after merge, settles it.
+- **Quota.** A page read cold costs 10 units for the page and 40 a conversation; a page held as known costs 10. Changes cost 2 a page. A message read whole costs 60, and its conversation's headers 40 ([Quotas](https://developers.google.com/workspace/gmail/api/guides/quotas)). A mailbox may use 6,000 a minute, shared with the mail check. The screen paces itself in its slice.
+- **Opening a mailbox renews its sign-in for each read**, one request to Google's token address each time, as the reader does. Nothing promises how often Google lets a sign-in be renewed. If asking every 30 seconds proves too often, keeping the short-lived sign-in sealed in connections' own row for its lifetime would be a change to connections, for its own review.
 
 ## Still to come in piece one (draft)
 

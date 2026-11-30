@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../store/CONTEXT.md", "../../contracts/CONTEXT.md#account", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#work"]
-produces: ["The accounts and their states", "A usable Google sign-in for an account, for connections' own requests", "A mailbox open for one call, for another part's requests to Gmail", "One message's words, read through an open mailbox", "Where to open one message in Gmail's own web mail"]
+produces: ["The accounts and their states", "A usable Google sign-in for an account, for connections' own requests", "A mailbox open for one call, for another part's requests to Gmail", "One message's words, read through an open mailbox", "Where to open one message in Gmail's own web mail", "Requests for the Mail tab, through an open mailbox, alone or in a bundle"]
 ---
 # connections — Sign-ins to outside accounts
 
@@ -171,12 +171,82 @@ This slice adds no write. The requests write nothing. What another part records 
 | Only the ID is required, and another is not reachable; a 404 is gone for both requests; the walk stops at its bounds; an attachment's part, its own parts with it, whether a file name or an attachment ID marks it, and data that is not base64url, padding read exactly, are passed over; data that does not decode leaves the place to a later plain or HTML part | `test/words.test.ts`: "of a full answer only the ID is required" |
 | The address to open is built from the mailbox's address and Gmail's ID only | [sources](../sources/CONTEXT.md)' `test/read.test.ts`: "source_open: the address" |
 
+## Piece two, slice 1: requests for the Mail tab, alone or in a bundle (in review)
+
+This slice adds the requests to Gmail that [sources](../sources/CONTEXT.md)' reads for the Mail tab make, and a way to send up to 50 of them as one request. It needs no new permission: piece one's read-only permission covers every one of them, as each method's page lists `gmail.readonly` among its scopes. It changes none of the requests before it.
+
+### Inputs
+
+- Working: `src/google.ts`, `src/mail-words.ts`, `src/connections.ts`
+
+### Process
+
+13. **Seven more requests to Gmail**, by GET, written in `gmailAddress` beside the others and sent through `askGoogle`. Every request asks for only the fields it reads, which Google's [page on performance](https://developers.google.com/workspace/gmail/api/guides/performance) says works "with any request that returns response data". Nothing is built from a value not of its form: a conversation's or message's ID is letters, digits, dashes and underscores; a label's ID the same, at most 100; at most two labels; search words at most 1,000 characters with no control character; a page token printable with no space; a page size from 1 to 50. Each is quoted from its own page, read on 2026-11-30:
+    - **One page of conversations**, [`threads.list`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.threads/list): `labelIds`, which "Only return threads with labels that match all of the specified label IDs"; `q`, which "Supports the same query format as the Gmail search box"; `includeSpamTrash`, always sent, because the page does not state its default; `maxResults`, which "defaults to 100. The maximum allowed value for this field is 500", sent as 1 to 50; and `pageToken`. Each conversation's ID, change number and snippet. The page says "each thread resource does not contain a list of messages", and calls `resultSizeEstimate` the "Estimated total number of results".
+    - **Gmail's estimate** of how many conversations match: the same request with `maxResults=1`, asking only for `resultSizeEstimate`.
+    - **One conversation's messages by their headers**, [`threads.get`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.threads/get) with `format=metadata` and `metadataHeaders` From, To, Cc, Subject and Date: "When given and format is METADATA, only include headers specified". [Format](https://developers.google.com/workspace/gmail/api/reference/rest/v1/Format): `metadata` "Returns only email message ID, labels, and email headers". [The thread](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.threads): its `historyId` is "The ID of the last history record that modified this thread".
+    - **One message read whole**, [`messages.get`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/get) with `format=full`: "Returns the full email message data with body content parsed in the payload field". Its answer is read up to 1 MB (a proposal).
+    - **The labels**, [`labels.list`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.labels/list): "each label resource only contains an id, name, messageListVisibility, labelListVisibility, and type. The labels.get method can fetch additional label details."
+    - **One label's counts**, [`labels.get`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.labels/get): [the label](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.labels) has `threadsTotal`, "The total number of threads with the label", and `threadsUnread`, "The number of unread threads with the label". `labelHide` is "Do not show the label in the label list".
+    - **What changed since a history ID**, [`history.list`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.history/list) of its four types with `maxResults=500`, "The maximum allowed value", asking for the thread of each changed message and the labels of each label change, and the mailbox's `historyId`, "The ID of the mailbox's current history record". The page says "Any messages contained in the response will typically only have id and threadId fields populated."
+14. **What each answer is handed on as.** Only these fields, each checked for its form, and nothing else of Gmail's answer:
+    - A page: each conversation's ID, its change number or none, and its snippet with entities decoded, cut at 300 characters; an entry whose ID is not of its form is passed over.
+    - A conversation: each message's ID, labels, internal date, snippet, and its From, To, Cc, Subject and Date headers, each cut at 1,000 characters, by the [message](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages)'s top-level headers, which "will contain the standard RFC 2822 email headers such as To, From, and Subject".
+    - A message read whole, by `readingOf` in `src/mail-words.ts`, with the walk of step 11:
+      - Its headers.
+      - Its text: the first plain part, else the start of the first HTML part, up to 262,144 letters of its data, turned into text by step 11's rule; `text_cut` says when the HTML was longer.
+      - Its first HTML part as Gmail sent it, base64url, with the character set the part names, not decoded, because decoding a large page is most of the processing of reading it (see Open). [MessagePartBody](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments): `data` is "The body data of a MIME message part as a base64url encoded string".
+      - Each attachment by its name, type and size only. A part with a `filename`, which the message's page says is "Only present if this message part represents an attachment", is an attachment. A part with an `attachmentId` and no name, such as a picture sent inside the mail, is passed over. Nothing is ever asked for an attachment.
+    - The labels: each label's ID, name, `system` or `user`, and whether it is shown.
+    - A label's counts: two whole numbers, or none.
+    - The changes: the IDs of the conversations changed, the labels added or removed, and `unplaced` when any change named no thread.
+    - A refusal is read as step 8 says. A 404 for a conversation, a message or a label is `gone`. A 404 for the changes is `too_old`, which the [sync guide](https://developers.google.com/workspace/gmail/api/guides/sync) explains: "If the startHistoryId supplied by your client is outside the available range of history records, the Gmail API returns an HTTP 404 error response. In this case, your client must perform a full sync." A 400 with a page token is `page_refused`. A good page over 64 KB, or changes over 256 KB, is `too_large_page`. A message over 1 MB is `too_large`.
+15. **A bundle**, `batch(bearer, requests)`, and an open mailbox's `askAll`, as [Gmail's page on bundles](https://developers.google.com/workspace/gmail/api/guides/batch) describes one:
+    - **Address.** It is sent by POST to `https://gmail.googleapis.com/batch`, fixed in code. That address is the discovery document's `"batchPath": "batch"` on its `rootUrl`, `https://gmail.googleapis.com/` ([discovery document](https://gmail.googleapis.com/$discovery/rest?version=v1)); the page itself says "The default path is /batch/api_name/api_version".
+    - **Size.** At most 50 requests: the page says "We recommend sending batches of no more than 50 requests", and [the page on errors](https://developers.google.com/workspace/gmail/api/guides/handle-errors) "Don't send batches larger than 50 requests". More than 50 are not sent, and each is `refused_address`.
+    - **What each part holds.** Each request is a part, by GET, holding the path of its own address only, because "full URLs are not allowed in batch requests", and a `Content-ID` of `<p` and its number `>`. A request whose address would not be on Gmail's is left out and is `refused_address`.
+    - **Sign-in.** The one short-lived sign-in goes on the bundle alone: "If you provide an Authorization header for the outer request, then that header applies to all of the individual calls".
+    - **Reading the answer.** It is read up to 1 MB. Each part of it is matched to its request by its `Content-ID` alone, which the page says is "the original value preceded by the string response-", and never by its place, though the page says the parts come "in the same order as the requests".
+    - **Each part on its own.** Each part is read as that request's answer would be alone, with that request's size limit and its own `Retry-After`. A part that names no request sent, or cannot be read, leaves its request `not_reachable`.
+    - **A refusal of the whole bundle.** It means the same for every request it carried: 429, or 403 with a rate reason, is `rate_limited`; 403 with `domainPolicy` is `domain_policy`; anything else, a 404 included, is `not_reachable`, never `gone`.
+    - **An answer over its limit.** A good answer over 1 MB is not read, and each request is `ask_alone`.
+    - **Cost.** The page says "A set of n requests batched together counts toward your usage limit as n requests, not as one request", so a bundle saves requests from the Worker, not Gmail's quota.
+16. **The pretend Gmail** answers the new requests from the same invented mailboxes, as the pages say Gmail does:
+    - **Conversations.** A conversation has the labels of any of its messages, as the [page on labels](https://developers.google.com/workspace/gmail/api/guides/labels) says: "you get a list of labels that exist on any message within the thread". Its change number is the newest record that changed any of its messages.
+    - **Search words.** `category:` is read by the `CATEGORY_` labels, Primary being `CATEGORY_PERSONAL` or none. `is:unread`, `from:`, a group in braces, any of whose words may match, and plain words are read too. Any other word with a colon is refused.
+    - **Labels.** Gmail's own labels and the person's, with their counts.
+    - **Bundles.** It answers a bundle part by part. A test can turn the parts round, or leave the thread out of the history's changes.
+
+### Outputs
+
+- Requests for the Mail tab, through an open mailbox, alone or in a bundle
+
+### Check
+
+`npm test` passes, and each hard rule below has a test that fails when the rule is broken.
+
+| Hard rule | Test |
+| --- | --- |
+| Each new request is exactly as written in the test, always says whether Spam and Trash are in, and nothing is built from a value not of its form | `test/mail-tab.test.ts`: "each of the Mail tab's requests" |
+| A bundle goes to its one fixed address by POST with one Authorization, the path of each request only, a Content-ID for each, nothing followed elsewhere; a request not of its form is left out; more than 50 are not sent | `test/mail-tab.test.ts`: "a bundle goes to its one fixed address" |
+| The answers inside are matched by Content-ID, each read as its own request's: a conversation, a wait, gone, and one naming no request is not reachable | `test/mail-tab.test.ts`: "the answers inside a bundle are read by their Content-ID"; [sources](../sources/CONTEXT.md)' `test/mail-read.test.ts`: "answers inside a bundle are matched" |
+| A bundle refused as a whole means the same for each request, and its 404 is never gone | `test/mail-tab.test.ts`: "a bundle refused as a whole" |
+| A bundle's answer over 1 MB is to be asked alone; a part over its own request's limit is read as that request's would be | `test/mail-tab.test.ts`: "a bundle's answer over its limit" |
+| Boundaries and parts not of their form are not read | `test/mail-tab.test.ts`: "boundaries and parts not of their form" |
+| A message read whole: its headers, its plain text, else the start of its HTML as text with `text_cut`, its HTML as Gmail sent it with its character set, and its attachments by name only | `test/mail-tab.test.ts`: "a message read whole for the Mail tab" |
+
 ## Still to come in piece one (draft)
 
 Draft. Sending comes with piece two, and Calendar and Contacts with piece six. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
 
 ### Open
 
+- **Piece two, slice 1, not tried against Gmail.** The trial must confirm:
+  - The bundle's address, the discovery document's `batch`, which the guide would write `/batch/gmail/v1`.
+  - That `fields` paths such as `messages(id,labelIds,internalDate,snippet,payload/headers)` cut a conversation's answer as written.
+  - That a bundle's answer carries each part's `Content-ID` as the page shows.
+- **Handing the HTML on undecoded.** A message's HTML is handed on as Gmail sent it, base64url, so the screen, not the Worker, decodes it. Decoding it was most of the processing of reading a large page (see [sources](../sources/CONTEXT.md), under Open). Its character set is the one its part names, as step 11 reads it for text.
+- **A large page with no plain part.** Only the start of its HTML, 262,144 letters of base64url, about 190 KB, is turned into text for the text a caller is given; `text_cut` says so.
 - Nothing here has been tried against Google itself. The trial must also confirm what slice 4c rests on: the `full` and `metadata` answers as step 10 reads them, and whether a part's data comes free of its transfer encoding, such as quoted-printable, which Google's page does not say. One left in would reach the agent as written.
 - The address to open the original (step 12) rests on no page of Gmail's, which give no link form for its web mail. It rests on how Gmail's web mail is commonly linked to. If Gmail does not honour it, the person sees Gmail's own page, in whichever of its accounts the browser picks, perhaps its inbox or its own page saying the message cannot be found, and Diligent cannot tell.
 - Google's [page on labels](https://developers.google.com/workspace/gmail/api/guides/labels) names `SPAM`, `TRASH`, `SENT` and `DRAFT`, and not `CHAT`, saying "other reserved label names exist". Mail labelled `CHAT` is still left out by that name, as before.

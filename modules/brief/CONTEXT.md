@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../links/CONTEXT.md", "../people/CONTEXT.md", "../sources/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#field", "../../contracts/CONTEXT.md#history-line", "../../contracts/CONTEXT.md#matter", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#view", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["The Brief, a matter and a search", "A matter's changes: edit in place and its state", "A message moved to another matter", "What a sort writes on a matter", "Saved views", "The person's own fields and their values"]
+produces: ["The Brief, a matter and a search", "A matter's changes: edit in place and its state", "A message moved to another matter", "What a sort writes on a matter", "Saved views", "The person's own fields and their values", "The matter of a mail conversation"]
 ---
 # brief — The matters
 
@@ -161,6 +161,25 @@ Operations, from the [operations table](../../map/target.md#operations). Every c
 | A sort makes a matter or updates one's sorted fields, and leaves a field the person set while the rest lands | [sorting](../sorting/CONTEXT.md)'s `test/sorting.test.ts`: "a full sort leaves every message", "what the person set stays theirs" |
 | A sort closes and reopens under its two rules and no others, and never changes a dismissed matter | [sorting](../sorting/CONTEXT.md)'s `test/sorting.test.ts`: "an agent may close a matter" |
 | A sort's writes land only on the matter as it was read | [sorting](../sorting/CONTEXT.md)'s `test/overlap.test.ts`: "a record racing the person's edit of the same matter", and for a close and a reopen at once, "a close racing a reopen" |
+
+## Piece two, slice 1: the matter of a mail conversation (in review)
+
+The Mail tab shows, beside each conversation, the matter on the Brief it belongs to ([issue 67](https://github.com/diligent-communications/diligent-communications/issues/67)).
+
+1. **`matter_by_thread`** (Read), for `account` and `threads`, up to 100 conversation IDs separated by commas. It answers `found`: each conversation with a message linked to a matter, with the matter's ID, title and state; a conversation linked to two matters is named with each. It asks Gmail nothing and reads no mail.
+2. **Three reads, each one query.** [sources](../sources/CONTEXT.md)' `mailOfThreads` gives that account's messages in those conversations. [links](../links/CONTEXT.md)' `mattersOfMessages` gives the matter each is linked to, by a link not removed. The matters' titles and states are read here. A message of another mailbox, a removed link and a conversation with no linked message give nothing.
+3. It is a read: no request ID, no kept answer, no activity line, and no write.
+
+### Outputs
+
+- The matter of a mail conversation
+
+### Check
+
+| Hard rule | Test |
+| --- | --- |
+| The matter of each conversation through its linked messages, of that mailbox only, never through a removed link | [sources](../sources/CONTEXT.md)' `test/mail-read.test.ts`: "the matter each conversation belongs to" |
+| Reached from the command line and the agent connection, leaving no line | [sources](../sources/CONTEXT.md)' `test/mail-read-ways.test.ts`; [operations](../operations/CONTEXT.md)' `test/three-ways.test.ts` |
 
 ## Still to come in piece one (draft)
 

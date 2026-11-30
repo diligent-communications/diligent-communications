@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../store/CONTEXT.md", "../../contracts/CONTEXT.md#history-line", "../../contracts/CONTEXT.md#link", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["Every link, and its undo", "A person accepted on a matter, or taken off it"]
+produces: ["Every link, and its undo", "A person accepted on a matter, or taken off it", "The matter of a linked message"]
 ---
 # links — What belongs to what
 
@@ -73,6 +73,14 @@ Operations, from the [operations table](../../map/target.md#operations). `link_m
 | An agent is refused every link change, and each refusal is recorded | [brief](../brief/CONTEXT.md)'s `test/brief.test.ts`: "every change by an agent" |
 | A quote over 300 characters is refused, by `linkWrite` and by the table | [brief](../brief/CONTEXT.md)'s `test/limits.test.ts`: the first two tests |
 | The links in force of many matters, a moved message no longer among them on the matter it left, and an accepted or removed person as they now are | [brief](../brief/CONTEXT.md)'s `test/lines.test.ts`: "each matter's line says where it came from" and "each matter's line says who it is with" |
+
+## Piece two, slice 1: the matter of a linked message (in review)
+
+`mattersOfMessages(store, messages)` gives the matter each of these messages is linked to, by a link of kind `message` that is not removed, in one query however many there are. [brief](../brief/CONTEXT.md)'s `matter_by_thread` uses it. It writes nothing. Its test is brief's: [sources](../sources/CONTEXT.md)' `test/mail-read.test.ts`, "the matter each conversation belongs to".
+
+### Outputs
+
+- The matter of a linked message
 
 ## Still to come in piece one (draft)
 
