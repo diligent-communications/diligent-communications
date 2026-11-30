@@ -1,10 +1,13 @@
 // The local bridge, `diligent mcp`, against a test install on this PC. The
 // bridge runs as its own program, started by a real client of the agent
-// protocol, as an agent starts it. Nothing here reaches beyond this PC.
+// protocol, as an agent starts it. Nothing here reaches beyond this PC: the
+// command line's own requests go through a way of sending that refuses any
+// address but this PC's before anything is sent.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { Client } from '@modelcontextprotocol/client';
@@ -12,16 +15,21 @@ import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotoc
 import { ANY_OPERATION_RESULTS, isAnswer } from '../../../contracts/operation.ts';
 import type { Answer } from '../../../contracts/operation.ts';
 import type { Agent } from '../../../contracts/agent.ts';
-import { REPOSITORY, newFolder, sendHere } from '../../host/test/helpers/local-install.ts';
+import { AGENT_CONNECTION_PATH } from '../../mcp/src/address.ts';
+import { THIS_PC } from '../../host/src/addresses.ts';
+import { REPOSITORY, madeUp, newFolder, sendHere } from '../../host/test/helpers/local-install.ts';
+import { agentConnection, newerCall } from '../../host/test/helpers/ways.ts';
 import { toolList } from '../../mcp/src/tools.ts';
 import { findOperation, operationList } from '../../operations/src/list.ts';
 import { newAgent, sortAll } from '../../sorting/test/helpers/pretend-agent.ts';
 import { startSortingInstall } from '../../sorting/test/helpers/sorting-install.ts';
 import type { SortingInstall } from '../../sorting/test/helpers/sorting-install.ts';
+import { wholeDatabase } from '../../sources/test/helpers/pretend-mailbox.ts';
 import { MAILS } from '../../sources/test/helpers/pretend-mails.ts';
-import { BRIDGE_FILE, CALL_WAIT_MS } from '../src/bridge.ts';
+import { BRIDGE_FILE, CALL_WAIT_MS, NOT_AN_AGENT } from '../src/bridge.ts';
 import { BRIDGE_COMMAND, run } from '../src/diligent.ts';
 import type { Surroundings } from '../src/diligent.ts';
+import { trialLines } from '../../host/test/try.ts';
 
 const BIN = path.join(REPOSITORY, 'modules/cli/src/bin.ts');
 
@@ -35,10 +43,13 @@ after(async () => {
   await it?.close();
 });
 
-type Sent = { url: string; headers: Record<string, string> };
+type Sent = { url: string; headers: Record<string, string>; redirect: RequestInit['redirect'] };
 
 // The command line with what it asks, says, prints and sends kept for the
-// test. `answer` is what is typed when it asks.
+// test. `answer` is what is typed when it asks. What it sends is refused,
+// before anything is sent, unless it is for this PC's own address. Then it
+// goes with redirects not followed, as every request a test sends does; the
+// redirect rule the command line asked for is kept for the test to read.
 function watched(home: string, answer: string): { said: string[]; printed: string[]; sent: Sent[]; asked: string[]; run(args: string[]): Promise<number> } {
   const said: string[] = [];
   const printed: string[] = [];
@@ -54,30 +65,46 @@ function watched(home: string, answer: string): { said: string[]; printed: strin
     print: (text) => void printed.push(text),
     say: (text) => void said.push(text),
     fetch: (async (url: string, init: RequestInit) => {
-      sent.push({ url, headers: { ...(init.headers as Record<string, string>) } });
-      // Sent with redirects not followed, as every request a test sends is.
+      sent.push({ url, headers: { ...(init.headers as Record<string, string>) }, redirect: init.redirect });
+      if (!THIS_PC.includes(new URL(url).hostname)) {
+        throw new Error('A test sends nothing beyond this PC.');
+      }
       return sendHere(url, init);
     }) as typeof fetch,
   });
   return { said, printed, sent, asked, run: (args) => run(surroundings(args)) };
 }
 
-type KeptFile = { agents: Record<string, { install: string; token: string }> };
+type KeptFile = { agents: { name: string; install: string; token: string }[] };
 
 async function keptAgents(home: string): Promise<KeptFile> {
   return JSON.parse(await readFile(path.join(home, BRIDGE_FILE), 'utf8')) as KeptFile;
 }
 
-// Keeps an agent's token for the bridge in a new home folder, as the person
-// does with `diligent --install <address> mcp --token`.
-async function homeWith(token: string): Promise<string> {
-  const home = newFolder('bridge-home');
+async function keptNames(home: string): Promise<string[]> {
+  return (await keptAgents(home)).agents.map((one) => one.name).sort();
+}
+
+// Keeps an agent's token for the bridge in a home folder, as the person does
+// with `diligent --install <address> mcp --token`.
+async function homeWith(token: string, home = newFolder('bridge-home')): Promise<string> {
   const terminal = watched(home, token);
   assert.equal(await terminal.run(['--install', it.install.origin, 'mcp', '--token']), 0, terminal.said.join(' '));
   return home;
 }
 
+// A bridge file written straight, for a state the install would not give.
+async function homeHolding(agents: KeptFile['agents']): Promise<string> {
+  const home = newFolder('bridge-home');
+  await writeFile(path.join(home, BRIDGE_FILE), JSON.stringify({ agents }));
+  return home;
+}
+
 type Bridge = { call(operation: string, input?: Record<string, unknown>): Promise<Answer>; client: Client; stderr(): string; close(): Promise<void> };
+
+function withRequestId(operation: string, input: Record<string, unknown>): Record<string, unknown> {
+  return findOperation(operation)?.request_id === true && input.request_id === undefined ? { ...input, request_id: crypto.randomUUID() } : input;
+}
 
 // A real client of the agent protocol that starts the bridge as an agent
 // does: the command and its arguments, with the bridge's folder in
@@ -96,8 +123,7 @@ async function startBridge(home: string, args: string[] = []): Promise<Bridge> {
   return {
     client,
     async call(operation, input = {}) {
-      const withId = findOperation(operation)?.request_id === true && input.request_id === undefined ? { ...input, request_id: crypto.randomUUID() } : input;
-      const result = await client.callTool({ name: operation, arguments: withId });
+      const result = await client.callTool({ name: operation, arguments: withRequestId(operation, input) });
       assert.ok(isAnswer(result.structuredContent), `Not an answer: ${JSON.stringify(result)}`);
       // The words an agent reads are the same answer.
       assert.deepEqual(JSON.parse((result.content as { text: string }[])[0]!.text), result.structuredContent);
@@ -109,13 +135,13 @@ async function startBridge(home: string, args: string[] = []): Promise<Bridge> {
 }
 
 // A listener on this PC's own address, for a test to see what is sent to it.
-async function listener(reply: (seen: number) => { status: number; headers?: Record<string, string>; body?: string }): Promise<{ origin: string; heard: string[]; close(): Promise<void> }> {
+async function listener(reply: (seen: number, url: string) => { status: number; headers?: Record<string, string>; body?: string }): Promise<{ origin: string; heard: string[]; close(): Promise<void> }> {
   const heard: string[] = [];
   const server = createServer((request, response) => {
     heard.push(`${request.method} ${request.url} ${request.headers.authorization ?? ''}`);
     request.resume();
     request.on('end', () => {
-      const { status, headers, body } = reply(heard.length);
+      const { status, headers, body } = reply(heard.length, request.url ?? '');
       response.writeHead(status, { 'content-type': 'application/json', ...headers });
       response.end(body ?? '');
     });
@@ -133,7 +159,12 @@ async function listener(reply: (seen: number) => { status: number; headers?: Rec
   };
 }
 
-test('the bridge keeps an agent token only once the install answers that it is an agent, and never sends the person\'s session', async () => {
+// An agent token the install never made, of a token's form.
+function unknownToken(): string {
+  return `dla_${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url')}`;
+}
+
+test('the bridge keeps an agent token only once the install answers that it is an agent, prints only the fields it allows, and never sends the person\'s session', async () => {
   const home = newFolder('bridge-home');
   // The person's command line keeps its session in the same folder.
   const session = `dls_${'B'.repeat(43)}`;
@@ -142,32 +173,30 @@ test('the bridge keeps an agent token only once the install answers that it is a
   const terminal = watched(home, it.tokens.sorter);
   assert.equal(await terminal.run(['--install', it.install.origin, 'mcp', '--token']), 0);
   assert.deepEqual(terminal.asked, ['token: ']);
-  // It printed what whoami returned, and nothing else.
-  assert.equal(terminal.printed.length, 1);
-  const answer = JSON.parse(terminal.printed[0]!) as Answer & { agent?: Agent };
-  assert.equal(answer.result, 'agent');
-  assert.equal(answer.agent?.name, 'sorter');
-  // One request, to whoami, with the token and no cookie.
+  // It printed the agent, as whoami gave it, and nothing else.
+  assert.deepEqual(terminal.printed.map((text) => JSON.parse(text) as unknown), [{ result: 'agent', agent: { id: (it.sorterAgent as Agent).id, name: 'sorter', level: 'prepare' } }]);
+  // One request, to whoami, with the token, no cookie, and a redirect an error.
   assert.deepEqual(
     terminal.sent.map((one) => one.url),
     [`${it.install.origin}/api/whoami`],
   );
   assert.equal(terminal.sent[0]!.headers.authorization, `Bearer ${it.tokens.sorter}`);
   assert.equal('cookie' in terminal.sent[0]!.headers, false);
+  assert.equal(terminal.sent[0]!.redirect, 'error');
   assert.equal(JSON.stringify(terminal.sent).includes(session), false);
   // Kept under the agent's own name, with the address it was checked at.
-  assert.deepEqual(await keptAgents(home), { agents: { sorter: { install: it.install.origin, token: it.tokens.sorter } } });
+  assert.deepEqual(await keptAgents(home), { agents: [{ name: 'sorter', install: it.install.origin, token: it.tokens.sorter }] });
   if (process.platform !== 'win32') {
     assert.equal((await stat(path.join(home, BRIDGE_FILE))).mode & 0o077, 0);
   }
   // Nothing it printed or said holds the token.
   assert.equal([...terminal.printed, ...terminal.said].join('\n').includes(it.tokens.sorter), false);
 
-  // A token the install does not know is not kept.
-  const stranger = watched(home, `dla_${'A'.repeat(43)}`);
+  // A token the install does not know is not kept, and only the refusal's name is printed.
+  const stranger = watched(home, unknownToken());
   assert.equal(await stranger.run(['--install', it.install.origin, 'mcp', '--token']), 1);
-  assert.equal((JSON.parse(stranger.printed[0]!) as Answer).result, 'not_signed_in');
-  assert.deepEqual(Object.keys((await keptAgents(home)).agents), ['sorter']);
+  assert.deepEqual(stranger.printed.map((text) => JSON.parse(text) as unknown), [{ result: 'not_signed_in' }]);
+  assert.deepEqual(await keptNames(home), ['sorter']);
 
   // What is not an agent token is sent nowhere.
   const typo = watched(home, 'not a token at all');
@@ -176,7 +205,7 @@ test('the bridge keeps an agent token only once the install answers that it is a
   assert.equal(typo.said.join(' ').includes('not a token at all'), false);
 });
 
-test('a token is never an argument of the bridge: given as one, nothing is sent and it is not said back', async () => {
+test('a token is never an argument of the bridge, and keeping one needs the address given, never the one the command line remembers', async () => {
   const home = newFolder('bridge-home');
   for (const args of [
     ['--install', it.install.origin, 'mcp', '--token', it.tokens.sorter],
@@ -189,6 +218,14 @@ test('a token is never an argument of the bridge: given as one, nothing is sent 
     assert.equal(terminal.said.join(' ').includes(it.tokens.sorter), false);
   }
   assert.deepEqual(await readdir(home), []);
+
+  // The command line remembers an install; keeping a token does not use it.
+  await writeFile(path.join(home, 'session.json'), JSON.stringify({ install: it.install.origin }));
+  const addressless = watched(home, it.tokens.sorter);
+  assert.equal(await addressless.run(['mcp', '--token']), 1);
+  assert.deepEqual(addressless.asked, []);
+  assert.deepEqual(addressless.sent, []);
+  assert.deepEqual(await readdir(home), ['session.json']);
 });
 
 test('the bridge sends a token only to the address it was kept with, and follows no redirect', async () => {
@@ -206,19 +243,16 @@ test('the bridge sends a token only to the address it was kept with, and follows
   assert.deepEqual(other.sent, []);
 
   // A kept address that the bridge would not send a token to is refused.
-  const edited = newFolder('bridge-home');
-  await writeFile(path.join(edited, BRIDGE_FILE), JSON.stringify({ agents: { sorter: { install: 'http://diligent.example', token: it.tokens.sorter } } }));
+  const edited = await homeHolding([{ name: 'sorter', install: 'http://diligent.example', token: it.tokens.sorter }]);
   const refused = watched(edited, '');
   assert.equal(await refused.run(['mcp']), 1);
   assert.deepEqual(refused.sent, []);
 
-  // An install that answers with a redirect is never followed.
-  const elsewhere = await listener(() => ({ status: 200, body: JSON.stringify({ result: 'agent', description: 'x' }) }));
+  // An install that answers with a redirect is never followed, when keeping or serving.
+  const elsewhere = await listener(() => ({ status: 200, body: JSON.stringify({ result: 'agent', description: 'x', agent: { id: 'a1', name: 'sorter', level: 'read' } }) }));
   const redirecting = await listener(() => ({ status: 307, headers: { location: `${elsewhere.origin}/api/whoami` } }));
   try {
-    const home2 = newFolder('bridge-home');
-    await writeFile(path.join(home2, BRIDGE_FILE), JSON.stringify({ agents: { sorter: { install: redirecting.origin, token: it.tokens.sorter } } }));
-    const bridge = await startBridge(home2);
+    const bridge = await startBridge(await homeHolding([{ name: 'sorter', install: redirecting.origin, token: it.tokens.sorter }]));
     try {
       assert.equal((await bridge.call('whoami')).result, 'unavailable');
     } finally {
@@ -228,6 +262,8 @@ test('the bridge sends a token only to the address it was kept with, and follows
     assert.deepEqual(elsewhere.heard, []);
     const keeping = watched(newFolder('bridge-home'), it.tokens.sorter);
     assert.equal(await keeping.run(['--install', redirecting.origin, 'mcp', '--token']), 1);
+    // The command line asked for a redirect to be an error.
+    assert.deepEqual(keeping.sent.map((one) => one.redirect), ['error']);
     assert.deepEqual(elsewhere.heard, []);
   } finally {
     await elsewhere.close();
@@ -235,7 +271,79 @@ test('the bridge sends a token only to the address it was kept with, and follows
   }
 });
 
-test('an agent client through the bridge is offered the agent connection\'s own tools and gets the same answers', async () => {
+// What the agent connection answers for a token in each state, sent to it
+// directly. A token it knows connects with a real client of the agent
+// protocol. One it refuses is refused before the protocol is read, so its
+// answer is the body of that refusal.
+async function directAnswer(token: string, known: boolean, operation: string, input: Record<string, unknown>): Promise<Answer> {
+  if (known) {
+    const connection = await agentConnection(it.install, token);
+    try {
+      return await connection.call(operation, input);
+    } finally {
+      await connection.close();
+    }
+  }
+  const { body, headers } = newerCall(1, operation, withRequestId(operation, input));
+  const response = await it.install.fetch(AGENT_CONNECTION_PATH, {
+    method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${token}` },
+    body,
+  });
+  const answer: unknown = await response.json();
+  assert.ok(isAnswer(answer), JSON.stringify(answer));
+  return answer;
+}
+
+test('an answer that holds the bridge\'s own token reaches neither the terminal nor the agent, and keeping trusts only a whole, good answer', async () => {
+  const token = unknownToken();
+  const agent = { id: 'a1b2c3', name: 'sorter', level: 'prepare' };
+  const replies: Record<string, { status: number; body: unknown }> = {
+    '/api/whoami': { status: 200, body: { result: 'agent', description: `The caller holds ${token}.`, agent } },
+  };
+  const install = await listener((_seen, url) => {
+    const reply = replies[url] ?? { status: 404, body: {} };
+    return { status: reply.status, body: JSON.stringify(reply.body) };
+  });
+  try {
+    // An answer to keeping that repeats the token: not kept, and the token is shown nowhere.
+    const home = newFolder('bridge-home');
+    const echoed = watched(home, token);
+    assert.equal(await echoed.run(['--install', install.origin, 'mcp', '--token']), 1);
+    assert.equal([...echoed.printed, ...echoed.said].join('\n').includes(token), false);
+    assert.deepEqual(await readdir(home), []);
+
+    // An answer that is not a success, or carries fields beyond the agent's: only what is allowed.
+    replies['/api/whoami'] = { status: 500, body: { result: 'agent', description: 'x', agent } };
+    assert.equal(await watched(home, token).run(['--install', install.origin, 'mcp', '--token']), 1);
+    assert.deepEqual(await readdir(home), []);
+    replies['/api/whoami'] = { status: 200, body: { result: 'agent', description: 'x', agent: { ...agent, extra: 'not allowed' }, more: 'not allowed' } };
+    const extra = watched(home, token);
+    assert.equal(await extra.run(['--install', install.origin, 'mcp', '--token']), 0);
+    assert.deepEqual(extra.printed.map((text) => JSON.parse(text) as unknown), [{ result: 'agent', agent }]);
+
+    // A name that cannot be written into a command is not written into one.
+    const otherHome = newFolder('bridge-home');
+    replies['/api/whoami'] = { status: 200, body: { result: 'agent', description: 'x', agent: { ...agent, name: 'x; rm -rf ~' } } };
+    const odd = watched(otherHome, token);
+    assert.equal(await odd.run(['--install', install.origin, 'mcp', '--token']), 0);
+    assert.equal(odd.said.join(' ').includes('rm -rf'), false);
+
+    // Serving: a call whose answer repeats the token is unavailable, and the token reaches no agent.
+    replies['/api/brief_list'] = { status: 200, body: { result: 'brief', description: `Here is ${token}.` } };
+    const bridge = await startBridge(home);
+    try {
+      assert.equal((await bridge.call('brief_list')).result, 'unavailable');
+      assert.equal(bridge.stderr().includes(token), false);
+    } finally {
+      await bridge.close();
+    }
+  } finally {
+    await install.close();
+  }
+});
+
+test('an agent client through the bridge is offered the agent connection\'s own tools and sorts through it', async () => {
   const bridge = await startBridge(await homeWith(it.tokens.second));
   try {
     const { tools } = await bridge.client.listTools();
@@ -246,21 +354,6 @@ test('an agent client through the bridge is offered the agent connection\'s own 
     const who = await bridge.call('whoami');
     assert.equal(who.result, 'agent');
     assert.equal((who.agent as Agent).name, 'second-sorter');
-    for (const [operation, input] of [
-      ['brief_list', {}],
-      ['settings_get', {}],
-      ['sort_status', {}],
-      ['matter_edit', { matter: 'm1', version: 1, title: 'x' }],
-      ['agent_list', {}],
-      ['no_such_operation', {}],
-      // A name that would make another address, were it put into one.
-      ['../mcp', {}],
-      ['whoami/../../mcp', {}],
-    ] as const) {
-      const through = await bridge.call(operation, input);
-      const direct = await it.second.call(operation, input);
-      assert.deepEqual(through, direct, operation);
-    }
 
     // A sort run, through the bridge, from start to receipt.
     await it.notice(MAILS.slice(0, 4));
@@ -276,6 +369,78 @@ test('an agent client through the bridge is offered the agent connection\'s own 
   }
 });
 
+test('the bridge keeps its tokens in a folder of this PC account\'s alone, and refuses one it would have to share', async () => {
+  if (process.platform === 'win32') {
+    // A folder outside this account's profile folder is refused before it is made.
+    const outside = path.join(path.parse(os.homedir()).root, `diligent-bridge-${crypto.randomUUID()}`);
+    const terminal = watched(outside, it.tokens.sorter);
+    assert.equal(await terminal.run(['--install', it.install.origin, 'mcp', '--token']), 1);
+    assert.deepEqual(terminal.asked, []);
+    await assert.rejects(access(outside));
+  } else {
+    // A folder others may read is refused, before the token is asked for.
+    const shared = newFolder('bridge-home');
+    await chmod(shared, 0o755);
+    const terminal = watched(shared, it.tokens.sorter);
+    assert.equal(await terminal.run(['--install', it.install.origin, 'mcp', '--token']), 1);
+    assert.deepEqual(terminal.asked, []);
+    assert.deepEqual(await readdir(shared), []);
+    // A new folder is made for this account alone.
+    const fresh = path.join(newFolder('bridge-parent'), 'diligent');
+    await homeWith(it.tokens.sorter, fresh);
+    assert.equal((await stat(fresh)).mode & 0o077, 0);
+    assert.equal((await stat(path.join(fresh, BRIDGE_FILE))).mode & 0o077, 0);
+  }
+});
+
+test('keeping and forgetting at once lose nothing, a file that cannot be read is never written over, and every agent name is kept', async () => {
+  const names = Array.from({ length: 8 }, (_, index) => `many-${index}`);
+  const tokens: Record<string, string> = {};
+  for (const name of names) {
+    tokens[name] = String((await it.onScreen.call('agent_create', { name, level: 'read' })).token);
+  }
+  const home = newFolder('bridge-home');
+  // All at once, each as its own command would.
+  const codes = await Promise.all(names.map((name) => watched(home, tokens[name]!).run(['--install', it.install.origin, 'mcp', '--token'])));
+  assert.deepEqual(codes, names.map(() => 0));
+  assert.deepEqual(await keptNames(home), names);
+  // Forgetting half while keeping the other half again, at once.
+  await Promise.all(names.map((name, index) => (index % 2 === 0 ? watched(home, '').run(['mcp', '--forget', name]) : watched(home, tokens[name]!).run(['--install', it.install.origin, 'mcp', '--token']))));
+  assert.deepEqual(await keptNames(home), names.filter((_, index) => index % 2 === 1));
+
+  // An agent named as a property of every object is kept like any other.
+  const odd = String((await it.onScreen.call('agent_create', { name: '__proto__', level: 'read' })).token);
+  await homeWith(odd, home);
+  assert.ok((await keptNames(home)).includes('__proto__'));
+  assert.equal(await watched(home, '').run(['mcp', '--forget', '__proto__']), 0);
+  assert.equal((await keptNames(home)).includes('__proto__'), false);
+
+  // A file the bridge cannot read is left as it is, and nothing is kept on top of it.
+  const broken = newFolder('bridge-home');
+  await writeFile(path.join(broken, BRIDGE_FILE), '{ not json');
+  assert.equal(await watched(broken, it.tokens.sorter).run(['--install', it.install.origin, 'mcp', '--token']), 1);
+  assert.equal(await watched(broken, '').run(['mcp', '--forget', 'sorter']), 1);
+  assert.equal(await readFile(path.join(broken, BRIDGE_FILE), 'utf8'), '{ not json');
+});
+
+test('an agent of the same name from another install is refused, and the one kept stays as it was', async () => {
+  const home = await homeWith(it.tokens.sorter);
+  const before = await readFile(path.join(home, BRIDGE_FILE), 'utf8');
+  const other = await listener(() => ({ status: 200, body: JSON.stringify({ result: 'agent', description: 'x', agent: { id: 'f0f0f0', name: 'sorter', level: 'prepare' } }) }));
+  try {
+    const terminal = watched(home, unknownToken());
+    assert.equal(await terminal.run(['--install', other.origin, 'mcp', '--token']), 1);
+    assert.match(terminal.said.at(-1)!, /already keeps an agent named sorter for another install\. Nothing was kept/);
+  } finally {
+    await other.close();
+  }
+  assert.equal(await readFile(path.join(home, BRIDGE_FILE), 'utf8'), before);
+  // The same agent kept again from its own install is kept again.
+  const again = watched(home, it.tokens.sorter);
+  assert.equal(await again.run(['--install', it.install.origin, 'mcp', '--token']), 0);
+  assert.match(again.said.at(-1)!, /^Kept again for the bridge as sorter/);
+});
+
 test('a switched-off agent is answered switched_off through the bridge, and its token stays kept until it is forgotten', async () => {
   const home = await homeWith(it.tokens.reader);
   const id = (it.readerAgent as Agent).id;
@@ -287,10 +452,10 @@ test('a switched-off agent is answered switched_off through the bridge, and its 
     } finally {
       await bridge.close();
     }
-    assert.deepEqual(Object.keys((await keptAgents(home)).agents), ['reader']);
+    assert.deepEqual(await keptNames(home), ['reader']);
     const terminal = watched(home, '');
     assert.equal(await terminal.run(['mcp', '--forget', 'reader']), 0);
-    assert.deepEqual((await keptAgents(home)).agents, {});
+    assert.deepEqual((await keptAgents(home)).agents, []);
     assert.equal(await terminal.run(['mcp']), 1);
     assert.match(terminal.said.at(-1)!, /keeps no agent yet/);
   } finally {
@@ -302,9 +467,7 @@ test('an install that does not answer is unavailable through the bridge, and not
   const silent = await listener(() => ({ status: 200, body: 'not json' }));
   const port = new URL(silent.origin).port;
   await silent.close();
-  const home = newFolder('bridge-home');
-  await writeFile(path.join(home, BRIDGE_FILE), JSON.stringify({ agents: { sorter: { install: `http://127.0.0.1:${port}`, token: it.tokens.sorter } } }));
-  const bridge = await startBridge(home);
+  const bridge = await startBridge(await homeHolding([{ name: 'sorter', install: `http://127.0.0.1:${port}`, token: it.tokens.sorter }]));
   try {
     assert.deepEqual(await bridge.call('whoami'), { result: 'unavailable', description: ANY_OPERATION_RESULTS.unavailable });
     assert.equal(bridge.stderr(), '');
@@ -317,41 +480,45 @@ test('an install that does not answer is unavailable through the bridge, and not
 test('the bridge ends when standard input closes', async () => {
   const home = await homeWith(it.tokens.sorter);
   const child = spawn(process.execPath, [BIN, BRIDGE_COMMAND], { env: { ...getDefaultEnvironment(), DILIGENT_HOME: home } as unknown as NodeJS.ProcessEnv, stdio: ['pipe', 'pipe', 'pipe'] });
-  let out = '';
-  const answered = new Promise<void>((resolve) => {
-    child.stdout.on('data', (chunk) => {
-      out += String(chunk);
-      if (out.includes('"id":2')) {
-        resolve();
-      }
+  try {
+    let out = '';
+    const answered = new Promise<void>((resolve) => {
+      child.stdout.on('data', (chunk) => {
+        out += String(chunk);
+        if (out.includes('"id":2')) {
+          resolve();
+        }
+      });
     });
-  });
-  const ended = new Promise<number | null>((resolve) => child.on('exit', (code) => resolve(code)));
-  // One call to the install first, as an agent makes, so a connection to the
-  // install is open when its input closes. Three lines of the protocol, by hand.
-  const lines = [
-    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test-agent', version: '1' } } },
-    { jsonrpc: '2.0', method: 'notifications/initialized' },
-    { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'whoami', arguments: {} } },
-  ];
-  child.stdin.write(lines.map((line) => `${JSON.stringify(line)}\n`).join(''));
-  await Promise.race([answered, new Promise((resolve) => setTimeout(resolve, 10_000))]);
-  assert.match(out, /"result":"agent"/);
-  // It ends by itself, with nothing ending it from outside. How long it takes
-  // is not held to the 300 ms Claude Code waits on Windows: see Open.
-  const closedAt = Date.now();
-  child.stdin.end();
-  const code = await Promise.race([ended, new Promise<'still running'>((resolve) => setTimeout(() => resolve('still running'), 10_000))]);
-  if (code === 'still running') {
-    child.kill();
+    const ended = new Promise<number | null>((resolve) => child.on('exit', (code) => resolve(code)));
+    // One call to the install first, as an agent makes, so a connection to the
+    // install is open when its input closes. Three lines of the protocol, by hand.
+    const lines = [
+      { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test-agent', version: '1' } } },
+      { jsonrpc: '2.0', method: 'notifications/initialized' },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'whoami', arguments: {} } },
+    ];
+    child.stdin.write(lines.map((line) => `${JSON.stringify(line)}\n`).join(''));
+    await Promise.race([answered, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+    assert.match(out, /"result":"agent"/);
+    // It ends by itself, with nothing ending it from outside. How long it takes
+    // is not held to the 300 ms Claude Code waits on Windows: see Open.
+    const closedAt = Date.now();
+    child.stdin.end();
+    const code = await Promise.race([ended, new Promise<'still running'>((resolve) => setTimeout(() => resolve('still running'), 10_000))]);
+    assert.equal(code, 0);
+    assert.ok(Date.now() - closedAt < 2_000, `it took ${Date.now() - closedAt} ms`);
+    // Standard output held the protocol and nothing else: every line is a message of it.
+    for (const line of out.split('\n').filter((one) => one !== '')) {
+      assert.equal((JSON.parse(line) as { jsonrpc: string }).jsonrpc, '2.0');
+    }
+    assert.equal(out.includes(it.tokens.sorter), false);
+  } finally {
+    // Whatever failed, the child does not outlive the test.
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill();
+    }
   }
-  assert.equal(code, 0);
-  assert.ok(Date.now() - closedAt < 2_000, `it took ${Date.now() - closedAt} ms`);
-  // Standard output held the protocol and nothing else: every line is a message of it.
-  for (const line of out.split('\n').filter((one) => one !== '')) {
-    assert.equal((JSON.parse(line) as { jsonrpc: string }).jsonrpc, '2.0');
-  }
-  assert.equal(out.includes(it.tokens.sorter), false);
 });
 
 test('mcp is the one command that is not an operation, and no operation has its name', () => {
@@ -359,11 +526,15 @@ test('mcp is the one command that is not an operation, and no operation has its 
   assert.equal(operationList.some((operation) => operation.name === BRIDGE_COMMAND), false);
 });
 
-test('the bridge commands each recipe gives run as written, and the agent it starts is that recipe\'s own', async () => {
+// The words after `bin.ts` in each command a page gives, the path quoted or not.
+function bridgeCommands(text: string): string[][] {
+  return Array.from(text.matchAll(/<repo>\/modules\/cli\/src\/bin\.ts"?((?: [^\s"`]+)+)/g), ([, rest]) => rest!.trim().split(' '));
+}
+
+test('the bridge commands each recipe gives, run with the same words, keep, start and forget that recipe\'s own agent', async () => {
   for (const recipe of ['claude-code', 'codex', 'orca']) {
     const text = await readFile(path.join(REPOSITORY, 'guides', 'recipes', `${recipe}.md`), 'utf8');
-    // The words after `bin.ts` in each command the recipe gives.
-    const commands = Array.from(text.matchAll(/<repo>\/modules\/cli\/src\/bin\.ts((?: [^\s"`]+)+)/g), ([, rest]) => rest!.trim().split(' '));
+    const commands = bridgeCommands(text);
     const named = commands.find((words) => words[0] === 'agent_create')!;
     const name = named[named.indexOf('--name') + 1]!;
     const made = await it.onScreen.call('agent_create', { name, level: named[named.indexOf('--level') + 1]! });
@@ -375,7 +546,7 @@ test('the bridge commands each recipe gives run as written, and the agent it sta
     const terminal = watched(home, String(made.token));
     assert.equal(await terminal.run(keep), 0, `${recipe}: ${terminal.said.join(' ')}`);
 
-    // Starting the bridge, as the agent's own command starts it.
+    // Starting the bridge with the words the agent's own command gives it.
     const serve = commands.find((words) => words[0] === BRIDGE_COMMAND && words[1] === '--agent')!;
     assert.equal(serve[2], name, `${recipe} starts the bridge as the agent it made`);
     const bridge = await startBridge(home, serve.slice(1));
@@ -390,6 +561,100 @@ test('the bridge commands each recipe gives run as written, and the agent it sta
     // Forgetting, as written.
     const forget = commands.find((words) => words[0] === BRIDGE_COMMAND && words[1] === '--forget')!;
     assert.equal(await watched(home, '').run(forget), 0, recipe);
-    assert.deepEqual((await keptAgents(home)).agents, {});
+    assert.deepEqual((await keptAgents(home)).agents, []);
   }
+});
+
+test('trying it from empty uses its own command-line folder, its own agent names and its own agent-client folders, and leaves the person\'s own as they were', async () => {
+  // The person's own command line and bridge, as they are before the trial.
+  const own = newFolder('own-home');
+  await writeFile(path.join(own, 'session.json'), JSON.stringify({ install: 'https://diligent.example', session: `dls_${'C'.repeat(43)}` }));
+  await writeFile(path.join(own, BRIDGE_FILE), JSON.stringify({ agents: [{ name: 'claude-code', install: 'https://diligent.example', token: `dla_${'D'.repeat(43)}` }] }));
+  const ownBefore = [await readFile(path.join(own, 'session.json'), 'utf8'), await readFile(path.join(own, BRIDGE_FILE), 'utf8')];
+
+  const trialHome = newFolder('trial-cli');
+  const clientHome = newFolder('trial-clients');
+  const lines = trialLines({ origin: it.install.origin, setupCode: madeUp('code'), setup: { client_id: 'id', client_secret: 'secret' }, cliHome: trialHome, clientHome, repository: REPOSITORY });
+  const text = lines.join('\n');
+  // Every command of the command line names the trial's install, and the trial's folder is set first.
+  const commands = text.split('\n').filter((line) => line.includes('modules/cli/src/bin.ts') && !line.includes(' -- '));
+  assert.ok(commands.length >= 3);
+  for (const line of commands) {
+    assert.ok(line.includes(`--install ${it.install.origin}`), line);
+  }
+  assert.ok(text.includes(`DILIGENT_HOME='${trialHome}'`));
+  assert.ok(text.includes(`$env:DILIGENT_HOME = '${trialHome}'`));
+  // The agent's tools are registered in folders of the trial's own, under the trial's own names.
+  assert.ok(text.includes(`CLAUDE_CONFIG_DIR='${path.join(clientHome, 'claude')}'`));
+  assert.ok(text.includes(`CODEX_HOME='${path.join(clientHome, 'codex')}'`));
+  assert.ok(text.includes('diligent-try') && text.includes('--agent try-sorter') && !/ diligent --| --agent (claude-code|codex|orca-sorter)/.test(text));
+  assert.ok(text.includes(`--env "DILIGENT_HOME=${trialHome}"`));
+  // The browser, apart from any other install's sign-in.
+  assert.match(text, /private window/);
+
+  // The trial's steps, run with the trial's folder, leave the person's own as they were.
+  const agent = await it.onScreen.call('agent_create', { name: 'try-sorter', level: 'prepare' });
+  const keep = commands.find((line) => line.includes('mcp --token'))!;
+  const words = keep.slice(keep.indexOf('bin.ts') + 'bin.ts'.length).replace(/^"/, '').trim().split(' ');
+  assert.equal(await watched(trialHome, String(agent.token)).run(words), 0);
+  assert.deepEqual(await keptNames(trialHome), ['try-sorter']);
+  assert.deepEqual([await readFile(path.join(own, 'session.json'), 'utf8'), await readFile(path.join(own, BRIDGE_FILE), 'utf8')], ownBefore);
+});
+
+test('in every state of its token the bridge answers as the agent connection does, and a token the install does not know reaches nothing', async () => {
+  // A switched-off agent of its own, so no other test's agent changes.
+  const made = await it.onScreen.call('agent_create', { name: 'parity-off', level: 'prepare' });
+  const offToken = String(made.token);
+  assert.equal((await it.onScreen.call('agent_set', { agent: (made.agent as Agent).id, on: false })).result, 'changed');
+  const stale = unknownToken();
+  const freshCode = madeUp('setup-code');
+  // A set-up code that is not used yet. Changing it makes the install's
+  // database be reached anew, so this test runs last.
+  await it.install.changeSetupCode(freshCode);
+  const database = await it.install.database();
+
+  const states = [
+    { state: 'prepare', token: it.tokens.second, known: true },
+    { state: 'read', token: it.tokens.reader, known: true },
+    { state: 'switched off', token: offToken, known: false },
+    { state: 'not known', token: stale, known: false },
+  ];
+  // Calls of every level, the person's own that need no sign-in among them,
+  // and names that are no operation.
+  const calls: [string, Record<string, unknown>][] = [
+    ['sign_in', { password: madeUp('password') }],
+    ['password_set', { code: freshCode, password: madeUp('new-password') }],
+    ['account_connect_finish', { state: madeUp('state'), code: madeUp('code') }],
+    ['whoami', {}],
+    ['brief_list', {}],
+    ['sort_status', {}],
+    ['held_release', { message: 'no-such-message' }],
+    ['matter_edit', { matter: 'm1', version: 1, title: 'x' }],
+    ['agent_create', { name: 'never-made', level: 'read' }],
+    ['settings_set', { mail_check_minutes: 30 }],
+    ['no_such_operation', {}],
+    ['../mcp', {}],
+  ];
+  const table: string[] = [];
+  for (const { state, token, known } of states) {
+    const home = await homeHolding([{ name: 'agent', install: it.install.origin, token }]);
+    const bridge = await startBridge(home);
+    try {
+      for (const [operation, input] of calls) {
+        // A token the install does not know: what the bridge does changes nothing at all.
+        const before = state === 'not known' ? await wholeDatabase(database) : '';
+        const through = await bridge.call(operation, input);
+        if (state === 'not known') {
+          assert.equal(await wholeDatabase(database), before, `${operation} with a token the install does not know changed the install`);
+          assert.deepEqual(through, NOT_AN_AGENT, operation);
+        }
+        const direct = await directAnswer(token, known, operation, input);
+        assert.deepEqual(through, direct, `${state}: ${operation}`);
+        table.push(`${state} | ${operation} | ${through.result}`);
+      }
+    } finally {
+      await bridge.close();
+    }
+  }
+  process.stdout.write(`# parity\n${table.map((line) => `# ${line}`).join('\n')}\n`);
 });

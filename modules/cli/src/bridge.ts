@@ -1,9 +1,11 @@
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readFile, rename, stat, unlink } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { Server } from '@modelcontextprotocol/server';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { ANY_OPERATION_RESULTS, isAnswer } from '../../../contracts/operation.ts';
 import type { Answer } from '../../../contracts/operation.ts';
+import { isAgentLevel } from '../../../contracts/who.ts';
 import { OPERATION_PATH } from '../../host/src/addresses.ts';
 import { toolList } from '../../mcp/src/tools.ts';
 import { refusal } from '../../operations/src/door.ts';
@@ -15,17 +17,32 @@ import { findOperation } from '../../operations/src/list.ts';
 // person's session, never the password.
 
 export const BRIDGE_FILE = 'agents.json';
+const LOCK_FILE = 'agents.json.lock';
 
 // How long one call to the install may take before it is answered
 // `unavailable` (a proposal).
 export const CALL_WAIT_MS = 30_000;
 
+// How long a change to the bridge's file waits for another to finish, and
+// after how long a lock left behind by a stopped program is taken over
+// (proposals).
+const LOCK_WAIT_MS = 10_000;
+const LOCK_STALE_MS = 60_000;
+
 // An agent token is `dla_` and 43 characters of base64url. Anything else is
 // refused before it is sent anywhere.
 const TOKEN_FORM = /^dla_[A-Za-z0-9_-]{43}$/;
 
-type KeptAgent = { install: string; token: string };
-type Kept = Record<string, KeptAgent>;
+// A name that can be written into a command as it is.
+const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+// What the install's agent connection answers a request whose token it does
+// not know, before it reads the request. The bridge answers the same.
+export const NOT_AN_AGENT: Answer = refusal('not_signed_in', 'The agent connection needs an agent sign-in on every request.');
+
+const UNAVAILABLE: Answer = { result: 'unavailable', description: ANY_OPERATION_RESULTS.unavailable };
+
+export type KeptAgent = { name: string; install: string; token: string };
 
 export type BridgeSurroundings = {
   home: string;
@@ -39,40 +56,143 @@ export type BridgeSurroundings = {
   stdout?: NodeJS.WritableStream;
 };
 
-async function readAgents(home: string): Promise<Kept> {
-  let kept: unknown;
-  try {
-    kept = JSON.parse(await readFile(path.join(home, BRIDGE_FILE), 'utf8'));
-  } catch {
-    return {};
-  }
-  const agents = (kept as { agents?: unknown } | null)?.agents;
-  if (typeof agents !== 'object' || agents === null) {
-    return {};
-  }
-  const result: Kept = {};
-  for (const [name, value] of Object.entries(agents as Record<string, unknown>)) {
-    const { install, token } = (value ?? {}) as Record<string, unknown>;
-    if (typeof install === 'string' && typeof token === 'string') {
-      result[name] = { install, token };
-    }
-  }
-  return result;
+// A problem with the bridge's folder or file. Its words are the bridge's own.
+class Refused extends Error {}
+
+function missing(error: unknown): boolean {
+  return (error as { code?: string }).code === 'ENOENT';
 }
 
-// The bridge file is readable by this PC account only, where the system
-// supports that, as the session file is.
-async function writeAgents(home: string, agents: Kept): Promise<void> {
-  await mkdir(home, { recursive: true, mode: 0o700 });
-  const file = path.join(home, BRIDGE_FILE);
-  await writeFile(file, `${JSON.stringify({ agents }, null, 2)}\n`, { mode: 0o600 });
-  await chmod(file, 0o600);
+// The folder the bridge keeps tokens in must be this PC account's alone. On
+// Windows that is a folder inside the account's own profile folder, which
+// only that account can reach unless someone changed it. Elsewhere it is a
+// folder this account owns that nobody else may read, write or enter. A
+// folder the bridge would have to share is refused before any token is asked
+// for or written.
+export async function checkFolder(home: string): Promise<void> {
+  const folder = path.resolve(home);
+  if (process.platform === 'win32') {
+    const inside = path.relative(path.resolve(os.homedir()), folder);
+    if (inside === '' || inside.startsWith('..') || path.isAbsolute(inside)) {
+      throw new Refused("On Windows the bridge keeps tokens only in a folder inside this PC account's own profile folder. Set DILIGENT_HOME to one, or leave it unset.");
+    }
+  }
+  await mkdir(folder, { recursive: true, mode: 0o700 });
+  const found = await lstat(folder);
+  if (!found.isDirectory() || found.isSymbolicLink()) {
+    throw new Refused('The bridge keeps tokens only in a real folder, not a link.');
+  }
+  if (process.platform !== 'win32') {
+    if (found.uid !== process.getuid?.() || (found.mode & 0o077) !== 0) {
+      throw new Refused('The bridge keeps tokens only in a folder this PC account owns and nobody else can reach. Nothing was kept or read.');
+    }
+  }
 }
+
+// The kept agents. A file that is not there is no agent. A file that is
+// there and cannot be read, or is not what the bridge writes, is a problem,
+// never an empty list, so no change is made on top of it.
+async function readAgents(home: string): Promise<KeptAgent[]> {
+  const file = path.join(path.resolve(home), BRIDGE_FILE);
+  let text: string;
+  try {
+    const found = await lstat(file);
+    if (!found.isFile()) {
+      throw new Refused("The bridge's file is not a plain file. Nothing was changed.");
+    }
+    text = await readFile(file, 'utf8');
+  } catch (error) {
+    if (missing(error)) {
+      return [];
+    }
+    throw error instanceof Refused ? error : new Refused("The bridge's file could not be read. Nothing was changed.");
+  }
+  let kept: unknown;
+  try {
+    kept = JSON.parse(text);
+  } catch {
+    throw new Refused("The bridge's file could not be read. Nothing was changed.");
+  }
+  const agents = (kept as { agents?: unknown } | null)?.agents;
+  if (!Array.isArray(agents) || !agents.every((one) => typeof one?.name === 'string' && typeof one?.install === 'string' && typeof one?.token === 'string')) {
+    throw new Refused("The bridge's file is not one the bridge wrote. Nothing was changed.");
+  }
+  return agents.map(({ name, install, token }) => ({ name, install, token }));
+}
+
+// Writes the whole list to a new file of this account's alone, then puts it
+// in place of the old one in one step, so a reader sees one or the other.
+async function writeAgents(home: string, agents: readonly KeptAgent[]): Promise<void> {
+  const folder = path.resolve(home);
+  const file = path.join(folder, BRIDGE_FILE);
+  const fresh = path.join(folder, `${BRIDGE_FILE}.${crypto.randomUUID()}.new`);
+  const handle = await open(fresh, 'wx', 0o600);
+  try {
+    await handle.writeFile(`${JSON.stringify({ agents }, null, 2)}\n`);
+  } finally {
+    await handle.close();
+  }
+  if (process.platform !== 'win32') {
+    await chmod(fresh, 0o600);
+  }
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(fresh, file);
+      return;
+    } catch (error) {
+      // On Windows a file a reader holds open for a moment cannot be replaced.
+      if (attempt >= 20) {
+        await unlink(fresh).catch(() => {});
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+}
+
+// One change to the kept list at a time, across every program on this PC
+// that keeps or forgets: each waits for the lock file, reads the list as it
+// is then, and writes it whole before letting go.
+async function changeAgents<T>(home: string, change: (agents: KeptAgent[]) => { agents: KeptAgent[] | null; result: T }): Promise<T> {
+  const lock = path.join(path.resolve(home), LOCK_FILE);
+  const started = Date.now();
+  for (;;) {
+    try {
+      await (await open(lock, 'wx', 0o600)).close();
+      break;
+    } catch (error) {
+      if ((error as { code?: string }).code !== 'EEXIST') {
+        throw error;
+      }
+      const held = await stat(lock).catch(() => null);
+      if (held !== null && Date.now() - held.mtimeMs > LOCK_STALE_MS) {
+        await unlink(lock).catch(() => {});
+        continue;
+      }
+      if (Date.now() - started > LOCK_WAIT_MS) {
+        throw new Refused("Another change to the bridge's file did not finish. Nothing was changed.");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+  try {
+    const { agents, result } = change(await readAgents(home));
+    if (agents !== null) {
+      await writeAgents(home, agents);
+    }
+    return result;
+  } finally {
+    await unlink(lock).catch(() => {});
+  }
+}
+
+type Called = { answer: Answer; ok: boolean } | undefined;
 
 // One call to the install's operation address, with the agent's token. A
 // redirect is an error, never followed, so the token goes to no other
-// address. No answer, or one that is not Diligent's, is `undefined`.
-async function callInstall(surroundings: Pick<BridgeSurroundings, 'fetch'>, agent: KeptAgent, name: string, input: unknown): Promise<Answer | undefined> {
+// address. No answer, one that is not Diligent's, or one that holds the
+// token itself, is `undefined`: the bridge never passes its own token on.
+async function callInstall(surroundings: Pick<BridgeSurroundings, 'fetch'>, agent: Pick<KeptAgent, 'install' | 'token'>, name: string, input: unknown): Promise<Called> {
   try {
     const response = await surroundings.fetch(`${agent.install}${OPERATION_PATH}${name}`, {
       method: 'POST',
@@ -81,85 +201,172 @@ async function callInstall(surroundings: Pick<BridgeSurroundings, 'fetch'>, agen
       redirect: 'error',
       signal: AbortSignal.timeout(CALL_WAIT_MS),
     });
-    const answer: unknown = await response.json();
-    return isAnswer(answer) ? answer : undefined;
+    const text = await response.text();
+    if (text.includes(agent.token)) {
+      return undefined;
+    }
+    const answer: unknown = JSON.parse(text);
+    return isAnswer(answer) ? { answer, ok: response.ok } : undefined;
   } catch {
     return undefined;
   }
 }
 
-const UNAVAILABLE: Answer = { result: 'unavailable', description: ANY_OPERATION_RESULTS.unavailable };
+// What `whoami` says of an agent, when it says that and nothing odd.
+function agentOf(called: Called): { id: string; name: string; level: string } | undefined {
+  if (called === undefined || !called.ok || called.answer.result !== 'agent') {
+    return undefined;
+  }
+  const agent = (called.answer as { agent?: unknown }).agent as Record<string, unknown> | undefined;
+  const { id, name, level } = agent ?? {};
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id) || typeof name !== 'string' || name.length === 0 || name.length > 64 || !isAgentLevel(level)) {
+    return undefined;
+  }
+  return { id, name, level };
+}
 
-// `diligent mcp --token`: asks for an agent's token, and keeps it for the
-// bridge only once the install has answered that it is an agent's.
+// `diligent --install <address> mcp --token`: asks for an agent's token, and
+// keeps it for the bridge only once the install has answered that it is an
+// agent's.
 export async function keepToken(surroundings: BridgeSurroundings, install: string): Promise<number> {
+  try {
+    await checkFolder(surroundings.home);
+  } catch (error) {
+    surroundings.say(error instanceof Refused ? error.message : 'The bridge cannot use its folder. Nothing was kept.');
+    return 1;
+  }
   const token = (await surroundings.ask('token: ')).trim();
   if (!TOKEN_FORM.test(token)) {
     surroundings.say('That is not an agent token. Nothing was sent and nothing was kept.');
     return 1;
   }
-  const answer = await callInstall(surroundings, { install, token }, 'whoami', {});
-  if (answer === undefined) {
-    surroundings.say(`The install at ${install} did not answer as Diligent does. Nothing was kept.`);
+  const called = await callInstall(surroundings, { install, token }, 'whoami', {});
+  const agent = agentOf(called);
+  if (agent === undefined) {
+    surroundings.say(
+      called === undefined ? `The install at ${install} did not answer as Diligent does. Nothing was kept.` : 'The install did not answer that this is an agent. Nothing was kept.',
+    );
+    if (called !== undefined && called.answer.result !== 'agent') {
+      // The refusal's name only: its words came from the install.
+      surroundings.print(JSON.stringify({ result: called.answer.result }, null, 2));
+    }
     return 1;
   }
-  // It prints what the operation returned and adds nothing of its own.
-  surroundings.print(JSON.stringify(answer, null, 2));
-  const name = (answer as { agent?: { name?: unknown } }).agent?.name;
-  if (answer.result !== 'agent' || typeof name !== 'string') {
-    surroundings.say('The install did not answer that this is an agent. Nothing was kept.');
+  // It prints the fields it allows, and no others.
+  surroundings.print(JSON.stringify({ result: 'agent', agent }, null, 2));
+  let kept: 'kept' | 'replaced' | 'elsewhere';
+  try {
+    kept = await changeAgents(surroundings.home, (agents) => {
+      const same = agents.find((one) => one.name === agent.name);
+      if (same !== undefined && same.install !== install) {
+        return { agents: null, result: 'elsewhere' as const };
+      }
+      const rest = agents.filter((one) => one.name !== agent.name);
+      return { agents: [...rest, { name: agent.name, install, token }], result: same === undefined ? ('kept' as const) : ('replaced' as const) };
+    });
+  } catch (error) {
+    surroundings.say(error instanceof Refused ? error.message : "The bridge's file could not be written. Nothing was kept.");
     return 1;
   }
-  const agents = await readAgents(surroundings.home);
-  agents[name] = { install, token };
-  await writeAgents(surroundings.home, agents);
-  surroundings.say(`Kept for the bridge as ${name}. Start it with: diligent mcp --agent ${name}`);
+  const plain = PLAIN_NAME.test(agent.name);
+  if (kept === 'elsewhere') {
+    surroundings.say(
+      plain
+        ? `The bridge already keeps an agent named ${agent.name} for another install. Nothing was kept. To replace it, forget it first: diligent mcp --forget ${agent.name}`
+        : 'The bridge already keeps an agent of that name for another install. Nothing was kept. Forget that one first with mcp --forget.',
+    );
+    return 1;
+  }
+  surroundings.say(
+    plain
+      ? `${kept === 'replaced' ? 'Kept again' : 'Kept'} for the bridge as ${agent.name}. Start it with: diligent mcp --agent ${agent.name}`
+      : `${kept === 'replaced' ? 'Kept again' : 'Kept'} for the bridge. Its name cannot be written into a command as it is: start it with --agent and the agent's name, quoted.`,
+  );
   return 0;
 }
 
-// `diligent mcp --forget <name>`.
+// `diligent mcp --forget <name>`. A bridge already running keeps the token it
+// read until it stops.
 export async function forgetToken(surroundings: BridgeSurroundings, name: string): Promise<number> {
-  const agents = await readAgents(surroundings.home);
-  if (!Object.hasOwn(agents, name)) {
-    surroundings.say('The bridge keeps no agent of that name.');
+  let forgot: boolean;
+  try {
+    await checkFolder(surroundings.home);
+    forgot = await changeAgents(surroundings.home, (agents) => {
+      const rest = agents.filter((one) => one.name !== name);
+      return rest.length === agents.length ? { agents: null, result: false } : { agents: rest, result: true };
+    });
+  } catch (error) {
+    surroundings.say(error instanceof Refused ? error.message : "The bridge's file could not be written. Nothing was changed.");
     return 1;
   }
-  delete agents[name];
-  await writeAgents(surroundings.home, agents);
-  surroundings.say(`The bridge no longer keeps ${name}.`);
-  return 0;
+  surroundings.say(forgot ? 'The bridge no longer keeps that agent.' : 'The bridge keeps no agent of that name.');
+  return forgot ? 0 : 1;
 }
 
 // Which kept agent to serve as: the one named, or the only one kept.
 export async function chosenAgent(surroundings: BridgeSurroundings, name: string | undefined): Promise<KeptAgent | string> {
-  const agents = await readAgents(surroundings.home);
-  const names = Object.keys(agents);
+  let agents: KeptAgent[];
+  try {
+    await checkFolder(surroundings.home);
+    agents = await readAgents(surroundings.home);
+  } catch (error) {
+    return error instanceof Refused ? error.message : "The bridge's file could not be read.";
+  }
   if (name !== undefined) {
-    return Object.hasOwn(agents, name) ? agents[name]! : 'The bridge keeps no agent of that name. Keep one first with: diligent mcp --token';
+    return agents.find((one) => one.name === name) ?? 'The bridge keeps no agent of that name. Keep one first with: diligent --install <address> mcp --token';
   }
-  if (names.length === 1) {
-    return agents[names[0]!]!;
+  if (agents.length === 1) {
+    return agents[0]!;
   }
-  return names.length === 0
+  return agents.length === 0
     ? 'The bridge keeps no agent yet. Keep one first with: diligent --install <address> mcp --token'
-    : `The bridge keeps more than one agent. Name one with --agent: ${names.join(', ')}`;
+    : 'The bridge keeps more than one agent. Name one with --agent.';
+}
+
+// One tool call, answered as the install's agent connection answers it for
+// this token, whatever state the token is in. The bridge sends the
+// install only what the agent connection would let reach it:
+// - An operation that needs a level is sent to its address. An answer that no
+//   one is signed in means the install does not know the token, and is the
+//   agent connection's own refusal.
+// - An operation that is the person's, which needs no sign-in, and a name that
+//   is no operation, are never sent: the bridge asks `whoami`, a read, and
+//   answers from that, as the agent connection and the door answer an agent.
+export async function answerCall(surroundings: Pick<BridgeSurroundings, 'fetch'>, agent: KeptAgent, name: string, input: unknown): Promise<Answer> {
+  const operation = findOperation(name);
+  if (operation !== undefined && operation.level !== 'none') {
+    const called = await callInstall(surroundings, agent, name, input);
+    if (called === undefined) {
+      return UNAVAILABLE;
+    }
+    return called.answer.result === 'not_signed_in' ? NOT_AN_AGENT : called.answer;
+  }
+  const asked = await callInstall(surroundings, agent, 'whoami', {});
+  if (asked === undefined) {
+    return UNAVAILABLE;
+  }
+  if (asked.answer.result === 'not_signed_in') {
+    return NOT_AN_AGENT;
+  }
+  if (asked.answer.result === 'switched_off') {
+    return asked.answer;
+  }
+  if (agentOf(asked) === undefined) {
+    return UNAVAILABLE;
+  }
+  return operation === undefined
+    ? refusal('invalid_input', 'There is no operation with that name.')
+    : refusal('not_allowed', `\`${name}\` is the person's.`);
 }
 
 // `diligent mcp`: speaks the agent protocol on standard input and output,
 // with the protocol's own maintained server, until standard input closes.
-// Its tools are the agent connection's own list. Each call goes to the
-// install, as this agent, and its answer comes back unchanged.
+// Its tools are the agent connection's own list.
 export async function serve(surroundings: BridgeSurroundings, agent: KeptAgent): Promise<number> {
   const server = new Server({ name: 'diligent', version: '1' }, { capabilities: { tools: {} } });
   server.setRequestHandler('tools/list', () => ({ tools: toolList() }));
   server.setRequestHandler('tools/call', async (call) => {
-    const name = call.params.name;
-    // Only an operation's own name becomes part of an address. Any other is
-    // answered as the install answers a name it does not know.
-    const answer =
-      findOperation(name) === undefined
-        ? refusal('invalid_input', 'There is no operation with that name.')
-        : ((await callInstall(surroundings, agent, name, call.params.arguments ?? {})) ?? UNAVAILABLE);
+    const answer = await answerCall(surroundings, agent, call.params.name, call.params.arguments ?? {});
     return server.projectCallToolResult({ content: [{ type: 'text', text: JSON.stringify(answer) }], structuredContent: answer }, undefined);
   });
   const transport = new StdioServerTransport(surroundings.stdin as never, surroundings.stdout as never);

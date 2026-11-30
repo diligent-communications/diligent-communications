@@ -303,9 +303,11 @@ async function bridge(parsed: Parsed, surroundings: Surroundings): Promise<numbe
     return forgetToken(around, parsed.given.get('forget')!);
   }
   if (parsed.given.has('token')) {
-    const where = parsed.install ?? (await readKept(surroundings.home)).install;
+    // The address is always given here, never taken from the session file,
+    // so a token is kept for the install the person named and no other.
+    const where = parsed.install;
     if (where === undefined) {
-      surroundings.say('Say where the install is with --install <address>.');
+      surroundings.say('Say which install this agent is for with --install <address>. Nothing was asked for or kept.');
       return 1;
     }
     const checked = addressOf(where);

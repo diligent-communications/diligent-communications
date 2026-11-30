@@ -4,6 +4,8 @@ Give an Orca bot Diligent as a tool of its own, so it can sort the person's mail
 
 In the commands below, `<repo>` is the folder this repository is checked out in, `<address>` is the install's address, such as `http://localhost:8787`, and `<bot>` is the name of the Orca bot.
 
+To try Diligent first, from an empty install with made-up mail, use the commands `node modules/host/test/try.ts` prints instead of these: they keep the trial's command line, agent and Claude Code and Codex settings apart from your own. See [trying it first](../set-up.md#try-it-first-with-made-up-mail).
+
 ## What you need
 
 - Node.js 24.12.0 or later, and this repository, checked out, with `npm ci --ignore-scripts` run once in it.
@@ -15,7 +17,7 @@ In the commands below, `<repo>` is the folder this repository is checked out in,
 Give the Orca bot an agent of its own, so the Brief's history says which agent did what. On the screen, under Settings, Agents, make an agent named `orca-sorter` at the level `prepare`. Or, at the command line:
 
 ```sh
-node <repo>/modules/cli/src/bin.ts agent_create --name orca-sorter --level prepare
+node "<repo>/modules/cli/src/bin.ts" agent_create --name orca-sorter --level prepare
 ```
 
 The token is shown once. Copy it for the next step.
@@ -23,7 +25,7 @@ The token is shown once. Copy it for the next step.
 ## 2. Keep the token for the bridge
 
 ```sh
-node <repo>/modules/cli/src/bin.ts --install <address> mcp --token
+node "<repo>/modules/cli/src/bin.ts" --install <address> mcp --token
 ```
 
 Paste the token when it asks. It is not shown as you type. The bridge keeps it only once the install has answered that it is an agent's token, and it says the name it keeps it under.
@@ -54,7 +56,7 @@ Give the bot the [sorting guide](../sorting.md). The schedule is the person's, s
 
 ## Switch it off
 
-On the screen, under Settings, Agents, switch `orca-sorter` off, or run `node <repo>/modules/cli/src/bin.ts agent_set --agent <its ID> --on false`. From its next call it is refused, and what it sorted stays. To stop the bridge keeping the token, run `node <repo>/modules/cli/src/bin.ts mcp --forget orca-sorter`. To take the tool away, run `orca bot tools rm diligent-orca --bot <bot>`.
+On the screen, under Settings, Agents, switch `orca-sorter` off, or run `node "<repo>/modules/cli/src/bin.ts" agent_set --agent <its ID> --on false`. From its next call it is refused, and what it sorted stays. To stop the bridge keeping the token, run `node "<repo>/modules/cli/src/bin.ts" mcp --forget orca-sorter`. A bridge already running keeps the token it read until it stops, so switching the agent off is what stops it at once. To take the tool away, run `orca bot tools rm diligent-orca --bot <bot>`.
 
 ## What this rests on
 
@@ -65,4 +67,4 @@ Orca's own installed help and bundled guide, read 2026-11-29 from Orca 1.4.281. 
 - How a tool is taken away, from `orca bot tools rm --help`: "Usage: orca bot tools rm <name> [--bot <name>] [--json]" and "Remove one of a bot's own tools".
 - The schedule, from `orca automations create --help`: "Usage: orca automations create --name <name> (--trigger <preset|cron|rrule> | ...) --prompt <text> (... | --bot <name> ...)", and "--trigger accepts a preset: hourly, daily, weekdays or weekly ... Or a 5-field cron expression, e.g. --trigger "*/10 * * * *" (every 10 minutes)".
 
-Not promised by Orca's help: how a quoted command is split, so a `<repo>` path with spaces in it is untried; and which environment and working folder the command runs with. The bridge finds its kept token in the command line's folder for your PC account, from that account's settings folder (`APPDATA` on Windows, `XDG_CONFIG_HOME` or the home folder elsewhere) or `DILIGENT_HOME`. A command started without those finds no token and says so; that is untried with Orca.
+Not promised by Orca's help: how a quoted command is split, so the path inside it is not quoted, and a `<repo>` path with spaces in it is untried; and which environment and working folder the command runs with. The bridge finds its kept token in the command line's folder for your PC account, from that account's settings folder (`APPDATA` on Windows, `XDG_CONFIG_HOME` or the home folder elsewhere) or `DILIGENT_HOME`. A command started without those finds no token and says so; that is untried with Orca.

@@ -10,7 +10,15 @@ From the repository root, after `npm ci --ignore-scripts`:
 node modules/host/test/try.ts
 ```
 
-It starts an empty install that only this PC can reach, and prints its address, a set-up code made for that run, and a made-up Google set-up. Its Google is a pretend one, whose page is on the install itself and offers a work and a home account, and its Gmail holds made-up mail. Nothing reaches Google. Follow the steps below with what it printed, skipping the Google console in step 3. Stop it with Ctrl+C.
+It starts an empty install that only this PC can reach, and prints its address, a set-up code made for that run, and a made-up Google set-up. Its Google is a pretend one, whose page is on the install itself and offers a work and a home account, and its Gmail holds made-up mail. Nothing reaches Google.
+
+The trial is kept apart from your own Diligent. Use the commands it prints, not the ones below, which are for your own install:
+
+- open its address in a private window or a browser profile of its own, so its sign-in is kept apart from any other install's;
+- set `DILIGENT_HOME` to the trial's own command-line folder first, as it prints, so your own session and kept agents are never read or replaced, and give `--install` with the trial's address on every command;
+- add the bridge to Claude Code or Codex with their settings in the trial's own folders (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), under the trial's own names, `diligent-try` and the agent `try-sorter`, so nothing a recipe made is replaced. Each signs in again in that folder.
+
+Skip the Google console in step 3. When the trial stops, its folders go with it. Stop it with Ctrl+C.
 
 ## 1. The install
 
@@ -50,7 +58,7 @@ On the screen, under Settings, Mailboxes, read the notice, then give the mailbox
 At the command line:
 
 ```sh
-node modules/cli/src/bin.ts account_connect_start --label Work --client_id <client ID> --client_secret
+node modules/cli/src/bin.ts --install <address> account_connect_start --label Work --client_id <client ID> --client_secret
 ```
 
 It asks for the client secret without showing it, and prints an address: open it in a browser and allow. The notice is on the screen only.
@@ -79,4 +87,5 @@ Google's own pages, read 2026-11-29. The console's screens need a sign-in and we
 - [Manage OAuth Clients](https://support.google.com/cloud/answer/15549257): "Tagging an OAuth client does not grant additional scopes or privileges to access user data."
 - [Using OAuth 2.0 for Web Server Applications](https://developers.google.com/identity/protocols/oauth2/web-server), on the return address: "Redirect URIs must use the HTTPS scheme, not plain HTTP. Localhost URIs (including localhost IP address URIs) are exempt from this rule."
 - [Enable Google Workspace APIs](https://developers.google.com/workspace/guides/enable-apis): "In the Google Cloud console, go to Menu > APIs & Services > Library ... Click the API that you want to turn on. Click Enable."
+- For the trial's own folders, Claude Code's [environment variables](https://code.claude.com/docs/en/env-vars), read 2026-11-30: "`CLAUDE_CONFIG_DIR` | Override the configuration directory (default: `~/.claude`). All settings, session history, and plugins are stored under this path." And Codex's [advanced configuration](https://learn.chatgpt.com/docs/config-file/config-advanced), read 2026-11-30: "Codex stores its local state under `CODEX_HOME` (defaults to `~/.codex`)."
 - [Using OAuth 2.0 to Access Google APIs](https://developers.google.com/identity/protocols/oauth2), on when a sign-in stops working: "The user has revoked your app's access", "The refresh token has not been used for six months", and "The user changed passwords and the refresh token contains Gmail scopes." Diligent then shows the mailbox as needing a sign-in.

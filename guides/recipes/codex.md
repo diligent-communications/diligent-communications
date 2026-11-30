@@ -4,6 +4,8 @@ Connect Codex to Diligent so it can sort the person's mail into the Brief. Codex
 
 In the commands below, `<repo>` is the folder this repository is checked out in, and `<address>` is the install's address, such as `http://localhost:8787`.
 
+To try Diligent first, from an empty install with made-up mail, use the commands `node modules/host/test/try.ts` prints instead of these: they keep the trial's command line, agent and Claude Code and Codex settings apart from your own. See [trying it first](../set-up.md#try-it-first-with-made-up-mail).
+
 ## What you need
 
 - Node.js 24.12.0 or later, and this repository, checked out, with `npm ci --ignore-scripts` run once in it.
@@ -15,7 +17,7 @@ In the commands below, `<repo>` is the folder this repository is checked out in,
 On the screen, under Settings, Agents, make an agent named `codex` at the level `prepare`. Or, at the command line:
 
 ```sh
-node <repo>/modules/cli/src/bin.ts agent_create --name codex --level prepare
+node "<repo>/modules/cli/src/bin.ts" agent_create --name codex --level prepare
 ```
 
 The token is shown once. Copy it for the next step.
@@ -23,7 +25,7 @@ The token is shown once. Copy it for the next step.
 ## 2. Keep the token for the bridge
 
 ```sh
-node <repo>/modules/cli/src/bin.ts --install <address> mcp --token
+node "<repo>/modules/cli/src/bin.ts" --install <address> mcp --token
 ```
 
 Paste the token when it asks. It is not shown as you type. The bridge keeps it only once the install has answered that it is an agent's token, and it says the name it keeps it under.
@@ -31,7 +33,7 @@ Paste the token when it asks. It is not shown as you type. The bridge keeps it o
 ## 3. Add Diligent to Codex
 
 ```sh
-codex mcp add diligent -- node <repo>/modules/cli/src/bin.ts mcp --agent codex
+codex mcp add diligent -- node "<repo>/modules/cli/src/bin.ts" mcp --agent codex
 ```
 
 It goes into `~/.codex/config.toml`, which the Codex command line, desktop app and editor extension share.
@@ -50,7 +52,7 @@ In Codex, say: "Sort my Diligent mail, following the sorting guide", and give it
 
 ## Switch it off
 
-On the screen, under Settings, Agents, switch `codex` off, or run `node <repo>/modules/cli/src/bin.ts agent_set --agent <its ID> --on false`. From its next call it is refused, and what it sorted stays. To stop the bridge keeping the token, run `node <repo>/modules/cli/src/bin.ts mcp --forget codex`.
+On the screen, under Settings, Agents, switch `codex` off, or run `node "<repo>/modules/cli/src/bin.ts" agent_set --agent <its ID> --on false`. From its next call it is refused, and what it sorted stays. To stop the bridge keeping the token, run `node "<repo>/modules/cli/src/bin.ts" mcp --forget codex`. A bridge already running keeps the token it read until it stops, so switching the agent off is what stops it at once.
 
 ## Another way: a direct connection
 
@@ -62,7 +64,7 @@ url = "<address>/mcp"
 bearer_token_env_var = "DILIGENT_AGENT_TOKEN"
 ```
 
-Then set `DILIGENT_AGENT_TOKEN` to the token in the environment Codex starts in. How that variable is kept is your system's, not something Codex or Diligent promises.
+Then set `DILIGENT_AGENT_TOKEN` to the token in the environment Codex starts in. The address must be `https://`, unless the install is on this PC's own address, because the token goes with every request. How that variable is kept is your system's, not something Codex or Diligent promises.
 
 ## What this rests on
 

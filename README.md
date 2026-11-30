@@ -81,7 +81,7 @@ After step 1:
 node modules/host/test/try.ts
 ```
 
-It starts an empty install that only this PC can reach, with a pretend Google, whose page is on the install itself, and a pretend Gmail holding ordinary made-up mail. It prints the address, a set-up code made for that run and a made-up Google set-up. From there, follow the [set-up guide](guides/set-up.md): set the password, connect a pretend mailbox, make an agent, and have your own agent sort the mail into the Brief. No model is called by Diligent and nothing reaches Google. Its database is in memory and its files are in one temporary folder, removed when it stops if it can be. Stop it with Ctrl+C. It stops by itself after an hour.
+It starts an empty install that only this PC can reach, with a pretend Google, whose page is on the install itself, and a pretend Gmail holding ordinary made-up mail. It prints the address, a set-up code made for that run and a made-up Google set-up. From there, use the commands it prints, which keep the trial apart from your own Diligent: a private browser window, a command-line folder of its own, and Claude Code's or Codex's settings in folders of their own. The [set-up guide](guides/set-up.md#try-it-first-with-made-up-mail) says why. Set the password, connect a pretend mailbox, make an agent, and have your own agent sort the mail into the Brief. No model is called by Diligent and nothing reaches Google. Its database is in memory and its files are in one temporary folder, removed when it stops if it can be. Stop it with Ctrl+C. It stops by itself after an hour.
 
 ### Look at the Brief with made-up matters
 

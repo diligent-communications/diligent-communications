@@ -213,7 +213,7 @@ const BRIDGE_FLAGS = new Set(['install', 'token', 'agent', 'forget']);
 // Every command of this repository's command line a page gives, in a fenced
 // block or in backticks: the words after `bin.ts`.
 function diligentCommands(text: string): string[][] {
-  return Array.from(text.matchAll(/modules\/cli\/src\/bin\.ts((?: (?!--\s)[^\s"`]+)+)/g), ([, rest]) => rest!.trim().split(' '));
+  return Array.from(text.matchAll(/modules\/cli\/src\/bin\.ts"?((?: (?!--\s)[^\s"`]+)+)/g), ([, rest]) => rest!.trim().split(' '));
 }
 
 test('the recipes and the set-up guide give only commands and operations that exist, with only their inputs', () => {
@@ -256,7 +256,7 @@ test('each recipe uses the bridge, keeps the token typed and hidden, and points 
   }
 });
 
-test('each recipe and the set-up guide says what it rests on, quoted, with the page and the day it was read', () => {
+test("each recipe and the set-up guide says what it rests on, quoted, with the page and the day it was read, and each outside command's tool, subcommand and own options are in what it quotes", () => {
   for (const [name, text] of [...Object.entries(recipes), ['set-up', setUp]] as const) {
     const at = text.indexOf('## What this rests on');
     assert.ok(at > 0, name);
@@ -284,11 +284,56 @@ test('each recipe and the set-up guide says what it rests on, quoted, with the p
   assert.ok(recipes.orca.includes('orca bot tools add <url|command>'));
 });
 
+// A path on a PC: a drive letter, or a user's or home folder, either slash.
+const PC_PATH = /\b[A-Za-z]:[\\/]|[\\/]Users[\\/]|[\\/]home[\\/]/;
+
+test('the check for a path on a PC finds one in each form', () => {
+  for (const path of ['C:\\Users\\someone\\repo', 'C:/Users/someone/repo', 'D:\\work', '/Users/someone/repo', '/home/someone/repo', 'see \\Users\\someone']) {
+    assert.equal(PC_PATH.test(path), true, path);
+  }
+  for (const words of ['`<repo>/modules/cli/src/bin.ts`', 'https://developers.google.com/workspace', '`~/.codex/config.toml`']) {
+    assert.equal(PC_PATH.test(words), false, words);
+  }
+});
+
 test('no recipe or the set-up guide holds a token, a sign-in, a mailbox address or a path on a PC', () => {
   for (const [name, text] of [...Object.entries(recipes), ['set-up', setUp]] as const) {
     assert.equal(/\bdl[as]_[A-Za-z0-9_-]{10,}/.test(text), false, `${name} holds a sign-in`);
     assert.equal(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}/.test(text), false, `${name} holds a mail address`);
-    assert.equal(/[A-Za-z]:\|\/Users\/|\/home\//.test(text), false, `${name} holds a path on a PC`);
+    assert.equal(PC_PATH.test(text), false, `${name} holds a path on a PC`);
     assert.equal(/apps\.googleusercontent\.com|GOCSPX-/.test(text), false, `${name} holds a Google set-up`);
+  }
+});
+
+test('the set-up guide tells people to leave Google\'s AI-powered agent box unticked, and says why', () => {
+  assert.ok(setUp.includes('Leave "Use this client for an AI-powered agent" unticked. Diligent itself reads Gmail with this set-up, and no agent ever holds it.'));
+  assert.ok(setUp.includes('"You can\'t change this setting after you create the client."'));
+});
+
+test('no direct way in a recipe puts a token into a command or a settings file, and each needs https off this PC', () => {
+  for (const [name, text] of Object.entries(recipes)) {
+    // A bearer token is only ever named by a variable.
+    for (const [, after] of text.matchAll(/Bearer ([^\s"`]+)/g)) {
+      assert.match(after!, /^\$\{[A-Z_]+\}$/, `${name}: Bearer ${after}`);
+    }
+    assert.equal(/--header/.test(text.slice(0, text.indexOf('## What this rests on'))), false, name);
+    if (name !== 'orca') {
+      const direct = text.slice(text.indexOf('## Another way: a direct connection'), text.indexOf('## What this rests on'));
+      assert.ok(direct.includes('DILIGENT_AGENT_TOKEN'), name);
+      assert.ok(direct.includes("The address must be `https://`, unless the install is on this PC's own address"), name);
+    }
+  }
+});
+
+test('each recipe and the set-up guide send a trial to the commands the trial prints, kept apart from the person\'s own', () => {
+  for (const [name, text] of Object.entries(recipes)) {
+    assert.ok(text.includes('use the commands `node modules/host/test/try.ts` prints instead of these'), name);
+  }
+  for (const words of ['private window', '`DILIGENT_HOME`', '`CLAUDE_CONFIG_DIR`', '`CODEX_HOME`', '`diligent-try`', '`try-sorter`']) {
+    assert.ok(setUp.slice(0, setUp.indexOf('## 1.')).includes(words), words);
+  }
+  // Every command of the set-up guide names the install it is for.
+  for (const words of diligentCommands(setUp)) {
+    assert.equal(words[0], '--install', words.join(' '));
   }
 });

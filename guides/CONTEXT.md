@@ -68,6 +68,8 @@ It holds no sign-in and no decision. It adds no rule of the install's: a guide s
 2. Every fact a recipe relies on about the outside tool, how it loads a command or a server, where it keeps it, how to check it, is quoted under "What this rests on", from the tool's own page with its address, or, for Orca, from its installed help, with the day it was read. What those pages do not promise is said there too.
 3. [The set-up guide](set-up.md) walks a person from an empty install to sorting, on the screen and at the command line: trying it first with made-up mail, the set-up code and the password, a Google set-up for each mailbox, connecting it, and an agent. Its Google steps are quoted from Google's own pages, with their addresses and the day they were read. It says to leave Google's "Use this client for an AI-powered agent" box unticked, because Diligent itself reads Gmail with the set-up and no agent holds it.
 4. A recipe and the set-up guide name only commands, operations and inputs that exist, and hold no real mailbox, token, Google set-up or path on a PC.
+5. A direct way, where an agent's tool sends the token itself, names the token only by an environment variable, never in a command or a settings file, and needs `https://` unless the install is on this PC's own address.
+6. Trying it from empty is kept apart from the person's own Diligent: the recipes and the set-up guide send a trial to the commands `try.ts` prints, which use a private browser window, a command-line folder of its own, and Claude Code's and Codex's settings in folders of their own, under names of their own. Every command of the set-up guide names the install it is for.
 
 ### Outputs
 
@@ -82,9 +84,13 @@ It holds no sign-in and no decision. It adds no rule of the install's: a guide s
 | --- | --- |
 | They give only commands, operations and inputs that exist | "the recipes and the set-up guide give only commands and operations" |
 | Each recipe uses the bridge, has the token typed and never written into a command, and points the agent at the sorting guide | "each recipe uses the bridge" |
-| Each quotes what it rests on, with the page and the day it was read, and every outside command and option it gives is in what it quotes; it links only to the tool's own pages or Google's | "each recipe and the set-up guide says what it rests on" |
-| They hold no sign-in, mail address, Google set-up or path on a PC | "no recipe or the set-up guide holds a token" |
-| The bridge commands each recipe gives run as written, and start that recipe's own agent | [cli](../modules/cli/CONTEXT.md)'s `test/bridge.test.ts`: "the bridge commands each recipe gives run as written" |
+| Each quotes what it rests on, with the page and the day it was read; for each outside command it gives, the tool, its subcommand and the options before the bridge's own words are in what it quotes; it links only to the tool's own pages or Google's. That the quotes are the pages' words as they are now is not a test | "each recipe and the set-up guide says what it rests on" |
+| They hold no sign-in, mail address, Google set-up or path on a PC, and the check for a path finds one with either slash | "no recipe or the set-up guide holds a token", "the check for a path on a PC finds one in each form" |
+| The set-up guide says to leave Google's AI-powered agent box unticked, and why, with Google's words that it cannot be changed later | "the set-up guide tells people to leave Google's AI-powered agent box unticked" |
+| A direct way names the token only by a variable, gives no header on a command line, and needs `https://` off this PC | "no direct way in a recipe puts a token into a command or a settings file" |
+| A trial is sent to the commands `try.ts` prints, kept apart from the person's own, and every command of the set-up guide names its install | "each recipe and the set-up guide send a trial to the commands the trial prints" |
+| The bridge commands each recipe gives, run with the same words, keep, start and forget that recipe's own agent. How the outside tool itself starts the command is not tested | [cli](../modules/cli/CONTEXT.md)'s `test/bridge.test.ts`: "the bridge commands each recipe gives, run with the same words" |
+| What `try.ts` prints keeps the trial apart from the person's own command-line folder | [cli](../modules/cli/CONTEXT.md)'s `test/bridge.test.ts`: "trying it from empty uses its own command-line folder" |
 
 ## Still to come in piece one (draft)
 
