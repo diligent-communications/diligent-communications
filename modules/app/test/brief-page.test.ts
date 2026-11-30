@@ -1094,12 +1094,14 @@ test("a message's Source says what the check found: gone, kept so after a reload
     await withPage(`#/matter/${second!.matter.id}`, { wide: false, on: mail }, async (page) => {
       const box = q(page, '[data-matter]');
       await page.until(() => box.getAttribute('data-shows') === second!.matter.id, 'the matter');
-      const button = box.querySelectorAll('[data-message-source] button').find((one) => realSource(one))!;
-      await button.fire('click');
-      const line = (): string => button.parent!.querySelector('.message-source-line')!.textContent;
+      const link = box.querySelectorAll('[data-message-source] button').find((one) => realSource(one))!.parent!.getAttribute('data-message-source')!;
+      // The message's Source as it is drawn now.
+      const place = (): PageNode => box.querySelector(`[data-message-source="${link}"]`)!;
+      await place().querySelector('button')!.fire('click');
+      const line = (): string => place().querySelector('.message-source-line')!.textContent;
       await page.until(() => line() !== '', 'the line for a source that cannot be asked');
       assert.match(line(), /^The source of the message [0-9a-f]+ could not be asked about it now\. Try again later\. Mailboxes says whether the mailbox needs anything\.$/);
-      assert.equal(button.parent!.querySelector('button'), button, 'Source is still there to try again');
+      assert.ok(place().querySelector('button') !== null, 'Source is still there to try again');
       await page.idle();
     });
 
@@ -1126,11 +1128,11 @@ test("a message's Source says what the check found: gone, kept so after a reload
     await withPage(`#/matter/${second!.matter.id}`, { wide: true, on: mail }, async (page) => {
       const box = q(page, '[data-panel-matter]');
       await page.until(() => box.getAttribute('data-shows') === second!.matter.id, 'the matter');
-      const strayed = box.querySelector('[data-message-source] button[aria-label="Source: message from Wren Abernathy"]')!;
-      await strayed.fire('click');
-      const line = (): string => strayed.parent!.querySelector('.message-source-line')!.textContent;
+      const strayed = (): PageNode => box.querySelector('[data-message-source] button[aria-label="Source: message from Wren Abernathy"]')!.parent!;
+      await strayed().querySelector('button')!.fire('click');
+      const line = (): string => strayed().querySelector('.message-source-line')!.textContent;
       await page.until(() => line().startsWith(screenScript.SOURCE_WORDS.unknown_message), 'the line for a message whose source record cannot be found');
-      assert.ok(strayed.parent!.querySelector('.message-source-line button') !== null, 'with a way to load the matter again');
+      assert.ok(strayed().querySelector('.message-source-line button') !== null, 'with a way to load the matter again');
 
       // A late answer: Source pressed, its answer held while another matter
       // is selected. The answer is that the source no longer has the message,
@@ -1404,53 +1406,45 @@ test("a Source answer goes to the matter it was asked for: kept across a redraw 
 // ---------------------------------------------------------------------------
 // An answer that arrives after the screen has moved on is let go.
 
-for (const [label, later] of [
-  ['the same words the older save sent', 'Ring the yard'],
-  ['other words', 'Ring the yard first, then pay'],
-] as const) {
-  test(`two saves of one field answered in reverse order: the older answer leaves what the newer save and later typing left, after typing ${label}`, async () => {
-    const own = await startBriefInstall();
-    const now = async (id: string): Promise<Matter> => (await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter;
-    try {
-      const id = own.brief.matters.water!;
-      await withPage(`#/matter/${id}`, { wide: false, on: own }, async (page) => {
-        const box = q(page, '[data-matter]');
-        await page.until(() => box.getAttribute('data-shows') === id, "the matter's page");
-        const control = (): PageNode | null => box.querySelector('.field-edit [aria-label="Notes"]');
-        await box.querySelector('button[aria-label="Edit notes"]')!.fire('click');
-        // Save A, its answer held.
-        control()!.value = 'Ring the yard';
-        await control()!.fire('input');
-        const older = page.hold('matter_edit');
-        await control()!.parent!.fire('submit');
-        await older.reached;
-        // The page is drawn again, at the version A made, with the draft kept.
-        const drawings = box.replaced;
-        page.go(`#/matter/${id}?again=1`);
-        await page.until(() => box.replaced > drawings && control() !== null, 'the page drawn again');
-        // Save B on the same draft, its answer held too; then more is typed.
-        control()!.value = 'Pay by card';
-        await control()!.fire('input');
-        const newer = page.hold('matter_edit');
-        await control()!.parent!.fire('submit');
-        await newer.reached;
-        control()!.value = later;
-        await control()!.fire('input');
-        // B's answer comes first, then A's.
-        newer.release();
-        await page.until(() => noteOf(box) === null && control()?.value === later, "the newer save's answer");
-        older.release();
-        await page.idle();
-        assert.equal((await now(id)).notes, 'Pay by card', 'the newer save is what was kept');
-        assert.ok(control() !== null, 'the control is still open');
-        assert.equal(control()!.value, later, 'what was typed after the newer save is kept');
-        assert.equal(noteOf(box), null, 'nothing says the matter changed: both saves were this page own');
-      });
-    } finally {
-      await own.close();
-    }
-  });
-}
+test("a field's save on its way is not sent again: Save waits for it, and what is typed meanwhile is kept", async () => {
+  const own = await startBriefInstall();
+  const now = async (id: string): Promise<Matter> => (await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter;
+  try {
+    const id = own.brief.matters.water!;
+    await withPage(`#/matter/${id}`, { wide: false, on: own }, async (page) => {
+      const box = q(page, '[data-matter]');
+      await page.until(() => box.getAttribute('data-shows') === id, "the matter's page");
+      const control = (): PageNode | null => box.querySelector('.field-edit [aria-label="Notes"]');
+      const saveButton = (): PageNode => control()!.parent!.querySelector('button[type="submit"]')!;
+      await box.querySelector('button[aria-label="Edit notes"]')!.fire('click');
+      control()!.value = 'Ring the yard';
+      await control()!.fire('input');
+      const held = page.hold('matter_edit');
+      await control()!.parent!.fire('submit');
+      await held.reached;
+      // The page is drawn again while the save is on its way: Save still waits.
+      const drawings = box.replaced;
+      page.go(`#/matter/${id}?again=1`);
+      await page.until(() => box.replaced > drawings && control() !== null, 'the page drawn again');
+      assert.equal(saveButton().hasAttribute('disabled'), true, 'Save waits for the save on its way');
+      assert.equal(saveButton().textContent, 'Saving…');
+      // Sent again, it sends nothing.
+      control()!.value = 'Pay by card';
+      await control()!.fire('input');
+      const sent = page.sent();
+      await control()!.parent!.fire('submit');
+      assert.equal(page.sent(), sent, 'a second save is not sent while one is on its way');
+      held.release();
+      await page.until(() => control() !== null && !saveButton().hasAttribute('disabled'), 'Save ready again');
+      await page.idle();
+      assert.equal((await now(id)).notes, 'Ring the yard');
+      assert.equal(control()!.value, 'Pay by card', 'what was typed meanwhile is kept');
+      assert.equal(noteOf(box), null, 'the save was this page own');
+    });
+  } finally {
+    await own.close();
+  }
+});
 
 test('a new sign-in in the same tab is a new session: a Source answer and a new agent token asked for in the old one are let go', async () => {
   const mail = await mailBrief();
@@ -1490,105 +1484,122 @@ test('a new sign-in in the same tab is a new session: a Source answer and a new 
   }
 });
 
-test("a message found gone stays gone: whichever of two Source checks answers first, and whether its Source is still a button", async () => {
+test("a Source check and a redraw of its matter may finish in either order, beside the grid and on a phone: the answer shows, and a check on its way is not sent again", async () => {
   const mail = await mailBrief();
   try {
     const fence = (await briefNow(mail)).find((one) => one.matter.title === 'Deposit for the Ferrant fence')!;
     const messages = (await mail.atCommandLine.call('matter_get', { matter: fence.matter.id })).messages as { message: string; link: string }[];
-    const database = await mail.install.database();
-    const reachable = async (message: string, to: 'yes' | 'gone'): Promise<void> => {
-      await database.prepare('UPDATE sources_messages SET reachable = ? WHERE id = ?').bind(to, message).run();
-    };
-    await withPage(`#/matter/${fence.matter.id}`, { wide: true, on: mail }, async (page) => {
-      const box = q(page, '[data-panel-matter]');
-      await page.until(() => box.getAttribute('data-shows') === fence.matter.id, 'the matter');
-      const place = (link: string): PageNode => box.querySelector(`[data-message-source="${link}"]`)!;
-      let again = 0;
-      const drawAgain = async (): Promise<void> => {
-        again += 1;
-        const drawings = box.replaced;
-        page.go(`#/matter/${fence.matter.id}?again=${again}`);
-        await page.until(() => box.replaced > drawings && box.getAttribute('data-shows') === fence.matter.id, 'the matter drawn again');
-      };
+    for (const [wide, selector] of [
+      [true, '[data-panel-matter]'],
+      [false, '[data-matter]'],
+    ] as const) {
+      await withPage(`#/matter/${fence.matter.id}`, { wide, on: mail }, async (page) => {
+        const box = q(page, selector);
+        await page.until(() => box.getAttribute('data-shows') === fence.matter.id, 'the matter');
+        const place = (link: string): PageNode => box.querySelector(`[data-message-source="${link}"]`)!;
+        let again = 0;
 
-      // An older check answers "open it here", a newer one "gone", and the
-      // older answer comes first.
-      {
-        const { message, link } = messages[0]!;
-        const first = page.hold('source_open');
-        const firstPressed = place(link).querySelector('button')!.fire('click');
-        await first.reached;
-        await drawAgain();
-        await reachable(message, 'gone');
-        const second = page.hold('source_open');
-        const secondPressed = place(link).querySelector('button')!.fire('click');
-        await second.reached;
-        first.release();
-        await firstPressed;
-        // The older answer is let go: a newer check of the same message is on its way.
-        assert.equal(place(link).querySelector('a'), null, 'the older open answer is let go');
-        assert.ok(place(link).querySelector('button') !== null);
-        second.release();
-        await secondPressed;
-        await page.idle();
-        assert.equal(place(link).textContent, screenScript.SOURCE_WORDS.gone, 'older open, newer gone: gone');
-        assert.equal(place(link).querySelector('a'), null);
-      }
+        // The redraw finishes first, the answer last.
+        {
+          const { link } = messages[0]!;
+          const asked = page.hold('source_open');
+          const pressed = place(link).querySelector('button')!.fire('click');
+          await asked.reached;
+          again += 1;
+          const drawings = box.replaced;
+          page.go(`#/matter/${fence.matter.id}?again=${again}`);
+          await page.until(() => box.replaced > drawings && box.getAttribute('data-shows') === fence.matter.id, 'the matter drawn again');
+          // The check is still on its way, and the Source drawn now says so.
+          const button = place(link).querySelector('button')!;
+          assert.equal(button.hasAttribute('disabled'), true, `${wide ? 'wide' : 'phone'}: Source waits for its check`);
+          const sent = page.sent();
+          await button.fire('click');
+          assert.equal(page.sent(), sent, `${wide ? 'wide' : 'phone'}: a second check is not sent`);
+          asked.release();
+          await pressed;
+          await page.idle();
+          assert.equal(place(link).querySelector('a')?.textContent, 'Open in Gmail', `${wide ? 'wide' : 'phone'}: answer last`);
+        }
 
-      // An older check answers "gone", a newer one "open it here", and the
-      // newer answer comes first: the gone answer still wins, though the
-      // Source is a link by then.
-      {
-        const { message, link } = messages[1]!;
-        await reachable(message, 'gone');
-        const first = page.hold('source_open');
-        const firstPressed = place(link).querySelector('button')!.fire('click');
-        await first.reached;
-        await reachable(message, 'yes');
-        await drawAgain();
-        const second = page.hold('source_open');
-        const secondPressed = place(link).querySelector('button')!.fire('click');
-        await second.reached;
-        await reachable(message, 'gone');
-        second.release();
-        await secondPressed;
-        assert.equal(place(link).querySelector('a')?.textContent, 'Open in Gmail', 'the newer answer was shown first');
-        first.release();
-        await firstPressed;
+        // The answer comes first, while a redraw of the matter is on its way,
+        // and the redraw finishes last.
+        {
+          const { link } = messages[1]!;
+          const asked = page.hold('source_open');
+          const pressed = place(link).querySelector('button')!.fire('click');
+          await asked.reached;
+          const redraw = page.hold('matter_get');
+          again += 1;
+          page.go(`#/matter/${fence.matter.id}?again=${again}`);
+          await redraw.reached;
+          asked.release();
+          await pressed;
+          const drawings = box.replaced;
+          redraw.release();
+          await page.until(() => box.replaced > drawings, 'the redraw drawn');
+          await page.idle();
+          assert.equal(place(link).querySelector('a')?.textContent, 'Open in Gmail', `${wide ? 'wide' : 'phone'}: redraw last`);
+          // The first message's answer is kept too.
+          assert.equal(place(messages[0]!.link).querySelector('a')?.textContent, 'Open in Gmail');
+        }
+
+        // Once no matter is shown, what was found is let go: the matter
+        // opened again offers Source afresh.
+        page.go('#/');
+        await page.until(() => box.getAttribute('data-shows') === '', 'no matter shown');
+        page.go(`#/matter/${fence.matter.id}`);
+        await page.until(() => box.getAttribute('data-shows') === fence.matter.id, 'the matter again');
         await page.idle();
-        assert.equal(place(link).textContent, screenScript.SOURCE_WORDS.gone, 'older gone, newer open: gone');
-        assert.equal(place(link).querySelector('a'), null);
-        assert.equal(q(page, '[data-notice-text]').textContent, screenScript.SOURCE_WORDS.gone_now);
-      }
-    });
+        for (const { link } of messages) {
+          assert.equal(place(link).querySelector('a'), null, `${wide ? 'wide' : 'phone'}: nothing kept from before`);
+          assert.ok(place(link).querySelector('button') !== null);
+        }
+      });
+    }
   } finally {
     await mail.close();
   }
 });
 
-test('a form shows the answer to the last time it was sent, and a save refused as changed gives no notice over another matter', async () => {
+test("a form on its way is not sent again until it is answered, so a new agent's token is always shown; and a form that gets no answer in time can be sent again", async () => {
   const own = await startBriefInstall();
   try {
-    // The activity list asked for one line, that answer held; then for three.
-    // The answer for one line comes last, and is let go.
     await withPage('#/settings', { wide: true, on: own }, async (page) => {
-      const form = q(page, 'form[data-operation="activity_list"]');
-      const lines = (): number => (JSON.parse(form.querySelector('output pre')!.textContent) as { entries: unknown[] }).entries.length;
-      form.querySelector('input[name="limit"]')!.value = '1';
-      const older = page.hold('activity_list');
-      await form.fire('submit');
-      await older.reached;
-      form.querySelector('input[name="limit"]')!.value = '3';
-      await form.fire('submit');
-      await page.until(() => form.querySelector('output pre') !== null, 'the answer for three lines');
-      assert.equal(lines(), 3);
-      older.release();
+      // A new agent: the form waits, and a second send sends nothing.
+      const agent = q(page, 'form[data-operation="agent_create"]');
+      agent.querySelector('input[name="name"]')!.value = 'busy-agent';
+      const made = page.hold('agent_create');
+      await agent.fire('submit');
+      await made.reached;
+      assert.equal(agent.getAttribute('aria-busy'), 'true', 'the form waits for its answer');
+      const sent = page.sent();
+      await agent.fire('submit');
+      assert.equal(page.sent(), sent, 'a form on its way is not sent again');
+      made.release();
+      await page.until(() => agent.querySelector('output')!.textContent.includes('created'), "the new agent's answer");
+      assert.equal(agent.getAttribute('aria-busy'), 'false');
+      assert.ok((JSON.parse(agent.querySelector('output pre')!.textContent) as { token: string }).token.length > 10, 'the token is shown');
+
+      // An answer that does not come in time: the form can be sent again,
+      // and the answer is still shown when it comes.
+      const list = q(page, 'form[data-operation="activity_list"]');
+      const slow = page.hold('activity_list', 120_000);
+      const started = Date.now();
+      await list.fire('submit');
+      await slow.reached;
+      assert.equal(list.getAttribute('aria-busy'), 'true');
+      await page.until(() => list.getAttribute('aria-busy') === 'false', 'the form ready again after its time limit');
+      const limit = (screenScript as unknown as { FORM_LIMIT: number }).FORM_LIMIT;
+      assert.equal(limit, 8000, 'a form waits 8 seconds');
+      assert.ok(Date.now() - started >= limit - 50, 'it waited for its time limit');
+      assert.ok(list.querySelector('output')!.textContent.includes('has not answered yet'));
+      slow.release();
+      await page.until(() => list.querySelector('output')!.textContent.includes('listed'), 'the late answer shown');
       await page.idle();
-      assert.equal(lines(), 3, 'the older answer was let go');
     });
 
-    // A save of a matter beside the grid, refused because someone changed
-    // the matter first, answers after another matter is selected.
+    // A save refused as changed, answered after another matter is selected,
+    // gives no notice over it.
     const [first, second] = [own.brief.matters.lumber!, own.brief.matters.water!];
     await withPage(`#/matter/${first}`, { wide: true, on: own }, async (page) => {
       const panel = q(page, '[data-panel-matter]');
@@ -1607,6 +1618,42 @@ test('a form shows the answer to the last time it was sent, and a save refused a
     });
   } finally {
     await own.close();
+  }
+});
+
+test('only one form that can change the session is on its way at a time, so a sign-out is never overtaken by a sign-in still on its way', async () => {
+  const mail = await mailBrief();
+  try {
+    await withPage('#/settings', { wide: true, on: mail, keepCookies: true }, async (page) => {
+      const signIn = q(page, 'form[data-operation="sign_in"]');
+      const signOut = q(page, 'form[data-operation="sign_out"]');
+      signIn.querySelector('input[name="password"]')!.value = mail.password;
+      const held = page.hold('sign_in');
+      await signIn.fire('submit');
+      await held.reached;
+      // While the sign-in is on its way, no form that changes the session is sent.
+      for (const form of page.document.querySelectorAll('[data-view="settings"] form')) {
+        if (['sign_in', 'sign_out', 'password_set'].includes(form.getAttribute('data-operation')!)) {
+          assert.equal(form.getAttribute('aria-busy'), 'true', `${form.getAttribute('data-operation')} waits`);
+        }
+      }
+      const sent = page.sent();
+      await signOut.fire('submit');
+      assert.equal(page.sent(), sent, 'the sign-out is not sent while the sign-in is on its way');
+      held.release();
+      await page.until(() => signIn.querySelector('output')!.textContent.includes('signed_in'), 'the sign-in');
+      // Then the sign-out, and the session it ended stays ended: the next
+      // load is answered that no one is signed in.
+      await page.until(() => signOut.getAttribute('aria-busy') === 'false', 'the sign-out ready');
+      await signOut.fire('submit');
+      await page.until(() => signOut.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out');
+      page.go('#/');
+      await page.until(() => !q(page, '[data-view="settings"]').hidden && page.document.querySelectorAll('.fallback-row').length === 0, 'sent to sign in');
+      await page.idle();
+      assert.equal((await mail.onScreen.call('brief_list')).result, 'not_signed_in', 'the cookie the page holds has no session');
+    });
+  } finally {
+    await mail.close();
   }
 });
 

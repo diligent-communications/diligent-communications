@@ -350,6 +350,9 @@ function endedAnswer(answer) {
   return answer === SESSION_ENDED;
 }
 
+// What a form's wait gives when its answer has not come in time.
+const LATE = Symbol('late');
+
 // What a request comes back with when the install did not answer as it
 // should. Whether anything changed is not known.
 const NO_ANSWER = Object.freeze({ result: 'unavailable', description: 'The install did not answer.' });
@@ -390,19 +393,6 @@ async function send(operation, input) {
     forgetSession();
   }
   return answer;
-}
-
-// The newest request for each thing on the screen: a field's save, a
-// message's Source, a form. `newestFor(thing)` marks a request as the newest
-// for that thing, and gives back a check that holds only while no later
-// request for the same thing has begun. An answer to an older one is let go:
-// it can never undo what a later answer, or later typing, left.
-const newest = new Map();
-
-function newestFor(thing) {
-  const ticket = {};
-  newest.set(thing, ticket);
-  return () => newest.get(thing) === ticket;
 }
 
 async function call(operation, input = {}) {
@@ -591,6 +581,8 @@ function forgetSession() {
   undo.hidden = true;
   // The list of lanes a matter's Lane offers, made from what an operation returned.
   document.getElementById('lanes-in-use')?.remove();
+  sources.matter = null;
+  sources.states = new Map();
 }
 
 // An answer that no one is signed in here sends the person to sign in, with
@@ -1373,13 +1365,19 @@ function editable({ label, shown, control, save, empty, key, version, shownAs = 
     form.append(
       ...(note === null ? [] : [el('p', { class: 'field-note', role: 'status', text: note })]),
       field,
-      el('div', { class: 'field-actions' }, el('button', { type: 'submit', class: 'button button-main', text: 'Save' }), cancel),
+      el('div', { class: 'field-actions' }, el('button', { type: 'submit', class: 'button button-main', disabled: draft?.saving === true, text: draft?.saving === true ? 'Saving…' : 'Save' }), cancel),
     );
     field.addEventListener('input', () => keepDraft(view.drafts, key, field.value, version));
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       keepDraft(view.drafts, key, field.value, version);
-      void save(field.value, { draft: view.drafts.get(key), value: field.value });
+      const draft = view.drafts.get(key);
+      // One save of a draft at a time: Save waits for the one on its way.
+      if (draft.saving === true) {
+        return;
+      }
+      draft.saving = true;
+      void save(field.value, { draft, value: field.value });
     });
     cancel.addEventListener('click', () => {
       view.drafts.delete(key);
@@ -1417,6 +1415,13 @@ async function renderMatter(id, params, box, state, token) {
     return;
   }
   const { matter } = got;
+  // A message no longer on the matter, or now gone, keeps nothing of a Source check.
+  const checkable = new Set(got.messages.filter((message) => message.reachable !== 'gone').map((message) => message.link));
+  for (const link of [...sources.states.keys()]) {
+    if (!checkable.has(link)) {
+      sources.states.delete(link);
+    }
+  }
   const [agents, others, people] = await Promise.all([
     agentNamesFor(got.history.map((line) => line.who), view.agents, loadAgents),
     otherMatters(matter.id),
@@ -1430,16 +1435,15 @@ async function renderMatter(id, params, box, state, token) {
   const draftKey = (field) => `${matter.id}:${field}`;
 
   // Saves one field, and shows the matter as it now is. `sent` is the draft
-  // the save was sent from and what it held then. What was typed is let go
-  // only when the save was made from that very draft, it is the newest save
-  // of that field, and nothing more was typed while it was on its way. If the
-  // matter changed first, the page is shown as it is now with what was typed
-  // still in its control.
+  // the save was sent from and what it held then; a draft has one save on its
+  // way at a time. What was typed is let go only when the save was made from
+  // that very draft and nothing more was typed while it was on its way. If
+  // the matter changed first, the page is shown as it is now with what was
+  // typed still in its control.
   async function save(field, value, sent) {
-    const isNewest = newestFor(`save:${draftKey(field)}`);
     const answer = await change('matter_edit', { matter: matter.id, version: matter.version, [field]: value });
-    // An older save of this field is let go: the newer one settles the draft.
-    if (endedAnswer(answer) || !isNewest()) {
+    sent.draft.saving = false;
+    if (endedAnswer(answer)) {
       return;
     }
     if (answer.result === 'changed_since') {
@@ -1448,7 +1452,6 @@ async function renderMatter(id, params, box, state, token) {
       }
     } else if (answer.result !== 'changed' && answer.result !== 'already_so') {
       showAnswer(answer);
-      return;
     } else {
       settleDraft(view.drafts, draftKey(field), sent, answer.result, answer.matter.version);
       if (answer.result === 'changed') {
@@ -1681,33 +1684,42 @@ function messageSource(message, matter, box) {
   if (message.reachable === 'gone') {
     return el('p', { class: 'message-source muted', 'data-message-source': message.link, text: SOURCE_WORDS.gone });
   }
-  const line = el('p', { class: 'message-source-line', role: 'status', hidden: true });
-  const button = el('button', { type: 'button', class: 'button button-quiet', 'aria-label': `Source: message from ${message.sender}`, text: 'Source' });
-  const place = el('div', { class: 'message-source', 'data-message-source': message.link }, button, line);
+  const state = sources.states.get(message.link);
+  const place = el('div', { class: 'message-source', 'data-message-source': message.link });
+  if (state?.kind === 'open') {
+    place.append(el('a', { class: 'button button-quiet', href: state.address, target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer', text: 'Open in Gmail' }));
+    return place;
+  }
+  const checking = state?.kind === 'checking';
+  const button = el('button', { type: 'button', class: 'button button-quiet', 'aria-label': `Source: message from ${message.sender}`, disabled: checking, 'aria-busy': checking ? 'true' : null, text: 'Source' });
+  const line = el('p', { class: 'message-source-line', role: 'status', hidden: state?.kind !== 'line', text: state?.kind === 'line' ? state.words : null });
+  if (state?.kind === 'line' && state.again) {
+    line.append(' ', el('button', { type: 'button', class: 'button button-quiet', text: 'Load the matter again', onclick: () => void rerender() }));
+  }
+  place.append(button, line);
+  // Draws this message's Source again, as its state now says, wherever the
+  // box shows it now.
+  const redraw = () => box.querySelector(`[data-message-source="${message.link}"]`)?.replaceWith(messageSource(message, matter, box));
   button.addEventListener('click', async () => {
-    button.disabled = true;
-    const shown = place.querySelector('.message-source-line');
-    shown.textContent = '';
-    shown.hidden = true;
-    const isNewest = newestFor(`source:${message.link}`);
-    const answer = await call('source_open', { message: message.message });
-    button.disabled = false;
-    if (endedAnswer(answer) || box.getAttribute('data-shows') !== matter.id) {
+    // One check of a message at a time: Source waits for the one on its way.
+    if (sources.states.get(message.link)?.kind === 'checking') {
       return;
     }
-    // The box may have been drawn again for the same matter while the source
-    // was asked: the answer goes to this message's Source as it is now drawn,
-    // and only while the message is still on the matter.
-    const now = box.querySelector(`[data-message-source="${message.link}"]`);
-    if (now === null) {
+    const asked = { kind: 'checking' };
+    sources.states.set(message.link, asked);
+    redraw();
+    const answer = await call('source_open', { message: message.message });
+    // The answer is this message's only while its check is still the one on
+    // this screen: a new session, another matter or the message gone from the
+    // matter has cleared it.
+    if (sources.states.get(message.link) !== asked) {
       return;
     }
     if (answer.result === 'gone') {
-      // The source said it no longer has the message, and it is marked so.
-      // That is final: it wins over any other answer about this message,
-      // before or after it, older or newer. The matter is drawn again, and
-      // the message says so. The notice is given only while the box still
-      // shows this matter once it is drawn.
+      // The source said it no longer has the message, and it is marked so:
+      // the matter is drawn again, and the message says so. The notice is
+      // given only while the box still shows this matter once it is drawn.
+      sources.states.delete(message.link);
       const session = drawn.session;
       await rerender();
       if (session === drawn.session && box.getAttribute('data-shows') === matter.id) {
@@ -1715,37 +1727,25 @@ function messageSource(message, matter, box) {
       }
       return;
     }
-    // Any other answer is about this message only while it is the newest
-    // asked. One that comes while a gone answer is drawing the matter again
-    // is drawn over by it.
-    const nowButton = now.querySelector('button');
-    const nowLine = now.querySelector('.message-source-line');
-    if (!isNewest() || nowButton === null || nowLine === null) {
-      return;
-    }
-    const tell = (words) => {
-      nowLine.textContent = words;
-      nowLine.hidden = words === '';
-    };
     if (answer.result === 'open_this') {
       const address = gmailOriginal(answer.address);
-      if (address === null) {
-        tell(SOURCE_WORDS.not_gmail);
-        return;
-      }
-      tell('');
-      nowButton.replaceWith(el('a', { class: 'button button-quiet', href: address, target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer', text: 'Open in Gmail' }));
-      return;
+      sources.states.set(message.link, address === null ? { kind: 'line', words: SOURCE_WORDS.not_gmail } : { kind: 'open', address });
+    } else if (answer.result === 'unknown_message') {
+      sources.states.set(message.link, { kind: 'line', words: SOURCE_WORDS.unknown_message, again: true });
+    } else {
+      sources.states.set(message.link, { kind: 'line', words: [answer.description, ADVICE[answer.result]].filter(Boolean).join(' ') });
     }
-    if (answer.result === 'unknown_message') {
-      tell(SOURCE_WORDS.unknown_message);
-      nowLine.append(' ', el('button', { type: 'button', class: 'button button-quiet', text: 'Load the matter again', onclick: () => void rerender() }));
-      return;
-    }
-    tell([answer.description, ADVICE[answer.result]].filter(Boolean).join(' '));
+    redraw();
   });
   return place;
 }
+
+// What each message's Source has found on the matter the screen shows, by
+// the message's link: a check on its way, an address to open, or a line of
+// words. Every draw of the matter shows it, so a check and a draw may finish
+// in either order. It is cleared when another matter is shown or none, when
+// the session ends, and for a message no longer on the matter.
+const sources = { matter: null, states: new Map() };
 
 // The screen's own words for a message's Source.
 export const SOURCE_WORDS = {
@@ -2176,8 +2176,46 @@ function show(output, answer) {
   output.replaceChildren(...parts);
 }
 
+// The forms whose answers can begin or end this device's session, and so set
+// or clear its cookie. Only one of them is on its way at a time.
+const SESSION_OPERATIONS = ['sign_in', 'password_set', 'sign_out'];
+
+// How long a form waits for its answer before it can be sent again.
+export const FORM_LIMIT = 8000;
+
+// Which send each busy form is waiting for.
+const busyFor = new Map();
+
+// Marks forms busy, or ready again, for the send `owner`: while busy a form's
+// buttons are off and it is not sent again. A form made ready by one send
+// is not made ready by an older one.
+function setBusy(forms, owner, busy) {
+  for (const form of forms) {
+    if (!busy && busyFor.get(form) !== owner) {
+      continue;
+    }
+    if (busy) {
+      busyFor.set(form, owner);
+    } else {
+      busyFor.delete(form);
+    }
+    form.setAttribute('aria-busy', busy ? 'true' : 'false');
+    for (const button of form.querySelectorAll('button')) {
+      button.disabled = busy;
+    }
+  }
+}
+
 async function submit(form) {
   const output = form.querySelector('output');
+  // A form on its way is not sent again until it is answered, and while one
+  // form that can change the session is on its way, none of them is sent.
+  const together = SESSION_OPERATIONS.includes(form.dataset.operation)
+    ? [...document.querySelectorAll('[data-view="settings"] form')].filter((one) => SESSION_OPERATIONS.includes(one.dataset.operation))
+    : [form];
+  if (together.some((one) => busyFor.has(one))) {
+    return;
+  }
   const fields = Array.from(form.elements)
     .filter((element) => element.name)
     .map((element) => ({ name: element.name, value: element.value, kind: element.dataset.kind ?? 'text' }));
@@ -2191,10 +2229,23 @@ async function submit(form) {
   // it says, such as a new agent's token, never reaches the screen. One that
   // ends the session has ended it already, so the form's own answer is all
   // that is shown.
-  const isNewest = newestFor(form);
-  const answer = await send(form.dataset.operation, input);
-  // A form shows the answer to the last time it was sent, never an older one.
-  if (endedAnswer(answer) || !isNewest()) {
+  const owner = {};
+  setBusy(together, owner, true);
+  const sending = send(form.dataset.operation, input);
+  // A form whose answer does not come in time can be sent again: with a
+  // request ID, the same one. Its answer is still shown when it comes.
+  let timer = 0;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(LATE), FORM_LIMIT);
+  });
+  if ((await Promise.race([sending, late])) === LATE) {
+    setBusy(together, owner, false);
+    show(output, { result: 'unavailable', description: 'The install has not answered yet. It can be sent again.' });
+  }
+  const answer = await sending;
+  clearTimeout(timer);
+  setBusy(together, owner, false);
+  if (endedAnswer(answer)) {
     return;
   }
   if (answer === NO_ANSWER) {
@@ -2261,6 +2312,10 @@ async function rerender() {
     link.setAttribute('aria-current', link.getAttribute('data-nav') === here ? 'page' : 'false');
   }
   const open = path.startsWith('/matter/') ? path.slice('/matter/'.length) : null;
+  if (open !== sources.matter) {
+    sources.matter = open;
+    sources.states = new Map();
+  }
   const panel = document.querySelector('[data-panel]');
   panel.hidden = !(views.brief && open !== null);
   // One matter is drawn at a time, beside the grid or on its own page. A box

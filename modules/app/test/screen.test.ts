@@ -356,8 +356,10 @@ test("a message's Source opens only what gmailOriginal accepted, as a link, and 
   const messageSource = source.slice(source.indexOf('function messageSource('), source.indexOf('export const SOURCE_WORDS'));
   // The answer's address is read once, through the check, and the link is made only from what it gave.
   assert.deepEqual(Array.from(messageSource.matchAll(/answer\.address/g), ([found]) => found), ['answer.address']);
-  assert.ok(messageSource.includes('const address = gmailOriginal(answer.address);\n      if (address === null) {'));
-  assert.deepEqual(Array.from(messageSource.matchAll(/href: ([a-z.]+)/g), ([, value]) => value), ['address']);
+  // What the check accepted is kept as the message's state, and the link is drawn only from that.
+  assert.ok(messageSource.includes("const address = gmailOriginal(answer.address);\n      sources.states.set(message.link, address === null ? { kind: 'line', words: SOURCE_WORDS.not_gmail } : { kind: 'open', address });"));
+  assert.deepEqual(Array.from(messageSource.matchAll(/kind: 'open'/g)).length, 1, 'an address to open is set in one place');
+  assert.deepEqual(Array.from(messageSource.matchAll(/href: ([a-z.]+)/g), ([, value]) => value), ['state.address']);
   assert.ok(messageSource.includes("target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer'"));
   assert.equal(/window\.open\b|location\.(assign|href|replace)/.test(messageSource), false);
 });
@@ -419,7 +421,7 @@ test('every request goes through one place, and that one place ends the session 
   // `call`, and through it `change`, every view and control, and Settings'
   // and Mailboxes' forms all send through it.
   assert.ok(source.includes('  return send(operation, sent);\n}'));
-  assert.ok(source.includes('const answer = await send(form.dataset.operation, input);'));
+  assert.ok(source.includes('const sending = send(form.dataset.operation, input);'));
   assert.ok(/async function startConnect\(input, output\) \{\s+const answer = await call\('account_connect_start', input\);/.test(source));
   // It, and nothing else, ends the session on those two answers, and on an
   // answer that begins a new session in place of the old one.
@@ -704,7 +706,7 @@ test('a save that was made lets a draft go only when nothing more was typed whil
   assert.equal(save.includes('view.drafts.delete'), false);
   assert.equal(Array.from(source.matchAll(/save: \(value, sent\) => save\('(title|kind|lane|due|notes)', [^)]*\)?, sent\),/g)).length, 5);
   const editable = source.slice(source.indexOf('function editable('), source.indexOf('async function renderMatter('));
-  assert.ok(/keepDraft\(view\.drafts, key, field\.value, version\);\s+void save\(field\.value, \{ draft: view\.drafts\.get\(key\), value: field\.value \}\);/.test(editable));
+  assert.ok(/keepDraft\(view\.drafts, key, field\.value, version\);\s+const draft = view\.drafts\.get\(key\);[\s\S]*?void save\(field\.value, \{ draft, value: field\.value \}\);/.test(editable));
 });
 
 test('a late save settles only the draft it was sent from: a draft begun afresh is left, and a save that changed nothing moves no draft on', () => {
