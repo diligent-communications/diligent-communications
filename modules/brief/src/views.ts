@@ -38,42 +38,22 @@ function fieldOf(row: FieldRow): Field {
   return { id: row.id, version: row.version, name: row.name, type: row.type, choices: JSON.parse(row.choices) as FieldChoice[], archived: row.archived === 1 };
 }
 
-// The values the matters hold in the fields that are not removed, by matter
-// and then by field, in one read with the matters' IDs as one value. A matter
-// with no value has no entry. A value of a removed field is kept and not shown.
-export async function liveValuesOf(store: Store, matters: readonly string[]): Promise<Record<string, Record<string, string>>> {
-  const rows = await store.rows<{ matter: string; field: string; value: string }>(
-    'SELECT matter, field, value FROM brief_field_values WHERE matter IN (SELECT value FROM json_each(?1)) AND field IN (SELECT id FROM brief_fields WHERE archived = 0) ORDER BY matter, field',
-    JSON.stringify(matters),
-  );
-  const values: Record<string, Record<string, string>> = {};
-  for (const row of rows) {
-    (values[row.matter] ??= {})[row.field] = row.value;
-  }
-  return values;
+// The fields in use, as one column a read the Brief or a matter already
+// makes adds to what it selects, so they cost no read of their own. There
+// are at most 20 in use, so the column stays small.
+export const FIELDS_COLUMN = `(SELECT json_group_array(json_object('id', id, 'version', version, 'name', name, 'type', type, 'choices', json(choices), 'archived', archived)) FROM (SELECT ${FIELD_ROW} FROM brief_fields WHERE archived = 0 ORDER BY made_at, id)) AS fields`;
+
+// One matter's values in the fields in use, as a column of that matter's own
+// row: at most 20 values of at most 200 characters, however many matters the
+// read gives, so no cell holds the values of the whole Brief.
+export const VALUES_COLUMN = `(SELECT json_group_object(field, value) FROM brief_field_values WHERE matter = brief_matters.id AND field IN (SELECT id FROM brief_fields WHERE archived = 0)) AS field_values`;
+
+export function fieldsOf(column: string): Field[] {
+  return (JSON.parse(column) as (Omit<Field, 'archived'> & { archived: number })[]).map((field) => ({ ...field, archived: field.archived === 1 }));
 }
 
-// The fields in use and the values the matters named hold in them, as two
-// columns a read of the Brief or of a matter already makes adds to what it
-// selects, so they cost no read of their own: `fields` and `field_values`,
-// each JSON. `ids` is the SQL parameter that holds the matters' IDs as one
-// JSON value.
-export function fieldsAndValuesColumns(ids: string): string {
-  return [
-    `(SELECT json_group_array(json_object('id', id, 'version', version, 'name', name, 'type', type, 'choices', json(choices), 'archived', archived)) FROM (SELECT ${FIELD_ROW} FROM brief_fields WHERE archived = 0 ORDER BY made_at, id)) AS fields`,
-    `(SELECT json_group_array(json_array(matter, field, value)) FROM (SELECT matter, field, value FROM brief_field_values WHERE matter IN (SELECT value FROM json_each(${ids})) AND field IN (SELECT id FROM brief_fields WHERE archived = 0) ORDER BY matter, field)) AS field_values`,
-  ].join(', ');
-}
-
-// What those two columns hold: the fields, and the values by matter and then
-// by field. A matter with none has no entry.
-export function fieldsAndValuesOf(row: { fields: string; field_values: string }): { fields: Field[]; values: Record<string, Record<string, string>> } {
-  const fields = (JSON.parse(row.fields) as (Omit<Field, 'archived'> & { archived: number })[]).map((field) => ({ ...field, archived: field.archived === 1 }));
-  const values: Record<string, Record<string, string>> = {};
-  for (const [matter, field, value] of JSON.parse(row.field_values) as [string, string, string][]) {
-    (values[matter] ??= {})[field] = value;
-  }
-  return { fields, values };
+export function valuesOf(column: string): Record<string, string> {
+  return JSON.parse(column) as Record<string, string>;
 }
 
 // The lines of a list of choices, one choice to a line, checked: at most 20,

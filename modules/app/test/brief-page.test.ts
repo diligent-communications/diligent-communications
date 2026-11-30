@@ -1944,8 +1944,9 @@ test('a views sheet open when the screen goes narrow closes, and sends nothing',
       await q(page, '[data-views-open]').fire('click');
       q(page, '[data-view-name]').value = 'Typed wide';
       const save = buttonIn(sheet, 'Save as a new view');
+      // The screen goes narrow: the browser tells the page by its media query.
       screenNow.wide = false;
-      page.go('#/?narrow=1');
+      await page.mediaChanged();
       await page.until(() => !sheet.popoverOpen, 'the sheet closed');
       assert.equal(q(page, '[data-views-open]').hidden, true);
       await save.fire('click');
@@ -2337,8 +2338,9 @@ test("a sheet whose change is on its way cannot be closed, and a refusal is said
       const viewHeld = page.hold('view_save');
       const saving = buttonIn(views, 'Save as a new view').fire('click');
       await viewHeld.reached;
+      // The screen goes narrow, told by the media query, as a browser tells it.
       screenNow.wide = false;
-      page.go('#/?narrow=1');
+      await page.mediaChanged();
       await page.until(() => q(page, '[data-views-open]').hidden, 'the phone\'s strip');
       assert.equal(views.popoverOpen, true, 'a sheet whose change is on its way stays open');
       viewHeld.release();
@@ -2368,5 +2370,39 @@ test('an empty Brief still offers Add field', async () => {
     });
   } finally {
     await install.close();
+  }
+});
+
+test("when the matter and the field have both changed, the control says both, and a choice is saved only once the field's change was said", async () => {
+  const own = await startBriefInstall();
+  try {
+    const stage = (await own.atCommandLine.call('field_add', { name: 'Stage', type: 'choice', choices: 'Quote\nBooked' })).field as FieldOnScreen;
+    const id = own.brief.matters.water!;
+    await withPage(`#/matter/${id}`, { wide: true, grid: keepingGrid(), on: own }, async (page) => {
+      const panel = q(page, '[data-panel-matter]');
+      const notes = (): string[] => panel.querySelectorAll('.field-note').map((note) => note.textContent);
+      await page.until(() => panel.getAttribute('data-shows') === id && panel.querySelector('button[aria-label="Edit stage"]') !== null, 'the matter beside the grid');
+      await panel.querySelector('button[aria-label="Edit stage"]')!.fire('click');
+      const control = panel.querySelector('.field-edit [aria-label="Stage"]')!;
+      control.value = 'c1';
+      await control.fire('input');
+      // Elsewhere, the choice is renamed and the matter is edited.
+      assert.equal((await own.atCommandLine.call('field_change', { field: stage.id, version: stage.version, choices: 'Estimate\nBooked' })).result, 'changed');
+      const version = ((await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter).version;
+      assert.equal((await own.atCommandLine.call('matter_edit', { matter: id, version, title: 'Water bill, changed elsewhere' })).result, 'changed');
+      page.go(`#/matter/${id}?again=1`);
+      await page.until(() => notes().length === 2, 'both notes');
+      assert.deepEqual(notes(), ['This matter changed while you were typing. What you typed is kept.', 'This field changed since you chose. What you chose is kept: check it, then save.']);
+      // Save is refused, and the conflict it found is said beside the matter's change.
+      await panel.querySelector('.field-edit')!.fire('submit');
+      await page.until(() => notes().includes(CONFLICT_NOTE) && panel.querySelector('.field-edit button[type="submit"]')?.textContent === 'Save', 'the conflict said beside the matter\'s change');
+      assert.deepEqual((await own.atCommandLine.call('matter_get', { matter: id })).values, {}, 'nothing saved');
+      // Saved from the control that says so, it is saved.
+      await panel.querySelector('.field-edit')!.fire('submit');
+      await page.until(() => panel.querySelectorAll('.field-value').some((value) => value.textContent === 'Estimate'), 'the choice saved once confirmed');
+      await page.idle();
+    });
+  } finally {
+    await own.close();
   }
 });

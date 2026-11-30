@@ -183,7 +183,9 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, readerF
       headers.delete('transfer-encoding');
       read = new Request(request.url, { method: 'POST', headers, body });
     }
-    return answerAgent(read, env, ctx, async (name, input) => (await door.run(caller, name, input, seen)).answer);
+    // What access noted of the agent being seen lands once, with the first call.
+    const call = door.calls(caller, seen);
+    return answerAgent(read, env, ctx, async (name, input) => (await call(name, input)).answer);
   }
 
   // Every operation is a POST to its own address, a read included, so no

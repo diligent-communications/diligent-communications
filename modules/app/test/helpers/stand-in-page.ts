@@ -324,6 +324,12 @@ export type StandInPage = {
   // Moves the page to another address after `#`, as a link or the address bar
   // would. The script then draws by itself: wait for that with `until`.
   go(hash: string): void;
+  // Tells the page its width changed, as a browser does when the screen
+  // crosses a width the page asked about: every listener the script added to
+  // what `matchMedia` gave it hears a change, whatever its query, and the
+  // promise settles when each has returned. What the queries now answer is
+  // what `media` says.
+  mediaChanged(): Promise<void>;
   // Waits until `check` holds, looking again every few milliseconds. It waits
   // for the thing itself and never for a length of time: if the thing has not
   // come in 60 seconds it fails, saying what it waited for.
@@ -387,8 +393,9 @@ export function ownRequest(target: unknown, origin: string): URL {
 //
 // `cookies`, when given, keeps what each answer sets, as a browser would.
 // `media`, when given, answers the screen's questions about its width, as
-// `matchMedia` does in a browser: true when the query holds. Without it the
-// page has no `matchMedia`, as the screen allows for. `window` adds anything
+// `matchMedia` does in a browser: true when the query holds, and keeps the
+// listeners the script adds for a change, which `mediaChanged` fires. Without
+// it the page has no `matchMedia`, as the screen allows for. `window` adds anything
 // else the page's window holds, such as a stand-in for the grid component.
 export async function openPage(options: {
   html: string;
@@ -428,6 +435,8 @@ export async function openPage(options: {
       }
     },
   };
+  // The listeners the script added to what `matchMedia` gave it.
+  const mediaListeners: (() => unknown)[] = [];
   const window = {
     location,
     scrollTo: () => {},
@@ -436,7 +445,20 @@ export async function openPage(options: {
         hashListeners.push(listener);
       }
     },
-    ...(options.media === undefined ? {} : { matchMedia: (query: string) => ({ matches: options.media!(query), addEventListener: () => {} }) }),
+    ...(options.media === undefined
+      ? {}
+      : {
+          matchMedia: (query: string) => ({
+            get matches() {
+              return options.media!(query);
+            },
+            addEventListener: (type: string, listener: () => unknown) => {
+              if (type === 'change') {
+                mediaListeners.push(listener);
+              }
+            },
+          }),
+        }),
     ...options.window,
   };
 
@@ -560,6 +582,9 @@ export async function openPage(options: {
     },
     go(next) {
       location.hash = next;
+    },
+    async mediaChanged() {
+      await Promise.all(mediaListeners.map((listener) => listener()));
     },
     hold(operation, within = 60_000) {
       let arrive!: () => void;

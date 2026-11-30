@@ -393,3 +393,14 @@ test("outside the door, a landing is made in four places: access counts a passwo
     'sources/src/mail-check.ts: landOne',
   ]);
 });
+
+test("one request's calls note that the caller was seen once, with the first call's landing, however many calls it makes", async () => {
+  const store = standIn();
+  const door = openDoor({ store, work: workFor() });
+  const seen = [{ sql: 'UPDATE seen', values: [] }];
+  const call = door.calls(you, seen);
+  for (let one = 0; one < 3; one += 1) {
+    assert.equal((await call('whoami', {})).answer.result, 'you');
+  }
+  assert.deepEqual(store.landed, [seen]);
+});

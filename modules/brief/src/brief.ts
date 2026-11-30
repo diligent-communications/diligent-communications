@@ -14,7 +14,7 @@ import { reachableOf } from '../../sources/src/sources.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 import { SEARCH_LIMIT } from './operations.ts';
-import { fieldsAndValuesColumns, fieldsAndValuesOf, viewsWork } from './views.ts';
+import { FIELDS_COLUMN, VALUES_COLUMN, fieldsOf, valuesOf, viewsWork } from './views.ts';
 
 // The matters and their dated history. A matter's row is never deleted, and
 // its ID is never used again. The limits of the text fields are also rules of
@@ -158,18 +158,12 @@ export function newMatterWrites(matter: Matter, who: Who, at: Date): Write[] {
 // A matter with the fields in use and its values in them, in one read, so
 // what it says of the values is true of the matter at the version it gives.
 async function matterAndValues(store: Store, id: string): Promise<{ matter: Matter; fields: Field[]; values: Record<string, string> } | undefined> {
-  const [row] = await store.rows<MatterRow & { fields: string; field_values: string }>(
-    `SELECT ${COLUMNS}, ${fieldsAndValuesColumns('?2')} FROM brief_matters WHERE id = ?1`,
-    id,
-    JSON.stringify([id]),
-  );
+  const [row] = await store.rows<MatterRow & { fields: string; field_values: string }>(`SELECT ${COLUMNS}, ${FIELDS_COLUMN}, ${VALUES_COLUMN} FROM brief_matters WHERE id = ?`, id);
   if (row === undefined) {
     return undefined;
   }
-  const { fields: fieldsJson, field_values: valuesJson, ...matterRow } = row;
-  const matter = matterOf(matterRow);
-  const { fields, values } = fieldsAndValuesOf({ fields: fieldsJson, field_values: valuesJson });
-  return { matter, fields, values: values[matter.id] ?? {} };
+  const { fields, field_values: values, ...matterRow } = row;
+  return { matter: matterOf(matterRow), fields: fieldsOf(fields), values: valuesOf(values) };
 }
 
 async function matterById(store: Store, id: string): Promise<Matter | undefined> {
@@ -274,27 +268,30 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
       const laneValues = lane === null ? [when] : [when, lane];
       // Every statement here names ?1, the time now, so each takes the same values.
       const which = show === 'brief' ? onBrief : "(state = 'waiting' AND ?1 IS NOT NULL)";
-      const shown = await store.rows<MatterRow & { since: string }>(
-        `SELECT ${COLUMNS}, ${SINCE} AS since FROM brief_matters WHERE ${which}${inLane} ORDER BY ${BRIEF_ORDER}`,
+      // Each matter shown with its own values in the person's fields, and the
+      // counts with the fields in use: no read of their own for either.
+      const shown = await store.rows<MatterRow & { since: string; field_values: string }>(
+        `SELECT ${COLUMNS}, ${SINCE} AS since, ${VALUES_COLUMN} FROM brief_matters WHERE ${which}${inLane} ORDER BY ${BRIEF_ORDER}`,
         ...laneValues,
       );
-      // The counts, and beside them the person's fields and the values the
-      // matters shown hold in them, in the same read.
-      const [counts] = await store.rows<{ brief: number; waiting: number; fields: string; field_values: string }>(
-        `SELECT COALESCE(SUM(${onBrief}), 0) AS brief, COALESCE(SUM(state = 'waiting'), 0) AS waiting, ${fieldsAndValuesColumns('?3')} FROM brief_matters WHERE 1 = 1${inLane}`,
-        when,
-        lane,
-        JSON.stringify(shown.map((row) => row.id)),
+      const [counts] = await store.rows<{ brief: number; waiting: number; fields: string }>(
+        `SELECT COALESCE(SUM(${onBrief}), 0) AS brief, COALESCE(SUM(state = 'waiting'), 0) AS waiting, ${FIELDS_COLUMN} FROM brief_matters WHERE 1 = 1${inLane}`,
+        ...laneValues,
       );
       const lanes = await store.rows<{ lane: string }>(
         `SELECT DISTINCT lane FROM brief_matters WHERE ${onBrief} OR state = 'waiting' ORDER BY lane`,
         when,
       );
-      const matters = shown.map(({ since: _since, ...row }) => matterOf(row));
+      const matters = shown.map(({ since: _since, field_values: _values, ...row }) => matterOf(row));
       const lines = await briefLines(store, shown);
-      // The person's fields, and the values the matters shown hold in them:
-      // no read of values when there is no matter or no field to ask about.
-      const { fields, values } = fieldsAndValuesOf(counts!);
+      const fields = fieldsOf(counts!.fields);
+      const values: Record<string, Record<string, string>> = {};
+      for (const row of shown) {
+        const own = valuesOf(row.field_values);
+        if (Object.keys(own).length > 0) {
+          values[row.id] = own;
+        }
+      }
       const groups = MATTER_KINDS.map((kind) => {
         const inGroup = matters.filter((matter) => matter.kind === kind);
         return { kind, count: inGroup.length, matters: inGroup };

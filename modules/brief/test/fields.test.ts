@@ -270,3 +270,14 @@ test('an agent reads the fields and values and never changes them: each change i
   assert.ok(sorted.found === 'matter' && sorted.writes.every((write) => !write.sql.includes('brief_field_values')));
   assert.deepEqual((await got('water')).values[stage.id], 'c3');
 });
+
+test('a due date of year 0, which a matter could always hold, still lets its matter be sorted and edited', async () => {
+  const id = it.brief.matters.lumber!;
+  await (await it.install.database()).prepare("UPDATE brief_matters SET due = '0000-06-01' WHERE id = ?").bind(id).run();
+  const store = await openStore((await it.install.database()) as unknown as D1Database, PART_TABLES);
+  const sorted = await sortedMatter(store, { matter: id, fields: { summary: 'A summary a sort gave' }, close: false, messageAt: new Date().toISOString() }, `agent:${it.preparerAgent.id}`, new Date());
+  assert.equal(sorted.found, 'matter');
+  const { matter } = await got('lumber');
+  assert.equal(matter.due, '0000-06-01');
+  assert.equal((await it.onScreen.call('matter_edit', { matter: id, version: matter.version, title: 'A title given after' })).result, 'changed');
+});

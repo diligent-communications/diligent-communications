@@ -23,6 +23,10 @@ export type Door = {
   // `seen` are access's own writes that note the caller was seen. They land
   // with the call's other writes.
   run(caller: Caller, name: string, input: unknown, seen?: readonly Write[]): Promise<Ran>;
+  // The calls one request carries, as one function: each runs as `run` does,
+  // and what access noted of the caller being seen lands with the first only,
+  // so a batch of reads costs one write for it, not one for each call.
+  calls(caller: Caller, seen?: readonly Write[]): (name: string, input: unknown) => Promise<Ran>;
   // Refuses, in one landing, every call a switched-off agent made in one
   // request, and returns the one answer they all get. Each call that names an
   // operation that changes something leaves one line, as `run` would leave
@@ -68,7 +72,16 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
     return refusal('switched_off', `The agent "${name}" is switched off.`);
   }
 
-  return {
+  const door: Door = {
+    calls(caller, seen = []) {
+      let unseen = seen;
+      return (name, input) => {
+        const once = unseen;
+        unseen = [];
+        return door.run(caller, name, input, once);
+      };
+    },
+
     async refuseSwitchedOff(caller, names, seen = []) {
       if (caller.kind !== 'agent' || caller.on) {
         throw new Error('Only a switched-off agent is refused this way.');
@@ -161,6 +174,7 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
       return refuse(operation, who, at, refusal('unavailable'), seen);
     },
   };
+  return door;
 }
 
 // A fingerprint of who asked for what. The same request ID with a different

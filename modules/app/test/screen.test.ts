@@ -750,11 +750,12 @@ test('a late save settles only the draft it was sent from: a draft begun afresh 
 });
 
 test('a control with no note holds no stray text', async () => {
-  // A native append turns a null into the word "null". The note is appended
-  // only when there is one.
+  // A native append turns a null into the word "null". Only the notes there
+  // are are appended.
   const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
   const editable = source.slice(source.indexOf('function editable('), source.indexOf('async function renderMatter('));
-  assert.ok(editable.includes("...(note === null ? [] : [el('p', { class: 'field-note', role: 'status', text: note })]),"));
+  assert.ok(editable.includes('.filter((one) => one !== null);'));
+  assert.ok(editable.includes("...notes.map((note) => el('p', { class: 'field-note', role: 'status', text: note })),"));
   for (const [, call] of source.matchAll(/\.(?:append|prepend|replaceChildren)\(([^;]*?)\);/gs)) {
     assert.equal(/\? null :|: null[,)]/.test(call!), false, `a native call is handed a null: ${call!.slice(0, 80)}`);
   }

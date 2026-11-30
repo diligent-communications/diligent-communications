@@ -1824,11 +1824,13 @@ function editable({ label, shown, control, save, empty, key, version, fieldVersi
     if (draft !== undefined) {
       field.value = draft.value;
     }
-    const note = draftNote(draft, version) ?? fieldNote(draft, fieldVersion);
+    // Each note that holds is said, the matter's and the field's both, so a
+    // change of the field is never hidden behind a change of the matter.
+    const notes = [draftNote(draft, version), fieldNote(draft, fieldVersion)].filter((one) => one !== null);
     const cancel = el('button', { type: 'button', class: 'button', text: 'Cancel' });
-    // The note is there only when there is one: nothing is appended in its place.
+    // A note is there only when there is one: nothing is appended in its place.
     form.append(
-      ...(note === null ? [] : [el('p', { class: 'field-note', role: 'status', text: note })]),
+      ...notes.map((note) => el('p', { class: 'field-note', role: 'status', text: note })),
       field,
       el('div', { class: 'field-actions' }, el('button', { type: 'submit', class: 'button button-main', disabled: draft?.saving === true, text: draft?.saving === true ? 'Saving…' : 'Save' }), cancel),
     );
@@ -2946,10 +2948,13 @@ if (typeof document !== 'undefined') {
   // layout; crossing the wide line moves an open matter beside the grid or
   // onto its own page.
   if (typeof window.matchMedia === 'function') {
-    // A sheet of views open when the screen goes narrow closes, sending nothing.
+    // A sheet of views open when the screen goes narrow closes, sending
+    // nothing; one whose change is on its way stays until its answer.
     window.matchMedia(NARROW).addEventListener('change', () => {
-      closeSheet('views-sheet');
-      void drawBrief();
+      if (screenIs(NARROW) && sheets.pending?.id !== 'views-sheet') {
+        closeSheet('views-sheet');
+      }
+      return drawBrief();
     });
     window.matchMedia(WIDE).addEventListener('change', () => void rerender());
   }
