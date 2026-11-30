@@ -1753,15 +1753,17 @@ const stepLine = (page: StandInPage, step: string): string => page.document.quer
 test('from an empty install the walk sets the password with the set-up code, says what each step has, and finds a skipped step again', async () => {
   const empty = await startInstall();
   try {
+    // The walk's first step, opened at its own address, asks the install nothing.
+    await withPage(SIGN_IN_STEP, { wide: false, on: { install: empty, onScreen: screen(empty) } }, async (page) => {
+      await page.until(() => inWalk(page, 'signin'), "the walk's first step at its own address");
+      await page.idle();
+      assert.equal(page.sent(), 0, 'the first step asks the install nothing');
+    });
     const on = { install: empty, onScreen: screen(empty) };
     await withPage('#/', { wide: true, on, keepCookies: true }, async (page) => {
       // No one is signed in: the Brief sends the person to the walk's first
-      // step, which offers the first password and signing in, and asks nothing.
+      // step, which offers the first password and signing in.
       await page.until(() => inWalk(page, 'signin'), "the walk's first step");
-      await page.idle();
-      const sent = page.sent();
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      assert.equal(page.sent(), sent, 'the first step asks the install nothing');
       assert.ok(walkForm(page, 'sign_in'), 'it offers signing in');
 
       // The first password, with the set-up code, then the next step.
