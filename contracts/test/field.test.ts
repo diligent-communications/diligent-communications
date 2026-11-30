@@ -63,6 +63,7 @@ test('a value is one its field can hold, and an empty value is no value', () => 
     [budget, '12345678901234'],
     [budget, '1.23456'],
     [date, '2026-02-30'],
+    [date, '0000-12-31'],
     [date, 'Friday'],
     [stage, 'c3'],
     [stage, 'Quote'],
