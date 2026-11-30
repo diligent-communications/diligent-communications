@@ -38,7 +38,7 @@ export const MAIL_READ_LIMITS = {
 // search words, and whether Spam and Trash are in it. The tabs are found by
 // Gmail's own search words, as its search help lists them, so a tab is what
 // Gmail's own box shows for those words. Updates takes in Social and Forums,
-// as legacy Dili's did.
+// so the three tabs hold the whole inbox between them.
 type Where = { labels: readonly string[]; q: string | null; spam_trash: boolean; about: string };
 
 export const PLACES = {
@@ -499,8 +499,9 @@ export function mailReadWork(store: Store, connections: Connections): Readonly<R
           gone.add(thread.id);
         } else {
           notRead.push(thread.id);
-          if (answer.kind === 'rate_limited') {
-            wait = Math.max(wait ?? 0, answer.wait_seconds ?? 0);
+          // A wait is given only when Gmail asked for one: none stays null.
+          if (answer.kind === 'rate_limited' && answer.wait_seconds !== null) {
+            wait = Math.max(wait ?? 0, answer.wait_seconds);
           }
         }
       });

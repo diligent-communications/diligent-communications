@@ -59,8 +59,9 @@ export const CHANGES_PAGE_SIZE = 500;
 // The longest search words sent, and the most labels one listing names.
 export const QUERY_LIMIT = 1_000;
 export const LIST_LABELS = 2;
-// The most of a snippet that is handed on (a proposal).
+// The most of a snippet, and of a label's name, that is handed on (proposals).
 export const SNIPPET_LIMIT = 300;
+export const LABEL_NAME_LIMIT = 500;
 
 // What one request to Google's token address came to. `answered` holds the
 // fields of Google's answer, which the caller reads only for what it needs.
@@ -610,7 +611,11 @@ function goodMailAnswer(request: MailCall, fields: Record<string, unknown>): Mai
         continue;
       }
       const headers = isFields(entry.payload) ? entry.payload.headers : undefined;
-      messages.push({ id: entry.id, labels: labelsOf(entry.labelIds) ?? [], happened_at: internalOf(entry.internalDate), snippet: snippetOf(entry.snippet), ...headersSeen(headers) });
+      // Google's page on formats says `metadata` "Returns only email message
+      // ID, labels, and email headers", so the internal date is not promised:
+      // when it is not there, the Date header gives the time, as the mail
+      // check's does, and with neither the time is none.
+      messages.push({ id: entry.id, labels: labelsOf(entry.labelIds) ?? [], happened_at: internalOf(entry.internalDate) ?? dateHeaderOf(entry.payload), snippet: snippetOf(entry.snippet), ...headersSeen(headers) });
     }
     return { kind: 'thread', id: request.id, history_id: typeof fields.historyId === 'string' && HISTORY_ID.test(fields.historyId) ? fields.historyId : null, messages };
   }
@@ -628,8 +633,10 @@ function goodMailAnswer(request: MailCall, fields: Record<string, unknown>): Mai
     }
     const labels: LabelSeen[] = [];
     for (const entry of raw) {
-      if (isFields(entry) && typeof entry.id === 'string' && LABEL_ID.test(entry.id) && typeof entry.name === 'string' && entry.name.length >= 1 && entry.name.length <= 225) {
-        labels.push({ id: entry.id, name: entry.name, type: entry.type === 'user' ? 'user' : 'system', shown: entry.labelListVisibility !== 'labelHide' });
+      // No page states how long a name may be, so none is dropped for its
+      // length: it is cut at LABEL_NAME_LIMIT (a proposal).
+      if (isFields(entry) && typeof entry.id === 'string' && LABEL_ID.test(entry.id) && typeof entry.name === 'string' && entry.name !== '') {
+        labels.push({ id: entry.id, name: cutText(entry.name, LABEL_NAME_LIMIT), type: entry.type === 'user' ? 'user' : 'system', shown: entry.labelListVisibility !== 'labelHide' });
       }
     }
     return { kind: 'labels', labels };

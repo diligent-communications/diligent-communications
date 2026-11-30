@@ -649,7 +649,11 @@ export function pretendGmail(
         return error(404, 'notFound', 'Requested entity was not found.');
       }
       const format = url.searchParams.get('format') ?? 'full';
-      return { id: thread[1], historyId: String(threadHistory(box, thread[1]!)), messages: messages.map((message) => messageOf(message, format, url.searchParams.getAll('metadataHeaders'))) };
+      // Google's page on formats says `metadata` "Returns only email message ID,
+      // labels, and email headers", so a conversation's metadata answer is
+      // given without the internal date, for a test that sees the code copes.
+      const shown = messages.map((message) => messageOf(message, format, url.searchParams.getAll('metadataHeaders')));
+      return { id: thread[1], historyId: String(threadHistory(box, thread[1]!)), messages: format === 'metadata' ? shown.map(({ internalDate: _, ...rest }) => rest) : shown };
     }
     if (path === 'labels') {
       return { labels: box.labels.map((label) => ({ ...label, messageListVisibility: 'show' })) };

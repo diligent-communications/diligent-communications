@@ -282,7 +282,7 @@ This slice gives the Mail tab its server side ([issue 67](https://github.com/dil
    - With `since`, it follows up to three pages of the history and answers `changes`: the conversations changed, the labels added or removed, `unplaced` when a change named no conversation, the change number now, and `next` when the history goes on.
    - A change number Gmail no longer keeps is `too_old`, and the caller reads every place again.
 4. **`mail_list`** (Prepare), for `account` and exactly one of `place`, `label` and `search`, with `page`, `size` (1 to 50, 25 unless given) and `known`.
-   - **Places.** `place` is one of `primary`, `updates`, `promotions`, `inbox`, `starred`, `important`, `sent`, `drafts`, `all`, `spam` and `trash`. A tab is the Inbox with Gmail's own search words: `category:primary`, `category:promotions`, and `{category:updates category:social category:forums}` for Updates, which takes in Social and Forums as legacy Dili's did. [Gmail's search help](https://support.google.com/mail/answer/7190) lists `category:primary` and the rest, and says of "OR or { }": "Find emails that match one or more of your search criteria". Spam and Trash are in only for themselves and their own label; a search leaves them out, as Gmail's own box does.
+   - **Places.** `place` is one of `primary`, `updates`, `promotions`, `inbox`, `starred`, `important`, `sent`, `drafts`, `all`, `spam` and `trash`. A tab is the Inbox with Gmail's own search words: `category:primary`, `category:promotions`, and `{category:updates category:social category:forums}` for Updates, which takes in Social and Forums, so the three tabs hold the whole inbox between them. [Gmail's search help](https://support.google.com/mail/answer/7190) lists `category:primary` and the rest, and says of "OR or { }": "Find emails that match one or more of your search criteria". Spam and Trash are in only for themselves and their own label; a search leaves them out, as Gmail's own box does.
    - **Reading only what moved.** It asks for one page, then reads by their headers, in bundles of up to 50, only the conversations that are not in `known` at the same change number. `known` is up to 50 pairs of a conversation's ID and change number. A conversation whose number Gmail did not give is read again. One read alone goes alone.
    - **The answer, `listed`.**
      - `order`: the page's conversations.
@@ -307,7 +307,7 @@ This slice gives the Mail tab its server side ([issue 67](https://github.com/dil
    | --- | --- | --- |
    | `mail_list` | At most 13: the renewal, the page, one bundle, and 10 alone | Under 10 |
    | `thread_get` | At most 13 | Under 10 |
-   | `mail_labels` | At most 3 | Under 10 |
+   | `mail_labels` | At most 13: the renewal, the labels, one bundle, and 10 alone | Under 10 |
    | `mail_changes` | At most 4 | Under 10 |
 
    Each stays far inside the 50 the free plan allows. `mailOfThreads` gives [brief](../brief/CONTEXT.md) the mail of one account in a list of conversations, by Diligent's ID and the conversation's, in one query.
@@ -333,6 +333,10 @@ This slice gives the Mail tab its server side ([issue 67](https://github.com/dil
 | Answers in a bundle matched by Content-ID whatever their order | `test/mail-read.test.ts`: "answers inside a bundle are matched" |
 | A conversation Gmail could not answer is named not read, with its wait; a bundle refused whole; the page refused is `rate_limited` | `test/mail-read.test.ts`: "a conversation Gmail could not answer" |
 | A bundle too long to read: 10 asked alone, the rest not read | `test/mail-read.test.ts`: "a bundle whose answer is too long to read" |
+| `mail_labels` sends at most 13 requests, its bundle too long to read included; a label's long name is cut, never dropped | `test/mail-read.test.ts`: "mail_labels sends Google at most 13 requests" |
+| A rate limit with no wait asked for gives `wait_seconds` null | `test/mail-read.test.ts`: "a conversation Gmail could not answer" |
+| A row's time is the internal date, else the newest message's Date header, else none | `test/mail-read.test.ts`: "a page of each place", "a conversation whose messages carry neither" |
+| A page Gmail would not take is `page_refused`, for a place and for the changes | `test/mail-read.test.ts`: "a page Gmail would not take" |
 | No word of a mail is in the database, the activity record, a kept answer or the logs, and the reads leave no line | `test/mail-read.test.ts`: "nothing of a mail is kept"; `test/mail-read-ways.test.ts`: "after the reads" |
 | Every operation is reached from the command line and the agent connection | `test/mail-read-ways.test.ts`; [operations](../operations/CONTEXT.md)' `test/three-ways.test.ts` |
 
@@ -344,7 +348,8 @@ This slice gives the Mail tab its server side ([issue 67](https://github.com/dil
   - **`includeSpamTrash`.** Its default is not stated ([threads.list](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.threads/list)), so it is always sent.
   - **A change's thread.** History "typically" carries a change's thread: a change without one is `unplaced`, and the screen reads what it shows again.
   - **Which lists a new message joins.** Nothing promises it: `messagesAdded` names the message and its thread only. The screen reads any place it shows again when anything changed since it last listed it, which costs one page (10 units); conversations whose number did not move are not read again.
-  - **Order.** The order of a conversation's messages is not promised, so they are put in order by their time. The order of a bundle's answers is not trusted (step 15 in connections).
+  - **A message's time in a conversation.** `threads.get` is asked for the `metadata` format, which Google's [page on formats](https://developers.google.com/workspace/gmail/api/reference/rest/v1/Format) says "Returns only email message ID, labels, and email headers": the internal date is not promised. So a message's time is its internal date when Gmail gives one, else its Date header when that reads as a time not in the future, as the mail check reads it, else none. A row's time is its newest message's, and a row with none has no time. The pretend Gmail leaves the internal date out of these answers.
+  - **Order.** The order of a conversation's messages is not promised, so they are put in order by their time, those with none first. The order of a bundle's answers is not trusted (step 15 in connections).
   - **Tab counts.** No label counts a tab; Gmail calls the estimate an estimate, and so does the answer (`unread_about`).
 - **The bundle's address.** The bundle goes to the discovery document's `batch`; the guide's default would be `/batch/gmail/v1`. Neither has been tried against Gmail itself. The trial must confirm it, with the `fields` paths and `format=metadata` on `threads.get`.
 - **Processing time** on the free plan, which allows 10 ms a request. Measured on this PC inside the local runtime, workerd, by `test/time-mail-read.ts`, over 200 runs in blocks of 10, against answers made up at Gmail's sizes. The runtime's clock moves in whole milliseconds, so each figure is the mean of a block.

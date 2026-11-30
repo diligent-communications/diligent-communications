@@ -69,7 +69,9 @@ test('a page of each place lists its conversations, newest first, with a row for
   assert.equal(row!.count, 2);
   assert.equal(row!.unread, true);
   assert.deepEqual([...row!.labels].sort(), ['CATEGORY_PERSONAL', 'INBOX', 'UNREAD']);
-  assert.equal(row!.at, new Date(box.messages.find((message) => message.id === 'pa2')!.at).toISOString());
+  // The conversation's metadata answer has no internal date, so the time is
+  // the newest message's Date header, which has whole seconds.
+  assert.equal(row!.at, new Date(new Date(box.messages.find((message) => message.id === 'pa2')!.at).toUTCString()).toISOString());
   assert.match(row!.snippet, new RegExp(WORDS.snippet));
   assert.deepEqual(primary.same, []);
   assert.deepEqual(primary.not_read, []);
@@ -266,6 +268,10 @@ test('a conversation Gmail could not answer inside a bundle is named not read, a
     assert.deepEqual(listed.rows, []);
     assert.deepEqual(listed.not_read, ['tUpdate', 'tSocial']);
     assert.equal(listed.wait_seconds, 30);
+    // A rate limit with no wait asked for gives none, not a wait of nothing.
+    it.gmailBehaves((_request, url) => (url.pathname.endsWith('/threads/tUpdate') ? { status: 429, body: { error: { code: 429 } } } : url.pathname.endsWith('/threads/tSocial') ? { status: 403, body: { error: { code: 403, errors: [{ reason: 'userRateLimitExceeded' }] } } } : 'answer'));
+    const noWait = await read(you, 'mail_list', { place: 'updates' });
+    assert.deepEqual([noWait.not_read, noWait.wait_seconds], [['tUpdate', 'tSocial'], null]);
     // A bundle refused as a whole, with a wait: every conversation is not read.
     it.gmailBehaves((_request, url) => (url.pathname === '/batch' ? { status: 429, headers: { 'retry-after': '12' } } : 'answer'));
     const whole = await read(you, 'mail_list', { place: 'updates' });
@@ -296,6 +302,58 @@ test('a bundle whose answer is too long to read is asked for again one at a time
     assert.deepEqual(listed.not_read, ['tm10', 'tm11']);
     // The page, the bundle, and ten alone.
     assert.equal(many.gmail.requests.length - before, 12);
+  } finally {
+    await many.close();
+  }
+});
+
+test('a conversation whose messages carry neither an internal date nor a Date header has no time, and the rest keep theirs', async () => {
+  const bare = await mailSetUp();
+  try {
+    const own = newSub();
+    const id = await bare.connect(own);
+    const ownBox = bare.gmail.mailbox(own);
+    ownBox.add({ id: 'pd1', thread: 'tDated', labels: ['INBOX'], at: hoursAgo(2) });
+    ownBox.add({ id: 'pn1', thread: 'tUndated', labels: ['INBOX'], at: hoursAgo(1), date: null });
+    const listed = await bare.run(you, 'mail_list', { account: id, place: 'inbox' });
+    const at = Object.fromEntries((listed.rows as Row[]).map((row) => [row.thread, row.at]));
+    assert.deepEqual(at, { tUndated: null, tDated: new Date(new Date(ownBox.messages[0]!.at).toUTCString()).toISOString() });
+    // Nothing of a conversation's metadata answer carried an internal date.
+    assert.equal(bare.gmail.answered.filter((answer) => answer.includes('"messages"')).some((answer) => answer.includes('internalDate')), false);
+  } finally {
+    await bare.close();
+  }
+});
+
+test('a page Gmail would not take is page_refused, for a place and for the changes', async () => {
+  const listed = await read(you, 'mail_list', { place: 'all', page: 'not-a-page-gmail-gave' });
+  assert.equal(listed.result, 'page_refused');
+  const start = await read(you, 'mail_changes');
+  const changes = await read(you, 'mail_changes', { since: String(start.history_id), page: 'not-a-page-gmail-gave' });
+  assert.equal(changes.result, 'page_refused');
+});
+
+test("mail_labels sends Google at most 13 requests, a bundle too long to read included, and a label's long name is cut, never dropped", async () => {
+  const many = await mailSetUp();
+  try {
+    const own = newSub();
+    const id = await many.connect(own);
+    const ownBox = many.gmail.mailbox(own);
+    for (let index = 0; index < 45; index += 1) {
+      ownBox.addLabel(`Job ${String(index).padStart(2, '0')}`);
+    }
+    const long = ownBox.addLabel(`Z ${'long name '.repeat(60)}`);
+    const plain = await many.run(you, 'mail_labels', { account: id });
+    const named = plain.labels as { id: string; name: string; threads: number | null }[];
+    assert.equal(named.find((label) => label.id === long)!.name.length, 500);
+    assert.equal(plain.next, String(MAIL_READ_LIMITS.counted));
+    // The counts' bundle answered too long to read: ten are asked alone, and the rest have no count.
+    many.gmailBehaves((_request, url) => (url.pathname === '/batch' ? { status: 200, headers: { 'content-type': 'multipart/mixed; boundary=over' }, body: 'x'.repeat(1_100_000) } : 'answer'));
+    const before = many.sent();
+    const over = await many.run(you, 'mail_labels', { account: id });
+    assert.equal(over.result, 'labels');
+    assert.equal(many.sent() - before, 13, 'the renewal, the labels, the bundle and ten alone');
+    assert.equal((over.labels as { threads: number | null }[]).filter((label) => label.threads !== null).length, MAIL_READ_LIMITS.alone);
   } finally {
     await many.close();
   }
