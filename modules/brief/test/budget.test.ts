@@ -1,17 +1,20 @@
 // What one agent's batch of Brief reads costs the database, counted as the
-// host counts a whole invocation: from its first query, the opening of the
-// tables included, through every call of the batch, run as the host runs the
-// calls of one request. And how large one cell of those reads can be.
+// hosting plan counts a whole invocation: one request on the agent connection
+// to the program itself, in this process, from its first query, the opening
+// of the tables included, through every call of the batch. And how large one
+// cell of those reads can be.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import type { Field } from '../../../contracts/field.ts';
 import { FIELD_LIMITS } from '../../../contracts/field.ts';
 import type { Matter } from '../../../contracts/matter.ts';
-import { openAccess } from '../../access/src/access.ts';
-import { PART_TABLES, partsWork } from '../../host/src/parts.ts';
-import { madeUp } from '../../host/test/helpers/local-install.ts';
-import { openDoor } from '../../operations/src/door.ts';
+import { PART_TABLES } from '../../host/src/parts.ts';
+import { program } from '../../host/src/worker.ts';
+import { madeUp, madeUpKey } from '../../host/test/helpers/local-install.ts';
+import { AGENT_CONNECTION_PATH } from '../../mcp/src/address.ts';
 import { noReaderYet } from '../../sources/src/sources.ts';
+import { counting } from '../../sources/test/helpers/mail-install.ts';
+import type { Database } from '../../host/test/helpers/local-install.ts';
 import { openStore } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
 import { briefWork } from '../src/brief.ts';
@@ -33,20 +36,27 @@ const INVOCATION_QUERIES = 50;
 // The most reads of the Brief one batch carried inside that before fields existed.
 const BATCH = 7;
 
-// The queries one request makes that carries `BATCH` reads, as the host runs
-// it: tables opened, the caller identified, the calls through the door as one
-// request's calls.
+// The queries one request on the agent connection makes that carries `BATCH`
+// tool calls, as the program answers it: every query it sends the database,
+// from the first.
 async function batch(token: string, operation: 'brief_list' | 'matter_get', input: Record<string, unknown>): Promise<number> {
-  const database = (await it.install.database()) as unknown as D1Database;
-  const store = await openStore(database, PART_TABLES);
-  const access = openAccess({ store, setupCode: madeUp('setup-code') });
-  const door = openDoor({ store, work: partsWork(store, access, noReaderYet) });
-  const { caller, seen } = await access.identify({ session: null, token });
-  const call = door.calls(caller, seen);
-  for (let one = 0; one < BATCH; one += 1) {
-    assert.notEqual((await call(operation, input)).answer.result, 'unavailable');
-  }
-  return store.queries!();
+  const counted = counting((await it.install.database()) as Database);
+  const env = { DB: counted.database, SETUP_CODE: madeUp('setup-code'), SIGN_IN_KEY: madeUpKey() } as unknown as Env;
+  const ctx = { waitUntil() {}, passThroughOnException() {}, props: {} } as unknown as ExecutionContext;
+  const calls = Array.from({ length: BATCH }, (_, one) => ({ jsonrpc: '2.0', id: one + 1, method: 'tools/call', params: { name: operation, arguments: input } }));
+  const request = new Request(`http://127.0.0.1${AGENT_CONNECTION_PATH}`, {
+    method: 'POST',
+    headers: { host: '127.0.0.1', 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${token}` },
+    body: JSON.stringify(calls),
+  });
+  const response = await program(() => noReaderYet).fetch!(request as never, env, ctx);
+  const text = await response.text();
+  assert.equal(response.status, 200, text);
+  // Every call was answered, and none was unavailable.
+  const answered = [...text.matchAll(/"id":(\d+)/g)].map((found) => Number(found[1]));
+  assert.deepEqual([...new Set(answered)].sort((a, b) => a - b), calls.map((call) => call.id), text.slice(0, 400));
+  assert.equal(text.includes('unavailable'), false, text.slice(0, 400));
+  return counted.queries();
 }
 
 // Each batch with an agent made just now, never seen, so its first request
