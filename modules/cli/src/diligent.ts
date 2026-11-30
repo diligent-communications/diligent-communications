@@ -4,6 +4,8 @@ import { REQUEST_ID_FIELD, isAnswer } from '../../../contracts/operation.ts';
 import type { InputField, Operation } from '../../../contracts/operation.ts';
 import { OPERATION_PATH, SESSION_COOKIE, THIS_PC } from '../../host/src/addresses.ts';
 import { findOperation, operationList } from '../../operations/src/list.ts';
+import { chosenAgent, forgetToken, keepToken, serve } from './bridge.ts';
+import type { BridgeSurroundings } from './bridge.ts';
 
 const SESSION_FILE = 'session.json';
 
@@ -20,7 +22,15 @@ export type Surroundings = {
   // Says something of the command line's own.
   say(text: string): void;
   fetch: typeof fetch;
+  // The agent protocol's way in and out for `diligent mcp`. Standard input
+  // and output unless a test hands in its own.
+  stdin?: NodeJS.ReadableStream;
+  stdout?: NodeJS.WritableStream;
 };
+
+// The one command that is not an operation: the local bridge an agent starts.
+// No operation may have this name.
+export const BRIDGE_COMMAND = 'mcp';
 
 type Kept = { install?: string; session?: string };
 
@@ -54,6 +64,11 @@ function usage(): string {
     'Usage: diligent [--install <address>] <operation> [--<input> <value> ...]',
     '',
     'A secret is never typed as an argument. Name it without a value, such as --code, and it is asked for.',
+    '',
+    "The local bridge an agent starts, which keeps that agent's own sign-in:",
+    "  diligent [--install <address>] mcp --token   Ask for an agent's token and keep it for the bridge.",
+    '  diligent mcp [--agent <name>]                Speak the agent protocol on standard input and output, as that agent.',
+    "  diligent mcp --forget <name>                 Stop keeping that agent's token.",
     '',
     'Operations:',
     ...operationList.map((operation) => `  ${operation.name}  ${operation.meaning}`),
@@ -182,6 +197,9 @@ export async function run(surroundings: Surroundings): Promise<number> {
     surroundings.say(usage());
     return parsed.operation === undefined && !parsed.given.has('help') ? 1 : 0;
   }
+  if (parsed.operation === BRIDGE_COMMAND) {
+    return bridge(parsed, surroundings);
+  }
   const operation = findOperation(parsed.operation);
   if (operation === undefined) {
     surroundings.say('There is no operation with that name. Run diligent --help for the list.');
@@ -256,4 +274,61 @@ export async function run(surroundings: Surroundings): Promise<number> {
   // It prints what the operation returned and adds nothing of its own.
   surroundings.print(JSON.stringify(answer, null, 2));
   return 0;
+}
+
+// `diligent mcp`, with `--token`, `--forget <name>`, or `--agent <name>`.
+// It never reads or sends the person's session.
+async function bridge(parsed: Parsed, surroundings: Surroundings): Promise<number> {
+  const allowed = new Set(['token', 'agent', 'forget']);
+  for (const [name, value] of parsed.given) {
+    if (!allowed.has(name)) {
+      surroundings.say('`mcp` takes --token, --agent <name> or --forget <name>. Run diligent --help.');
+      return 1;
+    }
+    if (name === 'token' && value !== null) {
+      surroundings.say('`token` is a secret. Name it without a value and it is asked for.');
+      return 1;
+    }
+    if (name !== 'token' && value === null) {
+      surroundings.say(`--${name} needs a value.`);
+      return 1;
+    }
+  }
+  if (parsed.given.size > 1) {
+    surroundings.say('`mcp` takes one of --token, --agent <name> or --forget <name>.');
+    return 1;
+  }
+  const around: BridgeSurroundings = surroundings;
+  if (parsed.given.has('forget')) {
+    return forgetToken(around, parsed.given.get('forget')!);
+  }
+  if (parsed.given.has('token')) {
+    const where = parsed.install ?? (await readKept(surroundings.home)).install;
+    if (where === undefined) {
+      surroundings.say('Say where the install is with --install <address>.');
+      return 1;
+    }
+    const checked = addressOf(where);
+    if ('refused' in checked) {
+      surroundings.say(checked.refused);
+      return 1;
+    }
+    return keepToken(around, checked.address);
+  }
+  if (parsed.install !== undefined) {
+    surroundings.say("The bridge sends each agent's token only to the address it was kept with. Give --install with --token.");
+    return 1;
+  }
+  const agent = await chosenAgent(around, parsed.given.get('agent') ?? undefined);
+  if (typeof agent === 'string') {
+    surroundings.say(agent);
+    return 1;
+  }
+  // The address is checked again, as it was when the token was kept.
+  const checked = addressOf(agent.install);
+  if ('refused' in checked || checked.address !== agent.install) {
+    surroundings.say('The address kept with that agent is not one the bridge sends a token to. Keep it again with --token.');
+    return 1;
+  }
+  return serve(around, agent);
 }

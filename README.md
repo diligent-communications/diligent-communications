@@ -17,6 +17,7 @@ Diligent is an app that gathers what needs a person from their mail, texts and c
 - The person connects Gmail mailboxes, several at once, each with their own Google set-up, and signs one in again or disconnects it, from the screen or the command line. An agent may only list them. The [connections contract](modules/connections/CONTEXT.md) says what is kept, and how. This is proved against a pretend Google, which is test code only, and has not yet been tried against Google itself.
 - Diligent notices new mail in each connected mailbox, by its IDs only: when the person presses Check now on Mailboxes or runs `mail_check`, and every 15 minutes on its schedule. A new mailbox is looked at 14 days back. The top of the Brief says when each mailbox's mail was last checked, and how far back a mailbox still looking back has got; a mailbox that could not be checked says why. The [sources contract](modules/sources/CONTEXT.md) says how. This is proved against a pretend Gmail, which is test code only, and has not yet been tried against Gmail itself.
 - An agent sorting at the handover level `full` is handed each message's sender, subject and body as plain text, read from Gmail when it asks and kept nowhere. The person opens a message's original in Gmail from its Source on the matter's page, which checks with Gmail when pressed, or asks with a form under Settings or `source_open`; a message Gmail no longer has is marked gone, and its matter stays. The [sources contract](modules/sources/CONTEXT.md) says how. This is proved against a pretend Gmail, which is test code only, and has not yet been tried against Gmail itself.
+- An agent that starts a command, rather than holding a token, connects through the local bridge, `diligent mcp`, which keeps that agent's own sign-in. There is a recipe for [Claude Code](guides/recipes/claude-code.md), [Codex](guides/recipes/codex.md) and [Orca](guides/recipes/orca.md), and the [set-up guide](guides/set-up.md) walks from an empty install to sorting, the Google set-up for a mailbox included.
 - It runs on a PC, on Cloudflare's local runtime. Nothing is deployed, and no real mailbox has been read.
 
 ## Next
@@ -70,7 +71,17 @@ The later pieces, in order, are in the [target map](map/target.md#which-piece-fi
    node modules/cli/src/bin.ts agent_create --name sorter --level read
    ```
 
-6. An agent connects to `http://localhost:8787/mcp` with the token `agent_create` returned, sent as `Authorization: Bearer <token>`. The token is shown once.
+6. An agent connects to `http://localhost:8787/mcp` with the token `agent_create` returned, sent as `Authorization: Bearer <token>`. The token is shown once. Or the agent starts the local bridge, `node modules/cli/src/bin.ts mcp`, which keeps the token for it: the recipe for [Claude Code](guides/recipes/claude-code.md), [Codex](guides/recipes/codex.md) or [Orca](guides/recipes/orca.md) says how.
+
+### Try it from empty
+
+After step 1:
+
+```sh
+node modules/host/test/try.ts
+```
+
+It starts an empty install that only this PC can reach, with a pretend Google, whose page is on the install itself, and a pretend Gmail holding ordinary made-up mail. It prints the address, a set-up code made for that run and a made-up Google set-up. From there, follow the [set-up guide](guides/set-up.md): set the password, connect a pretend mailbox, make an agent, and have your own agent sort the mail into the Brief. No model is called by Diligent and nothing reaches Google. Its database is in memory and its files are in one temporary folder, removed when it stops if it can be. Stop it with Ctrl+C. It stops by itself after an hour.
 
 ### Look at the Brief with made-up matters
 

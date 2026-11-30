@@ -1,8 +1,8 @@
 ---
 build_step: 1
 status: draft
-consumes: ["../host/CONTEXT.md", "../operations/CONTEXT.md", "../../contracts/CONTEXT.md#answer", "../../contracts/CONTEXT.md#operation"]
-produces: ["The `diligent` command: one operation per command"]
+consumes: ["../host/CONTEXT.md", "../mcp/CONTEXT.md", "../operations/CONTEXT.md", "../../contracts/CONTEXT.md#answer", "../../contracts/CONTEXT.md#operation"]
+produces: ["The `diligent` command: one operation per command", "The local bridge, `diligent mcp`, which keeps an agent's own sign-in"]
 ---
 # cli — The command line
 
@@ -62,12 +62,56 @@ The command line stays signed in as the person, once per device. The limit that 
 | The session file goes where `DILIGENT_HOME` says | "the program itself runs" |
 | It prints a new agent token once and no other sign-in | [store](../store/CONTEXT.md)'s `test/nothing-secret.test.ts` |
 
+## Slice 5a: the local bridge (complete)
+
+### Inputs
+
+- Working: `src/bridge.ts`, `src/diligent.ts`, `src/bin.ts`
+- Reference: [mcp](../mcp/CONTEXT.md)
+- Reference: [operations](../operations/CONTEXT.md)
+
+### Process
+
+The bridge, `diligent mcp`, is for an agent that starts a command rather than holding a token itself. It holds one agent sign-in for each agent it keeps, and uses nothing else: it never reads or sends the person's session, and it never asks for the password. `mcp` is the one command that is not an operation, and no operation may have that name.
+
+1. **Keeping a token.** `diligent [--install <address>] mcp --token` asks for the token without showing it, or reads one line from a pipe, as any secret is asked for. Given on the line, `--token <value>` or `--token=<value>`, it is refused, nothing is sent, and the value is not said back. The address is the one given, or else the one the command line remembers, and it is checked as an operation's is (step 4 above): its scheme, name and port, `https://`, or `http://` only for this PC's own address. What is typed must have the form of an agent token, `dla_` and 43 characters, or nothing is sent. The bridge then sends `whoami` with the token as `Authorization: Bearer`, with no cookie, and with a redirect an error. It prints what `whoami` returned. Only when that answer is `agent` does it keep the token, with the address, under the agent's own name, in `agents.json` in the command line's folder, beside the session file and as it is: the folder readable by this PC account only, the file too, where the system has such a rule. Otherwise it keeps nothing and ends with 1.
+2. **Serving.** `diligent mcp [--agent <name>]` speaks the agent protocol on standard input and output, with the protocol's own maintained server, `@modelcontextprotocol/server`, and its stdio transport. Nothing of the protocol is written here. It serves as the agent named, or as the only one kept; with none kept, or more than one and none named, it says so and ends with 1. It takes no `--install`: the address kept with the token is the only one it sends that token to, and that address is checked again before it serves.
+3. **Its tools** are the agent connection's own list, `toolList` of [mcp](../mcp/CONTEXT.md), made from the operations list. A tool call that names an operation is a POST to that operation's address at the kept install, with the agent's token, as an operation is called (step 4 above), and with a redirect an error. Its answer goes back unchanged, as the agent connection gives it. A name that is no operation becomes no address: it is answered `invalid_input`, as the door answers a name it does not know. No answer within 30 seconds (a proposal), a failure, or an answer that is not Diligent's is `unavailable` and nothing else.
+4. **What it shows.** Standard output carries the protocol and nothing else. On standard error it says only its own fixed lines, when it cannot start. It never prints the token, a tool's input or an answer. An answer `not_signed_in` or `switched_off` goes to the agent like any other, and the token stays kept.
+5. **Forgetting.** `diligent mcp --forget <name>` stops keeping that agent's token. Switching an agent off is the person's, on the install.
+6. It ends when standard input closes.
+
+### Outputs
+
+- The local bridge, `diligent mcp`, which keeps an agent's own sign-in
+
+### Check
+
+`npm test` passes, and each hard rule below has a test in `test/bridge.test.ts` that fails when the rule is broken. The bridge runs there as its own program, started by a real client of the agent protocol, as an agent starts it, against a test install on this PC.
+
+| Hard rule | Test |
+| --- | --- |
+| A token is kept only once the install answers `agent` to it, under that agent's name, with the address; a token the install does not know is not kept; what does not have a token's form is sent nowhere; the request carries the token and no cookie, and the person's session is never sent | "the bridge keeps an agent token only once" |
+| A token is never an argument: given as one, nothing is sent, nothing is asked, and it is not said back | "a token is never an argument of the bridge" |
+| A token goes only to the address it was kept with: a plain `http://` address not on this PC is refused before the token is asked for; serving takes no address; a kept address the bridge would not send to is refused; a redirect is never followed, when keeping and when serving | "the bridge sends a token only to the address it was kept with" |
+| The tools are the agent connection's own list, and each answer is the one the agent connection gives, a refused one and an unknown name included; a sort runs from start to receipt through it, recorded under the agent | "an agent client through the bridge is offered the agent connection's own tools" |
+| A switched-off agent is answered `switched_off`, and its token stays kept until it is forgotten | "a switched-off agent is answered switched_off through the bridge" |
+| An install that does not answer is `unavailable`, and nothing more, with nothing said | "an install that does not answer is unavailable" |
+| It ends by itself when standard input closes; standard output holds the protocol only, and never the token | "the bridge ends when standard input closes" |
+| `mcp` is the one command that is not an operation | "mcp is the one command that is not an operation" |
+| The bridge commands each recipe gives run as written | "the bridge commands each recipe gives run as written" |
+
 ## Still to come in piece one (draft)
 
-Draft. The local bridge an agent can start, `diligent mcp`, is not written. The [target map](../../map/target.md#the-parts) is the plan for it.
+Draft. Nothing more is planned for the command line in piece one. The [target map](../../map/target.md#the-parts) is the plan.
 
 ### Open
 
 - Counted as characters divided by four, this contract with its references and working files is about 10,000 tokens, above the 8,000-token guide for one read, because it reads the host contract whole.
-- On Windows the session file is protected by the PC account's own folder, not by a rule on the file.
+- On Windows the session file and the bridge's file are protected by the PC account's own folder, not by a rule on the file.
+- Any program that can run commands as that PC account can read the bridge's file and act as each agent it keeps, at that agent's level, as it can act through the signed-in command line at the person's ([rule 6](../../map/target.md#rules-every-part-keeps)).
+- The bridge's tools are this checkout's operations list. An install of another version may lack one, and then answers it as a name it does not know.
+- The 30-second wait on a call to the install is a constant, not tested by a test that waits that long.
+- The test holds the bridge to ending within 2 seconds of standard input closing, the time the protocol's own client waits before ending a server. Claude Code on Windows waits 300 milliseconds, and that is not tested.
+- Typing a token at a keyboard without it being shown is not covered by a test, as for every secret. The piped line is.
 - Typing a secret at a keyboard without it being shown is not covered by a test, because a test has no keyboard. The piped line is.

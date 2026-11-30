@@ -28,6 +28,8 @@ flowchart TD
     folder16["modules/store"]
     folder1 --> folder11
     folder1 --> folder14
+    folder1 --> folder5
+    folder1 --> folder6
     folder10 --> folder11
     folder11 --> folder12
     folder11 --> folder14
@@ -51,6 +53,7 @@ flowchart TD
     folder4 --> folder15
     folder4 --> folder16
     folder4 --> folder9
+    folder5 --> folder10
     folder5 --> folder11
     folder5 --> folder8
     folder6 --> folder16
@@ -70,11 +73,11 @@ flowchart TD
 
 | Folder contract | Piece | Contract status | Outputs | Writes to |
 | --- | --- | --- | --- | --- |
-| [guides](../guides/CONTEXT.md) | — | Draft | The sorting guide | — |
+| [guides](../guides/CONTEXT.md) | — | Draft | The sorting guide, A recipe for each agent, The set-up guide | — |
 | [modules/access](../modules/access/CONTEXT.md) | 1 (draft) | Draft | The caller of a request, The person's sign-in and the agent sign-ins | — |
 | [modules/app](../modules/app/CONTEXT.md) | 1 (draft) | Draft | The screen: the Brief, a matter, search, the held list, mailboxes and settings | — |
 | [modules/brief](../modules/brief/CONTEXT.md) | 1 (draft) | Draft | The Brief, a matter and a search, A matter's changes: edit in place and its state, A message moved to another matter, What a sort writes on a matter, Saved views, The person's own fields and their values | — |
-| [modules/cli](../modules/cli/CONTEXT.md) | 1 (draft) | Draft | The `diligent` command: one operation per command | — |
+| [modules/cli](../modules/cli/CONTEXT.md) | 1 (draft) | Draft | The `diligent` command: one operation per command, The local bridge, `diligent mcp`, which keeps an agent's own sign-in | — |
 | [modules/connections](../modules/connections/CONTEXT.md) | 1 (draft) | Draft | The accounts and their states, A usable Google sign-in for an account, for connections' own requests, A mailbox open for one call, for another part's requests to Gmail, One message's words, read through an open mailbox, Where to open one message in Gmail's own web mail | — |
 | [modules/effects](../modules/effects/CONTEXT.md) | 2 (draft) | Draft | None | — |
 | [modules/host](../modules/host/CONTEXT.md) | 1 (draft) | Draft | The running program, The address of each operation, and the session cookie | — |

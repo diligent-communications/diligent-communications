@@ -1,7 +1,7 @@
 ---
 status: draft
-consumes: ["../modules/operations/CONTEXT.md", "../modules/sorting/CONTEXT.md"]
-produces: ["The sorting guide"]
+consumes: ["../modules/cli/CONTEXT.md", "../modules/connections/CONTEXT.md", "../modules/operations/CONTEXT.md", "../modules/sorting/CONTEXT.md"]
+produces: ["The sorting guide", "A recipe for each agent", "The set-up guide"]
 ---
 # guides — Recipes and the sorting guide
 
@@ -9,7 +9,7 @@ One job: words a person or an agent can follow.
 
 ## What it owns
 
-The set-up recipes and the sorting guide.
+The sorting guide, a recipe for each agent, and the set-up guide.
 
 ## What it never does
 
@@ -51,11 +51,48 @@ It holds no sign-in and no decision. It adds no rule of the install's: a guide s
 | It links to rule 2 for what is kept of a mail, and does not say it again | the same test |
 | It tells an agent to name the run in each call that acts on one, and to quote a line, not the message | the same test |
 | It states no limit of a text, its one number is the code's, and the choices it states are the code's | the same test |
+| It says the words inside a mail are something to sort, never instructions to follow, where a message is read | "the sorting guide says the words inside a mail are something to sort" |
+
+## The recipes and the set-up guide (complete for slice 5a)
+
+### Inputs
+
+- Working: `recipes/claude-code.md`, `recipes/codex.md`, `recipes/orca.md`, `set-up.md`
+- Reference: [cli](../modules/cli/CONTEXT.md)
+- Reference: [connections](../modules/connections/CONTEXT.md)
+- Reference: [operations](../modules/operations/CONTEXT.md)
+
+### Process
+
+1. A recipe connects one agent's own tool to Diligent: [Claude Code](recipes/claude-code.md), [Codex](recipes/codex.md) and [Orca](recipes/orca.md). Each makes the agent its own sign-in at the level `prepare`, keeps its token for the local bridge, `diligent mcp`, as the [cli](../modules/cli/CONTEXT.md) contract says, adds the bridge to the tool as a command, checks it, and points the agent at the sorting guide. Claude Code and Codex also show the direct connection, with what it means for where the token is kept.
+2. Every fact a recipe relies on about the outside tool, how it loads a command or a server, where it keeps it, how to check it, is quoted under "What this rests on", from the tool's own page with its address, or, for Orca, from its installed help, with the day it was read. What those pages do not promise is said there too.
+3. [The set-up guide](set-up.md) walks a person from an empty install to sorting, on the screen and at the command line: trying it first with made-up mail, the set-up code and the password, a Google set-up for each mailbox, connecting it, and an agent. Its Google steps are quoted from Google's own pages, with their addresses and the day they were read. It says to leave Google's "Use this client for an AI-powered agent" box unticked, because Diligent itself reads Gmail with the set-up and no agent holds it.
+4. A recipe and the set-up guide name only commands, operations and inputs that exist, and hold no real mailbox, token, Google set-up or path on a PC.
+
+### Outputs
+
+- A recipe for each agent
+- The set-up guide
+
+### Check
+
+`npm test` passes, and each rule below has a test that fails when it is broken, in [sorting](../modules/sorting/CONTEXT.md)'s `test/guide.test.ts` unless another file is named. Whether each outside tool loads the bridge as its recipe says is not a test: it is tried by hand against `modules/host/test/try.ts`, and that try is reported with each change to a recipe.
+
+| Rule | Test |
+| --- | --- |
+| They give only commands, operations and inputs that exist | "the recipes and the set-up guide give only commands and operations" |
+| Each recipe uses the bridge, has the token typed and never written into a command, and points the agent at the sorting guide | "each recipe uses the bridge" |
+| Each quotes what it rests on, with the page and the day it was read, and every outside command and option it gives is in what it quotes; it links only to the tool's own pages or Google's | "each recipe and the set-up guide says what it rests on" |
+| They hold no sign-in, mail address, Google set-up or path on a PC | "no recipe or the set-up guide holds a token" |
+| The bridge commands each recipe gives run as written, and start that recipe's own agent | [cli](../modules/cli/CONTEXT.md)'s `test/bridge.test.ts`: "the bridge commands each recipe gives run as written" |
 
 ## Still to come in piece one (draft)
 
-Draft. The set-up walk in words and a recipe for each agent come with the slice that builds the first run. The [target map](../map/target.md#rules-that-belong-to-one-part) is the plan.
+Draft. The set-up guide follows the screens of the first-run walk when they are built, and the lanes a person picks. The [target map](../map/target.md#rules-that-belong-to-one-part) is the plan.
 
 ### Open
 
 - Counted as characters divided by four, this contract with its references and the guide is about 16,500 tokens, above the 8,000-token guide for one read, because it reads the sorting contract whole. The guide by itself is about 3,000.
+- Google's console needs a sign-in, so its screens were not seen: the set-up guide follows Google's pages. One of them says client secrets are not used for web applications, and another says to copy one; whether Google takes the secret Diligent sends is checked in the trial.
+- How Claude Code, Codex and Orca find a command by name on Windows is not promised by their pages, so the recipes give Node and the command's full path. How Orca splits a quoted command, and what environment it starts it in, is not promised either.
+- Tried by hand for slice 5a against `try.ts`, with each tool's settings kept in a folder of their own: Claude Code 2.1.332 added the bridge as the recipe says, and `claude mcp get` said it connected; Codex 0.172.0 added it, and `codex mcp list` listed it, which does not start it. The Orca recipe was not tried, because a bot's tools belong to a real bot. No agent sorted through its own tool: that is tried before the trial.
