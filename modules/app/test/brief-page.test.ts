@@ -1793,8 +1793,13 @@ test('from an empty install the walk sets the password with the set-up code, say
       agent.querySelector('input[name="name"]')!.value = 'walk-sorter';
       await agent.fire('submit');
       await page.until(() => agent.querySelector('output')!.textContent.includes('"token"'), 'the new token');
-      // The command for the agent's tool names the agent just made.
+      // The command for the agent's tool names the agent just made, as the
+      // install answered it, even when the name in the form says otherwise.
       await page.until(() => q(page, '[data-start-serve]').textContent === 'node modules/cli/src/bin.ts mcp --agent walk-sorter', 'the command with the agent\'s name');
+      agent.querySelector('input[name="name"]')!.value = 'typed-after';
+      page.go('#/start/agent?again=1');
+      await page.idle();
+      assert.equal(q(page, '[data-start-serve]').textContent, 'node modules/cli/src/bin.ts mcp --agent walk-sorter', 'the agent just made, not what is typed after');
 
       // Lanes, picked from the walk, are said back as they are kept.
       page.go('#/start/lanes');
