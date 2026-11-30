@@ -106,6 +106,18 @@ export async function linksInForceOf(store: Store, matters: readonly string[]): 
   );
 }
 
+// The matter each of these messages is linked to, for the messages linked to
+// one. One query however many there are: their IDs go as one value.
+export async function mattersOfMessages(store: Store, messages: readonly string[]): Promise<{ message: string; matter: string }[]> {
+  if (messages.length === 0) {
+    return [];
+  }
+  return store.rows<{ message: string; matter: string }>(
+    "SELECT message, matter FROM links WHERE kind = 'message' AND state <> 'removed' AND message IN (SELECT value FROM json_each(?)) ORDER BY made_at, rowid",
+    JSON.stringify([...new Set(messages)]),
+  );
+}
+
 // A write that changes nothing, and makes the landing clash unless the matter
 // still has exactly `count` person links, removed ones included, and exactly
 // `inForce` of them not removed. A part adds it when what it writes rests on

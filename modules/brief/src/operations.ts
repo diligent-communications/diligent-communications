@@ -6,6 +6,8 @@ import { VIEW_LIMITS } from '../../../contracts/view.ts';
 // How many matters `matter_search` returns at most.
 export const SEARCH_LIMIT = 50;
 export const WORDS_LIMIT = 200;
+// How many conversations `matter_by_thread` takes at most.
+export const THREADS_LIMIT = 100;
 
 const matterInput = { kind: 'text', meaning: 'The ID of the matter.', required: true, max: 64 } as const;
 const versionOf = (what: string, required: boolean) => ({ kind: 'count', meaning: `The version of the ${what} that was shown.`, required, min: 1, max: 2_147_483_647 }) as const;
@@ -49,6 +51,19 @@ export const briefOperations: readonly Operation[] = [
     request_id: false,
     input: { words: { kind: 'text', meaning: 'The words to find.', required: true, max: WORDS_LIMIT } },
     results: { found: 'The matters whose words hold the words given.' },
+  },
+  {
+    name: 'matter_by_thread',
+    part: 'brief',
+    meaning: `The matter each of these mail conversations of one mailbox belongs to, for the conversations with a message linked to one. At most ${THREADS_LIMIT} conversations. Nothing is asked of Gmail.`,
+    level: 'read',
+    changes: false,
+    request_id: false,
+    input: {
+      account: { kind: 'text', meaning: 'The ID of the mailbox, as account_list gives it.', required: true, max: 64 },
+      threads: { kind: 'text', meaning: `The conversations' IDs, as mail_list gives them, separated by commas, at most ${THREADS_LIMIT}.`, required: true, max: THREADS_LIMIT * 201 },
+    },
+    results: { found: 'Each conversation linked to a matter, with the matter.' },
   },
   {
     name: 'matter_edit',

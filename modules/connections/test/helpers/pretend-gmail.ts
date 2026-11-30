@@ -37,6 +37,8 @@ export const HTML_ONLY = 'Seen in the HTML part only.';
 
 const GMAIL_ORIGIN = 'https://gmail.googleapis.com';
 const MAILBOX_PATH = '/gmail/v1/users/me/';
+// Where a bundle goes: Gmail's discovery document's `batchPath`.
+const BUNDLE_PATH = '/batch';
 
 // One message in a pretend mailbox. `at` is Gmail's internal date, in
 // milliseconds since 1970. `history` is the ID of the history record that
@@ -93,7 +95,18 @@ export type PretendMailbox = {
   relabelTogether(ids: readonly string[], add: readonly string[], remove?: readonly string[]): void;
   // Gmail stops keeping history up to now: a history request from any ID before now is answered 404.
   forgetHistory(): void;
+  // The mailbox's labels: Gmail's own, and the person's, as `labels.list` names them.
+  labels: PretendLabel[];
+  // Makes one of the person's labels and returns its ID. `hidden` hides it
+  // from the label list, as the person can in Gmail.
+  addLabel(name: string, hidden?: boolean): string;
 };
+
+export type PretendLabel = { id: string; name: string; type: 'system' | 'user'; labelListVisibility: 'labelShow' | 'labelShowIfUnread' | 'labelHide' };
+
+// Gmail's own labels, as the page on labels lists the common ones, and CHAT,
+// which it does not.
+const SYSTEM_LABELS = ['INBOX', 'SPAM', 'TRASH', 'UNREAD', 'STARRED', 'IMPORTANT', 'SENT', 'DRAFT', 'CHAT', 'CATEGORY_PERSONAL', 'CATEGORY_SOCIAL', 'CATEGORY_PROMOTIONS', 'CATEGORY_UPDATES', 'CATEGORY_FORUMS'];
 
 // How the pretend Gmail answers one request. `answer` is as Gmail would.
 // `no_answer` never answers. `{ status }` answers with that status, these
@@ -105,8 +118,11 @@ export type SeenRequest = { method: string; url: string; authorization: string |
 
 export type PretendGmail = {
   send: Send;
-  // Every request it was sent, in order.
+  // Every request it was sent, in order: a bundle is one request.
   requests: SeenRequest[];
+  // Every request to the mailbox it answered, in order, each request inside a
+  // bundle on its own, as Gmail counts them against its quota.
+  calls: SeenRequest[];
   // The body of every answer it gave as Gmail would, in order.
   answered: string[];
   // The mailbox of one pretend Google account, by its lasting ID. Made empty on first use.
@@ -298,6 +314,12 @@ function newMailbox(): PretendMailbox {
       mailbox.history += 5;
       mailbox.kept_from = mailbox.history;
     },
+    labels: SYSTEM_LABELS.map((id) => ({ id, name: id, type: 'system', labelListVisibility: 'labelShow' })),
+    addLabel(name, hidden = false) {
+      const id = `Label_${mailbox.labels.length + 1}`;
+      mailbox.labels.push({ id, name, type: 'user', labelListVisibility: hidden ? 'labelHide' : 'labelShow' });
+      return id;
+    },
   };
   return mailbox;
 }
@@ -323,6 +345,64 @@ function searchOf(q: string, spamAndTrash: boolean): ((message: PretendMessage) 
     }
   }
   return (message) => (spamAndTrash || (!message.labels.includes('SPAM') && !message.labels.includes('TRASH'))) && tests.every((test) => test(message));
+}
+
+// The category a message is in, as Gmail's tabs show it: Primary is one
+// with CATEGORY_PERSONAL or no category at all.
+function categoryOf(message: PretendMessage): string {
+  const found = message.labels.find((label) => label.startsWith('CATEGORY_'));
+  return found === undefined || found === 'CATEGORY_PERSONAL' ? 'primary' : found.slice('CATEGORY_'.length).toLowerCase();
+}
+
+// Gmail's search words, as far as the pretend Gmail reads them for a list of
+// conversations: `category:`, `is:unread`, `from:`, a group in braces, any of
+// whose words may match, as Gmail's search help says of `{ }`, and a plain
+// word, found in the subject or the text. A word with a colon it does not
+// know is refused, so a word the program should not send is never taken for
+// one it may.
+function conversationSearchOf(q: string): ((message: PretendMessage) => boolean) | null {
+  const words: string[] = [];
+  const groups: string[][] = [];
+  for (const match of q.matchAll(/\{([^}]*)\}|(\S+)/g)) {
+    if (match[1] !== undefined) {
+      groups.push(match[1].split(' ').filter((word) => word !== ''));
+    } else {
+      words.push(match[2]!);
+    }
+  }
+  const one = (word: string): ((message: PretendMessage) => boolean) | null => {
+    const category = /^category:([a-z]+)$/.exec(word);
+    if (category !== null) {
+      return (message) => categoryOf(message) === category[1];
+    }
+    if (word === 'is:unread') {
+      return (message) => message.labels.includes('UNREAD');
+    }
+    const from = /^from:(.+)$/.exec(word);
+    if (from !== null) {
+      return (message) => (message.words?.sender ?? 'Hollis Brandt').toLowerCase().includes(from[1]!.toLowerCase());
+    }
+    if (word.includes(':')) {
+      return null;
+    }
+    return (message) => `${message.words?.subject ?? ''} ${message.words?.body ?? ''} ${message.says}`.toLowerCase().includes(word.toLowerCase());
+  };
+  const tests: ((message: PretendMessage) => boolean)[] = [];
+  for (const word of words) {
+    const test = one(word);
+    if (test === null) {
+      return null;
+    }
+    tests.push(test);
+  }
+  for (const group of groups) {
+    const any = group.map(one);
+    if (any.some((test) => test === null)) {
+      return null;
+    }
+    tests.push((message) => any.some((test) => test!(message)));
+  }
+  return (message) => tests.every((test) => test(message));
 }
 
 // The `fields` of a partial answer, read as Google's page on partial answers
@@ -391,10 +471,18 @@ export function pretendGmail(
     behave?: (request: SeenRequest, url: URL) => GmailBehaviour | Promise<GmailBehaviour>;
     minimal?: 'seen' | 'documented' | 'everything';
     fields?: 'honoured' | 'ignored';
+    // Whether a change in the history names its message's thread, as Gmail's
+    // page says it "typically" does. 'given' unless a test says.
+    historyThreads?: 'given' | 'missing';
+    // The order of the answers inside a bundle: as the requests were, or
+    // turned round, for a test that sees an answer is matched by its
+    // Content-ID alone.
+    bundleOrder?: 'as_asked' | 'reversed';
   } = {},
 ): PretendGmail {
   const mailboxes = new Map<string, PretendMailbox>();
   const requests: SeenRequest[] = [];
+  const calls: SeenRequest[] = [];
   const answered: string[] = [];
   const behave = options.behave ?? (() => 'answer');
 
@@ -499,6 +587,11 @@ export function pretendGmail(
       const added = wants('messageAdded') ? box.messages.filter((message) => message.history > from) : [];
       const changes = box.changes.filter((change) => change.history > from && wants({ deleted: 'messageDeleted', labelAdded: 'labelAdded', labelRemoved: 'labelRemoved' }[change.kind]));
       const records = [...new Set([...added.map((message) => message.history), ...changes.map((change) => change.history)])].sort((a, b) => a - b);
+      // A changed message by its ID, with its thread unless a test says not.
+      const messageNamed = (id: string) => {
+        const thread = box.messages.find((message) => message.id === id)?.thread;
+        return options.historyThreads === 'missing' || thread === undefined ? { id } : { id, threadId: thread };
+      };
       const page = records.slice(start, start + max);
       const next = start + max < records.length ? { nextPageToken: `pretend-page-${start + max}` } : {};
       return {
@@ -512,15 +605,65 @@ export function pretendGmail(
           return {
             id: String(record),
             messages: [...these.map((message) => ({ id: message.id, threadId: message.thread })), ...changes.filter((change) => change.history === record).map((change) => ({ id: change.id }))],
-            ...(these.length > 0 ? { messagesAdded: these.map((message) => ({ message: { id: message.id, threadId: message.thread, labelIds: message.labels } })) } : {}),
-            ...(changed('deleted').length > 0 ? { messagesDeleted: changed('deleted').map((change) => ({ message: { id: change.id } })) } : {}),
-            ...(changed('labelAdded').length > 0 ? { labelsAdded: changed('labelAdded').map((change) => ({ message: { id: change.id }, labelIds: change.labels })) } : {}),
-            ...(changed('labelRemoved').length > 0 ? { labelsRemoved: changed('labelRemoved').map((change) => ({ message: { id: change.id }, labelIds: change.labels })) } : {}),
+            ...(these.length > 0 ? { messagesAdded: these.map((message) => ({ message: { id: message.id, ...(options.historyThreads === 'missing' ? {} : { threadId: message.thread }), labelIds: message.labels } })) } : {}),
+            ...(changed('deleted').length > 0 ? { messagesDeleted: changed('deleted').map((change) => ({ message: messageNamed(change.id) })) } : {}),
+            ...(changed('labelAdded').length > 0 ? { labelsAdded: changed('labelAdded').map((change) => ({ message: messageNamed(change.id), labelIds: change.labels })) } : {}),
+            ...(changed('labelRemoved').length > 0 ? { labelsRemoved: changed('labelRemoved').map((change) => ({ message: messageNamed(change.id), labelIds: change.labels })) } : {}),
           };
         }),
         ...next,
         historyId: String(box.history),
       };
+    }
+    if (path === 'threads') {
+      const search = conversationSearchOf(url.searchParams.get('q') ?? '');
+      const start = pageOf(url.searchParams.get('pageToken'));
+      if (search === null || start === null) {
+        return error(400, 'badRequest', 'Invalid value');
+      }
+      const spamAndTrash = url.searchParams.get('includeSpamTrash') === 'true';
+      const wanted = url.searchParams.getAll('labelIds');
+      const candidates = box.messages.filter((message) => !message.deleted && (spamAndTrash || (!message.labels.includes('SPAM') && !message.labels.includes('TRASH'))));
+      const byThread = new Map<string, PretendMessage[]>();
+      for (const message of candidates) {
+        byThread.set(message.thread, [...(byThread.get(message.thread) ?? []), message]);
+      }
+      // A conversation has the labels of any of its messages, as Gmail's page
+      // on labels says, and matches when any of its messages does.
+      const listed = [...byThread.entries()]
+        .filter(([, messages]) => wanted.every((label) => messages.some((message) => message.labels.includes(label))) && messages.some(search))
+        .map(([thread, messages]) => ({ thread, newest: [...messages].sort((a, b) => b.at - a.at)[0]! }))
+        .sort((a, b) => b.newest.at - a.newest.at || (a.thread < b.thread ? 1 : -1));
+      const page = listed.slice(start, start + max);
+      const next = start + max < listed.length ? { nextPageToken: `pretend-page-${start + max}` } : {};
+      return {
+        threads: page.map(({ thread, newest }) => ({ id: thread, snippet: `${escaped(newest.says.slice(0, 60))} ${WORDS.snippet}`, historyId: String(threadHistory(box, thread)) })),
+        ...next,
+        resultSizeEstimate: listed.length,
+      };
+    }
+    const thread = /^threads\/([A-Za-z0-9_-]+)$/.exec(path);
+    if (thread !== null) {
+      const messages = box.messages.filter((message) => message.thread === thread[1] && !message.deleted).sort((a, b) => a.at - b.at);
+      if (messages.length === 0) {
+        return error(404, 'notFound', 'Requested entity was not found.');
+      }
+      const format = url.searchParams.get('format') ?? 'full';
+      return { id: thread[1], historyId: String(threadHistory(box, thread[1]!)), messages: messages.map((message) => messageOf(message, format, url.searchParams.getAll('metadataHeaders'))) };
+    }
+    if (path === 'labels') {
+      return { labels: box.labels.map((label) => ({ ...label, messageListVisibility: 'show' })) };
+    }
+    const label = /^labels\/([A-Za-z0-9_-]+)$/.exec(path);
+    if (label !== null) {
+      const found = box.labels.find((one) => one.id === label[1]);
+      if (found === undefined) {
+        return error(404, 'notFound', 'Requested entity was not found.');
+      }
+      const live = box.messages.filter((message) => !message.deleted);
+      const threads = new Set(live.filter((message) => message.labels.includes(found.id)).map((message) => message.thread));
+      const unread = new Set(live.filter((message) => message.labels.includes(found.id) && message.labels.includes('UNREAD')).map((message) => message.thread));
+      return { ...found, messagesTotal: live.filter((message) => message.labels.includes(found.id)).length, threadsTotal: threads.size, threadsUnread: unread.size };
     }
     const one = /^messages\/([A-Za-z0-9_-]+)$/.exec(path);
     if (one !== null) {
@@ -530,35 +673,93 @@ export function pretendGmail(
     return error(404, 'notFound', 'Not Found');
   }
 
+  // One request to the mailbox, as Gmail answers it, whether it came alone or
+  // inside a bundle.
+  async function answerOne(seen: SeenRequest, url: URL, signal: AbortSignal): Promise<Response> {
+    calls.push(seen);
+    const behaviour = await behave(seen, url);
+    if (behaviour === 'no_answer') {
+      return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
+    }
+    if (typeof behaviour === 'object') {
+      return new Response(behaviour.body === undefined ? null : JSON.stringify(behaviour.body), { status: behaviour.status, headers: { 'content-type': 'application/json', ...behaviour.headers } });
+    }
+    const account = accountOf(seen.authorization);
+    if (account === null) {
+      return error(401, 'authError', 'Invalid Credentials');
+    }
+    const answer = found(url, account);
+    if (answer instanceof Response) {
+      return answer;
+    }
+    const body = options.fields === 'ignored' ? answer : cut(answer, fieldsOf(url.searchParams.get('fields') ?? ''));
+    answered.push(JSON.stringify(body));
+    return json(200, body);
+  }
+
+  // A bundle, as Gmail's page on bundles describes one: each part is a
+  // request of its own, answered as it would be alone, and the answer holds
+  // one part for each, with its Content-ID preceded by `response-`.
+  async function answerBundle(request: Request): Promise<Response> {
+    const boundary = /boundary=([^;\s]+)/.exec(request.headers.get('content-type') ?? '')?.[1];
+    if (boundary === undefined) {
+      return error(400, 'badRequest', 'Invalid batch request');
+    }
+    const text = await request.text();
+    const parts: string[] = [];
+    for (const piece of text.split(`--${boundary}`).slice(1)) {
+      if (piece.startsWith('--')) {
+        break;
+      }
+      const id = /Content-ID: <([^>]+)>/i.exec(piece)?.[1];
+      const line = /\r\n\r\nGET (\S+) HTTP\/1\.1\r\n/.exec(piece)?.[1];
+      if (id === undefined || line === undefined) {
+        return error(400, 'badRequest', 'Invalid batch request');
+      }
+      const url = new URL(line, GMAIL_ORIGIN);
+      const seen: SeenRequest = { method: 'GET', url: url.href, authorization: request.headers.get('authorization'), redirect: 'inside a bundle' };
+      const response = url.pathname.startsWith(MAILBOX_PATH) ? await answerOne(seen, url, request.signal) : error(404, 'notFound', 'Not Found');
+      const retry = response.headers.get('retry-after');
+      parts.push(
+        `Content-Type: application/http\r\nContent-ID: <response-${id}>\r\n\r\nHTTP/1.1 ${response.status} ${response.status === 200 ? 'OK' : 'Error'}\r\nContent-Type: application/json; charset=UTF-8\r\n${retry === null ? '' : `Retry-After: ${retry}\r\n`}\r\n${await response.text()}\r\n`,
+      );
+    }
+    const ordered = options.bundleOrder === 'reversed' ? [...parts].reverse() : parts;
+    const answer = `${ordered.map((part) => `--batch_pretend_end\r\n${part}`).join('')}--batch_pretend_end--\r\n`;
+    return new Response(answer, { status: 200, headers: { 'content-type': 'multipart/mixed; boundary=batch_pretend_end' } });
+  }
+
   return {
     requests,
+    calls,
     answered,
     mailbox,
     async send(request) {
       const seen: SeenRequest = { method: request.method, url: request.url, authorization: request.headers.get('authorization'), redirect: request.redirect };
       requests.push(seen);
       const url = new URL(request.url);
+      if (url.origin === GMAIL_ORIGIN && url.pathname === BUNDLE_PATH && request.method === 'POST') {
+        // The bundle as a whole can be answered otherwise, as one request can.
+        const behaviour = await behave(seen, url);
+        if (behaviour === 'no_answer') {
+          return new Promise<Response>((_, reject) => request.signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
+        }
+        if (typeof behaviour === 'object') {
+          return new Response(behaviour.body === undefined ? null : typeof behaviour.body === 'string' ? behaviour.body : JSON.stringify(behaviour.body), { status: behaviour.status, headers: { 'content-type': 'application/json', ...behaviour.headers } });
+        }
+        return answerBundle(request);
+      }
       if (url.origin !== GMAIL_ORIGIN || !url.pathname.startsWith(MAILBOX_PATH) || request.method !== 'GET') {
-        throw new Error(`The pretend Gmail answers only Gmail's own mailbox address, and was sent ${request.method} ${url.origin}${url.pathname}.`);
+        throw new Error(`The pretend Gmail answers only Gmail's own mailbox address and its bundle address, and was sent ${request.method} ${url.origin}${url.pathname}.`);
       }
-      const behaviour = await behave(seen, url);
-      if (behaviour === 'no_answer') {
-        return new Promise<Response>((_, reject) => request.signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
-      }
-      if (typeof behaviour === 'object') {
-        return new Response(behaviour.body === undefined ? null : JSON.stringify(behaviour.body), { status: behaviour.status, headers: { 'content-type': 'application/json', ...behaviour.headers } });
-      }
-      const account = accountOf(seen.authorization);
-      if (account === null) {
-        return error(401, 'authError', 'Invalid Credentials');
-      }
-      const answer = found(url, account);
-      if (answer instanceof Response) {
-        return answer;
-      }
-      const body = options.fields === 'ignored' ? answer : cut(answer, fieldsOf(url.searchParams.get('fields') ?? ''));
-      answered.push(JSON.stringify(body));
-      return json(200, body);
+      return answerOne(seen, url, request.signal);
     },
   };
+}
+
+// The history ID of a conversation: the newest record that changed any of its messages.
+function threadHistory(box: PretendMailbox, thread: string): number {
+  const ids = new Set(box.messages.filter((message) => message.thread === thread).map((message) => message.id));
+  const records = [...box.messages.filter((message) => message.thread === thread).map((message) => message.history), ...box.changes.filter((change) => ids.has(change.id)).map((change) => change.history)];
+  return Math.max(0, ...records);
 }

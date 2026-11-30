@@ -197,6 +197,7 @@ export function pretendGoogle(
     forms,
     gmail,
     mail: (bearer, request) => mailClient.mail(bearer, request),
+    batch: (bearer, requests) => mailClient.batch(bearer, requests),
     signInPage(values) {
       const back = new URL(values.get('redirect_uri') ?? '');
       const page = new URL(PRETEND_PAGE, back.origin);

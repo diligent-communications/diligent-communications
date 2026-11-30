@@ -7,13 +7,13 @@ import type { Who } from '../../../contracts/who.ts';
 import type { BriefLine, BriefLinePerson } from '../../../contracts/brief-line.ts';
 import type { Field } from '../../../contracts/field.ts';
 import type { Link } from '../../../contracts/link.ts';
-import { linkById, linkHistory, linksInForceOf, linksOfMatter, moveWrites, newLinkId } from '../../links/src/links.ts';
+import { linkById, linkHistory, linksInForceOf, linksOfMatter, mattersOfMessages, moveWrites, newLinkId } from '../../links/src/links.ts';
 import { peopleByIds } from '../../people/src/people.ts';
 import { originOf } from '../../sources/src/origin.ts';
-import { reachableOf } from '../../sources/src/sources.ts';
+import { mailOfThreads, reachableOf } from '../../sources/src/sources.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
-import { SEARCH_LIMIT } from './operations.ts';
+import { SEARCH_LIMIT, THREADS_LIMIT } from './operations.ts';
 import { FIELDS_COLUMN, VALUES_COLUMN, fieldsOf, valuesOf, viewsWork } from './views.ts';
 
 // The matters and their dated history. A matter's row is never deleted, and
@@ -357,6 +357,33 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
           ? `At least ${SEARCH_LIMIT} matters hold those words. These are the newest ${SEARCH_LIMIT}.`
           : `${found.length} matters hold those words.`;
       return { answer: { result: 'found', description, matters: found.map(matterOf) } };
+    },
+
+    async matter_by_thread({ input }) {
+      const account = String(input.account);
+      const threads = String(input.threads).split(',');
+      if (threads.length > THREADS_LIMIT || !threads.every((thread) => /^[A-Za-z0-9_-]{1,200}$/.test(thread))) {
+        return { answer: { result: 'invalid_input', description: `threads must be up to ${THREADS_LIMIT} conversation IDs separated by commas.` } };
+      }
+      // Three reads, each one query: the account's messages in these
+      // conversations, from sources; the matter each is linked to, from
+      // links; and those matters' titles and states, here.
+      const messages = await mailOfThreads(store, account, threads);
+      const links = await mattersOfMessages(store, messages.map((message) => message.id));
+      const matterIds = [...new Set(links.map((link) => link.matter))];
+      const matters = matterIds.length === 0 ? [] : await store.rows<{ id: string; title: string; state: string }>('SELECT id, title, state FROM brief_matters WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(matterIds));
+      const byId = new Map(matters.map((matter) => [matter.id, matter]));
+      const threadOf = new Map(messages.map((message) => [message.id, message.thread]));
+      const pairs = new Map<string, { thread: string; matter: string; title: string; state: string }>();
+      for (const link of links) {
+        const matter = byId.get(link.matter);
+        const thread = threadOf.get(link.message);
+        if (matter !== undefined && thread !== undefined) {
+          pairs.set(`${thread} ${matter.id}`, { thread, matter: matter.id, title: matter.title, state: matter.state });
+        }
+      }
+      const found = [...pairs.values()];
+      return { answer: { result: 'found', description: `${new Set(found.map((one) => one.thread)).size} of these conversations of the mailbox ${account} belong to a matter.`, matters: found } };
     },
 
     async matter_edit({ caller, input, now }) {

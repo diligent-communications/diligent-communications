@@ -48,7 +48,7 @@ export function decodeEntities(text: string): string {
 }
 
 // The value of the first header of that name, in any case, or empty.
-function headerOf(headers: unknown, name: string): string {
+export function headerOf(headers: unknown, name: string): string {
   if (!Array.isArray(headers)) {
     return '';
   }
@@ -273,4 +273,94 @@ export function wordsOfHeaders(payload: unknown, snippet: unknown): MessageWords
     subject: cutText(headerOf(headers, 'subject'), WORD_LIMITS.subject),
     body: typeof snippet === 'string' ? cutText(decodeEntities(snippet), WORD_LIMITS.body) : '',
   };
+}
+
+// The most of each part of a message read for the Mail tab that is handed on
+// (proposals made while building). The text is far longer than sorting's
+// body: the person reads the whole mail. The HTML is never cut, because a cut
+// page is not a page; it is bounded by the size of Gmail's answer instead.
+// `from_html` is how much of an HTML part's data, as base64url, is turned
+// into text when a message has no plain part: enough for any ordinary mail,
+// and a bound on the work for one that is not.
+export const READING_LIMITS = { header: 1_000, text: 200_000, attachments: 50, name: 200, type: 100, from_html: 262_144, charset: 40 } as const;
+
+// One attachment of a message, by its name, type and size only. Its data is
+// never asked for in this slice.
+export type AttachmentSeen = { name: string; type: string; size: number | null };
+
+// A message as the Mail tab reads it: its headers, its text, its HTML when it
+// has an HTML part, and the names of its attachments. `text` is the first
+// plain text part, else the start of the HTML part turned into text, else
+// empty, by the same walk as sorting's body; `text_cut` says the HTML was
+// longer than READING_LIMITS.from_html, so the text is its start only. `html`
+// is the first HTML part as Gmail sent it, base64url, with the character set
+// its part names, not decoded here: decoding a large page is most of the work
+// of reading it, so the screen that shows it decodes it. Null when there is none.
+export type Reading = {
+  from: string;
+  to: string;
+  cc: string;
+  subject: string;
+  date: string;
+  text: string;
+  text_cut: boolean;
+  html: { data: string; charset: string | null } | null;
+  attachments: AttachmentSeen[];
+};
+
+// The headers the Mail tab shows, from one message's top-level headers.
+export function headersSeen(headers: unknown): Pick<Reading, 'from' | 'to' | 'cc' | 'subject' | 'date'> {
+  const one = (name: string) => cutText(headerOf(headers, name), READING_LIMITS.header);
+  return { from: one('from'), to: one('to'), cc: one('cc'), subject: one('subject'), date: one('date') };
+}
+
+// A message in the `full` format, read for the Mail tab. The walk is
+// sorting's: depth-first, in order, within PART_WALK. A part with a file name
+// is an attachment, named and not read. A part whose body has an attachment
+// ID and no file name, such as a picture sent inside the mail, is passed over.
+export function readingOf(payload: unknown): Reading {
+  const headers = isFields(payload) ? payload.headers : undefined;
+  let plain: string | null = null;
+  let html: { data: string; charset: string | null } | null = null;
+  const attachments: AttachmentSeen[] = [];
+  const stack: { part: unknown; depth: number }[] = [{ part: payload, depth: 1 }];
+  let looked = 0;
+  while (stack.length > 0 && looked < PART_WALK.parts) {
+    const { part, depth } = stack.pop()!;
+    looked += 1;
+    if (!isFields(part)) {
+      continue;
+    }
+    const body = isFields(part.body) ? part.body : {};
+    const type = typeof part.mimeType === 'string' ? part.mimeType.toLowerCase() : '';
+    if (typeof part.filename === 'string' && part.filename !== '') {
+      if (attachments.length < READING_LIMITS.attachments) {
+        const size = typeof body.size === 'number' && Number.isSafeInteger(body.size) && body.size >= 0 ? body.size : null;
+        attachments.push({ name: cutText(part.filename, READING_LIMITS.name), type: cutText(type, READING_LIMITS.type), size });
+      }
+      continue;
+    }
+    if (body.attachmentId !== undefined) {
+      continue;
+    }
+    const data = typeof body.data === 'string' && body.data !== '' ? body.data : null;
+    if (data !== null && type === 'text/plain' && plain === null) {
+      plain = textOf(data, charsetOf(part.headers));
+    } else if (data !== null && type === 'text/html' && html === null && /^[A-Za-z0-9_-]+=*$/.test(data.slice(0, 64))) {
+      const charset = charsetOf(part.headers);
+      html = { data, charset: charset === null ? null : cutText(charset, READING_LIMITS.charset) };
+    }
+    if (Array.isArray(part.parts) && depth < PART_WALK.depth) {
+      const room = Math.min(part.parts.length, PART_WALK.parts - looked);
+      for (let index = room - 1; index >= 0; index -= 1) {
+        stack.push({ part: part.parts[index], depth: depth + 1 });
+      }
+    }
+  }
+  // With no plain part, the start of the HTML, whole groups of four letters of
+  // it, is turned into text.
+  const cut = html !== null && plain === null && html.data.length > READING_LIMITS.from_html;
+  const start = html === null || plain !== null ? null : textOf(cut ? html.data.slice(0, READING_LIMITS.from_html - (READING_LIMITS.from_html % 4)) : html.data, html.charset);
+  const text = plain ?? (start === null ? '' : htmlToText(start));
+  return { ...headersSeen(headers), text: cutText(text, READING_LIMITS.text), text_cut: cut, html, attachments };
 }

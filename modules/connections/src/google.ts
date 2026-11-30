@@ -8,7 +8,8 @@
 import { isAccountAddress } from '../../../contracts/account.ts';
 import { SOURCE_LIMITS, isProviderId } from '../../../contracts/source-message.ts';
 import type { MessageWords } from '../../../contracts/source-message.ts';
-import { wordsOfFull, wordsOfHeaders } from './mail-words.ts';
+import { cutText, decodeEntities, headersSeen, readingOf, wordsOfFull, wordsOfHeaders } from './mail-words.ts';
+import type { Reading } from './mail-words.ts';
 
 // Google's sign-in page, where the person allows the permission, and the
 // address a sign-in is fetched and renewed at.
@@ -37,6 +38,29 @@ export const REQUEST_WAIT_MS = 10_000;
 // size, from 1 up to these. Gmail gives a list up to 500.
 export const HISTORY_PAGE_SIZE = 15;
 export const LIST_PAGE_SIZE = 500;
+
+// Where a bundle of requests to Gmail is sent: Gmail's discovery document
+// gives `"batchPath": "batch"` on its root, `https://gmail.googleapis.com/`.
+// See the contract, step 13.
+export const BATCH_ADDRESS = 'https://gmail.googleapis.com/batch';
+// The most requests one bundle carries: Gmail's page on errors says "Don't
+// send batches larger than 50 requests."
+export const BATCH_PARTS = 50;
+// The most of a bundle's answer that is read, and of one message read for the
+// Mail tab, and of one conversation's headers or one page of changes
+// (proposals). Over them, nothing of the answer is parsed.
+export const BATCH_LIMIT = 1_048_576;
+export const GMAIL_BODY_LIMIT = 1_048_576;
+export const GMAIL_THREAD_LIMIT = 262_144;
+// The most conversations one page of a place asks for, and the most history
+// records one page of changes asks for, which is Gmail's own most.
+export const THREAD_PAGE_SIZE = 50;
+export const CHANGES_PAGE_SIZE = 500;
+// The longest search words sent, and the most labels one listing names.
+export const QUERY_LIMIT = 1_000;
+export const LIST_LABELS = 2;
+// The most of a snippet that is handed on (a proposal).
+export const SNIPPET_LIMIT = 300;
 
 // What one request to Google's token address came to. `answered` holds the
 // fields of Google's answer, which the caller reads only for what it needs.
@@ -70,7 +94,32 @@ export type MailCall =
   | { call: 'notice'; id: string }
   | { call: 'message'; id: string }
   | { call: 'full'; id: string }
-  | { call: 'headers'; id: string };
+  | { call: 'headers'; id: string }
+  // For the Mail tab. `threads` is one page of conversations with all of
+  // `labels` and matching `q`, Gmail's search words. `estimate` is Gmail's
+  // estimate of how many conversations match, and nothing else. `thread` is
+  // one conversation's messages, by their headers. `body` is one message in
+  // the `full` format, read whole. `labels` is the mailbox's labels; `label`
+  // one label's counts. `changes` is what changed since the history ID
+  // `start`, by conversation and label.
+  | { call: 'threads'; labels: readonly string[]; q: string | null; spam_trash: boolean; page: string | null; size: number }
+  | { call: 'estimate'; labels: readonly string[]; q: string | null }
+  | { call: 'thread'; id: string }
+  | { call: 'body'; id: string }
+  | { call: 'labels' }
+  | { call: 'label'; id: string }
+  | { call: 'changes'; start: string; page: string | null };
+
+// A conversation as one page of a place lists it: its ID, its own history ID
+// (the change number that moves whenever it changes), and Gmail's snippet.
+export type ListedThread = { id: string; history_id: string | null; snippet: string };
+
+// One message of a conversation, by its headers: who, when and what about.
+export type ThreadMessage = { id: string; labels: string[]; happened_at: number | null; snippet: string; from: string; to: string; cc: string; subject: string; date: string };
+
+// A label as the mailbox's list names it. `shown` is false for a label the
+// person hid from the label list in Gmail.
+export type LabelSeen = { id: string; name: string; type: 'system' | 'user'; shown: boolean };
 
 // A message as a list or the history names it. Google's pages say both carry
 // the message's ID and its thread's. The thread is null when it is not of its form.
@@ -110,6 +159,16 @@ export type MailAnswer =
   | { kind: 'history'; messages: Added[]; changes: Changed[]; records: (string | null)[]; next: string | null; history_id: string }
   | { kind: 'message'; id: string; thread: string | null; labels: string[]; happened_at: number | null }
   | { kind: 'words'; id: string; words: MessageWords }
+  | { kind: 'threads'; threads: ListedThread[]; next: string | null; estimate: number | null }
+  | { kind: 'estimate'; estimate: number | null }
+  | { kind: 'thread'; id: string; history_id: string | null; messages: ThreadMessage[] }
+  | { kind: 'reading'; id: string; labels: string[]; happened_at: number | null; reading: Reading }
+  | { kind: 'labels'; labels: LabelSeen[] }
+  | { kind: 'label'; id: string; threads: number | null; unread: number | null }
+  | { kind: 'changes'; threads: string[]; labels: string[]; unplaced: boolean; next: string | null; history_id: string }
+  // A request of a bundle whose answer was too long to read: it can be asked
+  // for alone.
+  | { kind: 'ask_alone' }
   | { kind: 'too_large' }
   | { kind: 'too_large_page' }
   | { kind: 'gone' }
@@ -129,6 +188,9 @@ export type Google = {
   // Sends one request to Gmail with a short-lived sign-in. Only connections'
   // own code holds one to give.
   mail(bearer: string, request: MailCall): Promise<MailAnswer>;
+  // Sends up to BATCH_PARTS requests to Gmail in one bundle, and answers each,
+  // in the order given.
+  batch(bearer: string, requests: readonly MailCall[]): Promise<MailAnswer[]>;
 };
 
 // The fields of a good token answer that the callers use. No other is handed on.
@@ -193,6 +255,63 @@ export function gmailAddress(request: MailCall): URL | null {
     }
     query.set('maxResults', String(request.size));
     query.set('fields', 'history(id,messagesAdded(message(id,threadId)),messagesDeleted(message(id)),labelsAdded(message(id),labelIds),labelsRemoved(message(id),labelIds)),nextPageToken,historyId');
+  } else if (request.call === 'threads' || request.call === 'estimate') {
+    if (!areListLabels(request.labels) || !isQuery(request.q) || (request.call === 'threads' && !isSize(request.size, THREAD_PAGE_SIZE))) {
+      return null;
+    }
+    path = 'threads';
+    for (const label of request.labels) {
+      query.append('labelIds', label);
+    }
+    if (request.q !== null) {
+      query.set('q', request.q);
+    }
+    // Its default is not stated on the list's page, so it is always sent.
+    query.set('includeSpamTrash', request.call === 'threads' && request.spam_trash ? 'true' : 'false');
+    if (request.call === 'threads') {
+      query.set('maxResults', String(request.size));
+      query.set('fields', 'threads(id,historyId,snippet),nextPageToken,resultSizeEstimate');
+    } else {
+      query.set('maxResults', '1');
+      query.set('fields', 'resultSizeEstimate');
+    }
+  } else if (request.call === 'thread') {
+    if (!MESSAGE_ID.test(request.id)) {
+      return null;
+    }
+    path = `threads/${encodeURIComponent(request.id)}`;
+    query.set('format', 'metadata');
+    for (const header of ['From', 'To', 'Cc', 'Subject', 'Date']) {
+      query.append('metadataHeaders', header);
+    }
+    query.set('fields', 'id,historyId,messages(id,labelIds,internalDate,snippet,payload/headers)');
+  } else if (request.call === 'body') {
+    if (!MESSAGE_ID.test(request.id)) {
+      return null;
+    }
+    path = `messages/${encodeURIComponent(request.id)}`;
+    query.set('format', 'full');
+    query.set('fields', 'id,labelIds,internalDate,payload');
+  } else if (request.call === 'labels') {
+    path = 'labels';
+    query.set('fields', 'labels(id,name,type,labelListVisibility)');
+  } else if (request.call === 'label') {
+    if (!LABEL_ID.test(request.id)) {
+      return null;
+    }
+    path = `labels/${encodeURIComponent(request.id)}`;
+    query.set('fields', 'id,threadsTotal,threadsUnread');
+  } else if (request.call === 'changes') {
+    if (!HISTORY_ID.test(request.start)) {
+      return null;
+    }
+    path = 'history';
+    query.set('startHistoryId', request.start);
+    for (const type of ['messageAdded', 'messageDeleted', 'labelAdded', 'labelRemoved']) {
+      query.append('historyTypes', type);
+    }
+    query.set('maxResults', String(CHANGES_PAGE_SIZE));
+    query.set('fields', 'history(messagesAdded(message(id,threadId)),messagesDeleted(message(id,threadId)),labelsAdded(message(id,threadId),labelIds),labelsRemoved(message(id,threadId),labelIds)),nextPageToken,historyId');
   } else {
     if (!MESSAGE_ID.test(request.id)) {
       return null;
@@ -215,7 +334,10 @@ export function gmailAddress(request: MailCall): URL | null {
       query.set('fields', 'id,snippet,payload/headers');
     }
   }
-  if ((request.call === 'list' || request.call === 'history') && request.page !== null) {
+  if ((request.call === 'list' || request.call === 'history' || request.call === 'threads' || request.call === 'changes') && request.page !== null) {
+    if (!PAGE_TOKEN.test(request.page)) {
+      return null;
+    }
     query.set('pageToken', request.page);
   }
   const base = onGoogle(GMAIL_ADDRESS, [GMAIL_ADDRESS]);
@@ -269,8 +391,10 @@ function isFields(value: unknown): value is Record<string, unknown> {
 // one, and its answer's fields when the answer was JSON. `over` is an answer
 // whose body was over the limit: its status and its wait are kept, and
 // nothing of its body is parsed or kept, so its fields are null.
+// `text` is the body as read, for a bundle's answer, which is not JSON, and
+// `type` its Content-Type; for any other answer `text` is null.
 type Asked =
-  | { kind: 'answer'; status: number; retry_after: number | null; fields: Record<string, unknown> | null; over: boolean }
+  | { kind: 'answer'; status: number; retry_after: number | null; fields: Record<string, unknown> | null; over: boolean; text: string | null; type: string }
   | { kind: 'not_reachable' }
   | { kind: 'refused_address' };
 
@@ -279,7 +403,7 @@ type Asked =
 // it has, the answer is not reachable, whatever was read: nothing read before
 // or after the stop is parsed. A redirect is never followed, so nothing is sent
 // to another address and nothing is attached to one.
-async function askGoogle(send: Send, waitMs: number, limit: number, address: URL, init: { method: string; headers: Record<string, string>; body?: string }): Promise<Asked> {
+async function askGoogle(send: Send, waitMs: number, limit: number, address: URL, init: { method: string; headers: Record<string, string>; body?: string }, read: 'json' | 'text' = 'json'): Promise<Asked> {
   const signal = AbortSignal.timeout(waitMs);
   const ranOut = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
   ranOut.catch(() => undefined);
@@ -300,9 +424,11 @@ async function askGoogle(send: Send, waitMs: number, limit: number, address: URL
     return { kind: 'not_reachable' };
   }
   const over = text === OVER;
+  const kept = text === null || over ? null : text;
   let fields: unknown = null;
   try {
-    fields = text === null || over ? null : JSON.parse(text);
+    // A bundle's good answer is not JSON; its refusal may be, for its reasons.
+    fields = kept === null || (read === 'text' && response.status === 200) ? null : JSON.parse(kept);
   } catch {
     fields = null;
   }
@@ -312,6 +438,8 @@ async function askGoogle(send: Send, waitMs: number, limit: number, address: URL
     retry_after: waitOf(response.headers.get('retry-after')),
     fields: isFields(fields) ? fields : null,
     over,
+    text: read === 'text' ? kept : null,
+    type: response.headers.get('content-type') ?? '',
   };
 }
 
@@ -337,6 +465,41 @@ const MESSAGE_ID = /^[A-Za-z0-9_-]{1,200}$/;
 // A page token: printable, with no space, and not longer than this.
 const PAGE_TOKEN = /^[\x21-\x7e]{1,512}$/;
 export const PAGE_TOKEN_LIMIT = 512;
+// A label ID: letters, digits, dashes and underscores, such as `INBOX`,
+// `CATEGORY_PERSONAL` or `Label_12`, so that it is one part of an address.
+export const LABEL_ID = /^[A-Za-z0-9_-]{1,100}$/;
+
+function areListLabels(labels: readonly string[]): boolean {
+  return labels.length <= LIST_LABELS && labels.every((label) => LABEL_ID.test(label));
+}
+
+// Search words: null for none, or text up to QUERY_LIMIT with no control
+// character, as a parameter carries it.
+function isQuery(q: string | null): boolean {
+  return q === null || (q.length >= 1 && q.length <= QUERY_LIMIT && !/[\u0000-\u001f\u007f]/.test(q));
+}
+
+// A whole number that is not below zero, or null.
+function countOf(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+// Gmail's internal date, in milliseconds since 1970, when it is of its form.
+function internalOf(value: unknown): number | null {
+  const at = typeof value === 'string' && /^[0-9]{1,16}$/.test(value) ? Number(value) : null;
+  return at !== null && Number.isFinite(new Date(at).getTime()) ? at : null;
+}
+
+// A list of label IDs, each of its form, or null when it is not a list of names.
+function labelsOf(value: unknown): string[] | null {
+  const labels = value ?? [];
+  return Array.isArray(labels) && labels.every((label) => typeof label === 'string') ? (labels as string[]).filter((label) => LABEL_ID.test(label)) : null;
+}
+
+// Gmail's snippet, with the entities it writes decoded, cut at SNIPPET_LIMIT.
+function snippetOf(value: unknown): string {
+  return typeof value === 'string' ? cutText(decodeEntities(value), SNIPPET_LIMIT) : '';
+}
 
 // One entry of a list or of the history, or null for an entry whose message
 // ID is not of its form. Such an entry is passed over, and the rest of the
@@ -415,6 +578,96 @@ function goodMailAnswer(request: MailCall, fields: Record<string, unknown>): Mai
     }
     return { kind: 'history', messages, changes, records: ids, next, history_id: fields.historyId };
   }
+  if (request.call === 'threads' || request.call === 'estimate') {
+    const estimate = countOf(fields.resultSizeEstimate);
+    if (request.call === 'estimate') {
+      return { kind: 'estimate', estimate };
+    }
+    const raw = fields.threads ?? [];
+    const next = nextOf(fields.nextPageToken);
+    if (!Array.isArray(raw) || next === undefined) {
+      return null;
+    }
+    // An entry whose ID is not of its form is passed over, and the rest used.
+    const threads = raw
+      .filter((entry: unknown) => isFields(entry) && typeof entry.id === 'string' && MESSAGE_ID.test(entry.id))
+      .map((entry: Record<string, unknown>) => ({
+        id: entry.id as string,
+        history_id: typeof entry.historyId === 'string' && HISTORY_ID.test(entry.historyId) ? entry.historyId : null,
+        snippet: snippetOf(entry.snippet),
+      }));
+    return { kind: 'threads', threads, next, estimate };
+  }
+  if (request.call === 'thread') {
+    const raw = fields.messages ?? [];
+    if (fields.id !== request.id || !Array.isArray(raw)) {
+      return null;
+    }
+    const messages: ThreadMessage[] = [];
+    for (const entry of raw) {
+      // A message whose ID is not of its form is passed over.
+      if (!isFields(entry) || typeof entry.id !== 'string' || !MESSAGE_ID.test(entry.id)) {
+        continue;
+      }
+      const headers = isFields(entry.payload) ? entry.payload.headers : undefined;
+      messages.push({ id: entry.id, labels: labelsOf(entry.labelIds) ?? [], happened_at: internalOf(entry.internalDate), snippet: snippetOf(entry.snippet), ...headersSeen(headers) });
+    }
+    return { kind: 'thread', id: request.id, history_id: typeof fields.historyId === 'string' && HISTORY_ID.test(fields.historyId) ? fields.historyId : null, messages };
+  }
+  if (request.call === 'body') {
+    const labels = labelsOf(fields.labelIds);
+    if (fields.id !== request.id || labels === null) {
+      return null;
+    }
+    return { kind: 'reading', id: request.id, labels, happened_at: internalOf(fields.internalDate), reading: readingOf(fields.payload) };
+  }
+  if (request.call === 'labels') {
+    const raw = fields.labels ?? [];
+    if (!Array.isArray(raw)) {
+      return null;
+    }
+    const labels: LabelSeen[] = [];
+    for (const entry of raw) {
+      if (isFields(entry) && typeof entry.id === 'string' && LABEL_ID.test(entry.id) && typeof entry.name === 'string' && entry.name.length >= 1 && entry.name.length <= 225) {
+        labels.push({ id: entry.id, name: entry.name, type: entry.type === 'user' ? 'user' : 'system', shown: entry.labelListVisibility !== 'labelHide' });
+      }
+    }
+    return { kind: 'labels', labels };
+  }
+  if (request.call === 'label') {
+    return fields.id === request.id ? { kind: 'label', id: request.id, threads: countOf(fields.threadsTotal), unread: countOf(fields.threadsUnread) } : null;
+  }
+  if (request.call === 'changes') {
+    const records = fields.history ?? [];
+    const next = nextOf(fields.nextPageToken);
+    if (!Array.isArray(records) || next === undefined || typeof fields.historyId !== 'string' || !HISTORY_ID.test(fields.historyId)) {
+      return null;
+    }
+    const threads = new Set<string>();
+    const labels = new Set<string>();
+    let unplaced = false;
+    for (const record of records) {
+      if (!isFields(record)) {
+        return null;
+      }
+      for (const list of [record.messagesAdded, record.messagesDeleted, record.labelsAdded, record.labelsRemoved]) {
+        for (const entry of Array.isArray(list) ? list : []) {
+          const message = isFields(entry) ? entry.message : undefined;
+          // Gmail's page says such messages "typically" carry only an ID and
+          // a thread's ID: a change whose thread is missing cannot be placed.
+          if (isFields(message) && typeof message.threadId === 'string' && MESSAGE_ID.test(message.threadId)) {
+            threads.add(message.threadId);
+          } else {
+            unplaced = true;
+          }
+          for (const label of (isFields(entry) ? labelsOf(entry.labelIds) : null) ?? []) {
+            labels.add(label);
+          }
+        }
+      }
+    }
+    return { kind: 'changes', threads: [...threads], labels: [...labels], unplaced, next, history_id: fields.historyId };
+  }
   if (request.call === 'full' || request.call === 'headers') {
     // Only the ID is required. The words are read from what is there, by the
     // rule in mail-words.ts, and nothing else of the answer is handed on.
@@ -465,10 +718,10 @@ function mailAnswerOf(request: MailCall, asked: Asked): MailAnswer {
       // A good answer with one message in the `full` format can be too large
       // to read, and so can a page of a list or of the history, which can be
       // asked for smaller. Any other good answer over its limit is not reachable.
-      if (request.call === 'full') {
+      if (request.call === 'full' || request.call === 'body') {
         return { kind: 'too_large' };
       }
-      return request.call === 'list' || request.call === 'history' ? { kind: 'too_large_page' } : { kind: 'not_reachable' };
+      return request.call === 'list' || request.call === 'history' || request.call === 'threads' || request.call === 'changes' ? { kind: 'too_large_page' } : { kind: 'not_reachable' };
     }
     return (fields === null ? null : goodMailAnswer(request, fields)) ?? { kind: 'not_reachable' };
   }
@@ -481,13 +734,13 @@ function mailAnswerOf(request: MailCall, asked: Asked): MailAnswer {
   if (status === 403 && reasons.includes('domainPolicy')) {
     return { kind: 'domain_policy' };
   }
-  if (status === 404 && (request.call === 'notice' || request.call === 'message' || request.call === 'full' || request.call === 'headers')) {
+  if (status === 404 && (request.call === 'notice' || request.call === 'message' || request.call === 'full' || request.call === 'headers' || request.call === 'thread' || request.call === 'body' || request.call === 'label')) {
     return { kind: 'gone' };
   }
-  if (status === 404 && request.call === 'history') {
+  if (status === 404 && (request.call === 'history' || request.call === 'changes')) {
     return { kind: 'too_old' };
   }
-  if (status === 400 && (request.call === 'list' || request.call === 'history') && request.page !== null) {
+  if (status === 400 && (request.call === 'list' || request.call === 'history' || request.call === 'threads' || request.call === 'changes') && request.page !== null) {
     return { kind: 'page_refused' };
   }
   // A 401 after a fresh renewal, any other refusal, a failure on Google's
@@ -507,6 +760,160 @@ export function originalAddress(mailbox: string, id: string): string | null {
   url.searchParams.set('authuser', mailbox);
   url.hash = `all/${id}`;
   return url.href;
+}
+
+// The most of Gmail's answer to one request that is read.
+function limitOf(request: MailCall): number {
+  if (request.call === 'full') {
+    return GMAIL_FULL_LIMIT;
+  }
+  if (request.call === 'body') {
+    return GMAIL_BODY_LIMIT;
+  }
+  return request.call === 'thread' || request.call === 'changes' ? GMAIL_THREAD_LIMIT : GMAIL_ANSWER_LIMIT;
+}
+
+// A boundary as RFC 2046 allows one, which a bundle's answer names.
+const BOUNDARY = /^[A-Za-z0-9'()+_,./:=?-][A-Za-z0-9'()+_,./:=? -]{0,68}[A-Za-z0-9'()+_,./:=?-]$/;
+
+// The boundary a bundle's answer names in its Content-Type, or null.
+export function boundaryOf(type: string): string | null {
+  if (!/^\s*multipart\/mixed\s*;/i.test(type)) {
+    return null;
+  }
+  const match = /;\s*boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(type);
+  const boundary = match === null ? null : (match[1] ?? match[2] ?? null);
+  return boundary !== null && BOUNDARY.test(boundary) ? boundary : null;
+}
+
+// One answer inside a bundle: its status, the wait it asked for and its body.
+type Inner = { status: number; retry_after: number | null; body: string };
+
+// The text before the first blank line and the text after it.
+function splitAtBlankLine(text: string): [string, string] | null {
+  const match = /\r?\n\r?\n/.exec(text);
+  return match === null ? null : [text.slice(0, match.index), text.slice(match.index + match[0].length)];
+}
+
+// The answers inside a bundle's answer, by the number of the request each
+// answers. Gmail's page on bundles says each part "is the response to one of
+// the requests in the batched request, in the same order", and that a part
+// whose request had a Content-ID has "a matching Content-ID header, with the
+// original value preceded by the string response-". Each request carries one,
+// and an answer is matched to its request by it alone. A part that cannot be
+// read, or that names no request, is passed over: its request is not reachable.
+export function answersInBundle(text: string, boundary: string, parts: number): Map<number, Inner> {
+  const found = new Map<number, Inner>();
+  const pieces = text.split(`--${boundary}`);
+  for (const piece of pieces.slice(1)) {
+    if (piece.startsWith('--')) {
+      break;
+    }
+    const outer = splitAtBlankLine(piece.replace(/^\r?\n/, ''));
+    if (outer === null) {
+      continue;
+    }
+    const id = /^content-id:[ \t]*<response-p([0-9]{1,3})>[ \t]*$/im.exec(outer[0]);
+    const index = id === null ? -1 : Number(id[1]);
+    if (index < 0 || index >= parts || found.has(index)) {
+      continue;
+    }
+    const inner = splitAtBlankLine(outer[1]);
+    const status = inner === null ? null : /^HTTP\/[0-9.]{1,3} ([0-9]{3})\b/.exec(inner[0]);
+    if (inner === null || status === null) {
+      continue;
+    }
+    const wait = /^retry-after:[ \t]*(.{1,100}?)[ \t]*$/im.exec(inner[0]);
+    found.set(index, { status: Number(status[1]), retry_after: waitOf(wait === null ? null : wait[1]!), body: inner[1].replace(/\r?\n$/, '') });
+  }
+  return found;
+}
+
+// What a bundle's own refusal means for every request it carried: a limit
+// on how much may be asked, an organisation's policy, or not reachable. A
+// status that would mean something of one request, such as 404, means
+// nothing here.
+function bundleRefusal(asked: Extract<Asked, { kind: 'answer' }>): MailAnswer {
+  const reasons = reasonsOf(asked.fields);
+  if (asked.status === 429 || (asked.status === 403 && reasons.some((reason) => RATE_REASONS.has(reason)))) {
+    return { kind: 'rate_limited', wait_seconds: asked.retry_after };
+  }
+  return asked.status === 403 && reasons.includes('domainPolicy') ? { kind: 'domain_policy' } : { kind: 'not_reachable' };
+}
+
+// Sends requests in one bundle to BATCH_ADDRESS and answers each, in order. A
+// request whose address would not be on Gmail's is not put in the bundle and
+// is `refused_address`. Each request inside carries only the path of its
+// address, as Gmail's page says, and the bundle's one Authorization, which
+// the page says "applies to all of the individual calls". Each answer inside
+// is read as an answer to that request alone, with that request's own size
+// limit. A bundle whose answer is over BATCH_LIMIT is not read: each of its
+// requests is `ask_alone`.
+async function sendBundle(send: Send, waitMs: number, bearer: string, requests: readonly MailCall[]): Promise<MailAnswer[]> {
+  const answers: (MailAnswer | null)[] = requests.map(() => null);
+  if (requests.length > BATCH_PARTS) {
+    return requests.map(() => ({ kind: 'refused_address' }));
+  }
+  const boundary = `diligent-${Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+  let body = '';
+  requests.forEach((request, index) => {
+    const address = gmailAddress(request);
+    if (address === null) {
+      answers[index] = { kind: 'refused_address' };
+      return;
+    }
+    body += `--${boundary}\r\nContent-Type: application/http\r\nContent-ID: <p${index}>\r\n\r\nGET ${address.pathname}${address.search} HTTP/1.1\r\n\r\n`;
+  });
+  const waiting = answers.flatMap((answer, index) => (answer === null ? [index] : []));
+  if (waiting.length === 0) {
+    return answers as MailAnswer[];
+  }
+  const address = onGoogle(BATCH_ADDRESS, [BATCH_ADDRESS]);
+  const asked: Asked =
+    address === null
+      ? { kind: 'refused_address' }
+      : await askGoogle(
+          send,
+          waitMs,
+          BATCH_LIMIT,
+          address,
+          { method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': `multipart/mixed; boundary=${boundary}`, accept: 'multipart/mixed' }, body: `${body}--${boundary}--\r\n` },
+          'text',
+        );
+  let each: (index: number) => MailAnswer;
+  if (asked.kind !== 'answer') {
+    each = () => ({ kind: asked.kind });
+  } else if (asked.status !== 200) {
+    const refusal = bundleRefusal(asked);
+    each = () => refusal;
+  } else if (asked.over) {
+    each = () => ({ kind: 'ask_alone' });
+  } else {
+    const named = boundaryOf(asked.type);
+    const inside = named === null || asked.text === null ? new Map<number, Inner>() : answersInBundle(asked.text, named, requests.length);
+    each = (index) => {
+      const inner = inside.get(index);
+      if (inner === undefined) {
+        return { kind: 'not_reachable' };
+      }
+      const request = requests[index]!;
+      // A character is at most three bytes here, so a body that short is under
+      // its limit without counting its bytes.
+      const limit = limitOf(request);
+      const over = inner.body.length * 3 > limit && new TextEncoder().encode(inner.body).byteLength > limit;
+      let fields: unknown = null;
+      try {
+        fields = over ? null : JSON.parse(inner.body);
+      } catch {
+        fields = null;
+      }
+      return mailAnswerOf(request, { kind: 'answer', status: inner.status, retry_after: inner.retry_after, fields: isFields(fields) ? fields : null, over, text: null, type: '' });
+    };
+  }
+  for (const index of waiting) {
+    answers[index] = each(index);
+  }
+  return answers as MailAnswer[];
 }
 
 // Google, as a real install reaches it. `send` is how a request is sent. It has
@@ -565,12 +972,13 @@ export function googleSignIn(send: Send, waitMs: number = REQUEST_WAIT_MS): Goog
       if (address === null) {
         return { kind: 'refused_address' };
       }
-      const asked = await askGoogle(send, waitMs, request.call === 'full' ? GMAIL_FULL_LIMIT : GMAIL_ANSWER_LIMIT, address, {
+      const asked = await askGoogle(send, waitMs, limitOf(request), address, {
         method: 'GET',
         headers: { authorization: `Bearer ${bearer}`, accept: 'application/json' },
       });
       return mailAnswerOf(request, asked);
     },
+    batch: (bearer, requests) => sendBundle(send, waitMs, bearer, requests),
   };
 }
 
@@ -580,4 +988,5 @@ export const noGoogleYet: Google = {
   signInPage: () => null,
   token: async () => ({ kind: 'not_reachable' }),
   mail: async () => ({ kind: 'not_reachable' }),
+  batch: async (_bearer, requests) => requests.map(() => ({ kind: 'not_reachable' })),
 };

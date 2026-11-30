@@ -100,6 +100,8 @@ export type SignIn =
 // for the message only, or null when the ID is not of its form.
 export type Mailbox = {
   ask(request: MailCall): Promise<MailAnswer>;
+  // Up to BATCH_PARTS requests in one bundle, each answered in the order given.
+  askAll(requests: readonly MailCall[]): Promise<MailAnswer[]>;
   stillConnected: Write;
   isStillConnected(): Promise<boolean>;
   original(id: string): string | null;
@@ -579,6 +581,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       mailbox: {
         // The short-lived sign-in stays in this closure, for these requests only.
         ask: (request) => google.mail(bearer, request),
+        askAll: (requests) => google.batch(bearer, requests),
         stillConnected: stillTrue("SELECT 1 FROM connections_accounts WHERE id = ? AND version = ? AND state = 'connected'", [id, version]),
         isStillConnected: async () => (await store.rows("SELECT 1 FROM connections_accounts WHERE id = ? AND version = ? AND state = 'connected'", id, version)).length === 1,
         original: (message) => originalAddress(address, message),

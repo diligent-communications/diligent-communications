@@ -295,3 +295,18 @@ export async function reachableOf(store: Store, ids: readonly string[]): Promise
   const rows = await store.rows<{ id: string; reachable: Reachable }>('SELECT id, reachable FROM sources_messages WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(ids));
   return new Map(rows.map((row) => [row.id, row.reachable]));
 }
+
+// The mail of one account in these conversations, by Diligent's own ID and
+// the provider's conversation ID, and nothing else of it. One query however
+// many there are: the conversations go as one value. A conversation the list
+// has no message of is left out.
+export async function mailOfThreads(store: Store, account: string, threads: readonly string[]): Promise<{ id: string; thread: string }[]> {
+  if (threads.length === 0) {
+    return [];
+  }
+  return store.rows<{ id: string; thread: string }>(
+    "SELECT id, thread FROM sources_messages WHERE kind = 'mail' AND account = ? AND thread IN (SELECT value FROM json_each(?)) ORDER BY happened_at, id",
+    account,
+    JSON.stringify([...new Set(threads)]),
+  );
+}

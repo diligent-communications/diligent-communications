@@ -4,6 +4,7 @@ import type { Store } from '../../store/src/store.ts';
 import { checkMail } from './mail-check.ts';
 import { goneMarkWrite, messageById } from './sources.ts';
 import type { Entry, EntryResult } from './mail-check.ts';
+import { mailReadOperations, mailReadWork } from './mail-read.ts';
 
 // The operations sources offers in this slice, as the operations list shows them.
 export const sourcesOperations: readonly Operation[] = [
@@ -48,6 +49,7 @@ export const sourcesOperations: readonly Operation[] = [
       unknown_message: 'No message has that ID.',
     },
   },
+  ...mailReadOperations,
 ];
 
 // What each entry's result means, in words that name what was found.
@@ -124,5 +126,7 @@ export function sourcesWork(store: Store, connections: Connections): Readonly<Re
       }
       return { answer: { result: 'open_this', description: `The message ${message.id} is still at its source.`, address } };
     },
+
+    ...mailReadWork(store, connections),
   };
 }

@@ -95,7 +95,9 @@ export async function passReachEnds(database: Database): Promise<void> {
 // `tables` opens the install's database with those steps first, as an install
 // made before an upgrade has them; the parts still run the code as it is now,
 // so a test then uses only what those tables hold until it opens them again.
-export async function mailSetUp(options: { waitMs?: number; key?: string; minimal?: 'seen' | 'documented' | 'everything'; fields?: 'honoured' | 'ignored'; tables?: readonly Tables[] } = {}): Promise<MailSetup> {
+export async function mailSetUp(
+  options: { waitMs?: number; key?: string; minimal?: 'seen' | 'documented' | 'everything'; fields?: 'honoured' | 'ignored'; tables?: readonly Tables[]; historyThreads?: 'given' | 'missing'; bundleOrder?: 'as_asked' | 'reversed' } = {},
+): Promise<MailSetup> {
   const install = await startInstall();
   const database = await install.database();
   const opened = await openStore(database as unknown as D1Database, options.tables ?? PART_TABLES);
@@ -110,7 +112,7 @@ export async function mailSetUp(options: { waitMs?: number; key?: string; minima
   };
   let gmailBehaviour: (request: SeenRequest, url: URL) => GmailBehaviour | Promise<GmailBehaviour> = () => 'answer';
   let tokenBehaviour: (form: Readonly<Record<string, string>>) => Behaviour | Promise<Behaviour> = () => 'answer';
-  const gmail = pretendGmail({ behave: (request, url) => gmailBehaviour(request, url), ...(options.minimal === undefined ? {} : { minimal: options.minimal }), ...(options.fields === undefined ? {} : { fields: options.fields }) });
+  const gmail = pretendGmail({ behave: (request, url) => gmailBehaviour(request, url), ...(options.minimal === undefined ? {} : { minimal: options.minimal }), ...(options.fields === undefined ? {} : { fields: options.fields }), ...(options.historyThreads === undefined ? {} : { historyThreads: options.historyThreads }), ...(options.bundleOrder === undefined ? {} : { bundleOrder: options.bundleOrder }) });
   const google = pretendGoogle({ gmail, behave: (form) => tokenBehaviour(form), ...(options.waitMs === undefined ? {} : { waitMs: options.waitMs }) });
   const key = await readKey(options.key ?? madeUpKey());
   const returnTo = `${install.origin}/connect/google`;

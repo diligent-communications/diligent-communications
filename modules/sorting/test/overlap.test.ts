@@ -1507,6 +1507,14 @@ const PROBES: readonly Probe[] = [
   // This install has no key, so the message's mailbox cannot be opened. That
   // marking a message gone changes no run is sources' own test of a mark.
   { operation: 'source_open', input: (it) => ({ message: it.handed.reminder!.id }), result: 'not_reachable', changes: false, why: 'with no way to reach its mailbox' },
+  // The Mail tab's reads hand the door no write. An unknown mailbox is all
+  // they can be given here; that a read of a real one writes nothing is
+  // sources' own test.
+  { operation: 'mail_labels', input: () => ({ account: 'ffffffffffffffff' }), result: 'unknown_account', changes: false },
+  { operation: 'mail_changes', input: () => ({ account: 'ffffffffffffffff' }), result: 'unknown_account', changes: false },
+  { operation: 'mail_list', input: () => ({ account: 'ffffffffffffffff', place: 'primary' }), result: 'unknown_account', changes: false },
+  { operation: 'thread_get', input: () => ({ account: 'ffffffffffffffff', thread: 'abc123' }), result: 'unknown_account', changes: false },
+  { operation: 'matter_by_thread', input: () => ({ account: 'ffffffffffffffff', threads: 'abc123' }), result: 'found', changes: false },
 ];
 
 test('every operation that changes what a run was offered, or the outcome of a message, moves the open run\'s count of changes and the floor of its end, together', async () => {

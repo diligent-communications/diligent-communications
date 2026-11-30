@@ -64,6 +64,7 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'brief.field_change',
     'brief.field_list',
     'brief.link_move_message',
+    'brief.matter_by_thread',
     'brief.matter_edit',
     'brief.matter_field_set',
     'brief.matter_get',
@@ -88,14 +89,23 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'sorting.sort_start',
     'sorting.sort_status',
     'sorting.sort_stop',
+    'sources.mail_changes',
     'sources.mail_check',
+    'sources.mail_labels',
+    'sources.mail_list',
     'sources.source_open',
+    'sources.thread_get',
     'store.activity_list',
     'store.settings_get',
     'store.settings_set',
   ]);
   assert.equal(new Set(operationList.map((operation) => operation.name)).size, operationList.length);
 });
+
+// What every one of the Mail tab's reads answers when it could not read the
+// mailbox, sorted with its own results.
+const MAIL_READ_FAILURES = ['disconnected', 'domain_policy', 'needs_sign_in', 'not_reachable', 'rate_limited', 'reference_level', 'refused_address', 'setup_refused', 'unknown_account', 'unreadable'];
+const mailRead = (...own: string[]) => [...MAIL_READ_FAILURES, ...own].sort().join(' ');
 
 test('the levels, request IDs and named results are the ones the operations table gives', () => {
   const table = Object.fromEntries(
@@ -113,6 +123,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
     brief_list: ['read', false, 'brief'],
     matter_get: ['read', false, 'matter unknown_matter'],
     matter_search: ['read', false, 'found'],
+    matter_by_thread: ['read', false, 'found'],
     matter_edit: ['you', true, 'already_so changed unknown_matter'],
     matter_set_state: ['you', true, 'already_so changed unknown_matter'],
     link_move_message: ['you', true, 'moved same_matter unknown_link unknown_matter'],
@@ -143,6 +154,12 @@ test('the levels, request IDs and named results are the ones the operations tabl
     mail_check: ['you', false, 'checked unknown_account'],
     // A read that may mark a message gone: no request ID and no kept answer.
     source_open: ['you', false, 'gone not_reachable open_this unknown_message'],
+    // The Mail tab's reads: no request ID, no kept answer, no line. The two
+    // whose answers hold a mail's words are at Prepare, as sort_next is.
+    mail_labels: ['read', false, mailRead('labels')],
+    mail_changes: ['read', false, mailRead('changes', 'page_refused', 'start', 'too_old')],
+    mail_list: ['prepare', false, mailRead('listed', 'page_refused')],
+    thread_get: ['prepare', false, mailRead('gone', 'thread')],
     // Neither takes a request ID: start's answer carries the one-time value,
     // and finish is Google's return.
     account_connect_start: ['you', false, 'no_google_setup no_key open_this'],
