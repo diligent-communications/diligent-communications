@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, open, readFile, rename, stat, unlink } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readFile, realpath, rename, stat, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Server } from '@modelcontextprotocol/server';
@@ -69,10 +69,26 @@ function missing(error: unknown): boolean {
 // folder this account owns that nobody else may read, write or enter. A
 // folder the bridge would have to share is refused before any token is asked
 // for or written.
+// A path as the system holds it, with every part that exists read through
+// the system's own long name and links, and the rest added as written. On
+// Windows the same folder can be written with a short name, such as
+// `RUNNER~1`, which only this makes the same as its long one.
+async function realOf(target: string): Promise<string> {
+  try {
+    return await realpath(target);
+  } catch (error) {
+    const parent = path.dirname(target);
+    if (!missing(error) || parent === target) {
+      throw error;
+    }
+    return path.join(await realOf(parent), path.basename(target));
+  }
+}
+
 export async function checkFolder(home: string): Promise<void> {
   const folder = path.resolve(home);
   if (process.platform === 'win32') {
-    const inside = path.relative(path.resolve(os.homedir()), folder);
+    const inside = path.relative((await realOf(os.homedir())).toLowerCase(), (await realOf(folder)).toLowerCase());
     if (inside === '' || inside.startsWith('..') || path.isAbsolute(inside)) {
       throw new Refused("On Windows the bridge keeps tokens only in a folder inside this PC account's own profile folder. Set DILIGENT_HOME to one, or leave it unset.");
     }
