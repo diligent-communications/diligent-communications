@@ -252,6 +252,9 @@ test('an agent client through the bridge is offered the agent connection\'s own 
       ['matter_edit', { matter: 'm1', version: 1, title: 'x' }],
       ['agent_list', {}],
       ['no_such_operation', {}],
+      // A name that would make another address, were it put into one.
+      ['../mcp', {}],
+      ['whoami/../../mcp', {}],
     ] as const) {
       const through = await bridge.call(operation, input);
       const direct = await it.second.call(operation, input);
@@ -373,6 +376,7 @@ test('the bridge commands each recipe gives run as written, and the agent it sta
 
     // Starting the bridge, as the agent's own command starts it.
     const serve = commands.find((words) => words[0] === BRIDGE_COMMAND && words[1] === '--agent')!;
+    assert.equal(serve[2], name, `${recipe} starts the bridge as the agent it made`);
     const bridge = await startBridge(home, serve.slice(1));
     try {
       const who = await bridge.call('whoami');
