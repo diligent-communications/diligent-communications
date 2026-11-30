@@ -325,10 +325,10 @@ export type StandInPage = {
   // would. The script then draws by itself: wait for that with `until`.
   go(hash: string): void;
   // Tells the page its width changed, as a browser does when the screen
-  // crosses a width the page asked about: every listener the script added to
-  // what `matchMedia` gave it hears a change, whatever its query, and the
-  // promise settles when each has returned. What the queries now answer is
-  // what `media` says.
+  // crosses a width the page asked about: each listener the script added to
+  // what `matchMedia` gave it hears a change when its query now answers
+  // otherwise than it did, and the promise settles when each has returned.
+  // What the queries now answer is what `media` says.
   mediaChanged(): Promise<void>;
   // Waits until `check` holds, looking again every few milliseconds. It waits
   // for the thing itself and never for a length of time: if the thing has not
@@ -435,8 +435,9 @@ export async function openPage(options: {
       }
     },
   };
-  // The listeners the script added to what `matchMedia` gave it.
-  const mediaListeners: (() => unknown)[] = [];
+  // The listeners the script added to what `matchMedia` gave it, each with
+  // its query and what that query answered when it last heard.
+  const mediaListeners: { query: string; listener: () => unknown; was: boolean }[] = [];
   const window = {
     location,
     scrollTo: () => {},
@@ -454,7 +455,7 @@ export async function openPage(options: {
             },
             addEventListener: (type: string, listener: () => unknown) => {
               if (type === 'change') {
-                mediaListeners.push(listener);
+                mediaListeners.push({ query, listener, was: options.media!(query) });
               }
             },
           }),
@@ -584,7 +585,11 @@ export async function openPage(options: {
       location.hash = next;
     },
     async mediaChanged() {
-      await Promise.all(mediaListeners.map((listener) => listener()));
+      const changed = mediaListeners.filter((one) => options.media!(one.query) !== one.was);
+      for (const one of changed) {
+        one.was = !one.was;
+      }
+      await Promise.all(changed.map((one) => one.listener()));
     },
     hold(operation, within = 60_000) {
       let arrive!: () => void;

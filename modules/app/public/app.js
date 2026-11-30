@@ -2948,14 +2948,9 @@ if (typeof document !== 'undefined') {
   // layout; crossing the wide line moves an open matter beside the grid or
   // onto its own page.
   if (typeof window.matchMedia === 'function') {
-    // A sheet of views open when the screen goes narrow closes, sending
-    // nothing; one whose change is on its way stays until its answer.
-    window.matchMedia(NARROW).addEventListener('change', () => {
-      if (screenIs(NARROW) && sheets.pending?.id !== 'views-sheet') {
-        closeSheet('views-sheet');
-      }
-      return drawBrief();
-    });
+    // The strip of views is drawn again with the rows, and closes a sheet
+    // of views as a narrow screen's strip does: only what is drawn decides.
+    window.matchMedia(NARROW).addEventListener('change', () => drawBrief());
     window.matchMedia(WIDE).addEventListener('change', () => void rerender());
   }
   let shownBefore = readRoute();
