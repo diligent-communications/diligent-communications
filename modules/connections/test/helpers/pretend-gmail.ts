@@ -75,8 +75,8 @@ export type PretendMailbox = {
   history: number;
   // The oldest history ID Gmail still keeps history from. A start before it is answered 404.
   kept_from: number;
-  // The order Gmail does not promise: of the messages inside one history
-  // record, and of messages of one internal date in a listing. 'one_way', the
+  // The order Gmail does not promise: of the messages and changes inside one
+  // history record, and of messages of one internal date in a listing. 'one_way', the
   // default, gives them as added and by ID from the last; 'other_way' turns
   // both, for a test that sees nothing rests on that order.
   ties: 'one_way' | 'other_way';
@@ -505,7 +505,10 @@ export function pretendGmail(
         history: page.map((record) => {
           const inOrder = added.filter((message) => message.history === record);
           const these = box.ties === 'one_way' ? inOrder : [...inOrder].reverse();
-          const changed = (kind: PretendChange['kind']) => changes.filter((change) => change.history === record && change.kind === kind);
+          const changed = (kind: PretendChange['kind']) => {
+            const inOrder = changes.filter((change) => change.history === record && change.kind === kind);
+            return box.ties === 'one_way' ? inOrder : [...inOrder].reverse();
+          };
           return {
             id: String(record),
             messages: [...these.map((message) => ({ id: message.id, threadId: message.thread })), ...changes.filter((change) => change.history === record).map((change) => ({ id: change.id }))],

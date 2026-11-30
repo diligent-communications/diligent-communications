@@ -408,23 +408,6 @@ function newListing(progress: Progress): void {
   Object.assign(progress, { look_page: null, look_page_skipped: [], look_found: false, look_watch: null, look_shifted: false, look_settle: LOOK_STATES.walking, look_begun_at: null });
 }
 
-// Takes the messages that came back from Spam or Trash off the set-aside list,
-// so that the next listing asks for them again.
-function bringBack(progress: Progress, ids: readonly string[]): void {
-  if (ids.length === 0) {
-    return;
-  }
-  // Forgotten everywhere the look back set it aside: its list, and its
-  // listing's page under way, so that no listing passes over it again. The
-  // later pass's own page list keeps it: that list is what moves a history
-  // page read again on, and the same removal is read again with it each time.
-  if (progress.look_skipped.some((id) => ids.includes(id))) {
-    progress.look_skipped = progress.look_skipped.filter((id) => !ids.includes(id));
-    progress.skipped_characters = JSON.stringify(progress.look_skipped).length;
-  }
-  progress.look_page_skipped = progress.look_page_skipped.filter((id) => !ids.includes(id));
-}
-
 // What a page under way set aside, kept to what its latest answer still
 // lists: an ID the page no longer names is forgotten, so the list is never
 // more than a part of one answer.
@@ -522,7 +505,7 @@ function laterThan(id: string, than: string): boolean {
   return id.length !== than.length ? id.length > than.length : id > than;
 }
 
-// One page of the later pass: the history of added messages since the
+// One page of the later pass: the history of added messages, and of messages freed of Spam or Trash, since the
 // bookmark. The pass fixes the history ID it will end at when its first page
 // is read, and keeps its page token and the IDs it set aside on that page
 // between calls. A page read again is walked whole: Gmail promises no order
@@ -568,28 +551,25 @@ async function historyStep(store: Store, mailbox: Mailbox, account: string, prog
       progress.look_settle = LOOK_STATES.passUnderWay;
     }
   }
-  const entries = answer.messages;
+  // A message freed of Spam or Trash is an entry like one added, whether or
+  // not a look back is under way, and whatever its date: the person put it
+  // back. It is asked for unless noticed, and noticed unless it still carries
+  // a left-out label.
+  const entries = [...answer.messages, ...answer.changes.filter((change) => change.change === 'returned').map((change) => ({ id: change.id, thread: null, record: change.record }))];
   const end = progress.history_end!;
   // The fixed end is judged on every record's ID, whether or not the record
   // names anything this pass uses: the first above it ends the pass.
   const pastEnd = answer.records.some((record) => record !== null && laterThan(record, end));
   const inside = (record: string | null) => record === null || !laterThan(record, end);
-  // A message that came back from Spam or Trash leaves the set-aside list,
-  // whether or not a listing is being walked.
-  if (progress.look_before !== null) {
-    bringBack(
-      progress,
-      answer.changes.filter((change) => change.change === 'returned' && inside(change.record)).map((change) => change.id),
-    );
-  }
   // The changes that count while the look back's listing is watched: those
-  // inside this pass's end in records above its watch, or in records with no
-  // ID of digits.
+  // that take a message out of it, inside this pass's end in records above
+  // its watch, or in records with no ID of digits. One that brings a message
+  // into it moves later entries down a place, so none is passed over.
   const watch = progress.look_before !== null ? progress.look_watch : null;
-  const changes = watch === null ? [] : answer.changes.filter((change) => inside(change.record) && (change.record === null || laterThan(change.record, watch)));
+  const changes = watch === null ? [] : answer.changes.filter((change) => change.change === 'removed' && inside(change.record) && (change.record === null || laterThan(change.record, watch)));
   const unseen = await notNoticed(store, account, [...entries.map((one) => one.id), ...changes.map((change) => change.id)]);
   const met = new Set(progress.noticed.map((message) => message.id));
-  if (changes.some((change) => change.change === 'returned' || setAsideFull(progress) || !unseen.has(change.id) || met.has(change.id) || progress.look_skipped.includes(change.id))) {
+  if (changes.some((change) => setAsideFull(progress) || !unseen.has(change.id) || met.has(change.id) || progress.look_skipped.includes(change.id))) {
     progress.look_shifted = true;
   }
   // Every entry inside the end is dealt with once: noticed, met in this call,

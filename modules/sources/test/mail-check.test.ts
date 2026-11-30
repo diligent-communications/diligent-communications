@@ -861,7 +861,7 @@ test('a shift found by a later pass left part way across calls starts a new list
   assert.equal((await rowOf(account))!.look_before, null);
 });
 
-test('a change that can move the listing restarts it: a known message deleted, Trash added to a known message, Spam removed from an unknown one; an unknown message deleted for good does not', async () => {
+test('a change that can move the listing restarts it: a known message deleted, Trash added to a known message; Spam removed from an unknown one is noticed by the later pass and does not, nor does an unknown message deleted for good', async () => {
   const fill = async (account: string) => {
     // A set-aside list as full as it may be.
     const full = JSON.stringify(Array.from({ length: 2_000 }, (_, at) => `full${String(at).padStart(12, '0')}`));
@@ -881,7 +881,7 @@ test('a change that can move the listing restarts it: a known message deleted, T
     { name: 'an unknown message deleted while the set-aside list is full', prefix: 'chf', change: (box) => box.remove('chfspam1'), listings: 2, prepare: fill },
     { name: 'a known message deleted', prefix: 'chd', change: (box, ids) => box.remove(ids[0]!), listings: 2 },
     { name: 'Trash added to a known message', prefix: 'cht', change: (box, ids) => box.relabel(ids[0]!, ['TRASH']), listings: 2 },
-    { name: 'Spam removed from an unknown message', prefix: 'chs', change: (box) => box.relabel('chsspam1', [], ['SPAM']), listings: 3, noticed: 'chsspam1' },
+    { name: 'Spam removed from an unknown message', prefix: 'chs', change: (box) => box.relabel('chsspam1', [], ['SPAM']), listings: 1, noticed: 'chsspam1' },
     { name: 'an unknown message in Spam deleted for good', prefix: 'chn', change: (box) => box.remove('chnspam1'), listings: 1 },
   ];
   for (const one of cases) {
@@ -1890,4 +1890,87 @@ test("a listing page's saved set-aside IDs, with the look back's list full, keep
       box.remove(id);
     }
   }
+});
+
+test("a message restored from Spam during a confirming pass split across calls, its restore on the resumed page past the pass's end, is noticed by the next pass after the look back ends", async () => {
+  const sub = newSub();
+  const box = it.gmail.mailbox(sub);
+  // An older message in the reach, in Spam before the first bookmark, which
+  // the clean listing leaves out.
+  box.add({ id: 'cfrspam1', at: hoursAgo(3), labels: ['SPAM'] });
+  box.addTogether(Array.from({ length: 3 }, (_, one) => ({ id: `cfr${String(one).padStart(4, '0')}`, at: hoursAgo(2) - one * 60_000 })));
+  const account = await it.connect(sub);
+  await check(account);
+  assert.equal((await rowOf(account))!.look_settle, 1);
+  await it.passReachEnds();
+  // While the confirming listing is asked for, twenty messages arrive: the
+  // pass begun after it has two pages, and its second fails once.
+  let arrived = false;
+  it.gmailBehaves((_, url) => {
+    if (url.pathname.endsWith('/messages') && !arrived) {
+      arrived = true;
+      for (let one = 0; one < 20; one += 1) {
+        box.add({ id: `cfrnew${String(one).padStart(3, '0')}`, at: Date.now() });
+      }
+    }
+    if (url.pathname.endsWith('/history') && url.searchParams.has('pageToken')) {
+      return { status: 503 };
+    }
+    return 'answer';
+  });
+  await check(account);
+  it.gmailBehaves(() => 'answer');
+  const between = (await rowOf(account))!;
+  assert.deepEqual([between.look_settle, between.look_shifted, between.page !== null], [3, 0, true], 'the confirming pass is part way');
+  const end = between.history_end!;
+  // Then the message leaves Spam: its record is past the end that pass fixed,
+  // on the page the next check resumes.
+  box.relabel('cfrspam1', ['INBOX'], ['SPAM']);
+  const answeredFrom = it.gmail.answered.length;
+  await check(account);
+  const resumed = it.gmail.answered.slice(answeredFrom).map((body) => JSON.parse(body) as { history?: { id: string; labelsRemoved?: { message: { id: string } }[] }[] })[0]!;
+  assert.ok(
+    (resumed.history ?? []).some((record) => Number(record.id) > Number(end) && (record.labelsRemoved ?? []).some((one) => one.message.id === 'cfrspam1')),
+    'the resumed answer names the restore past the end',
+  );
+  assert.equal((await rowOf(account))!.look_before, null, 'the look back ended at that end');
+  await checkToTheEnd(account);
+  assert.ok((await messagesOf(account)).some((message) => message.provider_id === 'cfrspam1'), 'the restored message is noticed');
+});
+
+test('a message restored from Spam with no look back under way, of old mail outside any reach, is noticed by the later pass', async () => {
+  const sub = newSub();
+  const box = it.gmail.mailbox(sub);
+  // Mail of 200 days ago, in Spam since before the first bookmark.
+  box.add({ id: 'nlbold01', at: Date.now() - 200 * 86_400_000, labels: ['SPAM'] });
+  box.add({ id: 'nlbnew01', at: hoursAgo(2) });
+  const account = await it.connect(sub);
+  await checkToTheEnd(account);
+  assert.equal((await rowOf(account))!.look_before, null, 'no look back is under way');
+  box.relabel('nlbold01', ['INBOX'], ['SPAM']);
+  const [entry] = await check(account);
+  assert.equal((await rowOf(account))!.look_before, null, 'none was started');
+  assert.equal(entry!.complete, true);
+  const old = (await messagesOf(account)).find((message) => message.provider_id === 'nlbold01');
+  assert.ok(old !== undefined, 'the restored message is noticed');
+  assert.ok(Date.parse(old.happened_at) < Date.now() - 199 * 86_400_000, `noticed at its own date, ${old.happened_at}`);
+});
+
+test('a record restoring seventy messages from Spam, read across two checks in another order the second time, has every one noticed once', async () => {
+  const sub = newSub();
+  const box = it.gmail.mailbox(sub);
+  const ids = box.addTogether(Array.from({ length: 70 }, (_, one) => ({ id: `rrs1${String(one).padStart(3, '0')}`, at: Date.now() - 30 * 86_400_000 - one * 1000, labels: ['SPAM'] }))).map((message) => message.id);
+  box.add({ id: 'rrs00000', at: hoursAgo(5) });
+  const account = await it.connect(sub);
+  await checkToTheEnd(account);
+  // One record takes all seventy out of Spam: more than one check may ask for.
+  box.relabelTogether(ids, ['INBOX'], ['SPAM']);
+  const [first] = await check(account);
+  assert.equal(first!.complete, false, 'the first check stops part way through the record');
+  const part = (await messagesOf(account)).filter((message) => ids.includes(message.provider_id)).length;
+  assert.ok(part > 0 && part < ids.length, `${part} of the record noticed by the first check`);
+  box.ties = 'other_way';
+  await checkToTheEnd(account);
+  const noticed = (await messagesOf(account)).map((message) => message.provider_id).filter((id) => ids.includes(id));
+  assert.deepEqual([...noticed].sort(), [...ids].sort(), 'every restored message is noticed, once');
 });
