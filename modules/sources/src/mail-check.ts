@@ -414,14 +414,15 @@ function bringBack(progress: Progress, ids: readonly string[]): void {
   if (ids.length === 0) {
     return;
   }
-  // Forgotten everywhere it was set aside: the look back's list, and the
-  // pages under way, so that no walk passes over it again.
+  // Forgotten everywhere the look back set it aside: its list, and its
+  // listing's page under way, so that no listing passes over it again. The
+  // later pass's own page list keeps it: that list is what moves a history
+  // page read again on, and the same removal is read again with it each time.
   if (progress.look_skipped.some((id) => ids.includes(id))) {
     progress.look_skipped = progress.look_skipped.filter((id) => !ids.includes(id));
     progress.skipped_characters = JSON.stringify(progress.look_skipped).length;
   }
   progress.look_page_skipped = progress.look_page_skipped.filter((id) => !ids.includes(id));
-  progress.page_skipped = progress.page_skipped.filter((id) => !ids.includes(id));
 }
 
 // What a page under way set aside, kept to what its latest answer still

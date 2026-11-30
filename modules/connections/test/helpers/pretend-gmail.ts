@@ -89,6 +89,8 @@ export type PretendMailbox = {
   // Adds and removes labels of a message, as moving it to Trash or Spam, or
   // back, does, in a history record of its own.
   relabel(id: string, add: readonly string[], remove?: readonly string[]): void;
+  // The same for many messages, in one history record, as one change can.
+  relabelTogether(ids: readonly string[], add: readonly string[], remove?: readonly string[]): void;
   // Gmail stops keeping history up to now: a history request from any ID before now is answered 404.
   forgetHistory(): void;
 };
@@ -274,17 +276,22 @@ function newMailbox(): PretendMailbox {
       mailbox.changes.push({ history: mailbox.history, id, kind: 'deleted', labels: [] });
     },
     relabel(id, add, remove = []) {
-      const message = mailbox.messages.find((one) => one.id === id && !one.deleted);
-      if (message === undefined) {
+      mailbox.relabelTogether([id], add, remove);
+    },
+    relabelTogether(ids, add, remove = []) {
+      const messages = ids.map((id) => mailbox.messages.find((one) => one.id === id && !one.deleted)).filter((one) => one !== undefined);
+      if (messages.length === 0) {
         return;
       }
       mailbox.history += 2;
-      message.labels = [...message.labels.filter((label) => !remove.includes(label)), ...add.filter((label) => !message.labels.includes(label))];
-      if (add.length > 0) {
-        mailbox.changes.push({ history: mailbox.history, id, kind: 'labelAdded', labels: [...add] });
-      }
-      if (remove.length > 0) {
-        mailbox.changes.push({ history: mailbox.history, id, kind: 'labelRemoved', labels: [...remove] });
+      for (const message of messages) {
+        message.labels = [...message.labels.filter((label) => !remove.includes(label)), ...add.filter((label) => !message.labels.includes(label))];
+        if (add.length > 0) {
+          mailbox.changes.push({ history: mailbox.history, id: message.id, kind: 'labelAdded', labels: [...add] });
+        }
+        if (remove.length > 0) {
+          mailbox.changes.push({ history: mailbox.history, id: message.id, kind: 'labelRemoved', labels: [...remove] });
+        }
       }
     },
     forgetHistory() {
