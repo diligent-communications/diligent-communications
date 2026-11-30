@@ -234,7 +234,17 @@ export function fieldSortValue(field, value) {
   if (field.type === 'number') {
     return numberSortKey(value);
   }
-  return field.type === 'choice' ? fieldWords(field, value) : value;
+  return field.type === 'choice' ? choiceKey(field, fieldWords(field, value)) : value;
+}
+
+// What a choice sorts and groups by: the field's name, a colon, and the
+// choice's name, which is also its group's heading. The component counts the
+// groups of a row in a plain object and falls back to "Unset" when it counts
+// none, so a bare name such as "__proto__" would add no key. With the colon
+// no key is "__proto__", "Unset" or "Mixed", and none is the heading of the
+// matters with no value, which has no colon.
+export function choiceKey(field, name) {
+  return `${field.name}: ${name}`;
 }
 
 // A number as a field holds it, written as digits that sort as text in the
@@ -259,10 +269,10 @@ export function columnTitle(name) {
   return name.replaceAll('&', '\uff06').replaceAll('<', '\uff1c').replaceAll('>', '\uff1e');
 }
 
-// The group of the matters with no value in a field of choices. It starts with
-// a space, which no choice's name may, so it is never the group of a choice;
-// a space at the start of a group's band is not seen.
-export const NO_CHOICE = ' No value';
+// The heading of the matters with no value in a field of choices. Every
+// choice's heading has the field's name and a colon before it, so this one,
+// with no colon, is never a choice's.
+export const NO_CHOICE = 'No value';
 
 // The controls of one row, the same on every row: the main action when the
 // matter has one, then Done and Source. A narrow row shows only the main
@@ -413,6 +423,17 @@ export function settleDraft(drafts, key, sent, result, version) {
   } else if (result === 'changed') {
     draft.version = version;
   }
+}
+
+// What the control of one of the person's fields says when the field changed
+// since what is in the control was chosen: renamed, or its choices renamed.
+// What was chosen is kept for the person to look at again, and Save sends the
+// field's version it was chosen against, so it is refused once and saved only
+// when the person saves it again or chooses again.
+export function fieldNote(draft, fieldVersion) {
+  return draft !== undefined && draft.fieldVersion !== undefined && fieldVersion !== undefined && draft.fieldVersion !== fieldVersion
+    ? 'This field changed since you chose. What you chose is kept: check it, then save.'
+    : null;
 }
 
 // What a field's edit says when the matter changed since the draft was begun.
@@ -1439,7 +1460,7 @@ function openViews() {
         name.focus();
         return;
       }
-      void sendFromSheet('views-sheet', () => change('view_save', { name: typed, layout: layout() }), {
+      return sendFromSheet('views-sheet', () => change('view_save', { name: typed, layout: layout() }), {
         saved: (answer) => ((view.from = answer.view.id), `Saved the view "${answer.view.name}".`),
       });
     }, true),
@@ -1450,12 +1471,12 @@ function openViews() {
       shows === target
         ? null
         : sendButton(`Update "${target.name}" to this layout`, () =>
-            void sendFromSheet('views-sheet', () => change('view_save', { view: target.id, version: target.version, name: target.name, layout: layout() }), {
+            sendFromSheet('views-sheet', () => change('view_save', { view: target.id, version: target.version, name: target.name, layout: layout() }), {
               saved: (answer) => ((view.from = answer.view.id), `Updated the view "${answer.view.name}".`),
             }),
           ),
       sendButton(`Remove "${target.name}"`, () =>
-        void sendFromSheet('views-sheet', () => change('view_remove', { view: target.id, version: target.version }), {
+        sendFromSheet('views-sheet', () => change('view_remove', { view: target.id, version: target.version }), {
           removed: () => ((view.from = null), `Removed the view "${target.name}".`),
         }),
       ),
@@ -1491,7 +1512,7 @@ function openFields() {
     }
     const lines = choices.value.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '').join('\n');
     const input = type.value === 'choice' ? { name: typed, type: type.value, choices: lines } : { name: typed, type: type.value };
-    void sendFromSheet('fields-sheet', () => change('field_add', input), { added: (answer) => `Added the field "${answer.field.name}".` });
+    return sendFromSheet('fields-sheet', () => change('field_add', input), { added: (answer) => `Added the field "${answer.field.name}".` });
   }, true);
   const rows = view.fields.map((field) => {
     const renamed = el('input', { type: 'text', maxlength: 40, autocomplete: 'off', value: field.name, 'aria-label': `New name for ${field.name}` });
@@ -1506,10 +1527,10 @@ function openFields() {
           renamed.focus();
           return;
         }
-        void sendFromSheet('fields-sheet', () => change('field_change', { field: field.id, version: field.version, name: typed }), { changed: (answer) => `Renamed the field to "${answer.field.name}".` });
+        return sendFromSheet('fields-sheet', () => change('field_change', { field: field.id, version: field.version, name: typed }), { changed: (answer) => `Renamed the field to "${answer.field.name}".` });
       }),
       sendButton('Remove', () =>
-        void sendFromSheet('fields-sheet', () => change('field_change', { field: field.id, version: field.version, archived: true }), {
+        sendFromSheet('fields-sheet', () => change('field_change', { field: field.id, version: field.version, archived: true }), {
           changed: () => `Removed the field "${field.name}". The values it held are kept.`,
         }),
       ),
@@ -1761,7 +1782,11 @@ export function whoName(who, agents) {
 // of a heading. They are given here and set on the value itself, because a
 // draft that is kept puts the control where the value was: the row this
 // returns may hold no value to find.
-function editable({ label, shown, control, save, empty, key, version, shownAs = {} }) {
+//
+// `fieldVersion` is given for one of the person's fields: the field's version
+// on this draw. A draft keeps the version of the field it was chosen against,
+// whatever redraws it, until the person chooses again.
+function editable({ label, shown, control, save, empty, key, version, fieldVersion, shownAs = {} }) {
   const value = el('p', { ...shownAs, class: shown === '' ? 'field-value muted' : 'field-value', text: shown === '' ? empty : shown });
   const row = el('div', { class: 'field' });
   const edit = el('button', { type: 'button', class: 'button button-quiet field-button', 'aria-label': `Edit ${label.toLowerCase()}`, text: 'Edit' });
@@ -1774,7 +1799,7 @@ function editable({ label, shown, control, save, empty, key, version, shownAs = 
     if (draft !== undefined) {
       field.value = draft.value;
     }
-    const note = draftNote(draft, version);
+    const note = draftNote(draft, version) ?? fieldNote(draft, fieldVersion);
     const cancel = el('button', { type: 'button', class: 'button', text: 'Cancel' });
     // The note is there only when there is one: nothing is appended in its place.
     form.append(
@@ -1782,11 +1807,20 @@ function editable({ label, shown, control, save, empty, key, version, shownAs = 
       field,
       el('div', { class: 'field-actions' }, el('button', { type: 'submit', class: 'button button-main', disabled: draft?.saving === true, text: draft?.saving === true ? 'Saving…' : 'Save' }), cancel),
     );
-    field.addEventListener('input', () => keepDraft(view.drafts, key, field.value, version));
+    field.addEventListener('input', () => {
+      keepDraft(view.drafts, key, field.value, version);
+      if (fieldVersion !== undefined) {
+        // Chosen now, against the field as this draw shows it.
+        view.drafts.get(key).fieldVersion = fieldVersion;
+      }
+    });
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       keepDraft(view.drafts, key, field.value, version);
       const draft = view.drafts.get(key);
+      if (fieldVersion !== undefined && draft.fieldVersion === undefined) {
+        draft.fieldVersion = fieldVersion;
+      }
       // One save of a draft at a time: Save waits for the one on its way.
       if (draft.saving === true) {
         return;
@@ -1864,7 +1898,13 @@ async function renderMatter(id, params, box, state, token) {
 
   // A value of one of the person's fields, on the same rule as a field of the matter's own.
   async function saveValue(field, value, sent) {
-    return saved(draftKey(fieldKey(field)), sent, await change('matter_field_set', { matter: matter.id, version: matter.version, field: field.id, field_version: field.version, value }));
+    const answer = await change('matter_field_set', { matter: matter.id, version: matter.version, field: field.id, field_version: sent.draft.fieldVersion ?? field.version, value });
+    // Refused because the field changed: the person has now been told, and
+    // sees the field as it is, so a second Save of the same choice saves it.
+    if (answer.result === 'changed_since' && answer.field !== undefined && view.drafts.get(draftKey(fieldKey(field))) === sent.draft) {
+      sent.draft.fieldVersion = answer.field.version;
+    }
+    return saved(draftKey(fieldKey(field)), sent, answer);
   }
 
   async function saved(key, sent, answer) {
@@ -1988,6 +2028,7 @@ async function renderMatter(id, params, box, state, token) {
       label: field.name,
       key: draftKey(fieldKey(field)),
       version: matter.version,
+      fieldVersion: field.version,
       shown: fieldWords(field, values[field.id] ?? ''),
       empty: 'Not set',
       control: () => fieldControl(field, values[field.id] ?? ''),

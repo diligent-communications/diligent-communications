@@ -56,6 +56,7 @@ type GridScript = {
   columnTitle(name: string): string;
   numberSortKey(value: string): string;
   NO_CHOICE: string;
+  choiceKey(field: Field, name: string): string;
   viewLayout(kept: Record<string, unknown>): Record<string, unknown>;
   chosenLayout(mode: string, device: unknown, chosen: unknown, first: View, columns: Column[], groups: { key: string; label: string; empty: string }[]): Record<string, unknown>;
   isChosen(mode: string, device: unknown, chosen: unknown, first: View, columns: Column[], groups: { key: string; label: string; empty: string }[]): boolean;
@@ -718,19 +719,38 @@ test("the person's fields are columns after Owes, titled with their names, which
 });
 
 test("a field of choices groups its matters with no value apart from every choice, and a number sorts exactly across every value a field holds", async () => {
-  // The group of matters with no value is named so no choice can be: the
-  // component puts a matter whose value is empty under the group's `empty`.
-  const { isChoiceName } = (await import(pathToFileURL(path.join(publicFolder, '..', '..', '..', 'contracts', 'field.ts')).href)) as { isChoiceName(value: unknown): boolean };
-  const empty = script.gridGroups([STAGE]).find((group) => group.key === `f-${STAGE.id}`)!.empty;
-  assert.equal(empty, script.NO_CHOICE);
-  assert.equal(isChoiceName(empty), false);
-  assert.equal(empty.trim(), 'No value');
-  const component = await readFile(path.join(publicFolder, 'grid', 'dilli-grid.browser.js'), 'utf8');
-  assert.ok(component.includes("seen[v === null || v === undefined || v === '' ? builtin.empty || 'Not recorded' : String(v)] = 1;"));
-  const named = { ...STAGE, choices: [{ id: 'c1', name: 'No value' }] };
-  const rows = script.briefRows(ANSWER, { ...SEEN, fields: [named], values: { m1: { [STAGE.id]: 'c1' } } });
-  assert.equal(script.gridValues(rows.money![0]!)[`f-${STAGE.id}`], 'No value');
-  assert.equal(script.gridValues(rows.money![1]!)[`f-${STAGE.id}`], '');
+  // The pinned component's own group function, run on the rows the screen
+  // makes: every choice a field may have, names an object treats specially
+  // and the component's own fallbacks among them, and a matter with no value,
+  // each come out as a group of its own, under a heading that says which.
+  const component = (await readFile(path.join(publicFolder, 'grid', 'dilli-grid.browser.js'), 'utf8')).replaceAll('\r\n', '\n');
+  const start = component.indexOf('  function groupValue(data) {');
+  const last = "var keys = Object.keys(seen); return !keys.length ? 'Unset' : keys.length === 1 ? keys[0] : 'Mixed';\n  }";
+  assert.ok(start > 0 && component.indexOf(last, start) > start, 'the component groups as this test runs it');
+  const groupValueSource = component.slice(start, component.indexOf(last, start) + last.length);
+  const names = ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'Unset', 'Mixed', 'Not recorded', 'No value', 'Stage: No value', 'Quote'];
+  const field: Field = { ...STAGE, choices: names.map((name, index) => ({ id: `c${index + 1}`, name })) };
+  const groups = script.gridGroups([field]);
+  const key = `f-${field.id}`;
+  const groupValue = new Function('layout', 'groupOf', 'definition', 'targetFor', 'locked', 'display', 'valueOf', `${groupValueSource} return groupValue;`)(
+    { group: key },
+    (wanted: string) => groups.find((group) => group.key === wanted),
+    () => undefined,
+    () => undefined,
+    () => false,
+    () => '',
+    () => undefined,
+  ) as (data: unknown) => string;
+  const matters = names.map((_name, index) => matter(`m${index}`)).concat([matter('unset')]);
+  const answer = { result: 'brief', groups: [{ kind: 'money', count: matters.length, matters }, { kind: 'do', count: 0, matters: [] }, { kind: 'reply', count: 0, matters: [] }], lines: {} };
+  const chosen = Object.fromEntries(names.map((_name, index) => [`m${index}`, { [field.id]: `c${index + 1}` }]));
+  const headings = script.briefRows(answer, { ...SEEN, fields: [field], values: chosen }).money!.map((words) => groupValue({ _row: { values: script.gridValues(words) } }));
+  assert.deepEqual(headings, [...names.map((name) => `Stage: ${name}`), 'No value']);
+  assert.equal(new Set(headings).size, headings.length, 'every choice and no value is a group of its own');
+  for (const heading of headings) {
+    assert.ok(!['Unset', 'Mixed', '__proto__'].includes(heading), heading);
+  }
+  assert.equal(script.NO_CHOICE, 'No value');
 
   // Every number a field holds, near its limits and with its forms: the sort
   // values compare, as the component compares two texts, in exactly the order
@@ -758,10 +778,10 @@ test("a row shows each field's value as words, and sorts and groups by it: a num
   const words = rows.money![0]!;
   assert.deepEqual(words.fields, {
     'f-0123456789abcdef': { words: '1200.5', value: script.numberSortKey('1200.5') },
-    'f-fedcba9876543210': { words: 'Booked', value: 'Booked' },
+    'f-fedcba9876543210': { words: 'Booked', value: 'Stage: Booked' },
     'f-aaaabbbbccccdddd': { words: new Date(2026, 11, 14).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), value: '2026-12-14' },
   });
-  assert.deepEqual(Object.fromEntries(Object.entries(script.gridValues(words)).filter(([key]) => key.startsWith('f-'))), { 'f-0123456789abcdef': script.numberSortKey('1200.5'), 'f-fedcba9876543210': 'Booked', 'f-aaaabbbbccccdddd': '2026-12-14' });
+  assert.deepEqual(Object.fromEntries(Object.entries(script.gridValues(words)).filter(([key]) => key.startsWith('f-'))), { 'f-0123456789abcdef': script.numberSortKey('1200.5'), 'f-fedcba9876543210': 'Stage: Booked', 'f-aaaabbbbccccdddd': '2026-12-14' });
   // A matter with no value shows nothing, and sorts as empty.
   assert.deepEqual(rows.money![1]!.fields!['f-0123456789abcdef'], { words: '', value: '' });
 });

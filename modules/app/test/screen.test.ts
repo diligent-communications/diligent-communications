@@ -665,7 +665,7 @@ test('what the person is typing is kept across a redraw, and the control says wh
   // opens again with it on a redraw, and Cancel lets it go.
   const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
   const editable = source.slice(source.indexOf('function editable('), source.indexOf('async function renderMatter('));
-  assert.ok(editable.includes("field.addEventListener('input', () => keepDraft(view.drafts, key, field.value, version));"));
+  assert.ok(/field\.addEventListener\('input', \(\) => \{\s+keepDraft\(view\.drafts, key, field\.value, version\);/.test(editable));
   assert.ok(editable.includes('const kept = view.drafts.get(key);') && editable.includes('open(kept);'));
   // The one place a draft is dropped outright is Cancel.
   assert.equal(Array.from(source.matchAll(/view\.drafts\.delete\(/g)).length, 1);

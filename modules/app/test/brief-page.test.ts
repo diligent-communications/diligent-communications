@@ -15,6 +15,7 @@ import type { Link } from '../../../contracts/link.ts';
 import type { Matter } from '../../../contracts/matter.ts';
 import type { Answer } from '../../../contracts/operation.ts';
 import { startBriefInstall } from '../../brief/test/helpers/brief-install.ts';
+import { loadMadeUpBrief } from '../../brief/test/helpers/made-up.ts';
 import type { BriefInstall } from '../../brief/test/helpers/brief-install.ts';
 import { connect } from '../../connections/test/helpers/connect.ts';
 import { PRETEND_ACCOUNTS, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
@@ -2071,60 +2072,82 @@ test('signing out closes the views and fields sheets, and lets go of what was ty
   }
 });
 
-test("while a sheet's change is on its way nothing in it can be changed and it cannot be opened again; signing out frees it, and the late answer touches nothing", async () => {
-  const own = await startBriefInstall();
+test("while a sheet's change is on its way nothing in it can be changed and it cannot be opened again; a new sign-in frees it, and the late answer of the session before touches nothing, even while the new session's change is on its way", async () => {
+  // An install of its own, whose password this test knows, so the page can
+  // sign out and sign in again as the person would.
+  const install = await startInstall();
+  const password = madeUp('password');
+  const onScreen = screen(install);
   try {
-    await withPage('#/', { wide: true, grid: keepingGrid(), on: own }, async (page) => {
+    assert.equal((await onScreen.call('password_set', { code: install.setupCode, password })).result, 'set');
+    assert.equal((await onScreen.call('sign_in', { password })).result, 'signed_in');
+    await loadMadeUpBrief(await install.database(), 'diligent');
+    await withPage('#/', { wide: true, grid: keepingGrid(), on: { install, onScreen }, keepCookies: true }, async (page) => {
       const sheet = q(page, '[id="fields-sheet"]');
+      const notice = q(page, '[data-notice-text]');
       await page.until(() => page.document.querySelectorAll('[data-views] .dg-tab').length === 1, 'the strip');
       await q(page, '[data-fields-open]').fire('click');
       const name = q(page, '[data-field-name]');
-      name.value = 'Typed before';
+      name.value = 'Old session field';
       const held = page.hold('field_add');
+      // The press settles only when its change has been dealt with.
       const pressed = buttonIn(sheet, 'Add field').fire('click');
       await held.reached;
-      const busy = (node: PageNode): boolean | undefined => (node as PageNode & { readOnly?: boolean; disabled?: boolean }).readOnly ?? (node as PageNode & { disabled?: boolean }).disabled;
+      const flag = (node: PageNode, which: 'readOnly' | 'disabled'): boolean | undefined => (node as PageNode & { readOnly?: boolean; disabled?: boolean })[which];
       assert.equal(sheet.getAttribute('aria-busy'), 'true');
-      assert.equal(busy(name), true, 'the name cannot be changed');
-      assert.equal((q(page, '[data-field-type]') as PageNode & { disabled?: boolean }).disabled, true, 'nor what it holds');
-      assert.equal((buttonIn(sheet, 'Add field') as PageNode & { disabled?: boolean }).disabled, true);
+      assert.equal(flag(name, 'readOnly'), true, 'the name cannot be changed');
+      assert.equal(flag(q(page, '[data-field-type]'), 'disabled'), true, 'nor what it holds');
+      assert.equal(flag(buttonIn(sheet, 'Add field'), 'disabled'), true);
       // Opening it again draws nothing new: it is the same sheet, as it was sent.
       await q(page, '[data-fields-open]').fire('click');
       assert.equal(q(page, '[data-field-name]'), name);
-      // Signing out frees it, and its answer, which comes after, touches nothing.
-      const form = q(page, 'form[data-operation="sign_out"]');
-      await form.fire('submit');
-      await page.until(() => form.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out answered');
+
+      // The person signs out, and signs in again: a new session.
+      const out = q(page, 'form[data-operation="sign_out"]');
+      await out.fire('submit');
+      await page.until(() => out.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out answered');
       assert.equal(sheet.getAttribute('aria-busy'), 'false');
       assert.equal(sheet.children.length, 0);
+      const signIn = q(page, 'form[data-operation="sign_in"]');
+      signIn.querySelector('[name="password"]')!.value = password;
+      await signIn.fire('submit');
+      await page.until(() => signIn.querySelector('output')!.textContent.includes('signed_in'), 'the new sign-in');
+      // The page was on the Brief all along, so it is opened again by its address.
+      page.go('#/?session=2');
+      await page.until(() => page.document.querySelectorAll('[data-views] .dg-tab').length === 1, 'the Brief of the new session');
+
+      // The new session's change goes on its way and is held.
       await q(page, '[data-fields-open]').fire('click');
-      const fresh = sheet.querySelector('[data-field-name]')!;
+      const fresh = q(page, '[data-field-name]');
       assert.notEqual(fresh, name, 'the sheet is drawn afresh');
-      assert.equal((buttonIn(sheet, 'Add field') as PageNode & { disabled?: boolean }).disabled ?? false, false, 'the new sheet can send');
-      fresh.value = 'Typed after';
-      // A change from the new sheet goes on its way before the old answer comes.
+      fresh.value = 'New session field';
       const second = page.hold('field_add');
       const sending = buttonIn(sheet, 'Add field').fire('click');
       await second.reached;
+
+      // The old answer comes, and everything that follows it is done.
       held.release();
-      // The press settles once its answer has been dealt with.
       await pressed;
-      // The old answer touched nothing: the new sheet is as it was sent, still
-      // on its way, and a second press sends nothing.
-      assert.equal(sheet.popoverOpen, true, 'the late answer did not close the new sheet');
+      // It touched nothing: the new sheet is as it was sent, still on its
+      // way, and a second press sends nothing.
+      assert.equal(sheet.popoverOpen, true, 'the old answer did not close the new sheet');
       assert.equal(sheet.getAttribute('aria-busy'), 'true', 'the new change is still on its way');
-      assert.equal(q(page, '[data-field-name]').value, 'Typed after');
+      assert.equal(q(page, '[data-field-name]').value, 'New session field');
       assert.equal(sheet.querySelector('[data-sheet-said]')!.textContent, '');
-      assert.equal(q(page, '[data-notice-text]').textContent, '');
+      assert.equal(notice.textContent, '');
       const sent = page.sent();
       await buttonIn(sheet, 'Add field').fire('click');
+      assert.equal(page.sent(), sent, 'nothing more was sent');
+
+      // The new change's own answer is the one that closes the sheet.
       second.release();
       await sending;
+      await page.until(() => notice.textContent === 'Added the field "New session field".', 'the new change answered');
+      assert.equal(sheet.popoverOpen, false);
       await page.idle();
-      assert.equal(page.sent(), sent, 'nothing more was sent');
     });
   } finally {
-    await own.close();
+    await install.close();
   }
 });
 
@@ -2171,6 +2194,47 @@ test("a choice saved from an editor whose field changed since it was shown answe
         const now = panel.querySelector('.field-edit [aria-label="Stage"]');
         return now !== null && now !== control && now.value === 'c1' && now.querySelectorAll('option').some((option) => option.textContent === 'Estimate');
       }, 'the choice kept, under its name now');
+      await page.idle();
+    });
+  } finally {
+    await own.close();
+  }
+});
+
+test("a choice keeps the field's version it was chosen against across a redraw, the width change included: the control says the field changed, Save is refused once, and saving again saves the choice", async () => {
+  const own = await startBriefInstall();
+  try {
+    const stage = (await own.atCommandLine.call('field_add', { name: 'Stage', type: 'choice', choices: 'Quote\nBooked' })).field as FieldOnScreen;
+    const id = own.brief.matters.water!;
+    const screenNow = { wide: true, on: own, grid: keepingGrid() };
+    await withPage(`#/matter/${id}`, screenNow, async (page) => {
+      const panel = q(page, '[data-panel-matter]');
+      await page.until(() => panel.getAttribute('data-shows') === id && panel.querySelector('button[aria-label="Edit stage"]') !== null, 'the matter beside the grid');
+      await panel.querySelector('button[aria-label="Edit stage"]')!.fire('click');
+      const control = panel.querySelector('.field-edit [aria-label="Stage"]')!;
+      control.value = 'c1';
+      await control.fire('input');
+      // The choice is renamed at the command line, and then the screen
+      // crosses to a phone, so the matter is drawn again on its own page.
+      assert.equal((await own.atCommandLine.call('field_change', { field: stage.id, version: stage.version, choices: 'Estimate\nBooked' })).result, 'changed');
+      screenNow.wide = false;
+      page.go(`#/matter/${id}?narrow=1`);
+      const box = q(page, '[data-matter]');
+      const stageControl = (): PageNode | null => box.querySelector('.field-edit [aria-label="Stage"]');
+      await page.until(
+        () => box.getAttribute('data-shows') === id && stageControl()?.value === 'c1' && stageControl()!.querySelectorAll('option').some((option) => option.textContent === 'Estimate'),
+        'the choice kept, under its name now, on the phone',
+      );
+      assert.equal(noteOf(box), 'This field changed since you chose. What you chose is kept: check it, then save.');
+      // Save sends the version it was chosen against: refused, and nothing saved.
+      await box.querySelector('.field-edit')!.fire('submit');
+      await page.until(() => q(page, '[data-notice-text]').textContent === 'Someone changed the field "Stage" first. What you chose is kept.', 'the notice');
+      assert.deepEqual((await own.atCommandLine.call('matter_get', { matter: id })).values, {}, 'nothing saved');
+      // Saved again, as the person has now seen it, it is saved.
+      await page.until(() => stageControl()?.value === 'c1' && noteOf(box) === null && box.querySelector('.field-edit button[type="submit"]')?.textContent === 'Save', 'the choice kept, ready to save again');
+      await box.querySelector('.field-edit')!.fire('submit');
+      await page.until(() => box.querySelectorAll('.field-value').some((value) => value.textContent === 'Estimate'), 'the choice saved');
+      assert.deepEqual((await own.atCommandLine.call('matter_get', { matter: id })).values, { [stage.id]: 'c1' });
       await page.idle();
     });
   } finally {
