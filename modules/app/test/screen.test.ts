@@ -421,7 +421,7 @@ test('every request goes through one place, and that one place ends the session 
   // `call`, and through it `change`, every view and control, and Settings'
   // and Mailboxes' forms all send through it.
   assert.ok(source.includes('  return send(operation, sent);\n}'));
-  assert.ok(source.includes('const sending = send(form.dataset.operation, input);'));
+  assert.ok(source.includes('const answer = await send(form.dataset.operation, input);'));
   assert.ok(/async function startConnect\(input, output\) \{\s+const answer = await call\('account_connect_start', input\);/.test(source));
   // It, and nothing else, ends the session on those two answers, and on an
   // answer that begins a new session in place of the old one.

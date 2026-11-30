@@ -350,9 +350,6 @@ function endedAnswer(answer) {
   return answer === SESSION_ENDED;
 }
 
-// What a form's wait gives when its answer has not come in time.
-const LATE = Symbol('late');
-
 // What a request comes back with when the install did not answer as it
 // should. Whether anything changed is not known.
 const NO_ANSWER = Object.freeze({ result: 'unavailable', description: 'The install did not answer.' });
@@ -1377,6 +1374,9 @@ function editable({ label, shown, control, save, empty, key, version, shownAs = 
         return;
       }
       draft.saving = true;
+      const submit = form.querySelector('button[type="submit"]');
+      submit.disabled = true;
+      submit.textContent = 'Saving…';
       void save(field.value, { draft, value: field.value });
     });
     cancel.addEventListener('click', () => {
@@ -1617,7 +1617,7 @@ async function renderMatter(id, params, box, state, token) {
         { class: 'message' },
         el('p', { class: 'message-head' }, el('span', { class: 'message-sender', text: message.sender }), el('time', { datetime: message.sent_at, text: whenName(message.sent_at) })),
         el('blockquote', { text: message.quote }),
-        messageSource(message, matter, box),
+        messageSource(message, matter),
       );
       const move = el('button', { type: 'button', class: 'button button-quiet', text: 'Move to another matter' });
       move.addEventListener('click', () => {
@@ -1680,7 +1680,7 @@ async function renderMatter(id, params, box, state, token) {
 // The answer is used only while the session is the same and the box still
 // shows this matter. An address is opened only when it is Gmail's own address
 // for an original message, as a link the person follows, never a pop-up.
-function messageSource(message, matter, box) {
+function messageSource(message, matter) {
   if (message.reachable === 'gone') {
     return el('p', { class: 'message-source muted', 'data-message-source': message.link, text: SOURCE_WORDS.gone });
   }
@@ -1697,9 +1697,14 @@ function messageSource(message, matter, box) {
     line.append(' ', el('button', { type: 'button', class: 'button button-quiet', text: 'Load the matter again', onclick: () => void rerender() }));
   }
   place.append(button, line);
-  // Draws this message's Source again, as its state now says, wherever the
-  // box shows it now.
-  const redraw = () => box.querySelector(`[data-message-source="${message.link}"]`)?.replaceWith(messageSource(message, matter, box));
+  // Draws this message's Source again, as its state now says, in whichever
+  // box shows the matter now: beside the grid or on its own page, whichever
+  // asked.
+  const redraw = () => {
+    for (const shown of matterBoxes(matter.id)) {
+      shown.querySelector(`[data-message-source="${message.link}"]`)?.replaceWith(messageSource(message, matter));
+    }
+  };
   button.addEventListener('click', async () => {
     // One check of a message at a time: Source waits for the one on its way.
     if (sources.states.get(message.link)?.kind === 'checking') {
@@ -1718,11 +1723,11 @@ function messageSource(message, matter, box) {
     if (answer.result === 'gone') {
       // The source said it no longer has the message, and it is marked so:
       // the matter is drawn again, and the message says so. The notice is
-      // given only while the box still shows this matter once it is drawn.
+      // given only while a box still shows this matter once it is drawn.
       sources.states.delete(message.link);
       const session = drawn.session;
       await rerender();
-      if (session === drawn.session && box.getAttribute('data-shows') === matter.id) {
+      if (session === drawn.session && matterBoxes(matter.id).length > 0) {
         showNotice(SOURCE_WORDS.gone_now);
       }
       return;
@@ -1738,6 +1743,11 @@ function messageSource(message, matter, box) {
     redraw();
   });
   return place;
+}
+
+// The boxes that show this matter now: the one beside the grid, or its own page.
+function matterBoxes(id) {
+  return [document.querySelector('[data-panel-matter]'), document.querySelector('[data-matter]')].filter((one) => one.getAttribute('data-shows') === id);
 }
 
 // What each message's Source has found on the matter the screen shows, by
@@ -2176,32 +2186,28 @@ function show(output, answer) {
   output.replaceChildren(...parts);
 }
 
+// What a form says while it waits for its answer.
+export const WAITING_LINE = 'Waiting for the install to answer. If no answer comes, load the page again.';
+
 // The forms whose answers can begin or end this device's session, and so set
 // or clear its cookie. Only one of them is on its way at a time.
 const SESSION_OPERATIONS = ['sign_in', 'password_set', 'sign_out'];
 
-// How long a form waits for its answer before it can be sent again.
-export const FORM_LIMIT = 8000;
+// The forms waiting for an answer.
+const busy = new Set();
 
-// Which send each busy form is waiting for.
-const busyFor = new Map();
-
-// Marks forms busy, or ready again, for the send `owner`: while busy a form's
-// buttons are off and it is not sent again. A form made ready by one send
-// is not made ready by an older one.
-function setBusy(forms, owner, busy) {
+// Marks forms busy, or ready again: while busy a form's buttons are off and
+// it is not sent again. A form is busy until its request is answered or fails.
+function setBusy(forms, on) {
   for (const form of forms) {
-    if (!busy && busyFor.get(form) !== owner) {
-      continue;
-    }
-    if (busy) {
-      busyFor.set(form, owner);
+    if (on) {
+      busy.add(form);
     } else {
-      busyFor.delete(form);
+      busy.delete(form);
     }
-    form.setAttribute('aria-busy', busy ? 'true' : 'false');
+    form.setAttribute('aria-busy', on ? 'true' : 'false');
     for (const button of form.querySelectorAll('button')) {
-      button.disabled = busy;
+      button.disabled = on;
     }
   }
 }
@@ -2213,7 +2219,7 @@ async function submit(form) {
   const together = SESSION_OPERATIONS.includes(form.dataset.operation)
     ? [...document.querySelectorAll('[data-view="settings"] form')].filter((one) => SESSION_OPERATIONS.includes(one.dataset.operation))
     : [form];
-  if (together.some((one) => busyFor.has(one))) {
+  if (together.some((one) => busy.has(one))) {
     return;
   }
   const fields = Array.from(form.elements)
@@ -2229,22 +2235,10 @@ async function submit(form) {
   // it says, such as a new agent's token, never reaches the screen. One that
   // ends the session has ended it already, so the form's own answer is all
   // that is shown.
-  const owner = {};
-  setBusy(together, owner, true);
-  const sending = send(form.dataset.operation, input);
-  // A form whose answer does not come in time can be sent again: with a
-  // request ID, the same one. Its answer is still shown when it comes.
-  let timer = 0;
-  const late = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(LATE), FORM_LIMIT);
-  });
-  if ((await Promise.race([sending, late])) === LATE) {
-    setBusy(together, owner, false);
-    show(output, { result: 'unavailable', description: 'The install has not answered yet. It can be sent again.' });
-  }
-  const answer = await sending;
-  clearTimeout(timer);
-  setBusy(together, owner, false);
+  setBusy(together, true);
+  output.replaceChildren(el('p', { class: 'muted', text: WAITING_LINE }));
+  const answer = await send(form.dataset.operation, input);
+  setBusy(together, false);
   if (endedAnswer(answer)) {
     return;
   }

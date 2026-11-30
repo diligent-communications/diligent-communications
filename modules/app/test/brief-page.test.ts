@@ -32,7 +32,7 @@ const script = pathToFileURL(path.join(publicFolder, 'app.js'));
 let it: BriefInstall;
 let html: string;
 let limit: number;
-let screenScript: { GRID_START_LIMIT: number; waitWords(since: string, now: Date): string; SOURCE_WORDS: Record<string, string> };
+let screenScript: { GRID_START_LIMIT: number; waitWords(since: string, now: Date): string; SOURCE_WORDS: Record<string, string>; WAITING_LINE: string };
 
 before(async () => {
   it = await startBriefInstall();
@@ -1173,7 +1173,7 @@ for (const [way, act, answered] of [
     async (page: StandInPage): Promise<void> => {
       await q(page, 'form[data-operation="agent_list"]').fire('submit');
     },
-    (page: StandInPage): boolean => q(page, 'form[data-operation="agent_list"] output').children.length > 0,
+    (page: StandInPage): boolean => q(page, 'form[data-operation="agent_list"] output').textContent.includes('not_signed_in'),
   ],
   [
     'a control: Done on a row',
@@ -1422,6 +1422,8 @@ test("a field's save on its way is not sent again: Save waits for it, and what i
       const held = page.hold('matter_edit');
       await control()!.parent!.fire('submit');
       await held.reached;
+      assert.equal(saveButton().hasAttribute('disabled') || (saveButton() as unknown as { disabled?: boolean }).disabled === true, true, 'Save looks busy at once');
+      assert.equal(saveButton().textContent, 'Saving…');
       // The page is drawn again while the save is on its way: Save still waits.
       const drawings = box.replaced;
       page.go(`#/matter/${id}?again=1`);
@@ -1561,7 +1563,68 @@ test("a Source check and a redraw of its matter may finish in either order, besi
   }
 });
 
-test("a form on its way is not sent again until it is answered, so a new agent's token is always shown; and a form that gets no answer in time can be sent again", async () => {
+test("a Source answer shows on the box on screen now, after the screen crosses the wide line either way, whichever finishes first", async () => {
+  const mail = await mailBrief();
+  try {
+    const fence = (await briefNow(mail)).find((one) => one.matter.title === 'Deposit for the Ferrant fence')!;
+    const messages = (await mail.atCommandLine.call('matter_get', { matter: fence.matter.id })).messages as { message: string; link: string }[];
+    for (const startWide of [true, false]) {
+      // The page's width is read from `screen.wide` each time the script asks.
+      const screen = { wide: startWide, on: mail };
+      const way = startWide ? 'wide to phone' : 'phone to wide';
+      await withPage(`#/matter/${fence.matter.id}`, screen, async (page) => {
+        const boxOf = (wide: boolean): PageNode => q(page, wide ? '[data-panel-matter]' : '[data-matter]');
+        await page.until(() => boxOf(startWide).getAttribute('data-shows') === fence.matter.id, 'the matter');
+        let again = 0;
+        const cross = (): void => {
+          screen.wide = !screen.wide;
+          again += 1;
+          page.go(`#/matter/${fence.matter.id}?again=${again}`);
+        };
+
+        // The other box finishes drawing first, the answer last.
+        {
+          const { link } = messages[0]!;
+          const asked = page.hold('source_open');
+          const pressed = boxOf(screen.wide).querySelector(`[data-message-source="${link}"] button`)!.fire('click');
+          await asked.reached;
+          cross();
+          const now = boxOf(screen.wide);
+          await page.until(() => now.getAttribute('data-shows') === fence.matter.id, 'the matter in the other box');
+          asked.release();
+          await pressed;
+          await page.idle();
+          assert.equal(now.querySelector(`[data-message-source="${link}"] a`)?.textContent, 'Open in Gmail', `${way}: answer last`);
+        }
+
+        // The answer first, while the other box is still on its way, which finishes last.
+        {
+          const { link } = messages[1]!;
+          const asked = page.hold('source_open');
+          const pressed = boxOf(screen.wide).querySelector(`[data-message-source="${link}"] button`)!.fire('click');
+          await asked.reached;
+          const redraw = page.hold('matter_get');
+          cross();
+          await redraw.reached;
+          asked.release();
+          await pressed;
+          redraw.release();
+          const now = boxOf(screen.wide);
+          await page.until(() => now.getAttribute('data-shows') === fence.matter.id, 'the matter in the other box');
+          await page.idle();
+          assert.equal(now.querySelector(`[data-message-source="${link}"] a`)?.textContent, 'Open in Gmail', `${way}: redraw last`);
+        }
+      });
+    }
+  } finally {
+    await mail.close();
+  }
+});
+
+// A wait longer than the 8 seconds after which a form could once be sent again.
+const PAST_ANY_LIMIT = 9_000;
+
+test("a form on its way is not sent again until it is answered, however long that takes, so a new agent's token is always shown; and a request that fails frees the form", async () => {
   const own = await startBriefInstall();
   try {
     await withPage('#/settings', { wide: true, on: own }, async (page) => {
@@ -1572,6 +1635,10 @@ test("a form on its way is not sent again until it is answered, so a new agent's
       await agent.fire('submit');
       await made.reached;
       assert.equal(agent.getAttribute('aria-busy'), 'true', 'the form waits for its answer');
+      assert.equal(agent.querySelector('output')!.textContent, screenScript.WAITING_LINE, 'it says so, and that the page can be loaded again');
+      // Long after, it is still waiting, and a second send sends nothing.
+      await new Promise((resolve) => setTimeout(resolve, PAST_ANY_LIMIT));
+      assert.equal(agent.getAttribute('aria-busy'), 'true', 'still waiting');
       const sent = page.sent();
       await agent.fire('submit');
       assert.equal(page.sent(), sent, 'a form on its way is not sent again');
@@ -1580,23 +1647,33 @@ test("a form on its way is not sent again until it is answered, so a new agent's
       assert.equal(agent.getAttribute('aria-busy'), 'false');
       assert.ok((JSON.parse(agent.querySelector('output pre')!.textContent) as { token: string }).token.length > 10, 'the token is shown');
 
-      // An answer that does not come in time: the form can be sent again,
-      // and the answer is still shown when it comes.
-      const list = q(page, 'form[data-operation="activity_list"]');
-      const slow = page.hold('activity_list', 120_000);
-      const started = Date.now();
-      await list.fire('submit');
-      await slow.reached;
-      assert.equal(list.getAttribute('aria-busy'), 'true');
-      await page.until(() => list.getAttribute('aria-busy') === 'false', 'the form ready again after its time limit');
-      const limit = (screenScript as unknown as { FORM_LIMIT: number }).FORM_LIMIT;
-      assert.equal(limit, 8000, 'a form waits 8 seconds');
-      assert.ok(Date.now() - started >= limit - 50, 'it waited for its time limit');
-      assert.ok(list.querySelector('output')!.textContent.includes('has not answered yet'));
-      slow.release();
-      await page.until(() => list.querySelector('output')!.textContent.includes('listed'), 'the late answer shown');
       await page.idle();
     });
+
+    // A request that fails frees the form, with a plain line: the install
+    // goes away while the form is on its way.
+    const gone = await startBriefInstall();
+    let closed = false;
+    try {
+      await withPage('#/settings', { wide: true, on: gone }, async (page) => {
+        const list = q(page, 'form[data-operation="activity_list"]');
+        const held = page.hold('activity_list');
+        await list.fire('submit');
+        await held.reached;
+        assert.equal(list.getAttribute('aria-busy'), 'true');
+        held.release();
+        await page.until(() => list.getAttribute('aria-busy') === 'false', 'the form free again');
+        await gone.close();
+        closed = true;
+        await list.fire('submit');
+        await page.until(() => list.querySelector('output')!.textContent.includes('The install did not answer.'), 'the plain line for a request that failed');
+        assert.equal(list.getAttribute('aria-busy'), 'false', 'a request that fails frees the form');
+      });
+    } finally {
+      if (!closed) {
+        await gone.close();
+      }
+    }
 
     // A save refused as changed, answered after another matter is selected,
     // gives no notice over it.
@@ -1637,6 +1714,9 @@ test('only one form that can change the session is on its way at a time, so a si
           assert.equal(form.getAttribute('aria-busy'), 'true', `${form.getAttribute('data-operation')} waits`);
         }
       }
+      // Long after, the sign-in is still on its way, and the sign-out is not sent.
+      await new Promise((resolve) => setTimeout(resolve, PAST_ANY_LIMIT));
+      assert.equal(signOut.getAttribute('aria-busy'), 'true', 'the sign-out still waits');
       const sent = page.sent();
       await signOut.fire('submit');
       assert.equal(page.sent(), sent, 'the sign-out is not sent while the sign-in is on its way');
