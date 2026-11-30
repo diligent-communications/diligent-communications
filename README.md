@@ -21,9 +21,8 @@ Diligent is an app that gathers what needs a person from their mail, texts and c
 
 ## Next
 
-1. Saved views and the person's own fields on the Brief's grid.
-2. Hardening how mail is noticed.
-3. The first-run walk, then a trial.
+1. Hardening how mail is noticed.
+2. The first-run walk, then a trial.
 
 The later pieces, in order, are in the [target map](map/target.md#which-piece-first-touches-each-part), and so is the [outside rule](map/target.md#one-outside-rule) that applies before others use Diligent with their mail.
 

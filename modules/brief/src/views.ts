@@ -38,11 +38,6 @@ function fieldOf(row: FieldRow): Field {
   return { id: row.id, version: row.version, name: row.name, type: row.type, choices: JSON.parse(row.choices) as FieldChoice[], archived: row.archived === 1 };
 }
 
-// The person's fields that are not removed, oldest first.
-export async function liveFields(store: Store): Promise<Field[]> {
-  return (await store.rows<FieldRow>(`SELECT ${FIELD_ROW} FROM brief_fields WHERE archived = 0 ORDER BY made_at, id`)).map(fieldOf);
-}
-
 // The values the matters hold in the fields that are not removed, by matter
 // and then by field, in one read with the matters' IDs as one value. A matter
 // with no value has no entry. A value of a removed field is kept and not shown.
@@ -56,6 +51,29 @@ export async function liveValuesOf(store: Store, matters: readonly string[]): Pr
     (values[row.matter] ??= {})[row.field] = row.value;
   }
   return values;
+}
+
+// The fields in use and the values the matters named hold in them, as two
+// columns a read of the Brief or of a matter already makes adds to what it
+// selects, so they cost no read of their own: `fields` and `field_values`,
+// each JSON. `ids` is the SQL parameter that holds the matters' IDs as one
+// JSON value.
+export function fieldsAndValuesColumns(ids: string): string {
+  return [
+    `(SELECT json_group_array(json_object('id', id, 'version', version, 'name', name, 'type', type, 'choices', json(choices), 'archived', archived)) FROM (SELECT ${FIELD_ROW} FROM brief_fields WHERE archived = 0 ORDER BY made_at, id)) AS fields`,
+    `(SELECT json_group_array(json_array(matter, field, value)) FROM (SELECT matter, field, value FROM brief_field_values WHERE matter IN (SELECT value FROM json_each(${ids})) AND field IN (SELECT id FROM brief_fields WHERE archived = 0) ORDER BY matter, field)) AS field_values`,
+  ].join(', ');
+}
+
+// What those two columns hold: the fields, and the values by matter and then
+// by field. A matter with none has no entry.
+export function fieldsAndValuesOf(row: { fields: string; field_values: string }): { fields: Field[]; values: Record<string, Record<string, string>> } {
+  const fields = (JSON.parse(row.fields) as (Omit<Field, 'archived'> & { archived: number })[]).map((field) => ({ ...field, archived: field.archived === 1 }));
+  const values: Record<string, Record<string, string>> = {};
+  for (const [matter, field, value] of JSON.parse(row.field_values) as [string, string, string][]) {
+    (values[matter] ??= {})[field] = value;
+  }
+  return { fields, values };
 }
 
 // The lines of a list of choices, one choice to a line, checked: at most 20,
@@ -165,24 +183,37 @@ async function checkLayout(store: Store, text: string): Promise<Checked> {
     parsed.columns.every((column) => (VIEW_COLUMNS as readonly string[]).includes(column.key) || field(column.key)) &&
     parsed.sort.every((one) => (VIEW_SORTS as readonly string[]).includes(one.key) || field(one.key)) &&
     (parsed.group === '' || (VIEW_GROUPS as readonly string[]).includes(parsed.group) || (field(parsed.group) && fields.get(parsed.group.slice(2)) === 'choice'));
-  const kept = JSON.stringify(parsed);
+  // Kept, and compared, in one form: its members in one order, whatever order
+  // they were sent in, so two layouts that mean the same are the same text.
+  const layout: ViewLayout = {
+    columns: parsed.columns.map((column) => ({
+      key: column.key,
+      ...(column.width === undefined ? {} : { width: column.width }),
+      ...(column.hidden === true ? { hidden: true as const } : {}),
+      ...(column.pin === undefined ? {} : { pin: column.pin }),
+    })),
+    sort: parsed.sort.map((one) => ({ key: one.key, dir: one.dir })),
+    group: parsed.group,
+  };
+  const kept = JSON.stringify(layout);
   if (!ok || kept.length > VIEW_LIMITS.layout) {
     return { problem: rule };
   }
   // No operation deletes a field. The guard makes that a rule of this landing
   // rather than a fact about the others.
   const guards = named.length === 0 ? [] : [stillTrue('SELECT 1 WHERE (SELECT COUNT(*) FROM brief_fields WHERE id IN (SELECT value FROM json_each(?))) = ?', [JSON.stringify(named), named.length])];
-  return { layout: parsed, text: kept, guards };
+  return { layout, text: kept, guards };
 }
 
 // ---------------------------------------------------------------------------
 // The work.
 
-// `matterAt` reads a matter by its ID, as brief keeps it, and `stillAt` makes
+// `matterAt` reads a matter by its ID, as brief keeps it, with its values, and `stillAt` makes
 // the guard that it is still at the version read. `historyWrite` makes one of
 // its history lines. They are brief's own, handed in from brief.ts.
 export type MatterRows = {
-  matterAt(id: string): Promise<Matter | undefined>;
+  // The matter with its values in the fields in use, read together.
+  matterAt(id: string): Promise<{ matter: Matter; values: Record<string, string> } | undefined>;
   stillAt(matter: Matter): Write;
   historyWrite(matter: string, line: HistoryLine): Write;
 };
@@ -381,14 +412,17 @@ export function viewsWork(store: Store, matters: MatterRows): Readonly<Record<st
     },
 
     async matter_field_set({ caller, input, now }) {
-      const matter = await matters.matterAt(String(input.matter));
-      if (matter === undefined) {
+      // The matter and its values come from one read, and every answer that
+      // gives them back lands only while the matter is still at that version,
+      // so what it says is true when it is given.
+      const found = await matters.matterAt(String(input.matter));
+      if (found === undefined) {
         return { answer: { result: 'unknown_matter', description: 'No matter has that ID.' } };
       }
+      const { matter, values } = found;
       const on = `matter:${matter.id}`;
-      const values = (await liveValuesOf(store, [matter.id]))[matter.id] ?? {};
       if (input.version !== matter.version) {
-        return { on, answer: { result: 'changed_since', description: `Someone changed this first. The matter is now at version ${matter.version}.`, matter, values } };
+        return { on, answer: { result: 'changed_since', description: `Someone changed this first. The matter is now at version ${matter.version}.`, matter, values }, writes: [matters.stillAt(matter)] };
       }
       const field = await fieldById(String(input.field));
       if (field === undefined) {
@@ -398,7 +432,11 @@ export function viewsWork(store: Store, matters: MatterRows): Readonly<Record<st
       // removed since, it answers as changed, so a choice is never saved
       // under a name the person did not see.
       if (field.version !== input.field_version) {
-        return { on, answer: { result: 'changed_since', description: `Someone changed the field "${field.name}" first. It is now at version ${field.version}.`, matter, values, field } };
+        return {
+          on,
+          answer: { result: 'changed_since', description: `Someone changed the field "${field.name}" first. It is now at version ${field.version}.`, matter, values, field },
+          writes: [matters.stillAt(matter), stillTrue('SELECT 1 FROM brief_fields WHERE id = ? AND version = ?', [field.id, field.version])],
+        };
       }
       if (field.archived) {
         return invalid('That field was removed. Bring it back before setting it.', on);
@@ -408,7 +446,12 @@ export function viewsWork(store: Store, matters: MatterRows): Readonly<Record<st
         return invalid(VALUE_RULES[field.type], on);
       }
       if ((values[field.id] ?? '') === value) {
-        return { on, answer: { result: 'already_so', description: `The field "${field.name}" already holds that.`, matter, values } };
+        return {
+          on,
+          answer: { result: 'already_so', description: `The field "${field.name}" already holds that.`, matter, values },
+          // Already so only while the matter and the field are as read.
+          writes: [matters.stillAt(matter), stillTrue('SELECT 1 FROM brief_fields WHERE id = ? AND version = ?', [field.id, field.version])],
+        };
       }
       const after: Matter = { ...matter, version: matter.version + 1 };
       const afterValues = { ...values };

@@ -36,13 +36,13 @@
           <div class="freshness" data-freshness role="status" aria-label="How fresh the Brief is"></div>
           <p class="state-line" data-brief-state role="status" hidden></p>
           <button type="button" class="button" data-retry hidden>Try again</button>
+          <!-- The saved views, then the controls for views and for the person's own fields. Shown with any Brief, an empty one too. -->
+          <div class="views-bar" data-views-bar hidden>
+            <div class="view-strip dg-tabs" data-views role="group" aria-label="Saved views"></div>
+            <button type="button" class="button button-quiet" data-views-open aria-haspopup="dialog" hidden>Save view</button>
+            <button type="button" class="button button-quiet" data-fields-open aria-haspopup="dialog">Add field</button>
+          </div>
           <div class="brief-tools" data-brief-tools hidden>
-            <!-- The saved views, then the controls for views and for the person's own fields. -->
-            <div class="views-bar">
-              <div class="view-strip dg-tabs" data-views role="group" aria-label="Saved views"></div>
-              <button type="button" class="button button-quiet" data-views-open aria-haspopup="dialog" hidden>Save view</button>
-              <button type="button" class="button button-quiet" data-fields-open aria-haspopup="dialog">Add field</button>
-            </div>
             <label class="filter">
               <span class="filter-label">Filter these matters</span>
               <input type="search" data-filter maxlength="200" autocomplete="off" spellcheck="false">
@@ -507,9 +507,9 @@
       <button type="button" class="sheet-item sheet-cancel" data-more="cancel">Cancel</button>
     </div>
 
-    <!-- Saving the layout as a view, and the person's own fields. The script draws each as it opens. -->
-    <div id="views-sheet" class="sheet sheet-form" popover aria-label="Save this layout as a view"></div>
-    <div id="fields-sheet" class="sheet sheet-form" popover aria-label="Your fields"></div>
+    <!-- Saving the layout as a view, and the person's own fields. The script draws each as it opens. They close only by Close, which is off while a change is on its way. -->
+    <div id="views-sheet" class="sheet sheet-form" popover="manual" aria-label="Save this layout as a view"></div>
+    <div id="fields-sheet" class="sheet sheet-form" popover="manual" aria-label="Your fields"></div>
 
     <div class="notice" data-notice role="status" aria-live="polite" hidden>
       <span data-notice-text></span>

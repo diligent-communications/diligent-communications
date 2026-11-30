@@ -1216,7 +1216,7 @@ main > section:not(.brief) {
    Add field beside them, on a row of their own above the filter. */
 .views-bar {
   display: flex;
-  flex: 1 1 100%;
+  margin: var(--base-size-12) 0 0;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--base-size-8);

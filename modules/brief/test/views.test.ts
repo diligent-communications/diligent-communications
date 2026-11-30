@@ -46,6 +46,9 @@ test('a view is saved, listed, and changed only on the version shown; one given 
   assert.deepEqual((await listed()).find((one) => one.id === view.id), view);
 
   assert.equal((await save({ view: view.id, version: 1, name: 'Longest waiting' })).result, 'already_so');
+  // The same layout with its members in another order is the same layout.
+  const reordered = `{"group":"lane","sort":[{"dir":"asc","key":"wait"}],"columns":[{"pin":"left","width":260,"key":"matter"},{"width":80,"key":"wait"},{"hidden":true,"key":"lane"}]}`;
+  assert.equal((await save({ view: view.id, version: 1, name: 'Longest waiting', layout: reordered })).result, 'already_so');
   const regrouped = { ...layout, group: 'owes' };
   const changed = await save({ view: view.id, version: 1, name: 'Longest waiting', layout: regrouped });
   assert.equal(changed.result, 'saved');

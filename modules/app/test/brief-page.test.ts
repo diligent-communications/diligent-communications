@@ -2230,8 +2230,9 @@ test("a choice keeps the field's version it was chosen against across a redraw, 
       await box.querySelector('.field-edit')!.fire('submit');
       await page.until(() => q(page, '[data-notice-text]').textContent === 'Someone changed the field "Stage" first. What you chose is kept.', 'the notice');
       assert.deepEqual((await own.atCommandLine.call('matter_get', { matter: id })).values, {}, 'nothing saved');
-      // Saved again, as the person has now seen it, it is saved.
-      await page.until(() => stageControl()?.value === 'c1' && noteOf(box) === null && box.querySelector('.field-edit button[type="submit"]')?.textContent === 'Save', 'the choice kept, ready to save again');
+      // The conflict is the draft's own: drawn again, the control says so.
+      // Saved from it, as the person has now seen it, it is saved.
+      await page.until(() => stageControl()?.value === 'c1' && noteOf(box) === CONFLICT_NOTE && box.querySelector('.field-edit button[type="submit"]')?.textContent === 'Save', 'the choice kept, with the conflict said');
       await box.querySelector('.field-edit')!.fire('submit');
       await page.until(() => box.querySelectorAll('.field-value').some((value) => value.textContent === 'Estimate'), 'the choice saved');
       assert.deepEqual((await own.atCommandLine.call('matter_get', { matter: id })).values, { [stage.id]: 'c1' });
@@ -2260,5 +2261,112 @@ test("Settings' form clears a value of a field on a matter, sending it empty", a
     assert.deepEqual((await own.atCommandLine.call('matter_get', { matter: id })).values, {});
   } finally {
     await own.close();
+  }
+});
+
+const CONFLICT_NOTE = 'Someone changed this field first. What you chose is kept: check it, then save to keep it.';
+
+test("a conflict a save finds is kept with the choice, so it is said after the screen crosses the wide line while Save is on its way, and the choice is saved only when saved again", async () => {
+  const own = await startBriefInstall();
+  try {
+    const stage = (await own.atCommandLine.call('field_add', { name: 'Stage', type: 'choice', choices: 'Quote\nBooked' })).field as FieldOnScreen;
+    const id = own.brief.matters.water!;
+    const screenNow = { wide: true, on: own, grid: keepingGrid() };
+    await withPage(`#/matter/${id}`, screenNow, async (page) => {
+      const panel = q(page, '[data-panel-matter]');
+      await page.until(() => panel.getAttribute('data-shows') === id && panel.querySelector('button[aria-label="Edit stage"]') !== null, 'the matter beside the grid');
+      await panel.querySelector('button[aria-label="Edit stage"]')!.fire('click');
+      const control = panel.querySelector('.field-edit [aria-label="Stage"]')!;
+      control.value = 'c1';
+      await control.fire('input');
+      assert.equal((await own.atCommandLine.call('field_change', { field: stage.id, version: stage.version, choices: 'Estimate\nBooked' })).result, 'changed');
+      // Save goes, and while it is on its way the screen crosses to a phone.
+      const held = page.hold('matter_field_set');
+      await panel.querySelector('.field-edit')!.fire('submit');
+      await held.reached;
+      screenNow.wide = false;
+      page.go(`#/matter/${id}?narrow=1`);
+      const box = q(page, '[data-matter]');
+      await page.until(() => box.getAttribute('data-shows') === id, 'the matter on its own page');
+      held.release();
+      const stageControl = (): PageNode | null => box.querySelector('.field-edit [aria-label="Stage"]');
+      await page.until(() => stageControl()?.value === 'c1' && noteOf(box) === CONFLICT_NOTE && box.querySelector('.field-edit button[type="submit"]')?.textContent === 'Save', 'the conflict said on the phone');
+      assert.deepEqual((await own.atCommandLine.call('matter_get', { matter: id })).values, {}, 'nothing saved');
+      await box.querySelector('.field-edit')!.fire('submit');
+      await page.until(() => box.querySelectorAll('.field-value').some((value) => value.textContent === 'Estimate'), 'the choice saved once confirmed');
+      assert.deepEqual((await own.atCommandLine.call('matter_get', { matter: id })).values, { [stage.id]: 'c1' });
+      await page.idle();
+    });
+  } finally {
+    await own.close();
+  }
+});
+
+test("a sheet whose change is on its way cannot be closed, and a refusal is said in it with what was typed; on a phone a refused view is said in a notice", async () => {
+  const own = await startBriefInstall();
+  try {
+    assert.equal((await own.atCommandLine.call('field_add', { name: 'Budget', type: 'number' })).result, 'added');
+    assert.equal((await own.atCommandLine.call('view_save', { name: 'Mine', layout: JSON.stringify({ columns: [], sort: [], group: '' }) })).result, 'saved');
+    const screenNow = { wide: true, on: own, grid: keepingGrid(), window: { localStorage: recordingStorage().storage } };
+    await withPage('#/', screenNow, async (page) => {
+      const fields = q(page, '[id="fields-sheet"]');
+      const views = q(page, '[id="views-sheet"]');
+      await page.until(() => tabsOf(page).length === 2, 'the strip');
+      // Neither closes by a tap elsewhere or Escape: only by its own Close.
+      assert.equal(fields.getAttribute('popover'), 'manual');
+      assert.equal(views.getAttribute('popover'), 'manual');
+      await q(page, '[data-fields-open]').fire('click');
+      q(page, '[data-field-name]').value = 'budget';
+      const held = page.hold('field_add');
+      const pressed = buttonIn(fields, 'Add field').fire('click');
+      await held.reached;
+      const close = buttonIn(fields, 'Close');
+      assert.equal((close as PageNode & { disabled?: boolean }).disabled, true, 'Close is off while the change is on its way');
+      held.release();
+      await pressed;
+      assert.equal(fields.popoverOpen, true);
+      assert.ok(fields.querySelector('[data-sheet-said]')!.textContent.includes('already called'), 'the refusal is said in the sheet');
+      assert.equal(q(page, '[data-field-name]').value, 'budget', 'what was typed is kept');
+      assert.equal((close as PageNode & { disabled?: boolean }).disabled, false);
+      await close.fire('click');
+      assert.equal(fields.popoverOpen, false);
+
+      // A view refused after the screen went narrow on its way: said in a notice.
+      await q(page, '[data-views-open]').fire('click');
+      q(page, '[data-view-name]').value = 'MINE';
+      const viewHeld = page.hold('view_save');
+      const saving = buttonIn(views, 'Save as a new view').fire('click');
+      await viewHeld.reached;
+      screenNow.wide = false;
+      page.go('#/?narrow=1');
+      await page.until(() => q(page, '[data-views-open]').hidden, 'the phone\'s strip');
+      assert.equal(views.popoverOpen, true, 'a sheet whose change is on its way stays open');
+      viewHeld.release();
+      await saving;
+      assert.equal(views.popoverOpen, false);
+      assert.ok(q(page, '[data-notice-text]').textContent.includes('already called'), 'the refusal is said in a notice');
+      await page.idle();
+    });
+  } finally {
+    await own.close();
+  }
+});
+
+test('an empty Brief still offers Add field', async () => {
+  const install = await startInstall();
+  const onScreen = screen(install);
+  try {
+    const password = madeUp('password');
+    assert.equal((await onScreen.call('password_set', { code: install.setupCode, password })).result, 'set');
+    assert.equal((await onScreen.call('sign_in', { password })).result, 'signed_in');
+    await withPage('#/', { wide: true, grid: keepingGrid(), on: { install, onScreen } }, async (page) => {
+      await page.until(() => q(page, '[data-brief-state]').textContent === 'Nothing needs you right now.', 'the empty Brief');
+      await page.until(() => !q(page, '[data-views-bar]').hidden, 'the bar of views and fields');
+      assert.equal(q(page, '[data-fields-open]').hidden, false);
+      await q(page, '[data-fields-open]').fire('click');
+      assert.equal(q(page, '[id="fields-sheet"]').popoverOpen, true);
+    });
+  } finally {
+    await install.close();
   }
 });

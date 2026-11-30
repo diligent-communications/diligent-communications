@@ -5,6 +5,7 @@ import { isUtcTime } from '../../../contracts/record-fields.ts';
 import { whoOf } from '../../../contracts/who.ts';
 import type { Who } from '../../../contracts/who.ts';
 import type { BriefLine, BriefLinePerson } from '../../../contracts/brief-line.ts';
+import type { Field } from '../../../contracts/field.ts';
 import type { Link } from '../../../contracts/link.ts';
 import { linkById, linkHistory, linksInForceOf, linksOfMatter, moveWrites, newLinkId } from '../../links/src/links.ts';
 import { peopleByIds } from '../../people/src/people.ts';
@@ -13,7 +14,7 @@ import { reachableOf } from '../../sources/src/sources.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 import { SEARCH_LIMIT } from './operations.ts';
-import { liveFields, liveValuesOf, viewsWork } from './views.ts';
+import { fieldsAndValuesColumns, fieldsAndValuesOf, viewsWork } from './views.ts';
 
 // The matters and their dated history. A matter's row is never deleted, and
 // its ID is never used again. The limits of the text fields are also rules of
@@ -154,6 +155,23 @@ export function newMatterWrites(matter: Matter, who: Who, at: Date): Write[] {
   ];
 }
 
+// A matter with the fields in use and its values in them, in one read, so
+// what it says of the values is true of the matter at the version it gives.
+async function matterAndValues(store: Store, id: string): Promise<{ matter: Matter; fields: Field[]; values: Record<string, string> } | undefined> {
+  const [row] = await store.rows<MatterRow & { fields: string; field_values: string }>(
+    `SELECT ${COLUMNS}, ${fieldsAndValuesColumns('?2')} FROM brief_matters WHERE id = ?1`,
+    id,
+    JSON.stringify([id]),
+  );
+  if (row === undefined) {
+    return undefined;
+  }
+  const { fields: fieldsJson, field_values: valuesJson, ...matterRow } = row;
+  const matter = matterOf(matterRow);
+  const { fields, values } = fieldsAndValuesOf({ fields: fieldsJson, field_values: valuesJson });
+  return { matter, fields, values: values[matter.id] ?? {} };
+}
+
 async function matterById(store: Store, id: string): Promise<Matter | undefined> {
   const [row] = await store.rows<MatterRow>(`SELECT ${COLUMNS} FROM brief_matters WHERE id = ?`, id);
   return row === undefined ? undefined : matterOf(row);
@@ -242,7 +260,7 @@ async function briefLines(store: Store, shown: readonly { id: string; since: str
 
 export function briefWork(store: Store): Readonly<Record<string, Work>> {
   return {
-    ...viewsWork(store, { matterAt: (id) => matterById(store, id), stillAt, historyWrite }),
+    ...viewsWork(store, { matterAt: async (id) => matterAndValues(store, id), stillAt, historyWrite }),
     async brief_list({ input, now }) {
       const show = input.show === 'waiting' ? 'waiting' : 'brief';
       const lane = typeof input.lane === 'string' ? input.lane : null;
@@ -260,9 +278,13 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
         `SELECT ${COLUMNS}, ${SINCE} AS since FROM brief_matters WHERE ${which}${inLane} ORDER BY ${BRIEF_ORDER}`,
         ...laneValues,
       );
-      const [counts] = await store.rows<{ brief: number; waiting: number }>(
-        `SELECT COALESCE(SUM(${onBrief}), 0) AS brief, COALESCE(SUM(state = 'waiting'), 0) AS waiting FROM brief_matters WHERE 1 = 1${inLane}`,
-        ...laneValues,
+      // The counts, and beside them the person's fields and the values the
+      // matters shown hold in them, in the same read.
+      const [counts] = await store.rows<{ brief: number; waiting: number; fields: string; field_values: string }>(
+        `SELECT COALESCE(SUM(${onBrief}), 0) AS brief, COALESCE(SUM(state = 'waiting'), 0) AS waiting, ${fieldsAndValuesColumns('?3')} FROM brief_matters WHERE 1 = 1${inLane}`,
+        when,
+        lane,
+        JSON.stringify(shown.map((row) => row.id)),
       );
       const lanes = await store.rows<{ lane: string }>(
         `SELECT DISTINCT lane FROM brief_matters WHERE ${onBrief} OR state = 'waiting' ORDER BY lane`,
@@ -272,8 +294,7 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
       const lines = await briefLines(store, shown);
       // The person's fields, and the values the matters shown hold in them:
       // no read of values when there is no matter or no field to ask about.
-      const fields = await liveFields(store);
-      const values = matters.length === 0 || fields.length === 0 ? {} : await liveValuesOf(store, matters.map((matter) => matter.id));
+      const { fields, values } = fieldsAndValuesOf(counts!);
       const groups = MATTER_KINDS.map((kind) => {
         const inGroup = matters.filter((matter) => matter.kind === kind);
         return { kind, count: inGroup.length, matters: inGroup };
@@ -296,10 +317,12 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
     },
 
     async matter_get({ input }) {
-      const matter = await matterById(store, String(input.matter));
-      if (matter === undefined) {
+      // The matter, and its values in the person's fields in use, in one read.
+      const found = await matterAndValues(store, String(input.matter));
+      if (found === undefined) {
         return unknownMatter();
       }
+      const { matter, fields, values } = found;
       const links = await linksOfMatter(store, matter.id);
       const own = await store.rows<HistoryLine>('SELECT at, who, what FROM brief_history WHERE matter = ? ORDER BY id', matter.id);
       // Oldest first, with the matter's own line before a link's at the same
@@ -316,8 +339,6 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
       const people = links
         .filter((link) => link.kind === 'person' && link.state !== 'removed')
         .map(({ id, person, state }) => ({ link: id, person, state }));
-      const fields = await liveFields(store);
-      const values = fields.length === 0 ? {} : ((await liveValuesOf(store, [matter.id]))[matter.id] ?? {});
       return {
         answer: { result: 'matter', description: `The matter "${matter.title}".`, matter, messages, people, history, fields, values },
       };

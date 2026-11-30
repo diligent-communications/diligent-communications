@@ -166,20 +166,20 @@ test("the Brief's lines take at most three reads however many people and message
     queries = 0;
     return (await work.brief_list!({ caller: { kind: 'you', session: 'ab12' }, input, now: new Date() })).answer;
   };
-  // An empty Brief: its own four reads, the matters, their counts, the lanes
-  // and the person's fields, and none for lines, as there are no matters to
-  // ask about. This install has no field, so no values are read either.
+  // An empty Brief: its own three reads, the matters, their counts with the
+  // person's fields and values, and the lanes, and none for lines, as there
+  // are no matters to ask about.
   assert.deepEqual((await reads({ lane: 'no-such-lane' })).lines, {});
-  assert.equal(queries, 4, 'an empty Brief reads nothing for its lines');
+  assert.equal(queries, 3, 'an empty Brief reads nothing for its lines');
   // Matters with messages and no people: the links and where the messages
   // came from, and no read of people.
   const home = await reads({ lane: 'home' });
   assert.ok(Object.values(home.lines as Record<string, BriefLine>).every((line) => line.person === null));
-  assert.equal(queries, 6, 'no people, no read of people');
-  // The Brief's own four reads, and three for the lines.
+  assert.equal(queries, 5, 'no people, no read of people');
+  // The Brief's own three reads, and three for the lines.
   await reads();
   const before = queries;
-  assert.equal(before, 7, 'four reads of the Brief and three of its lines');
+  assert.equal(before, 6, 'three reads of the Brief and three of its lines');
 
   // Sixty people on one matter, beside a message sources knows.
   const matter = it.brief.matters.lumber!;

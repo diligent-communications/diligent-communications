@@ -321,3 +321,25 @@ test('a value set on a matter or a field another change moved on answers as thin
   assert.deepEqual(await setup.store.rows('SELECT value FROM brief_field_values WHERE matter = ?', target), []);
   assert.equal(await at(), version);
 });
+
+test('a value already so is already so only while the matter is as read: another value landing first makes the answer the matter as it is now', async () => {
+  const setup = await setUp();
+  const target = setup.brief.matters.water!;
+  const field = (await setup.door.run(you, 'field_add', { request_id: id(), name: 'Budget', type: 'number' })).answer.field as { id: string; version: number };
+  const at = async () => (await matter(setup, target)).matter.version;
+  let version = await at();
+  assert.equal((await setup.door.run(you, 'matter_field_set', { request_id: id(), matter: target, version, field: field.id, field_version: field.version, value: '10' })).answer.result, 'changed');
+  version = await at();
+  // Asked for what it holds, the answer is held just before it lands while
+  // another value lands.
+  const held = setup.hold();
+  const same = setup.held.run(you, 'matter_field_set', { request_id: id(), matter: target, version, field: field.id, field_version: field.version, value: '10' });
+  await held.reached;
+  assert.equal((await setup.door.run(you, 'matter_field_set', { request_id: id(), matter: target, version, field: field.id, field_version: field.version, value: '20' })).answer.result, 'changed');
+  held.release();
+  const answer = (await same).answer as unknown as { result: string; matter: { version: number }; values: Record<string, string> };
+  // Not "already so" of a matter that has moved on: the matter and its values as they are now.
+  assert.equal(answer.result, 'changed_since');
+  assert.equal(answer.matter.version, version + 1);
+  assert.deepEqual(answer.values, { [field.id]: '20' });
+});

@@ -430,10 +430,20 @@ export function settleDraft(drafts, key, sent, result, version) {
 // What was chosen is kept for the person to look at again, and Save sends the
 // field's version it was chosen against, so it is refused once and saved only
 // when the person saves it again or chooses again.
+//
+// A save the install refused because the field changed keeps that on the
+// draft, as `conflict`, the field's version the answer gave. Every draw of the
+// matter, beside the grid or on its own page, says so until the person saves
+// the choice from a control showing the field at that version, which
+// confirms it, or chooses again.
 export function fieldNote(draft, fieldVersion) {
-  return draft !== undefined && draft.fieldVersion !== undefined && fieldVersion !== undefined && draft.fieldVersion !== fieldVersion
-    ? 'This field changed since you chose. What you chose is kept: check it, then save.'
-    : null;
+  if (draft === undefined || fieldVersion === undefined) {
+    return null;
+  }
+  if (draft.conflict !== undefined) {
+    return 'Someone changed this field first. What you chose is kept: check it, then save to keep it.';
+  }
+  return draft.fieldVersion !== undefined && draft.fieldVersion !== fieldVersion ? 'This field changed since you chose. What you chose is kept: check it, then save.' : null;
 }
 
 // What a field's edit says when the matter changed since the draft was begun.
@@ -674,7 +684,7 @@ function forgetSession() {
   for (const selector of ['[data-panel-matter]', '[data-matter]']) {
     document.querySelector(selector).setAttribute('data-shows', '');
   }
-  for (const selector of ['[data-kinds]', '[data-brief-tools]', '[data-panel]', '[data-brief-state]', '[data-retry]', '[data-notice]']) {
+  for (const selector of ['[data-kinds]', '[data-brief-tools]', '[data-views-bar]', '[data-panel]', '[data-brief-state]', '[data-retry]', '[data-notice]']) {
     document.querySelector(selector).hidden = true;
   }
   // What every form showed, in Settings and on Mailboxes: a new agent's
@@ -1310,6 +1320,7 @@ function layoutNow(mode) {
 // layout is what choosing it gives. Saving, updating and removing a view are
 // on a wider screen only; a narrow one only chooses.
 function drawViews() {
+  document.querySelector('[data-views-bar]').hidden = false;
   const strip = document.querySelector('[data-views]');
   const narrow = screenIs(NARROW);
   document.querySelector('[data-views-open]').hidden = narrow || view.views === null;
@@ -1318,7 +1329,8 @@ function drawViews() {
     return;
   }
   // A narrow screen only chooses: a sheet of views left open closes.
-  if (narrow) {
+  // One whose change is on its way stays until its answer comes.
+  if (narrow && sheets.pending?.id !== 'views-sheet') {
     closeSheet('views-sheet');
   }
   const mode = narrow ? 'narrow' : 'wide';
@@ -1375,6 +1387,9 @@ function sheetBusy(sheet, on) {
   for (const button of sheet.querySelectorAll('[data-sends]')) {
     button.disabled = on;
   }
+  for (const button of sheet.querySelectorAll('[data-close]')) {
+    button.disabled = on;
+  }
 }
 
 // Sends one change from a sheet. A change that was made closes the sheet and
@@ -1407,6 +1422,13 @@ async function sendFromSheet(id, ask, made) {
   sheets.pending = null;
   sheetBusy(sheet, false);
   const words = Object.hasOwn(made, answer.result) ? made[answer.result](answer) : ['changed_since', 'unknown_view', 'unknown_field'].includes(answer.result) ? SHEET_WORDS.changed : null;
+  if (words === null && id === 'views-sheet' && screenIs(NARROW)) {
+    // The screen went narrow while it was on its way: a narrow screen saves
+    // no view, so the sheet closes, and what was refused is said in a notice.
+    closeSheet(id);
+    showAnswer(answer);
+    return;
+  }
   if (words === null) {
     const said = sheet.querySelector('[data-sheet-said]');
     if (said !== null) {
@@ -1428,7 +1450,7 @@ function sheetParts(id, title, ...parts) {
     el('h2', { class: 'sheet-title', text: title }),
     ...parts,
     el('p', { class: 'sheet-said', 'data-sheet-said': '', role: 'status', hidden: true }),
-    el('button', { type: 'button', class: 'button', text: 'Close', onclick: () => closeSheet(id) }),
+    el('button', { type: 'button', class: 'button', 'data-close': '', text: 'Close', onclick: () => closeSheet(id) }),
   ];
 }
 
@@ -1444,6 +1466,7 @@ function openViews() {
   if (view.views === null || screenIs(NARROW) || sheets.pending !== null) {
     return;
   }
+  closeSheet('fields-sheet');
   const { device, first, columns, groups } = layoutNow('wide');
   const shows = view.views.find((one) => isChosen('wide', device, one.layout, first, columns, groups));
   const target = shows ?? view.views.find((one) => one.id === view.from);
@@ -1496,6 +1519,7 @@ function openFields() {
   if (sheets.pending !== null) {
     return;
   }
+  closeSheet('views-sheet');
   const name = el('input', { type: 'text', maxlength: 40, autocomplete: 'off', 'data-field-name': '' });
   const type = el('select', { 'data-field-type': '' }, ...Object.entries(FIELD_TYPE_NAMES).map(([value, text]) => el('option', { value, text })));
   const choices = el('textarea', { rows: 3, maxlength: 1000, 'data-field-choices': '' });
@@ -1569,6 +1593,7 @@ async function renderBrief(token) {
     retry.hidden = false;
     document.querySelector('[data-kinds]').hidden = true;
     document.querySelector('[data-brief-tools]').hidden = true;
+    document.querySelector('[data-views-bar]').hidden = true;
     return;
   }
   view.lanes = answer.lanes;
@@ -1811,7 +1836,9 @@ function editable({ label, shown, control, save, empty, key, version, fieldVersi
       keepDraft(view.drafts, key, field.value, version);
       if (fieldVersion !== undefined) {
         // Chosen now, against the field as this draw shows it.
-        view.drafts.get(key).fieldVersion = fieldVersion;
+        const chosen = view.drafts.get(key);
+        chosen.fieldVersion = fieldVersion;
+        delete chosen.conflict;
       }
     });
     form.addEventListener('submit', (event) => {
@@ -1820,6 +1847,12 @@ function editable({ label, shown, control, save, empty, key, version, fieldVersi
       const draft = view.drafts.get(key);
       if (fieldVersion !== undefined && draft.fieldVersion === undefined) {
         draft.fieldVersion = fieldVersion;
+      }
+      // Saved from a control that shows the conflict, with the field at the
+      // version the refusal gave: the person confirms the choice against it.
+      if (draft.conflict !== undefined && draft.conflict === fieldVersion && draft.saving !== true) {
+        draft.fieldVersion = fieldVersion;
+        delete draft.conflict;
       }
       // One save of a draft at a time: Save waits for the one on its way.
       if (draft.saving === true) {
@@ -1899,10 +1932,10 @@ async function renderMatter(id, params, box, state, token) {
   // A value of one of the person's fields, on the same rule as a field of the matter's own.
   async function saveValue(field, value, sent) {
     const answer = await change('matter_field_set', { matter: matter.id, version: matter.version, field: field.id, field_version: sent.draft.fieldVersion ?? field.version, value });
-    // Refused because the field changed: the person has now been told, and
-    // sees the field as it is, so a second Save of the same choice saves it.
+    // Refused because the field changed: kept on the draft, so whichever box
+    // draws the matter next says so, and saving needs the person to confirm.
     if (answer.result === 'changed_since' && answer.field !== undefined && view.drafts.get(draftKey(fieldKey(field))) === sent.draft) {
-      sent.draft.fieldVersion = answer.field.version;
+      sent.draft.conflict = answer.field.version;
     }
     return saved(draftKey(fieldKey(field)), sent, answer);
   }

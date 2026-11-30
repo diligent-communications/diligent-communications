@@ -141,6 +141,8 @@ test('a value is set and cleared on the version of the matter shown, raises its 
     [stage, 'Paid'],
     [stage, 'c9'],
     [call, '2026-02-30'],
+    // A date a browser's date control cannot show, which would come back empty.
+    [call, '0000-12-31'],
     [notes, 'a'.repeat(FIELD_LIMITS.value + 1)],
   ] as const) {
     const answer = await set('water', field, value);
@@ -228,13 +230,13 @@ test('brief_list and matter_get carry the fields in use and the values beside th
     await work[name]!({ caller: { kind: 'you', session: 'ab12' }, input, now: new Date() });
     return queries;
   };
-  // An empty Brief asks for no values: there is no matter to ask about.
-  assert.equal(await reads('brief_list', { lane: 'no-such-lane' }), 4);
-  // The Brief's four reads, three for its lines and one for the values.
-  assert.equal(await reads('brief_list', {}), 8);
-  // A matter: itself, its links, its history, whether its messages can still
-  // be found, the fields in use and its values in them.
-  assert.equal(await reads('matter_get', { matter: it.brief.matters.water }), 6);
+  // The fields and values come in reads the Brief and a matter make anyway:
+  // an empty Brief takes its three reads, a full one its three and three for
+  // its lines, and a matter four: itself with its fields and values, its
+  // links, its history, and whether its messages can still be found.
+  assert.equal(await reads('brief_list', { lane: 'no-such-lane' }), 3);
+  assert.equal(await reads('brief_list', {}), 6);
+  assert.equal(await reads('matter_get', { matter: it.brief.matters.water }), 4);
   // An unknown matter is one read.
   assert.equal(await reads('matter_get', { matter: 'nosuchmatter' }), 1);
 });
