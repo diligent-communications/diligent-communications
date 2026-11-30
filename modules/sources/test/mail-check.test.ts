@@ -1770,3 +1770,74 @@ test("a confirming listing's page read across two checks is walked by its IDs, n
   await checkToTheEnd(account);
   assert.ok((await messagesOf(account)).some((message) => message.provider_id === 'lsa00000'), 'the message is noticed');
 });
+
+test('a message restored from Spam while a confirming first page is part way walked is asked for again on that page, and noticed before the look back can end', async () => {
+  const sub = newSub();
+  const box = it.gmail.mailbox(sub);
+  const account = await it.connect(sub);
+  await check(account);
+  // A message and sixty older drafts that search shows and no history
+  // names; the message is listed first.
+  const quiet = box.addTogether([{ id: 'rsz00000', at: hoursAgo(1) }, ...Array.from({ length: 60 }, (_, one) => ({ id: `rsd${String(one).padStart(3, '0')}`, at: hoursAgo(2), labels: ['DRAFT'] }))]);
+  for (const message of quiet) {
+    message.history = 0;
+  }
+  // The reach's end passes. The confirming listing's first page is walked:
+  // the message moves into Spam just before it is read, so it is set aside,
+  // and the check stops among the drafts.
+  await it.passReachEnds();
+  let moved = false;
+  it.gmailBehaves((_, url) => {
+    if (!moved && url.pathname.endsWith('/messages/rsz00000')) {
+      moved = true;
+      box.relabel('rsz00000', ['SPAM'], ['INBOX']);
+    }
+    return 'answer';
+  });
+  await check(account);
+  it.gmailBehaves(() => 'answer');
+  assert.ok(moved, 'the message was read while in Spam');
+  const between = (await rowOf(account))!;
+  assert.deepEqual([between.look_settle, between.look_page], [0, null], 'part way down the first page');
+  // Then it leaves Spam. Every check from here notices it before the look back ends.
+  box.relabel('rsz00000', ['INBOX'], ['SPAM']);
+  for (let call = 0; ; call += 1) {
+    assert.ok(call < 20, 'the look back ends');
+    await check(account);
+    await it.passReachEnds();
+    if ((await rowOf(account))!.look_before === null) {
+      break;
+    }
+  }
+  assert.ok((await messagesOf(account)).some((message) => message.provider_id === 'rsz00000'), 'the restored message is noticed');
+});
+
+test("a listing page's saved set-aside IDs, with the look back's list full, keep to what the page still lists across checks whose answers change", async () => {
+  const sub = newSub();
+  const box = it.gmail.mailbox(sub);
+  const account = await it.connect(sub);
+  await check(account);
+  // Eight hundred drafts of long IDs, of one time, that search shows and no
+  // history names; a page of 100; and the look back's set-aside list full.
+  const long = 'x'.repeat(183);
+  const drafts = box.addTogether(Array.from({ length: 800 }, (_, one) => ({ id: `lpd${String(one).padStart(4, '0')}${long}`, at: hoursAgo(2), labels: ['DRAFT'] })));
+  for (const message of drafts) {
+    message.history = 0;
+  }
+  const full = JSON.stringify(Array.from({ length: 2000 }, (_, one) => `full${String(one).padStart(4, '0')}`));
+  await it.database.prepare('UPDATE sources_mail_checks SET look_skipped = ?, look_size = 100 WHERE account = ?').bind(full, account).run();
+  await it.passReachEnds();
+  // Each check walks part of the first page, and the drafts it set aside are
+  // then deleted for good, so the next answer lists others.
+  for (let call = 0; call < 16; call += 1) {
+    await check(account);
+    const row = (await it.database.prepare('SELECT look_page_skipped FROM sources_mail_checks WHERE account = ?').bind(account).all<{ look_page_skipped: string }>()).results[0]!;
+    const saved = JSON.parse(row.look_page_skipped) as string[];
+    const there = new Set(box.messages.filter((message) => !message.deleted).map((message) => message.id));
+    assert.ok(saved.length > 0 && saved.length <= 100, `check ${call}: ${saved.length} IDs saved for a page of 100`);
+    assert.ok(saved.every((id) => there.has(id)), `check ${call}: only IDs the page still lists are saved`);
+    for (const id of saved) {
+      box.remove(id);
+    }
+  }
+});

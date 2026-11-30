@@ -303,7 +303,7 @@ async function checkOne(plain: Store, connections: Connections, account: string,
     Object.assign(progress, { history_end: null, page: null, page_skipped: [] });
   }
   if (progress.look_after !== null && row.look_kept === 0) {
-    Object.assign(progress, { look_skipped: [], skipped_characters: 2 });
+    Object.assign(progress, { look_skipped: [], skipped_characters: 2, look_page_skipped: [] });
   }
   let requests = 1;
   const budget: Budget = {
@@ -411,10 +411,25 @@ function newListing(progress: Progress): void {
 // Takes the messages that came back from Spam or Trash off the set-aside list,
 // so that the next listing asks for them again.
 function bringBack(progress: Progress, ids: readonly string[]): void {
-  if (ids.length > 0 && progress.look_skipped.some((id) => ids.includes(id))) {
+  if (ids.length === 0) {
+    return;
+  }
+  // Forgotten everywhere it was set aside: the look back's list, and the
+  // pages under way, so that no walk passes over it again.
+  if (progress.look_skipped.some((id) => ids.includes(id))) {
     progress.look_skipped = progress.look_skipped.filter((id) => !ids.includes(id));
     progress.skipped_characters = JSON.stringify(progress.look_skipped).length;
   }
+  progress.look_page_skipped = progress.look_page_skipped.filter((id) => !ids.includes(id));
+  progress.page_skipped = progress.page_skipped.filter((id) => !ids.includes(id));
+}
+
+// What a page under way set aside, kept to what its latest answer still
+// lists: an ID the page no longer names is forgotten, so the list is never
+// more than a part of one answer.
+function stillListed(skipped: readonly string[], entries: readonly { id: string }[]): string[] {
+  const listed = new Set(entries.map((one) => one.id));
+  return skipped.filter((id) => listed.has(id));
 }
 
 // Asks Gmail for what is new while the budget allows: first the later pass,
@@ -579,6 +594,7 @@ async function historyStep(store: Store, mailbox: Mailbox, account: string, prog
   // Every entry inside the end is dealt with once: noticed, met in this call,
   // or set aside on this page. A page read again is walked whole, so what was
   // dealt with is known by its ID, whatever order the page comes in.
+  progress.page_skipped = stillListed(progress.page_skipped, entries);
   const asideHere = new Set(progress.page_skipped);
   let past = false;
   for (const listed of entries) {
@@ -710,6 +726,7 @@ async function lookStep(store: Store, mailbox: Mailbox, account: string, progres
   // aside by the look back or on this page, or met in this call. A page read
   // again is walked whole, whatever order it comes in.
   const entries = answer.messages;
+  progress.look_page_skipped = stillListed(progress.look_page_skipped, entries);
   const unseen = await notNoticed(store, account, entries.map((one) => one.id));
   const known = new Set([...progress.look_skipped, ...progress.look_page_skipped, ...progress.noticed.map((message) => message.id)]);
   for (const listed of entries) {

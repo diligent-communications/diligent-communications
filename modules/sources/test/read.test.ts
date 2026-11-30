@@ -104,6 +104,14 @@ async function start(): Promise<string> {
 // one that passed; after one that failed part way, its failure stays its own
 // and is not every later test's too.
 afterEach(async () => {
+  // A test that failed while it held an answer lets it go here, at once, and
+  // its call on the way is let finish, so the next test starts clean.
+  for (const release of stillHeld) {
+    release(UNAVAILABLE);
+  }
+  stillHeld.clear();
+  await Promise.allSettled([...onTheirWay]);
+  onTheirWay.clear();
   it.gmailBehaves(() => 'answer');
   it.tokenBehaves(() => 'answer');
   const open = (await it.run(you, 'sort_status')).run as { id: string; by: string } | null;
@@ -125,6 +133,18 @@ async function finish(run: string, handed: readonly Handed[]): Promise<Answer> {
   return call(sorter, 'sort_finish', { run });
 }
 
+// Every held answer's release, and every call that may be waiting on one,
+// for the cleanup after each test.
+const stillHeld = new Set<(with_: GmailBehaviour) => void>();
+const onTheirWay = new Set<Promise<unknown>>();
+const UNAVAILABLE: GmailBehaviour = { status: 503 };
+
+// A call that may wait on a held answer, kept for the cleanup.
+function onItsWay<T>(promise: Promise<T>): Promise<T> {
+  onTheirWay.add(promise);
+  return promise;
+}
+
 // Holds the next Gmail request that `matches`, and answers every other. The
 // promise `seen` settles when it arrives; `release` answers it.
 function hold(matches: (url: URL) => boolean): { seen: Promise<void>; release(with_: GmailBehaviour): void } {
@@ -132,6 +152,7 @@ function hold(matches: (url: URL) => boolean): { seen: Promise<void>; release(wi
   let answer!: (behaviour: GmailBehaviour) => void;
   const seen = new Promise<void>((resolve) => (arrived = resolve));
   const held = new Promise<GmailBehaviour>((resolve) => (answer = resolve));
+  stillHeld.add(answer);
   let once = false;
   it.gmailBehaves((_, url) => {
     if (!once && matches(url)) {
@@ -398,7 +419,7 @@ test('a source_open racing a disconnect changes nothing of the connection and st
   const message = await row(account, 'rcd0001');
   it.gmail.mailbox(sub).remove('rcd0001');
   const held = hold((url) => url.pathname.endsWith('/messages/rcd0001'));
-  const opening = call(you, 'source_open', { message: message.id });
+  const opening = onItsWay(call(you, 'source_open', { message: message.id }));
   await held.seen;
   assert.equal((await call(you, 'account_disconnect', { account })).result, 'disconnected');
   const disconnected = (await it.database.prepare('SELECT * FROM connections_accounts WHERE id = ?').bind(account).all()).results;
@@ -420,7 +441,7 @@ test('a read racing a sign-in again changes nothing of the connection and stores
   const { account, sub } = await mailbox([{ id: 'rcs0001' }]);
   const run = await start();
   const held = hold((url) => url.pathname.endsWith('/messages/rcs0001'));
-  const handing = it.run(sorter, 'sort_next', { run });
+  const handing = onItsWay(it.run(sorter, 'sort_next', { run }));
   await held.seen;
   assert.equal(await it.connect(sub), account, 'signed in again');
   const signedIn = (await it.database.prepare('SELECT * FROM connections_accounts WHERE id = ?').bind(account).all()).results;
@@ -445,7 +466,7 @@ test('a hand-over made again after a clash opens its mailbox afresh: after a dis
   // mailbox is disconnected and the oldest is recorded, so the hand-over
   // clashes and is made again, over the next ten, the newest among them.
   const held = hold((url) => url.pathname.endsWith(`/messages/${oldest}`));
-  const handing = it.run(sorter, 'sort_next', { run });
+  const handing = onItsWay(it.run(sorter, 'sort_next', { run }));
   await held.seen;
   assert.equal((await call(you, 'account_disconnect', { account })).result, 'disconnected');
   assert.equal((await call(sorter, 'sort_record', { run, message: recorded.id, outcome: 'no_action' })).result, 'recorded');
@@ -485,6 +506,7 @@ test('two hand-overs in one request at once, as one batch of tool calls carries 
     let release!: (with_: GmailBehaviour) => void;
     const seen = new Promise<void>((resolve) => (arrive = resolve));
     const answer = new Promise<GmailBehaviour>((resolve) => (release = resolve));
+    stillHeld.add(release);
     return { seen, arrive, answer, release };
   };
   const gates = [gate(), gate()];
@@ -500,9 +522,9 @@ test('two hand-overs in one request at once, as one batch of tool calls carries 
   });
   // Both calls go through the parts of one request: one door, one reader.
   const request = it.request();
-  const stillReading = request(sorter, 'sort_next', { run });
+  const stillReading = onItsWay(request(sorter, 'sort_next', { run }));
   await gates[0]!.seen;
-  const madeAgain = request(sorter, 'sort_next', { run });
+  const madeAgain = onItsWay(request(sorter, 'sort_next', { run }));
   await gates[1]!.seen;
   // While both read, the mailbox is disconnected and the oldest recorded.
   assert.equal((await call(you, 'account_disconnect', { account })).result, 'disconnected');
@@ -551,7 +573,7 @@ test('a message found gone by source_open and by a sort, either first, has its g
     // Then source_open again, for the second, its question to Gmail held
     // until the sort has recorded it gone: its mark finds it marked.
     const held = hold((url) => url.pathname.endsWith('/messages/twg0002'));
-    const opening = call(you, 'source_open', { message: second.id });
+    const opening = onItsWay(call(you, 'source_open', { message: second.id }));
     await held.seen;
     const run = await start();
     const next = await it.run(sorter, 'sort_next', { run });
@@ -579,7 +601,7 @@ test("a source_open racing a mail check changes nothing of the check's", async (
   it.gmail.mailbox(sub).remove('rcm0001');
   it.gmail.mailbox(sub).add({ id: 'rcm0002', at: hoursAgo(0.5) });
   const held = hold((url) => url.pathname.endsWith('/history'));
-  const checking = call(you, 'mail_check', { account });
+  const checking = onItsWay(call(you, 'mail_check', { account }));
   await held.seen;
   assert.equal((await call(you, 'source_open', { message: message.id })).result, 'gone');
   held.release('answer');
@@ -737,7 +759,7 @@ test('a message too large to read whole, across a disconnect and a sign-in again
     const run = await start();
     const held = hold((url) => url.pathname.endsWith(`/messages/${id}`) && url.searchParams.get('format') === 'full');
     const sentBefore = it.gmail.requests.length;
-    const handing = it.run(sorter, 'sort_next', { run });
+    const handing = onItsWay(it.run(sorter, 'sort_next', { run }));
     await held.seen;
     // While the whole message is read, the mailbox is disconnected, and in
     // the second case signed in again.
@@ -799,6 +821,7 @@ test('an opening reserves the four queries it may take before it starts, so a ch
   let release!: () => void;
   const started = new Promise<void>((resolve) => (opening = resolve));
   const gate = new Promise<void>((resolve) => (release = resolve));
+  stillHeld.add(() => release());
   const connections = {
     ...it.connections,
     openMailbox: async (account: string) => {
@@ -813,8 +836,8 @@ test('an opening reserves the four queries it may take before it starts, so a ch
   // The whole read of the large message is held until the fourth mailbox is opening.
   const whole = hold((url) => url.pathname.endsWith('/messages/resbig') && url.searchParams.get('format') === 'full');
   const pass = gmailReader(connections).pass();
-  const big = pass(message(accounts[0]!, 'resbig'));
-  const others = [pass(message(accounts[1]!, 'res0')), pass(message(accounts[2]!, 'res1')), pass(message(accounts[3]!, 'res2'))];
+  const big = onItsWay(pass(message(accounts[0]!, 'resbig')));
+  const others = [pass(message(accounts[1]!, 'res0')), pass(message(accounts[2]!, 'res1')), pass(message(accounts[3]!, 'res2'))].map(onItsWay);
   await whole.seen;
   await started;
   const metadataBefore = it.gmail.requests.filter((request) => request.url.includes('/messages/resbig?format=metadata')).length;
