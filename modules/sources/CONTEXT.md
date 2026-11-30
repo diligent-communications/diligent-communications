@@ -1,8 +1,8 @@
 ---
 build_step: 1
 status: draft
-consumes: ["../store/CONTEXT.md", "../connections/CONTEXT.md", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source"]
+consumes: ["../store/CONTEXT.md", "../connections/CONTEXT.md", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
+produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from"]
 ---
 # sources — What exists at each source
 
@@ -195,10 +195,11 @@ This slice gives a running install the reader that reads each message from Gmail
 
 ### Inputs
 
-- Working: `src/reader.ts`, `src/operations.ts`, `src/sources.ts`
+- Working: `src/reader.ts`, `src/operations.ts`, `src/sources.ts`, `src/origin.ts`
 - Reference: [connections](../connections/CONTEXT.md)
 - Reference: [Reading](../../contracts/CONTEXT.md#reading)
 - Reference: [Source message](../../contracts/CONTEXT.md#source-message)
+- Reference: [Brief line](../../contracts/CONTEXT.md#brief-line)
 
 ### Process
 
@@ -207,6 +208,7 @@ This slice gives a running install the reader that reads each message from Gmail
 3. **`source_open`** is the person's (level You), so an agent is refused it on its connection. It is a read: it takes no request ID, keeps no answer and leaves no activity line, and the operations list marks it as a read that may write bookkeeping. Its input is `message`, Diligent's ID for a message. An ID no message has answers `unknown_message`. A message already marked gone answers `gone`, and nothing is asked of Gmail. Otherwise it opens the message's mailbox and asks for the message in the `minimal` format, asking only for its ID, thread, labels and date. Gmail's answer that it has it answers `open_this` with `address`, connections' address for opening it (step 12 there). Gmail's answer that it does not have it answers `gone`, and marks it gone. Anything else, a mailbox that cannot be opened included, answers `not_reachable` and marks nothing.
 4. **Gone.** `goneMarkWrite` marks one message gone, in one statement, only while it is not marked yet, so it is written once. `goneWrites` marks it the same way, so the mark is written once whichever of `source_open` and a sort finds it first. It touches no outcome, link or matter: a linked message's link, its quote and its matter's history stay. Nothing writes the mark back, and no failure writes it. A waiting message that a sort finds gone is recorded by [sorting](../sorting/CONTEXT.md) as it was before this slice. In this slice a linked message is checked only by `source_open`, because a sort reads only messages with no outcome.
 5. **What the Brief shows.** `reachableOf` gives `yes` or `gone` for any number of messages, in one query, with the IDs sent as one value. [brief](../brief/CONTEXT.md)'s `matter_get` puts it on each of a matter's messages.
+6. **Where a message came from.** `originOf`, in `src/origin.ts`, gives the kind and account of any number of messages, by Diligent's own ID, in one query with the IDs sent as one value, and nothing else of them: no provider's ID, time, label or word. A message the list does not have is left out, and the read writes nothing. [brief](../brief/CONTEXT.md)'s `brief_list` puts it on each matter's [line](../../contracts/CONTEXT.md#brief-line), as where its newest message came from. A message gone from its source still says where it came from.
 
 Every write, the read it rests on, and the guard that keeps it whole when two arrive together:
 
@@ -222,6 +224,7 @@ The reader itself writes nothing. Opening a mailbox can write connections' mark 
 - The reader a running install has
 - `source_open`
 - Whether each message can still be found at its source
+- Where each message came from
 
 ### Check
 
@@ -235,6 +238,7 @@ The reader itself writes nothing. Opening a mailbox can write connections' mark 
 | A message too large to read whole across a disconnect, or a disconnect and a sign-in again, that landed while its first answer was read: no second request is sent, it reads `not_reachable`, no words are handed over, and the connection is unchanged | `test/read.test.ts`: "a message too large to read whole, across a disconnect and a sign-in again" |
 | `source_open`: the address for a message that is there, built from the mailbox's address and Gmail's ID only; `gone` for one deleted, marked gone, with the matter's summary, quote and history as they were and its message saying gone; gone again with no request; `not_reachable` when Gmail fails, marking nothing; `unknown_message`; an agent refused; no request ID, and no activity line | `test/read.test.ts`: "source_open: the address" |
 | `source_open` from the screen and the command line; refused on the agent connection at either level; `matter_get` gives each message's `reachable` | `test/read-ways.test.ts`: "source_open from the screen and the command line" |
+| Where each message came from is its kind and account, read in one query, and nothing else of it; a message the list does not have is left out | `test/origin.test.ts` |
 | At `reference`, a full sort makes no request to Gmail from anything an agent started | `test/read.test.ts`: "at reference" |
 | A `source_open` racing a disconnect changes nothing of the connection and stores nothing | `test/read.test.ts`: "a source_open racing a disconnect" |
 | A read racing a sign-in again changes nothing of the connection and stores nothing against it | `test/read.test.ts`: "a read racing a sign-in again" |
