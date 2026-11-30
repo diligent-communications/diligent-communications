@@ -15,7 +15,7 @@ type ScreenScript = {
   OPERATION_PATH: string;
   ADVICE: Record<string, string>;
   requestFor(operation: string, input: unknown): { path: string; init: { method: string; headers: Record<string, string>; body: string } };
-  inputOf(fields: { name: string; value: string; kind: string; sendsEmpty?: boolean }[]): Record<string, unknown>;
+  inputOf(fields: { name: string; value: string; kind: string; sendsEmpty?: boolean; trims?: boolean }[]): Record<string, unknown>;
   CHANGES: string[];
   MAIN_ACTION_NAMES: Record<string, string>;
   MAIN_ACTION_LATER: Record<string, string>;
@@ -48,9 +48,9 @@ type ScreenScript = {
   returnedLine(name: string): string | null;
   googlePage(address: string, here: string): string | null;
   gmailOriginal(address: unknown): string | null;
-  startSteps(accounts: Record<string, unknown>, agents: Record<string, unknown>, settings: Record<string, unknown>, status: Record<string, unknown>): { step: string; title: string; state: string; done: boolean; href: string; link: string }[];
+  startSteps(accounts: Record<string, unknown>, agents: Record<string, unknown>, settings: Record<string, unknown>, status: Record<string, unknown>): { step: string; title: string; state: string; done: boolean; attention: boolean; href: string; link: string }[];
   laneChoices(picked: string[], inUse: string[]): string[];
-  bridgeCommands(origin: string): string;
+  bridgeCommands(origin: string, name?: string): { keep: string; serve: string };
   SIGN_IN_FIRST: string;
   WALK_STEPS: string[];
 };
@@ -932,17 +932,34 @@ test('the walk says what each step has from what the install answered, and a rea
   );
   const some = script.startSteps(
     { result: 'listed', accounts: [{ label: 'Work', state: 'connected' }, { label: 'Old', state: 'disconnected' }, { label: 'Home', state: 'needs-sign-in' }] },
-    { result: 'listed', agents: [{ name: 'sorter' }] },
+    { result: 'listed', agents: [{ name: 'sorter', on: true }] },
     { result: 'settings', settings: { lanes: ['work', 'home'] } },
     { result: 'status', accounts: [{ waiting: 3, held: 1 }, { waiting: 0, held: 0 }], run: null },
   );
   assert.deepEqual(
     some.map((line) => [line.state, line.done]),
     [
-      ['2 mailboxes connected: Work, Home.', true],
+      // A mailbox that needs signing in again is not done: it needs attention.
+      ['1 mailbox connected: Work. Needs signing in again: Home.', false],
       ['1 agent: sorter.', true],
       ['Picked: Work, Home.', true],
       ['To sort: 3. Held: 1. Your agent sorts when you ask it to, or on its own schedule; Diligent never starts it.', false],
+    ],
+  );
+  assert.deepEqual(some.map((line) => line.attention), [true, false, false, false]);
+  assert.deepEqual([some[0]!.href, some[0]!.link], ['#/accounts', 'Sign in again on Mailboxes']);
+  // A switched-off agent needs attention too, and every mailbox needing a sign-in is not done.
+  const attention = script.startSteps(
+    { result: 'listed', accounts: [{ label: 'Home', state: 'needs-sign-in' }] },
+    { result: 'listed', agents: [{ name: 'sorter', on: false }, { name: 'reader', on: true }] },
+    { result: 'settings', settings: { lanes: [] } },
+    { result: 'status', accounts: [], run: null },
+  );
+  assert.deepEqual(
+    attention.slice(0, 2).map((line) => [line.state, line.done, line.attention, line.href]),
+    [
+      ['Needs signing in again: Home.', false, true, '#/accounts'],
+      ['1 agent: reader. Switched off: sorter.', false, true, '#/settings'],
     ],
   );
   // A read that could not be answered is said, never shown as nothing.
@@ -985,7 +1002,17 @@ test("the lanes a matter's Lane offers are the picked ones first, then the other
 });
 
 test("the walk's commands keep a token for the bridge at this install's own address, and hold no token", () => {
-  const commands = script.bridgeCommands('http://127.0.0.1:8787');
-  assert.equal(commands, 'node modules/cli/src/bin.ts --install http://127.0.0.1:8787 mcp --token\nnode modules/cli/src/bin.ts mcp --agent <its name>');
-  assert.equal(/dla_/.test(commands), false);
+  const commands = script.bridgeCommands('http://127.0.0.1:8787', 'sorter');
+  assert.deepEqual(commands, { keep: 'node modules/cli/src/bin.ts --install http://127.0.0.1:8787 mcp --token', serve: 'node modules/cli/src/bin.ts mcp --agent sorter' });
+  assert.equal(/dla_/.test(JSON.stringify(commands)), false);
+  // A name that cannot be written into a command as it is is not written into one.
+  assert.equal(script.bridgeCommands('http://127.0.0.1:8787', 'x; rm -rf ~').serve, 'node modules/cli/src/bin.ts mcp --agent <its name>');
+});
+
+test('a field marked to be trimmed, the lanes, is sent without spaces at either end', () => {
+  assert.deepEqual(script.inputOf([{ name: 'lanes', value: '  work, home  ', kind: 'text', sendsEmpty: true, trims: true }]), { lanes: 'work, home' });
+  assert.deepEqual(script.inputOf([{ name: 'lanes', value: '   ', kind: 'text', sendsEmpty: true, trims: true }]), { lanes: '' });
+  assert.deepEqual(script.inputOf([{ name: 'title', value: ' kept ', kind: 'text' }]), { title: ' kept ' });
+  // Both lanes fields are marked so, in the walk and in Settings.
+  assert.equal(Array.from(page.matchAll(/<input name="lanes"[^>]*>/g)).filter(([field]) => field!.includes('data-trim')).length, 2);
 });

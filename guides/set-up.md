@@ -1,6 +1,6 @@
 # Setting up Diligent
 
-For a person starting from an empty install: the set-up code and the password, a Google set-up for each Gmail mailbox, connecting the mailbox, and an agent to sort. After the password, each step can be left for later and done in any order. The same steps work on the screen and at the command line.
+For a person starting from an empty install, following the set-up walk the screen opens on: the set-up code and the password, a Google set-up for each Gmail mailbox, connecting the mailbox, an agent to sort, and lanes. After the password, each step can be left for later and done in any order. The same steps work on the screen and at the command line.
 
 ## Try it first, with made-up mail
 
@@ -24,11 +24,13 @@ Skip the Google console in step 3. When the trial stops, its folders go with it.
 
 [Run it on a PC](../README.md#run-it-on-a-pc) says how to start an install on your own PC, and how to make its set-up code and the key mailbox sign-ins are kept with. Running it in your own Cloudflare account comes with the trial.
 
-## 2. The set-up code and the password
+## 2. The password: the walk's first step
 
 The set-up code is the install's secret `SETUP_CODE`. On a PC it is the `SETUP_CODE` line in `.dev.vars`. Only whoever controls the install's hosting account can set it, and the install never shows it. It works once.
 
-On the screen, open the install's address: it goes to Settings. Under "Set the password with the set-up code", give the code and a password of 16 characters or more. That signs this device in, and it stays signed in.
+On the screen, open the install's address. Anyone not signed in comes to the first step of the set-up walk, "Your password". Under "First time here", give the code and a password of 16 characters or more, and choose "Set the password". That signs this device in, it stays signed in, and the walk goes on to its next step. Under "Already set up", sign in with the password on another device.
+
+Every step after this one can be skipped and done later. "Set-up steps", at the top of Settings and of Mailboxes, opens "What is set up", which says for each step what is there now and links to it; a mailbox that needs signing in again, or an agent that is switched off, is shown as needing attention. When no mailbox is connected, the top of the Brief says so, with Set up.
 
 At the command line, the same is:
 
@@ -36,14 +38,14 @@ At the command line, the same is:
 node modules/cli/src/bin.ts --install <address> password_set --code
 ```
 
-It asks for the code and the new password without showing them. On another device, sign in with the password: `sign_in` at the command line, or "Sign in" under Settings. If the password is ever forgotten, put a new code in the install's secret and set the password again.
+It asks for the code and the new password without showing them. On another device, `sign_in` at the command line signs in with the password. If the password is ever forgotten, put a new code in the install's secret and set the password again.
 
-## 3. A Google set-up for each mailbox
+## 3. A Google set-up for each mailbox: the walk's second step
 
-Diligent reads Gmail through a Google set-up of your own, made in Google's console while signed in as the mailbox's own Google account. One set-up serves one mailbox. It takes a few minutes.
+Diligent reads Gmail through a Google set-up of your own, made in Google's console while signed in as the mailbox's own Google account. One set-up serves one mailbox. It takes a few minutes. The walk's step "Connect a Gmail mailbox" says the same, with the return address to give Google.
 
 1. Open the [Personal mode page](https://console.cloud.google.com/auth/overview/personal) of Google's console. It makes a project and its sign-in set-up in one step.
-2. Choose "Web application", and give it the return address Diligent shows beside the form that connects a Gmail mailbox, under Settings, Mailboxes. It is the install's address followed by `/connect/google`, and Google needs it to match exactly. It must be `https://`, unless the install is on this PC's own address.
+2. Choose "Web application", and give it the return address the walk shows, which Mailboxes shows too beside the form that connects a Gmail mailbox. It is the install's address followed by `/connect/google`, and Google needs it to match exactly. It must be `https://`, unless the install is on this PC's own address.
 3. Leave "Use this client for an AI-powered agent" unticked. Diligent itself reads Gmail with this set-up, and no agent ever holds it. Google says this setting cannot be changed once the set-up is made.
 4. Agree to Google's terms and continue.
 5. Copy the client ID and the client secret Google shows. Google shows the secret only once.
@@ -53,7 +55,7 @@ A mailbox of a Google Workspace organisation may also need its administrator to 
 
 ## 4. Connect the mailbox
 
-On the screen, under Settings, Mailboxes, read the notice, then give the mailbox a label and the client ID and client secret, and choose Continue to Google. Allow on Google's page. Back on Mailboxes, the list says the mailbox is connected. Check now notices its mail; after that the schedule checks it every 15 minutes on Cloudflare. Its last 14 days are looked back at.
+In the walk, choose "Continue to Mailboxes". There, read the notice, then give the mailbox a label and the client ID and client secret, and choose Continue to Google. Allow on Google's page. Back on Mailboxes, the list says the mailbox is connected. Check now notices its mail; after that the schedule checks it every 15 minutes on Cloudflare. Its last 14 days are looked back at. "Set-up steps" takes you back to the walk.
 
 At the command line:
 
@@ -63,19 +65,23 @@ node modules/cli/src/bin.ts --install <address> account_connect_start --label Wo
 
 It asks for the client secret without showing it, and prints an address: open it in a browser and allow. The notice is on the screen only.
 
-## 5. An agent to sort
+## 5. An agent to sort: the walk's third step
 
-An agent sorts the mail into the Brief, with a sign-in of its own at the level `prepare`. Follow the recipe for yours:
+An agent sorts the mail into the Brief, with a sign-in of its own at the level `prepare`. The walk's step "Connect an agent" makes one, named `sorter` unless you change it, and shows its token once. Under it are two commands with this install's address: one to run once, which keeps the token for Diligent's local bridge, `diligent mcp`; and one to give your agent's tool, which starts the bridge as that agent, by its name. The recipe for your tool says where each goes:
 
 - [Claude Code](recipes/claude-code.md)
 - [Codex](recipes/codex.md)
 - [Orca](recipes/orca.md)
 
-Each uses Diligent's local bridge, `diligent mcp`, which keeps the agent's token. The agent follows the [sorting guide](sorting.md).
+The agent follows the [sorting guide](sorting.md).
 
-## 6. Sorting
+## 6. Lanes: the walk's last step
 
-Ask your agent to sort, or set a schedule for it in your agent's own tool. Diligent never starts or wakes an agent. The top of the Brief says how fresh the sorting is, how many messages wait to be sorted, and how many are held.
+A lane is a tag on each matter, such as Work or Home. In the walk's step "Your lanes", give the lanes you use, with a comma between them; an empty field picks none. They are suggestions: a matter's Lane offers them first, and an agent uses one when it fits, but any other lane is still a lane. At the command line, the same is `settings_set` with `--lanes`.
+
+## 7. Sorting
+
+Ask your agent to sort, or set a schedule for it in your agent's own tool. Diligent never starts or wakes an agent. The top of the Brief says how fresh the sorting is, how many messages wait to be sorted, and how many are held, and the walk's "What is set up" says the same in one line.
 
 ## What this rests on
 

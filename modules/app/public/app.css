@@ -479,6 +479,10 @@ h3 {
   color: var(--fgColor-success);
 }
 
+.walk-attention .walk-step-title {
+  color: var(--fgColor-attention);
+}
+
 .walk-list li + li {
   margin-top: var(--base-size-6);
 }

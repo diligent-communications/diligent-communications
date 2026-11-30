@@ -344,3 +344,10 @@ test('the sorting guide names the lanes the person picked as suggestions, before
   assert.ok(line.indexOf('`settings_get`') < line.indexOf('`brief_list`'));
   assert.ok(line.trimEnd().endsWith('and otherwise a short tag of your own.'));
 });
+
+test('the set-up guide follows the walk the screen opens on, from the password to lanes', () => {
+  assert.ok(setUp.includes("Anyone not signed in comes to the first step of the set-up walk"));
+  assert.equal(/it goes to Settings/.test(setUp), false, 'opening the install no longer goes to Settings');
+  const order = ['## 2. The password', '## 3. A Google set-up', '## 4. Connect the mailbox', '## 5. An agent to sort', '## 6. Lanes', '## 7. Sorting'].map((heading) => setUp.indexOf(heading));
+  assert.ok(order.every((at, index) => at > 0 && (index === 0 || at > order[index - 1]!)), String(order));
+});

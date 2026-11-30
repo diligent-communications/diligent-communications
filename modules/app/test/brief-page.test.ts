@@ -1787,22 +1787,26 @@ test('from an empty install the walk sets the password with the set-up code, say
       // An agent, made from the walk: its token is shown once, and the bridge's command names this install.
       page.go('#/start/agent');
       await page.until(() => inWalk(page, 'agent'), 'the agent step');
-      assert.match(q(page, '[data-start-commands]').textContent, /^node modules\/cli\/src\/bin\.ts --install \S+ mcp --token\n/);
+      assert.match(q(page, '[data-start-keep]').textContent, /^node modules\/cli\/src\/bin\.ts --install \S+ mcp --token$/);
       const agent = walkForm(page, 'agent_create');
       assert.equal(agent.querySelector('input[name="name"]')!.value, 'sorter');
+      agent.querySelector('input[name="name"]')!.value = 'walk-sorter';
       await agent.fire('submit');
       await page.until(() => agent.querySelector('output')!.textContent.includes('"token"'), 'the new token');
+      // The command for the agent's tool names the agent just made.
+      await page.until(() => q(page, '[data-start-serve]').textContent === 'node modules/cli/src/bin.ts mcp --agent walk-sorter', 'the command with the agent\'s name');
 
       // Lanes, picked from the walk, are said back as they are kept.
       page.go('#/start/lanes');
       await page.until(() => q(page, '[data-start-lanes]').textContent === 'No lanes are picked yet.', 'the lanes step');
       const lanes = walkForm(page, 'settings_set');
-      lanes.querySelector('input[name="lanes"]')!.value = 'Work, home, work';
+      // Spaces at either end are taken off before it is sent.
+      lanes.querySelector('input[name="lanes"]')!.value = ' Work, home, work ';
       await lanes.fire('submit');
       await page.until(() => q(page, '[data-start-lanes]').textContent === 'Picked now: Work, Home.', 'the picked lanes');
 
       page.go('#/start?again=1');
-      await page.until(() => stepLine(page, 'agent') === '1 agent: sorter.', 'the steps again');
+      await page.until(() => stepLine(page, 'agent') === '1 agent: walk-sorter.', 'the steps again');
       assert.equal(stepLine(page, 'lanes'), 'Picked: Work, Home.');
       assert.equal(stepLine(page, 'mailbox'), 'No mailbox is connected yet.');
 
@@ -1881,6 +1885,77 @@ test("the walk's list of what is set up is drawn only while it is the latest dra
     await page.idle();
     assert.equal(q(page, '[data-steps]').children.length, 0, 'nothing of the list asked for before is drawn');
   });
+});
+
+test("the walk's lanes step writes nothing from a settings_get answer that comes back after another step was opened", async () => {
+  await withPage('#/start/agent', { wide: true }, async (page) => {
+    await page.until(() => inWalk(page, 'agent'), 'the agent step');
+    const held = page.hold('settings_get');
+    page.go('#/start/lanes');
+    await held.reached;
+    page.go('#/start/agent?again=1');
+    await page.until(() => inWalk(page, 'agent'), 'the agent step again');
+    held.release();
+    await page.idle();
+    assert.equal(q(page, '[data-start-lanes]').textContent, '', 'nothing of the late answer is written');
+  });
+});
+
+test("signing out takes the walk's steps, its lanes and its commands off the screen", async () => {
+  const own = await startBriefInstall();
+  try {
+    await withPage('#/start', { wide: true, on: own }, async (page) => {
+      await page.until(() => stepLine(page, 'lanes') !== '', 'the steps');
+      page.go('#/start/lanes');
+      await page.until(() => q(page, '[data-start-lanes]').textContent !== '', 'the lanes step');
+      page.go('#/start/agent');
+      await page.until(() => q(page, '[data-start-serve]').textContent !== '', 'the agent step');
+      const out = q(page, 'form[data-operation="sign_out"]');
+      await out.fire('submit');
+      await page.until(() => out.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out');
+      await page.idle();
+      assert.equal(q(page, '[data-steps]').children.length, 0, 'no step is left');
+      for (const selector of ['[data-start-lanes]', '[data-start-keep]', '[data-start-serve]']) {
+        assert.equal(q(page, selector).textContent, '', `${selector} is empty`);
+      }
+    });
+  } finally {
+    await own.close();
+  }
+});
+
+test("a matter's Lane offers the lanes the person picked first, then the others in use", async () => {
+  const own = await startBriefInstall();
+  try {
+    assert.equal((await own.onScreen.call('settings_set', { lanes: 'zeta, home' })).result, 'changed');
+    const id = own.brief.matters.lumber!;
+    await withPage(`#/matter/${id}`, { wide: true, on: own }, async (page) => {
+      const panel = q(page, '[data-panel-matter]');
+      await page.until(() => panel.getAttribute('data-shows') === id && page.document.querySelectorAll('.fallback-row').length > 0, 'the matter beside the plain list');
+      await panel.querySelector('button[aria-label="Edit lane"]')!.fire('click');
+      const list = (page.document as unknown as { getElementById(id: string): PageNode | null }).getElementById('lanes-in-use')!;
+      const offered = list.children.filter((child): child is PageNode => typeof child !== 'string').map((option) => option.getAttribute('value'));
+      assert.deepEqual(offered.slice(0, 2), ['Zeta', 'Home']);
+      assert.equal(new Set(offered).size, offered.length, 'each lane once');
+    });
+  } finally {
+    await own.close();
+  }
+});
+
+test('when every mailbox is disconnected the Brief says no mailbox is connected, with the way to set one up', async () => {
+  const mail = await mailBrief();
+  try {
+    for (const account of mail.accounts) {
+      assert.equal((await mail.onScreen.call('account_disconnect', { account: account.id })).result, 'disconnected');
+    }
+    await withPage('#/', { wide: true, on: mail }, async (page) => {
+      await page.until(() => page.document.querySelector('[data-no-mailbox]') !== null, 'the line that no mailbox is connected');
+      assert.equal(page.document.querySelector('[data-no-mailbox] a')!.getAttribute('href'), '#/start');
+    });
+  } finally {
+    await mail.close();
+  }
 });
 
 // This test signs the person out, so it is the last.

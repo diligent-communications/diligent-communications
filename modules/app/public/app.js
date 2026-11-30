@@ -62,10 +62,12 @@ export const ADVICE = {
 
 // The input of one form: each filled field, as the kind the operation takes.
 // An empty field is left out, unless it is one sent empty, such as the value
-// that clears a field on a matter.
+// that clears a field on a matter. A field marked to be trimmed, such as the
+// lanes, is sent without spaces at either end.
 export function inputOf(fields) {
   const input = {};
-  for (const { name, value, kind, sendsEmpty } of fields) {
+  for (const { name, value: typed, kind, sendsEmpty, trims } of fields) {
+    const value = trims === true ? typed.trim() : typed;
     if (name === '' || (value === '' && sendsEmpty !== true)) {
       continue;
     }
@@ -616,7 +618,7 @@ function showAnswer(answer) {
 // `views` are the saved views view_list gave, or null when they could not be
 // loaded; `fields` the person's fields in use; and `from` the view last chosen
 // on this page, which Update offers once the layout has changed.
-const view = { waiting: false, lanes: [], picked: [], agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), views: null, fields: [], from: null };
+const view = { waiting: false, lanes: [], picked: [], walkAgent: null, agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), views: null, fields: [], from: null };
 
 // Which draw of the screen is the latest, and which session. Each draw of a
 // view takes the next number, and so does signing out. What a draw loaded is
@@ -639,7 +641,7 @@ function latest(token) {
 function forgetSession() {
   drawn.latest += 1;
   drawn.session += 1;
-  Object.assign(view, { lanes: [], picked: [], agents: null, filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), views: null, fields: [], from: null });
+  Object.assign(view, { lanes: [], picked: [], walkAgent: null, agents: null, filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), views: null, fields: [], from: null });
   view.drafts.clear();
   moreFor = null;
   // The sheet of "more" is closed, and holds no title and no day.
@@ -678,7 +680,7 @@ function forgetSession() {
   for (const box of document.querySelectorAll('[data-fallback]')) {
     box.replaceChildren();
   }
-  for (const selector of ['[data-freshness]', '[data-filter-count]', '[data-panel-matter]', '[data-matter]', '[data-held]', '[data-found]', '[data-accounts]', '[data-views]', '[data-steps]', '[data-start-lanes]']) {
+  for (const selector of ['[data-freshness]', '[data-filter-count]', '[data-panel-matter]', '[data-matter]', '[data-held]', '[data-found]', '[data-accounts]', '[data-views]', '[data-steps]', '[data-start-lanes]', '[data-start-keep]', '[data-start-serve]']) {
     document.querySelector(selector).replaceChildren();
   }
   for (const selector of ['[data-panel-matter]', '[data-matter]']) {
@@ -1681,7 +1683,7 @@ async function renderFreshness(token) {
   const mailboxes = listed.result === 'listed' ? listed.accounts : null;
   view.labels = new Map((mailboxes ?? []).map((mailbox) => [mailbox.id, mailbox.label]));
   box.replaceChildren(
-    ...(mailboxes !== null && mailboxes.length === 0 ? [el('p', { class: 'fresh fresh-setup', 'data-no-mailbox': '' }, el('span', { text: 'No mailbox is connected yet.' }), ' ', el('a', { class: 'fresh-link', href: '#/start', text: 'Set up' }))] : []),
+    ...(mailboxes !== null && mailboxes.every((mailbox) => mailbox.state === 'disconnected') ? [el('p', { class: 'fresh fresh-setup', 'data-no-mailbox': '' }, el('span', { text: 'No mailbox is connected yet.' }), ' ', el('a', { class: 'fresh-link', href: '#/start', text: 'Set up' }))] : []),
     ...mailLines(status, mailboxes).map((line) => el('p', { class: `fresh fresh-${line.kind}` }, el('span', { text: line.text }))),
     ...freshnessLines(status, view.agents, view.labels).map((line) => {
       const row = el('p', { class: `fresh fresh-${line.kind}` }, el('span', { text: line.text }));
@@ -2778,7 +2780,7 @@ async function submit(form) {
   }
   const fields = Array.from(form.elements)
     .filter((element) => element.name)
-    .map((element) => ({ name: element.name, value: element.value, kind: element.dataset.kind ?? 'text', sendsEmpty: 'empty' in element.dataset }));
+    .map((element) => ({ name: element.name, value: element.value, kind: element.dataset.kind ?? 'text', sendsEmpty: 'empty' in element.dataset, trims: 'trim' in element.dataset }));
   const input = inputOf(fields);
   if ('requestId' in form.dataset) {
     // The same ID is sent again until an answer arrives: rule 5 of the target map.
@@ -2818,8 +2820,12 @@ async function submit(form) {
   } else if (answer.result === 'set' && form.querySelector('[name="code"]') !== null) {
     view.agents = null;
     location.hash = '#/start/mailbox';
-  } else if ('rerender' in form.dataset && (answer.result === 'changed' || answer.result === 'already_so')) {
-    // The walk's step shows what is picked now, asked for again.
+  } else if ('rerender' in form.dataset && (answer.result === 'changed' || answer.result === 'already_so' || answer.result === 'created')) {
+    // The walk's step is drawn again: the lanes picked now, asked for again,
+    // or the commands with the name of the agent just made.
+    if (answer.result === 'created') {
+      view.walkAgent = typeof answer.agent?.name === 'string' ? answer.agent.name : null;
+    }
     void rerender();
   }
 }
@@ -2846,31 +2852,58 @@ function counted(count, one, many) {
 // A read that could not be answered says so, and is never shown as nothing.
 export function startSteps(accounts, agents, settings, status) {
   const mailboxes = accounts.result === 'listed' ? accounts.accounts.filter((account) => account.state !== 'disconnected') : null;
+  const connected = mailboxes?.filter((account) => account.state === 'connected') ?? [];
+  const signIn = mailboxes?.filter((account) => account.state !== 'connected') ?? [];
   const made = agents.result === 'listed' ? agents.agents : null;
+  const on = made?.filter((agent) => agent.on !== false) ?? [];
+  const off = made?.filter((agent) => agent.on === false) ?? [];
   const lanes = settings.result === 'settings' ? settings.settings.lanes : null;
   const sorting = status.result === 'status' ? status.accounts : null;
   return [
     {
       step: 'mailbox',
       title: 'Mailboxes',
-      state: mailboxes === null ? 'The mailboxes could not be loaded.' : mailboxes.length === 0 ? 'No mailbox is connected yet.' : `${counted(mailboxes.length, 'mailbox', 'mailboxes')} connected: ${mailboxes.map((mailbox) => mailbox.label).join(', ')}.`,
-      done: mailboxes !== null && mailboxes.length > 0,
-      href: '#/start/mailbox',
-      link: mailboxes !== null && mailboxes.length > 0 ? 'Connect another' : 'Connect a mailbox',
+      state:
+        mailboxes === null
+          ? 'The mailboxes could not be loaded.'
+          : mailboxes.length === 0
+            ? 'No mailbox is connected yet.'
+            : [
+                connected.length === 0 ? null : `${counted(connected.length, 'mailbox', 'mailboxes')} connected: ${connected.map((mailbox) => mailbox.label).join(', ')}.`,
+                signIn.length === 0 ? null : `Needs signing in again: ${signIn.map((mailbox) => mailbox.label).join(', ')}.`,
+              ]
+                .filter((line) => line !== null)
+                .join(' '),
+      done: connected.length > 0 && signIn.length === 0,
+      attention: signIn.length > 0,
+      href: signIn.length > 0 ? '#/accounts' : '#/start/mailbox',
+      link: signIn.length > 0 ? 'Sign in again on Mailboxes' : connected.length > 0 ? 'Connect another' : 'Connect a mailbox',
     },
     {
       step: 'agent',
       title: 'Agents',
-      state: made === null ? 'The agents could not be loaded.' : made.length === 0 ? 'No agent is made yet.' : `${counted(made.length, 'agent', 'agents')}: ${made.map((agent) => agent.name).join(', ')}.`,
-      done: made !== null && made.length > 0,
-      href: '#/start/agent',
-      link: made !== null && made.length > 0 ? 'Make another' : 'Make an agent',
+      state:
+        made === null
+          ? 'The agents could not be loaded.'
+          : made.length === 0
+            ? 'No agent is made yet.'
+            : [
+                on.length === 0 ? null : `${counted(on.length, 'agent', 'agents')}: ${on.map((agent) => agent.name).join(', ')}.`,
+                off.length === 0 ? null : `Switched off: ${off.map((agent) => agent.name).join(', ')}.`,
+              ]
+                .filter((line) => line !== null)
+                .join(' '),
+      done: on.length > 0 && off.length === 0,
+      attention: off.length > 0,
+      href: off.length > 0 ? '#/settings' : '#/start/agent',
+      link: off.length > 0 ? 'Switch it on in Settings' : made !== null && made.length > 0 ? 'Make another' : 'Make an agent',
     },
     {
       step: 'lanes',
       title: 'Lanes',
       state: lanes === null ? 'The lanes could not be loaded.' : lanes.length === 0 ? 'No lanes are picked yet.' : `Picked: ${lanes.map(laneName).join(', ')}.`,
       done: lanes !== null && lanes.length > 0,
+      attention: false,
       href: '#/start/lanes',
       link: lanes !== null && lanes.length > 0 ? 'Change them' : 'Pick lanes',
     },
@@ -2882,16 +2915,20 @@ export function startSteps(accounts, agents, settings, status) {
           ? 'How the sorting stands could not be loaded.'
           : `To sort: ${sorting.reduce((sum, account) => sum + account.waiting, 0)}. Held: ${sorting.reduce((sum, account) => sum + account.held, 0)}. Your agent sorts when you ask it to, or on its own schedule; Diligent never starts it.`,
       done: sorting !== null && sorting.length > 0 && sorting.every((account) => account.waiting === 0),
+      attention: false,
       href: '#/',
       link: 'Open the Brief',
     },
   ];
 }
 
-// The commands that keep a new agent's token for the local bridge, with this
-// install's own address. No token is ever written into one.
-export function bridgeCommands(origin) {
-  return [`node modules/cli/src/bin.ts --install ${origin} mcp --token`, 'node modules/cli/src/bin.ts mcp --agent <its name>'].join('\n');
+// The commands for the local bridge, with this install's own address: the
+// one run once to keep a new agent's token, and the one an agent's tool
+// starts, with the agent's own name when it can be written into a command as
+// it is. No token is ever written into one.
+export function bridgeCommands(origin, name) {
+  const named = typeof name === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name) ? name : '<its name>';
+  return { keep: `node modules/cli/src/bin.ts --install ${origin} mcp --token`, serve: `node modules/cli/src/bin.ts mcp --agent ${named}` };
 }
 
 async function renderStart(path, params, token) {
@@ -2903,7 +2940,11 @@ async function renderStart(path, params, token) {
   if (step === 'mailbox') {
     document.querySelector('[data-start-return]').textContent = returnAddress();
   } else if (step === 'agent') {
-    document.querySelector('[data-start-commands]').textContent = bridgeCommands(location.origin);
+    // The agent just made here, or else the name in the form.
+    const name = view.walkAgent ?? document.querySelector('[data-view="start"] form[data-operation="agent_create"] input[name="name"]').value;
+    const commands = bridgeCommands(location.origin, name);
+    document.querySelector('[data-start-keep]').textContent = commands.keep;
+    document.querySelector('[data-start-serve]').textContent = commands.serve;
   } else if (step === 'lanes') {
     const settings = await call('settings_get');
     if (!latest(token)) {
@@ -2921,7 +2962,7 @@ async function renderStart(path, params, token) {
       ...startSteps(accounts, agents, settings, status).map((line) =>
         el(
           'li',
-          { class: `walk-step${line.done ? ' walk-done' : ''}`, 'data-walk-step': line.step },
+          { class: `walk-step${line.done ? ' walk-done' : ''}${line.attention ? ' walk-attention' : ''}`, 'data-walk-step': line.step },
           el('p', { class: 'walk-step-title', text: line.title }),
           el('p', { class: 'meta', text: line.state }),
           el('a', { class: 'button button-quiet', href: line.href, text: line.link }),

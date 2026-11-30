@@ -288,7 +288,7 @@
 
           <form data-operation="settings_set" data-request-id>
             <h3>Your lanes</h3>
-            <label>Lanes, with a comma between them; empty picks none <input name="lanes" type="text" autocomplete="off" maxlength="400" placeholder="work, home" data-empty></label>
+            <label>Lanes, with a comma between them; empty picks none <input name="lanes" type="text" autocomplete="off" maxlength="400" placeholder="work, home" data-empty data-trim></label>
             <button type="submit">Change the setting</button>
             <output></output>
           </form>
@@ -530,7 +530,6 @@
           <h2 id="step-overview">What is set up</h2>
           <p class="muted">Each step can be done now or later, in any order. Nothing is kept of a step you skip.</p>
           <ol class="walk-steps" data-steps></ol>
-          <p><a class="button button-main" href="#/">Open the Brief</a></p>
         </section>
 
         <section data-step="mailbox" aria-labelledby="step-mailbox" hidden>
@@ -552,7 +551,7 @@
           <p class="walk-count">Step 3 of 4</p>
           <h2 id="step-agent">Connect an agent</h2>
           <p>An agent sorts your mail into the Brief, with a sign-in of its own at the level prepare. Its token is shown once, below.</p>
-          <form data-operation="agent_create" data-request-id>
+          <form data-operation="agent_create" data-request-id data-rerender>
             <label>Name <input name="name" type="text" autocomplete="off" maxlength="64" value="sorter" required></label>
             <label>Level
               <select name="level" required>
@@ -563,8 +562,10 @@
             <button type="submit" class="button button-main">Make the agent</button>
             <output></output>
           </form>
-          <p>Then keep its token for Diligent's local bridge, which your agent's tool starts. From the folder this repository is checked out in:</p>
-          <pre class="walk-commands" data-start-commands></pre>
+          <p>Run this once, from the folder this repository is checked out in, and paste the token when it asks. It keeps the token for Diligent's local bridge:</p>
+          <pre class="walk-commands" data-start-keep></pre>
+          <p>Give this to your agent's tool, as its recipe says. It starts the bridge as this agent:</p>
+          <pre class="walk-commands" data-start-serve></pre>
           <p>The recipe for your agent's tool says the rest: <a href="https://github.com/diligent-communications/diligent-communications/blob/main/guides/recipes/claude-code.md" target="_blank" rel="noopener noreferrer">Claude Code</a>, <a href="https://github.com/diligent-communications/diligent-communications/blob/main/guides/recipes/codex.md" target="_blank" rel="noopener noreferrer">Codex</a> or <a href="https://github.com/diligent-communications/diligent-communications/blob/main/guides/recipes/orca.md" target="_blank" rel="noopener noreferrer">Orca</a>.</p>
           <p class="walk-actions"><a class="button button-quiet" href="#/start/lanes">Next: lanes</a></p>
         </section>
@@ -575,7 +576,7 @@
           <p>A lane is a tag on each matter, such as Work or Home, and the Brief can be filtered and grouped by it. The lanes you pick are offered first; an agent may still use another.</p>
           <p class="state-line" data-start-lanes role="status"></p>
           <form data-operation="settings_set" data-request-id data-rerender>
-            <label>Lanes, with a comma between them <input name="lanes" type="text" autocomplete="off" maxlength="400" placeholder="work, home" data-empty></label>
+            <label>Lanes, with a comma between them; empty picks none <input name="lanes" type="text" autocomplete="off" maxlength="400" placeholder="work, home" data-empty data-trim></label>
             <button type="submit" class="button button-main">Pick these lanes</button>
             <output></output>
           </form>
