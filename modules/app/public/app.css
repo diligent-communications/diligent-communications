@@ -501,6 +501,33 @@ h3 {
 
 .walk form {
   margin: var(--base-size-16) 0;
+  padding: var(--base-size-12);
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-medium);
+}
+
+.walk form h3 {
+  margin-top: 0;
+}
+
+.walk label {
+  display: block;
+  margin-bottom: var(--base-size-8);
+}
+
+.walk input,
+.walk select {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--base-size-44);
+  margin-top: var(--base-size-4);
+  padding: 0 var(--base-size-8);
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-medium);
+  background: var(--bgColor-default);
+  color: var(--fgColor-default);
+  font: inherit;
 }
 
 /* Mailboxes: the notice before Google's page, and one line per mailbox. */
