@@ -145,7 +145,7 @@ It never talks to the database or to Google, and it never calls a model. It neve
 
 | Hard rule | Test |
 | --- | --- |
-| Every operation for the current screen has a caller, and a form takes only what its operation takes. Google's return reaches `account_connect_finish`. `draft_save`, `draft_get`, `draft_discard`, `mail_send` and `send_status` use the shared request code in tests and will get controls in the editor slice | "every operation other than the draft editor operations is called from the screen" |
+| Every operation for the current screen has a caller, and a form takes only what its operation takes. Google's return reaches `account_connect_finish`. `draft_save`, `draft_get`, `draft_discard`, `mail_send`, `send_status` and `send_withdraw` use the shared request code in tests and will get controls in the editor slice | "every operation other than the draft editor operations is called from the screen" |
 | The notice comes before every control that opens Google's page, and says the five things; only this view starts a connection | "the notice comes before every control" |
 | A mailbox line shows its state and offers only what fits it | "a mailbox line shows its state" |
 | A mailbox that cannot be checked says why, for each reason, with the advice apart from the words; a try older than the last complete check is not shown; the Brief's mail lines say when each mailbox was last checked, that it is still looking back and how far only while a look back is under way, and the last try only when it did not finish | "a mailbox that cannot be checked says why" |

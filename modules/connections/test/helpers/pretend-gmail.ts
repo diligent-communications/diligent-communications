@@ -156,7 +156,10 @@ const SYSTEM_LABELS = ['INBOX', 'SPAM', 'TRASH', 'UNREAD', 'STARRED', 'IMPORTANT
 // `no_answer` never answers. `{ status }` answers with that status, these
 // headers and this body instead. `late` does what Gmail would and then does
 // not answer inside the wait, as an answer that comes too late. A test may
-// return a promise it settles later, to hold the answer.
+// return a promise it settles later, to hold the request: nothing of it is
+// done until the promise settles, whether or not its caller has given up by
+// then, so a send can be held and applied when the test says, before or
+// after a delete of the same draft.
 export type GmailBehaviour = 'answer' | 'no_answer' | 'late' | { status: number; headers?: Record<string, string>; body?: unknown };
 
 export type SeenRequest = { method: string; url: string; authorization: string | null; redirect: string };

@@ -44,10 +44,11 @@ test('the running Worker keeps the draft operations, the send and its status at 
   assert.equal(second.result, 'saved');
   const send = { account, draft: second.draft, version: second.version };
   const status = { account, draft: second.draft };
-  for (const [name, fields] of [['mail_send', send], ['send_status', status], ['send_status', { account }]] as const) {
+  for (const [name, fields] of [['mail_send', send], ['send_status', status], ['send_status', { account }], ['send_withdraw', status]] as const) {
     assert.equal((await agent.call(name, fields)).result, 'not_allowed');
   }
   assert.equal((await person.call('send_status', status)).result, 'no_send');
+  assert.equal((await cli.call('send_withdraw', status)).result, 'no_send');
   assert.deepEqual((await cli.call('send_status', { account })).claims, []);
   const sent = await cli.call('mail_send', send);
   assert.equal(sent.result, 'sent');
@@ -57,6 +58,9 @@ test('the running Worker keeps the draft operations, the send and its status at 
   assert.deepEqual(await person.call('mail_send', send), sent);
   assert.deepEqual(await person.call('send_status', status), sent);
   assert.deepEqual(await cli.call('send_status', status), sent);
+  // A sent draft is not withdrawn, saved or sent again, from any way in.
+  assert.deepEqual(await person.call('send_withdraw', status), sent);
+  assert.equal((await cli.call('draft_save', { ...input, ...send })).result, 'send_closed');
   assert.equal((await agent.call('mail_send', send)).result, 'not_allowed');
   assert.equal((await person.call('draft_get', status)).result, 'gone');
   const claims = await (await install.database()).prepare('SELECT draft, state, sent_message FROM effects_send_claims').all<{ draft: string; state: string; sent_message: string }>();

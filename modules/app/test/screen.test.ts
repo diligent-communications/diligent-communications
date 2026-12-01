@@ -113,7 +113,7 @@ test('every operation other than the draft editor operations is called from the 
   assert.equal(script.RETURN_PATH, RETURN_PATH);
   const reachedByReturn = new Set(['account_connect_finish']);
   // The editor and its Send come with the screen's own pull request.
-  const draftEditor = new Set(['draft_get', 'draft_save', 'draft_discard', 'mail_send', 'send_status']);
+  const draftEditor = new Set(['draft_get', 'draft_save', 'draft_discard', 'mail_send', 'send_status', 'send_withdraw']);
   for (const operation of operationList) {
     const mine = forms.filter((form) => form.operation === operation.name);
     const reached = mine.length >= 1 || called.has(operation.name) || reachedByReturn.has(operation.name);

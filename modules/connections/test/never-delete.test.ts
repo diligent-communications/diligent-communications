@@ -150,6 +150,8 @@ test('the one send request names a draft Gmail holds by its ID, and carries no m
   assert.equal(find.searchParams.get('q'), 'rfc822msgid:<0f8fad5b-d9cb-469f-a165-70867728950e@diligent.invalid>');
   assert.deepEqual(find.searchParams.getAll('labelIds'), ['SENT']);
   assert.equal(find.searchParams.get('includeSpamTrash'), 'true');
+  // Two are asked for, so more than one match is told from exactly one.
+  assert.equal(find.searchParams.get('maxResults'), '2');
   for (const id of ['<someone@example.test>', '0f8fad5b-d9cb-469f-a165-70867728950e@diligent.invalid', '<0f8fad5b-d9cb-469f-a165-70867728950e@diligent.invalid> is:unread', '<x@diligent.invalid>']) {
     assert.equal(gmailAddress({ call: 'sent_find', message_id: id }), null, id);
   }
@@ -191,10 +193,11 @@ test('one send call exists in app code; a send with a message, messages.send, an
   // The body of the one send is built in one place, from the draft's ID alone.
   const built = readFileSync(client, 'utf8');
   assert.equal(built.split("if (request.call === 'draft_send') return JSON.stringify({ id: request.id });").length - 1, 1);
-  // Two operations are about sending: the owner's send, and the read of what
-  // came of it. Both are at the owner's level, and only one changes anything.
+  // Three operations are about sending: the owner's send, the read of what
+  // came of it, and the owner's withdrawal, which deletes a draft and sends
+  // nothing. All are at the owner's level.
   const sending = operationList.filter((operation) => /send/.test(operation.name)).map((operation) => [operation.name, operation.part, operation.level, operation.changes]);
-  assert.deepEqual(sending, [['mail_send', 'effects', 'you', true], ['send_status', 'effects', 'you', false]]);
+  assert.deepEqual(sending, [['mail_send', 'effects', 'you', true], ['send_status', 'effects', 'you', false], ['send_withdraw', 'effects', 'you', true]]);
 });
 
 test('the pretend Gmail sends a draft by its ID alone, and is never asked for another kind of send', async () => {

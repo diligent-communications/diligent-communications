@@ -1528,6 +1528,7 @@ const PROBES: readonly Probe[] = [
   // paths that reach Gmail are covered by the effects tests.
   { operation: 'mail_send', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1', version: 'v-1' }), result: 'unknown_account', changes: false },
   { operation: 'send_status', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'no_send', changes: false },
+  { operation: 'send_withdraw', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'no_send', changes: false },
 ];
 
 test('every operation that changes what a run was offered, or the outcome of a message, moves the open run\'s count of changes and the floor of its end, together', async () => {

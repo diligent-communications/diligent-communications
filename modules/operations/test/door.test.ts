@@ -82,6 +82,7 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'effects.draft_save',
     'effects.mail_send',
     'effects.send_status',
+    'effects.send_withdraw',
     'links.link_accept_person',
     'links.link_remove_person',
     'people.person_get',
@@ -170,14 +171,16 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // Organising mail: the person's alone, a change with a request ID and a
     // kept answer. No agent reaches it, so no reference_level.
     mail_change: ['you', true, mailRead('changed', 'needs_wider_permission').split(' ').filter((name) => name !== 'reference_level').join(' ')],
-    draft_save: ['you', true, draftResults('draft_changed', 'refused', 'saved', 'send_open', 'too_long')],
+    draft_save: ['you', true, draftResults('draft_busy', 'draft_changed', 'refused', 'saved', 'send_closed', 'send_open', 'too_long')],
     draft_get: ['you', false, draftResults('draft', 'too_long')],
-    draft_discard: ['you', true, draftResults('discarded', 'send_open')],
+    draft_discard: ['you', true, draftResults('discarded', 'draft_busy', 'send_open')],
     // The one operation that makes mail leave: the person's alone, with a
     // request ID. What came of a send is a read that may write the claim's
-    // outcome: no request ID, no kept answer, no line.
-    mail_send: ['you', true, draftResults('draft_changed', 'draft_gone', 'has_bcc', 'no_recipient', 'not_sent', 'outcome_unknown', 'sent')],
-    send_status: ['you', false, draftResults('draft_gone', 'listed', 'no_send', 'not_sent', 'outcome_unknown', 'sent').split(' ').filter((name) => name !== 'gone').join(' ')],
+    // outcome: no request ID, no kept answer, no line. A withdrawal is the
+    // person's too, and a change.
+    mail_send: ['you', true, draftResults('draft_busy', 'draft_changed', 'draft_gone', 'has_bcc', 'no_recipient', 'not_own_draft', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn')],
+    send_status: ['you', false, draftResults('draft_gone', 'listed', 'no_send', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
+    send_withdraw: ['you', true, draftResults('draft_gone', 'no_send', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
     // Neither takes a request ID: start's answer carries the one-time value,
     // and finish is Google's return.
     account_connect_start: ['you', false, 'no_google_setup no_key open_this'],
@@ -389,7 +392,7 @@ test('a switched-off agent is refused several calls in one landing: one line for
   await assert.rejects(door.refuseSwitchedOff({ kind: 'nobody' }, ['agent_set']));
 });
 
-test("outside the door, a landing is made in five places: access counts a password try, sorting closes a quiet run, connections marks a sign-in Google rejected, a mail check claims an account and lands each account's check, and a send claims a draft and writes what came of it", async () => {
+test("outside the door, a landing is made in five places: access counts a password try, sorting closes a quiet run, connections marks a sign-in Google rejected, a mail check claims an account and lands each account's check, and effects holds a draft, claims it for a send and writes what came of it", async () => {
   // A part hands its writes to the door, which lands them with the record of
   // the call. What a part lands by itself stands when the call then fails, so
   // each place that does it is named here, and in step 7 of the contract.
@@ -420,15 +423,18 @@ test("outside the door, a landing is made in five places: access counts a passwo
   // In connections, the mark of a rejected sign-in, then a store that counts
   // its queries and hands each landing on, unchanged. In the mail check, the
   // same counting store first, then its own: the claim, letting a claim go
-  // (twice), and the landing of one account's check. In effects, the send:
-  // the two closings a check may write from what Gmail shows, then the claim
-  // and the two outcomes of the one request, sent and not sent.
+  // (twice), and the landing of one account's check. In effects, the fence:
+  // taking a hold, saying it is still one's own, and letting it go. Then the
+  // send: a close as sent, a close as not sent or withdrawn, the claim, and
+  // the mark that Gmail confirmed a withdrawal's delete.
   assert.deepEqual(found, [
     'access/src/access.ts: landOne',
     'connections/src/connections.ts: landOne',
     'connections/src/connections.ts: land',
     'connections/src/connections.ts: landOne',
-    'effects/src/send.ts: landOne',
+    'effects/src/fence.ts: landOne',
+    'effects/src/fence.ts: landOne',
+    'effects/src/fence.ts: landOne',
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',

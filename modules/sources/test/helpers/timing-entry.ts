@@ -215,7 +215,9 @@ async function timeDraftSave(): Promise<Timing> {
   // Real door and draft work, with immediate replies from D1 and the three
   // Gmail endpoints. The counted test separately measures actual D1 and the
   // token renewal. This reading excludes provider and database wait time.
-  const memory: Store = { rows: async () => [], land: async () => 'landed', landOne: async () => [] };
+  // The store answers at once: no row for the draft, and the save's hold
+  // taken, confirmed and let go.
+  const memory: Store = { rows: async () => [], land: async () => 'landed', landOne: async <Row>() => [{ holder: 'timing' }] as Row[] };
   const work = Object.fromEntries(operationList.map(({ name }) => [name, async () => { throw new Error('Unexpected operation in the timing probe.'); }]));
   const door = openDoor({ store: memory, work: { ...work, ...draftsWork(memory, connections) } });
   const input = { account: '1234567890abcdef', kind: 'reply', thread: 'conversation', message: 'parent', draft: 'r-1', version: 'old-version', to: 'recipient@example.test', text: '&'.repeat(40_000) };
@@ -228,8 +230,9 @@ async function timeDraftSave(): Promise<Timing> {
 
 // One send of a draft with 100 recipients: the real door and the real send
 // work, the real Gmail client reading a draft's headers and the answer to the
-// send, and a store that answers at once: no claim found, the claim taken,
-// the outcome written. Waiting on Gmail and the database is not here.
+// send, and a store that answers at once: no row found, the hold taken, the
+// claim made of it, the outcome written and read back. Waiting on Gmail and
+// the database is not here.
 async function timeMailSend(): Promise<Timing> {
   const recipients = Array.from({ length: 100 }, (_, index) => `recipient-${index}@harbour-joinery.example`).join(', ');
   const replies: Record<string, string> = {
@@ -244,10 +247,20 @@ async function timeMailSend(): Promise<Timing> {
     const body = replies[`${request.method} ${new URL(request.url).pathname}`];
     return new Response(body, { status: body === undefined ? 404 : 200, headers: { 'content-type': 'application/json' } });
   });
-  const memory: Store = { rows: async () => [], land: async () => 'landed', landOne: async <Row>() => [{ serial: 1 }] as Row[] };
+  // The one row, as the three writes of a send leave it.
+  let state: 'none' | 'held' | 'open' | 'sent' = 'none';
+  const memory: Store = {
+    rows: async <Row>(sql: string) => (sql.includes('effects_send_claims') && state !== 'none' ? [{ account: '1234567890abcdef', draft: 'r-1', state, holder: null, request_id: 'timing', message_id: null, reason: null, claimed_at: null, deleted_at: null, sent_message: 'sent-1', sent_thread: 'conversation' }] : []) as Row[],
+    land: async () => 'landed',
+    landOne: async <Row>(write: { sql: string }) => {
+      state = write.sql.startsWith('INSERT') ? 'held' : write.sql.includes("state = 'open'") ? 'open' : 'sent';
+      return [{ draft: 'r-1', holder: 'timing' }] as Row[];
+    },
+  };
   const work = Object.fromEntries(operationList.map(({ name }) => [name, async () => { throw new Error('Unexpected operation in the timing probe.'); }]));
   const door = openDoor({ store: memory, work: { ...work, ...sendWork(memory, connections) } });
   return timed(async () => {
+    state = 'none';
     const { answer } = await door.run(you, 'mail_send', { account: '1234567890abcdef', draft: 'r-1', version: 'version-1', request_id: crypto.randomUUID() });
     if (answer.result !== 'sent') throw new Error(`The send timing probe answered ${answer.result}.`);
     return answer;

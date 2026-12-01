@@ -211,20 +211,25 @@ export type MailAnswer =
   | { kind: 'reply_parent'; thread: string; message_id: string; references: string; subject: string }
   | ({ kind: 'draft_saved' | 'draft_version' } & DraftIdentity)
   | ({ kind: 'draft_words'; words: DraftWords } & DraftIdentity)
-  // A draft by its headers: who it goes to, and its own Message-ID header.
-  | ({ kind: 'draft_headers'; to: string; cc: string; bcc: string; message_id: string } & DraftIdentity)
+  // A draft by its headers: whether its To, Cc and Bcc hold anything, never
+  // what they hold, and its own Message-ID when that is one Diligent wrote.
+  | ({ kind: 'draft_headers'; has_to: boolean; has_cc: boolean; has_bcc: boolean; message_id: string | null } & DraftIdentity)
   | { kind: 'draft_refused' }
   | { kind: 'draft_deleted' }
   // What a send came to. `draft_sent` is a 200 that reads as the message:
-  // Gmail took the mail. `send_refused` is a 4xx with no narrower name: Gmail
-  // refused this request. `send_unknown` is everything else: no answer in the
-  // wait, a redirect, a 5xx, an answer that does not read. Whether Gmail sent
-  // the mail is then not known, and nothing here sends again.
+  // Gmail took the mail. A refusal is one of the statuses Gmail's page on
+  // errors lists, 400, 401, 403 or 429, with a body that reads as its error
+  // naming that status: `rate_limited`, `domain_policy`, or `send_refused`
+  // for one with no narrower name. A 404 that reads so is `gone`: the draft
+  // is not there. `send_unknown` is everything else: no answer in the wait, a
+  // redirect, a 5xx, any other status, a body that does not read. Whether
+  // Gmail sent the mail is then not known, and nothing here sends again.
   | { kind: 'draft_sent'; id: string; thread: string | null }
   | { kind: 'send_refused' }
   | { kind: 'send_unknown' }
-  // The mail in Sent that carries the Message-ID asked for, or null for none.
-  | { kind: 'sent_found'; message: Listed | null }
+  // The mails in Sent that carry the Message-ID asked for: none, one, or two
+  // when there is more than one. Only exactly one is proof of a send.
+  | { kind: 'sent_found'; messages: Listed[] }
   | { kind: 'profile'; history_id: string }
   | { kind: 'list'; messages: Listed[]; next: string | null }
   | { kind: 'history'; messages: Added[]; changes: Changed[]; records: (string | null)[]; next: string | null; history_id: string }
@@ -390,7 +395,8 @@ export function gmailAddress(request: GmailCall): URL | null {
     query.set('q', `rfc822msgid:${request.message_id}`);
     query.append('labelIds', 'SENT');
     query.set('includeSpamTrash', 'true');
-    query.set('maxResults', '1');
+    // Two are asked for, so that more than one match can be told from one.
+    query.set('maxResults', '2');
     query.set('fields', 'messages(id,threadId)');
   } else if (request.call === 'draft_create' || request.call === 'draft_update' || request.call === 'draft_get') {
     if (request.call !== 'draft_create' && !MESSAGE_ID.test(request.id)) return null;
@@ -660,7 +666,10 @@ function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): Ma
     const { headers } = message.payload;
     if (request.format === 'metadata') {
       if (!Array.isArray(headers)) return null;
-      return { kind: 'draft_headers', ...identity, to: everyHeader(headers, 'to'), cc: everyHeader(headers, 'cc'), bcc: everyHeader(headers, 'bcc'), message_id: headerOf(headers, 'message-id').trim() };
+      // Of the headers, only these four facts are handed on. No address and
+      // no other header value leaves the client.
+      const own = headerOf(headers, 'message-id').trim();
+      return { kind: 'draft_headers', ...identity, has_to: anyHeader(headers, 'to'), has_cc: anyHeader(headers, 'cc'), has_bcc: anyHeader(headers, 'bcc'), message_id: OWN_MESSAGE_ID.test(own) ? own : null };
     }
     const { text } = readingOf(message.payload);
     return { kind: 'draft_words', ...identity, words: {
@@ -671,10 +680,9 @@ function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): Ma
   if (request.call === 'sent_find') {
     const raw = fields.messages ?? [];
     if (!Array.isArray(raw)) return null;
-    if (raw.length === 0) return { kind: 'sent_found', message: null };
     // An entry that does not read is not a mail found, and not none either.
-    const message = listedOf(raw[0]);
-    return message === null ? null : { kind: 'sent_found', message };
+    const messages = raw.map(listedOf);
+    return messages.every((message) => message !== null) ? { kind: 'sent_found', messages } : null;
   }
   if (request.call === 'reply_parent') {
     if (fields.id !== request.id || typeof fields.threadId !== 'string' || !MESSAGE_ID.test(fields.threadId) || !isFields(fields.payload)) return null;
@@ -870,18 +878,21 @@ function dateHeaderOf(payload: unknown): number | null {
   return Number.isFinite(at) && at >= 0 && at <= Date.now() ? at : null;
 }
 
-// Every value of one header, joined with commas: a draft made elsewhere may
-// name its recipients in more than one header of a name.
-function everyHeader(headers: readonly unknown[], name: string): string {
-  return headers
-    .flatMap((header) => (isFields(header) && typeof header.name === 'string' && header.name.toLowerCase() === name && typeof header.value === 'string' ? [header.value.trim()] : []))
-    .filter((value) => value !== '')
-    .join(', ');
+// Whether any header of one name holds anything: a draft made elsewhere may
+// carry a name more than once, in any case.
+function anyHeader(headers: readonly unknown[], name: string): boolean {
+  return headers.some((header) => isFields(header) && typeof header.name === 'string' && header.name.toLowerCase() === name && typeof header.value === 'string' && header.value.trim() !== '');
 }
 
+// The statuses Gmail's page on errors lists as a request it did not carry
+// out, apart from 404, which says the draft is not there.
+const SEND_REFUSALS = new Set([400, 401, 403, 429]);
+
 // What Gmail's answer to a send means. Only a 200 that reads as the message
-// says Gmail took the mail, and only a 4xx says it refused this request.
-// Anything else leaves the outcome unknown: it is never read as not sent.
+// says Gmail took the mail. Only a listed status whose body reads as Gmail's
+// own error, naming that same status, says Gmail refused this request or did
+// not find the draft. Anything else leaves the outcome unknown: it is never
+// read as not sent.
 function sendAnswerOf(asked: Asked): MailAnswer {
   if (asked.kind !== 'answer') {
     return { kind: 'send_unknown' };
@@ -894,7 +905,8 @@ function sendAnswerOf(asked: Asked): MailAnswer {
     }
     return { kind: 'draft_sent', id, thread: typeof fields?.threadId === 'string' && MESSAGE_ID.test(fields.threadId) ? fields.threadId : null };
   }
-  if (status < 400 || status > 499) {
+  const error = fields?.error;
+  if ((!SEND_REFUSALS.has(status) && status !== 404) || !isFields(error) || error.code !== status) {
     return { kind: 'send_unknown' };
   }
   const reasons = reasonsOf(fields);

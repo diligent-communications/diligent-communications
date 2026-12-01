@@ -147,6 +147,7 @@ test('every operation is offered as a tool on the agent connection, in either fo
     'password_set',
     'person_get',
     'send_status',
+    'send_withdraw',
     'settings_get',
     'settings_set',
     'sign_in',
