@@ -87,6 +87,12 @@ A lane is a tag on each matter, such as Work or Home. In the walk's step "Your l
 
 Ask your agent to sort, or set a schedule for it in your agent's own tool. Diligent never starts or wakes an agent. The top of the Brief says how fresh the sorting is, how many messages wait to be sorted, and how many are held, and the walk's "What is set up" says the same in one line.
 
+## Read the trial tallies
+
+In the Cloudflare dashboard, open the trial Worker and choose **Observability → Events**. Select the trial's time range and filter the custom field `event` to **trial_tallies**. Read or export `trigger`, `kind` and the `gmail` rows. Sum each row's count by call, transport, status and outcome. Compare the direct and bundle-envelope Gmail totals to the Gmail host totals in **Metrics**. Read inner parts and the OAuth calls separately. Check for nonzero `overflow` and missing invocations before treating the counts as complete.
+
+Inspect a custom event's host metadata for `$workers.cpuTimeMs`. If present, use that value on the same event and count each kind in the CPU bands below 5 ms, 5–10 ms, over 10 and below 26 ms, 26–49.999 ms, and 50 ms or more. Cloudflare documents that field on invocation logs, which this install keeps off to avoid storing Google's return URL. If the custom rows have no CPU figure, report the CPU breakdown as unavailable. The next option is an owner-authorized filtered Tail Worker that extracts only host CPU and the fixed trial summary from their shared trace event. See the [host contract](../modules/host/CONTEXT.md#process) for the fields and size bands.
+
 ## What this rests on
 
 Google's own pages, read 2026-11-29, and those on permissions read again 2026-11-30. The console's screens need a sign-in and were not seen; these steps follow the pages, and are not yet checked against the console itself.

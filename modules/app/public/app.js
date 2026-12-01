@@ -4571,6 +4571,7 @@ async function readThreadAgain(fence, thread) {
     if (!holds(fence) || mail.thread !== thread) {
       return;
     }
+    mail.thread = null;
     mail.shown = null;
     mail.frames = new Map();
     document.querySelector('[data-mail-thread]').replaceChildren();

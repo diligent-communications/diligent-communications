@@ -18,6 +18,7 @@ import type { Reader } from '../../../contracts/source-message.ts';
 import { OPERATION_PATH, RETURN_PATH, SESSION_COOKIE, THIS_PC } from './addresses.ts';
 import { BODY_LIMIT, readBody } from './body.ts';
 import { PART_TABLES, partsWork } from './parts.ts';
+import { trialTallies } from './trial-tallies.ts';
 
 // The session cookie outlives the session's own idle limit, which access
 // keeps. 400 days is the longest a browser keeps a cookie.
@@ -114,7 +115,7 @@ function returned(result: string): Response {
   });
 }
 
-async function answer(request: Request, env: Env, ctx: ExecutionContext, readerFor: ReaderFor, google: Google): Promise<Response> {
+async function answer(request: Request, env: Env, ctx: ExecutionContext, readerFor: ReaderFor, google: Google, seeOperation: (name: string) => void): Promise<Response> {
   const url = new URL(request.url);
   const isAgentConnection = url.pathname === AGENT_CONNECTION_PATH;
   // Google's return is a page Google's own site sends the browser to, so it
@@ -124,6 +125,9 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, readerF
   if (!isAgentConnection && !isReturn && !url.pathname.startsWith(OPERATION_PATH)) {
     return new Response('Not found.\n', { status: 404 });
   }
+  const name = url.pathname.slice(OPERATION_PATH.length);
+  if (isReturn) seeOperation('account_connect_finish');
+  else if (!isAgentConnection) seeOperation(name);
   if (!isReturn && fromAnotherSite(request, url)) {
     return json(403, refusal('not_allowed', 'The request came from another site.'));
   }
@@ -170,7 +174,9 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, readerF
     // door refuses them as it refuses the same calls on the operation
     // address: each one that would change something leaves one line.
     if (!caller.on) {
-      return json(403, await door.refuseSwitchedOff(caller, body === null ? [] : toolsCalledIn(body), seen));
+      const names = body === null ? [] : toolsCalledIn(body);
+      names.forEach(seeOperation);
+      return json(403, await door.refuseSwitchedOff(caller, names, seen));
     }
     if (body === null) {
       return json(400, refusal('invalid_input', TOO_LARGE));
@@ -185,7 +191,10 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, readerF
     }
     // What access noted of the agent being seen lands once, with the first call.
     const call = door.calls(caller, seen);
-    return answerAgent(read, env, ctx, async (name, input) => (await call(name, input)).answer);
+    return answerAgent(read, env, ctx, async (name, input) => {
+      seeOperation(name);
+      return (await call(name, input)).answer;
+    });
   }
 
   // Every operation is a POST to its own address, a read included, so no
@@ -198,7 +207,7 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, readerF
     return json(400, refusal('invalid_input', `The input must be JSON, sent as application/json. ${TOO_LARGE}`));
   }
   const { caller, seen } = await access.identify({ session: sessionCookie(request), token: bearer(request) });
-  const ran = await door.run(caller, url.pathname.slice(OPERATION_PATH.length), input, seen);
+  const ran = await door.run(caller, name, input, seen);
   return json(200, ran.answer, ran.session === undefined ? {} : { 'set-cookie': cookieHeader(ran.session, url) });
 }
 
@@ -215,28 +224,45 @@ export type ReaderFor = (connections: Connections) => Reader | CallReader;
 export function program(readerFor: ReaderFor, google: Google = noGoogleYet): ExportedHandler<Env> {
   return {
     async fetch(request, env, ctx): Promise<Response> {
+      const tally = trialTallies('request');
+      const finish = () => console.log(tally.line());
+      let streaming = false;
       try {
-        return await answer(request, env, ctx, readerFor, google);
+        const response = await answer(request, env, ctx, readerFor, google.observe?.(tally.google) ?? google, tally.operation);
+        // The agent connection can send its headers before its tool finishes.
+        if (response.body !== null && response.headers.get('content-type')?.includes('text/event-stream')) {
+          const { writable, readable } = new TransformStream<Uint8Array, Uint8Array>();
+          const streamed = new Response(readable, response);
+          ctx.waitUntil(response.body.pipeTo(writable).then(finish, finish));
+          streaming = true;
+          return streamed;
+        }
+        return response;
       } catch {
-        // The failure is not logged or returned: it could hold what was sent.
+        // The failure's details could hold what was sent.
         // Google's return that fails still ends the way every return does.
         if (isGoogleReturn(request, new URL(request.url))) {
           return returned('unavailable');
         }
         return json(503, refusal('unavailable'));
+      } finally {
+        if (!streaming) finish();
       }
     },
     // The schedule: the settings file wakes the program every five minutes.
     // It hands the mail check the time the run was scheduled for, and decides
     // nothing itself. The check is Diligent's own work, so no caller is made,
-    // nothing goes through the door, and a failure is not logged.
+    // nothing goes through the door.
     async scheduled(controller, env): Promise<void> {
+      const tally = trialTallies('schedule');
       try {
         const store = await openStore(env.DB, PART_TABLES);
-        const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google, returnTo: null });
-        await scheduledMailCheck(store, connections, new Date(controller.scheduledTime));
+        const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google: google.observe?.(tally.google) ?? google, returnTo: null });
+        await scheduledMailCheck(store, connections, new Date(controller.scheduledTime), tally.schedule);
       } catch {
-        // Nothing is logged: a failure could hold what was read.
+        // The failure's details could hold what was read.
+      } finally {
+        console.log(tally.line());
       }
     },
   };

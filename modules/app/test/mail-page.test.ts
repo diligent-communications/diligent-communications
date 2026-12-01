@@ -692,6 +692,14 @@ test("the open conversation looks after itself: the window coming back reads it 
     await page.until(() => q(page, '[data-mail-reading-state]').textContent === 'This conversation is no longer in Gmail.', 'closed');
     assert.equal(q(page, '[data-mail-thread]').children.length, 0);
     await page.idle();
+    const reads = () => page.requests.filter((one) => one.operation === 'thread_get' && timber(one.input as Record<string, unknown>)).length;
+    const confirmed = reads();
+    for (let refresh = 0; refresh < 3; refresh += 1) {
+      await page.windowEvent('focus', {});
+      await page.idle();
+    }
+    assert.equal(reads(), confirmed, 'later refreshes do not ask Gmail for the confirmed-gone conversation');
+    assert.equal(q(page, '[data-mail-reading-state]').textContent, 'This conversation is no longer in Gmail.');
     gone.stop();
   });
 });

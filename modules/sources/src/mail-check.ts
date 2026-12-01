@@ -231,7 +231,9 @@ function counting(store: Store): { store: Store; queries(): number; add(more: nu
 // Checks one account with at most these requests and queries, as `by`. With
 // `lookingBack`, it is checked only while its look back is still under way
 // when its claim is taken, and null says it was not: it had no turn.
-async function checkOne(plain: Store, connections: Connections, account: string, share: { requests: number; queries: number }, by: Who, lookBackDays: number, lookingBack = false): Promise<Entry | null> {
+type SeeCheckWork = (kind: 'check' | 'look_back') => void;
+
+async function checkOne(plain: Store, connections: Connections, account: string, share: { requests: number; queries: number }, by: Who, lookBackDays: number, lookingBack = false, seeWork?: SeeCheckWork): Promise<Entry | null> {
   const counter = counting(plain);
   const store = counter.store;
   // The claim: one statement, before any request. It takes the account only
@@ -268,6 +270,7 @@ async function checkOne(plain: Store, connections: Connections, account: string,
     }
     return entry(account, 'already_checking');
   }
+  seeWork?.(lookingBack ? 'look_back' : 'check');
   const progress: Progress = {
     bookmark: row.bookmark,
     bookmark_at: row.bookmark_at,
@@ -325,7 +328,7 @@ async function checkOne(plain: Store, connections: Connections, account: string,
       stop = { result: opened.kind, wait_seconds: null };
     } else {
       guard = opened.mailbox.stillConnected;
-      stop = await walk(store, opened.mailbox, account, progress, budget, lookBackDays);
+      stop = await walk(store, opened.mailbox, account, progress, budget, lookBackDays, seeWork);
     }
   } catch {
     // A failure inside the program, or a request that threw. What was found
@@ -419,7 +422,7 @@ function stillListed(skipped: readonly string[], entries: readonly { id: string 
 // Asks Gmail for what is new while the budget allows: first the later pass,
 // what arrived since the bookmark; then, with what is left, the look back.
 // Returns why it stopped early, or null.
-async function walk(store: Store, mailbox: Mailbox, account: string, progress: Progress, budget: Budget, lookBackDays: number): Promise<Stop> {
+async function walk(store: Store, mailbox: Mailbox, account: string, progress: Progress, budget: Budget, lookBackDays: number, seeWork?: SeeCheckWork): Promise<Stop> {
   if (progress.bookmark === null) {
     // A first check: the mailbox's history ID is the bookmark from now on,
     // and the look back starts.
@@ -483,6 +486,7 @@ async function walk(store: Store, mailbox: Mailbox, account: string, progress: P
     // What is left goes to the look back.
     let confirming = false;
     while (progress.look_before !== null && !confirming) {
+      seeWork?.('look_back');
       const step = await lookStep(store, mailbox, account, progress, budget);
       if (step === 'confirm') {
         confirming = true;
@@ -901,7 +905,7 @@ async function land(store: Store, connections: Connections, account: string, cla
 // account ID, as many as each gets at least its least share. The others
 // answer `later`. A failure for one account, a thrown one included, does not
 // stop the others.
-export async function checkMail(plain: Store, connections: Connections, options: { account?: string; by: Who; lookingBack?: boolean }): Promise<Entry[] | 'unknown_account'> {
+export async function checkMail(plain: Store, connections: Connections, options: { account?: string; by: Who; lookingBack?: boolean; seeWork?: SeeCheckWork }): Promise<Entry[] | 'unknown_account'> {
   // What this invocation has already sent the database, its table upgrade
   // included, comes out of what the check may take.
   const room = Math.min(QUERIES_AT_MOST, INVOCATION_QUERIES_AT_MOST - AFTER_CHECK - (plain.queries?.() ?? 0));
@@ -949,7 +953,7 @@ export async function checkMail(plain: Store, connections: Connections, options:
       const share = { requests: Math.floor(REQUESTS_AT_MOST / turns.length), queries: Math.floor(queries / turns.length) };
       for (const account of turns) {
         try {
-          const checked = await checkOne(plain, connections, account.id, share, options.by, lookBackDays, options.lookingBack === true);
+          const checked = await checkOne(plain, connections, account.id, share, options.by, lookBackDays, options.lookingBack === true, options.seeWork);
           if (checked === null) {
             accounts = accounts.filter((one) => one.id !== account.id);
           } else {
@@ -972,11 +976,11 @@ export async function checkMail(plain: Store, connections: Connections, options:
 // the mailboxes whose look back is under way, so a look back moves on every
 // time the schedule wakes, and answers null when there are none. Only the
 // host's scheduled handler calls it.
-export async function scheduledMailCheck(store: Store, connections: Connections, scheduledFor: Date): Promise<Entry[] | null> {
+export async function scheduledMailCheck(store: Store, connections: Connections, scheduledFor: Date, seeWork?: SeeCheckWork): Promise<Entry[] | null> {
   const { mail_check_minutes: minutes } = await settingsOf(store);
   const minute = Math.floor(scheduledFor.getTime() / 60_000);
   const onInterval = minute % minutes === 0;
-  const checked = await checkMail(store, connections, onInterval ? { by: 'diligent' } : { by: 'diligent', lookingBack: true });
+  const checked = await checkMail(store, connections, { by: 'diligent', lookingBack: !onInterval, ...(seeWork === undefined ? {} : { seeWork }) });
   if (checked === 'unknown_account') {
     return [];
   }
