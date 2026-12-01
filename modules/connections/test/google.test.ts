@@ -10,6 +10,7 @@ import { SIGN_IN_PAGE, TOKEN_ADDRESS, googleSignIn, onGoogle } from '../src/goog
 // from the code under test.
 const SIXTEEN_KB = 16_384;
 import type { Send } from '../src/google.ts';
+import { trialTallies } from '../../host/src/trial-tallies.ts';
 
 const REPOSITORY = path.resolve(import.meta.dirname, '../../..');
 
@@ -36,6 +37,76 @@ function jsonOfLength(length: number): string {
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}): Response =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+
+test('trial tallies count real Google statuses by call and transport without provider words', async () => {
+  const marker = 'PrivateTrialMarker85';
+  const full = { call: 'body', id: marker } as const;
+  const history = { call: 'changes', start: '123456', page: marker } as const;
+  const tally = trialTallies('request');
+  tally.operation('thread_get');
+  let answer: Response | null = null;
+  let sent = 0;
+  const google = googleSignIn(async () => {
+    sent += 1;
+    if (answer === null) throw new Error(marker);
+    return answer;
+  }).observe!(tally.google);
+  const message = {
+    id: marker, threadId: marker, labelIds: [marker], historyId: marker, internalDate: marker, snippet: marker,
+    payload: { partId: marker, mimeType: marker, filename: marker, headers: [{ name: marker, value: marker }],
+      body: { attachmentId: marker, size: 10, data: marker }, parts: [{ mimeType: marker, body: { data: marker } }] },
+  };
+  answer = json(200, message, { 'x-provider': marker });
+  await google.mail(marker, full);
+  for (const [status, reason, call] of [
+    [404, marker, full], [404, marker, history], [400, marker, history], [403, 'userRateLimitExceeded', full],
+    [403, 'rateLimitExceeded', full], [403, 'domainPolicy', full], [401, marker, full], [403, marker, full],
+    [429, marker, full], [503, marker, full],
+  ] as const) {
+    answer = json(status, { error: { status: marker, message: marker, errors: [{ reason, message: marker, domain: marker, location: marker }] } });
+    await google.mail(marker, call);
+  }
+  answer = null;
+  await google.mail(marker, full);
+  const beforeInvalid = sent;
+  await google.mail(marker, { call: 'body', id: `/${marker}` });
+  assert.equal(sent, beforeInvalid);
+  answer = json(200, { access_token: marker, id_token: marker, refresh_token: marker, scope: marker, token_type: marker });
+  await google.token({ grant_type: 'refresh_token', refresh_token: marker });
+  answer = json(400, { error: 'invalid_grant', error_description: marker });
+  await google.token({ grant_type: 'authorization_code', code: marker });
+  answer = new Response([
+    '--trial85', 'Content-Type: application/http', 'Content-ID: <response-p0>', '',
+    'HTTP/1.1 200 OK', `X-Provider: ${marker}`, '', JSON.stringify(message),
+    '--trial85', 'Content-Type: application/http', 'Content-ID: <response-p1>', '',
+    'HTTP/1.1 404 Missing', '', JSON.stringify({ error: { message: marker } }), '--trial85--', '',
+  ].join('\r\n'), { headers: { 'content-type': 'multipart/mixed; boundary=trial85' } });
+  await google.batch(marker, [{ call: 'thread', id: marker }, full, full]);
+  answer = json(403, { error: { message: marker, errors: [{ reason: 'userRateLimitExceeded' }] } });
+  await google.batch(marker, [full, full]);
+  assert.deepEqual(tally.line().gmail, [
+    ['body', 'direct', 'ok', 200, 1],
+    ['body', 'direct', 'gone', 404, 1],
+    ['changes', 'direct', 'expired_history', 404, 1],
+    ['changes', 'direct', 'refused_page', 400, 1],
+    ['body', 'direct', 'quota_user', 403, 1],
+    ['body', 'direct', 'quota_other', 403, 1],
+    ['body', 'direct', 'policy', 403, 1],
+    ['body', 'direct', 'auth', 401, 1],
+    ['body', 'direct', 'other_4xx', 403, 1],
+    ['body', 'direct', 'quota_other', 429, 1],
+    ['body', 'direct', '5xx', 503, 1],
+    ['body', 'direct', 'no_answer', 0, 1],
+    ['renewal', 'direct', 'ok', 200, 1],
+    ['exchange', 'direct', 'auth', 400, 1],
+    ['batch', 'bundle_envelope', 'ok', 200, 1],
+    ['thread', 'bundle_part', 'ok', 200, 1],
+    ['body', 'bundle_part', 'gone', 404, 1],
+    ['body', 'bundle_part', 'no_answer', 0, 3],
+    ['batch', 'bundle_envelope', 'quota_user', 403, 1],
+  ]);
+  assert.doesNotMatch(JSON.stringify(tally.line()), new RegExp(marker));
+});
 
 test("the sign-in page is Google's own, at its fixed address, and building it sends nothing", () => {
   const { send, sent } = recorder(() => json(200, {}));

@@ -196,6 +196,10 @@ export function pretendGoogle(
   return {
     forms,
     gmail,
+    observe(record) {
+      const observed = mailClient.observe!(record);
+      return { ...this, mail: observed.mail, batch: observed.batch };
+    },
     mail: (bearer, request) => mailClient.mail(bearer, request),
     batch: (bearer, requests) => mailClient.batch(bearer, requests),
     signInPage(values) {

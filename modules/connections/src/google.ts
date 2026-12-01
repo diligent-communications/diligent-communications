@@ -237,6 +237,7 @@ export type MailAnswer =
   | { kind: 'refused_address' };
 
 export type Google = {
+  observe?(record: GoogleTally): Google;
   // The address of the sign-in page with these values, or null when this
   // program has no way to reach Google.
   signInPage(values: URLSearchParams): string | null;
@@ -260,6 +261,46 @@ const SETUP_REFUSALS = new Set(['invalid_client', 'unauthorized_client']);
 // The reasons Gmail gives, with 403, for a limit on how much may be asked, as
 // its page on errors lists them.
 const RATE_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'dailyLimitExceeded']);
+
+export const GOOGLE_CALLS = [
+  'profile', 'list', 'history', 'notice', 'message', 'full', 'headers', 'threads', 'estimate', 'thread', 'body',
+  'labels', 'label', 'changes', 'modify', 'trash', 'untrash', 'reply_parent', 'draft_create', 'draft_update',
+  'draft_get', 'draft_delete', 'batch', 'renewal', 'exchange',
+] as const satisfies readonly (GmailCall['call'] | 'batch' | 'renewal' | 'exchange')[];
+export const GOOGLE_TRANSPORTS = ['direct', 'bundle_envelope', 'bundle_part'] as const;
+export const GOOGLE_OUTCOMES = ['ok', 'gone', 'expired_history', 'refused_page', 'quota_user', 'quota_other', 'policy', 'auth', 'other_4xx', '5xx', 'no_answer'] as const;
+type CallKind = typeof GOOGLE_CALLS[number];
+type Transport = typeof GOOGLE_TRANSPORTS[number];
+type GoogleOutcome = typeof GOOGLE_OUTCOMES[number];
+export type GoogleTally = (call: CallKind, transport: Transport, outcome: GoogleOutcome, status: number, size: number, parts: number) => void;
+type SeeReply = (status: number, fields: Record<string, unknown> | null, size: number) => void;
+
+function tallyReply(tally: GoogleTally | undefined, call: CallKind, transport: Transport, request?: GmailCall, parts = 0): SeeReply | undefined {
+  if (tally === undefined) return undefined;
+  return (status, fields, size) => {
+    let outcome: GoogleOutcome = 'no_answer';
+    if (status >= 200 && status < 300) {
+      outcome = 'ok';
+    } else if (status >= 400 && status < 500) {
+      const reasons = reasonsOf(fields);
+      if (reasons.includes('userRateLimitExceeded')) outcome = 'quota_user';
+      else if (status === 429 || reasons.some((reason) => RATE_REASONS.has(reason))) outcome = 'quota_other';
+      else if (status === 403 && reasons.includes('domainPolicy')) outcome = 'policy';
+      else if (status === 401 || reasons.includes('insufficientPermissions') || reasons.includes('authError') ||
+               ((call === 'exchange' || call === 'renewal') && (fields?.error === 'invalid_grant' || fields?.error === 'invalid_client'))) outcome = 'auth';
+      else {
+        const kind = request === undefined ? null : mailAnswerOf(request, {
+          kind: 'answer', status, fields, retry_after: null, over: false, text: null, type: '',
+        }).kind;
+        outcome = kind === 'gone' ? 'gone' : kind === 'too_old' ? 'expired_history' :
+          kind === 'page_refused' ? 'refused_page' : 'other_4xx';
+      }
+    } else if (status >= 500 && status < 600) {
+      outcome = '5xx';
+    }
+    tally(call, transport, outcome, status, size, parts);
+  };
+}
 
 // The address as a URL, only when it is exactly one of `allowed`: HTTPS, no
 // user name or password, no port, and no query beyond what is added later.
@@ -490,17 +531,22 @@ type Asked =
 // it has, the answer is not reachable, whatever was read: nothing read before
 // or after the stop is parsed. A redirect is never followed, so nothing is sent
 // to another address and nothing is attached to one.
-async function askGoogle(send: Send, waitMs: number, limit: number, address: URL, init: { method: string; headers: Record<string, string>; body?: string }, read: 'json' | 'text' = 'json'): Promise<Asked> {
+async function askGoogle(send: Send, waitMs: number, limit: number, address: URL, init: { method: string; headers: Record<string, string>; body?: string }, read: 'json' | 'text' = 'json', see?: SeeReply): Promise<Asked> {
   const signal = AbortSignal.timeout(waitMs);
   const ranOut = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
   ranOut.catch(() => undefined);
   let response: Response;
+  let sent = false;
   try {
-    response = await Promise.race([send(new Request(address.href, { ...init, redirect: 'manual', signal })), ranOut]);
+    const request = new Request(address.href, { ...init, redirect: 'manual', signal });
+    sent = true;
+    response = await Promise.race([send(request), ranOut]);
   } catch {
+    if (sent) see?.(0, null, 0);
     return { kind: 'not_reachable' };
   }
   if (response.status >= 300 && response.status < 400) {
+    see?.(response.status, null, 0);
     // The answer is let go without waiting for it to be, so a body whose
     // cancel never settles cannot hold the call past its wait.
     void response.body?.cancel().catch(() => undefined);
@@ -508,6 +554,7 @@ async function askGoogle(send: Send, waitMs: number, limit: number, address: URL
   }
   const text = await Promise.race([readCapped(response, limit, signal), ranOut]).catch(() => null);
   if (signal.aborted) {
+    see?.(response.status, null, 0);
     return { kind: 'not_reachable' };
   }
   const over = text === OVER;
@@ -519,6 +566,7 @@ async function askGoogle(send: Send, waitMs: number, limit: number, address: URL
   } catch {
     fields = null;
   }
+  see?.(response.status, isFields(fields) ? fields : null, over ? limit + 1 : kept?.length ?? 0);
   return {
     kind: 'answer',
     status: response.status,
@@ -1013,7 +1061,7 @@ function bundleRefusal(asked: Extract<Asked, { kind: 'answer' }>): MailAnswer {
 // is read as an answer to that request alone, with that request's own size
 // limit. A bundle whose answer is over BATCH_LIMIT is not read: each of its
 // requests is `ask_alone`.
-async function sendBundle(send: Send, waitMs: number, bearer: string, requests: readonly MailCall[]): Promise<MailAnswer[]> {
+async function sendBundle(send: Send, waitMs: number, bearer: string, requests: readonly MailCall[], tally?: GoogleTally): Promise<MailAnswer[]> {
   const answers: (MailAnswer | null)[] = requests.map(() => null);
   if (requests.length > BATCH_PARTS) {
     return requests.map(() => ({ kind: 'refused_address' }));
@@ -1046,15 +1094,23 @@ async function sendBundle(send: Send, waitMs: number, bearer: string, requests: 
           address,
           { method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': `multipart/mixed; boundary=${boundary}`, accept: 'multipart/mixed' }, body: `${body}--${boundary}--\r\n` },
           'text',
+          tallyReply(tally, 'batch', 'bundle_envelope', undefined, waiting.length),
         );
   let each: (index: number) => MailAnswer;
+  const seePart = (index: number, status: number, fields: Record<string, unknown> | null = null) => {
+    const request = requests[index]!;
+    tallyReply(tally, request.call, 'bundle_part', request)?.(status, fields, 0);
+  };
+  const noPart = (answer: MailAnswer) => (index: number): MailAnswer => {
+    if (address !== null) seePart(index, 0);
+    return answer;
+  };
   if (asked.kind !== 'answer') {
-    each = () => ({ kind: asked.kind });
+    each = noPart({ kind: asked.kind });
   } else if (asked.status !== 200) {
-    const refusal = bundleRefusal(asked);
-    each = () => refusal;
+    each = noPart(bundleRefusal(asked));
   } else if (asked.over) {
-    each = () => ({ kind: 'ask_alone' });
+    each = noPart({ kind: 'ask_alone' });
   } else {
     const named = boundaryOf(asked.type);
     const inside = named === null || asked.text === null ? new Map<number, Inner | typeof UNCLEAR>() : answersInBundle(asked.text, named, requests.length);
@@ -1062,11 +1118,13 @@ async function sendBundle(send: Send, waitMs: number, bearer: string, requests: 
       const inner = inside.get(index);
       const request = requests[index]!;
       if (inner === undefined) {
+        seePart(index, 0);
         return { kind: 'not_reachable' };
       }
       // An unclear answer: a read is not reachable, and read again later; a
       // change is not done, with its own reason.
       if (inner === UNCLEAR) {
+        seePart(index, 0);
         return request.call === 'modify' || request.call === 'trash' || request.call === 'untrash' ? { kind: 'change_unclear' } : { kind: 'not_reachable' };
       }
       // A character is at most three bytes here, so a body that short is under
@@ -1079,7 +1137,9 @@ async function sendBundle(send: Send, waitMs: number, bearer: string, requests: 
       } catch {
         fields = null;
       }
-      return mailAnswerOf(request, { kind: 'answer', status: inner.status, retry_after: inner.retry_after, fields: isFields(fields) ? fields : null, over, text: null, type: '' });
+      const checked = isFields(fields) ? fields : null;
+      seePart(index, inner.status, checked);
+      return mailAnswerOf(request, { kind: 'answer', status: inner.status, retry_after: inner.retry_after, fields: checked, over, text: null, type: '' });
     };
   }
   for (const index of waiting) {
@@ -1093,7 +1153,12 @@ async function sendBundle(send: Send, waitMs: number, bearer: string, requests: 
 // test hands it a function that records and never sends. `waitMs` is how long
 // one request may take; a test may give a shorter wait.
 export function googleSignIn(send: Send, waitMs: number = REQUEST_WAIT_MS): Google {
+  return googleClient(send, waitMs);
+}
+
+function googleClient(send: Send, waitMs: number, tally?: GoogleTally): Google {
   return {
+    observe: (record) => googleClient(send, waitMs, record),
     signInPage(values) {
       const page = onGoogle(SIGN_IN_PAGE, [SIGN_IN_PAGE]);
       if (page === null) {
@@ -1111,7 +1176,7 @@ export function googleSignIn(send: Send, waitMs: number = REQUEST_WAIT_MS): Goog
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
         body: new URLSearchParams(form).toString(),
-      });
+      }, 'json', tallyReply(tally, form.grant_type === 'refresh_token' ? 'renewal' : 'exchange', 'direct'));
       if (asked.kind !== 'answer') {
         return { kind: asked.kind };
       }
@@ -1149,10 +1214,10 @@ export function googleSignIn(send: Send, waitMs: number = REQUEST_WAIT_MS): Goog
         method: methodOf(request),
         headers: { authorization: `Bearer ${bearer}`, accept: 'application/json', ...(json === null ? {} : { 'content-type': 'application/json' }) },
         ...(json === null ? {} : { body: json }),
-      });
+      }, 'json', tallyReply(tally, request.call, 'direct', request));
       return mailAnswerOf(request, asked);
     },
-    batch: (bearer, requests) => sendBundle(send, waitMs, bearer, requests),
+    batch: (bearer, requests) => sendBundle(send, waitMs, bearer, requests, tally),
   };
 }
 
