@@ -104,7 +104,7 @@ function calledByScript(source: string): Set<string> {
   return new Set(Array.from(source.matchAll(/\b(?:call|change|mailRead)\('([a-z_]+)'/g), ([, name]) => name!));
 }
 
-test('every operation other than the draft editor operations is called from the screen, and each form takes inputs its operation takes', async () => {
+test('every operation for the screen has a caller, and each form takes inputs its operation takes', async () => {
   const forms = formsOf(page);
   const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
   const called = calledByScript(source);
@@ -112,11 +112,16 @@ test('every operation other than the draft editor operations is called from the 
   // to the return address, which the screen shows the person to give Google.
   assert.equal(script.RETURN_PATH, RETURN_PATH);
   const reachedByReturn = new Set(['account_connect_finish']);
-  const draftEditor = new Set(['draft_get', 'draft_save', 'draft_discard']);
+  const withoutScreenEntry = new Set([
+    // Draft operations are used by the editor planned for a later slice.
+    'draft_get', 'draft_save', 'draft_discard',
+    // The removed Matter column was this operation's only screen caller.
+    'matter_by_thread',
+  ]);
   for (const operation of operationList) {
     const mine = forms.filter((form) => form.operation === operation.name);
     const reached = mine.length >= 1 || called.has(operation.name) || reachedByReturn.has(operation.name);
-    assert.equal(reached, !draftEditor.has(operation.name), `${operation.name} screen entry`);
+    assert.equal(reached, !withoutScreenEntry.has(operation.name), `${operation.name} screen entry`);
     for (const form of mine) {
       assert.equal(form.takesRequestId, operation.request_id, `${operation.name} request ID`);
       for (const field of form.fields) {
