@@ -38,7 +38,7 @@ At the command line, the same is:
 node modules/cli/src/bin.ts --install <address> password_set --code
 ```
 
-It asks for the code and the new password without showing them. On another device, `sign_in` at the command line signs in with the password. If the password is ever forgotten, put a new code in the install's secret and set the password again.
+It asks for the code and the new password without showing them. On another device, `sign_in` at the command line signs in with the password. The command line then stays signed in on that PC. That has a limit you should know: any program able to run commands as you on that PC, an agent included, can act as you through it, and that includes sending a draft. If the password is ever forgotten, put a new code in the install's secret and set the password again.
 
 ## 3. A Google set-up for each mailbox: the walk's second step
 
