@@ -138,7 +138,7 @@ A provider's ID, a thread's and a label's are letters, digits and the marks `_ .
 
 ### Account
 
-`account.ts`. A mailbox the install is connected to, as [connections](../modules/connections/CONTEXT.md) lists it: `id`, this install's own ID for it, never a mail address; `label`, the person's name for it, 1 to 60 characters; `address`, the mailbox's mail address as Google last gave it, at most 254 characters, which is shown and never identifies the account; `state`, `connected`, `needs-sign-in` or `disconnected`; and `state_at`, the UTC time the state last changed. It has no field for a sign-in, a Google set-up or the provider's own ID for the account. The label's limit was chosen while building and is a proposal, one constant in `account.ts`.
+`account.ts`. A mailbox the install is connected to, as [connections](../modules/connections/CONTEXT.md) lists it: `id`, this install's own ID for it, never a mail address; `label`, the person's name for it, 1 to 60 characters; `address`, the mailbox's mail address as Google last gave it, at most 254 characters, which is shown and never identifies the account; `state`, `connected`, `needs-sign-in` or `disconnected`; `state_at`, the UTC time the state last changed; and `can_change`, whether its last sign-in let Diligent organise its mail as well as read it. It has no field for a sign-in, a Google set-up or the provider's own ID for the account. The label's limit was chosen while building and is a proposal, one constant in `account.ts`.
 
 ### Activity line
 

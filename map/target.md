@@ -179,7 +179,7 @@ Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **
 | access | `device_list`, `device_remove` | The person's signed-in devices | You | `listed`, `removed`, `last_device` |
 | connections | `account_connect_start` | Begin connecting a mailbox. Returns an address to open in a browser | You | `open_this`, `no_google_setup`, `no_key` |
 | connections | `account_connect_finish` | Receive Google's return, and only with the one-time value `account_connect_start` made | — | `connected`, `refused` |
-| connections | `account_list` | Connected accounts and their state | Read | `listed` |
+| connections | `account_list` | Connected accounts and their state, and whether each may be organised | Read | `listed` |
 | connections | `account_disconnect` | Erase the sign-in. The account row stays | You | `disconnected`, `unknown_account` |
 | sources | `mail_check` | Look for new mail in one account or all. `checked` has one entry for each account it looked at, each with its own result: `checked`, `needs_sign_in`, `setup_refused`, `unreadable`, `not_reachable`, `refused_address`, `rate_limited`, `domain_policy`, `already_checking`, `later` or `disconnected` | You | `checked`, `unknown_account` |
 | sources | `source_open` | Where to open the original, checked live. A message found gone is marked so | You | `open_this`, `gone`, `not_reachable`, `unknown_message` |

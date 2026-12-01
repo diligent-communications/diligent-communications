@@ -370,7 +370,7 @@ This slice gives the Mail tab its server side ([issue 67](https://github.com/dil
 
 ## Piece two, slice 2: organising mail (in review)
 
-This slice lets the person organise mail in Gmail ([issue 71](https://github.com/diligent-communications/diligent-communications/issues/71)): one operation, `mail_change`, that archives, labels, marks read or unread, stars, moves to Trash or back and marks as spam or not, on whole conversations, at most 50 at once. Nothing it does can delete mail for good. The screen's buttons and keys come in the slice after; until then `mail_change` is reached from the screen's door and the command line. One install serves one person, and only that person may change mail.
+This slice lets the person organise mail in Gmail ([issue 71](https://github.com/diligent-communications/diligent-communications/issues/71)): one operation, `mail_change`, that archives, labels, marks read or unread, stars, moves to Trash or back and marks as spam or not, on whole conversations, at most 50 at once. Nothing it does can delete mail for good. The screen offers it on picked rows and on an open conversation, with Gmail's keys, as [app](../app/CONTEXT.md)'s item 16 says; the command line reaches it too. One install serves one person, and only that person may change mail.
 
 ### Inputs
 
@@ -446,7 +446,6 @@ This slice lets the person organise mail in Gmail ([issue 71](https://github.com
 - **Changes made at once.** Two changes to one conversation at the same time, from two devices or by the person in Gmail, are each made as Gmail takes them; the last one Gmail makes stands. Nothing here orders them.
 - **A change after a lost answer.** The door keeps the answer only once Gmail has answered. A request whose answer was lost before then, sent again with the same request ID, is asked of Gmail again; every change sets a state, so it changes nothing more.
 - **No agent changes mail yet.** Whether an agent may organise mail, and at what level, is for a later slice.
-- **Undo** and the screen's buttons and keys come with the screen's slice.
 - **A word typed where a conversation ID goes.** Gmail's pages do not say what form its conversation IDs take, so any of letters, digits, `-` and `_` is taken, and named in the answer by what came of it. A single such word typed in place of an ID is kept in that answer as given.
 - **The pretend Gmail** answers a change to a conversation with no message left with 404, and a label it does not have with 400, as the trial must confirm Gmail does.
 

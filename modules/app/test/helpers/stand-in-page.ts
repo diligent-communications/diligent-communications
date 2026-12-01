@@ -284,8 +284,9 @@ export class PageNode {
 
   // What a test does to a node: every listener for the event is called, as a
   // tap or a keystroke would call it, and what they return is waited for.
-  async fire(type: string): Promise<void> {
-    const event: PageEvent = { type, target: this, preventDefault: () => {} };
+  // `more` is what else the event carries, such as a key's `key`.
+  async fire(type: string, more: Record<string, unknown> = {}): Promise<void> {
+    const event: PageEvent = { ...more, type, target: (more.target as PageNode | undefined) ?? this, preventDefault: () => {} };
     const called = [...(this.listeners.get(type) ?? []), ...(type === 'click' && this.onclick !== null ? [this.onclick] : [])];
     await Promise.all(called.map((listener) => listener(event)));
   }

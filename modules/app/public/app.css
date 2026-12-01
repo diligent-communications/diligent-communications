@@ -2843,3 +2843,137 @@ main > section[data-view="start"] {
     min-height: var(--control-medium-size);
   }
 }
+
+/* Organising mail: a box to pick each conversation, the bar of changes for
+   those picked over the list, and the same changes under an open
+   conversation's subject. To a thumb each is 44 px; with a mouse on a wider
+   screen, a small control. */
+.mail-pick {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: var(--base-size-44);
+  min-height: var(--base-size-44);
+  margin: calc(var(--base-size-8) * -1) 0;
+  cursor: pointer;
+}
+
+.mail-pick input {
+  width: var(--base-size-16);
+  height: var(--base-size-16);
+  margin: 0;
+  accent-color: var(--fgColor-accent);
+  cursor: pointer;
+}
+
+/* The row the keys are on. */
+.mail-pick[data-mail-cursor="here"] {
+  box-shadow: inset 3px 0 0 var(--fgColor-accent);
+}
+
+.mail-who-picked {
+  display: flex;
+  align-items: center;
+  gap: var(--base-size-4);
+}
+
+[data-grid-host] .tabulator-row.row-picked .tabulator-cell,
+[data-grid-host] .tabulator-row:has([data-mail-pick]:checked) .tabulator-cell {
+  background: linear-gradient(var(--bgColor-accent-muted), var(--bgColor-accent-muted)), var(--bgColor-default);
+}
+
+.mail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--base-size-4) var(--base-size-8);
+  margin: 0 0 var(--base-size-8);
+}
+
+.mail-picked-count {
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-sm);
+}
+
+.mail-pick-all {
+  gap: var(--base-size-6);
+  padding-right: var(--base-size-8);
+}
+
+.mail-thread-actions {
+  margin: var(--base-size-8) 0 var(--base-size-12);
+  padding-bottom: var(--base-size-8);
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
+}
+
+.mail-read-only {
+  margin: 0;
+  color: var(--fgColor-default);
+  font-size: var(--base-text-size-sm);
+}
+
+/* The label picker: the person's labels, each a button; one already on every
+   conversation picked is pressed, and takes the label off. */
+.mail-label-picker {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  gap: var(--base-size-4);
+  padding: var(--base-size-8);
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-medium);
+  background: var(--bgColor-default);
+  box-shadow: var(--shadow-floating-small);
+}
+
+.mail-label-choice[aria-pressed="true"] {
+  border-color: var(--borderColor-accent-emphasis);
+  background: var(--bgColor-accent-muted);
+  color: var(--fgColor-accent);
+}
+
+/* On a phone, while any conversation is picked, the bar of changes stays
+   above the status bar, where a thumb reaches it. */
+@media (max-width: 600px) {
+  .mail-list-actions[data-picked="yes"] {
+    position: sticky;
+    bottom: calc(var(--status-room) + env(safe-area-inset-bottom));
+    z-index: 2;
+    margin: 0 calc(var(--base-size-16) * -1) var(--base-size-8);
+    padding: var(--base-size-4) var(--base-size-16);
+    border-top: var(--borderWidth-thin) solid var(--borderColor-default);
+    background: var(--bgColor-default);
+  }
+
+  .mail-actions .button {
+    flex: 1 1 auto;
+  }
+}
+
+@media (min-width: 601px) and (hover: hover) and (pointer: fine) {
+  .mail-pick {
+    min-width: var(--control-medium-size);
+    min-height: var(--control-medium-size);
+    margin: calc(var(--base-size-4) * -1) 0;
+  }
+
+  .mail-actions .button {
+    min-height: var(--control-medium-size);
+  }
+}
+
+/* The two-line row with its pick box: the box at the left, across both lines. */
+.mail-two:has(> .mail-pick) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.mail-two > .mail-pick {
+  grid-row: 1 / span 2;
+  margin: 0 0 0 calc(var(--base-size-8) * -1);
+}
+
+.mail-two:has(> .mail-pick) .mail-subject {
+  grid-column: 2 / -1;
+}

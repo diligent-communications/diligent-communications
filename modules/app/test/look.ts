@@ -17,8 +17,10 @@
 // each pretend mail says how it is to be sorted. Then a check of the first
 // mailbox finds its Google set-up refused, and the pretend Google rejects the
 // second one's sign-in, so Mailboxes shows a mailbox that could not be
-// checked and one that needs a sign-in. With `looking-back`, mail is checked
-// once only, so a look back is still under way, and nothing is sorted or refused.
+// checked and one that needs a sign-in. A third mailbox is then connected
+// signed in only to read, so Mail shows what such a mailbox offers. With
+// `looking-back`, mail is checked once only, so a look back is still under
+// way, and nothing is sorted or refused.
 //
 // It makes a new random password each run and prints it with the address.
 // The install answers on this PC's own address only. Its database lives in
@@ -30,8 +32,8 @@ import { RETURN_PATH, THIS_PC } from '../../host/src/addresses.ts';
 import { PART_TABLES } from '../../host/src/parts.ts';
 import { openConnections } from '../../connections/src/connections.ts';
 import { readKey } from '../../connections/src/seal.ts';
-import { connect } from '../../connections/test/helpers/connect.ts';
-import { PRETEND_ACCOUNTS, pretendGoogle, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
+import { connect, returnFromGoogle } from '../../connections/test/helpers/connect.ts';
+import { GMAIL_READ, PRETEND_ACCOUNTS, pretendAllow, pretendGoogle, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
 import { openStore } from '../../store/src/store.ts';
 import type { Account } from '../../../contracts/account.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
@@ -119,6 +121,11 @@ try {
     await checkMail(store, openConnections({ store, key, google: pretendGoogle({ behave: () => 'reject_setup' }), returnTo }), { account: work!.id, by: 'you' });
     await openConnections({ store, key, google: pretendGoogle({ behave: () => 'reject' }), returnTo }).signIn(home!.id);
   }
+
+  // A third mailbox, the pretend one of every shape of mail, signed in only
+  // to read: its mail is not checked, and Mail reads it live.
+  const yard = await person.call('account_connect_start', { label: 'Yard', ...pretendSetup('look') });
+  await returnFromGoogle(install, pretendAllow(String(yard.address), { as: PRETEND_ACCOUNTS.shapes, grant: `openid email ${GMAIL_READ}` }));
 
   process.stdout.write(`The made-up Brief is at ${install.origin}/\nSign in with this password, made for this run only:\n${password}\nStop with Ctrl+C.\n`);
 } catch (error) {

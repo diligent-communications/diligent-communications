@@ -856,3 +856,182 @@ export function frameReport(data) {
   }
   return null;
 }
+
+// ---------------------------------------------------------------------------
+// Organising mail: what each change does to a row on screen, which rows it
+// takes out of the place shown, which changes to offer, and the lines that
+// say what came of one. `mail_change` makes the change in Gmail; the screen
+// shows it at once and puts back what Gmail did not change.
+
+// The most conversations one `mail_change` takes. More are sent in turn, 50 at a time.
+export const MAIL_CHANGE_MOST = 50;
+
+// The labels each change adds to and takes off a conversation, as the
+// install's `mail_change` asks Gmail to. A label of the person's own is
+// added or taken off by its ID.
+const CHANGE_LABELS = {
+  archive: { add: [], remove: ['INBOX'] },
+  inbox: { add: ['INBOX'], remove: [] },
+  read: { add: [], remove: ['UNREAD'] },
+  unread: { add: ['UNREAD'], remove: [] },
+  star: { add: ['STARRED'], remove: [] },
+  unstar: { add: [], remove: ['STARRED'] },
+  spam: { add: ['SPAM'], remove: ['INBOX'] },
+  not_spam: { add: ['INBOX'], remove: ['SPAM'] },
+  trash: { add: ['TRASH'], remove: [] },
+  untrash: { add: [], remove: ['TRASH'] },
+};
+
+export const MAIL_CHANGES = [...Object.keys(CHANGE_LABELS), 'label_add', 'label_remove'];
+
+function labelsOf(change, label) {
+  if (change === 'label_add') {
+    return { add: [label], remove: [] };
+  }
+  if (change === 'label_remove') {
+    return { add: [], remove: [label] };
+  }
+  return CHANGE_LABELS[change];
+}
+
+// A row as the change leaves it: its labels moved, and unread exactly when
+// it then has UNREAD.
+export function changedRow(row, change, label = null) {
+  const { add, remove } = labelsOf(change, label);
+  const labels = [...row.labels.filter((one) => !remove.includes(one)), ...add.filter((one) => !row.labels.includes(one))];
+  return { ...row, labels, unread: labels.includes('UNREAD') };
+}
+
+// Whether a change takes its conversations out of the place shown: the label
+// the place lists by taken off, or the conversation moved to Spam or Trash,
+// or out of them. A search (`''`) loses what goes to Spam or Trash only.
+// A change that brings a conversation into a place does not add it: the next
+// refresh lists the place again.
+export function leavesPlace(place, change, label = null) {
+  const tabs = ['primary', 'updates', 'promotions'];
+  if (change === 'spam') {
+    return place !== 'spam';
+  }
+  if (change === 'trash') {
+    return place !== 'trash';
+  }
+  if (change === 'not_spam') {
+    return place === 'spam';
+  }
+  if (change === 'untrash') {
+    return place === 'trash';
+  }
+  if (change === 'archive') {
+    return tabs.includes(place);
+  }
+  if (change === 'unstar') {
+    return place === 'starred';
+  }
+  if (change === 'label_remove') {
+    return place === `label:${label}`;
+  }
+  return false;
+}
+
+// The changes offered for the conversations picked, from their rows' labels,
+// in their order: in Spam, Not spam and Trash; in Trash, Restore; elsewhere
+// Archive, or Move to Inbox when one is out of it; Mark read, or Mark unread
+// when none is unread; Star, or Unstar when all are starred; Label; Trash;
+// Spam. Each with the key Gmail gives it.
+export function mailActions(place, rows) {
+  const all = (label) => rows.length > 0 && rows.every((row) => row.labels.includes(label));
+  const any = (label) => rows.some((row) => row.labels.includes(label));
+  if (place === 'spam') {
+    return [
+      { change: 'not_spam', name: 'Not spam', key: '' },
+      { change: 'trash', name: 'Trash', key: '#' },
+    ];
+  }
+  if (place === 'trash') {
+    return [{ change: 'untrash', name: 'Restore', key: '' }];
+  }
+  return [
+    all('INBOX') ? { change: 'archive', name: 'Archive', key: 'e' } : { change: 'inbox', name: 'Move to Inbox', key: '' },
+    any('UNREAD') ? { change: 'read', name: 'Mark read', key: 'Shift+I' } : { change: 'unread', name: 'Mark unread', key: 'Shift+U' },
+    all('STARRED') ? { change: 'unstar', name: 'Unstar', key: 's' } : { change: 'star', name: 'Star', key: 's' },
+    { change: 'label', name: 'Label', key: 'l' },
+    { change: 'trash', name: 'Trash', key: '#' },
+    { change: 'spam', name: 'Spam', key: '!' },
+  ];
+}
+
+// The person's own labels to offer in the label picker, by name, each with
+// whether every conversation picked has it already, which takes it off.
+export function labelChoices(labelsAnswer, rows) {
+  return (labelsAnswer?.labels ?? [])
+    .filter((label) => label.kind === 'label')
+    .map((label) => ({ id: label.id, name: label.name, on: rows.length > 0 && rows.every((row) => row.labels.includes(label.id)) }));
+}
+
+// Conversations in turns of at most MAIL_CHANGE_MOST, in their order.
+export function changeTurns(threads) {
+  const turns = [];
+  for (let from = 0; from < threads.length; from += MAIL_CHANGE_MOST) {
+    turns.push(threads.slice(from, from + MAIL_CHANGE_MOST));
+  }
+  return turns;
+}
+
+const DONE_WORDS = {
+  archive: ['Archived', 'archive'],
+  inbox: ['Moved to the Inbox', 'move to the Inbox'],
+  read: ['Marked read', 'mark read'],
+  unread: ['Marked unread', 'mark unread'],
+  star: ['Starred', 'star'],
+  unstar: ['Unstarred', 'unstar'],
+  label_add: ['Labelled', 'label'],
+  label_remove: ['Took the label off', 'take the label off'],
+  trash: ['Moved to Trash', 'move to Trash'],
+  untrash: ['Restored', 'restore'],
+  spam: ['Marked as spam', 'mark as spam'],
+  not_spam: ['Marked as not spam', 'mark as not spam'],
+};
+
+const conversations = (count) => `${count} conversation${count === 1 ? '' : 's'}`;
+
+// The one plain line that says what came of a change: how many were done,
+// how many Gmail did not change and are back as they were, and how many are
+// no longer in Gmail and are gone from the list.
+export function changeLine(change, counts) {
+  const [done, todo] = DONE_WORDS[change];
+  const parts = [];
+  if (counts.done > 0) {
+    parts.push(`${done} ${conversations(counts.done)}.`);
+  }
+  if (counts.not_done > 0) {
+    parts.push(`Gmail did not ${todo} ${conversations(counts.not_done)}; ${counts.not_done === 1 ? 'it is' : 'they are'} back as ${counts.not_done === 1 ? 'it was' : 'they were'}.`);
+  }
+  if (counts.gone > 0) {
+    parts.push(`${counts.gone === 1 ? '1 conversation is' : `${counts.gone} conversations are`} no longer in Gmail, so ${counts.gone === 1 ? 'it has' : 'they have'} gone from the list.`);
+  }
+  return parts.join(' ');
+}
+
+// The opposite of a change, which Undo makes on the conversations it changed.
+const OPPOSITES = { archive: 'inbox', inbox: 'archive', read: 'unread', unread: 'read', star: 'unstar', unstar: 'star', label_add: 'label_remove', label_remove: 'label_add', trash: 'untrash', untrash: 'trash', spam: 'not_spam', not_spam: 'spam' };
+
+export function oppositeChange(change) {
+  return OPPOSITES[change];
+}
+
+// Which of the rows before a change it changed: those whose labels it moved.
+// Undo is made on these alone, so it never changes a conversation the change left as it was.
+export function rowsItChanged(before, change, label = null) {
+  return before.filter((row) => {
+    const after = changedRow(row, change, label);
+    return after.labels.length !== row.labels.length || after.labels.some((one) => !row.labels.includes(one));
+  });
+}
+
+// The order of a place with conversations a change took out put back where
+// they were: the order before the change, keeping only what is still there
+// or comes back, then anything listed since that was not there before.
+export function orderPutBack(current, before, back) {
+  const wanted = new Set([...current, ...back]);
+  return [...before.filter((thread) => wanted.has(thread)), ...current.filter((thread) => !before.includes(thread))];
+}

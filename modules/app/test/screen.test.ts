@@ -42,7 +42,7 @@ type ScreenScript = {
   SOURCE_WORDS: Record<string, string>;
   RETURN_PATH: string;
   RETURNED_LINES: Record<string, string>;
-  accountLine(account: Record<string, unknown>, check?: Record<string, unknown>): { title: string; address: string; state: string; since: string; checked: string | null; tried: string | null; controls: string[] };
+  accountLine(account: Record<string, unknown>, check?: Record<string, unknown>): { title: string; address: string; state: string; since: string; checked: string | null; tried: string | null; readOnly: string | null; controls: string[] };
   mailLines(status: Record<string, unknown>, mailboxes: Record<string, unknown>[] | null): { kind: string; text: string; id: string; label: string; short: string }[];
   statusItems(status: Record<string, unknown>, mailboxes: Record<string, unknown>[] | null, agents: Map<string, string> | null, labels?: Map<string, string>): StatusItem[];
   statusTitle(item: StatusItem): string;
@@ -112,13 +112,9 @@ test('every operation is called from the screen, by a form or by the script, and
   // to the return address, which the screen shows the person to give Google.
   assert.equal(script.RETURN_PATH, RETURN_PATH);
   const reachedByReturn = new Set(['account_connect_finish']);
-  // Organising mail is reached from the screen by the Mail tab's buttons and
-  // keys, which come in the slice after the one that made the operation.
-  const comingWithTheMailTab = new Set(['mail_change']);
-  assert.equal(called.has('mail_change'), false, 'once the screen calls mail_change, take it out of comingWithTheMailTab');
   for (const operation of operationList) {
     const mine = forms.filter((form) => form.operation === operation.name);
-    assert.ok(mine.length >= 1 || called.has(operation.name) || reachedByReturn.has(operation.name) || comingWithTheMailTab.has(operation.name),`${operation.name} can be called from the screen`);
+    assert.ok(mine.length >= 1 || called.has(operation.name) || reachedByReturn.has(operation.name),`${operation.name} can be called from the screen`);
     for (const form of mine) {
       assert.equal(form.takesRequestId, operation.request_id, `${operation.name} request ID`);
       for (const field of form.fields) {
@@ -194,6 +190,12 @@ test('a mailbox line shows its state and offers only what fits it', () => {
   assert.equal(line.address, 'office@harbour-joinery.example');
   assert.equal(line.state, 'Needs sign-in');
   assert.deepEqual(script.accountLine({ id: 'a1', label: 'Work', state: 'odd', state_at: at }).controls, []);
+  // Signed in only to read: it is offered Sign in again, and says why.
+  const narrow = script.accountLine({ id: 'a1', label: 'Work', state: 'connected', state_at: at, can_change: false });
+  assert.deepEqual(narrow.controls, ['sign_in_again', 'disconnect']);
+  assert.match(narrow.readOnly ?? '', /^Signed in only to read its mail\. Sign in again/);
+  assert.equal(script.accountLine({ id: 'a1', label: 'Work', state: 'connected', state_at: at, can_change: true }).readOnly, null);
+  assert.deepEqual(script.accountLine({ id: 'a1', label: 'Work', state: 'disconnected', state_at: at, can_change: false }).controls, ['sign_in_again']);
 });
 
 test('a mailbox that cannot be checked says why on the Mailboxes screen, with the advice beside it, and the Brief says when mail was last checked', () => {

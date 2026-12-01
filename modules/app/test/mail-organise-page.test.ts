@@ -1,0 +1,471 @@
+// Organising mail on the stand-in page: the screen's own script on its own
+// HTML, against a test install with the pretend Google and the pretend Gmail
+// inside it, with a stand-in for the grid component and one for the
+// browser's IndexedDB. Each test has an install of its own, since a change
+// changes the pretend mailbox. Also the three items carried from the Mail
+// tab's screen: the status line written by the newest draw only, the open
+// conversation read again when what changed could not be asked, and a
+// mailbox signed in again as another address let go of by a tab already open.
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { after, before, test } from 'node:test';
+import { connect, returnFromGoogle } from '../../connections/test/helpers/connect.ts';
+import { GMAIL_READ, PRETEND_ACCOUNTS, pretendAllow, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
+import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
+import type { Install } from '../../host/test/helpers/local-install.ts';
+import { screen } from '../../host/test/helpers/ways.ts';
+import type { Screen } from '../../host/test/helpers/ways.ts';
+import { openPage } from './helpers/stand-in-page.ts';
+import type { PageNode, StandInPage } from './helpers/stand-in-page.ts';
+import { standInIndexedDB } from './helpers/stand-in-indexeddb.ts';
+
+const publicFolder = path.join(import.meta.dirname, '..', 'public');
+const script = pathToFileURL(path.join(publicFolder, 'app.js'));
+const password = madeUp('password');
+let html: string;
+const installs: Install[] = [];
+
+before(async () => {
+  html = await readFile(path.join(publicFolder, 'index.html'), 'utf8');
+});
+
+after(async () => {
+  await Promise.all(installs.map((install) => install.close()));
+});
+
+type Setup = { install: Install; person: Screen; account: string };
+
+// An install of its own, with the Work mailbox connected; and with `narrow`,
+// the Home mailbox connected too, signed in only to read.
+async function setUp(narrow = false): Promise<Setup & { home: string | null }> {
+  const install = await startInstall({ pretendGoogle: true });
+  installs.push(install);
+  const person = screen(install);
+  assert.equal((await person.call('password_set', { code: install.setupCode, password })).result, 'set');
+  await connect(install, person, { label: 'Work', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.work);
+  let home: string | null = null;
+  if (narrow) {
+    const start = await person.call('account_connect_start', { label: 'Home', ...pretendSetup(madeUp('secret')) });
+    const back = await returnFromGoogle(install, pretendAllow(String(start.address), { as: PRETEND_ACCOUNTS.home, grant: `openid email ${GMAIL_READ}` }));
+    assert.equal(back.location, '/#/accounts?returned=connected');
+  }
+  const accounts = (await person.call('account_list')).accounts as { id: string; label: string; can_change: boolean }[];
+  const work = accounts.find((one) => one.label === 'Work')!;
+  assert.equal(work.can_change, true);
+  if (narrow) {
+    const found = accounts.find((one) => one.label === 'Home')!;
+    assert.equal(found.can_change, false);
+    home = found.id;
+  }
+  return { install, person, account: work.id, home };
+}
+
+type Row = { id: string; values: Record<string, string>; nodes: Record<string, PageNode[]>; className: string };
+
+// A stand-in for the grid component, as far as the Mail tab uses it: it fills
+// the slots in its own root, and paints each row's own nodes. `hold` makes
+// the next render wait until released, then answer without painting.
+function stubGrid() {
+  const made = { rendered: 0, rows: [] as Row[], held: null as null | { arrive(): void; gate: Promise<void>; answer: boolean } };
+  const hold = (answer: boolean) => {
+    let arrive!: () => void;
+    let release!: () => void;
+    const reached = new Promise<void>((resolve) => (arrive = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    made.held = { arrive, gate, answer };
+    return { reached, release };
+  };
+  const component = {
+    create(document: PageNode & { createElement(tag: string): PageNode }, options: { root: PageNode; table: string }) {
+      return {
+        mount() {
+          for (const host of options.root.querySelectorAll('[data-grid-host]')) {
+            const table = document.createElement('div');
+            table.setAttribute('class', `stub-table stub-${options.table}`);
+            host.append(table);
+          }
+          return Promise.resolve(true);
+        },
+        async render(rows: Record<string, Row[]>) {
+          const held = made.held;
+          if (held !== null) {
+            made.held = null;
+            held.arrive();
+            await held.gate;
+            return held.answer;
+          }
+          made.rendered += 1;
+          made.rows = rows.mail ?? [];
+          options.root.querySelector('.stub-table')?.replaceChildren(
+            ...(rows.mail ?? []).map((row) => {
+              const line = document.createElement('div');
+              line.setAttribute('class', `stub-row ${row.className}`);
+              line.append(...Object.values(row.nodes).flat());
+              return line;
+            }),
+          );
+          return true;
+        },
+        destroy() {},
+      };
+    },
+  };
+  return { component, made, hold };
+}
+
+class Channel {
+  postMessage() {}
+  addEventListener() {}
+  close() {}
+}
+
+type Opened = { page: StandInPage; idb: ReturnType<typeof standInIndexedDB>; grid: ReturnType<typeof stubGrid> };
+
+async function withMail(it: Setup, hash: string, options: { wide: boolean }, body: (opened: Opened) => Promise<void>): Promise<void> {
+  const idb = standInIndexedDB();
+  const grid = stubGrid();
+  const page = await openPage({
+    html,
+    script,
+    hash,
+    origin: it.install.origin,
+    headers: () => ({ origin: it.install.origin, 'sec-fetch-site': 'same-origin', cookie: Array.from(it.person.cookies, ([name, value]) => `${name}=${value}`).join('; ') }),
+    media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
+    window: { DilliGrid: grid.component, indexedDB: idb, BroadcastChannel: Channel },
+  });
+  let failed: { error: unknown } | null = null;
+  try {
+    await body({ page, idb, grid });
+    await page.idle();
+    assert.deepEqual(page.failures, [], 'nothing the script did failed');
+  } catch (error) {
+    failed = { error };
+  }
+  try {
+    await page.close();
+  } catch (closing) {
+    if (failed === null) {
+      throw closing;
+    }
+  }
+  if (failed !== null) {
+    throw failed.error;
+  }
+}
+
+const q = (page: StandInPage, selector: string): PageNode => {
+  const found = page.document.querySelector(selector);
+  assert.ok(found !== null, `the page has ${selector}`);
+  return found;
+};
+const status = (page: StandInPage): string => q(page, '[data-mail-status-text]').textContent;
+const picks = (page: StandInPage): string[] => page.document.querySelectorAll('.stub-row [data-mail-pick]').map((node) => node.getAttribute('data-mail-pick')!);
+const notice = (page: StandInPage): string => (q(page, '[data-notice]').hidden ? '' : q(page, '[data-notice-text]').textContent);
+const changes = (page: StandInPage) => page.requests.filter((one) => one.operation === 'mail_change').map((one) => one.input as Record<string, string>);
+const hashOf = (account: string, params: Record<string, string>, thread?: string) => `#/mail${thread === undefined ? '' : `/thread/${thread}`}?${new URLSearchParams({ account, ...params })}`;
+
+function kept(idb: ReturnType<typeof standInIndexedDB>, kind: string): { key: string; read_at: number; data: any }[] {
+  return [...(idb.databases.get('diligent-mail')?.values() ?? [])].filter((record) => (record as { kind: string }).kind === kind) as { key: string; read_at: number; data: any }[];
+}
+
+async function ready(page: StandInPage): Promise<void> {
+  await page.until(() => status(page).startsWith('Up to date with Gmail') && picks(page).length >= 3, 'the list read from Gmail');
+  await page.idle();
+}
+
+async function pick(page: StandInPage, thread: string): Promise<void> {
+  await q(page, `.stub-row [data-mail-pick="${thread}"]`).fire('change');
+}
+
+test('rows are picked one by one or all at once, and the changes for them show over the list, each with its key; nothing picked, none shows', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page }) => {
+    await ready(page);
+    const bar = q(page, '[data-mail-actions]');
+    assert.equal(bar.hidden, false);
+    assert.equal(bar.querySelectorAll('[data-mail-change]').length, 0, 'no change offered while nothing is picked');
+    assert.ok(bar.textContent.includes('Pick all on this page'));
+    const [first, second] = picks(page) as [string, string];
+    await pick(page, first);
+    await pick(page, second);
+    assert.ok(bar.textContent.includes('2 picked'));
+    assert.equal(bar.getAttribute('data-picked'), 'yes');
+    // Mark read when one is unread, else Mark unread: the pretend mail is read.
+    const offered = bar.querySelectorAll('[data-mail-change]').map((node) => [node.getAttribute('data-mail-change'), node.getAttribute('aria-keyshortcuts')]);
+    assert.deepEqual(offered, [
+      ['archive', 'e'],
+      ['unread', 'Shift+U'],
+      ['star', 's'],
+      ['label', 'l'],
+      ['trash', '#'],
+      ['spam', '!'],
+    ]);
+    // Pick all, and again for none.
+    await q(page, '[data-mail-pick-all]').fire('change');
+    assert.ok(bar.textContent.includes(`${picks(page).length} picked`));
+    await q(page, '[data-mail-pick-all]').fire('change');
+    assert.equal(bar.querySelectorAll('[data-mail-change]').length, 0);
+  });
+});
+
+test('a change shows at once, busy until Gmail answers, with no timer; this device follows at once; then one line says what came of it, with Undo', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page, idb }) => {
+    await ready(page);
+    const [first, second, third] = picks(page) as [string, string, string];
+    // A whole copy of a conversation on this device, which the change drops.
+    assert.ok(kept(idb, 'row').some((record) => record.key === first));
+    await pick(page, first);
+    await pick(page, second);
+    const readAt = kept(idb, 'row').find((record) => record.key === first)!.read_at;
+    // A sign-in clears the screen and leaves the notice's line hidden: a notice shows it again.
+    q(page, '[data-notice-text]').hidden = true;
+    const held = page.hold('mail_change');
+    void q(page, '[data-mail-change="archive"]').fire('click');
+    await held.reached;
+    // At once: both leave the Primary list, the third stays.
+    await page.until(() => !picks(page).includes(first) && !picks(page).includes(second), 'the two left the list at once');
+    assert.ok(picks(page).includes(third));
+    // At once on this device: each row without INBOX, as old as it was; the
+    // place without them; no whole copy of either.
+    const row = kept(idb, 'row').find((record) => record.key === first)!;
+    assert.equal(row.data.labels.includes('INBOX'), false);
+    assert.equal(row.read_at, readAt, 'a changed row is no younger');
+    const place = kept(idb, 'place').find((record) => record.key === 'primary')!;
+    assert.equal(place.data.order.includes(first) || place.data.order.includes(second), false);
+    assert.equal(kept(idb, 'thread').some((record) => record.key === first || record.key === second), false);
+    // Busy while on its way: picking another row offers changes that cannot be pressed.
+    await pick(page, third);
+    assert.ok(q(page, '[data-mail-actions]').querySelectorAll('[data-mail-change]').every((node) => node.hasAttribute('disabled')));
+    await pick(page, third);
+    held.release();
+    await page.until(() => notice(page) === 'Archived 2 conversations.', 'the line');
+    assert.equal(q(page, '[data-notice-text]').hidden, false, 'its words shown');
+    assert.equal(q(page, '[data-notice-undo]').hidden, false, 'with Undo');
+    const sent = changes(page);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]!.threads, `${first},${second}`);
+    assert.equal(sent[0]!.change, 'archive');
+    assert.match(sent[0]!.request_id ?? '', /^[0-9a-f-]{36}$/);
+    // Undo: the opposite change on the two.
+    await q(page, '[data-notice-undo]').fire('click');
+    await page.until(() => changes(page).length === 2, 'Undo sent');
+    assert.equal(changes(page)[1]!.change, 'inbox');
+    assert.equal(changes(page)[1]!.threads, `${first},${second}`);
+    await page.until(() => notice(page) === 'Moved to the Inbox 2 conversations.', 'Undo done');
+  });
+});
+
+test('each conversation Gmail did not change is put back where it was, on the screen and this device; one gone leaves and stays gone; one line says so', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page, idb }) => {
+    await ready(page);
+    const order = picks(page);
+    const [first, second] = order as [string, string];
+    const labelsBefore = kept(idb, 'row').find((record) => record.key === first)!.data.labels;
+    page.rewrite('mail_change', (answer) => ({ ...answer, result: 'changed', threads: [{ thread: first, outcome: 'not_done', reason: 'rate_limited' }, { thread: second, outcome: 'gone' }] }));
+    await pick(page, first);
+    await pick(page, second);
+    await q(page, '[data-mail-change="archive"]').fire('click');
+    await page.until(() => notice(page) !== '', 'the line');
+    assert.equal(notice(page), 'Gmail did not archive 1 conversation; it is back as it was. 1 conversation is no longer in Gmail, so it has gone from the list.');
+    assert.equal(q(page, '[data-notice-undo]').hidden, true, 'no Undo: nothing was changed');
+    await page.until(() => picks(page)[0] === first, 'put back in its place');
+    assert.equal(picks(page).includes(second), false, 'gone stays gone');
+    assert.deepEqual(kept(idb, 'row').find((record) => record.key === first)!.data.labels, labelsBefore);
+    assert.equal(kept(idb, 'row').some((record) => record.key === second), false);
+    const place = kept(idb, 'place').find((record) => record.key === 'primary')!;
+    assert.equal(place.data.order[0], first);
+    assert.equal(place.data.order.includes(second), false);
+  });
+});
+
+test('an answer for a view no longer shown writes nothing on the screen, and still puts this device right', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page, idb }) => {
+    await ready(page);
+    const [first] = picks(page) as [string];
+    page.rewrite('mail_change', (answer) => ({ ...answer, result: 'changed', threads: [{ thread: first, outcome: 'not_done', reason: 'not_reachable' }] }));
+    const held = page.hold('mail_change');
+    await pick(page, first);
+    void q(page, '[data-mail-change="archive"]').fire('click');
+    await held.reached;
+    page.go(hashOf(it.account, { place: 'starred' }));
+    await page.until(() => q(page, '[data-mail-place-title]').textContent === 'Starred' && status(page).startsWith('Up to date'), 'Starred shown');
+    const title = q(page, '[data-mail-place-title]').textContent;
+    held.release();
+    await page.idle();
+    assert.equal(notice(page), '', 'no line for a view gone');
+    assert.equal(q(page, '[data-mail-place-title]').textContent, title);
+    assert.ok(kept(idb, 'row').find((record) => record.key === first)!.data.labels.includes('INBOX'), 'the row put back on this device');
+    assert.ok(kept(idb, 'place').find((record) => record.key === 'primary')!.data.order.includes(first), 'and in its place');
+  });
+});
+
+test('the open conversation has the changes under its subject, busy until answered; archived, it closes once Gmail has done it', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page }) => {
+    await ready(page);
+    const [first] = picks(page) as [string];
+    page.go(hashOf(it.account, { place: 'primary' }, first));
+    const actions = () => page.document.querySelectorAll('[data-mail-thread-actions] [data-mail-change]');
+    await page.until(() => actions().length > 0, 'the conversation with its changes');
+    assert.deepEqual(actions().map((node) => node.getAttribute('data-mail-change')), ['archive', 'unread', 'star', 'label', 'trash', 'spam']);
+    const held = page.hold('mail_change');
+    void q(page, '[data-mail-thread-actions] [data-mail-change="star"]').fire('click');
+    await held.reached;
+    await page.until(() => actions().length > 0 && actions().every((node) => node.hasAttribute('disabled')), 'busy');
+    held.release();
+    await page.until(() => notice(page) === 'Starred 1 conversation.', 'starred');
+    await page.until(() => actions().some((node) => node.getAttribute('data-mail-change') === 'unstar'), 'now Unstar');
+    assert.equal(changes(page)[0]!.threads, first);
+    // Archived with its key: it stays open until Gmail answers, then closes.
+    await page.document.fire('keydown', { key: 'e' });
+    await page.until(() => notice(page) === 'Archived 1 conversation.', 'archived');
+    await page.until(() => q(page, '[data-mail-reading]').hidden, 'closed');
+    assert.equal(changes(page)[1]!.change, 'archive');
+  });
+});
+
+test("Gmail's letters work when focus is not in a field: j and k move, x picks, e archives, Shift+I and Shift+U mark, s stars; typed into the search box, they do nothing", async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page }) => {
+    await ready(page);
+    const order = picks(page);
+    const key = (name: string, target?: PageNode) => page.document.fire('keydown', { key: name, ...(target === undefined ? {} : { target }) });
+    await key('j');
+    await key('j');
+    await key('k');
+    await key('x');
+    assert.ok(q(page, '[data-mail-actions]').textContent.includes('1 picked'));
+    assert.equal((q(page, `.stub-row [data-mail-pick="${order[0]}"]`) as unknown as { checked: boolean }).checked, true);
+    // In the search box, a letter is a letter.
+    await key('e', q(page, '[data-mail-words]'));
+    await page.idle();
+    assert.equal(changes(page).length, 0);
+    await key('I');
+    await page.until(() => changes(page).length === 1, 'Shift+I');
+    assert.deepEqual([changes(page)[0]!.change, changes(page)[0]!.threads], ['read', order[0]]);
+    await page.until(() => notice(page) !== '', 'read');
+    await key('U');
+    await page.until(() => changes(page).length === 2, 'Shift+U');
+    assert.equal(changes(page)[1]!.change, 'unread');
+    await page.until(() => notice(page) === 'Marked unread 1 conversation.', 'unread');
+    await key('s');
+    await page.until(() => changes(page).length === 3, 's');
+    assert.equal(changes(page)[2]!.change, 'star');
+    await page.until(() => notice(page) === 'Starred 1 conversation.', 'starred');
+    await key('e');
+    await page.until(() => changes(page).length === 4, 'e');
+    assert.equal(changes(page)[3]!.change, 'archive');
+    await page.until(() => !picks(page).includes(order[0]!), 'archived');
+  });
+});
+
+test("the label picker offers the person's own labels, one already on every conversation picked pressed; choosing adds it or takes it off", async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page }) => {
+    await ready(page);
+    const [first] = picks(page) as [string];
+    await pick(page, first);
+    await q(page, '[data-mail-change="label"]').fire('click');
+    const choice = q(page, '[data-mail-label-picker] [data-mail-label="Label_billing"]');
+    assert.equal(choice.textContent.startsWith('Billing'), true);
+    const on = choice.getAttribute('aria-pressed') === 'true';
+    await choice.fire('click');
+    await page.until(() => changes(page).length === 1, 'sent');
+    assert.deepEqual([changes(page)[0]!.change, changes(page)[0]!.label], [on ? 'label_remove' : 'label_add', 'Label_billing']);
+    await page.until(() => notice(page) === (on ? 'Took the label off 1 conversation.' : 'Labelled 1 conversation.'), 'labelled');
+    // The key l opens it too.
+    await page.document.fire('keydown', { key: 'l' });
+    assert.ok(page.document.querySelector('[data-mail-label-picker]') !== null);
+  });
+});
+
+test('a mailbox signed in only to read says so where its changes would be, with the way to sign it in again, and sends nothing, by button or key', async () => {
+  const it = await setUp(true);
+  await withMail(it, hashOf(it.home!, { place: 'primary' }), { wide: true }, async ({ page }) => {
+    await page.until(() => status(page).startsWith('Up to date with Gmail') && picks(page).length >= 1, 'the Home mailbox read');
+    await page.idle();
+    const [first] = picks(page) as [string];
+    await pick(page, first);
+    const bar = q(page, '[data-mail-actions]');
+    assert.equal(bar.querySelectorAll('[data-mail-change]').length, 0, 'no change offered');
+    assert.equal(q(page, '[data-mail-read-only]').textContent, 'Sign in to Google again to let Diligent change this mailbox.');
+    assert.equal(q(page, '[data-mail-sign-in-again]').getAttribute('href'), '#/accounts');
+    for (const name of ['e', 'I', 's', '#', '!']) {
+      await page.document.fire('keydown', { key: name });
+    }
+    await page.idle();
+    assert.equal(changes(page).length, 0, 'nothing sent');
+  });
+});
+
+test('on a phone each row has its pick box, and the bar of changes stays above the status bar while any is picked', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: false }, async ({ page }) => {
+    await ready(page);
+    assert.ok(page.document.querySelectorAll('.stub-row .mail-two [data-mail-pick]').length >= 3, 'in the two-line row');
+    const [first] = picks(page) as [string];
+    await pick(page, first);
+    assert.equal(q(page, '[data-mail-actions]').getAttribute('data-picked'), 'yes');
+  });
+});
+
+// ----- The three items carried from the Mail tab's screen.
+
+test('the status line is written by the newest draw only: a draw a later one replaced says nothing over it', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page, idb, grid }) => {
+    await ready(page);
+    // The place made older than the mailbox's change, so the next refresh reads it again.
+    kept(idb, 'place').find((record) => record.key === 'primary')!.data.mark = '1';
+    const gate = grid.hold(true);
+    await page.windowEvent('focus', {});
+    await gate.reached;
+    // A second refresh, while the first one's draw is held: the place is
+    // current now, so it says so at once and draws the matters after.
+    await page.windowEvent('focus', {});
+    await page.until(() => status(page).startsWith('Up to date with Gmail. Read at'), 'the second refresh wrote');
+    await page.idle();
+    gate.release();
+    await page.idle();
+    assert.ok(status(page).startsWith('Up to date with Gmail. Read at'), status(page));
+  });
+});
+
+test('the open conversation is read again at a refresh even when what changed could not be asked', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page }) => {
+    await ready(page);
+    const [first] = picks(page) as [string];
+    page.go(hashOf(it.account, { place: 'primary' }, first));
+    await page.until(() => page.document.querySelectorAll('[data-mail-thread] .mail-message').length > 0, 'open');
+    await page.idle();
+    const reads = () => page.requests.filter((one) => one.operation === 'thread_get').length;
+    const before = reads();
+    page.rewrite('mail_changes', () => ({ result: 'not_reachable', description: 'Gmail could not be reached.' }));
+    await page.windowEvent('focus', {});
+    await page.until(() => reads() > before, 'read again');
+  });
+});
+
+test('a tab already open lets go of a mailbox another tab found signed in again as another address, at its next refresh, and lists the mailboxes again', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page, idb }) => {
+    await ready(page);
+    const lists = () => page.requests.filter((one) => one.operation === 'account_list').length;
+    const before = lists();
+    const marker = kept(idb, 'mark').find((record) => record.key === 'address')!;
+    const address = marker.data;
+    // What another tab writes once it has wiped this mailbox's mail.
+    marker.data = 'someone-else@harbour-joinery.example';
+    const draws = q(page, '[data-mail-place-title]');
+    await page.windowEvent('focus', {});
+    await page.until(() => lists() > before, 'the mailboxes listed again');
+    await page.until(() => status(page).startsWith('Up to date with Gmail') && draws.textContent === 'Primary', 'drawn anew');
+    assert.equal(kept(idb, 'mark').find((record) => record.key === 'address')!.data, address);
+  });
+});

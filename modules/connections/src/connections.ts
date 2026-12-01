@@ -81,6 +81,7 @@ type AccountRow = {
   setup: string;
   sign_in: string | null;
   version: number;
+  can_change: number;
 };
 
 type PendingRow = { fingerprint: string; account: string | null; label: string | null; return_to: string; nonce: string; sealed: string };
@@ -142,10 +143,10 @@ export type Connections = {
   readOnly(account: string): Promise<boolean | null>;
 };
 
-const ACCOUNT_COLUMNS = 'id, provider_id, label, address, state, state_at, setup, sign_in, version';
+const ACCOUNT_COLUMNS = 'id, provider_id, label, address, state, state_at, setup, sign_in, version, can_change';
 
-function accountOf(row: Pick<AccountRow, 'id' | 'label' | 'address' | 'state' | 'state_at'>): Account {
-  return { id: row.id, label: row.label, address: row.address, state: row.state, state_at: row.state_at };
+function accountOf(row: Pick<AccountRow, 'id' | 'label' | 'address' | 'state' | 'state_at' | 'can_change'>): Account {
+  return { id: row.id, label: row.label, address: row.address, state: row.state, state_at: row.state_at, can_change: row.can_change === 1 };
 }
 
 function where(table: string, row: string, column: string): string {
@@ -404,7 +405,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       let account: Account;
       if (byProvider === undefined) {
         const id = newId();
-        account = { id, label: pending.label!, address, state: 'connected', state_at: at };
+        account = { id, label: pending.label!, address, state: 'connected', state_at: at, can_change: canChange === 1 };
         writes.push({
           // The provider's ID is unique, so two new rows for one Google account never both land.
           sql: 'INSERT INTO connections_accounts (id, provider_id, label, address, state, state_at, setup, sign_in, version, made_at, can_change) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)',
@@ -426,7 +427,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         // A sign-in again takes the address the new ID token gives. A mailbox
         // that was connected stays so, and its state's time stays as it was.
         const stateAt = byProvider.state === 'connected' ? byProvider.state_at : later(at, byProvider.state_at);
-        account = { id, label: pending.label ?? byProvider.label, address, state: 'connected', state_at: stateAt };
+        account = { id, label: pending.label ?? byProvider.label, address, state: 'connected', state_at: stateAt, can_change: canChange === 1 };
         writes.push(
           // Lands only while the row is as it was read.
           stillTrue('SELECT 1 FROM connections_accounts WHERE id = ? AND version = ?', [id, byProvider.version]),
@@ -456,7 +457,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
     },
 
     async account_list() {
-      const rows = await store.rows<AccountRow>('SELECT id, label, address, state, state_at FROM connections_accounts ORDER BY made_at, id');
+      const rows = await store.rows<AccountRow>('SELECT id, label, address, state, state_at, can_change FROM connections_accounts ORDER BY made_at, id');
       const accounts = rows.filter((row) => isAccountState(row.state)).map(accountOf);
       return {
         answer: {

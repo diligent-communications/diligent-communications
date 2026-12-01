@@ -15,17 +15,20 @@ export type AccountState = (typeof ACCOUNT_STATES)[number];
 // A mailbox the install is connected to, as `account_list` shows it. `id` is
 // this install's own ID for it, never a mail address. `address` is the
 // mailbox's mail address, as Google last gave it: it is shown, and it never
-// identifies the account. `state_at` is when the state last changed. It has no
-// field for a sign-in, a Google set-up or the provider's own ID for the account.
+// identifies the account. `state_at` is when the state last changed.
+// `can_change` is whether its last sign-in let Diligent organise its mail, as
+// well as read it. It has no field for a sign-in, a Google set-up or the
+// provider's own ID for the account.
 export type Account = {
   id: string;
   label: string;
   address: string;
   state: AccountState;
   state_at: string;
+  can_change: boolean;
 };
 
-export const ACCOUNT_FIELDS = ['id', 'label', 'address', 'state', 'state_at'] as const;
+export const ACCOUNT_FIELDS = ['id', 'label', 'address', 'state', 'state_at', 'can_change'] as const;
 
 export function isAccountAddress(value: unknown): value is string {
   return isText(value) && value.length <= ACCOUNT_ADDRESS_LIMIT && ADDRESS.test(value);
@@ -44,6 +47,7 @@ export function isAccount(value: unknown): value is Account {
     value.label.length <= ACCOUNT_LABEL_LIMIT &&
     isAccountAddress(value.address) &&
     isAccountState(value.state) &&
-    isUtcTime(value.state_at)
+    isUtcTime(value.state_at) &&
+    typeof value.can_change === 'boolean'
   );
 }
