@@ -133,6 +133,38 @@ async function until(done: () => boolean | Promise<boolean>, about: string): Pro
   assert.fail(`never happened: ${about}`);
 }
 
+// Waits for a held call to reach its hold. Were the call to end first, the
+// test fails here instead of waiting for ever.
+async function reached(arrived: Promise<void>, call: Promise<{ result: string }>, about: string): Promise<void> {
+  const ended = call.then((answer) => `ended with ${answer.result}`, (failure: Error) => `failed with ${failure.message}`);
+  const first = await Promise.race([arrived.then(() => null), ended]);
+  assert.equal(first, null, `${about} ${first} before it reached its hold`);
+}
+
+// Holds, at the pretend Gmail, the first request that matches each name, each
+// until the test lets that one go.
+function gatesAt<Name extends string>(t: After, on: MailSetup, matchers: Record<Name, (request: SeenRequest) => boolean>): Record<Name, { arrived: Promise<void>; release(): void }> {
+  const names = Object.keys(matchers) as Name[];
+  const made = names.map((name) => {
+    let arrive = (): void => undefined;
+    let release = (): void => undefined;
+    const arrived = new Promise<void>((resolve) => { arrive = resolve; });
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    return { name, arrived, released, arrive, release, seen: false };
+  });
+  on.gmailBehaves(async (request): Promise<GmailBehaviour> => {
+    const gate = made.find((one) => !one.seen && matchers[one.name](request));
+    if (gate !== undefined) {
+      gate.seen = true;
+      gate.arrive();
+      await gate.released;
+    }
+    return 'answer';
+  });
+  t.after(() => { for (const gate of made) gate.release(); on.gmailBehaves(() => 'answer'); });
+  return Object.fromEntries(made.map((gate) => [gate.name, { arrived: gate.arrived, release: gate.release }])) as Record<Name, { arrived: Promise<void>; release(): void }>;
+}
+
 // A store that fails one landing made by itself, as the program stopping
 // there would: `lands` says whether the write reached the database first.
 function stoppingAt(matches: (write: Write) => boolean, lands: boolean, on: MailSetup = it): Store {
@@ -372,7 +404,7 @@ test('a save of the draft that is on its way refuses a send and a discard, and a
   // A save has passed its checks and its PUT is held at Gmail, unanswered.
   const put = holdAtGmail(t, (request) => request.method === 'PUT', slow);
   const saving = slow.run(you, 'draft_save', { ...mail, ...one.send, text: 'A later text' });
-  await put.arrived;
+  await reached(put.arrived, saving, 'the save');
   assert.deepEqual((await rows(one)).map((row) => [row.state, row.kind]), [['held', 'save']]);
   assert.equal((await slow.run(you, 'mail_send', one.send)).result, 'draft_busy');
   const busy = await slow.run(you, 'draft_discard', one.where);
@@ -396,7 +428,7 @@ test('a send that holds the draft refuses a save and a discard: no write of thei
   const from = slow.gmail.calls.length;
   const read = holdAtGmail(t, (request) => isDraftRead(request, 'metadata'), slow);
   const sending = slow.run(you, 'mail_send', one.send);
-  await read.arrived;
+  await reached(read.arrived, sending, 'the send');
   assert.deepEqual((await rows(one)).map((row) => [row.state, row.kind]), [['held', 'send']]);
   assert.equal((await slow.run(you, 'draft_save', { ...mail, ...one.send, text: 'Changed under the send' })).result, 'draft_busy');
   assert.equal((await slow.run(you, 'draft_discard', one.where)).result, 'draft_busy');
@@ -412,30 +444,12 @@ test('a send that lost its hold to a save cannot claim, and a save or discard th
   // the hold over, and that save is held at its own read of the version.
   const one = await drafted({}, slow);
   const from = slow.gmail.calls.length;
-  const gates = { send: { arrive: (): void => undefined, release: (): void => undefined }, save: { arrive: (): void => undefined, release: (): void => undefined } };
-  const gate = (name: 'send' | 'save') => {
-    const arrived = new Promise<void>((resolve) => { gates[name].arrive = resolve; });
-    const released = new Promise<void>((resolve) => { gates[name].release = resolve; });
-    return { arrived, released };
-  };
-  const send = gate('send');
-  const save = gate('save');
-  let seen = { send: false, save: false };
-  slow.gmailBehaves(async (request): Promise<GmailBehaviour> => {
-    const which = isDraftRead(request, 'metadata') ? 'send' : isDraftRead(request, 'minimal') ? 'save' : null;
-    if (which !== null && !seen[which]) {
-      seen = { ...seen, [which]: true };
-      gates[which].arrive();
-      await (which === 'send' ? send.released : save.released);
-    }
-    return 'answer';
-  });
-  t.after(() => { gates.send.release(); gates.save.release(); slow.gmailBehaves(() => 'answer'); });
+  const gates = gatesAt(t, slow, { send: (request) => isDraftRead(request, 'metadata'), save: (request) => isDraftRead(request, 'minimal') });
   const sending = slow.run(you, 'mail_send', one.send);
-  await send.arrived;
+  await reached(gates.send.arrived, sending, 'the send');
   await pass(slow, HOLD_LAPSE_MS + 1_000);
   const saving = slow.run(you, 'draft_save', { ...mail, ...one.send, text: 'Saved while the send stalled' });
-  await save.arrived;
+  await reached(gates.save.arrived, saving, 'the save');
   assert.deepEqual((await rows(one)).map((row) => [row.state, row.kind]), [['held', 'save']]);
   // The send is let go while the save holds the draft: it takes nothing, and does not send.
   gates.send.release();
@@ -476,7 +490,7 @@ test('a hold lapses after 60 seconds and not before, and a holder that lost its 
   const from = slow.gmail.calls.length;
   const read = holdAtGmail(t, (request) => isDraftRead(request, 'metadata'), slow);
   const first = slow.run(you, 'mail_send', { ...one.send, request_id: 'mail-send-lapse-0001' });
-  await read.arrived;
+  await reached(read.arrived, first, 'the first send');
   await pass(slow, HOLD_LAPSE_MS - 5_000);
   assert.equal((await slow.run(you, 'mail_send', one.send)).result, 'draft_busy');
   await pass(slow, 10_000);
@@ -491,19 +505,24 @@ test('a hold lapses after 60 seconds and not before, and a holder that lost its 
   assert.deepEqual((await rows(one)).map((row) => [row.state, row.request_id]), [['sent', 'mail-send-lapse-0002']]);
   assert.equal(one.box.sent.length, 1);
 
-  // A save held at its read of the version loses its hold to a send. Let go,
-  // it finds the hold is not its own and does not write.
+  // A save held at its read of the version loses its hold to a send, which
+  // is itself held at its read of the draft. Let go, the save finds the draft
+  // as it was, says its hold is its own, is told it is not, and does not write.
   const two = await drafted({}, slow);
   const before = slow.gmail.calls.length;
-  const version = holdAtGmail(t, (request) => isDraftRead(request, 'minimal'), slow);
+  const gates = gatesAt(t, slow, { save: (request) => isDraftRead(request, 'minimal'), send: (request) => isDraftRead(request, 'metadata') });
   const saving = slow.run(you, 'draft_save', { ...mail, ...two.send, text: 'Too late' });
-  await version.arrived;
+  await reached(gates.save.arrived, saving, 'the save');
   await pass(slow, HOLD_LAPSE_MS + 1_000);
-  assert.equal((await slow.run(you, 'mail_send', two.send)).result, 'sent');
-  version.release();
-  const late = await saving;
-  assert.ok(late.result === 'gone' || late.result === 'draft_busy' || late.result === 'send_closed', late.result);
+  const sending = slow.run(you, 'mail_send', two.send);
+  await reached(gates.send.arrived, sending, 'the send');
+  assert.deepEqual((await rows(two)).map((row) => [row.state, row.kind]), [['held', 'send']]);
+  gates.save.release();
+  assert.equal((await saving).result, 'draft_busy');
   assert.equal(slow.gmail.calls.slice(before).filter(isDraftWrite).length, 0, 'the save wrote nothing');
+  assert.equal(two.box.drafts.get(two.draft)?.message.id, two.version, 'the draft is the version the send read');
+  gates.send.release();
+  assert.equal((await sending).result, 'sent');
   assert.equal(sends(before, slow), 1);
 });
 
@@ -664,7 +683,7 @@ test("the claim lands and its answer reaches the program late: whatever is done 
   let from = it.gmail.calls.length;
   let late = waiting(it);
   let sending = it.runOn(late.store)(you, 'mail_send', one.send);
-  await late.hasLanded;
+  await reached(late.hasLanded, sending, 'the send');
   assert.deepEqual(await states(one), ['open']);
   assert.equal(sends(from), 0);
   const checked = await it.run(you, 'send_status', one.where);
@@ -683,7 +702,7 @@ test("the claim lands and its answer reaches the program late: whatever is done 
   from = it.gmail.calls.length;
   late = waiting(it);
   sending = it.runOn(late.store)(you, 'mail_send', two.send);
-  await late.hasLanded;
+  await reached(late.hasLanded, sending, 'the send');
   await pass(it, YEAR_MS);
   for (let tap = 0; tap < 3; tap += 1) {
     assert.equal((await it.run(you, 'mail_send', two.send)).result, 'outcome_unknown');
@@ -702,7 +721,7 @@ test('a request that only found a claim, lost its answer and is replayed after t
   const from = slow.gmail.calls.length;
   const held = holdAtGmail(t, isSend, slow, refusal(400));
   const a = slow.run(you, 'mail_send', { ...one.send, request_id: 'mail-send-first-0001' });
-  await held.arrived;
+  await reached(held.arrived, a, 'the first request');
   const b = { ...one.send, request_id: 'mail-send-found-0001' };
   await assert.rejects(slow.runOn(losingTheAnswer(slow))(you, 'mail_send', b), /The program stopped here\./);
   assert.equal((await slow.store.rows('SELECT 1 FROM operations_requests WHERE request_id = ?', b.request_id)).length, 0);
