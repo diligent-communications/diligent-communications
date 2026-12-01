@@ -27,7 +27,7 @@ export type HoldKind = (typeof HOLD_KINDS)[number];
 // refuses anything else, so it has nowhere to put a word of a mail. A held
 // row has a kind, its holder's token and a time, and nothing of a claim. A
 // claim has the request ID that opened it, the draft's version and the
-// draft's own Message-ID, which is always one Diligent wrote. `deleted_at`
+// draft's Message-ID, which is always of the form Diligent writes. `deleted_at`
 // is when Gmail confirmed the owner's withdrawal of the draft.
 export const effectsTables: Tables = {
   part: 'effects',
@@ -78,17 +78,20 @@ export async function rowOf(store: Store, account: string, draft: string): Promi
   return (await store.rows<Row>(`SELECT ${COLUMNS} FROM effects_send_claims WHERE account = ? AND draft = ?`, account, draft))[0];
 }
 
-// A holder's token: the same for the same request of the same kind, so the
-// door running a request's work again finds its own hold and carries on from
-// it, and different for any other request.
-export async function holderOf(kind: HoldKind, requestId: string): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${kind}:${requestId}`)));
+// A holder's token belongs to one run of an operation, never to a request
+// ID. It is made from the name the door gives that run, so only the door
+// running that run's work again makes the same token and may carry on from
+// its hold. Every other run, a repeat of the same request ID included, makes
+// another, and finds the hold is not its own. A work the door did not call
+// is a run of its own.
+export async function holderOf(kind: HoldKind, run: string | undefined): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${kind}:${run ?? crypto.randomUUID()}`)));
   return Array.from(digest.subarray(0, 16), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 // Takes the row as held, in one statement, and says whether it was taken. A
-// draft with no row is held. A row already held is taken only by its own
-// holder again, or once its hold has lapsed. A row that is a claim, open or
+// draft with no row is held. A row already held is taken only by the run
+// that holds it, or once its hold has lapsed. A row that is a claim, open or
 // closed, is never taken.
 export async function takeHold(store: Store, account: string, draft: string, kind: HoldKind, holder: string): Promise<boolean> {
   const at = Date.now();

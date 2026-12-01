@@ -7,7 +7,7 @@
 //   2. take the row as held, in one statement (`fence.ts`);
 //   3. read the draft from Gmail, inside the hold;
 //   4. turn the hold into the open claim, in one statement that takes nothing
-//      unless the hold is still this request's own;
+//      unless the hold is still this run's own;
 //   5. ask Gmail to send, at once, with nothing between 4 and 5;
 //   6. write what came of it, at once, in a landing of its own.
 // A claim closes on evidence only: Gmail's answer to its one request, a mail
@@ -63,7 +63,7 @@ const sendResults = {
   gone: 'Gmail no longer has the draft, and no send of it is recorded. Gmail was not asked to send.',
   no_recipient: 'The draft has no address in To or Cc. Gmail was not asked to send.',
   has_bcc: 'The draft names a Bcc address, and Bcc is off. Gmail was not asked to send.',
-  not_own_draft: 'Diligent sends only a draft it wrote. This draft was written or changed somewhere else. Gmail was not asked to send.',
+  not_own_draft: 'Diligent sends only a draft that carries the kind of Message-ID it writes on its own drafts. This draft does not. Gmail was not asked to send.',
   ...mailbox,
 } as const;
 
@@ -89,6 +89,9 @@ export const sendOperations: readonly Operation[] = [
     // An advisory wait is for this response. The kept answer holds the
     // result, the reason and Gmail's IDs.
     shown_once: ['wait_seconds'],
+    // Busy says another run holds the draft and this one did nothing: it is
+    // not this request's answer, so the same ID may ask again.
+    not_kept: ['draft_busy'],
   },
   {
     name: 'send_status', part: 'effects', level: 'you', changes: false, request_id: false, bookkeeping: true,
@@ -141,7 +144,10 @@ function gmailFailure(reply: MailAnswer): Outcome {
   }
 }
 
-type Found = { failed: MailAnswer } | { mails: Listed[] };
+// What one search of Sent proves about a claim's Message-ID. Only a whole
+// result is evidence: exactly one mail, or none. A page Gmail says has more
+// to come, and more than one match, prove nothing.
+type Found = { failed: MailAnswer } | { proof: 'one'; mail: Listed } | { proof: 'none' } | { proof: 'nothing' };
 
 export function sendWork(store: Store, connections: Connections): Readonly<Record<string, Work>> {
   // What the row says now, for a request whose own write of it did not land
@@ -151,10 +157,12 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
     return now === undefined || now.state === 'held' ? says('outcome_unknown', { draft: draftId }, onAccount(accountId)) : fromRow(now);
   }
 
-  // The mails in Sent that carry a claim's Message-ID.
+  // Searches Sent once for a claim's Message-ID, and says what that proves.
   async function inSent(box: Mailbox, row: Row): Promise<Found> {
     const found = await box.ask({ call: 'sent_find', message_id: row.message_id ?? '' });
-    return found.kind === 'sent_found' ? { mails: found.messages } : { failed: found };
+    if (found.kind !== 'sent_found') return { failed: found };
+    if (found.more || found.messages.length > 1) return { proof: 'nothing' };
+    return found.messages.length === 1 ? { proof: 'one', mail: found.messages[0]! } : { proof: 'none' };
   }
 
   // A mail in Sent with the claim's Message-ID is proof of a send, and stands
@@ -180,12 +188,13 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
   // The draft is not in Drafts. Exactly one mail in Sent with the claim's
   // Message-ID says it was sent. None says so only when Gmail confirmed the
   // owner's delete of that draft: then it was withdrawn. Otherwise Diligent
-  // cannot tell, and the claim stays open. More than one match proves nothing.
+  // cannot tell, and the claim stays open. More than one match, and a search
+  // that is not whole, prove nothing.
   async function afterGone(box: Mailbox, row: Row, deleted: boolean): Promise<Outcome | { failed: MailAnswer }> {
     const found = await inSent(box, row);
     if ('failed' in found) return found;
-    if (found.mails.length === 1) return closeSent(row, found.mails[0]!);
-    if (found.mails.length > 1) return says('outcome_unknown', { draft: row.draft }, onAccount(row.account));
+    if (found.proof === 'one') return closeSent(row, found.mail);
+    if (found.proof === 'nothing') return says('outcome_unknown', { draft: row.draft }, onAccount(row.account));
     if (deleted || row.deleted_at !== null) return closeUnsent(row, 'withdrawn', null);
     const now = await rowOf(store, row.account, row.draft);
     return now !== undefined && now.state !== 'open' && now.state !== 'held' ? fromRow(now) : says('draft_gone', { draft: row.draft }, onAccount(row.account));
@@ -198,7 +207,7 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
       // A claim closed as not sent or withdrawn: a mail found in Sent since
       // stands over it. Otherwise the row says what it said.
       const found = await inSent(box, row);
-      return 'mails' in found && found.mails.length === 1 ? closeSent(row, found.mails[0]!) : fromRow(row);
+      return 'proof' in found && found.proof === 'one' ? closeSent(row, found.mail) : fromRow(row);
     }
     const current = await box.ask({ call: 'draft_get', id: row.draft, format: 'minimal' });
     if (current.kind === 'draft_version') {
@@ -211,7 +220,7 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
   }
 
   return {
-    async mail_send({ input }) {
+    async mail_send({ input, run }) {
       const accountId = String(input.account);
       const draftId = String(input.draft);
       const version = String(input.version);
@@ -232,9 +241,10 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
       if (opened.kind !== 'ready') return says(opened.kind);
       const box = opened.mailbox;
 
-      // 2. The hold. Another request's hold refuses this one. This request's
-      // own hold, left by an earlier run of it, is carried on from.
-      const holder = await holderOf('send', requestId);
+      // 2. The hold. Another run's hold refuses this one, a run of this same
+      // request ID included. Only this run, when the door runs its work
+      // again, finds the hold its own.
+      const holder = await holderOf('send', run);
       if (!await takeHold(store, accountId, draftId, 'send', holder)) {
         const met = await rowOf(store, accountId, draftId);
         return met === undefined || met.state === 'held' ? says('draft_busy', { draft: draftId }, on) : fromRow(met);
@@ -247,9 +257,10 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
         return met === undefined || met.state === 'held' ? outcome : fromRow(met);
       };
 
-      // 3. The draft, from Gmail, inside the hold: no save or discard of
-      // Diligent's own can be on its way to this draft now. The read changes
-      // nothing, so a refusal found here leaves no claim, and lets the hold go.
+      // 3. The draft, from Gmail, inside the hold: the hold refuses every other
+      // save and discard of Diligent's (Open names the lapsed and unanswered
+      // cases). The read changes nothing, so a refusal found here leaves no
+      // claim, and lets the hold go.
       const head = await box.ask({ call: 'draft_get', id: draftId, format: 'metadata' });
       if (head.kind === 'gone') return refuse(says('gone', { draft: draftId }, on));
       if (head.kind !== 'draft_headers') return refuse(gmailFailure(head));
@@ -259,7 +270,7 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
       if (head.message_id === null) return refuse(says('not_own_draft', { draft: draftId }, on));
       if (!await box.isStillConnected()) return refuse(says('not_reachable'));
 
-      // 4. The claim: this request's own hold becomes the open claim, in one
+      // 4. The claim: this run's own hold becomes the open claim, in one
       // statement in a landing of its own. A holder that lost its hold takes
       // nothing here, and never sends.
       const claimed = await store.landOne<{ draft: string }>({
@@ -293,11 +304,11 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
         return says('outcome_unknown', { draft: draftId }, on);
       }
       // Gmail's documented refusal. Sent is searched once before the claim
-      // closes: a match is a mail that went, and a search that fails, or
-      // more than one match, leaves the claim open.
+      // closes: a match is a mail that went, and a search that fails, is not
+      // whole or finds more than one leaves the claim open.
       const sent = await inSent(box, mine);
-      if ('failed' in sent || sent.mails.length > 1) return says('outcome_unknown', { draft: draftId }, on);
-      if (sent.mails.length === 1) return closeSent(mine, sent.mails[0]!);
+      if ('failed' in sent || sent.proof === 'nothing') return says('outcome_unknown', { draft: draftId }, on);
+      if (sent.proof === 'one') return closeSent(mine, sent.mail);
       return closeUnsent(mine, 'not_sent', reason, reply.kind === 'rate_limited' ? reply.wait_seconds : undefined);
     },
 

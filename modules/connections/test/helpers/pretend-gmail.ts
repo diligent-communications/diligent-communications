@@ -173,6 +173,10 @@ export type PretendGmail = {
   calls: SeenRequest[];
   // The body of every answer it gave as Gmail would, in order.
   answered: string[];
+  // Every request it acted on as Gmail would, in order, with the status Gmail
+  // would answer: a held request is here only once it was let go and done,
+  // whether or not its caller was still waiting.
+  acted: { request: SeenRequest; status: number }[];
   // The mailbox of one pretend Google account, by its lasting ID. Made empty on first use.
   mailbox(account: string): PretendMailbox;
 };
@@ -574,6 +578,7 @@ export function pretendGmail(
   const requests: SeenRequest[] = [];
   const calls: SeenRequest[] = [];
   const answered: string[] = [];
+  const acted: { request: SeenRequest; status: number }[] = [];
   let nextDraft = 0;
   let nextVersion = 0;
   const behave = options.behave ?? (() => 'answer');
@@ -919,14 +924,19 @@ export function pretendGmail(
       const id = /^drafts\/([A-Za-z0-9_-]+)$/.exec(url.pathname.slice(MAILBOX_PATH.length))![1]!;
       const box = mailbox(account);
       const draft = box.drafts.get(id);
-      if (draft === undefined || draft.message.deleted) return error(404, 'notFound', 'Draft not found.');
+      if (draft === undefined || draft.message.deleted) {
+        acted.push({ request: seen, status: 404 });
+        return error(404, 'notFound', 'Draft not found.');
+      }
       box.remove(draft.message.id);
       box.drafts.delete(id);
+      acted.push({ request: seen, status: 204 });
       return new Response(null, { status: 204 });
     }
     const draftWrite = seen.method !== 'GET' && /\/drafts(?:\/|$)/.test(url.pathname);
     const sending = seen.method === 'POST' && url.pathname === `${MAILBOX_PATH}drafts/send`;
     const answer = sending ? sentDraft(account, sent) : draftWrite ? savedDraft(url, account, sent, seen.method) : seen.method === 'POST' ? changed(url, account, sent) : found(url, account);
+    acted.push({ request: seen, status: answer instanceof Response ? answer.status : 200 });
     // An answer that comes too late: what was asked is done, and nothing is
     // heard of it inside the wait.
     if (behaviour === 'late') {
@@ -983,6 +993,7 @@ export function pretendGmail(
     requests,
     calls,
     answered,
+    acted,
     mailbox,
     async send(request) {
       const seen: SeenRequest = { method: request.method, url: request.url, authorization: request.headers.get('authorization'), redirect: request.redirect };

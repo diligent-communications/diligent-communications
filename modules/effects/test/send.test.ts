@@ -311,7 +311,9 @@ for (const sameId of [false, true]) {
     assert.deepEqual(await states(one), ['sent']);
     // One sent. The other never sent: it was refused by the hold, or answered
     // from the row, as sent, or as not known while the send was on its way.
-    assert.ok(answers.some((answer) => answer.result === 'sent'), JSON.stringify(answers.map((answer) => answer.result)));
+    // With one request ID, an answer from the open row can be kept first and
+    // given to both, which the check below settles.
+    if (!sameId) assert.ok(answers.some((answer) => answer.result === 'sent'), JSON.stringify(answers.map((answer) => answer.result)));
     for (const answer of answers) {
       assert.ok(['sent', 'outcome_unknown', 'draft_busy'].includes(answer.result), answer.result);
     }
@@ -348,27 +350,194 @@ test('the door runs the work again after a clash: the second run answers from it
   assert.deepEqual(await states(unknown), ['open']);
 });
 
-test('the same request run again finds its own hold and carries on from it, while any other request is refused by that hold', async () => {
+test('a hold belongs to one run: a repeat of the same request ID is another run, is refused by the hold until it lapses, and keeps no answer', async () => {
   const one = await drafted();
   const from = it.gmail.calls.length;
   const request = { ...one.send, request_id: 'mail-send-hold-00001' };
-  // An earlier run of this request stopped while holding the draft.
+  // A run of this request stopped while holding the draft.
   await assert.rejects(it.runOn(stoppingAt(isHold, true))(you, 'mail_send', request), /The program stopped here\./);
   assert.equal(sends(from), 0);
   assert.deepEqual((await rows(one)).map((row) => [row.state, row.kind, row.request_id]), [['held', 'send', null]]);
-  // Another tap, a save and a discard are refused while the hold is fresh.
+  const holder = (await rows(one))[0]!.holder;
+  // The same request ID again is another run, and the hold is not its own.
+  // So is any other tap, save or discard. None asks Gmail anything.
+  assert.equal((await it.run(you, 'mail_send', request)).result, 'draft_busy');
   assert.equal((await it.run(you, 'mail_send', one.send)).result, 'draft_busy');
   assert.equal((await it.run(you, 'draft_save', { ...mail, ...one.send })).result, 'draft_busy');
   assert.equal((await it.run(you, 'draft_discard', one.where)).result, 'draft_busy');
   assert.deepEqual(calls(from), []);
-  // The same request again carries on at once, and sends once.
+  assert.equal((await rows(one))[0]!.holder, holder, 'the hold is still the first run\'s own');
+  // Busy is not kept as that request's answer.
+  assert.deepEqual(await it.store.rows('SELECT 1 FROM operations_requests WHERE request_id = ?', request.request_id), []);
+  // Once the hold has lapsed, the same request ID runs afresh, takes it and sends once.
+  await pass(it, HOLD_LAPSE_MS + 1_000);
   const answer = await it.run(you, 'mail_send', request);
   assert.equal(answer.result, 'sent');
   assert.equal(sends(from), 1);
   assert.deepEqual((await rows(one)).map((row) => [row.state, row.request_id]), [['sent', request.request_id]]);
-  // Run again once the row is a claim, it never sends.
-  assert.equal((await it.runOn(clashing())(you, 'mail_send', { ...request, request_id: 'mail-send-hold-00002' })).result, 'sent');
+  assert.deepEqual(await it.run(you, 'mail_send', request), answer);
   assert.equal(sends(from), 1);
+});
+
+test("the door's own second pass is the same run: it carries on from a hold it could not let go, and a run that has written to Gmail answers the same again without asking twice", async () => {
+  // A store whose first landing of the door's record clashes, so the door
+  // runs the work once more. `meanwhile` happens between the two passes, and
+  // `lose` is one landing made by itself that does not land.
+  const clashingAfter = (meanwhile: () => Promise<unknown>, lose: (write: Write) => boolean = () => false): Store => {
+    let clashes = 1;
+    let lost = false;
+    return {
+      rows: it.store.rows,
+      landOne: async (write) => {
+        if (!lost && lose(write)) {
+          lost = true;
+          return [];
+        }
+        return it.store.landOne(write);
+      },
+      land: async (writes) => {
+        if (clashes > 0 && writes.some((write) => write.sql.startsWith('INSERT INTO operations_requests'))) {
+          clashes -= 1;
+          await meanwhile();
+          return 'clash';
+        }
+        return it.store.land(writes);
+      },
+    };
+  };
+  const isLetGo = (write: Write) => write.sql.startsWith('DELETE FROM effects_send_claims');
+  const anotherHold = (one: Drafted) => it.database.prepare("INSERT INTO effects_send_claims (account, draft, state, kind, holder, held_at) VALUES (?, ?, 'held', 'send', '0123456789abcdef0123456789abcdef', ?)").bind(one.account, one.draft, new Date().toISOString()).run();
+  const count = (from: number, method: string) => it.gmail.calls.slice(from).filter((request) => request.method === method).length;
+
+  // A send refused by its read of the draft could not let its hold go. The
+  // door runs it again: the same run finds the hold its own, and carries on at once.
+  const one = await drafted();
+  let from = it.gmail.calls.length;
+  const changed = await it.runOn(clashingAfter(async () => undefined, isLetGo))(you, 'mail_send', { ...one.send, version: 'another-version' });
+  assert.equal(changed.result, 'draft_changed');
+  assert.deepEqual(calls(from), [`GET drafts/${one.draft} metadata`, `GET drafts/${one.draft} metadata`]);
+  assert.deepEqual(await rows(one), [], 'the second pass let the hold go');
+  assert.equal(sends(from), 0);
+
+  // A save that Gmail took, then the clash, and by then another run holds
+  // the draft. The run that wrote answers saved again: it asks Gmail nothing
+  // more, and never answers that the draft is busy.
+  const two = await drafted();
+  from = it.gmail.calls.length;
+  const request = { ...mail, ...two.send, text: 'Saved once', request_id: 'draft-save-rerun-001' };
+  const saved = await it.runOn(clashingAfter(() => anotherHold(two)))(you, 'draft_save', request);
+  assert.equal(saved.result, 'saved');
+  assert.equal(count(from, 'PUT'), 1, 'Gmail was asked once');
+  assert.equal(two.box.drafts.get(two.draft)?.message.id, saved.version);
+  // That is the request's kept answer.
+  assert.deepEqual(await it.run(you, 'draft_save', request), saved);
+  assert.equal(count(from, 'PUT'), 1);
+
+  // The same for a discard.
+  const three = await drafted();
+  from = it.gmail.calls.length;
+  const discard = { ...three.where, request_id: 'draft-discard-rerun-1' };
+  const discarded = await it.runOn(clashingAfter(() => anotherHold(three)))(you, 'draft_discard', discard);
+  assert.equal(discarded.result, 'discarded');
+  assert.equal(count(from, 'DELETE'), 1, 'Gmail was asked once');
+  assert.deepEqual(await it.run(you, 'draft_discard', discard), discarded);
+  assert.equal(count(from, 'DELETE'), 1);
+});
+
+test('a repeat answered busy while the first run works keeps nothing, the first run keeps its true answer, and a later repeat gets it and asks Gmail nothing', async (t) => {
+  const kept = async (id: string) => (await slow.store.rows('SELECT 1 FROM operations_requests WHERE request_id = ?', id)).length;
+  const count = (from: number, method: string) => slow.gmail.calls.slice(from).filter((request) => request.method === method && /^drafts\/[^/]+$/.test(pathOf(request))).length;
+
+  // A send, held at its read of the draft.
+  const one = await drafted({}, slow);
+  let from = slow.gmail.calls.length;
+  const send = { ...one.send, request_id: 'mail-send-busy-00001' };
+  let gate = holdAtGmail(t, (request) => isDraftRead(request, 'metadata'), slow);
+  const sending = slow.run(you, 'mail_send', send);
+  await reached(gate.arrived, sending, 'the send');
+  assert.equal((await slow.run(you, 'mail_send', send)).result, 'draft_busy');
+  assert.equal(await kept(send.request_id), 0);
+  gate.release();
+  const sent = await sending;
+  assert.equal(sent.result, 'sent');
+  let asked = slow.sent();
+  assert.deepEqual(await slow.run(you, 'mail_send', send), sent);
+  assert.equal(slow.sent(), asked);
+  assert.equal(sends(from, slow), 1);
+
+  // A save: two live runs of one request ID. The second finds the hold is
+  // not its own, so it cannot write, and no send goes with the version from
+  // before the write that is on its way.
+  const two = await drafted({}, slow);
+  from = slow.gmail.calls.length;
+  const save = { ...mail, ...two.send, text: 'A later text', request_id: 'draft-save-busy-0001' };
+  gate = holdAtGmail(t, (request) => request.method === 'PUT', slow);
+  const saving = slow.run(you, 'draft_save', save);
+  await reached(gate.arrived, saving, 'the save');
+  assert.equal((await slow.run(you, 'draft_save', save)).result, 'draft_busy');
+  assert.equal((await slow.run(you, 'mail_send', two.send)).result, 'draft_busy');
+  assert.equal(count(from, 'PUT'), 1, 'one write to Gmail, and no second');
+  assert.equal(await kept(save.request_id), 0);
+  assert.equal(sends(from, slow), 0);
+  gate.release();
+  const saved = await saving;
+  assert.equal(saved.result, 'saved');
+  asked = slow.sent();
+  assert.deepEqual(await slow.run(you, 'draft_save', save), saved);
+  assert.equal(slow.sent(), asked);
+  // The send reads the later version, or is told the draft changed.
+  assert.equal((await slow.run(you, 'mail_send', two.send)).result, 'draft_changed');
+  assert.equal(sends(from, slow), 0);
+  assert.equal((await slow.run(you, 'mail_send', { ...two.send, version: saved.version })).result, 'sent');
+  assert.equal(sends(from, slow), 1);
+  assert.equal(count(from, 'PUT'), 1);
+
+  // A discard, the same.
+  const three = await drafted({}, slow);
+  from = slow.gmail.calls.length;
+  const discard = { ...three.where, request_id: 'draft-discard-busy-01' };
+  gate = holdAtGmail(t, (request) => request.method === 'DELETE', slow);
+  const discarding = slow.run(you, 'draft_discard', discard);
+  await reached(gate.arrived, discarding, 'the discard');
+  assert.equal((await slow.run(you, 'draft_discard', discard)).result, 'draft_busy');
+  assert.equal((await slow.run(you, 'mail_send', three.send)).result, 'draft_busy');
+  assert.equal(count(from, 'DELETE'), 1);
+  assert.equal(await kept(discard.request_id), 0);
+  gate.release();
+  const discarded = await discarding;
+  assert.equal(discarded.result, 'discarded');
+  assert.deepEqual(await slow.run(you, 'draft_discard', discard), discarded);
+  assert.equal((await slow.run(you, 'mail_send', three.send)).result, 'gone');
+  assert.equal(count(from, 'DELETE'), 1);
+  assert.equal(sends(from, slow), 0);
+});
+
+test("a repeat of a send's request ID that finds the claim open is answered from the row, and the first run is then given that kept answer: not known, which a check settles as sent", async (t) => {
+  const one = await drafted({}, slow);
+  const from = slow.gmail.calls.length;
+  const request = { ...one.send, request_id: 'mail-send-open-00001' };
+  const held = holdAtGmail(t, isSend, slow);
+  const first = slow.run(you, 'mail_send', request);
+  await reached(held.arrived, first, 'the send');
+  // The claim is open and its one request is at Gmail. The repeat answers
+  // from the row, and that is kept under the request ID.
+  const repeat = await slow.run(you, 'mail_send', request);
+  assert.equal(repeat.result, 'outcome_unknown');
+  assert.equal(repeat.description, 'Diligent could not tell whether Gmail sent this mail. It has not been sent again.');
+  assert.equal((await slow.store.rows('SELECT 1 FROM operations_requests WHERE request_id = ?', request.request_id)).length, 1);
+  // Gmail takes the mail. The row says sent. The first run is given the kept answer.
+  held.release();
+  assert.deepEqual(await first, repeat);
+  assert.deepEqual((await rows(one)).map((row) => [row.state, row.sent_message]), [['sent', one.box.sent[0]!.message]]);
+  const asked = slow.sent();
+  assert.deepEqual(await slow.run(you, 'mail_send', request), repeat);
+  assert.equal(slow.sent(), asked);
+  // The check settles it, and a tap with a new ID is answered from the row.
+  const checked = await slow.run(you, 'send_status', one.where);
+  assert.deepEqual([checked.result, checked.message], ['sent', one.box.sent[0]!.message]);
+  assert.equal((await slow.run(you, 'mail_send', one.send)).result, 'sent');
+  assert.equal(sends(from, slow), 1);
+  assert.equal(one.box.sent.length, 1);
 });
 
 test('nothing stands between the claim and the send: the renewal, the hold, the read of the draft and the connection check all come first', async (t) => {
@@ -525,6 +694,54 @@ test('a hold lapses after 60 seconds and not before, and a holder that lost its 
   gates.send.release();
   assert.equal((await sending).result, 'sent');
   assert.equal(sends(before, slow), 1);
+
+  // A save whose hold lapses while its PUT is already on its way to Gmail:
+  // another run takes the lapsed hold, and when the PUT answers the save
+  // answers saved (never draft_busy), keeps that answer, leaves the other
+  // run's hold alone, and a repeat of its ID asks Gmail nothing.
+  const three = await drafted({}, slow);
+  const saveFrom = slow.gmail.calls.length;
+  const saveReq = { ...mail, ...three.send, text: 'In flight past lapse', request_id: 'draft-save-lapsed-01' };
+  const saveGates = gatesAt(t, slow, { put: (request) => request.method === 'PUT', send: (request) => isDraftRead(request, 'metadata') });
+  const writing = slow.run(you, 'draft_save', saveReq);
+  await reached(saveGates.put.arrived, writing, 'the save PUT');
+  await pass(slow, HOLD_LAPSE_MS + 1_000);
+  const waitingSend = slow.run(you, 'mail_send', three.send);
+  await reached(saveGates.send.arrived, waitingSend, 'the send after lapse');
+  const sendHolder = (await rows(three))[0]!.holder;
+  assert.deepEqual((await rows(three)).map((row) => [row.state, row.kind]), [['held', 'send']]);
+  saveGates.put.release();
+  const wrote = await writing;
+  assert.equal(wrote.result, 'saved');
+  assert.deepEqual((await rows(three)).map((row) => [row.state, row.kind, row.holder]), [['held', 'send', sendHolder]], 'the new holder is untouched');
+  let asked = slow.sent();
+  assert.deepEqual(await slow.run(you, 'draft_save', saveReq), wrote);
+  assert.equal(slow.sent(), asked);
+  saveGates.send.release();
+  assert.equal((await waitingSend).result, 'draft_changed');
+  assert.equal(sends(saveFrom, slow), 0);
+
+  // The same for a discard whose DELETE is already on its way when its hold lapses.
+  const four = await drafted({}, slow);
+  const delFrom = slow.gmail.calls.length;
+  const delReq = { ...four.where, request_id: 'draft-del-lapsed-001' };
+  const delGates = gatesAt(t, slow, { del: (request) => request.method === 'DELETE', send: (request) => isDraftRead(request, 'metadata') });
+  const deleting = slow.run(you, 'draft_discard', delReq);
+  await reached(delGates.del.arrived, deleting, 'the discard DELETE');
+  await pass(slow, HOLD_LAPSE_MS + 1_000);
+  const waitingSend2 = slow.run(you, 'mail_send', four.send);
+  await reached(delGates.send.arrived, waitingSend2, 'the send after discard lapse');
+  const sendHolder2 = (await rows(four))[0]!.holder;
+  delGates.del.release();
+  const deleted = await deleting;
+  assert.equal(deleted.result, 'discarded');
+  assert.deepEqual((await rows(four)).map((row) => [row.state, row.kind, row.holder]), [['held', 'send', sendHolder2]], 'the new holder is untouched');
+  asked = slow.sent();
+  assert.deepEqual(await slow.run(you, 'draft_discard', delReq), deleted);
+  assert.equal(slow.sent(), asked);
+  delGates.send.release();
+  assert.equal((await waitingSend2).result, 'gone');
+  assert.equal(sends(delFrom, slow), 0);
 });
 
 test('no clock closes a claim: with every time in the table moved back a year, an open claim is as it was and nothing is sent, while a hold of that age is taken over', async (t) => {
@@ -605,6 +822,7 @@ test('a first send held at Gmail and applied late: while it is held nothing Dili
 test('the owner withdraws while the first send is still held at Gmail: the draft is deleted, the late request finds none, and one mail goes for the new draft', async (t) => {
   const one = await drafted();
   const from = it.gmail.calls.length;
+  const actedFrom = it.gmail.acted.length;
   const held = holdAtGmail(t, isSend, it);
   assert.equal((await it.run(you, 'mail_send', one.send)).result, 'outcome_unknown');
   const asked = it.gmail.calls.length;
@@ -618,9 +836,12 @@ test('the owner withdraws while the first send is still held at Gmail: the draft
   assert.deepEqual((await rows(one)).map((row) => [row.state, row.deleted_at !== null, row.closed_at !== null]), [['withdrawn', true, true]]);
 
   // The first request is applied now, after the delete: Gmail has no such draft.
+  // Until it is let go the pretend Gmail has acted on no send of this test.
+  const actedSends = () => it.gmail.acted.slice(actedFrom).filter((done) => isSend(done.request));
+  assert.equal(actedSends().length, 0);
   held.release();
-  await until(() => it.gmail.answered.length >= 0 && it.gmail.calls.filter(isSend).length >= 1 && one.box.drafts.size === 0, 'the held send was applied');
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await until(() => actedSends().length === 1, 'the held send was applied');
+  assert.deepEqual(actedSends().map((done) => done.status), [404], 'Gmail found no draft to send');
   assert.equal(one.box.sent.length, 0, 'no mail went for the withdrawn draft');
   // The row stays withdrawn for every later request, and that draft is never sent.
   assert.deepEqual(await it.run(you, 'send_withdraw', request), withdrawn);
@@ -965,6 +1186,65 @@ test('a refusal with a mail in Sent is sent, and a refusal whose search of Sent 
   assert.equal(sends(from), 1);
 });
 
+test('a search of Sent is evidence only when it is whole: a page with more to come, or a result that does not read, closes nothing on any path', async (t) => {
+  const page = (messages?: unknown, token?: unknown): GmailBehaviour => ({ status: 200, body: { ...(messages === undefined ? {} : { messages }), ...(token === undefined ? {} : { nextPageToken: token }) } });
+  const here = [{ id: 'm-on-this-page', threadId: 't-on-this-page' }];
+  const partial: [string, GmailBehaviour][] = [['more to come and no list', page(undefined, 'next-page')], ['more to come and one here', page(here, 'next-page')], ['more to come and an empty list', page([], 'next-page')]];
+  const unread: [string, GmailBehaviour][] = [['a list that is null', page(null)], ['a list that is not a list', page({})], ['a token that is not text', page([], 7)], ['an entry that does not read', page([{ id: 'not an id' }])]];
+  t.after(() => it.gmailBehaves(() => 'answer'));
+  const from = it.gmail.calls.length;
+  let drafts = 0;
+  for (const [about, search] of [...partial, ...unread]) {
+    const whole = partial.some(([name]) => name === about);
+    // Gmail refuses the send: the claim is not closed as not sent, nor as sent.
+    const refused = await drafted();
+    it.gmailBehaves((request) => (isSearch(request) ? search : isSend(request) ? refusal(400) : 'answer'));
+    assert.equal((await it.run(you, 'mail_send', refused.send)).result, 'outcome_unknown', `a refusal, ${about}`);
+    assert.deepEqual(await states(refused), ['open'], about);
+    // The send is answered 404.
+    const gone = await drafted();
+    it.gmailBehaves((request) => {
+      if (isSend(request)) gone.box.drafts.delete(gone.draft);
+      return isSearch(request) ? search : 'answer';
+    });
+    assert.equal((await it.run(you, 'mail_send', gone.send)).result, 'outcome_unknown', `a 404, ${about}`);
+    assert.deepEqual(await states(gone), ['open'], about);
+    // A check of a claim whose draft is gone.
+    assert.equal((await it.run(you, 'send_status', gone.where)).result, whole ? 'outcome_unknown' : 'not_reachable', `a check, ${about}`);
+    assert.deepEqual(await states(gone), ['open'], about);
+    // A withdrawal whose delete is answered 404: the claim stays open with no delete confirmed.
+    assert.equal((await it.run(you, 'send_withdraw', gone.where)).result, 'outcome_unknown', `a 404 withdrawal, ${about}`);
+    assert.deepEqual((await rows(gone)).map((row) => [row.state, row.deleted_at]), [['open', null]], about);
+    // A withdrawal: Gmail confirms the delete, and the claim is not closed as withdrawn.
+    assert.equal((await it.run(you, 'send_withdraw', refused.where)).result, 'outcome_unknown', `a withdrawal, ${about}`);
+    assert.deepEqual((await rows(refused)).map((row) => [row.state, row.deleted_at !== null]), [['open', true]], about);
+    // A check of a claim that closed as not sent: it stays what it was.
+    const closed = await drafted();
+    it.gmailBehaves((request) => (isSend(request) ? refusal(400) : 'answer'));
+    assert.equal((await it.run(you, 'mail_send', closed.send)).result, 'not_sent');
+    it.gmailBehaves((request) => (isSearch(request) ? search : 'answer'));
+    assert.equal((await it.run(you, 'send_status', closed.where)).result, 'not_sent', `a closed claim, ${about}`);
+    assert.deepEqual(await states(closed), ['not_sent'], about);
+    // The next whole search settles the withdrawal.
+    it.gmailBehaves(() => 'answer');
+    assert.equal((await it.run(you, 'send_status', refused.where)).result, 'withdrawn', about);
+    drafts += 3;
+  }
+  assert.equal(sends(from), drafts, 'one send request for each draft');
+
+  // A whole result is evidence. None found reads as no list at all or as an
+  // empty list: Gmail's page does not say which it gives.
+  for (const none of [page(), page([])]) {
+    const one = await drafted();
+    it.gmailBehaves((request) => (isSearch(request) ? none : isSend(request) ? refusal(400) : 'answer'));
+    assert.equal((await it.run(you, 'mail_send', one.send)).result, 'not_sent');
+    // And exactly one, with no more to come, is sent, over the refusal.
+    it.gmailBehaves((request) => (isSearch(request) ? page(here) : 'answer'));
+    const found = await it.run(you, 'send_status', one.where);
+    assert.deepEqual([found.result, found.message, found.thread], ['sent', 'm-on-this-page', 't-on-this-page']);
+  }
+});
+
 test('a 404 to the send proves only that the draft is gone: Sent is searched, and the answer is sent or draft gone, which stays open', async (t) => {
   const gone = await drafted();
   let from = it.gmail.calls.length;
@@ -1067,7 +1347,7 @@ test('a check that cannot read Gmail closes nothing: the mailbox failure is name
   assert.equal(sends(from), 1);
 });
 
-test('a refusal found by the read of the draft leaves no row behind: changed, gone, no recipient, a Bcc, a draft Diligent did not write, a mailbox disconnected meanwhile', async (t) => {
+test('a refusal found by the read of the draft leaves no row behind: changed, gone, no recipient, a Bcc, a draft without a Message-ID of the form Diligent writes, a mailbox disconnected meanwhile', async (t) => {
   const from = it.gmail.calls.length;
   // Changed since the version given.
   const changed = await drafted();
@@ -1089,8 +1369,8 @@ test('a refusal found by the read of the draft leaves no row behind: changed, go
   const refused = await it.run(you, 'mail_send', hidden.send);
   assert.equal(refused.result, 'has_bcc');
   assert.doesNotMatch(JSON.stringify(refused), MARKS);
-  // A draft whose Message-ID is not one Diligent wrote: a send of it could
-  // never be checked against Sent, so it is not sent.
+  // A draft whose Message-ID is not of the form Diligent writes: a send of it
+  // could never be checked against Sent, so it is not sent.
   const foreign = await drafted();
   foreign.box.drafts.get(foreign.draft)!.payload.headers.find((header) => header.name.toLowerCase() === 'message-id')!.value = '<SENDFOREIGNMARK@mail.example>';
   const other = await it.run(you, 'mail_send', foreign.send);

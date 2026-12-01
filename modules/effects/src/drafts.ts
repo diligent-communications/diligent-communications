@@ -74,6 +74,9 @@ export const draftOperations: readonly Operation[] = [
     // An advisory wait is for this response. The kept answer holds the fixed
     // result and, on success, the Gmail identifiers and join result.
     shown_once: ['wait_seconds'],
+    // Busy says another write to the draft is on its way and nothing was
+    // done: it is not this request's answer, so the same ID may ask again.
+    not_kept: ['draft_busy'],
   },
   {
     name: 'draft_get', part: 'effects', level: 'you', changes: false, request_id: false, bookkeeping: true,
@@ -87,6 +90,7 @@ export const draftOperations: readonly Operation[] = [
     input: { account, draft: { ...draft, required: true } },
     results: discardResults,
     shown_once: ['wait_seconds'],
+    not_kept: ['draft_busy'],
   },
 ];
 
@@ -126,9 +130,25 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
   // A write Gmail gave no usable answer to may still be on its way, so its
   // hold is kept until it lapses.
   const unanswered = (reply: MailAnswer) => reply.kind === 'not_reachable' || reply.kind === 'refused_address';
+  // What came of a run's one write to Gmail, by the run's name. When the door
+  // runs that run's work again after a clash, it is answered this again:
+  // Gmail is not asked a second time, and a run that has asked Gmail to
+  // change a draft never answers that the draft is busy.
+  const asked = new Map<string, Outcome>();
+  const answeredAs = (run: string | undefined, outcome: Outcome): Outcome => {
+    if (run !== undefined) {
+      asked.set(run, outcome);
+      // Only the second pass reads this, and the door makes it at once, so
+      // the oldest are dropped: nothing here grows with the install's use.
+      if (asked.size > 100) asked.delete(asked.keys().next().value!);
+    }
+    return outcome;
+  };
 
   return {
-    async draft_save({ input, now }) {
+    async draft_save({ input, now, run }) {
+      const before = run === undefined ? undefined : asked.get(run);
+      if (before !== undefined) return before;
       const account = String(input.account);
       if (!ACCOUNT_ID.test(account)) return invalid('account', 'must be a mailbox ID');
       const id = input.draft === undefined ? null : String(input.draft);
@@ -179,7 +199,7 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
       // A new draft has no row: nothing can send it yet. A save of an
       // existing draft first takes the draft's row as held, so no send of
       // Diligent's and no other save or discard runs beside it.
-      const holder = id === null ? null : await holderOf('save', String(input.request_id));
+      const holder = id === null ? null : await holderOf('save', run);
       if (id !== null && holder !== null && !await takeHold(store, account, id, 'save', holder)) {
         return refusedBy(await rowOf(store, account, id), account, id, true) ?? says('draft_busy', { draft: id }, `account:${account}`);
       }
@@ -198,9 +218,9 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
         if (id !== null && holder !== null && !await confirmHold(store, account, id, holder)) return says('draft_busy', { draft: id }, `account:${account}`);
         const saved = await mailbox.ask(id === null ? { call: 'draft_create', raw, thread } : { call: 'draft_update', id, raw, thread });
         keep = unanswered(saved);
-        if (saved.kind !== 'draft_saved') return gmailFailure(saved);
-        if (saved.version === version) return says('not_reachable');
-        return says('saved', { draft: saved.id, version: saved.version, thread: saved.thread, joined: thread !== null && saved.thread === thread }, `account:${account}`);
+        if (saved.kind !== 'draft_saved') return answeredAs(run, gmailFailure(saved));
+        if (saved.version === version) return answeredAs(run, says('not_reachable'));
+        return answeredAs(run, says('saved', { draft: saved.id, version: saved.version, thread: saved.thread, joined: thread !== null && saved.thread === thread }, `account:${account}`));
       } finally {
         if (id !== null && holder !== null && !keep) await releaseHold(store, account, id, holder);
       }
@@ -217,7 +237,9 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
       if (found.kind !== 'draft_words') return gmailFailure(found);
       return says('draft', { draft: found.id, version: found.version, thread: found.thread, ...found.words });
     },
-    async draft_discard({ input }) {
+    async draft_discard({ input, run }) {
+      const before = run === undefined ? undefined : asked.get(run);
+      if (before !== undefined) return before;
       const account = String(input.account);
       const id = String(input.draft);
       if (!ACCOUNT_ID.test(account)) return invalid('account', 'must be a mailbox ID');
@@ -231,7 +253,7 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
       if (opened.kind !== 'ready') return says(opened.kind);
       let holder: string | null = null;
       if (row === undefined || row.state === 'held') {
-        const mine = await holderOf('discard', String(input.request_id));
+        const mine = await holderOf('discard', run);
         if (await takeHold(store, account, id, 'discard', mine)) {
           holder = mine;
         } else {
@@ -248,8 +270,8 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
         if (holder !== null && !await confirmHold(store, account, id, holder)) return says('draft_busy', { draft: id }, `account:${account}`);
         const discarded = await opened.mailbox.ask({ call: 'draft_delete', id });
         keep = unanswered(discarded);
-        if (discarded.kind !== 'draft_deleted') return gmailFailure(discarded);
-        return says('discarded', { draft: id }, `account:${account}`);
+        if (discarded.kind !== 'draft_deleted') return answeredAs(run, gmailFailure(discarded));
+        return answeredAs(run, says('discarded', { draft: id }, `account:${account}`));
       } finally {
         if (holder !== null && !keep) await releaseHold(store, account, id, holder);
       }

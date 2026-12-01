@@ -333,6 +333,64 @@ test('a change whose writes clash twice answers unavailable and still leaves its
   assert.equal(quiet.landed.length, 2);
 });
 
+test('a result an operation names as not kept leaves its line and no kept answer, so the same request ID runs afresh; no other result is named', async () => {
+  // Three operations name one result, and nothing else does.
+  assert.deepEqual(
+    operationList.filter((operation) => operation.not_kept !== undefined).map((operation) => [operation.name, operation.not_kept]),
+    [['draft_save', ['draft_busy']], ['draft_discard', ['draft_busy']], ['mail_send', ['draft_busy']]],
+  );
+  const store = standIn();
+  const at = new Date('2026-01-02T03:04:05.006Z');
+  let runs = 0;
+  const door = openDoor({
+    store,
+    now: () => at,
+    work: workFor({
+      mail_send: async () => {
+        runs += 1;
+        return { answer: runs === 1 ? { result: 'draft_busy', description: 'A stand-in answer.' } : { result: 'sent', description: 'A stand-in answer.' }, on: 'account:0123456789abcdef' };
+      },
+    }),
+  });
+  const input = { request_id: 'request-0001', account: '0123456789abcdef', draft: 'r-1', version: 'v-1' };
+  assert.equal((await door.run(you, 'mail_send', input)).answer.result, 'draft_busy');
+  // One landing: the line, and no kept answer.
+  assert.equal(store.landed.length, 1);
+  assert.deepEqual(store.landed[0]!.map((write) => write.sql.startsWith('INSERT INTO activity ')), [true]);
+  assert.deepEqual(store.landed[0]![0]!.values, [at.toISOString(), 'you', 'mail_send', 'account:0123456789abcdef', 'draft_busy']);
+  // The same request ID again is not answered from memory: the work runs, and this answer is kept.
+  assert.equal((await door.run(you, 'mail_send', input)).answer.result, 'sent');
+  assert.equal(runs, 2);
+  assert.equal(store.landed[1]!.filter((write) => write.sql.startsWith('INSERT INTO operations_requests')).length, 1);
+});
+
+test('the door names each run: its own second pass after a clash carries the same name, and every other call has another', async () => {
+  const names: (string | undefined)[] = [];
+  const plain = standIn();
+  let clashes = 1;
+  const once: Store & { landed: Write[][] } = { ...plain, land: async (writes) => (clashes-- > 0 && writes.some((write) => write.sql === 'UPDATE things') ? 'clash' : plain.land(writes)) };
+  const door = openDoor({
+    store: once,
+    work: workFor({
+      agent_set: async ({ run }) => {
+        names.push(run);
+        return { answer: { result: 'changed', description: 'A stand-in answer.' }, writes: [{ sql: 'UPDATE things', values: [] }] };
+      },
+    }),
+  });
+  const input = { request_id: 'request-0001', agent: 'abc', on: true };
+  assert.equal((await door.run(you, 'agent_set', input)).answer.result, 'changed');
+  // The clash made the door run the work twice, as one run.
+  assert.equal(names.length, 2);
+  assert.match(names[0]!, /^[0-9a-f-]{36}$/);
+  assert.equal(names[1], names[0]);
+  // Another call, and a batch's calls, are each a run of their own, the same request ID or not.
+  await door.run(you, 'agent_set', { ...input, request_id: 'request-0002' });
+  const call = door.calls(you);
+  await Promise.all([call('agent_set', { ...input, request_id: 'request-0003' }), call('agent_set', { ...input, request_id: 'request-0003' })]);
+  assert.equal(new Set(names).size, names.length - 1, 'every run has a name of its own');
+});
+
 test('the door writes the record in the same landing as the change, and none for a read', async () => {
   const store = standIn();
   const at = new Date('2026-01-02T03:04:05.006Z');

@@ -126,7 +126,8 @@ export type MailCall =
 // Draft requests go alone. The batch seam keeps the existing mailbox calls.
 // `draft_send` is the one request that makes mail leave: it names a draft
 // Gmail already holds by its ID, and its body is that ID and nothing else.
-// `sent_find` looks in Sent for a mail carrying one Message-ID Diligent made.
+// `sent_find` looks in Sent for a mail carrying one Message-ID of the form
+// Diligent writes.
 export type DraftCall = { call: 'reply_parent'; id: string }
   | { call: 'draft_create'; raw: string; thread: string | null }
   | { call: 'draft_update'; id: string; raw: string; thread: string | null }
@@ -212,7 +213,8 @@ export type MailAnswer =
   | ({ kind: 'draft_saved' | 'draft_version' } & DraftIdentity)
   | ({ kind: 'draft_words'; words: DraftWords } & DraftIdentity)
   // A draft by its headers: whether its To, Cc and Bcc hold anything, never
-  // what they hold, and its own Message-ID when that is one Diligent wrote.
+  // what they hold, and its Message-ID when that is of the form Diligent
+  // writes. The form is all that is known of it: nothing binds it to a draft.
   | ({ kind: 'draft_headers'; has_to: boolean; has_cc: boolean; has_bcc: boolean; message_id: string | null } & DraftIdentity)
   | { kind: 'draft_refused' }
   | { kind: 'draft_deleted' }
@@ -227,9 +229,10 @@ export type MailAnswer =
   | { kind: 'draft_sent'; id: string; thread: string | null }
   | { kind: 'send_refused' }
   | { kind: 'send_unknown' }
-  // The mails in Sent that carry the Message-ID asked for: none, one, or two
-  // when there is more than one. Only exactly one is proof of a send.
-  | { kind: 'sent_found'; messages: Listed[] }
+  // The mails in Sent that carry the Message-ID asked for, as far as this
+  // one page of the search gives them, and whether Gmail said there is more
+  // to come. Only a page with no more to come says how many there are.
+  | { kind: 'sent_found'; messages: Listed[]; more: boolean }
   | { kind: 'profile'; history_id: string }
   | { kind: 'list'; messages: Listed[]; next: string | null }
   | { kind: 'history'; messages: Added[]; changes: Changed[]; records: (string | null)[]; next: string | null; history_id: string }
@@ -444,8 +447,10 @@ export function gmailAddress(request: GmailCall): URL | null {
     query.append('labelIds', 'SENT');
     query.set('includeSpamTrash', 'true');
     // Two are asked for, so that more than one match can be told from one.
+    // That is a most, not a promise: Gmail's token for a next page is asked
+    // for too, and a page that carries one is not the whole of the search.
     query.set('maxResults', '2');
-    query.set('fields', 'messages(id,threadId)');
+    query.set('fields', 'messages(id,threadId),nextPageToken');
   } else if (request.call === 'draft_create' || request.call === 'draft_update' || request.call === 'draft_get') {
     if (request.call !== 'draft_create' && !MESSAGE_ID.test(request.id)) return null;
     if (request.call !== 'draft_get' && (
@@ -733,11 +738,15 @@ function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): Ma
     } };
   }
   if (request.call === 'sent_find') {
-    const raw = fields.messages ?? [];
-    if (!Array.isArray(raw)) return null;
-    // An entry that does not read is not a mail found, and not none either.
+    // None found reads as no list at all, or an empty one. A list that is
+    // `null` or anything but a list, a token that is not text, and an entry
+    // that does not read are neither a mail found nor none: the answer does
+    // not read.
+    const raw = fields.messages === undefined ? [] : fields.messages;
+    const token = fields.nextPageToken;
+    if (!Array.isArray(raw) || (token !== undefined && typeof token !== 'string')) return null;
     const messages = raw.map(listedOf);
-    return messages.every((message) => message !== null) ? { kind: 'sent_found', messages } : null;
+    return messages.every((message) => message !== null) ? { kind: 'sent_found', messages, more: token !== undefined } : null;
   }
   if (request.call === 'reply_parent') {
     if (fields.id !== request.id || typeof fields.threadId !== 'string' || !MESSAGE_ID.test(fields.threadId) || !isFields(fields.payload)) return null;
