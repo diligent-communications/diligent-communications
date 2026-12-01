@@ -378,9 +378,8 @@ export type StandInPage = {
   // air, and none was started, for a tenth of a second, so what the script
   // does with its last answers is done. It is how a test sees that a late
   // answer was let go, which no drawing marks. It fails after 60 seconds,
-  // counted from when the wait began, or after `within` when a test gives
-  // one. The limit does not move.
-  idle(within?: number): Promise<void>;
+  // counted from when the wait began. The limit does not move.
+  idle(): Promise<void>;
   // Waits until every request the page started has been answered or refused,
   // body included, and the script's turn after that read has run, for at most
   // `within` milliseconds, 10 seconds unless given. Then it puts back what
@@ -614,13 +613,21 @@ export async function openPage(options: {
     const request = send(target, init).then(
       (response) => {
         if (!pageOpen) {
-          return fromScript ? new Promise<Response>(() => {}) : response;
+          if (fromScript) {
+            // Teardown has started. This answer belongs to the closed page,
+            // and it is that page's failure. The script is not resumed, so
+            // it cannot draw on the page this process opens next.
+            failures.push(new Error(`The stand-in page was already closed when an answer arrived for ${label}.`));
+            return new Promise<Response>(() => {});
+          }
+          return response;
         }
         track(new Promise<void>((resolve) => realSetTimeout(resolve, 0)), label);
         return response;
       },
       (error: unknown) => {
         if (!pageOpen && fromScript) {
+          failures.push(error instanceof Error ? error : new Error(String(error)));
           return new Promise<Response>(() => {});
         }
         throw error;
@@ -681,13 +688,13 @@ export async function openPage(options: {
     requests,
     sent: () => sent,
     until,
-    async idle(within = 60_000) {
+    async idle() {
       const started = Date.now();
       let quiet = 0;
       let before = sent;
       while (quiet < 5) {
-        if (Date.now() - started > within) {
-          throw new Error(`The stand-in page waited ${within / 1000} seconds for the page to be quiet.`);
+        if (Date.now() - started > 60_000) {
+          throw new Error('The stand-in page waited 60 seconds for the page to be quiet.');
         }
         await new Promise((resolve) => realSetTimeout(resolve, 20));
         quiet = inAir.size === 0 && sent === before ? quiet + 1 : 0;

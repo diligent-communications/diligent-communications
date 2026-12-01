@@ -141,11 +141,6 @@ async function withMail(hash: string, options: { wide: boolean; idb?: ReturnType
     media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
     window: { DilliGrid: grid.component, indexedDB: idb, BroadcastChannel: tabs.Channel },
   });
-  // Reading ahead is still sending after the page looks ready. This wait is
-  // for that work to finish, and it still ends at three minutes if the page
-  // never goes quiet.
-  const waitUntilQuiet = page.idle.bind(page);
-  page.idle = (within = 180_000) => waitUntilQuiet(within);
   let failed: { error: unknown } | null = null;
   try {
     await body({ page, idb, grid, tabs });
@@ -185,8 +180,13 @@ function kept(idb: ReturnType<typeof standInIndexedDB>, kind: string): { key: st
 
 test("Mail shows a mailbox's tabs, folders and labels with their counts, and the first page of a tab read from Gmail, kept on this device", async () => {
   await withMail('#/mail', { wide: true }, async ({ page, idb }) => {
-    await page.until(() => status(page).startsWith('Up to date with Gmail'), 'the page read from Gmail');
-    await page.idle();
+    // The labels are drawn from mail_labels, which the stand-in has listed.
+    // The wait is for that call and for the label on the page, within 60
+    // seconds, not for the page to go quiet.
+    await page.until(
+      () => page.requests.some((request) => request.operation === 'mail_labels') && page.document.querySelector('[data-mail-place="label:Label_billing"]') !== null && status(page).startsWith('Up to date with Gmail'),
+      'the labels and the page read from Gmail',
+    );
     const places = page.document.querySelectorAll('[data-mail-place]').map((node) => node.getAttribute('data-mail-place'));
     assert.deepEqual(places, ['primary', 'updates', 'promotions', 'starred', 'important', 'sent', 'drafts', 'all', 'spam', 'trash', 'label:Label_billing']);
     assert.equal(q(page, '[data-mail-place="primary"]').getAttribute('aria-current'), 'page');
@@ -201,8 +201,15 @@ test("Mail shows a mailbox's tabs, folders and labels with their counts, and the
     assert.ok(kept(idb, 'place').some((record) => record.key === 'primary'));
     assert.equal(kept(idb, 'labels').length, 1);
     assert.deepEqual(kept(idb, 'mark').map((record) => record.key).sort(), ['address', 'mark']);
-    // The reading ahead also listed the other places once the page was quiet.
-    assert.ok(kept(idb, 'place').some((record) => record.key === 'label:Label_billing'), 'the label was read ahead');
+    // The reading ahead lists the other places. The wait is for that list:
+    // the stand-in has the mail_list call, and the record is stored. It is
+    // the same 60 seconds as any other wait, and it does not wait for quiet.
+    await page.until(
+      () =>
+        page.requests.some((request) => request.operation === 'mail_list' && (request.input as { label?: string } | null)?.label === 'Label_billing') &&
+        kept(idb, 'place').some((record) => record.key === 'label:Label_billing'),
+      'the label read ahead',
+    );
   });
 });
 

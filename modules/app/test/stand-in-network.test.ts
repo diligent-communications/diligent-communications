@@ -263,39 +263,59 @@ test('closing waits for the body of an answer, so the script finishes drawing be
   }
 });
 
-test('a request that arrives after the close has timed out does not draw on the next page', async () => {
-  const body = JSON.stringify({ result: 'unknown_matter', description: 'No such matter.' });
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+test('a request released after the close timed out fails that page, and the next page is untouched', async () => {
+  const pending: (() => void)[] = [];
+  let answerNow = false;
   const server = createServer((request, response) => {
     request.resume();
-    void gate.then(() => {
-      response.writeHead(200, { 'content-type': 'application/json' }).end(body);
-    });
+    const url = request.url ?? '';
+    const minutes = answerNow ? 45 : 15;
+    const payload = url.includes('agent_list')
+      ? { result: 'listed', agents: [] }
+      : { result: 'settings', settings: { handover_level: 'off', mail_check_minutes: minutes, lanes: [], mail_look_back_days: 7 } };
+    const send = (): void => {
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(payload));
+    };
+    if (answerNow) {
+      send();
+      return;
+    }
+    pending.push(send);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   const origin = `http://127.0.0.1:${port}`;
-  const page = await openPage({
-    html: await readFile(path.join(publicFolder, 'index.html'), 'utf8'),
-    script: pathToFileURL(path.join(publicFolder, 'app.js')),
-    hash: '#/matter/m1',
-    origin,
-    headers: () => ({ origin }),
-  });
+  const html = await readFile(path.join(publicFolder, 'index.html'), 'utf8');
+  const script = pathToFileURL(path.join(publicFolder, 'app.js'));
+  const first = await openPage({ html, script, hash: '#/settings', origin, headers: () => ({ origin }) });
+  let second: StandInPage | undefined;
   try {
-    await page.until(() => page.sent() >= 1, 'the matter was asked for');
-    await assert.rejects(page.close(50), /waited 50 milliseconds, when it was closed, for \d+ requests? still in the air/);
-    const next = { marker: 'the next page' };
-    (globalThis as unknown as { document: unknown }).document = next;
-    release();
+    await first.until(() => first.sent() >= 2, 'settings was asked for');
+    await assert.rejects(first.close(50), /waited 50 milliseconds, when it was closed, for \d+ requests? still in the air/);
+    answerNow = true;
+    second = await openPage({ html, script, hash: '#/settings', origin, headers: () => ({ origin }) });
+    await second.until(() => second!.document.textContent.includes('every 45 minutes'), 'the second page drawn');
+    await second.idle();
+    const text = second.document.textContent;
+    for (const send of pending.splice(0)) {
+      send();
+    }
     await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.equal((globalThis as unknown as { document: unknown }).document, next, 'the closed script did not draw');
-    assert.deepEqual(page.failures, []);
+    assert.equal(second.document.textContent, text, 'the second page is untouched');
+    assert.equal(second.document.textContent.includes('every 15 minutes'), false);
+    assert.deepEqual(second.failures, []);
+    assert.ok(
+      first.failures.some((failure) => failure instanceof Error && failure.message.includes('already closed')),
+      'the late answer is a failure of the first page',
+    );
   } finally {
-    delete (globalThis as unknown as { document?: unknown }).document;
+    answerNow = true;
+    for (const send of pending.splice(0)) {
+      send();
+    }
+    if (second !== undefined) {
+      await second.close().catch(() => {});
+    }
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
