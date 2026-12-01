@@ -199,6 +199,51 @@ test("closing the page waits for a request still in the air: the screen's reques
   assert.deepEqual(outside.heard, [], 'nothing reached outside the install');
 });
 
+test('closing waits for the body of an answer, so the script finishes drawing before the page is gone', async () => {
+  const body = JSON.stringify({ result: 'unknown_matter', description: 'No such matter.' });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let headersSent!: () => void;
+  const headersOut = new Promise<void>((resolve) => {
+    headersSent = resolve;
+  });
+  let first = true;
+  const server = createServer((request, response) => {
+    request.resume();
+    if (!first) {
+      response.writeHead(200, { 'content-type': 'application/json' }).end(body);
+      return;
+    }
+    first = false;
+    response.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
+    response.flushHeaders();
+    headersSent();
+    void gate.then(() => response.end(body));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const origin = `http://127.0.0.1:${port}`;
+  const page = await openPage({
+    html: await readFile(path.join(publicFolder, 'index.html'), 'utf8'),
+    script: pathToFileURL(path.join(publicFolder, 'app.js')),
+    hash: '#/matter/m1',
+    origin,
+    headers: () => ({ origin }),
+  });
+  try {
+    await headersOut;
+    const closing = page.close();
+    release();
+    await closing;
+    assert.deepEqual(page.failures, []);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test('the wait at close has a deadline: a request that does not settle fails the close, saying what it waited for', async () => {
   const page = await openAgainstInstall();
   await shownAsUnanswered(page);

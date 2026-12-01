@@ -19,9 +19,10 @@
 // anything is sent. A redirect in an answer is never followed: it is refused
 // too. A refusal fails the test, while it waits for the page and again when
 // the page is closed. Closing first waits until every request the page
-// started has been answered or refused, but not for the body of an answer.
-// The page's own requests carry the person's session, so this is what keeps
-// that session from leaving the test install.
+// started has been answered or refused, body included, and until the script's
+// turn after that read has run, so a draw the answer starts still has the
+// page. The page's own requests carry the person's session, so this is what
+// keeps that session from leaving the test install.
 
 type Listener = (event: PageEvent) => unknown;
 export type PageEvent = { type: string; target: PageNode; preventDefault(): void };
@@ -340,8 +341,9 @@ export type StandInPage = {
   // What the queries now answer is what `media` says.
   mediaChanged(): Promise<void>;
   // Waits until `check` holds, looking again every few milliseconds. It waits
-  // for the thing itself and never for a length of time: if the thing has not
-  // come in 60 seconds it fails, saying what it waited for.
+  // for the thing itself and never for a length of time. A run of requests
+  // keeps the wait open; when 60 seconds pass with none, and the thing has
+  // not come, it fails, saying what it waited for.
   until(check: () => boolean, what: string): Promise<void>;
   // Makes the answer to the script's next call of `operation` wait. `reached`
   // settles when that answer has arrived and is waiting. If no such call is
@@ -375,13 +377,15 @@ export type StandInPage = {
   // Waits until the page is quiet: no request it started is still in the
   // air, and none was started, for a tenth of a second, so what the script
   // does with its last answers is done. It is how a test sees that a late
-  // answer was let go, which no drawing marks. It fails after 60 seconds.
+  // answer was let go, which no drawing marks. A run of requests keeps that
+  // wait open; it fails when 60 seconds pass with none.
   idle(): Promise<void>;
   // Waits until every request the page started has been answered or refused,
-  // for at most `within` milliseconds, 10 seconds unless given. It does not
-  // wait for the body of an answer. Then it puts back what the page set, and
-  // fails if a request was still unanswered, or if any request was refused
-  // while the page was open, the ones refused during the wait included.
+  // body included, and the script's turn after that read has run, for at most
+  // `within` milliseconds, 10 seconds unless given. Then it puts back what
+  // the page set, and fails if a request was still unanswered, or if any
+  // request was refused while the page was open, the ones refused during the
+  // wait included.
   close(within?: number): Promise<void>;
 };
 
@@ -505,6 +509,7 @@ export async function openPage(options: {
   const refused: string[] = [];
   const requests: { operation: string; input: unknown }[] = [];
   let sent = 0;
+  let pageOpen = true;
   // The script takes a failed request as an install that did not answer, so
   // each refusal is also noted, for the test to fail on.
   const refuse = (refusal: Error): never => {
@@ -570,6 +575,15 @@ export async function openPage(options: {
         rewrites = rewrites.filter((one) => one !== rewrite);
       }
       answered = new Response(JSON.stringify(rewrite.change(await response.json())), { status: response.status, headers: { 'content-type': 'application/json' } });
+    } else if (response.body !== null) {
+      // Read the body before the answer is handed to the script, and before a
+      // hold, so a slow body is part of this request and a held answer is not
+      // left unread. The script then reads a body that is already here.
+      const text = await response.text();
+      const headers = new Headers(response.headers);
+      headers.delete('content-encoding');
+      headers.delete('content-length');
+      answered = new Response(text, { status: response.status, statusText: response.statusText, headers });
     }
     const mine = waiting.find((one) => target.endsWith(`/${one.operation}`) && one.when(input));
     if (mine !== undefined) {
@@ -580,33 +594,72 @@ export async function openPage(options: {
     return answered;
   };
   // Every request the page started that has not yet been answered or
-  // refused, with where it was going. Closing the page waits for these.
-  const inAir = new Map<Promise<Response>, string>();
+  // refused, with where it was going, and the turn after its body is read.
+  // Closing the page waits for these.
+  const inAir = new Map<Promise<unknown>, string>();
+  const track = (work: Promise<unknown>, label: string): void => {
+    inAir.set(work, label);
+    const done = (): void => void inAir.delete(work);
+    void work.then(done, done);
+  };
+  const labelOf = (target: unknown): string => (target instanceof Request ? target.url : target instanceof URL ? target.href : String(target));
   const pageFetch = ((target: unknown, init?: RequestInit) => {
-    const request = send(target, init);
-    inAir.set(request, target instanceof Request ? target.url : target instanceof URL ? target.href : String(target));
-    const settled = (): void => void inAir.delete(request);
-    void request.then(settled, settled);
+    const label = labelOf(target);
+    // The turn after the answer is read is part of the request: the script
+    // draws on that turn, and the page is still there for it.
+    const request = send(target, init).then((response) => {
+      track(new Promise<void>((resolve) => realSetTimeout(resolve, 0)), label);
+      return response;
+    });
+    track(request, label);
     return request;
   }) as typeof fetch;
   const onRejection = (reason: unknown): void => void failures.push(reason);
 
   Object.assign(globalThis, { document, window, location, fetch: pageFetch });
   // A timer the script sets is ended when the page closes, so a notice that
-  // would hide itself in a few seconds does not keep the test waiting.
-  // Everything a caller hands a timer is handed on: other code in this
-  // process sets timers too, with more than a handler and a delay.
+  // would hide itself in a few seconds does not keep the test waiting, and
+  // one that does fire after the close does nothing. Everything a caller
+  // hands a timer is handed on: other code in this process sets timers too,
+  // with more than a handler and a delay.
   globalThis.setTimeout = ((...all: unknown[]) => {
+    const fromScript = (new Error().stack ?? '').includes(scriptPath);
+    if (fromScript && typeof all[0] === 'function') {
+      const run = all[0] as (...args: unknown[]) => unknown;
+      all[0] = (...args: unknown[]) => {
+        if (pageOpen) {
+          return run(...args);
+        }
+      };
+    }
     const timer = (realSetTimeout as unknown as (...given: unknown[]) => ReturnType<typeof setTimeout>)(...all);
-    if ((new Error().stack ?? '').includes(scriptPath)) {
+    if (fromScript) {
       timers.push(timer);
     }
     return timer;
   }) as unknown as typeof setTimeout;
   process.on('unhandledRejection', onRejection);
 
+  // A run of requests keeps the minute open while each follows the last
+  // within 20 seconds. Mail's poll is 30 seconds apart, so it does not keep
+  // a wait open, and a wait that will never be met still ends.
+  type Clock = { since: number; at: number; sent: number; air: number };
+  const clock = (): Clock => ({ since: Date.now(), at: Date.now(), sent, air: inAir.size });
+  const minuteOver = (mark: Clock): boolean => {
+    const now = Date.now();
+    if (sent !== mark.sent || inAir.size !== mark.air) {
+      if (now - mark.at < 20_000) {
+        mark.since = now;
+      }
+      mark.at = now;
+      mark.sent = sent;
+      mark.air = inAir.size;
+    }
+    return now - mark.since > 60_000;
+  };
+
   async function until(check: () => boolean, what: string): Promise<void> {
-    const started = Date.now();
+    const mark = clock();
     while (!check()) {
       if (refused.length > 0) {
         throw new Error(`${refused[0]} The test was waiting for ${what}.`);
@@ -614,7 +667,7 @@ export async function openPage(options: {
       if (failures.length > 0) {
         throw new Error(`The script failed while the test waited for ${what}.`, { cause: failures[0] });
       }
-      if (Date.now() - started > 60_000) {
+      if (minuteOver(mark)) {
         throw new Error(`The stand-in page waited 60 seconds for ${what}.`);
       }
       await new Promise((resolve) => realSetTimeout(resolve, 5));
@@ -632,16 +685,18 @@ export async function openPage(options: {
     sent: () => sent,
     until,
     async idle() {
-      const started = Date.now();
+      const mark = clock();
       let quiet = 0;
-      let before = sent;
       while (quiet < 5) {
-        if (Date.now() - started > 60_000) {
+        if (minuteOver(mark)) {
           throw new Error('The stand-in page waited 60 seconds for the page to be quiet.');
         }
         await new Promise((resolve) => realSetTimeout(resolve, 20));
-        quiet = inAir.size === 0 && sent === before ? quiet + 1 : 0;
-        before = sent;
+        if (inAir.size === 0 && sent === mark.sent) {
+          quiet += 1;
+        } else {
+          quiet = 0;
+        }
       }
     },
     go(next) {
@@ -690,19 +745,33 @@ export async function openPage(options: {
       return { reached, release };
     },
     async close(within = 10_000) {
-      for (const timer of timers) {
-        clearTimeout(timer);
-      }
+      const stopTimers = (): void => {
+        for (const timer of timers.splice(0)) {
+          clearTimeout(timer);
+        }
+      };
+      stopTimers();
       // Every request the page started is waited for until it is answered or
-      // refused, with the page's own fetch still in place, so a redirect that
-      // comes back after the close began is refused like any other. The body
-      // of an answer is not waited for. The wait has a deadline.
+      // refused, body included, and the turn after that read has run, with
+      // the page's own fetch still in place, so a redirect that comes back
+      // after the close began is refused like any other. The wait has a deadline.
       const deadline = Date.now() + within;
-      while (inAir.size > 0 && Date.now() < deadline) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([Promise.allSettled([...inAir.keys()]), new Promise((resolve) => (timer = realSetTimeout(resolve, deadline - Date.now())))]);
-        clearTimeout(timer);
+      while (Date.now() < deadline) {
+        if (inAir.size > 0) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([Promise.allSettled([...inAir.keys()]), new Promise((resolve) => (timer = realSetTimeout(resolve, Math.max(0, deadline - Date.now()))))]);
+          clearTimeout(timer);
+          continue;
+        }
+        const seen = sent;
+        const pending = timers.length;
+        await new Promise((resolve) => realSetTimeout(resolve, 0));
+        if (inAir.size === 0 && sent === seen && timers.length === pending) {
+          break;
+        }
       }
+      stopTimers();
+      pageOpen = false;
       const unsettled = [...inAir.values()];
       process.off('unhandledRejection', onRejection);
       globalThis.fetch = realFetch;

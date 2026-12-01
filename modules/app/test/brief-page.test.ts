@@ -1707,6 +1707,10 @@ test('only one form that can change the session is on its way at a time, so a si
   const mail = await mailBrief();
   try {
     await withPage('#/settings', { wide: true, on: mail, keepCookies: true }, async (page) => {
+      // The page is let finish opening first. Signing in replaces the session,
+      // and a read still out from the opening, answered after that, is not
+      // signed in and would clear the screen before this sign-in is shown.
+      await page.idle();
       const signIn = q(page, 'form[data-operation="sign_in"]');
       const signOut = q(page, 'form[data-operation="sign_out"]');
       signIn.querySelector('input[name="password"]')!.value = mail.password;
