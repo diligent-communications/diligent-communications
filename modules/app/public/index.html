@@ -274,25 +274,61 @@
             </section>
 
             <section aria-labelledby="agents">
-              <h2 class="subhead" id="agents">Agents</h2>
-              <!-- Each agent on a row of its own, from agent_list, with its level and whether it is on. -->
+              <div class="settings-section-head">
+                <h2 id="agents">Agents</h2>
+                <button type="button" class="button button-main" data-agent-new>New agent</button>
+              </div>
               <p class="state-line" data-agents-state role="status" hidden></p>
               <div class="agents" data-agents></div>
 
-              <form class="row" data-operation="agent_create" data-request-id>
-                <h3 class="row-label">Make an agent sign-in <span class="row-help">Its token is shown once.</span></h3>
-                <span class="row-control row-fields">
-                  <label class="field-pair"><span>Name</span><input name="name" type="text" autocomplete="off" maxlength="64" required></label>
-                  <label class="field-pair"><span>Level</span>
-                    <select name="level" required>
-                      <option value="read">read</option>
-                      <option value="prepare">prepare</option>
-                    </select>
-                  </label>
-                  <button type="submit" class="button">Make the agent</button>
-                </span>
-                <output></output>
-              </form>
+              <dialog class="agent-dialog" aria-labelledby="agent-dialog-title" data-agent-dialog>
+                <h3 id="agent-dialog-title" data-agent-dialog-title>New agent</h3>
+                <form data-operation="agent_create" data-request-id data-agent-create>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="new-agent-name">Name</label>
+                      <p class="settings-description" id="new-agent-name-help">Identify this agent in Settings and Activity.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="new-agent-name" name="name" type="text" autocomplete="off" maxlength="64" aria-describedby="new-agent-name-help" required autofocus>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="new-agent-level">Level</label>
+                      <p class="settings-description" id="new-agent-level-help">Read the Brief or also prepare it by sorting mail.</p>
+                    </div>
+                    <div class="settings-control">
+                      <select id="new-agent-level" name="level" aria-describedby="new-agent-level-help" required>
+                        <option value="read">read</option>
+                        <option value="prepare">prepare</option>
+                      </select>
+                    </div>
+                  </div>
+                  <output></output>
+                  <div class="agent-dialog-actions">
+                    <button type="button" class="button" data-agent-cancel>Cancel</button>
+                    <button type="submit" class="button button-main">Create</button>
+                  </div>
+                </form>
+                <div data-agent-created hidden>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <p class="settings-title">Agent token</p>
+                      <p class="settings-description" id="new-agent-token-help">Copy this token and give it to the agent. It is not shown again.</p>
+                    </div>
+                    <div class="settings-control">
+                      <button type="button" class="button" aria-describedby="new-agent-token-help" data-agent-copy>Copy</button>
+                    </div>
+                  </div>
+                  <code class="agent-token" data-agent-token></code>
+                  <p class="settings-description">If you lose the token, create a new agent.</p>
+                  <p class="settings-description" role="status" data-agent-copy-status></p>
+                  <div class="agent-dialog-actions">
+                    <button type="button" class="button button-main" data-agent-done>Done</button>
+                  </div>
+                </div>
+              </dialog>
 
               <details class="op">
                 <summary><span class="op-title">List the agents</span><code>agent_list</code></summary>

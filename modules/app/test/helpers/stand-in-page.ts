@@ -2,7 +2,7 @@
 // on the screen's own HTML and let it draw. It is test code, and it is not a
 // browser: it keeps nodes, their children, attributes, classes, values and
 // listeners, a form's controls and their values when the page loaded, a
-// form's reset, whether a popover is open, and a node's `data-` attributes, and it
+// form's reset, whether a popover or dialog is open, and a node's `data-` attributes, and it
 // answers the few forms of selector the script uses. It has
 // no layout, no focus and no real events. A selector it does not know makes it
 // fail, so it never answers "no such node" for a question it cannot read.
@@ -143,6 +143,18 @@ export class PageNode {
 
   hidePopover(): void {
     this.popoverOpen = false;
+  }
+
+  get open(): boolean {
+    return this.attributes.has('open');
+  }
+
+  showModal(): void {
+    this.attributes.set('open', '');
+  }
+
+  close(): void {
+    this.attributes.delete('open');
   }
 
   get classList(): { add(name: string): void; contains(name: string): boolean } {

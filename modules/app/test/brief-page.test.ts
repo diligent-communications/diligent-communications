@@ -494,7 +494,7 @@ test("an answer still on its way when the person signs out writes nothing: a new
       await done.reached;
       // A new agent, and its answer is held.
       const made = page.hold('agent_create');
-      const agent = q(page, 'form[data-operation="agent_create"]');
+      const agent = await openNewAgent(page);
       agent.querySelector('input[name="name"]')!.value = 'late-agent';
       await agent.fire('submit');
       await made.reached;
@@ -506,7 +506,7 @@ test("an answer still on its way when the person signs out writes nothing: a new
       made.release();
       await page.idle();
       assert.equal(agent.querySelector('output')!.children.length, 0, "the new agent's answer, with its token, is not shown");
-      assert.equal(page.document.textContent.includes('"token"'), false, 'no token anywhere on the page');
+      assert.equal(q(page, '[data-agent-token]').textContent, '', 'no token anywhere on the page');
       assert.equal(q(page, '[data-notice]').hidden, true, 'no notice for Done');
       assert.equal(q(page, '[data-notice-text]').textContent, '');
       assert.equal(page.document.querySelectorAll('.fallback-row').length, 0);
@@ -521,6 +521,12 @@ test("an answer still on its way when the person signs out writes nothing: a new
 // typed or pending.
 
 const sheetOf = (page: StandInPage): PageNode => q(page, '[id="more"]');
+
+async function openNewAgent(page: StandInPage): Promise<PageNode> {
+  await q(page, '[data-agent-new]').fire('click');
+  assert.equal(q(page, '[data-agent-dialog]').open, true);
+  return q(page, 'form[data-agent-create]');
+}
 
 // Every control of a form in Settings and Mailboxes, buttons left out.
 const formControls = (page: StandInPage): PageNode[] =>
@@ -585,7 +591,7 @@ for (const [how, end] of [
         }
         // A new agent, its answer still on its way: its form holds its request ID.
         const held = page.hold('agent_create');
-        const agent = q(page, 'form[data-operation="agent_create"]');
+        const agent = await openNewAgent(page);
         agent.querySelector('input[name="name"]')!.value = 'MARK-agent';
         await agent.fire('submit');
         await held.reached;
@@ -1206,19 +1212,27 @@ for (const [way, act, answered] of [
         assert.ok(lanes() !== null, 'the list of lanes is in the page');
         // What every field of Settings and Mailboxes holds when the page loads.
         const atLoad = formControls(page).map((control) => control.value);
-        // A new agent's token is shown in Settings.
-        const agent = q(page, 'form[data-operation="agent_create"]');
+        // A new agent's token is shown in Settings and cleared on leaving.
+        page.go('#/settings');
+        await page.until(() => !q(page, '[data-view="settings"]').hidden, 'Settings opens');
+        let agent = await openNewAgent(page);
         agent.querySelector('input[name="name"]')!.value = 'shown-agent';
         await agent.fire('submit');
-        await page.until(() => agent.querySelector('output')!.textContent.includes('created'), "the new agent's answer");
-        const token = (JSON.parse(agent.querySelector('output pre')!.textContent) as { token: string }).token;
-        assert.ok(page.document.textContent.includes(token));
+        await page.until(() => !q(page, '[data-agent-created]').hidden, "the new agent's answer");
+        const token = q(page, '[data-agent-token]').textContent;
+        assert.ok(token.length > 10);
+        page.go(`#/matter/${id}`);
+        await page.until(() => panel.getAttribute('data-shows') === id, 'the matter again');
+        assert.equal(q(page, '[data-agent-dialog]').open, false);
+        assert.equal(q(page, '[data-agent-token]').textContent, '', 'leaving Settings cleared the token');
+        await panel.querySelector('button[aria-label="Edit lane"]')!.fire('click');
         // Words typed into every field of Settings and Mailboxes.
         for (const control of formControls(page)) {
           control.value = control.tag === 'select' ? control.querySelectorAll('option').at(-1)!.getAttribute('value')! : `MARK-${control.name}`;
         }
         // Another new agent, its answer still on its way: its form holds a request ID.
         const held = page.hold('agent_create');
+        agent = await openNewAgent(page);
         agent.querySelector('input[name="name"]')!.value = 'MARK-agent';
         await agent.fire('submit');
         await held.reached;
@@ -1239,6 +1253,8 @@ for (const [way, act, answered] of [
 
         const nothingLeft = (when: string): void => {
           assert.equal(page.document.textContent.includes(token), false, `${when}: the token is gone`);
+          assert.equal(q(page, '[data-agent-token]').textContent, '', `${when}: no late token`);
+          assert.equal(q(page, '[data-agent-dialog]').open, false, `${when}: the agent dialog is closed`);
           assert.deepEqual(formControls(page).map((control) => control.value), atLoad, `${when}: every field holds what the page loaded with`);
           for (const form of page.document.querySelectorAll('form')) {
             if (form.hasAttribute('data-request-id')) {
@@ -1463,7 +1479,7 @@ test('a new sign-in in the same tab is a new session: a Source answer and a new 
       const source = page.hold('source_open');
       const pressed = box.querySelector('[data-message-source] button')!.fire('click');
       await source.reached;
-      const agent = q(page, 'form[data-operation="agent_create"]');
+      const agent = await openNewAgent(page);
       agent.querySelector('input[name="name"]')!.value = 'first-session-agent';
       const made = page.hold('agent_create');
       await agent.fire('submit');
@@ -1482,7 +1498,7 @@ test('a new sign-in in the same tab is a new session: a Source answer and a new 
       await page.idle();
       assert.equal(box.querySelectorAll('[data-message-source] a').length, 0, 'the first session Source answer opened nothing');
       assert.equal(agent.querySelector('output')!.children.length, 0, "the first session new agent's answer is not shown");
-      assert.equal(page.document.textContent.includes('"token"'), false, 'no token anywhere on the page');
+      assert.equal(q(page, '[data-agent-token]').textContent, '', 'no token anywhere on the page');
     });
   } finally {
     await mail.close();
@@ -1629,12 +1645,61 @@ test("a Source answer shows on the box on screen now, after the screen crosses t
 const PAST_ANY_LIMIT = 9_000;
 const SIGN_IN_STEP = '#/start?signin=1';
 
+test('the New agent dialog only creates on submit and forgets the token when it closes', async () => {
+  const own = await startBriefInstall();
+  try {
+    await withPage('#/settings', { wide: true, on: own }, async (page) => {
+      await page.idle();
+      const dialog = q(page, '[data-agent-dialog]');
+      const sent = page.sent();
+      let form = await openNewAgent(page);
+      form.querySelector('input[name="name"]')!.value = 'cancelled-agent';
+      await q(page, '[data-agent-cancel]').fire('click');
+      assert.equal(dialog.open, false);
+      assert.equal(page.sent(), sent, 'Cancel sent nothing');
+      form = await openNewAgent(page);
+      assert.equal(form.querySelector('input[name="name"]')!.value, '', 'a fresh form');
+      await dialog.fire('cancel');
+      assert.equal(dialog.open, false);
+      assert.equal(page.sent(), sent, 'Escape sent nothing');
+
+      form = await openNewAgent(page);
+      form.querySelector('input[name="name"]')!.value = 'new-reader';
+      await form.fire('submit');
+      await page.until(() => !q(page, '[data-agent-created]').hidden, 'the token in the same dialog');
+      assert.equal(dialog.open, true);
+      assert.equal(form.hidden, true);
+      assert.ok(q(page, '[data-agent-token]').textContent.length > 10);
+      await page.until(() => q(page, '[data-agents]').textContent.includes('new-reader'), 'the new agent in the list');
+      await q(page, '[data-agent-done]').fire('click');
+      assert.equal(dialog.open, false);
+      assert.equal(q(page, '[data-agent-token]').textContent, '', 'the token was removed from the DOM');
+      await openNewAgent(page);
+      assert.equal(q(page, '[data-agent-created]').hidden, true);
+      assert.equal(q(page, '[data-agent-token]').textContent, '', 'reopening gives a fresh form');
+      await q(page, '[data-agent-cancel]').fire('click');
+
+      form = await openNewAgent(page);
+      form.querySelector('input[name="name"]')!.value = 'another-reader';
+      await form.fire('submit');
+      await page.until(() => !q(page, '[data-agent-created]').hidden, 'another token');
+      const signOut = q(page, 'form[data-operation="sign_out"]');
+      await signOut.fire('submit');
+      await page.until(() => signOut.querySelector('output')!.textContent.includes('signed_out'), 'the session ended');
+      assert.equal(dialog.open, false);
+      assert.equal(q(page, '[data-agent-token]').textContent, '', 'ending the session cleared the open token');
+    });
+  } finally {
+    await own.close();
+  }
+});
+
 test("a form on its way is not sent again until it is answered, however long that takes, so a new agent's token is always shown; and a request that fails frees the form", async () => {
   const own = await startBriefInstall();
   try {
     await withPage('#/settings', { wide: true, on: own }, async (page) => {
       // A new agent: the form waits, and a second send sends nothing.
-      const agent = q(page, 'form[data-operation="agent_create"]');
+      const agent = await openNewAgent(page);
       agent.querySelector('input[name="name"]')!.value = 'busy-agent';
       const made = page.hold('agent_create');
       await agent.fire('submit');
@@ -1648,9 +1713,9 @@ test("a form on its way is not sent again until it is answered, however long tha
       await agent.fire('submit');
       assert.equal(page.sent(), sent, 'a form on its way is not sent again');
       made.release();
-      await page.until(() => agent.querySelector('output')!.textContent.includes('created'), "the new agent's answer");
+      await page.until(() => !q(page, '[data-agent-created]').hidden, "the new agent's answer");
       assert.equal(agent.getAttribute('aria-busy'), 'false');
-      assert.ok((JSON.parse(agent.querySelector('output pre')!.textContent) as { token: string }).token.length > 10, 'the token is shown');
+      assert.ok(q(page, '[data-agent-token]').textContent.length > 10, 'the token is shown');
 
       await page.idle();
     });
@@ -2015,7 +2080,7 @@ test("the status bar is shown with the Brief only, on a wide screen and on a pho
   }
 });
 
-test("Settings says what each setting is now and lists the agents, a row each; a row's Change the agent sends agent_set for its agent once until answered, and its answer after signing out writes nothing", async () => {
+test("Settings says what each setting is now and gives each agent a block; Save changes sends agent_set for its agent once until answered, and its answer after signing out writes nothing", async () => {
   const mail = await mailBrief();
   try {
     assert.equal((await mail.onScreen.call('settings_set', { lanes: 'work, home-jobs', request_id: madeUp('lanes') })).result, 'changed');
@@ -2055,7 +2120,7 @@ test("Settings says what each setting is now and lists the agents, a row each; a
       // Switched off from its row: on its way until answered, and not sent again meanwhile.
       on!.value = 'false';
       const button = row.querySelector('button')!;
-      const said = q(page, '.agent-said td');
+      const said = row.querySelector('.agent-said')!;
       const held = page.hold('agent_set');
       await button.fire('click');
       await held.reached;
@@ -2098,7 +2163,7 @@ test("an agent's change on its way shows on the row drawn again after leaving Se
       await page.until(() => page.document.querySelector('[data-agent]') !== null, "the agents' rows");
       const first = q(page, '[data-agent]');
       const id = first.getAttribute('data-agent')!;
-      const said = (): PageNode => q(page, '.agent-said td');
+      const said = (): PageNode => q(page, `[data-agent="${id}"] .agent-said`);
       const button = (): PageNode & { disabled?: boolean } => q(page, `[data-agent="${id}"] button`);
       const firstSaid = said();
       first.querySelectorAll('select')[1]!.value = 'false';
@@ -2133,6 +2198,7 @@ test("a late answer to an agent's change from a session that ended frees nothing
       await page.until(() => page.document.querySelector('[data-agent]') !== null, "the agents' rows");
       const id = q(page, '[data-agent]').getAttribute('data-agent')!;
       const button = (): PageNode & { disabled?: boolean } => q(page, `[data-agent="${id}"] button`);
+      const said = (): PageNode => q(page, `[data-agent="${id}"] .agent-said`);
       // The first session sends a change, and signs out while it is on its way.
       const old = page.hold('agent_set');
       await button().fire('click');
@@ -2154,12 +2220,12 @@ test("a late answer to an agent's change from a session that ended frees nothing
       old.release();
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       assert.equal(button().disabled, true, "the new session's change is still on its way");
-      assert.equal(q(page, '.agent-said td').textContent, screenScript.WAITING_LINE);
+      assert.equal(said().textContent, screenScript.WAITING_LINE);
       const sent = page.sent();
       await button().fire('click');
       assert.equal(page.sent(), sent, 'and is not sent again');
       now.release();
-      await page.until(() => q(page, '.agent-said td').textContent.startsWith('changed'), "the new session's answer");
+      await page.until(() => said().textContent.startsWith('changed'), "the new session's answer");
       assert.equal(button().disabled, false);
       await page.idle();
     });
@@ -2211,11 +2277,13 @@ test('signing out takes everything of the session off the screen: the counts, th
     const panel = q(page, '[data-panel-matter]');
     await page.until(() => page.document.querySelectorAll('.stub-row').length > 0, 'the rows drawn in the grid');
     // A new agent is made in Settings: its answer shows its token.
-    const agent = q(page, 'form[data-operation="agent_create"]');
+    page.go('#/settings');
+    await page.until(() => !q(page, '[data-view="settings"]').hidden, 'Settings opens');
+    const agent = await openNewAgent(page);
     agent.querySelector('input[name="name"]')!.value = 'shown-agent';
     await agent.fire('submit');
-    await page.until(() => agent.querySelector('output')!.textContent.includes('created'), "the new agent's answer");
-    const token = (JSON.parse(agent.querySelector('output pre')!.textContent) as { token: string }).token;
+    await page.until(() => !q(page, '[data-agent-created]').hidden, "the new agent's answer");
+    const token = q(page, '[data-agent-token]').textContent;
     assert.ok(token.length > 10 && page.document.textContent.includes(token), 'the token is on the screen');
     page.go(`#/matter/${first}`);
     await page.until(() => panel.getAttribute('data-shows') === first, 'the matter beside the grid');

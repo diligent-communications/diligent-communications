@@ -655,6 +655,7 @@ function forgetSession() {
   Object.assign(view, { lanes: [], picked: [], walkAgent: null, agents: null, filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), views: null, fields: [], from: null });
   view.drafts.clear();
   moreFor = null;
+  closeAgentDialog(false);
   // The sheet of "more" is closed, and holds no title and no day.
   const sheet = document.getElementById('more');
   try {
@@ -2883,7 +2884,7 @@ async function submitConnect(form) {
 // ---------------------------------------------------------------------------
 // Settings: rows of a label and its control, each form sending itself as one
 // call. Opening Settings asks for the settings and the agents, so each
-// setting says what it is now beside its control, and each agent has a row
+// setting says what it is now beside its control, and each agent has a block
 // of its own.
 
 const HANDOVER_WORDS = { full: 'full: the words of each message', reference: 'reference: only its IDs' };
@@ -2915,9 +2916,6 @@ async function renderSettings(token) {
   drawAgents(agents);
 }
 
-// The agents, one to a row: its name and ID, its level and whether it is on,
-// each a control, when it was made and last used, and Change the agent,
-// which sends `agent_set` for that row's agent.
 function drawAgents(listed) {
   agentsShown.clear();
   const box = document.querySelector('[data-agents]');
@@ -2925,47 +2923,52 @@ function drawAgents(listed) {
   const agents = listed.result === 'listed' ? listed.agents : null;
   state.textContent = agents === null ? 'The agents could not be loaded.' : agents.length === 0 ? 'No agent is made yet.' : '';
   state.hidden = state.textContent === '';
-  if (agents === null || agents.length === 0) {
-    box.replaceChildren();
-    return;
-  }
-  box.replaceChildren(
-    el(
-      'table',
-      {},
-      el('thead', {}, el('tr', {}, ...['Name', 'Level', 'On or off', 'Made', 'Last used', ''].map((title) => el('th', { scope: 'col', text: title })))),
-      el('tbody', {}, ...agents.flatMap(agentRows)),
-    ),
+  box.replaceChildren(...(agents ?? []).map(agentBlock));
+}
+
+function agentSetting(id, title, description, control) {
+  const help = `${id}-help`;
+  control.setAttribute('id', id);
+  control.setAttribute('aria-describedby', help);
+  return el(
+    'div',
+    { class: 'settings-row' },
+    el('div', { class: 'settings-label' }, el('label', { class: 'settings-title', for: id, text: title }), el('p', { class: 'settings-description', id: help, text: description })),
+    el('div', { class: 'settings-control' }, control),
   );
 }
 
-function agentRows(agent) {
+function agentBlock(agent) {
+  const title = `agent-${agent.id}`;
   const level = el('select', { 'aria-label': `Level of ${agent.name}` }, ...['read', 'prepare'].map((value) => el('option', { value, selected: agent.level === value, text: value })));
-  const on = el('select', { 'aria-label': `${agent.name}, on or off` }, el('option', { value: 'true', selected: agent.on, text: 'on' }), el('option', { value: 'false', selected: !agent.on, text: 'off' }));
-  const said = el('td', { colspan: '6', role: 'status' });
-  const button = el('button', { type: 'button', class: 'button', text: 'Change the agent' });
+  const on = el('select', { 'aria-label': `Status of ${agent.name}` }, el('option', { value: 'true', selected: agent.on, text: 'on' }), el('option', { value: 'false', selected: !agent.on, text: 'off' }));
+  const said = el('p', { class: 'agent-said settings-description', role: 'status' });
+  const button = el('button', { type: 'button', class: 'button', 'aria-label': `Save changes for ${agent.name}`, text: 'Save changes' });
   button.addEventListener('click', () => void setAgent(agent, level, on));
-  // The row on screen now for this agent. A change still on its way from an
-  // earlier drawing of Settings, in this session, shows on it: its button is
-  // off, it says it is waiting, and its answer is said here.
   agentsShown.set(agent.id, { button, said });
   if (agentsBusy.has(agent.id)) {
     button.disabled = true;
     said.textContent = WAITING_LINE;
   }
-  return [
+  return el(
+    'section',
+    { class: 'agent-block', 'aria-labelledby': title, 'data-agent': agent.id },
     el(
-      'tr',
-      { 'data-agent': agent.id },
-      el('td', {}, el('span', { class: 'agent-name', text: agent.name }), el('code', { class: 'agent-id', text: agent.id })),
-      el('td', {}, level),
-      el('td', {}, on),
-      el('td', { class: 'agent-when', 'data-label': 'Made', text: whenName(agent.made_at) }),
-      el('td', { class: 'agent-when', 'data-label': 'Last used', text: agent.last_used_at === null ? 'never' : whenName(agent.last_used_at) }),
-      el('td', {}, button),
+      'header',
+      { class: 'agent-block-head' },
+      el('h3', { id: title, class: 'agent-name', text: agent.name }),
+      el('p', { class: 'settings-description' }, 'Last used ', agent.last_used_at === null ? 'never' : el('time', { datetime: agent.last_used_at, text: whenName(agent.last_used_at) })),
     ),
-    el('tr', { class: 'agent-said' }, said),
-  ];
+    agentSetting(`${title}-level`, 'Level', 'Read the Brief or also prepare it by sorting mail.', level),
+    agentSetting(`${title}-status`, 'Status', 'Switch this agent’s access on or off.', on),
+    el(
+      'div',
+      { class: 'agent-block-actions' },
+      el('p', { class: 'settings-description' }, 'ID ', el('code', { class: 'agent-id', text: agent.id }), ' · Created ', el('time', { datetime: agent.made_at, text: whenName(agent.made_at) })),
+      button,
+    ),
+    said,
+  );
 }
 
 // The agents whose change is on its way, each with its own request: a row's
@@ -3004,6 +3007,77 @@ async function setAgent(agent, level, on) {
     row.button.disabled = false;
     row.said.textContent = [answer.result, answer.description, ADVICE[answer.result]].filter(Boolean).join(' ');
   }
+}
+
+// The token lives only in the open dialog. Clear it on dismissal, leaving
+// Settings or ending the session. An in-flight creation can only be dismissed
+// by leaving Settings or ending the session.
+function closeAgentDialog(restoreFocus = true) {
+  const dialog = document.querySelector('[data-agent-dialog]');
+  if (!dialog.open) {
+    return;
+  }
+  const form = dialog.querySelector('form');
+  dialog.querySelector('[data-agent-token]').textContent = '';
+  dialog.querySelector('[data-agent-copy-status]').textContent = '';
+  dialog.querySelector('[data-agent-created]').hidden = true;
+  dialog.querySelector('[data-agent-dialog-title]').textContent = 'New agent';
+  form.reset();
+  form.querySelector('output').replaceChildren();
+  form.dataset.requestId = '';
+  form.hidden = false;
+  dialog.close();
+  if (restoreFocus) {
+    document.querySelector('[data-agent-new]').focus();
+  }
+}
+
+function wireAgentDialog() {
+  const dialog = document.querySelector('[data-agent-dialog]');
+  const form = dialog.querySelector('form');
+  const dismiss = () => {
+    if (!busy.has(form)) {
+      closeAgentDialog();
+    }
+  };
+  document.querySelector('[data-agent-new]').addEventListener('click', () => {
+    if (!dialog.open && !busy.has(form)) {
+      dialog.showModal();
+    }
+  });
+  dialog.querySelector('[data-agent-cancel]').addEventListener('click', dismiss);
+  dialog.querySelector('[data-agent-done]').addEventListener('click', dismiss);
+  dialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    dismiss();
+  });
+  dialog.addEventListener('keydown', (event) => {
+    if (event.key !== 'Tab') {
+      return;
+    }
+    const controls = form.hidden
+      ? [...dialog.querySelector('[data-agent-created]').querySelectorAll('button')]
+      : [...form.elements].filter((control) => ['INPUT', 'SELECT', 'BUTTON'].includes(control.tagName) && !control.disabled);
+    const first = controls[0];
+    const last = controls.at(-1);
+    if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+  });
+  dialog.querySelector('[data-agent-copy]').addEventListener('click', async () => {
+    const token = dialog.querySelector('[data-agent-token]');
+    const text = token.textContent;
+    let message = 'Token copied.';
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      message = 'Could not copy the token. Select it and copy it.';
+    }
+    if (dialog.open && token.textContent === text) {
+      dialog.querySelector('[data-agent-copy-status]').textContent = message;
+    }
+  });
 }
 
 function show(output, answer) {
@@ -3059,6 +3133,10 @@ function setBusy(forms, on) {
 
 async function submit(form) {
   const output = form.querySelector('output');
+  const agentDialog = 'agentCreate' in form.dataset ? document.querySelector('[data-agent-dialog]') : null;
+  if (agentDialog !== null && (!agentDialog.open || form.hidden)) {
+    return;
+  }
   // A form on its way is not sent again until it is answered, and while one
   // form that can change the session is on its way, none of them is sent.
   const together = SESSION_OPERATIONS.includes(form.dataset.operation)
@@ -3084,7 +3162,7 @@ async function submit(form) {
   output.replaceChildren(el('p', { class: 'muted', text: WAITING_LINE }));
   const answer = await send(form.dataset.operation, input);
   setBusy(together, false);
-  if (endedAnswer(answer)) {
+  if (endedAnswer(answer) || (agentDialog !== null && !agentDialog.open)) {
     return;
   }
   if (answer === NO_ANSWER) {
@@ -3099,6 +3177,17 @@ async function submit(form) {
     if (element.type === 'password') {
       element.value = '';
     }
+  }
+  if (agentDialog !== null && answer.result === 'created' && typeof answer.token === 'string') {
+    form.reset();
+    output.replaceChildren();
+    form.hidden = true;
+    agentDialog.querySelector('[data-agent-dialog-title]').textContent = 'Agent created';
+    agentDialog.querySelector('[data-agent-token]').textContent = answer.token;
+    agentDialog.querySelector('[data-agent-created]').hidden = false;
+    agentDialog.querySelector('[data-agent-copy]').focus();
+    void rerender();
+    return;
   }
   show(output, answer);
   // Once the person is signed in, the Brief is the next thing to see; after
@@ -5253,6 +5342,9 @@ async function rerender() {
   const { path, params } = readRoute();
   const wide = screenIs(WIDE);
   const views = viewsFor(path, wide);
+  if (!views.settings) {
+    closeAgentDialog(false);
+  }
   if (!Object.values(views).some(Boolean)) {
     location.hash = '#/';
     return;
@@ -5345,6 +5437,7 @@ async function rerender() {
 }
 
 if (typeof document !== 'undefined') {
+  wireAgentDialog();
   for (const form of [...document.querySelectorAll('[data-view="settings"] form[data-operation]'), ...document.querySelectorAll('[data-view="start"] form[data-operation]')]) {
     form.addEventListener('submit', (event) => {
       event.preventDefault();

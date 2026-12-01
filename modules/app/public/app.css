@@ -34,6 +34,9 @@
   --borderRadius-full: 624.9375rem;
   --borderWidth-thin: 0.0625rem;
   --control-small-size: 1.75rem;
+  --settings-row-padding: var(--base-size-8);
+  --settings-row-gap: var(--base-size-16);
+  --settings-control-size: var(--base-size-44);
   /* The navigation column on a wide screen, as the Brief's grid was measured beside it (WIDE_ROOM in app.js). */
   --sidebar-width: calc(var(--base-size-32) * 6);
   --control-medium-size: 2rem;
@@ -972,53 +975,56 @@ details.op > .row {
   color: var(--fgColor-default);
 }
 
-/* The agents, one to a row, from agent_list. */
-.agents table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--base-text-size-sm);
+/* Settings rows, shared by the agent blocks and the agent dialog. */
+.settings-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--base-size-8);
+  margin-top: var(--base-size-24);
+  padding-bottom: var(--settings-row-padding);
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
 }
 
-.agents th {
-  padding: var(--base-size-6) var(--base-size-8) var(--base-size-6) 0;
-  border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
+.settings-section-head h2,
+.settings-title {
+  margin: 0;
+  font-size: var(--base-text-size-sm);
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.settings-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
+  align-items: center;
+  gap: var(--base-size-6) var(--settings-row-gap);
+  padding: var(--settings-row-padding) 0;
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
+}
+
+.settings-label {
+  min-width: 0;
+}
+
+.settings-description {
+  margin: 0;
   color: var(--fgColor-muted);
   font-size: var(--base-text-size-xs);
-  font-weight: var(--base-text-weight-semibold);
-  text-align: left;
-  white-space: nowrap;
 }
 
-.agents td {
-  padding: var(--base-size-4) var(--base-size-8) var(--base-size-4) 0;
-  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
-  vertical-align: middle;
+.settings-control {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--base-size-8);
+  min-width: 0;
 }
 
-.agents th:last-child,
-.agents td:last-child {
-  padding-right: 0;
-  text-align: right;
-}
-
-.agent-name {
-  font-weight: var(--base-text-weight-semibold);
-}
-
-.agent-id {
-  display: block;
-  color: var(--fgColor-muted);
-}
-
-.agent-when {
-  color: var(--fgColor-muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.agents select {
+.settings-control :is(input, select, textarea) {
   box-sizing: border-box;
-  min-height: var(--base-size-44);
+  max-width: 100%;
+  min-height: var(--settings-control-size);
   padding: 0 var(--base-size-8);
   border: var(--borderWidth-thin) solid var(--borderColor-default);
   border-radius: var(--borderRadius-medium);
@@ -1027,15 +1033,128 @@ details.op > .row {
   font: inherit;
 }
 
-.agent-said td {
-  padding-top: 0;
-  color: var(--fgColor-muted);
-  font-size: var(--base-text-size-xs);
-  text-align: left !important;
+@media (min-width: 601px) and (pointer: fine) {
+  :root {
+    --settings-control-size: var(--control-small-size);
+  }
 }
 
-.agent-said td:empty {
+@media (max-width: 600px) {
+  .settings-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-control {
+    justify-content: flex-start;
+  }
+
+  .settings-control :is(input, select, textarea) {
+    width: 100%;
+    font-size: var(--base-text-size-md);
+  }
+}
+
+/* Agent settings and one-time token. */
+.agents:not(:empty) {
+  display: grid;
+  gap: var(--base-size-8);
+  margin: var(--base-size-12) 0;
+}
+
+.agent-block {
+  min-width: 0;
+  padding-inline: var(--base-size-12);
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-medium);
+}
+
+.agent-block-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--base-size-2) var(--base-size-12);
+  margin-inline: calc(-1 * var(--base-size-12));
+  padding: var(--base-size-8) var(--base-size-12);
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
+  border-radius: var(--borderRadius-medium) var(--borderRadius-medium) 0 0;
+  background: var(--bgColor-muted);
+}
+
+.agent-name {
+  margin: 0;
+  font-size: var(--base-text-size-sm);
+  font-weight: var(--base-text-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.agent-id {
+  overflow-wrap: anywhere;
+}
+
+.agent-block .settings-control select {
+  min-width: calc(var(--base-size-32) * 3);
+}
+
+.agent-block-actions,
+.agent-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--base-size-6) var(--base-size-8);
+  padding-block: var(--base-size-8);
+}
+
+.agent-block-actions {
+  justify-content: space-between;
+}
+
+.agent-said {
+  margin-bottom: var(--base-size-8);
+}
+
+.agent-said:empty,
+[data-agent-copy-status]:empty {
   display: none;
+}
+
+.agent-dialog {
+  box-sizing: border-box;
+  width: min(calc(var(--base-size-32) * 17), calc(100% - var(--base-size-32)));
+  max-height: calc(100% - var(--base-size-32));
+  padding: var(--base-size-16);
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-large);
+  background: var(--bgColor-default);
+  color: var(--fgColor-default);
+  box-shadow: var(--shadow-floating-large);
+}
+
+.agent-dialog::backdrop {
+  background: var(--overlay-backdrop-bgColor);
+}
+
+.agent-dialog h3 {
+  margin: 0;
+  padding-bottom: var(--base-size-8);
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
+  font-size: var(--base-text-size-md);
+}
+
+.agent-dialog-actions {
+  padding: var(--base-size-12) 0 0;
+}
+
+.agent-token {
+  display: block;
+  margin-block: var(--base-size-8);
+  padding: var(--base-size-8);
+  border: var(--borderWidth-thin) solid var(--borderColor-muted);
+  border-radius: var(--borderRadius-medium);
+  background: var(--bgColor-muted);
+  overflow-wrap: anywhere;
+  user-select: all;
 }
 
 /* The first-run walk: one step to a page, its steps listed beside it on a
@@ -1344,7 +1463,6 @@ form.setup-again input {
 @media (min-width: 601px) and (pointer: fine) {
   .row-control input,
   .row-control select,
-  .agents select,
   form.setup-again input {
     min-height: var(--control-small-size);
   }
@@ -1421,38 +1539,6 @@ form.setup-again input {
   form.setup-again label {
     flex-direction: column;
     align-items: stretch;
-  }
-
-  .agents thead {
-    display: none;
-  }
-
-  .agents tr {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: var(--base-size-6) var(--base-size-8);
-    padding: var(--base-size-8) 0;
-    border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
-  }
-
-  .agents td {
-    padding: 0;
-    border: 0;
-    text-align: left !important;
-  }
-
-  .agents td:first-child,
-  .agents td.agent-when,
-  .agents td:last-child {
-    grid-column: 1 / -1;
-  }
-
-  .agents select {
-    width: 100%;
-  }
-
-  .agent-when::before {
-    content: attr(data-label) " ";
   }
 
   .row-fields > .button {
