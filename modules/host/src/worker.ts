@@ -224,13 +224,17 @@ export type ReaderFor = (connections: Connections) => Reader | CallReader;
 export function program(readerFor: ReaderFor, google: Google = noGoogleYet): ExportedHandler<Env> {
   return {
     async fetch(request, env, ctx): Promise<Response> {
+      // Cloudflare attaches the full request address to custom log rows.
+      const log = !request.url.split('#', 1)[0]!.includes('?');
       const tally = trialTallies('request');
-      const finish = () => console.log(tally.line());
+      const finish = () => {
+        if (log) console.log(tally.line());
+      };
       let streaming = false;
       try {
         const response = await answer(request, env, ctx, readerFor, google.observe?.(tally.google) ?? google, tally.operation);
         // The agent connection can send its headers before its tool finishes.
-        if (response.body !== null && response.headers.get('content-type')?.includes('text/event-stream')) {
+        if (log && response.body !== null && response.headers.get('content-type')?.includes('text/event-stream')) {
           const { writable, readable } = new TransformStream<Uint8Array, Uint8Array>();
           const streamed = new Response(readable, response);
           ctx.waitUntil(response.body.pipeTo(writable).then(finish, finish));
