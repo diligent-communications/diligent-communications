@@ -453,7 +453,7 @@ test('Gmail answers after the wait: not known at first, then a check finds the m
 });
 
 test('no answer, a failure on the side of Gmail, a redirect and an answer that does not read are never taken as not sent', async (t) => {
-  const unknown: GmailBehaviour[] = ['no_answer', { status: 503, body: { error: { message: 'SENDPROVIDERMARK' } } }, { status: 500 }, { status: 302, headers: { Location: 'https://redirect.example/send' } }, { status: 200, body: { message: 'SENDPROVIDERMARK' } }, { status: 200, body: { id: 'not an id' } }, { status: 204 }];
+  const unknown: GmailBehaviour[] = ['no_answer', { status: 503, body: { error: { message: 'SENDPROVIDERMARK' } } }, { status: 500 }, { status: 302, headers: { Location: 'https://redirect.example/send' } }, { status: 200, body: { message: 'SENDPROVIDERMARK' } }, { status: 200, body: { id: 'not an id' } }, { status: 204 }, { status: 200, body: { id: 'm-over-the-cap', threadId: 't-1', labelIds: ['x'.repeat(70_000)] } }];
   for (const behaviour of unknown) {
     const one = await drafted();
     const from = it.gmail.calls.length;
@@ -461,7 +461,7 @@ test('no answer, a failure on the side of Gmail, a redirect and an answer that d
     const about = JSON.stringify(behaviour);
     const answer = await it.run(you, 'mail_send', one.send);
     assert.equal(answer.result, 'outcome_unknown', about);
-    assert.doesNotMatch(JSON.stringify(answer), /SENDPROVIDERMARK|redirect\.example/);
+    assert.doesNotMatch(JSON.stringify(answer), /SENDPROVIDERMARK|redirect\.example|m-over-the-cap/);
     assert.equal(sends(from), 1, about);
     assert.deepEqual((await claims(one)).map((row) => [row.serial, row.state]), [[1, 'open']], about);
     // The draft is still in Drafts: not known for two minutes, and no new
@@ -605,6 +605,8 @@ test('a refusal by Gmail closes the claim as not sent: a 4xx, a sending limit wi
     [{ status: 401, body: {} }, 'refused', undefined],
     [{ status: 429, headers: { 'retry-after': '3600' }, body: { error: { message: 'User-rate limit exceeded (Mail sending) SENDPROVIDERMARK' } } }, 'rate_limited', 3600],
     [{ status: 403, body: { error: { errors: [{ reason: 'domainPolicy' }] } } }, 'domain_policy', undefined],
+    [{ status: 403, body: { error: { errors: [{ reason: 'userRateLimitExceeded' }] } } }, 'rate_limited', null],
+    [{ status: 404, body: {} }, 'gone', undefined],
   ] as const;
   for (const [behaviour, reason, wait] of cases) {
     const one = await drafted();
@@ -637,7 +639,8 @@ test('a draft with no recipient or with a Bcc is not sent, and a draft Diligent 
   let from = it.gmail.calls.length;
   assert.equal((await it.run(you, 'mail_send', empty.send)).result, 'no_recipient');
   const hidden = await drafted();
-  hidden.box.drafts.get(hidden.draft)!.payload.headers.push({ name: 'Bcc', value: 'send-bcc@send-address-mark.example' });
+  // A Bcc in any header of that name, whatever its case, an empty one before it included.
+  hidden.box.drafts.get(hidden.draft)!.payload.headers.push({ name: 'Bcc', value: '' }, { name: 'bcc', value: 'send-bcc@send-address-mark.example' });
   const refused = await it.run(you, 'mail_send', hidden.send);
   assert.equal(refused.result, 'has_bcc');
   assert.doesNotMatch(JSON.stringify(refused), MARKS);
