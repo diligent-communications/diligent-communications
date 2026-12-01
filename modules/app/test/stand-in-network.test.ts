@@ -233,12 +233,69 @@ test('closing waits for the body of an answer, so the script finishes drawing be
     headers: () => ({ origin }),
   });
   try {
+    // The headers have reached the client: the stand-in is already waiting
+    // on the rest of this answer, and the matter is not drawn yet.
     await headersOut;
-    const closing = page.close();
+    assert.ok(page.sent() >= 1);
+    assert.equal(page.document.textContent.includes('No such matter.'), false);
+    let closed = false;
+    const closing = page.close().then(() => {
+      closed = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(closed, false, 'close stays pending while the body is held');
     release();
+    const drawn = await Promise.race([
+      (async () => {
+        while (!page.document.textContent.includes('No such matter.')) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        return true;
+      })(),
+      closing.then(() => false),
+    ]);
+    assert.equal(drawn, true, 'the matter is drawn before the page is closed');
     await closing;
     assert.deepEqual(page.failures, []);
   } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('a request that arrives after the close has timed out does not draw on the next page', async () => {
+  const body = JSON.stringify({ result: 'unknown_matter', description: 'No such matter.' });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const server = createServer((request, response) => {
+    request.resume();
+    void gate.then(() => {
+      response.writeHead(200, { 'content-type': 'application/json' }).end(body);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const origin = `http://127.0.0.1:${port}`;
+  const page = await openPage({
+    html: await readFile(path.join(publicFolder, 'index.html'), 'utf8'),
+    script: pathToFileURL(path.join(publicFolder, 'app.js')),
+    hash: '#/matter/m1',
+    origin,
+    headers: () => ({ origin }),
+  });
+  try {
+    await page.until(() => page.sent() >= 1, 'the matter was asked for');
+    await assert.rejects(page.close(50), /waited 50 milliseconds, when it was closed, for \d+ requests? still in the air/);
+    const next = { marker: 'the next page' };
+    (globalThis as unknown as { document: unknown }).document = next;
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal((globalThis as unknown as { document: unknown }).document, next, 'the closed script did not draw');
+    assert.deepEqual(page.failures, []);
+  } finally {
+    delete (globalThis as unknown as { document?: unknown }).document;
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

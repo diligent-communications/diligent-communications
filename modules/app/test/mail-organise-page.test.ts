@@ -137,6 +137,11 @@ async function withMail(it: Setup, hash: string, options: { wide: boolean }, bod
     media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
     window: { DilliGrid: grid.component, indexedDB: idb, BroadcastChannel: Channel },
   });
+  // Reading ahead is still sending after the page looks ready. This wait is
+  // for that work to finish, and it still ends at three minutes if the page
+  // never goes quiet.
+  const waitUntilQuiet = page.idle.bind(page);
+  page.idle = (within = 180_000) => waitUntilQuiet(within);
   let failed: { error: unknown } | null = null;
   try {
     await body({ page, idb, grid });

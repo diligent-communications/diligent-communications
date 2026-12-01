@@ -341,9 +341,9 @@ export type StandInPage = {
   // What the queries now answer is what `media` says.
   mediaChanged(): Promise<void>;
   // Waits until `check` holds, looking again every few milliseconds. It waits
-  // for the thing itself and never for a length of time. A run of requests
-  // keeps the wait open; when 60 seconds pass with none, and the thing has
-  // not come, it fails, saying what it waited for.
+  // for the thing itself and never for a length of time: if the thing has not
+  // come in 60 seconds it fails, saying what it waited for. Requests still
+  // finishing do not move that limit.
   until(check: () => boolean, what: string): Promise<void>;
   // Makes the answer to the script's next call of `operation` wait. `reached`
   // settles when that answer has arrived and is waiting. If no such call is
@@ -377,9 +377,10 @@ export type StandInPage = {
   // Waits until the page is quiet: no request it started is still in the
   // air, and none was started, for a tenth of a second, so what the script
   // does with its last answers is done. It is how a test sees that a late
-  // answer was let go, which no drawing marks. A run of requests keeps that
-  // wait open; it fails when 60 seconds pass with none.
-  idle(): Promise<void>;
+  // answer was let go, which no drawing marks. It fails after 60 seconds,
+  // counted from when the wait began, or after `within` when a test gives
+  // one. The limit does not move.
+  idle(within?: number): Promise<void>;
   // Waits until every request the page started has been answered or refused,
   // body included, and the script's turn after that read has run, for at most
   // `within` milliseconds, 10 seconds unless given. Then it puts back what
@@ -605,12 +606,26 @@ export async function openPage(options: {
   const labelOf = (target: unknown): string => (target instanceof Request ? target.url : target instanceof URL ? target.href : String(target));
   const pageFetch = ((target: unknown, init?: RequestInit) => {
     const label = labelOf(target);
+    const fromScript = (new Error().stack ?? '').includes(scriptPath);
     // The turn after the answer is read is part of the request: the script
-    // draws on that turn, and the page is still there for it.
-    const request = send(target, init).then((response) => {
-      track(new Promise<void>((resolve) => realSetTimeout(resolve, 0)), label);
-      return response;
-    });
+    // draws on that turn, and the page is still there for it. Once the page
+    // is closed, a script that was still waiting is not resumed: its answer
+    // would be drawn on whatever page this process opened next.
+    const request = send(target, init).then(
+      (response) => {
+        if (!pageOpen) {
+          return fromScript ? new Promise<Response>(() => {}) : response;
+        }
+        track(new Promise<void>((resolve) => realSetTimeout(resolve, 0)), label);
+        return response;
+      },
+      (error: unknown) => {
+        if (!pageOpen && fromScript) {
+          return new Promise<Response>(() => {});
+        }
+        throw error;
+      },
+    );
     track(request, label);
     return request;
   }) as typeof fetch;
@@ -640,26 +655,8 @@ export async function openPage(options: {
   }) as unknown as typeof setTimeout;
   process.on('unhandledRejection', onRejection);
 
-  // A run of requests keeps the minute open while each follows the last
-  // within 20 seconds. Mail's poll is 30 seconds apart, so it does not keep
-  // a wait open, and a wait that will never be met still ends.
-  type Clock = { since: number; at: number; sent: number; air: number };
-  const clock = (): Clock => ({ since: Date.now(), at: Date.now(), sent, air: inAir.size });
-  const minuteOver = (mark: Clock): boolean => {
-    const now = Date.now();
-    if (sent !== mark.sent || inAir.size !== mark.air) {
-      if (now - mark.at < 20_000) {
-        mark.since = now;
-      }
-      mark.at = now;
-      mark.sent = sent;
-      mark.air = inAir.size;
-    }
-    return now - mark.since > 60_000;
-  };
-
   async function until(check: () => boolean, what: string): Promise<void> {
-    const mark = clock();
+    const started = Date.now();
     while (!check()) {
       if (refused.length > 0) {
         throw new Error(`${refused[0]} The test was waiting for ${what}.`);
@@ -667,7 +664,7 @@ export async function openPage(options: {
       if (failures.length > 0) {
         throw new Error(`The script failed while the test waited for ${what}.`, { cause: failures[0] });
       }
-      if (minuteOver(mark)) {
+      if (Date.now() - started > 60_000) {
         throw new Error(`The stand-in page waited 60 seconds for ${what}.`);
       }
       await new Promise((resolve) => realSetTimeout(resolve, 5));
@@ -684,19 +681,17 @@ export async function openPage(options: {
     requests,
     sent: () => sent,
     until,
-    async idle() {
-      const mark = clock();
+    async idle(within = 60_000) {
+      const started = Date.now();
       let quiet = 0;
+      let before = sent;
       while (quiet < 5) {
-        if (minuteOver(mark)) {
-          throw new Error('The stand-in page waited 60 seconds for the page to be quiet.');
+        if (Date.now() - started > within) {
+          throw new Error(`The stand-in page waited ${within / 1000} seconds for the page to be quiet.`);
         }
         await new Promise((resolve) => realSetTimeout(resolve, 20));
-        if (inAir.size === 0 && sent === mark.sent) {
-          quiet += 1;
-        } else {
-          quiet = 0;
-        }
+        quiet = inAir.size === 0 && sent === before ? quiet + 1 : 0;
+        before = sent;
       }
     },
     go(next) {
