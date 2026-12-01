@@ -551,3 +551,38 @@ test("the frame's cleaner: a link stays only on an HTML link to the web or mail,
   // An animation that could set a link after the cleaning is taken out whole.
   assert.equal(body.all().includes(animate) || body.all().includes(set), false);
 });
+
+
+test('fix round two: a join never puts back a body a day old, a gone message stays gone, a mailbox with no change number drops its conversations, and a store marked for deletion refuses every cache', async () => {
+  const t0 = Date.UTC(2026, 10, 30, 9);
+  const first = mail.stampThread({ thread: 't1', subject: 'Steps', messages: [{ id: 'm1', read: 'read', text: 'old' }, { id: 'm2', read: 'read', text: 'kept' }] }, t0);
+  const later = t0 + 25 * HOUR;
+  const joined = mail.joinThread(first, { thread: 't1', subject: 'Steps', messages: [{ id: 'm1', read: 'not_asked' }, { id: 'm2', read: 'gone' }] }, later);
+  assert.equal(joined.messages[0]!.text, undefined, 'a body a day old is not put back');
+  assert.equal(joined.messages[1]!.read, 'gone', 'gone stays gone');
+  assert.equal(joined.messages[1]!.text, undefined);
+  // Gone an hour after it was read whole: still gone, not its body of an hour ago.
+  const soon = mail.joinThread(first, { thread: 't1', subject: 'Steps', messages: [{ id: 'm1', read: 'not_asked' }, { id: 'm2', read: 'gone' }] }, t0 + HOUR);
+  assert.equal(soon.messages[0]!.text, 'old', 'a body an hour old is kept');
+  assert.equal(soon.messages[1]!.read, 'gone');
+  assert.equal(soon.messages[1]!.text, undefined, 'a gone message is never given its older body');
+  // A mailbox whose number is not kept: its conversations go.
+  const cache = mail.mailCache(mail.memoryBackend());
+  await cache.put('thread', 'a1', 't1', { thread: 't1' });
+  const marked = await mail.followChanges(cache, 'a1', async () => ({ result: 'start', history_id: '50' }));
+  assert.equal(marked!.changed, 'all');
+  assert.equal(await cache.get('thread', 'a1', 't1'), null);
+  // Two pages' caches of one sign-in; one wipes and the delete fails: the other reads and writes nothing more.
+  const idb = standInIndexedDB();
+  const a = mail.mailCache(mail.indexedBackend(idb, 'signin-a')!);
+  const b = mail.mailCache(mail.indexedBackend(idb, 'signin-a')!);
+  await a.claim();
+  await b.claim();
+  await b.put('row', 'a1', 't1', { history_id: '1' });
+  idb.deleting = 'error';
+  assert.equal(await a.wipe(), false);
+  assert.equal(await b.get('row', 'a1', 't1'), null, 'nothing read from a store marked for deletion');
+  assert.equal(b.keeps, false);
+  await b.put('row', 'a1', 't2', { history_id: '2' });
+  assert.equal(((idb.databases.get('diligent-mail')!.get('row\u0000a1\u0000t2')) ?? null), null, 'nothing written to it');
+});

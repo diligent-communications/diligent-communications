@@ -49,7 +49,17 @@ type Row = { id: string; values: Record<string, string>; nodes: Record<string, P
 // A stand-in for the grid component, as far as the Mail tab uses it: it fills
 // the slots in its own root, and paints each row's own nodes.
 function stubGrid() {
-  const made = { rendered: 0, rows: [] as Row[] };
+  // `hold` makes the next render wait until released, then answer `answer`
+  // without painting anything.
+  const made = { rendered: 0, rows: [] as Row[], held: null as null | { arrive(): void; gate: Promise<void>; answer: boolean } };
+  const hold = (answer: boolean) => {
+    let arrive!: () => void;
+    let release!: () => void;
+    const reached = new Promise<void>((resolve) => (arrive = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    made.held = { arrive, gate, answer };
+    return { reached, release };
+  };
   const component = {
     create(document: PageNode & { createElement(tag: string): PageNode }, options: { root: PageNode; table: string }) {
       return {
@@ -61,7 +71,14 @@ function stubGrid() {
           }
           return Promise.resolve(true);
         },
-        render(rows: Record<string, Row[]>) {
+        async render(rows: Record<string, Row[]>) {
+          const held = made.held;
+          if (held !== null) {
+            made.held = null;
+            held.arrive();
+            await held.gate;
+            return held.answer;
+          }
           made.rendered += 1;
           made.rows = rows.mail ?? [];
           options.root.querySelector('.stub-table')?.replaceChildren(
@@ -72,13 +89,13 @@ function stubGrid() {
               return line;
             }),
           );
-          return Promise.resolve(true);
+          return true;
         },
         destroy() {},
       };
     },
   };
-  return { component, made };
+  return { component, made, hold };
 }
 
 type Opened = { page: StandInPage; idb: ReturnType<typeof standInIndexedDB>; grid: ReturnType<typeof stubGrid>; tabs: ReturnType<typeof otherTabs> };
@@ -646,15 +663,13 @@ test('the reading ahead, from the Brief, checks the mailboxes as Mail does: a ma
   });
 });
 
-test('a refresh that finds the open conversation changed reads it again, and one that finds it gone closes it', async () => {
+test("the open conversation looks after itself: the window coming back reads it again whatever the mailbox's change number says; changed, it is drawn anew, and gone, it is closed", async () => {
   await withMail(mailHash({ place: 'primary' }, 'pt-work-timber'), { wide: true }, async ({ page }) => {
     await page.until(() => page.document.querySelector('.mail-thread-subject') !== null && status(page).startsWith('Up to date'), 'the conversation');
     await page.idle();
-    const named = (answer: Record<string, any>) => ({ ...answer, result: 'changes', threads: ['pt-work-timber'], labels: [], unplaced: false, next: null, history_id: answer.history_id });
+    // Gmail's change number says nothing changed: the reading ahead, or another tab, moved it on already.
     const timber = (input: Record<string, any>) => input.thread === 'pt-work-timber' && input.open === undefined;
-    // Changed: Gmail names it, and it is read again.
-    const changes = page.rewrite('mail_changes', named, { times: Infinity });
-    const shipped = page.rewrite('thread_get', (answer) => ({ ...answer, subject: 'Your timber order has shipped' }), { when: timber, times: Infinity });
+    const shipped = page.rewrite('thread_get', (answer) => ({ ...answer, subject: 'Your timber order has shipped', history_id: String(Number(answer.history_id) + 1) }), { when: timber, times: Infinity });
     await page.windowEvent('focus', {});
     await page.until(() => q(page, '.mail-thread-subject').textContent === 'Your timber order has shipped', 'read again');
     await page.idle();
@@ -666,7 +681,6 @@ test('a refresh that finds the open conversation changed reads it again, and one
     assert.equal(q(page, '[data-mail-thread]').children.length, 0);
     await page.idle();
     gone.stop();
-    changes.stop();
   });
 });
 
@@ -689,4 +703,139 @@ test('disconnecting a mailbox takes its mail off this device, this page and the 
   });
   // Connected again, for the tests after this one.
   await connect(install, person, { label: 'Work', ...pretendSetup('mail-page-again') }, PRETEND_ACCOUNTS.work);
+});
+
+
+// ----- Fix round two.
+
+test('choosing another mailbox takes the one before off the screen, its rows and its open conversation, before anything of the next one shows', async () => {
+  await connect(install, person, { label: 'Home', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.home);
+  const home = ((await person.call('account_list')).accounts as { id: string; address: string }[]).find((one) => one.address === 'robin.ashdown@mailbox.example')!.id;
+  try {
+    await withMail(mailHash({ place: 'primary' }, 'pt-work-timber'), { wide: true }, async ({ page, idb }) => {
+      await page.until(() => page.document.querySelector('.mail-thread-subject') !== null && subjects(page).length > 0 && status(page).startsWith('Up to date'), 'Work with its conversation');
+      await page.idle();
+      // The next mailbox's first read of this device is held.
+      const paused = idb.pause();
+      page.go(`#/mail?${new URLSearchParams({ account: home, place: 'primary' })}`);
+      await paused.reached;
+      await page.until(() => q(page, `[data-mail-box] option[value="${home}"]`).getAttribute('selected') !== null, 'Home chosen');
+      assert.deepEqual(subjects(page), [], "none of Work's rows");
+      assert.equal(q(page, '[data-mail-thread]').children.length, 0, "Work's conversation gone");
+      assert.equal(page.document.querySelectorAll('.mail-matter a').length, 0, "none of Work's matters");
+      paused.release();
+      await page.until(() => status(page).startsWith('Up to date with Gmail'), 'Home');
+      await page.idle();
+    });
+  } finally {
+    assert.equal((await person.call('account_disconnect', { account: home, request_id: crypto.randomUUID() })).result, 'disconnected');
+  }
+});
+
+test('a draw replaced while the grid was drawing tears nothing down: the next view draws in the grid', async () => {
+  await withMail(mailHash({ place: 'primary' }), { wide: true }, async ({ page, grid }) => {
+    await page.until(() => status(page).startsWith('Up to date with Gmail') && subjects(page).length > 0, 'Primary');
+    await page.idle();
+    // The next draw is held, and then fails; meanwhile another place is opened.
+    const held = grid.hold(false);
+    page.go(mailHash({ place: 'updates' }));
+    await held.reached;
+    page.go(mailHash({ place: 'label:Label_billing' }));
+    held.release();
+    await page.until(() => q(page, '[data-mail-place-title]').textContent === 'Billing' && subjects(page).length === 2, "Billing's rows in the grid");
+    await page.idle();
+    assert.equal(q(page, '[data-mail-fallback]').children.length, 0, 'not the plain list');
+    assert.equal(subjects(page).length, 2);
+  });
+});
+
+test('mail read a day ago is not put on screen or handed to the frame, and a conversation closed drops what it held for its frame', async () => {
+  const realNow = Date.now;
+  try {
+    await withMail(mailHash({ place: 'primary' }, 'pt-work-timber'), { wide: true }, async ({ page }) => {
+      await page.until(() => page.document.querySelector('iframe.mail-frame') !== null, 'the frame');
+      await page.idle();
+      const frame = q(page, 'iframe.mail-frame');
+      const nonce = frame.getAttribute('src')!.split('#')[1]!;
+      const posted: unknown[] = [];
+      const window_ = { postMessage: (message: unknown) => posted.push(message) };
+      (frame as unknown as { contentWindow: unknown }).contentWindow = window_;
+      // A day and an hour on: the frame's ready is not answered, and the tap draws nothing.
+      Date.now = () => realNow() + 25 * HOUR;
+      await page.windowEvent('message', { source: window_, data: { from: 'diligent-mail-frame', nonce, kind: 'ready' } });
+      assert.deepEqual(posted, [], 'nothing handed to the frame');
+      await q(page, '[data-mail-pictures-on]').fire('click');
+      assert.equal(page.document.querySelector('iframe.mail-frame'), null, 'not drawn again');
+      assert.equal(q(page, '[data-mail-thread]').children.length, 0);
+      Date.now = realNow;
+      await page.idle();
+    });
+    await withMail(mailHash({ place: 'primary' }, 'pt-work-timber'), { wide: true }, async ({ page }) => {
+      await page.until(() => page.document.querySelector('iframe.mail-frame') !== null, 'the frame');
+      await page.idle();
+      const frame = q(page, 'iframe.mail-frame');
+      const nonce = frame.getAttribute('src')!.split('#')[1]!;
+      const posted: unknown[] = [];
+      const window_ = { postMessage: (message: unknown) => posted.push(message) };
+      (frame as unknown as { contentWindow: unknown }).contentWindow = window_;
+      // The conversation closed: a ready from its frame afterwards gets nothing.
+      page.go(mailHash({ place: 'primary' }));
+      await page.until(() => q(page, '[data-mail-reading]').hidden && status(page).startsWith('Up to date'), 'the list alone');
+      await page.windowEvent('message', { source: window_, data: { from: 'diligent-mail-frame', nonce, kind: 'ready' } });
+      assert.deepEqual(posted, [], 'nothing of it held');
+      await page.idle();
+    });
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('a list of the mailboxes asked for before a disconnect was heard is let go, and asked for again', async () => {
+  try {
+    await withMail('#/held', { wide: true }, async ({ page, tabs }) => {
+      await page.idle();
+      const held = page.hold('account_list');
+      page.go(mailHash({ place: 'primary' }));
+      await held.reached;
+      // The mailbox is disconnected, and this tab hears of it, while the list is on its way.
+      assert.equal((await person.call('account_disconnect', { account, request_id: crypto.randomUUID() })).result, 'disconnected');
+      tabs.say({ kind: 'disconnected', account });
+      held.release();
+      await page.until(() => q(page, '[data-mail-state]').textContent.includes('No mailbox is connected'), 'listed again, without it');
+      assert.equal(subjects(page).length, 0);
+      await page.idle();
+    });
+  } finally {
+    await connect(install, person, { label: 'Work', ...pretendSetup('mail-page-again-2') }, PRETEND_ACCOUNTS.work);
+  }
+});
+
+test('a claim of the store that finishes after a sign-out was heard does not keep the store: it is deleted', async () => {
+  const idb = standInIndexedDB();
+  const paused = idb.pause();
+  await withMail('#/held', { wide: true, idb }, async ({ page, tabs }) => {
+    await paused.reached;
+    // Another tab signs out while this one's claim is under way.
+    page.rewrite('whoami', (answer) => ({ ...answer, signin: null }), { times: Infinity });
+    tabs.say({ kind: 'signed-out' });
+    paused.release();
+    await page.until(() => idb.deleted.includes('diligent-mail'), 'the store it claimed deleted');
+    await page.idle();
+    assert.equal(idb.databases.has('diligent-mail'), false);
+  });
+});
+
+test('mail is kept on this device only: nothing the screen sends back to the install holds a word of it', async () => {
+  await withMail(mailHash({ place: 'primary' }, 'pt-work-timber'), { wide: true }, async ({ page }) => {
+    await page.until(() => page.document.querySelector('iframe.mail-frame') !== null && status(page).startsWith('Up to date'), 'the conversation');
+    await q(page, '[data-mail-pictures-on]').fire('click');
+    page.go(mailHash({ place: 'label:Label_billing' }));
+    await page.until(() => q(page, '[data-mail-place-title]').textContent === 'Billing' && subjects(page).length === 2, 'Billing');
+    await page.idle();
+    const sent = JSON.stringify(page.requests.map((one) => one.input));
+    for (const words of ['Your timber order is confirmed', 'Timber order confirmed', 'porch steps', 'Invoice 318', 'PGh0bWw', 'Timber Yard']) {
+      assert.equal(sent.includes(words), false, `the screen sent "${words}" back`);
+    }
+    assert.ok(page.requests.some((one) => one.operation === 'thread_get'), 'the conversation was read');
+  });
 });

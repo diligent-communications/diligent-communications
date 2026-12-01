@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 // not aborted, as the browser does. `deleted` lists each database deleted,
 // `opened` counts the opens, and `deleting` makes the next deletes fail
 // (`error`) or wait on another tab forever (`blocked`), each leaving the
-// database as it was.
+// database as it was. `pause` holds every open until it is released.
 export function standInIndexedDB() {
   const databases = new Map<string, Map<string, unknown>>();
   const deleted: string[] = [];
@@ -19,11 +19,29 @@ export function standInIndexedDB() {
     deleted,
     opened: 0,
     deleting: null as 'error' | 'blocked' | null,
+    paused: null as null | { arrive(): void; gate: Promise<void> },
+    pause() {
+      let arrive!: () => void;
+      let release!: () => void;
+      const reached = new Promise<void>((resolve) => (arrive = resolve));
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      stand.paused = { arrive, gate };
+      return {
+        reached,
+        release() {
+          stand.paused = null;
+          release();
+        },
+      };
+    },
     open(name: string, version: number) {
       assert.equal(version, 1);
       stand.opened += 1;
       const request: Record<string, any> = {};
-      later(() => {
+      const paused = stand.paused;
+      paused?.arrive();
+      const start = paused === null ? Promise.resolve() : paused.gate;
+      void start.then(() => later(() => {
         const fresh = !databases.has(name);
         const store = databases.get(name) ?? new Map<string, unknown>();
         const records = store;
@@ -96,7 +114,7 @@ export function standInIndexedDB() {
           databases.set(name, store);
         }
         request.onsuccess?.();
-      });
+      }));
       return request;
     },
     deleteDatabase(name: string) {

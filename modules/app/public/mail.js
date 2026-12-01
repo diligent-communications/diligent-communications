@@ -259,9 +259,11 @@ export function indexedBackend(idb, signin = null) {
         };
         if (owned) {
           const check = store.get(OWNER);
+          const dead = store.get(CONDEMNED);
           const bar = store.get(BARRED);
           bar.onsuccess = () => {
-            if (check.result?.data !== signin || signin === null) {
+            // Another sign-in's store, or one marked for deletion: nothing is read or written.
+            if (check.result?.data !== signin || signin === null || dead.result !== undefined) {
               refused = lost();
               tx.abort();
               return;
@@ -619,10 +621,12 @@ export function stampThread(read, at) {
   return { ...read, read_at: at, messages: read.messages.map((message) => ({ ...message, read_at: at })) };
 }
 
-// A conversation read again for one message, `message`, joined with what was
-// shown: the conversation and its messages as Gmail gave them now, except
-// that a message read whole before, and not read whole now, keeps its body
-// and when that was read. Reading one message never makes another younger.
+// A conversation read again, joined with what was shown: the conversation
+// and its messages as Gmail gave them now, except that a message read whole
+// before, which Gmail did not send whole this time (`not_asked` or
+// `not_read`), keeps its body and when that was read, while that is less
+// than a day ago. Reading one message never makes another younger; a body
+// a day old is never put back; and a message Gmail says is `gone` stays gone.
 export function joinThread(shown, read, at) {
   const now = stampThread(read, at);
   const before = new Map((shown?.messages ?? []).map((one) => [one.id, one]));
@@ -630,7 +634,7 @@ export function joinThread(shown, read, at) {
     ...now,
     messages: now.messages.map((one) => {
       const old = before.get(one.id);
-      return one.read !== 'read' && old?.read === 'read' ? old : one;
+      return (one.read === 'not_asked' || one.read === 'not_read') && old?.read === 'read' && !tooOld(old.read_at, at) ? old : one;
     }),
   };
 }
@@ -668,12 +672,18 @@ export async function followChanges(cache, account, read, holds = () => true, ca
   const kept = await cache.get('mark', account, 'mark');
   const since = kept?.data.history_id ?? null;
   if (since === null) {
+    // No number kept: what changed since the conversations kept were read is
+    // not known, so they go.
     const start = await read({ account });
     if (start === null || start.result !== 'start' || !holds()) {
       return null;
     }
+    await cache.removeKind('thread', account);
+    if (!holds()) {
+      return null;
+    }
     await cache.put('mark', account, 'mark', { history_id: start.history_id });
-    return { mark: start.history_id, changed: new Set() };
+    return { mark: start.history_id, changed: 'all' };
   }
   const changed = new Set();
   let unplaced = false;
