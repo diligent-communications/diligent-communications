@@ -1,6 +1,6 @@
 // The Mail tab on the stand-in page: the screen's own script on its own HTML,
 // against a test install with the pretend Google and the pretend Gmail inside
-// it, with a stand-in for the grid component and one for the browser's
+// it, with a stand-in for the browser's
 // IndexedDB. What the locked frame itself does in a browser is checked by
 // `frame-check.ts`, which a person runs; the contract says so.
 import assert from 'node:assert/strict';
@@ -8,17 +8,12 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { after, before, test } from 'node:test';
-import type { Link } from '../../../contracts/link.ts';
-import type { Matter } from '../../../contracts/matter.ts';
-import { newMatterId, newMatterWrites } from '../../brief/src/brief.ts';
 import { connect } from '../../connections/test/helpers/connect.ts';
 import { PRETEND_ACCOUNTS, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { screen } from '../../host/test/helpers/ways.ts';
 import type { Screen } from '../../host/test/helpers/ways.ts';
-import { linkWrite, newLinkId } from '../../links/src/links.ts';
-import { newMessageId, noticeWrite } from '../../sources/src/sources.ts';
 import { openPage } from './helpers/stand-in-page.ts';
 import type { PageNode, StandInPage } from './helpers/stand-in-page.ts';
 import { standInIndexedDB } from './helpers/stand-in-indexeddb.ts';
@@ -44,61 +39,7 @@ after(async () => {
   await install?.close();
 });
 
-type Row = { id: string; values: Record<string, string>; nodes: Record<string, PageNode[]>; className: string };
-
-// A stand-in for the grid component, as far as the Mail tab uses it: it fills
-// the slots in its own root, and paints each row's own nodes.
-function stubGrid() {
-  // `hold` makes the next render wait until released, then answer `answer`
-  // without painting anything.
-  const made = { rendered: 0, rows: [] as Row[], held: null as null | { arrive(): void; gate: Promise<void>; answer: boolean } };
-  const hold = (answer: boolean) => {
-    let arrive!: () => void;
-    let release!: () => void;
-    const reached = new Promise<void>((resolve) => (arrive = resolve));
-    const gate = new Promise<void>((resolve) => (release = resolve));
-    made.held = { arrive, gate, answer };
-    return { reached, release };
-  };
-  const component = {
-    create(document: PageNode & { createElement(tag: string): PageNode }, options: { root: PageNode; table: string }) {
-      return {
-        mount() {
-          for (const host of options.root.querySelectorAll('[data-grid-host]')) {
-            const table = document.createElement('div');
-            table.setAttribute('class', `stub-table stub-${options.table}`);
-            host.append(table);
-          }
-          return Promise.resolve(true);
-        },
-        async render(rows: Record<string, Row[]>) {
-          const held = made.held;
-          if (held !== null) {
-            made.held = null;
-            held.arrive();
-            await held.gate;
-            return held.answer;
-          }
-          made.rendered += 1;
-          made.rows = rows.mail ?? [];
-          options.root.querySelector('.stub-table')?.replaceChildren(
-            ...(rows.mail ?? []).map((row) => {
-              const line = document.createElement('div');
-              line.setAttribute('class', `stub-row ${row.className}`);
-              line.append(...Object.values(row.nodes).flat());
-              return line;
-            }),
-          );
-          return true;
-        },
-        destroy() {},
-      };
-    },
-  };
-  return { component, made, hold };
-}
-
-type Opened = { page: StandInPage; idb: ReturnType<typeof standInIndexedDB>; grid: ReturnType<typeof stubGrid>; tabs: ReturnType<typeof otherTabs> };
+type Opened = { page: StandInPage; idb: ReturnType<typeof standInIndexedDB>; tabs: ReturnType<typeof otherTabs> };
 
 // The browser's channel to this page's other tabs, as far as the page uses
 // it: what the page told them, and a way for the test to speak as one of them.
@@ -131,7 +72,6 @@ const HOUR = 3_600_000;
 async function withMail(hash: string, options: { wide: boolean; idb?: ReturnType<typeof standInIndexedDB> }, body: (opened: Opened) => Promise<void>): Promise<void> {
   const idb = options.idb ?? standInIndexedDB();
   const tabs = otherTabs();
-  const grid = stubGrid();
   const page = await openPage({
     html,
     script,
@@ -139,11 +79,11 @@ async function withMail(hash: string, options: { wide: boolean; idb?: ReturnType
     origin: install.origin,
     headers: () => ({ origin: install.origin, 'sec-fetch-site': 'same-origin', cookie: Array.from(person.cookies, ([name, value]) => `${name}=${value}`).join('; ') }),
     media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
-    window: { DilliGrid: grid.component, indexedDB: idb, BroadcastChannel: tabs.Channel },
+    window: { indexedDB: idb, BroadcastChannel: tabs.Channel },
   });
   let failed: { error: unknown } | null = null;
   try {
-    await body({ page, idb, grid, tabs });
+    await body({ page, idb, tabs });
     // What the page still does once the test has seen what it waited for,
     // reading ahead among it, is let finish before the page is closed.
     await page.idle();
@@ -169,7 +109,7 @@ const q = (page: StandInPage, selector: string): PageNode => {
   return found;
 };
 
-const subjects = (page: StandInPage): string[] => page.document.querySelectorAll('.stub-row .mail-subject-words').map((node) => node.textContent);
+const subjects = (page: StandInPage): string[] => page.document.querySelectorAll('.mail-row .mail-subject-words').map((node) => node.textContent);
 const status = (page: StandInPage): string => q(page, '[data-mail-status-text]').textContent;
 const mailHash = (params: Record<string, string>, thread?: string) => `#/mail${thread === undefined ? '' : `/thread/${thread}`}?${new URLSearchParams({ account, ...params })}`;
 
@@ -414,10 +354,10 @@ test("signing out takes every mail off the screen and wipes this device's store"
     await page.until(() => idb.deleted.includes('diligent-mail'), 'the store deleted');
     await page.idle();
     assert.equal(idb.databases.has('diligent-mail'), false);
-    for (const selector of ['[data-mail-places]', '[data-mail-thread]', '[data-mail-fallback]']) {
+    for (const selector of ['[data-mail-places]', '[data-mail-thread]', '[data-mail-rows]']) {
       assert.equal(q(page, selector).children.length, 0, selector);
     }
-    assert.equal(page.document.querySelectorAll('.stub-row').length, 0, 'no row');
+    assert.equal(page.document.querySelectorAll('.mail-row').length, 0, 'no row');
     assert.equal(q(page, '[data-mail-status]').hidden, true);
     assert.equal(q(page, '[data-mail-status-text]').textContent, '');
   });
@@ -445,46 +385,68 @@ test('an answer that no one is signed in wipes the store too, even one an earlie
   }
 });
 
-test('on a phone each conversation is a two-line row: who and when, then the subject and snippet; the places fold away so the rows come first', async () => {
-  await withMail(mailHash({ place: 'primary' }), { wide: false }, async ({ page, grid }) => {
+test('Mail rows show sender, subject, snippet and time with a native conversation link, including on a phone', async () => {
+  await withMail(mailHash({ place: 'primary' }), { wide: false }, async ({ page }) => {
+    page.rewrite('thread_get', (answer) => ({
+      ...answer,
+      messages: answer.messages.map((message: Record<string, unknown>) => ({
+        ...message,
+        attachments: [{ name: 'Delivery note.pdf' }],
+      })),
+    }), { when: (input) => input.thread === 'pt-work-timber' });
     await page.until(() => subjects(page).length > 0, 'the rows');
     assert.equal((q(page, '[data-mail-places-box]') as unknown as { open: boolean }).open, false);
-    const row = grid.made.rows.find((one) => one.id === 'pt-work-timber')!;
-    const [cell] = row.nodes.subject!;
-    assert.ok(cell!.classList.contains('mail-two'));
-    assert.equal(cell!.querySelector('.mail-who')!.textContent, 'Timber Yard');
-    assert.notEqual(cell!.querySelector('.mail-when')!.textContent, '');
-    assert.equal(cell!.querySelector('.mail-subject-words')!.textContent, 'Your timber order is confirmed');
+    const row = q(page, '[data-mail-row="pt-work-timber"]');
+    assert.equal(row.tag, 'li');
+    assert.equal(row.querySelector('.mail-who')!.textContent, 'Timber Yard');
+    assert.notEqual(row.querySelector('.mail-when')!.textContent, '');
+    assert.notEqual(row.querySelector('.mail-snippet')!.textContent, '');
+    assert.equal(row.querySelector('.mail-subject-words')!.textContent, 'Your timber order is confirmed');
+    const link = row.querySelector('.mail-row-link')!;
+    assert.equal(link.tag, 'a');
+    const href = link.getAttribute('href')!;
+    assert.equal(href, mailHash({ place: 'primary' }, 'pt-work-timber'));
+    assert.ok(!row.textContent.includes('Delivery note.pdf'), 'the list answer carries no attachment details');
+    page.go(href);
+    await page.until(() => page.document.querySelector('.mail-frame') !== null, 'the linked conversation opens');
+    assert.equal(q(page, '.mail-attachments').textContent, 'Attachment: Delivery note.pdf');
   });
 });
 
-test('a conversation linked to a matter shows the matter, as a link to it, even on a page this device holds', async () => {
-  const now = new Date();
-  const matter: Matter = { id: newMatterId(), version: 1, kind: 'reply', lane: 'jobs', title: 'Fence deposit', next_action: 'Pay it', owed_by: 'you', summary: 'The deposit.', latest_update: 'Asked.', timing: 'This week', state: 'open', snoozed_until: null, main_action: 'reply', notes: '', due: null, set_by_you: [] };
-  const message = { id: newMessageId(), kind: 'mail' as const, account, provider_id: 'pv-fence-link', thread: 'pt-work-fence', happened_at: now.toISOString(), noticed_at: now.toISOString(), hints: [], reachable: 'yes' as const, outcome: null, reason: null, outcome_by: null, outcome_at: null, run: null };
-  const link: Link = { id: newLinkId(), kind: 'message', matter: matter.id, message: message.id, person: null, state: 'active', made_by: 'you', made_at: now.toISOString(), accepted_by: null, accepted_at: null, removed_by: null, removed_at: null, quote: 'The deposit.', sender: 'Ines', sent_at: now.toISOString() };
-  await withMail(mailHash({ place: 'all' }), { wide: true }, async ({ page, grid }) => {
-    // All Mail is read from Gmail and kept here, before the conversation is linked.
-    await page.until(() => status(page).startsWith('Up to date with Gmail') && grid.made.rows.some((row) => row.id === 'pt-work-fence'), 'All Mail read');
-    await page.idle();
-    const database = await install.database();
-    for (const write of [...newMatterWrites(matter, 'you', now), noticeWrite(message), linkWrite(link)]) {
-      await database.prepare(write.sql).bind(...write.values).run();
-    }
-    page.go(mailHash({ place: 'primary' }));
-    await page.until(() => status(page).startsWith('Up to date with Gmail') && q(page, '[data-mail-place-title]').textContent === 'Primary', 'Primary');
-    // Back to All Mail: nothing changed in Gmail, so its page comes from this
-    // device, and the matter is still asked for.
-    const listed = page.hold('mail_list', 1_500);
-    page.go(mailHash({ place: 'all' }));
-    await page.until(() => grid.made.rows.some((row) => row.id === 'pt-work-fence' && row.values.matter === 'Fence deposit'), 'the matter on its row');
-    await assert.rejects(listed.reached, 'All Mail not asked for again');
-    const row = grid.made.rows.find((one) => one.id === 'pt-work-fence')!;
-    // A wide screen keeps the column of places open.
+test('read and unread conversations, named labels, multiple messages and drafts draw as Mail rows', async () => {
+  await withMail(mailHash({ place: 'primary' }), { wide: true }, async ({ page }) => {
+    page.rewrite('mail_list', (answer) => ({
+      ...answer,
+      rows: answer.rows.map((row: Record<string, any>, index: number) => index === 0 ? { ...row, unread: true, labels: [...row.labels, 'UNREAD'] } : row),
+    }), { when: (input) => input.place === 'primary' });
+    // Supply the list fields a counted draft actually has, including when
+    // Drafts is read ahead before it is opened.
+    page.rewrite('mail_list', (answer) => {
+      const draft = { thread: 'test-draft', history_id: '128', from: ['Test Writer'], subject: 'Site note', snippet: 'Keep this for Monday.', count: 2, labels: ['DRAFT'], unread: false, at: null };
+      return { ...answer, result: 'listed', rows: [draft], order: [draft.thread], next: null, not_read: [] };
+    }, { when: (input) => input.place === 'drafts' });
+    await page.until(() => page.document.querySelector('.mail-label') !== null, 'rows with named labels');
+    const unread = q(page, '.mail-row.mail-unread');
+    assert.match(unread.querySelector('.mail-row-link')!.getAttribute('aria-label')!, /^Unread: /);
+    const read = page.document.querySelectorAll('.mail-row').find((row) => !row.classList.contains('mail-unread'))!;
+    assert.ok(read);
+    assert.doesNotMatch(read.querySelector('.mail-row-link')!.getAttribute('aria-label')!, /^Unread: /);
+    assert.ok(page.document.querySelectorAll('.mail-label').some((label) => label.textContent === 'Billing'));
+    assert.equal(q(page, '[data-view="mail"]').querySelector('[data-grid-host]'), null);
+    assert.equal(q(page, '[data-view="mail"]').querySelector('[data-grid-toolbar]'), null);
+    assert.ok(page.document.querySelector('[data-view="brief"] [data-grid-host]'), 'the Brief still has its grid');
+    assert.ok(!page.requests.some((request) => request.operation === 'matter_by_thread'), 'rows use list data');
+
+    page.go(mailHash({ place: 'drafts' }));
+    await page.until(() => subjects(page).includes('Site note'), 'the draft row');
+    const draft = q(page, '[data-mail-row="test-draft"]');
+    assert.equal(draft.querySelector('.mail-draft')!.textContent, 'Draft (2)');
+    assert.equal(draft.querySelector('.mail-initial')!.textContent, 'D');
+    assert.equal(draft.querySelector('.mail-when')!.textContent, '');
+    // The list answer has no attachment flag. A row does not fetch a body to
+    // infer one. Attachment details are checked through the conversation.
+    assert.equal(draft.querySelector('.mail-attachments'), null);
     assert.equal((q(page, '[data-mail-places-box]') as unknown as { open: boolean }).open, true);
-    const anchor = row.nodes.matter![0]!.querySelector('a')!;
-    assert.equal(anchor.getAttribute('href'), `#/matter/${matter.id}`);
-    assert.equal(anchor.textContent, 'Fence deposit');
   });
 });
 
@@ -742,7 +704,6 @@ test('choosing another mailbox takes the one before off the screen, its rows and
       await page.until(() => q(page, `[data-mail-box] option[value="${home}"]`).getAttribute('selected') !== null, 'Home chosen');
       assert.deepEqual(subjects(page), [], "none of Work's rows");
       assert.equal(q(page, '[data-mail-thread]').children.length, 0, "Work's conversation gone");
-      assert.equal(page.document.querySelectorAll('.mail-matter a').length, 0, "none of Work's matters");
       paused.release();
       await page.until(() => status(page).startsWith('Up to date with Gmail'), 'Home');
       await page.idle();
@@ -750,23 +711,6 @@ test('choosing another mailbox takes the one before off the screen, its rows and
   } finally {
     assert.equal((await person.call('account_disconnect', { account: home, request_id: crypto.randomUUID() })).result, 'disconnected');
   }
-});
-
-test('a draw replaced while the grid was drawing tears nothing down: the next view draws in the grid', async () => {
-  await withMail(mailHash({ place: 'primary' }), { wide: true }, async ({ page, grid }) => {
-    await page.until(() => status(page).startsWith('Up to date with Gmail') && subjects(page).length > 0, 'Primary');
-    await page.idle();
-    // The next draw is held, and then fails; meanwhile another place is opened.
-    const held = grid.hold(false);
-    page.go(mailHash({ place: 'updates' }));
-    await held.reached;
-    page.go(mailHash({ place: 'label:Label_billing' }));
-    held.release();
-    await page.until(() => q(page, '[data-mail-place-title]').textContent === 'Billing' && subjects(page).length === 2, "Billing's rows in the grid");
-    await page.idle();
-    assert.equal(q(page, '[data-mail-fallback]').children.length, 0, 'not the plain list');
-    assert.equal(subjects(page).length, 2);
-  });
 });
 
 test('mail read a day ago is not put on screen or handed to the frame, and a conversation closed drops what it held for its frame', async () => {

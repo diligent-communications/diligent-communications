@@ -891,13 +891,17 @@ test("Mail's targets are 44 px to a thumb: a place, the places' fold, a phone's 
     assert.ok(at >= 0, `a rule for ${selector}`);
     return css.slice(at, css.indexOf('}', at));
   };
-  for (const selector of ['.mail-place', '.mail-places-summary', '.mail-two']) {
+  for (const selector of ['.mail-place', '.mail-places-summary']) {
     assert.ok(ruleOf(selector).includes('min-height: var(--base-size-44);'), `${selector} is 44 px tall`);
   }
   // Smaller only with a mouse on a screen wider than a phone's.
   const mouse = css.indexOf('@media (min-width: 601px) and (hover: hover) and (pointer: fine) {\n  .mail-place,\n  .mail-places-summary {');
   assert.ok(mouse >= 0);
   assert.equal(Array.from(css.matchAll(/\.mail-place,\n\s+\.mail-places-summary \{/g)).length, 1, 'made smaller in that one place');
+  assert.match(css, /@media \(max-width: 600px\) \{\s+\.mail-row \{\s+--mail-row-control: var\(--base-size-44\);/);
+  assert.match(css, /@media \(min-width: 601px\) and \(pointer: coarse\) \{\s+\.mail-row \{\s+--mail-row-control: var\(--base-size-44\);\s+min-height: var\(--base-size-44\);/);
+  assert.match(css, /\.mail-row-button \{[^}]*height: var\(--mail-row-control\);/);
+  assert.ok(ruleOf('.mail-row > .mail-pick').includes('min-height: var(--mail-row-control);'));
   // Its buttons and links are the shared ones, each 44 by 44 px.
   for (const selector of ['.button', '.back']) {
     assert.ok(ruleOf(selector).includes('min-height: var(--base-size-44);'), `${selector} is 44 px tall`);
