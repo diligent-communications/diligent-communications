@@ -30,3 +30,23 @@ jobs:
       - run: python -I _tools/links.py
       - run: python -I _tools/map.py --check
       - run: python -I _tools/test_map.py
+
+  # Proves the changed screen tests hold for 10 runs in a row. Not part of the lasting checks.
+  screen-repeat:
+    name: Changed screen tests 10 times (ubuntu, Node 24.12.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.12.0
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - name: Run the changed screen tests 10 times
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 10); do
+            echo "changed screen tests run ${i} of 10"
+            node --test modules/app/test/stand-in-network.test.ts modules/app/test/mail-page.test.ts modules/app/test/mail-organise-page.test.ts
+          done
