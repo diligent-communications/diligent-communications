@@ -53,6 +53,16 @@ const getResults = { draft: 'The draft in Gmail, with its version and plain text
 const { too_long: _size, ...discardFailures } = common;
 const discardResults = { discarded: 'Gmail permanently discarded the unsent draft.', send_open, draft_busy: DRAFT_BUSY, ...discardFailures } as const;
 
+// Results answered only before a hold is taken and with no Gmail write in this
+// run, beside `draft_busy`. `not_reachable`, `refused_address` and the reply-
+// parent results are left out because the same names can follow a Gmail write,
+// and those must stay kept.
+const preHoldUnkept = [
+  'draft_busy',
+  'needs_wider_permission', 'unknown_account', 'disconnected',
+  'needs_sign_in', 'setup_refused', 'unreadable',
+] as const;
+
 export const draftOperations: readonly Operation[] = [
   {
     name: 'draft_save', part: 'effects', level: 'you', changes: true, request_id: true,
@@ -74,9 +84,7 @@ export const draftOperations: readonly Operation[] = [
     // An advisory wait is for this response. The kept answer holds the fixed
     // result and, on success, the Gmail identifiers and join result.
     shown_once: ['wait_seconds'],
-    // Busy says another write to the draft is on its way and nothing was
-    // done: it is not this request's answer, so the same ID may ask again.
-    not_kept: ['draft_busy'],
+    not_kept: preHoldUnkept,
   },
   {
     name: 'draft_get', part: 'effects', level: 'you', changes: false, request_id: false, bookkeeping: true,
@@ -90,7 +98,7 @@ export const draftOperations: readonly Operation[] = [
     input: { account, draft: { ...draft, required: true } },
     results: discardResults,
     shown_once: ['wait_seconds'],
-    not_kept: ['draft_busy'],
+    not_kept: preHoldUnkept,
   },
 ];
 

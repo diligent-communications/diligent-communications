@@ -89,9 +89,17 @@ export const sendOperations: readonly Operation[] = [
     // An advisory wait is for this response. The kept answer holds the
     // result, the reason and Gmail's IDs.
     shown_once: ['wait_seconds'],
-    // Busy says another run holds the draft and this one did nothing: it is
-    // not this request's answer, so the same ID may ask again.
-    not_kept: ['draft_busy'],
+    // Results that say no send was made and depend on the moment: none of
+    // these nine can ever be returned once the claim is written or the send is
+    // issued, and the two that can also follow a hold (`not_reachable`,
+    // `refused_address`) happen before any Gmail write and let the hold go
+    // first. Leaving them unkept stops a transient repeat failure from taking
+    // the place of the sending run's kept answer.
+    not_kept: [
+      'draft_busy',
+      'needs_wider_permission', 'unknown_account', 'disconnected',
+      'needs_sign_in', 'setup_refused', 'unreadable', 'not_reachable', 'refused_address',
+    ],
   },
   {
     name: 'send_status', part: 'effects', level: 'you', changes: false, request_id: false, bookkeeping: true,

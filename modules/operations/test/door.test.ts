@@ -334,10 +334,12 @@ test('a change whose writes clash twice answers unavailable and still leaves its
 });
 
 test('a result an operation names as not kept leaves its line and no kept answer, so the same request ID runs afresh; no other result is named', async () => {
-  // Three operations name one result, and nothing else does.
+  // Three operations name unkept results, and nothing else does.
+  const draftUnkept = ['draft_busy', 'needs_wider_permission', 'unknown_account', 'disconnected', 'needs_sign_in', 'setup_refused', 'unreadable'];
+  const sendUnkept = [...draftUnkept, 'not_reachable', 'refused_address'];
   assert.deepEqual(
     operationList.filter((operation) => operation.not_kept !== undefined).map((operation) => [operation.name, operation.not_kept]),
-    [['draft_save', ['draft_busy']], ['draft_discard', ['draft_busy']], ['mail_send', ['draft_busy']]],
+    [['draft_save', draftUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept]],
   );
   const store = standIn();
   const at = new Date('2026-01-02T03:04:05.006Z');

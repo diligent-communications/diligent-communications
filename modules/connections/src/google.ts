@@ -704,6 +704,15 @@ function listedOf(value: unknown): Listed | null {
   return { id: value.id, thread: isProviderId(value.threadId) ? value.threadId : null };
 }
 
+// One entry of a Sent search, used as send evidence: Gmail's list page
+// documents each message entry with string `id` and `threadId` fields, so
+// both must be strings of Gmail's ID form, or the search does not read.
+function sentEntryOf(value: unknown): Listed | null {
+  if (!isFields(value) || typeof value.id !== 'string' || !MESSAGE_ID.test(value.id)) return null;
+  if (typeof value.threadId !== 'string' || !MESSAGE_ID.test(value.threadId)) return null;
+  return { id: value.id, thread: value.threadId };
+}
+
 function nextOf(value: unknown): string | null | undefined {
   if (value === undefined) {
     return null;
@@ -740,12 +749,12 @@ function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): Ma
   if (request.call === 'sent_find') {
     // None found reads as no list at all, or an empty one. A list that is
     // `null` or anything but a list, a token that is not text, and an entry
-    // that does not read are neither a mail found nor none: the answer does
-    // not read.
+    // without valid string `id` and `threadId` fields are neither a mail found
+    // nor none: the answer does not read.
     const raw = fields.messages === undefined ? [] : fields.messages;
     const token = fields.nextPageToken;
     if (!Array.isArray(raw) || (token !== undefined && typeof token !== 'string')) return null;
-    const messages = raw.map(listedOf);
+    const messages = raw.map(sentEntryOf);
     return messages.every((message) => message !== null) ? { kind: 'sent_found', messages, more: token !== undefined } : null;
   }
   if (request.call === 'reply_parent') {

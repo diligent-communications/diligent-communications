@@ -20,6 +20,7 @@ import { wholeDatabase } from '../../sources/test/helpers/pretend-mailbox.ts';
 import { openStore } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
 import { HOLD_LAPSE_MS } from '../src/fence.ts';
+import { sendOperations } from '../src/send.ts';
 
 // Marked words: a mail's subject, text and addresses. None may reach a row,
 // a kept answer, an activity line or an answer.
@@ -509,6 +510,77 @@ test('a repeat answered busy while the first run works keeps nothing, the first 
   assert.deepEqual(await slow.run(you, 'draft_discard', discard), discarded);
   assert.equal((await slow.run(you, 'mail_send', three.send)).result, 'gone');
   assert.equal(count(from, 'DELETE'), 1);
+  assert.equal(sends(from, slow), 0);
+});
+
+test('a repeat hitting a pre-hold mailbox failure keeps nothing: the send keeps sent, a post-hold read failure lets go and runs afresh, and a save keeps saved', async (t) => {
+  const kept = async (id: string) => slow.store.rows<{ answer: string }>('SELECT answer FROM operations_requests WHERE request_id = ?', id);
+  const count = (from: number, method: string) => slow.gmail.calls.slice(from).filter((request) => request.method === method && /^drafts\/[^/]+$/.test(pathOf(request))).length;
+  t.after(() => { slow.tokenBehaves(() => 'answer'); slow.gmailBehaves(() => 'answer'); });
+
+  // First run of a send is held at the read of the draft; a repeat of the same
+  // request ID gets a renewal failure before the hold; the first run then sends
+  // and Gmail answers 200. The first caller gets sent, sent is kept, a later
+  // repeat gets sent with no Google request, and one send request is counted.
+  const one = await drafted({}, slow);
+  let from = slow.gmail.calls.length;
+  const send = { ...one.send, request_id: 'mail-send-renew-0001' };
+  const readGate = holdAtGmail(t, (request) => isDraftRead(request, 'metadata'), slow);
+  const sending = slow.run(you, 'mail_send', send);
+  await reached(readGate.arrived, sending, 'the send draft read');
+  slow.tokenBehaves(() => 'not_reachable');
+  assert.equal((await slow.run(you, 'mail_send', send)).result, 'not_reachable');
+  assert.deepEqual(await kept(send.request_id), [], 'renewal failure is not kept');
+  slow.tokenBehaves(() => 'answer');
+  readGate.release();
+  const sent = await sending;
+  assert.equal(sent.result, 'sent');
+  assert.equal((JSON.parse((await kept(send.request_id))[0]!.answer) as { result: string }).result, 'sent');
+  const asked = slow.sent();
+  assert.deepEqual(await slow.run(you, 'mail_send', send), sent);
+  assert.equal(slow.sent(), asked);
+  assert.equal(sends(from, slow), 1);
+
+  // A send whose read of the draft fails after its hold: answers not_reachable,
+  // releases its hold leaving no row, keeps nothing, and a repeat of the same
+  // request ID then runs afresh and sends once.
+  const two = await drafted({}, slow);
+  from = slow.gmail.calls.length;
+  const retrySend = { ...two.send, request_id: 'mail-send-readfail-1' };
+  slow.gmailBehaves((request) => (isDraftRead(request, 'metadata') ? { status: 503 } : 'answer'));
+  assert.equal((await slow.run(you, 'mail_send', retrySend)).result, 'not_reachable');
+  assert.deepEqual(await rows(two), [], 'the hold was let go');
+  assert.deepEqual(await kept(retrySend.request_id), [], 'post-hold read failure is not kept');
+  assert.equal(sends(from, slow), 0);
+  slow.gmailBehaves(() => 'answer');
+  const sent2 = await slow.run(you, 'mail_send', retrySend);
+  assert.equal(sent2.result, 'sent');
+  assert.equal(sends(from, slow), 1);
+  const asked2 = slow.sent();
+  assert.deepEqual(await slow.run(you, 'mail_send', retrySend), sent2);
+  assert.equal(slow.sent(), asked2);
+
+  // A save held at PUT; a repeat of the same request ID hits an account-state
+  // failure before the hold (setup_refused); nothing is kept, and the first
+  // run's saved is kept.
+  const three = await drafted({}, slow);
+  from = slow.gmail.calls.length;
+  const save = { ...mail, ...three.send, text: 'Saved while repeat failed setup', request_id: 'draft-save-setup-001' };
+  const putGate = holdAtGmail(t, (request) => request.method === 'PUT', slow);
+  const saving = slow.run(you, 'draft_save', save);
+  await reached(putGate.arrived, saving, 'the save PUT');
+  slow.tokenBehaves(() => 'reject_setup');
+  assert.equal((await slow.run(you, 'draft_save', save)).result, 'setup_refused');
+  assert.deepEqual(await kept(save.request_id), [], 'pre-hold account-state failure is not kept');
+  slow.tokenBehaves(() => 'answer');
+  putGate.release();
+  const saved = await saving;
+  assert.equal(saved.result, 'saved');
+  assert.equal((JSON.parse((await kept(save.request_id))[0]!.answer) as { result: string }).result, 'saved');
+  const asked3 = slow.sent();
+  assert.deepEqual(await slow.run(you, 'draft_save', save), saved);
+  assert.equal(slow.sent(), asked3);
+  assert.equal(count(from, 'PUT'), 1);
   assert.equal(sends(from, slow), 0);
 });
 
@@ -1190,7 +1262,16 @@ test('a search of Sent is evidence only when it is whole: a page with more to co
   const page = (messages?: unknown, token?: unknown): GmailBehaviour => ({ status: 200, body: { ...(messages === undefined ? {} : { messages }), ...(token === undefined ? {} : { nextPageToken: token }) } });
   const here = [{ id: 'm-on-this-page', threadId: 't-on-this-page' }];
   const partial: [string, GmailBehaviour][] = [['more to come and no list', page(undefined, 'next-page')], ['more to come and one here', page(here, 'next-page')], ['more to come and an empty list', page([], 'next-page')]];
-  const unread: [string, GmailBehaviour][] = [['a list that is null', page(null)], ['a list that is not a list', page({})], ['a token that is not text', page([], 7)], ['an entry that does not read', page([{ id: 'not an id' }])]];
+  const unread: [string, GmailBehaviour][] = [
+    ['a list that is null', page(null)],
+    ['a list that is not a list', page({})],
+    ['a token that is not text', page([], 7)],
+    ['an entry with a malformed id', page([{ id: 'not an id', threadId: 't-on-this-page' }])],
+    ['an entry with a missing threadId', page([{ id: 'm-on-this-page' }])],
+    ['an entry with a threadId that is null', page([{ id: 'm-on-this-page', threadId: null }])],
+    ['an entry with a threadId that is not text', page([{ id: 'm-on-this-page', threadId: 7 }])],
+    ['an entry with a malformed threadId', page([{ id: 'm-on-this-page', threadId: 'not an id' }])],
+  ];
   t.after(() => it.gmailBehaves(() => 'answer'));
   const from = it.gmail.calls.length;
   let drafts = 0;
@@ -1624,6 +1705,20 @@ test('nothing on the server sends by itself: the schedule, a start-up, a mail ch
   assert.equal(send.split('.ask({ call:').length - 1, 5, 'the search of Sent, the two reads of a draft, the send and the delete of a withdrawal');
   // No clock decides anything about a claim: the send's own file compares no time.
   assert.doesNotMatch(send, /Date\.now\(\)|getTime\(\)|Date\.parse|HOLD_LAPSE_MS|_at\s*[<>]/);
+  // Once the claim is written, mail_send can never return any result it names
+  // as not_kept (nor call gmailFailure or openMailbox).
+  const sendNotKept = sendOperations.find((op) => op.name === 'mail_send')!.not_kept!;
+  const afterClaim = send.slice(send.indexOf('const mine: Row ='), send.indexOf('async send_status('));
+  const claimHelpers = [
+    send.slice(send.indexOf('function fromRow('), send.indexOf('function gmailFailure(')),
+    send.slice(send.indexOf('async function asItStands('), send.indexOf('async function check(')),
+  ].join('\n');
+  assert.ok(afterClaim.length > 0 && claimHelpers.length > 0);
+  for (const name of sendNotKept) {
+    assert.doesNotMatch(afterClaim, new RegExp(`['"\`]${name}['"\`]`), `mail_send must not return ${name} after the claim`);
+    assert.doesNotMatch(claimHelpers, new RegExp(`['"\`]${name}['"\`]`), `post-claim helpers must not return ${name}`);
+  }
+  assert.doesNotMatch(afterClaim, /gmailFailure|openMailbox|refuse\(/);
   for (const part of ['sources', 'sorting', 'brief', 'links', 'people', 'access', 'store', 'connections', 'operations', 'host', 'mcp', 'cli']) {
     for (const name of await readdir(path.join(REPOSITORY, 'modules', part, 'src'))) {
       const source = await code(`modules/${part}/src/${name}`);
