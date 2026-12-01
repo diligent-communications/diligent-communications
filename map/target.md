@@ -185,6 +185,7 @@ Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **
 | sources | `source_open` | Where to open the original, checked live. A message found gone is marked so | You | `open_this`, `gone`, `not_reachable`, `unknown_message` |
 | sources | `mail_labels`, `mail_changes` | The Mail tab's folders and labels with their counts, and what changed since a change number. Live from Gmail, nothing kept. An agent at `reference` is answered `reference_level`, and nothing is asked of Google | Read | `labels`, `start`, `changes`, `too_old`, `page_refused`, and what a mailbox that cannot be read answers |
 | sources | `mail_list`, `thread_get` | A page of a place, a label or a search, reading again only what moved; one conversation, the messages asked for read whole, HTML for the person only. Live from Gmail, nothing kept. At `reference` as above | Prepare | `listed`, `thread`, `gone`, `page_refused`, and what a mailbox that cannot be read answers |
+| sources | `mail_change` | Organise up to 50 whole conversations of one mailbox in Gmail: out of the Inbox or back, read or unread, starred or not, one of the person's labels on or off, to Trash or back, spam or not. Never deletes for good. Nothing of a mail kept: the kept answer names the conversations by ID and what came of each. A mailbox signed in only to read is answered `needs_wider_permission`, and nothing is asked of Google | You | `changed`, `needs_wider_permission`, and what a mailbox that cannot be read answers |
 | sources | `text_add` | The phone app brings in a text | device or You | `added`, `already_have` |
 | sources | `call_add` | The phone app or a file brings in a transcript | device or You | `added`, `already_have` |
 | sorting | `sort_status` | Per account: waiting, held, last complete sort, last attempt. And the open run. The last mail check, the last try and a look back under way join it with `mail_check` | Read | `status` |
@@ -248,7 +249,7 @@ Until a piece writes code, the shapes below are the plan in this map. That piece
 
 | Record | Holds | Kept |
 | --- | --- | --- |
-| Accounts | Label, address, Diligent's ID for the account, the provider's lasting ID, state, the person's own Google set-up, the sign-in while connected (both encrypted with a key that is not in the database) | Until the person deletes the row. The export file includes the row and no sign-in or set-up |
+| Accounts | Label, address, Diligent's ID for the account, the provider's lasting ID, state, whether its sign-in may change mail, the person's own Google set-up, the sign-in while connected (both encrypted with a key that is not in the database) | Until the person deletes the row. The export file includes the row and no sign-in or set-up |
 | Mail checks | For each account: a bookmark of how far mail was checked (Gmail's history ID) and when it was known good, the later pass under way with its page and the IDs it set aside on it, the look back under way with its listing's page and the IDs set aside on it, how far back it has got, what it set aside, the bookmark its listing is watched from, whether a shift was seen and which of its four states it is in, the last complete check, the last try and its result, the order of turns, and the claim of a check under way. No word of a mail | As long as the account's row |
 | Started connections | A fingerprint of the one-time value, the return address, and what the start was given, encrypted | Until it connects, or until it has run out and the next start removes it |
 | Source messages | IDs, thread ID, two times, label IDs, reachable, outcome. No subject, no sender, no body | Linked ones as long as their matter. Others one year |
@@ -277,7 +278,7 @@ No backup holds a sign-in is a rule about the file `export_make` makes. That fil
 | Part | 1 Mail to Brief | 2 Reply | 3 Texts | 4 Calls | 5 Projects and goals | 6 Calendar and contacts |
 | --- | --- | --- | --- | --- | --- | --- |
 | host, operations, access, store, cli, mcp, app | First | adds | adds | adds | adds | adds |
-| connections | First, read mail, read-only | adds sending | | | | adds Calendar and Contacts |
+| connections | First, read mail, read-only | adds organising mail, never deleting for good, then sending | | | | adds Calendar and Contacts |
 | sources | First, mail | reads a mailbox live for the Mail tab | adds texts | adds calls | | |
 | sorting | First | | same rules | same rules | | |
 | brief | First | | | | | |

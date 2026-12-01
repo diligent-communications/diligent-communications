@@ -109,7 +109,33 @@ export type MailCall =
   | { call: 'body'; id: string }
   | { call: 'labels' }
   | { call: 'label'; id: string }
-  | { call: 'changes'; start: string; page: string | null };
+  | { call: 'changes'; start: string; page: string | null }
+  // Changes, for `mail_change`, each on one whole conversation, by Gmail's ID
+  // for it: `modify` adds and removes labels, `trash` moves it to Trash and
+  // `untrash` out of it. Nothing here can delete anything for good: Gmail's
+  // calls that can (`threads.delete`, `messages.delete`,
+  // `messages.batchDelete`) are not among them, and each needs a permission
+  // Diligent never asks for. See the contract, step 15.
+  | { call: 'modify'; id: string; add: readonly string[]; remove: readonly string[] }
+  | { call: 'trash'; id: string }
+  | { call: 'untrash'; id: string };
+
+// The most labels one change adds or removes: Gmail's page on `modify` says
+// "You can add up to 100 labels with each update", and the same of removing.
+export const CHANGE_LABELS = 100;
+
+// The method of each request to Gmail: a change is a POST, everything else a
+// GET. No request is ever a DELETE.
+export function methodOf(request: MailCall): 'GET' | 'POST' {
+  return request.call === 'modify' || request.call === 'trash' || request.call === 'untrash' ? 'POST' : 'GET';
+}
+
+// The body of a request, as JSON, or null for one with none: only `modify`
+// carries one, the labels to add and to remove. Gmail's pages on `trash` and
+// `untrash` say "The request body must be empty."
+export function bodyOf(request: MailCall): string | null {
+  return request.call === 'modify' ? JSON.stringify({ addLabelIds: request.add, removeLabelIds: request.remove }) : null;
+}
 
 // A conversation as one page of a place lists it: its ID, its own history ID
 // (the change number that moves whenever it changes), and Gmail's snippet.
@@ -167,6 +193,12 @@ export type MailAnswer =
   | { kind: 'labels'; labels: LabelSeen[] }
   | { kind: 'label'; id: string; threads: number | null; unread: number | null }
   | { kind: 'changes'; threads: string[]; labels: string[]; unplaced: boolean; next: string | null; history_id: string }
+  // A change made: the conversation Gmail changed, and its change number now.
+  | { kind: 'changed'; id: string; history_id: string | null }
+  // A change Gmail answered 400: it would not make it, as for a label the
+  // person has since deleted. Gmail's pages do not say which changes it
+  // answers so; the app copes with any.
+  | { kind: 'change_refused' }
   // A request of a bundle whose answer was too long to read: it can be asked
   // for alone.
   | { kind: 'ask_alone' }
@@ -302,6 +334,19 @@ export function gmailAddress(request: MailCall): URL | null {
     }
     path = `labels/${encodeURIComponent(request.id)}`;
     query.set('fields', 'id,threadsTotal,threadsUnread');
+  } else if (request.call === 'modify' || request.call === 'trash' || request.call === 'untrash') {
+    if (!MESSAGE_ID.test(request.id)) {
+      return null;
+    }
+    if (request.call === 'modify') {
+      const labels = [...request.add, ...request.remove];
+      if (labels.length === 0 || request.add.length > CHANGE_LABELS || request.remove.length > CHANGE_LABELS || !labels.every((label) => LABEL_ID.test(label))) {
+        return null;
+      }
+    }
+    path = `threads/${encodeURIComponent(request.id)}/${request.call}`;
+    // A change answers with the whole conversation; only its ID and change number are asked for.
+    query.set('fields', 'id,historyId');
   } else if (request.call === 'changes') {
     if (!HISTORY_ID.test(request.start)) {
       return null;
@@ -526,6 +571,11 @@ function goodMailAnswer(request: MailCall, fields: Record<string, unknown>): Mai
   if (request.call === 'profile') {
     return typeof fields.historyId === 'string' && HISTORY_ID.test(fields.historyId) ? { kind: 'profile', history_id: fields.historyId } : null;
   }
+  if (request.call === 'modify' || request.call === 'trash' || request.call === 'untrash') {
+    // Of the conversation Gmail gives back, its ID must be the one changed;
+    // its change number is handed on when it is of its form.
+    return fields.id === request.id ? { kind: 'changed', id: request.id, history_id: typeof fields.historyId === 'string' && HISTORY_ID.test(fields.historyId) ? fields.historyId : null } : null;
+  }
   if (request.call === 'list') {
     const raw = fields.messages ?? [];
     const next = nextOf(fields.nextPageToken);
@@ -741,11 +791,26 @@ function mailAnswerOf(request: MailCall, asked: Asked): MailAnswer {
   if (status === 403 && reasons.includes('domainPolicy')) {
     return { kind: 'domain_policy' };
   }
-  if (status === 404 && (request.call === 'notice' || request.call === 'message' || request.call === 'full' || request.call === 'headers' || request.call === 'thread' || request.call === 'body' || request.call === 'label')) {
+  if (
+    status === 404 &&
+    (request.call === 'notice' ||
+      request.call === 'message' ||
+      request.call === 'full' ||
+      request.call === 'headers' ||
+      request.call === 'thread' ||
+      request.call === 'body' ||
+      request.call === 'label' ||
+      request.call === 'modify' ||
+      request.call === 'trash' ||
+      request.call === 'untrash')
+  ) {
     return { kind: 'gone' };
   }
   if (status === 404 && (request.call === 'history' || request.call === 'changes')) {
     return { kind: 'too_old' };
+  }
+  if (status === 400 && (request.call === 'modify' || request.call === 'trash' || request.call === 'untrash')) {
+    return { kind: 'change_refused' };
   }
   if (status === 400 && (request.call === 'list' || request.call === 'history' || request.call === 'threads' || request.call === 'changes') && request.page !== null) {
     return { kind: 'page_refused' };
@@ -869,7 +934,10 @@ async function sendBundle(send: Send, waitMs: number, bearer: string, requests: 
       answers[index] = { kind: 'refused_address' };
       return;
     }
-    body += `--${boundary}\r\nContent-Type: application/http\r\nContent-ID: <p${index}>\r\n\r\nGET ${address.pathname}${address.search} HTTP/1.1\r\n\r\n`;
+    // A change is a POST; `modify` carries its labels as JSON.
+    const json = bodyOf(request);
+    const inner = json === null ? '\r\n' : `Content-Type: application/json\r\n\r\n${json}\r\n`;
+    body += `--${boundary}\r\nContent-Type: application/http\r\nContent-ID: <p${index}>\r\n\r\n${methodOf(request)} ${address.pathname}${address.search} HTTP/1.1\r\n${inner}`;
   });
   const waiting = answers.flatMap((answer, index) => (answer === null ? [index] : []));
   if (waiting.length === 0) {
@@ -979,9 +1047,11 @@ export function googleSignIn(send: Send, waitMs: number = REQUEST_WAIT_MS): Goog
       if (address === null) {
         return { kind: 'refused_address' };
       }
+      const json = bodyOf(request);
       const asked = await askGoogle(send, waitMs, limitOf(request), address, {
-        method: 'GET',
-        headers: { authorization: `Bearer ${bearer}`, accept: 'application/json' },
+        method: methodOf(request),
+        headers: { authorization: `Bearer ${bearer}`, accept: 'application/json', ...(json === null ? {} : { 'content-type': 'application/json' }) },
+        ...(json === null ? {} : { body: json }),
       });
       return mailAnswerOf(request, asked);
     },

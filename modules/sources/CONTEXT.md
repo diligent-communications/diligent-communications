@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../store/CONTEXT.md", "../connections/CONTEXT.md", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "The mail of one account in a list of conversations"]
+produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "The mail of one account in a list of conversations", "`mail_change`"]
 ---
 # sources — What exists at each source
 
@@ -367,6 +367,85 @@ This slice gives the Mail tab its server side ([issue 67](https://github.com/dil
   Single runs in the same loop reached 17 to 22 ms now and then, also for small answers, which looks like the runtime collecting memory after hundreds of runs in one isolate. Decoding a large page's HTML was most of the processing of reading it (about 2.6 ms of 6.5 for 700 KB before the change), so the HTML is handed to the screen undecoded and the screen decodes it. These are local figures: the read-only measurement on the trial install, after merge, settles it.
 - **Quota.** A page read cold costs 10 units for the page and 40 a conversation; a page held as known costs 10. Changes cost 2 a page. A message read whole costs 60, and its conversation's headers 40 ([Quotas](https://developers.google.com/workspace/gmail/api/guides/quotas)). A mailbox may use 6,000 a minute, shared with the mail check. The screen paces itself in its slice.
 - **Opening a mailbox renews its sign-in for each read**, one request to Google's token address each time, as the reader does. Nothing promises how often Google lets a sign-in be renewed. If asking every 30 seconds proves too often, keeping the short-lived sign-in sealed in connections' own row for its lifetime would be a change to connections, for its own review.
+
+## Piece two, slice 2: organising mail (in review)
+
+This slice lets the person organise mail in Gmail ([issue 71](https://github.com/diligent-communications/diligent-communications/issues/71)): one operation, `mail_change`, that archives, labels, marks read or unread, stars, moves to Trash or back and marks as spam or not, on whole conversations, at most 50 at once. Nothing it does can delete mail for good. The screen's buttons and keys come in the slice after; until then `mail_change` is reached from the screen's door and the command line. One install serves one person, and only that person may change mail.
+
+### Inputs
+
+- Working: `src/mail-change.ts`, `src/operations.ts`
+- Reference: [connections](../connections/CONTEXT.md)
+
+### Process
+
+1. **`mail_change`** (You), for `account`, `threads`, the conversations' IDs separated by commas, at most 50, `change`, and `label` for `label_add` and `label_remove` only. It is a change as [rule 5](../../map/target.md#rules-every-part-keeps) means one: it takes a request ID, and the door keeps the ID, a fingerprint of the input and the answer for 30 days, so the same request ID is answered with the kept answer and Gmail is not asked again. An agent is answered `not_allowed` at every level and on every way in.
+2. **The changes**, each on one whole conversation, as connections' step 17 sends them. Each adds or removes Gmail's own labels, which the [page on labels](https://developers.google.com/workspace/gmail/api/guides/labels) says "Can be manually applied": INBOX, SPAM, TRASH, UNREAD and STARRED.
+
+   | Change | Request | Labels |
+   | --- | --- | --- |
+   | `archive` | modify | INBOX off. Nothing is marked read |
+   | `inbox` | modify | INBOX on |
+   | `read`, `unread` | modify | UNREAD off, on |
+   | `star`, `unstar` | modify | STARRED on, off, on every message of the conversation |
+   | `label_add`, `label_remove` | modify | One of the person's own labels on, off |
+   | `spam` | modify | SPAM on, INBOX off |
+   | `not_spam` | modify | SPAM off, INBOX on |
+   | `trash` | trash | Gmail moves it to Trash |
+   | `untrash` | untrash | Gmail takes it out of Trash |
+
+   Every change sets a state rather than turning one round, so making it again changes nothing more.
+3. **What is refused before anything is asked of Google**, as `invalid_input`: more than 50 IDs, an ID not of its form, a change not named above, a label with any other change, `label_add` or `label_remove` without one, and a label that is one of Gmail's own, whose IDs are capitals such as INBOX or CATEGORY_SOCIAL. An account the install does not have is `unknown_account`.
+4. **A mailbox signed in only to read** answers `needs_wider_permission`, after one query and before any request to Google, saying to sign it in again from Mailboxes. Connections' step 17 says which mailboxes those are. A mailbox that is not connected answers what opening it says, such as `disconnected`.
+5. **Asking.** One conversation is one request alone. Two to 50 are one bundle. Nothing of Gmail's answer but whether each was changed is used.
+6. **What came of each conversation**, by its ID, in the order given:
+   - `done`: Gmail answered with that conversation.
+   - `gone`: Gmail answered 404, "The requested resource couldn't be found" ([errors](https://developers.google.com/workspace/gmail/api/guides/handle-errors)).
+   - `not_done`, with one of the app's own reasons, never Gmail's words: `refused` (Gmail answered 400, as it may for a label deleted since it was listed), `rate_limited`, `domain_policy`, `refused_address` or `not_reachable`.
+
+   When every conversation was `not_done` for the same reason other than `refused`, the answer is that reason, as a read's is, with the longest wait asked for when `rate_limited`. Otherwise it is `changed`, with the change, each conversation's outcome and the wait when one was asked for.
+7. **Nothing of a mail is kept.** The answer, and so the kept answer, names the change, the conversations by their IDs and what came of each. It holds no subject, sender, snippet or label name. The activity line is the door's: who, `mail_change`, `account:<id>` and the result.
+8. **Within the free plan.** A change of 50 conversations sends two requests, the sign-in's renewal and one bundle, and at most 12 queries, counted. Its processing inside the local runtime took 0.42 ms on average over 200 runs, the slowest single run 6 ms, the runtime's clock moving in whole milliseconds (`test/time-mail-read.ts`, run on a PC, 2026-11-30). Gmail's [quota page](https://developers.google.com/workspace/gmail/api/reference/quota) counts `threads.modify` and `threads.untrash` at 10 units and `threads.trash` at 20, and allows a mailbox 6,000 a minute, so 50 changes are 500 or 1,000.
+
+### Outputs
+
+- `mail_change`
+
+### Check
+
+`npm test` passes, and each hard rule below has a test that fails when the rule is broken. `test/mail-change.test.ts` opens the parts in the test's own process with the real Gmail client against the pretend Google and Gmail. `test/mail-change-ways.test.ts` uses the running program.
+
+| Hard rule | Test |
+| --- | --- |
+| Each change moves its labels on every message of the conversation, asks Gmail exactly that, by POST, one alone; archive marks nothing read | `test/mail-change.test.ts`: "each change moves its labels" |
+| A change is seen in the mailbox's history as label changes, and keeps every message | `test/mail-change.test.ts`: "a change is seen by the next mail check" |
+| 50 go in one bundle; 51 are refused before anything is sent | `test/mail-change.test.ts`: "50 conversations are changed in one bundle" |
+| Each conversation says done, gone or not done with the app's own reason; Gmail's words are never handed on | `test/mail-change.test.ts`: "each conversation says what came of it", "a label deleted in Gmail" |
+| All failing for one reason, alone, in a bundle, or the bundle refused whole, is that reason, with its wait | `test/mail-change.test.ts`: "when every conversation failed for one reason" |
+| Never twice: the same request ID gets the kept answer and Gmail is not asked again, even after the mailbox changed | `test/mail-change.test.ts`: "a change is never made twice" |
+| A mailbox signed in only to read answers `needs_wider_permission` and nothing is sent; signed in again with the wider permission it changes; narrowed again, it reads only | `test/mail-change.test.ts`: "a mailbox signed in only to read" |
+| A disconnected mailbox, one signed in only to read included, and an unknown one are said so before anything is sent | `test/mail-change.test.ts`: "a disconnected mailbox says so" |
+| A system label, a label with another change, no label, a change not named, a bad ID: refused before anything is sent | `test/mail-change.test.ts`: "what is not a change is refused" |
+| Only the person: an agent at any level is `not_allowed`, in the process and on its connection | `test/mail-change.test.ts`: "only the person may change mail"; `test/mail-change-ways.test.ts`: "the person changes mail from the screen and the command line" |
+| 50 conversations take two requests and at most 12 queries | `test/mail-change.test.ts`: "a change of 50 conversations stays within the free plan" |
+| No word of a mail is in the database or the activity record; each line names its mailbox only | `test/mail-change.test.ts`: "after the changes" |
+| From the screen and the command line, on a running install | `test/mail-change-ways.test.ts`: "the person changes mail from the screen and the command line" |
+| A database made before this slice, with a mailbox connected, reads as before and answers `needs_wider_permission` until the mailbox is signed in again | `test/mail-change-ways.test.ts`: "a database made before mail could be changed" |
+| Nothing can delete for good | [connections](../connections/CONTEXT.md)' `test/never-delete.test.ts` |
+
+### Open
+
+- **Not tried against Gmail.** The trial must confirm that `threads.modify`, `trash` and `untrash` answer as their pages say, inside a bundle by POST with a JSON body as written, and that `fields=id,historyId` cuts the answer.
+- **A 404 is not promised.** Gmail's pages do not say what a change to a conversation that no longer exists answers. A 404 is read as `gone`; any other answer is `not_done` with its reason.
+- **Which 400s.** Gmail's pages do not say which changes it refuses with 400. A label deleted since it was listed is the one the pretend Gmail refuses; any 400 is `refused`.
+- **Where `untrash` puts a conversation** is Gmail's choice. Its [page](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.threads/untrash) says only that it "Removes the specified thread from the trash".
+- **Gmail's own Trash rules apply.** This slice never empties Trash, and says nothing of how long Gmail keeps mail there.
+- **Star covers the whole conversation.** `threads.modify` "applies to all messages in the thread", so a star marks every message, where Gmail's own screen stars one.
+- **Changes made at once.** Two changes to one conversation at the same time, from two devices or by the person in Gmail, are each made as Gmail takes them; the last one Gmail makes stands. Nothing here orders them.
+- **A change after a lost answer.** The door keeps the answer only once Gmail has answered. A request whose answer was lost before then, sent again with the same request ID, is asked of Gmail again; every change sets a state, so it changes nothing more.
+- **No agent changes mail yet.** Whether an agent may organise mail, and at what level, is for a later slice.
+- **Undo** and the screen's buttons and keys come with the screen's slice.
+- **The pretend Gmail** answers a change to a conversation with no message left with 404, and a label it does not have with 400, as the trial must confirm Gmail does.
 
 ## Still to come in piece one (draft)
 

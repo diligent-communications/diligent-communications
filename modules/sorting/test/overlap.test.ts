@@ -1515,6 +1515,9 @@ const PROBES: readonly Probe[] = [
   { operation: 'mail_list', input: () => ({ account: 'ffffffffffffffff', place: 'primary' }), result: 'unknown_account', changes: false },
   { operation: 'thread_get', input: () => ({ account: 'ffffffffffffffff', thread: 'abc123' }), result: 'unknown_account', changes: false },
   { operation: 'matter_by_thread', input: () => ({ account: 'ffffffffffffffff', threads: 'abc123' }), result: 'found', changes: false },
+  // Organising mail changes Gmail, never a run or an outcome: a change that
+  // moves a conversation is noticed by the next mail check, as any is.
+  { operation: 'mail_change', input: () => ({ account: 'ffffffffffffffff', threads: 'abc123', change: 'archive' }), result: 'unknown_account', changes: false },
 ];
 
 test('every operation that changes what a run was offered, or the outcome of a message, moves the open run\'s count of changes and the floor of its end, together', async () => {

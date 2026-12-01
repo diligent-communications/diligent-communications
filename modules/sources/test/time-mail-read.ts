@@ -1,4 +1,4 @@
-// Times the Mail tab's reads inside the local runtime, workerd, and prints
+// Times the Mail tab's reads, and a change of 50 conversations, inside the local runtime, workerd, and prints
 // what it finds: `node modules/sources/test/time-mail-read.ts`. It is not one
 // of the tests, which do not time anything. The runtime is started the way the
 // test installs are, with its logs and records inside a test folder, and

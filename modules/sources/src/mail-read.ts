@@ -68,7 +68,7 @@ const HISTORY_ID = /^[0-9]{1,30}$/;
 const account = { kind: 'text', meaning: "The ID of the mailbox, as account_list gives it.", required: true, max: 64 } as const;
 
 // What every mail read answers when it could not read the mailbox, beside its own results.
-const COMMON_RESULTS = {
+export const COMMON_RESULTS = {
   unknown_account: 'No account has that ID.',
   disconnected: 'The mailbox is disconnected.',
   needs_sign_in: "Google rejected the mailbox's sign-in, so it needs to be signed in again.",
@@ -169,14 +169,14 @@ export const mailReadOperations: readonly Operation[] = [
   },
 ];
 
-type Failure = Exclude<keyof typeof COMMON_RESULTS, 'reference_level'>;
+export type Failure = Exclude<keyof typeof COMMON_RESULTS, 'reference_level'>;
 
 function says(result: string, description: string, fields: Record<string, unknown> = {}): Outcome {
   return { answer: { result, description, ...fields } as Answer };
 }
 
 // The answer for a mailbox that could not be read, in words that name it.
-function failed(kind: Failure, account: string, wait: number | null = null): Outcome {
+export function failed(kind: Failure, account: string, wait: number | null = null): Outcome {
   const words: Record<Failure, string> = {
     unknown_account: `No account has the ID ${account}.`,
     disconnected: `The mailbox ${account} is disconnected.`,
@@ -320,7 +320,7 @@ export function knownOf(value: unknown): Map<string, string> | null {
 }
 
 // Message IDs separated by commas, at most `most`, or null.
-function idsOf(value: unknown, most: number): string[] | null {
+export function idsOf(value: unknown, most: number): string[] | null {
   const ids = String(value).split(',');
   return ids.length <= most && ids.every((id) => MAIL_ID.test(id)) ? [...new Set(ids)] : null;
 }

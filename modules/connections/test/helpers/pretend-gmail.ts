@@ -134,6 +134,9 @@ export type PretendMailbox = {
   // Makes one of the person's labels and returns its ID. `hidden` hides it
   // from the label list, as the person can in Gmail.
   addLabel(name: string, hidden?: boolean): string;
+  // Every change asked of a conversation, in order: its ID, the call, and the
+  // labels added and removed.
+  changed: { thread: string; how: 'modify' | 'trash' | 'untrash'; add: string[]; remove: string[] }[];
 };
 
 export type PretendLabel = { id: string; name: string; type: 'system' | 'user'; labelListVisibility: 'labelShow' | 'labelShowIfUnread' | 'labelHide' };
@@ -306,6 +309,7 @@ function newMailbox(): PretendMailbox {
   const mailbox: PretendMailbox = {
     messages: [],
     changes: [],
+    changed: [],
     history: 1000,
     kept_from: 0,
     ties: 'one_way',
@@ -585,6 +589,69 @@ export function pretendGmail(
     };
   }
 
+  // A change to one whole conversation, as Gmail's pages on `threads.modify`,
+  // `threads.trash` and `threads.untrash` describe it: every message of it is
+  // changed, each change is a record of the history, and the answer is the
+  // conversation, of which only its ID and change number are asked for. A
+  // conversation with no message left is answered 404.
+  function changed(url: URL, account: string, body: string): unknown {
+    const box = mailbox(account);
+    const path = url.pathname.slice(MAILBOX_PATH.length);
+    const match = /^threads\/([A-Za-z0-9_-]+)\/(modify|trash|untrash)$/.exec(path);
+    if (match === null) {
+      return error(404, 'notFound', 'Not Found');
+    }
+    const [, thread, how] = match as unknown as [string, string, 'modify' | 'trash' | 'untrash'];
+    const messages = box.messages.filter((message) => message.thread === thread && !message.deleted);
+    if (messages.length === 0) {
+      return error(404, 'notFound', 'Requested entity was not found.');
+    }
+    let add: string[] = [];
+    let remove: string[] = [];
+    if (how === 'modify') {
+      let asked: unknown;
+      try {
+        asked = JSON.parse(body);
+      } catch {
+        return error(400, 'badRequest', 'Invalid JSON payload received.');
+      }
+      const lists = asked as { addLabelIds?: unknown; removeLabelIds?: unknown };
+      const isList = (value: unknown) => value === undefined || (Array.isArray(value) && value.every((one) => typeof one === 'string'));
+      if (!isList(lists.addLabelIds) || !isList(lists.removeLabelIds)) {
+        return error(400, 'badRequest', 'Invalid value');
+      }
+      add = (lists.addLabelIds as string[] | undefined) ?? [];
+      remove = (lists.removeLabelIds as string[] | undefined) ?? [];
+      // A label the mailbox does not have, as one deleted since, is refused.
+      const unknown = [...add, ...remove].find((label) => !SYSTEM_LABELS.includes(label) && !box.labels.some((one) => one.id === label));
+      if (unknown !== undefined) {
+        return error(400, 'invalidArgument', `Invalid label: ${unknown}`);
+      }
+    } else if (body.trim() !== '') {
+      return error(400, 'badRequest', 'The request body must be empty.');
+    } else if (how === 'trash') {
+      add = ['TRASH'];
+    } else {
+      remove = ['TRASH'];
+    }
+    for (const message of messages) {
+      const adding = add.filter((label) => !message.labels.includes(label));
+      const removing = remove.filter((label) => message.labels.includes(label));
+      if (adding.length > 0) {
+        box.history += 1;
+        message.labels = [...message.labels, ...adding];
+        box.changes.push({ history: box.history, id: message.id, kind: 'labelAdded', labels: adding });
+      }
+      if (removing.length > 0) {
+        box.history += 1;
+        message.labels = message.labels.filter((label) => !removing.includes(label));
+        box.changes.push({ history: box.history, id: message.id, kind: 'labelRemoved', labels: removing });
+      }
+    }
+    box.changed.push({ thread, how, add, remove });
+    return { id: thread, historyId: String(threadHistory(box, thread)), messages: messages.map((message) => ({ id: message.id, threadId: thread, labelIds: message.labels })) };
+  }
+
   function found(url: URL, account: string): unknown {
     const box = mailbox(account);
     const path = url.pathname.slice(MAILBOX_PATH.length);
@@ -715,7 +782,7 @@ export function pretendGmail(
 
   // One request to the mailbox, as Gmail answers it, whether it came alone or
   // inside a bundle.
-  async function answerOne(seen: SeenRequest, url: URL, signal: AbortSignal): Promise<Response> {
+  async function answerOne(seen: SeenRequest, url: URL, signal: AbortSignal, sent = ''): Promise<Response> {
     calls.push(seen);
     const behaviour = await behave(seen, url);
     if (behaviour === 'no_answer') {
@@ -728,7 +795,7 @@ export function pretendGmail(
     if (account === null) {
       return error(401, 'authError', 'Invalid Credentials');
     }
-    const answer = found(url, account);
+    const answer = seen.method === 'POST' ? changed(url, account, sent) : found(url, account);
     if (answer instanceof Response) {
       return answer;
     }
@@ -752,13 +819,20 @@ export function pretendGmail(
         break;
       }
       const id = /Content-ID: <([^>]+)>/i.exec(piece)?.[1];
-      const line = /\r\n\r\nGET (\S+) HTTP\/1\.1\r\n/.exec(piece)?.[1];
-      if (id === undefined || line === undefined) {
+      const line = /\r\n\r\n(GET|POST|DELETE) (\S+) HTTP\/1\.1\r\n/.exec(piece);
+      if (id === undefined || line === null) {
         return error(400, 'badRequest', 'Invalid batch request');
       }
-      const url = new URL(line, GMAIL_ORIGIN);
-      const seen: SeenRequest = { method: 'GET', url: url.href, authorization: request.headers.get('authorization'), redirect: 'inside a bundle' };
-      const response = url.pathname.startsWith(MAILBOX_PATH) ? await answerOne(seen, url, request.signal) : error(404, 'notFound', 'Not Found');
+      const method = line[1]!;
+      if (method === 'DELETE') {
+        throw new Error('The pretend Gmail was asked to delete, inside a bundle: Diligent never deletes.');
+      }
+      const url = new URL(line[2]!, GMAIL_ORIGIN);
+      // The body of a part: what follows its own headers' blank line.
+      const after = piece.slice(line.index + line[0].length);
+      const inner = /\r\n\r\n([\s\S]*?)\r\n$/.exec(after)?.[1] ?? '';
+      const seen: SeenRequest = { method, url: url.href, authorization: request.headers.get('authorization'), redirect: 'inside a bundle' };
+      const response = url.pathname.startsWith(MAILBOX_PATH) ? await answerOne(seen, url, request.signal, inner) : error(404, 'notFound', 'Not Found');
       const retry = response.headers.get('retry-after');
       parts.push(
         `Content-Type: application/http\r\nContent-ID: <response-${id}>\r\n\r\nHTTP/1.1 ${response.status} ${response.status === 200 ? 'OK' : 'Error'}\r\nContent-Type: application/json; charset=UTF-8\r\n${retry === null ? '' : `Retry-After: ${retry}\r\n`}\r\n${await response.text()}\r\n`,
@@ -789,10 +863,13 @@ export function pretendGmail(
         }
         return answerBundle(request);
       }
-      if (url.origin !== GMAIL_ORIGIN || !url.pathname.startsWith(MAILBOX_PATH) || request.method !== 'GET') {
+      if (request.method === 'DELETE') {
+        throw new Error(`The pretend Gmail was asked to delete ${url.pathname}: Diligent never deletes.`);
+      }
+      if (url.origin !== GMAIL_ORIGIN || !url.pathname.startsWith(MAILBOX_PATH) || (request.method !== 'GET' && request.method !== 'POST')) {
         throw new Error(`The pretend Gmail answers only Gmail's own mailbox address and its bundle address, and was sent ${request.method} ${url.origin}${url.pathname}.`);
       }
-      return answerOne(seen, url, request.signal);
+      return answerOne(seen, url, request.signal, request.method === 'POST' ? await request.text() : '');
     },
   };
 }

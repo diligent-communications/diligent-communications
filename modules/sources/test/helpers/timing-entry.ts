@@ -1,4 +1,5 @@
-// A test-only entry file that times the Mail tab's reads inside the local
+// A test-only entry file that times the Mail tab's reads, and a change of 50
+// conversations, inside the local
 // runtime (workerd), where, as Cloudflare's page on timers says, "timers will
 // increment regardless of whether I/O happens or not". It is not the program:
 // it runs the real Gmail client and the real work of each read against
@@ -12,6 +13,7 @@ import type { Connections, Mailbox } from '../../../connections/src/connections.
 import { googleSignIn } from '../../../connections/src/google.ts';
 import type { Send } from '../../../connections/src/google.ts';
 import type { Store } from '../../../store/src/store.ts';
+import { mailChangeWork } from '../../src/mail-change.ts';
 import { mailReadWork } from '../../src/mail-read.ts';
 
 const you: Caller = { kind: 'you', session: 'timing' };
@@ -115,7 +117,7 @@ function connectionsWith(send: Send): Connections {
     isStillConnected: async () => true,
     original: () => null,
   };
-  return { openMailbox: async () => ({ kind: 'ready', mailbox, queries: 0 }) } as unknown as Connections;
+  return { openMailbox: async () => ({ kind: 'ready', mailbox, queries: 0 }), readOnly: async () => false } as unknown as Connections;
 }
 
 // No read here asks the store anything: the caller is the person.
@@ -178,6 +180,14 @@ async function measure(): Promise<Record<string, Timing>> {
 
   const changes = mailReadWork(store, connectionsWith(replay({ bundle: null, list: null, one: historyAnswer(500) })));
   results['mail_changes, one page of 500 records'] = await timed(() => changes.mail_changes!({ caller: you, input: { account: 'a1', since: '90000' }, now: new Date() }).then((outcome) => outcome.answer));
+
+  // A change of 50 conversations: one bundle of 50 POSTs, each answered with
+  // the conversation's ID and change number, as `fields=id,historyId` asks.
+  const ids = Array.from({ length: 50 }, (_, index) => `18c${String(index).padStart(13, '0')}`);
+  const change = mailChangeWork(connectionsWith(replay({ bundle: bundle(ids.map((id) => JSON.stringify({ id, historyId: '90002' }))), list: null, one: null })));
+  results['mail_change, 50 conversations in one bundle'] = await timed(() => change.mail_change!({ caller: you, input: { account: 'a1', threads: ids.join(','), change: 'archive' }, now: new Date() }).then((outcome) => outcome.answer));
+  const labelled = mailChangeWork(connectionsWith(replay({ bundle: bundle(ids.map((id) => JSON.stringify({ id, historyId: '90003' }))), list: null, one: null })));
+  results['mail_change, 50 conversations, a label added'] = await timed(() => labelled.mail_change!({ caller: you, input: { account: 'a1', threads: ids.join(','), change: 'label_add', label: 'Label_12' }, now: new Date() }).then((outcome) => outcome.answer));
 
   // The floor: an answer made with no work at all.
   results['nothing: an empty answer, for the floor'] = await timed(async () => ({ result: 'x', description: 'x' }));

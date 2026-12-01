@@ -59,8 +59,10 @@ export type MailSetup = {
   // Connections over another store, such as one that counts, with this install's key.
   connectionsOn(on: Store): Connections;
   door: Door;
-  // Connects a pretend Google account, by its lasting ID, and returns this install's ID for it.
-  connect(sub: string, label?: string): Promise<string>;
+  // Connects a pretend Google account, by its lasting ID, and returns this
+  // install's ID for it. `grant` is the permissions the person gives on
+  // Google's page, all those asked for unless a test says.
+  connect(sub: string, label?: string, grant?: string): Promise<string>;
   // Runs one operation as the caller, through the door.
   run(caller: Caller, operation: string, input?: Record<string, unknown>): Promise<Answer>;
   // The parts of one request, shared by every call made through it, as the
@@ -139,12 +141,12 @@ export async function mailSetUp(
     connections,
     connectionsOn: (on) => openConnections({ store: on, key, google, returnTo }),
     door,
-    async connect(sub, label = `Box ${sub.slice(-4)}`) {
+    async connect(sub, label = `Box ${sub.slice(-4)}`, grant) {
       const start = await run(you, 'account_connect_start', { label, ...pretendSetup(madeUp('secret')) });
       if (start.result !== 'open_this') {
         throw new Error(`The connection did not start: ${start.result}`);
       }
-      const finish = await door.run(nobody, 'account_connect_finish', pretendAllow(String(start.address), { as: sub, email: `box${sub.slice(-6)}@harbour-joinery.example` }));
+      const finish = await door.run(nobody, 'account_connect_finish', pretendAllow(String(start.address), { as: sub, email: `box${sub.slice(-6)}@harbour-joinery.example`, ...(grant === undefined ? {} : { grant }) }));
       if (finish.answer.result !== 'connected') {
         throw new Error(`The connection did not finish: ${finish.answer.result}`);
       }

@@ -37,7 +37,7 @@ async function lines(): Promise<{ who: string; operation: string; on: string | n
   return (await person.call('activity_list', { limit: 200 })).entries as { who: string; operation: string; on: string | null; result: string }[];
 }
 
-test('a connection starts with an address of the Google page that asks which account and its address and to read mail, and carries a one-time value and a nonce', async () => {
+test('a connection starts with an address of the Google page that asks which account and its address and to read and organise mail, and carries a one-time value and a nonce', async () => {
   const setup = pretendSetup(madeUp('secret'));
   const start = await person.call('account_connect_start', { label: 'Work', ...setup });
   assert.equal(start.result, 'open_this');
@@ -46,8 +46,10 @@ test('a connection starts with an address of the Google page that asks which acc
   // Google's own: see the Open section of the contract and google.test.ts.
   assert.equal(`${address.origin}${address.pathname}`, `${install.origin}${PRETEND_PAGE}`);
   const values = address.searchParams;
-  // Exactly these three: which account, its address, and to read its mail.
-  assert.equal(values.get('scope'), 'openid email https://www.googleapis.com/auth/gmail.readonly');
+  // Exactly these three: which account, its address, and to read and
+  // organise its mail. Nothing that can delete mail for good: not
+  // `https://mail.google.com/`.
+  assert.equal(values.get('scope'), 'openid email https://www.googleapis.com/auth/gmail.modify');
   assert.equal(values.get('response_type'), 'code');
   assert.equal(values.get('access_type'), 'offline');
   assert.equal(values.get('prompt'), 'consent');
@@ -58,7 +60,8 @@ test('a connection starts with an address of the Google page that asks which acc
   assert.match(values.get('code_challenge') ?? '', /^[A-Za-z0-9_-]{43}$/);
   assert.match(values.get('nonce') ?? '', /^[A-Za-z0-9_-]{43}$/);
   assert.notEqual(values.get('nonce'), values.get('state'));
-  assert.equal(start.description.includes('which Google account this is and its address, and to read its mail'), true);
+  assert.equal(start.description.includes('which Google account this is and its address, and to read and organise its mail'), true);
+  assert.equal(start.description.includes('Nothing it asks for can delete mail for good.'), true);
   // The answer holds no secret beside the address.
   assert.deepEqual(Object.keys(start).sort(), ['address', 'description', 'result']);
   assert.equal(String(start.address).includes(setup.client_secret), false);
@@ -120,6 +123,12 @@ test('the right one-time value connects; a wrong, used or expired one is refused
   const unticked = await person.call('account_connect_start', { label: 'Unticked', ...pretendSetup(madeUp('secret')) });
   assert.equal(
     (await returnFromGoogle(install, pretendAllow(String(unticked.address), { as: PRETEND_ACCOUNTS.home, grant: 'openid' }))).location,
+    '/#/accounts?returned=refused',
+  );
+  // The account and its address shared, and neither Gmail permission.
+  const noMail = await person.call('account_connect_start', { label: 'No mail', ...pretendSetup(madeUp('secret')) });
+  assert.equal(
+    (await returnFromGoogle(install, pretendAllow(String(noMail.address), { as: PRETEND_ACCOUNTS.home, grant: 'openid email' }))).location,
     '/#/accounts?returned=refused',
   );
   // A value works for ten minutes, written here rather than taken from the

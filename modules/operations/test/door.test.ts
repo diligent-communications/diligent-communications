@@ -89,6 +89,7 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'sorting.sort_start',
     'sorting.sort_status',
     'sorting.sort_stop',
+    'sources.mail_change',
     'sources.mail_changes',
     'sources.mail_check',
     'sources.mail_labels',
@@ -160,6 +161,9 @@ test('the levels, request IDs and named results are the ones the operations tabl
     mail_changes: ['read', false, mailRead('changes', 'page_refused', 'start', 'too_old')],
     mail_list: ['prepare', false, mailRead('listed', 'page_refused')],
     thread_get: ['prepare', false, mailRead('gone', 'thread')],
+    // Organising mail: the person's alone, a change with a request ID and a
+    // kept answer. No agent reaches it, so no reference_level.
+    mail_change: ['you', true, mailRead('changed', 'needs_wider_permission').split(' ').filter((name) => name !== 'reference_level').join(' ')],
     // Neither takes a request ID: start's answer carries the one-time value,
     // and finish is Google's return.
     account_connect_start: ['you', false, 'no_google_setup no_key open_this'],

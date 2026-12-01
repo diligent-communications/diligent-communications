@@ -112,9 +112,13 @@ test('every operation is called from the screen, by a form or by the script, and
   // to the return address, which the screen shows the person to give Google.
   assert.equal(script.RETURN_PATH, RETURN_PATH);
   const reachedByReturn = new Set(['account_connect_finish']);
+  // Organising mail is reached from the screen by the Mail tab's buttons and
+  // keys, which come in the slice after the one that made the operation.
+  const comingWithTheMailTab = new Set(['mail_change']);
+  assert.equal(called.has('mail_change'), false, 'once the screen calls mail_change, take it out of comingWithTheMailTab');
   for (const operation of operationList) {
     const mine = forms.filter((form) => form.operation === operation.name);
-    assert.ok(mine.length >= 1 || called.has(operation.name) || reachedByReturn.has(operation.name),`${operation.name} can be called from the screen`);
+    assert.ok(mine.length >= 1 || called.has(operation.name) || reachedByReturn.has(operation.name) || comingWithTheMailTab.has(operation.name),`${operation.name} can be called from the screen`);
     for (const form of mine) {
       assert.equal(form.takesRequestId, operation.request_id, `${operation.name} request ID`);
       for (const field of form.fields) {
@@ -166,7 +170,8 @@ test('the notice comes before every control that opens Google\'s page, and says 
   const says = Object.fromEntries(Array.from(view.matchAll(/<li data-says="([a-z]+)">([^<]+)<\/li>/g), ([, key, text]) => [key!, text!]));
   assert.deepEqual(Object.keys(says), ['own', 'asks', 'keeps', 'agent', 'disconnect']);
   assert.match(says.own!, /Google set-up is your own/);
-  assert.match(says.asks!, /which account this is and its address, and to read its mail, and for nothing that changes anything/);
+  assert.match(says.asks!, /which account this is and its address, and to read and organise its mail: archive, label, mark read or unread, star, move to Trash and mark as spam\./);
+  assert.match(says.asks!, /can also compose and send mail; Diligent sends nothing\. Nothing it asks for can delete mail for good\./);
   assert.match(says.keeps!, /no copy of a mail.*a summary, a short quote and a link/);
   assert.match(says.agent!, /handed a mail's words when the handover level is full/);
   assert.match(says.disconnect!, /Disconnect/);

@@ -9,10 +9,16 @@ import type { Google, MailAnswer, MailCall } from './google.ts';
 import { randomValue, seal, sha256, unseal } from './seal.ts';
 
 // What Diligent asks Google for: which account this is and its address, and
-// to read its mail. Nothing that changes anything. Google's OpenID Connect page
-// says a request that begins with `openid` also asks for `profile`, `email` or both.
+// to read and organise its mail. Google's page on Gmail's permissions says of
+// `gmail.modify`: "This scope does not allow immediate, permanent deletion of
+// threads and messages", and every Gmail call that deletes for good requires
+// `https://mail.google.com/`, which is never asked for. Google's OpenID Connect
+// page says a request that begins with `openid` also asks for `profile`,
+// `email` or both. A mailbox connected before asked for `gmail.readonly`: it
+// reads, and changes nothing until it is signed in again.
 export const GMAIL_READ = 'https://www.googleapis.com/auth/gmail.readonly';
-export const SCOPES = ['openid', 'email', GMAIL_READ] as const;
+export const GMAIL_MODIFY = 'https://www.googleapis.com/auth/gmail.modify';
+export const SCOPES = ['openid', 'email', GMAIL_MODIFY] as const;
 
 // How long a one-time value works, in minutes (a proposal).
 export const ONE_TIME_MINUTES = 10;
@@ -58,6 +64,10 @@ export const connectionsTables: Tables = {
       nonce TEXT NOT NULL,
       sealed TEXT NOT NULL CHECK (sealed GLOB 'v1.*.*')
     ) STRICT`,
+    // Whether the mailbox's sign-in may change its mail: Google granted
+    // `gmail.modify`. A mailbox connected before this step reads only, until
+    // it is signed in again.
+    "ALTER TABLE connections_accounts ADD COLUMN can_change INTEGER NOT NULL DEFAULT 0 CHECK (can_change IN (0, 1))",
   ],
 };
 
@@ -125,6 +135,11 @@ export type Connections = {
   openMailbox(account: string): Promise<MailboxOpened>;
   // The accounts and their states, in the order they were made. One query.
   accountStates(): Promise<{ id: string; state: AccountState }[]>;
+  // Whether a connected mailbox's sign-in may only read its mail, as one
+  // connected before `gmail.modify` was asked for may; null when no account
+  // has that ID. A mailbox that is not connected is not read-only: opening it
+  // says what it is. One query, and no request to Google.
+  readOnly(account: string): Promise<boolean | null>;
 };
 
 const ACCOUNT_COLUMNS = 'id, provider_id, label, address, state, state_at, setup, sign_in, version';
@@ -291,7 +306,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       return {
         answer: {
           result: 'open_this',
-          description: `Open this address in a browser. It is Google's own permission page. It asks which Google account this is and its address, and to read its mail, and for nothing that changes anything. It works once, for ${ONE_TIME_MINUTES} minutes.`,
+          description: `Open this address in a browser. It is Google's own permission page. It asks which Google account this is and its address, and to read and organise its mail: archive, labels, read or unread, star, Trash and spam. Google's page says this permission can also compose and send mail; Diligent sends nothing. Nothing it asks for can delete mail for good. It works once, for ${ONE_TIME_MINUTES} minutes.`,
           address,
         },
         ...(row === undefined ? {} : { on: `account:${row.id}` }),
@@ -346,9 +361,15 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         return refused("Google's answer asked to be sent somewhere else");
       }
       const { refresh_token: lasting, id_token: idToken, scope } = reply.fields;
-      if (typeof scope !== 'string' || !scope.split(' ').includes(GMAIL_READ)) {
+      // Google's page says people "may not grant your app access to all" the
+      // permissions asked for, and that the answer's `scope` names those
+      // granted. Reading needs either Gmail permission; changing needs
+      // `gmail.modify`.
+      const granted = typeof scope === 'string' ? scope.split(' ') : [];
+      if (!granted.includes(GMAIL_MODIFY) && !granted.includes(GMAIL_READ)) {
         return refused('the permission to read mail was not given');
       }
+      const canChange = granted.includes(GMAIL_MODIFY) ? 1 : 0;
       if (typeof lasting !== 'string' || !GOOGLE_VALUE.test(lasting)) {
         return refused('Google gave no lasting sign-in');
       }
@@ -386,7 +407,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         account = { id, label: pending.label!, address, state: 'connected', state_at: at };
         writes.push({
           // The provider's ID is unique, so two new rows for one Google account never both land.
-          sql: 'INSERT INTO connections_accounts (id, provider_id, label, address, state, state_at, setup, sign_in, version, made_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)',
+          sql: 'INSERT INTO connections_accounts (id, provider_id, label, address, state, state_at, setup, sign_in, version, made_at, can_change) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)',
           values: [
             id,
             providerId,
@@ -397,6 +418,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
             await sealedJson(setup, where('connections_accounts', id, 'setup')),
             await sealedJson({ lasting }, where('connections_accounts', id, 'sign_in')),
             at,
+            canChange,
           ],
         });
       } else {
@@ -410,13 +432,14 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
           stillTrue('SELECT 1 FROM connections_accounts WHERE id = ? AND version = ?', [id, byProvider.version]),
           {
             // The row is at the version read, so its state is the one read.
-            sql: "UPDATE connections_accounts SET label = ?, address = ?, state_at = CASE WHEN state = 'connected' THEN state_at ELSE MAX(state_at, ?) END, state = 'connected', setup = ?, sign_in = ?, version = version + 1 WHERE id = ?",
+            sql: "UPDATE connections_accounts SET label = ?, address = ?, state_at = CASE WHEN state = 'connected' THEN state_at ELSE MAX(state_at, ?) END, state = 'connected', setup = ?, sign_in = ?, can_change = ?, version = version + 1 WHERE id = ?",
             values: [
               account.label,
               address,
               at,
               await sealedJson(setup, where('connections_accounts', id, 'setup')),
               await sealedJson({ lasting }, where('connections_accounts', id, 'sign_in')),
+              canChange,
               id,
             ],
           },
@@ -594,5 +617,10 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
     return rows.filter((row): row is { id: string; state: AccountState } => isAccountState(row.state));
   }
 
-  return { work, signIn, openMailbox, accountStates };
+  async function readOnly(id: string): Promise<boolean | null> {
+    const row = (await store.rows<{ can_change: number; state: string }>('SELECT can_change, state FROM connections_accounts WHERE id = ?', id))[0];
+    return row === undefined ? null : row.state === 'connected' && row.can_change === 0;
+  }
+
+  return { work, signIn, openMailbox, accountStates, readOnly };
 }
