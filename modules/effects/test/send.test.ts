@@ -11,6 +11,7 @@ import { GMAIL_READ } from '../../connections/src/connections.ts';
 import { OWN_MESSAGE_ID } from '../../connections/src/google.ts';
 import type { GmailBehaviour, PretendMailbox, SeenRequest } from '../../connections/test/helpers/pretend-gmail.ts';
 import { PART_TABLES } from '../../host/src/parts.ts';
+import { trialTallies } from '../../host/src/trial-tallies.ts';
 import { REPOSITORY } from '../../host/test/helpers/local-install.ts';
 import { scheduledMailCheck } from '../../sources/src/mail-check.ts';
 import { mailSetUp, newSub, nobody, sorter, you } from '../../sources/test/helpers/mail-install.ts';
@@ -1324,9 +1325,19 @@ test('nothing on the server sends by itself: the schedule, a start-up, a mail ch
   const code = async (file: string) => (await readFile(path.join(REPOSITORY, file), 'utf8')).split(/\r?\n/).filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join('\n');
   const worker = await code('modules/host/src/worker.ts');
   const scheduled = worker.slice(worker.indexOf('async scheduled('), worker.indexOf('export default'));
-  assert.ok(scheduled.includes('await scheduledMailCheck(store, connections, new Date(controller.scheduledTime));'));
+  assert.ok(scheduled.includes('await scheduledMailCheck(store, connections, new Date(controller.scheduledTime), tally.schedule);'));
   assert.doesNotMatch(scheduled, /door|partsWork|effects|mail_send|sendWork/);
-  assert.doesNotMatch(worker, /\bqueue\s*\(|waitUntil|alarm\s*\(/);
+  assert.doesNotMatch(worker, /\bqueue\s*\(|alarm\s*\(/);
+  // The one piece of work the entry lets run on after its answer is the
+  // carrying of an agent's streamed answer to its end, and then the one
+  // numbers-only log line. It calls no operation, and an agent cannot send.
+  assert.equal(worker.split('waitUntil').length - 1, 1);
+  assert.ok(worker.includes('ctx.waitUntil(response.body.pipeTo(writable).then(finish, finish));'));
+  assert.ok(worker.includes('const finish = () => console.log(tally.line());'));
+  // What counts the requests to Google reads the operations' names and asks
+  // for nothing: no door, no work, no request of its own.
+  const tallies = await code('modules/host/src/trial-tallies.ts');
+  assert.doesNotMatch(tallies, /door|partsWork|sendWork|\.ask\(|fetch\(|\.run\(|await /);
   assert.doesNotMatch(await readFile(path.join(REPOSITORY, 'wrangler.jsonc'), 'utf8'), /"queues"|"durable_objects"|"workflows"/);
   const send = await code('modules/effects/src/send.ts');
   assert.doesNotMatch(send, /setTimeout|setInterval|waitUntil|\bretry|\bfor\s*\(|\bwhile\s*\(|\.forEach\(/i);
@@ -1339,6 +1350,113 @@ test('nothing on the server sends by itself: the schedule, a start-up, a mail ch
       assert.equal(/sendWork|effects\/src\/send/.test(source), (part === 'host' && name === 'parts.ts') || (part === 'operations' && name === 'list.ts'), `${part}/src/${name}`);
     }
   }
+});
+
+test("the trial tallies count a send, a refused send with its search, a check and a withdrawal under the client's own call names, and hold no word, address or ID of the mail", async (t) => {
+  // One invocation's line, as the host makes it, for one call watched at the Gmail client.
+  const watched = async (operation: string, input: Record<string, unknown>) => {
+    const tally = trialTallies('request');
+    tally.operation(operation);
+    const answer = await it.runOn(it.store, tally.google)(you, operation, input);
+    return { answer, line: tally.line() };
+  };
+  const lines: unknown[] = [];
+  const rowsOf = async (operation: string, input: Record<string, unknown>, result: string) => {
+    const { answer, line } = await watched(operation, input);
+    assert.equal(answer.result, result, operation);
+    assert.deepEqual([line.event, line.trigger, line.kind, line.overflow], ['trial_tallies', 'request', operation, 0]);
+    lines.push(line);
+    return line.gmail;
+  };
+  const get = (outcome: string, status: number) => ['draft_get', 'direct', outcome, status, 1];
+  const send = (outcome: string, status: number) => ['draft_send', 'direct', outcome, status, 1];
+  const search = ['sent_find', 'direct', 'ok', 200, 1];
+
+  // A send that Gmail takes.
+  const sent = await drafted();
+  const from = it.gmail.calls.length;
+  assert.deepEqual(await rowsOf('mail_send', sent.send, 'sent'), [get('ok', 200), send('ok', 200)]);
+  assert.equal(sends(from), 1, 'watching adds no request');
+  assert.deepEqual(calls(from), [`GET drafts/${sent.draft} metadata`, 'POST drafts/send']);
+  // Each documented refusal, with its one search of Sent.
+  for (const [behaviour, outcome, status] of [
+    [refusal(400), 'other_4xx', 400], [refusal(401, 'authError'), 'auth', 401], [refusal(403, 'domainPolicy'), 'policy', 403],
+    [refusal(429, 'rateLimitExceeded'), 'quota_other', 429], [refusal(403, 'userRateLimitExceeded'), 'quota_user', 403],
+  ] as const) {
+    const one = await drafted();
+    sendBehaves(t, behaviour);
+    assert.deepEqual(await rowsOf('mail_send', one.send, 'not_sent'), [get('ok', 200), send(outcome, status), search], outcome);
+  }
+  // A send whose outcome is not known: a failure on Gmail's side, a redirect, no answer.
+  const open = await drafted();
+  for (const [behaviour, row] of [[{ status: 503 }, send('5xx', 503)], [{ status: 302, headers: { Location: 'https://redirect.example/send' } }, send('no_answer', 302)], ['no_answer', send('no_answer', 0)]] as const) {
+    const one = behaviour === 'no_answer' ? open : await drafted();
+    sendBehaves(t, behaviour);
+    assert.deepEqual(await rowsOf('mail_send', one.send, 'outcome_unknown'), [get('ok', 200), row]);
+  }
+  it.gmailBehaves(() => 'answer');
+  // A check of an open claim whose draft is still there, and a tap that finds the claim: nothing asked.
+  assert.deepEqual(await rowsOf('send_status', open.where, 'outcome_unknown'), [['draft_get', 'direct', 'ok', 200, 1]]);
+  assert.deepEqual(await rowsOf('mail_send', open.send, 'outcome_unknown'), []);
+  // A withdrawal: the delete, then the search of Sent.
+  assert.deepEqual(await rowsOf('send_withdraw', open.where, 'withdrawn'), [['draft_delete', 'direct', 'ok', 204, 1], search]);
+  // A check of a draft that is gone: the read answers 404, then the search.
+  const gone = await drafted();
+  sendBehaves(t, 'no_answer');
+  assert.equal((await it.run(you, 'mail_send', gone.send)).result, 'outcome_unknown');
+  it.gmailBehaves(() => 'answer');
+  gone.box.drafts.delete(gone.draft);
+  assert.deepEqual(await rowsOf('send_status', gone.where, 'draft_gone'), [['draft_get', 'direct', 'gone', 404, 1], search]);
+
+  // Every line holds fixed names and numbers only: no word of the mail, no
+  // address, no mailbox, draft, version or message ID, and no Message-ID.
+  const logged = JSON.stringify(lines);
+  assert.doesNotMatch(logged, MARKS);
+  const [claim] = await rows(sent);
+  for (const secret of [sent.account, sent.draft, sent.version, claim!.message_id!, claim!.sent_message!, open.draft, open.version, 'diligent.invalid', 'redirect.example', 'SENDPROVIDERMARK']) {
+    assert.equal(logged.includes(secret), false, `a line holds ${secret}`);
+  }
+  assert.match(logged, /^[\[\]{}",:a-z_0-9]+$/, 'a line holds only names and numbers');
+});
+
+test('an observer that fails changes nothing of a send: it runs after the reply is read, adds no request, and the outcome is written and answered all the same', async (t) => {
+  const failing = () => { throw new Error('The observer failed.'); };
+  // Gmail takes the mail: the answer is sent, and the row says so.
+  const one = await drafted();
+  let from = it.gmail.calls.length;
+  const seen: boolean[] = [];
+  const watching = (call: string): void => {
+    // The send is counted only once Gmail has acted on it and its reply was read.
+    if (call === 'draft_send') seen.push(one.box.sent.length === 1);
+    failing();
+  };
+  const answer = await it.runOn(it.store, watching)(you, 'mail_send', one.send);
+  assert.equal(answer.result, 'sent');
+  assert.deepEqual(seen, [true]);
+  assert.deepEqual((await rows(one)).map((row) => [row.state, row.sent_message]), [['sent', one.box.sent[0]!.message]]);
+  assert.deepEqual(calls(from), [`GET drafts/${one.draft} metadata`, 'POST drafts/send']);
+  assert.equal(sends(from), 1);
+
+  // Gmail refuses: the search is made, the claim closes as not sent.
+  const refused = await drafted();
+  from = it.gmail.calls.length;
+  sendBehaves(t, refusal(400));
+  const second = await it.runOn(it.store, failing)(you, 'mail_send', refused.send);
+  assert.deepEqual([second.result, second.reason], ['not_sent', 'refused']);
+  assert.deepEqual(await states(refused), ['not_sent']);
+  assert.equal(calls(from).length, 3);
+  // Gmail gives no answer: not known, and the claim stays open.
+  const unknown = await drafted();
+  from = it.gmail.calls.length;
+  sendBehaves(t, 'no_answer');
+  assert.equal((await it.runOn(it.store, failing)(you, 'mail_send', unknown.send)).result, 'outcome_unknown');
+  assert.deepEqual(await states(unknown), ['open']);
+  it.gmailBehaves(() => 'answer');
+  // A check and a withdrawal are as unmoved.
+  assert.equal((await it.runOn(it.store, failing)(you, 'send_status', unknown.where)).result, 'outcome_unknown');
+  assert.equal((await it.runOn(it.store, failing)(you, 'send_withdraw', unknown.where)).result, 'withdrawn');
+  assert.deepEqual(await states(unknown), ['withdrawn']);
+  assert.equal(sends(from), 1);
 });
 
 test('an install made before this slice gains the table when its database is next opened, and then sends', async (t) => {

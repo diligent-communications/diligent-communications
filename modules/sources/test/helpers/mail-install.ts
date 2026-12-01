@@ -10,6 +10,7 @@ import type { Caller } from '../../../../contracts/who.ts';
 import { openAccess } from '../../../access/src/access.ts';
 import { openConnections } from '../../../connections/src/connections.ts';
 import type { Connections } from '../../../connections/src/connections.ts';
+import type { GoogleTally } from '../../../connections/src/google.ts';
 import { readKey } from '../../../connections/src/seal.ts';
 import { pretendAllow, pretendGoogle, pretendSetup } from '../../../connections/test/helpers/pretend-google.ts';
 import type { Behaviour, PretendGoogle } from '../../../connections/test/helpers/pretend-google.ts';
@@ -70,8 +71,9 @@ export type MailSetup = {
   // one reader and its one budget.
   request(): (caller: Caller, operation: string, input?: Record<string, unknown>) => Promise<Answer>;
   // One call through parts opened over another store: one that fails a
-  // landing, as the program stopping there would, or one that clashes.
-  runOn(on: Store): (caller: Caller, operation: string, input?: Record<string, unknown>) => Promise<Answer>;
+  // landing, as the program stopping there would, or one that clashes. With
+  // `tally`, its requests to Gmail are watched as the host watches them.
+  runOn(on: Store, tally?: GoogleTally): (caller: Caller, operation: string, input?: Record<string, unknown>) => Promise<Answer>;
   // Runs one call as the host would, counted: the tables are checked, the
   // door runs it, and every request to Google and every query is counted.
   counted(operation: string, input?: Record<string, unknown>): Promise<{ answer: Answer; requests: number; queries: number }>;
@@ -122,8 +124,8 @@ export async function mailSetUp(
   const key = await readKey(options.key ?? madeUpKey());
   const returnTo = `${install.origin}/connect/google`;
   const setupCode = madeUp('setup-code');
-  const open = (on: Store) => {
-    const connections = openConnections({ store: on, key, google, returnTo });
+  const open = (on: Store, tally?: GoogleTally) => {
+    const connections = openConnections({ store: on, key, google: tally === undefined ? google : google.observe!(tally), returnTo });
     return { connections, door: openDoor({ store: on, work: partsWork(on, openAccess({ store: on, setupCode }), gmailReader(connections), connections) }) };
   };
   const { connections, door } = open(store);
@@ -157,7 +159,7 @@ export async function mailSetUp(
     },
     run,
     request: () => through(open(perCall())),
-    runOn: (on) => through(open(on)),
+    runOn: (on, tally) => through(open(on, tally)),
     async counted(operation, input = {}) {
       // The person's session, made once, as the screen's would be.
       if (session === null) {

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { test } from 'node:test';
+import { GOOGLE_CALLS } from '../../connections/src/google.ts';
 import { connect } from '../../connections/test/helpers/connect.ts';
 import { PRETEND_ACCOUNTS, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
 import { operationList } from '../../operations/src/list.ts';
@@ -23,6 +26,19 @@ test('trial tallies allow only fixed values and bound a summary', () => {
   for (let code = 400; code < 550; code += 1) tally.google('full', 'direct', 'other_4xx', code, 0, 0);
   assert.equal(tally.line().gmail.length, 128);
   assert.equal(tally.line().overflow, 22);
+});
+
+test("the host contract names every call the tallies count, the send and the search of Sent among them", async () => {
+  const contract = await readFile(path.join(import.meta.dirname, '..', 'CONTEXT.md'), 'utf8');
+  const step = contract.slice(contract.indexOf('**Trial measurements.**'), contract.indexOf('### Outputs'));
+  for (const call of GOOGLE_CALLS) {
+    assert.ok(step.includes(`\`${call}\``), `the contract does not name ${call}`);
+  }
+  assert.ok(GOOGLE_CALLS.includes('draft_send') && GOOGLE_CALLS.includes('sent_find'));
+  // A value outside the fixed list is dropped, so a call left off it would go uncounted.
+  const tally = trialTallies('request');
+  for (const call of GOOGLE_CALLS) tally.google(call, 'direct', 'ok', 200, 1, 0);
+  assert.deepEqual(tally.line().gmail.map((row) => row[0]), [...GOOGLE_CALLS]);
 });
 
 test('trial tallies emit a summary on the two ways in, including failures, without mail or request words', async () => {
@@ -53,18 +69,34 @@ test('trial tallies emit a summary on the two ways in, including failures, witho
     } finally {
       await connection.close();
     }
+    // The send paths: a draft saved and sent, a check of a claim whose
+    // outcome is open, and a withdrawal. The open claim is written straight
+    // into the database, as a send whose answer never came would leave it.
+    const recipient = 'marked-private-trial-85@trial-recipient.example';
+    const draft = { account, kind: 'new', to: recipient, subject: `${marker} subject`, text: `${marker} text` };
+    const saved = await person.call('draft_save', draft);
+    const sent = await person.call('mail_send', { account, draft: saved.draft, version: saved.version });
+    assert.equal(sent.result, 'sent');
+    const held = await person.call('draft_save', draft);
+    const ownId = '<0f8fad5b-d9cb-469f-a165-70867728950e@diligent.invalid>';
+    await database.prepare("INSERT INTO effects_send_claims (account, draft, state, request_id, version, message_id, claimed_at) VALUES (?, ?, 'open', 'trial-request-0001', ?, ?, ?)")
+      .bind(account, held.draft, held.version, ownId, new Date().toISOString()).run();
+    assert.equal((await person.call('send_status', { account, draft: held.draft })).result, 'outcome_unknown');
+    assert.equal((await person.call('send_withdraw', { account, draft: held.draft })).result, 'withdrawn');
+    const claimed = (await database.prepare('SELECT message_id FROM effects_send_claims WHERE draft = ?').bind(saved.draft).all<{ message_id: string }>()).results[0]!.message_id;
+    const sendWords = [recipient, 'trial-recipient', String(saved.draft), String(saved.version), String(sent.message), String(held.draft), String(held.version), claimed, ownId, 'diligent.invalid', 'trial-request-0001'];
     assert.equal((await install.fetch(`/api/${marker}?${marker}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ [marker]: marker }) })).status, 200);
     await database.prepare('DROP TABLE access_agents').run();
     const cookie = person.setCookies.at(-1)!.split(';')[0]!;
     assert.equal((await install.fetch(`/api/agent_list?${marker}`, { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: '{}' })).status, 503);
     const logged = install.logs();
-    for (const word of [marker, account, String(agent.token), cookie, 'Timber Yard', 'pt-work-timber', 'pretend-lasting', 'Your order for the porch steps ships on Tuesday']) {
+    for (const word of [marker, account, String(agent.token), cookie, 'Timber Yard', 'pt-work-timber', 'pretend-lasting', 'Your order for the porch steps ships on Tuesday', ...sendWords]) {
       assert.equal(logged.includes(word), false, 'private text reached the log');
     }
     const messages = (JSON.parse(logged) as { level: string; message: string }[])
       .filter((line) => line.level === 'log').map((line) => line.message.replace(/\s+/g, ' '));
     const header = /^\{ event: 'trial_tallies', trigger: '(request|schedule)', kind: '([a-z_]+)', bundle_band: [0-4], notice_band: [0-4], returned_band: [0-4], gmail: \[([\s\S]*)\], overflow: \d+ \}$/;
-    const row = /\[ '(profile|list|history|notice|threads|thread|body|batch|full)', '(direct|bundle_envelope|bundle_part)', '(ok|gone)', (200|404), \d+ \]/g;
+    const row = /\[ '(profile|list|history|notice|threads|thread|body|batch|full|draft_create|draft_get|draft_send|draft_delete|sent_find)', '(direct|bundle_envelope|bundle_part)', '(ok|gone)', (200|204|404), \d+ \]/g;
     const kinds = messages.map((message) => {
       const matched = header.exec(message);
       assert.ok(matched, message);
@@ -78,6 +110,12 @@ test('trial tallies emit a summary on the two ways in, including failures, witho
       ['idle', 'both', 'look_back', 'check', 'mail_list', 'thread_get', 'thread_get', 'sort_next', 'agent_list']);
     assert.match(messages.find((message) => message.includes("kind: 'sort_next'"))!, /'full', 'direct', 'ok', 200/);
     assert.ok(messages.some((message) => message.includes("'thread', 'direct', 'gone', 404, 1")));
+    // The send is counted under the client's own call names: the read of the
+    // draft and the one send; a check's read; a withdrawal's delete and its search of Sent.
+    const lineOf = (kind: string) => messages.find((message) => message.includes(`kind: '${kind}'`))!;
+    assert.match(lineOf('mail_send'), /gmail: \[ \[ 'draft_get', 'direct', 'ok', 200, 1 \], \[ 'draft_send', 'direct', 'ok', 200, 1 \] \]/);
+    assert.match(lineOf('send_status'), /gmail: \[ \[ 'draft_get', 'direct', 'ok', 200, 1 \] \]/);
+    assert.match(lineOf('send_withdraw'), /gmail: \[ \[ 'draft_delete', 'direct', 'ok', 204, 1 \], \[ 'sent_find', 'direct', 'ok', 200, 1 \] \]/);
   } finally {
     await install.close();
   }

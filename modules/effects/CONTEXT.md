@@ -91,7 +91,7 @@ That replacement made four Google requests including renewal and eleven D1 queri
     2. The row is read. A claim, open or closed, answers from the row alone: Gmail is asked nothing and nothing is written, whoever made the claim, this same request included. An open claim answers `outcome_unknown`.
     3. The mailbox is opened, which renews its sign-in.
     4. The row is taken as held. A request refused by another's hold answers `draft_busy` and never sends.
-    5. The draft is read from Gmail by its headers, inside the hold. This read changes nothing. A version other than the one given answers `draft_changed`, a draft Gmail no longer has `gone`, one with no address in To or Cc `no_recipient`, one with a Bcc `has_bcc`, one whose Message-ID Diligent did not write `not_own_draft`, and a read that fails answers what a mailbox that cannot be read answers. Each of these lets the hold go and leaves no row. Then one query checks the mailbox is still connected with the sign-in it was opened with.
+    5. The draft is read from Gmail by its headers, inside the hold. This read changes nothing. A version other than the one given answers `draft_changed`, a draft Gmail no longer has `gone`, one with no address in To or Cc `no_recipient`, one with a Bcc `has_bcc`, one Diligent did not write `not_own_draft`, and a read that fails answers what a mailbox that cannot be read answers. Each of these lets the hold go and leaves no row. Then one query checks the mailbox is still connected with the sign-in it was opened with.
     6. The hold becomes the open claim, in one statement in a landing of its own, which takes nothing unless the hold is still this request's own.
     7. Gmail is asked to send, at once. Nothing stands between 6 and 7: no read, no write and no renewal.
     8. What came of it is written at once, in a landing of its own, apart from the door's, as step 12 says.
@@ -119,7 +119,9 @@ That replacement made four Google requests including renewal and eleven D1 queri
     | An open claim | `send_open` | `send_open` | Reads |
     | `not_sent` | `send_closed`: the draft will not be sent, and its words go as a new draft | Discards the draft, which Gmail still has. The row stays | Reads |
     | `sent` or `withdrawn` | `send_closed` | `gone`: Gmail no longer has it | `gone` |
-16. **Records.** A send's words never reach effects. The request names a draft, and the read before it hands on the draft's version, whether its To, Cc and Bcc hold anything, never what they hold, and its Message-ID only when it is one Diligent wrote. The row, the kept answer and the activity line hold IDs, a result's name and a reason's name. An error or body from Gmail is never copied into an answer. A hold, the claim, its outcome, a check's close and a withdrawal's mark each land by themselves, apart from the door's landing, as [rule 11](../../map/target.md#rules-every-part-keeps) says of a send. `mail_send` and `send_withdraw` each leave one activity line whatever they answer and keep their answer without the wait. `send_status` is a read that may write a claim's outcome: no request ID, no kept answer and no line.
+16. **Records.** A send's words never reach effects. The request names a draft, and the read before it hands on the draft's version, whether its To, Cc and Bcc hold anything, never what they hold, and its Message-ID only when it is one Diligent wrote. The row, the kept answer and the activity line hold IDs, a result's name and a reason's name. An error or body from Gmail is never copied into an answer. A hold, the claim, its outcome, a check's close and a withdrawal's mark each land by themselves, apart from the door's landing, as [rule 11](../../map/target.md#rules-every-part-keeps) says of a send. `mail_send` and `send_withdraw` each leave one activity line whatever they answer and keep their answer without the wait. `send_status` is a read that may write a claim's outcome: no request ID, no kept answer and no line. The [host](../host/CONTEXT.md)'s one log line for an invocation counts each request of a send path by the client's own call name, its status and a fixed outcome name, and holds nothing else of it. That count is taken after a reply is read, adds no request, and cannot change what a send does: a failure while counting leaves the answer as it was.
+
+    **Diligent sends only a draft it wrote.** A draft written in Gmail's own app, or one of Diligent's that no longer carries the Message-ID Diligent gave it, answers `not_own_draft`, and Gmail is not asked to send. The owner sends such a draft from Gmail, or makes a new draft from its words in Diligent and sends that. The screen will offer the second, in its own pull request. From the command line it is `draft_get`, then `draft_save` with no draft ID, then `mail_send`.
 
 | Operation | Input | Level | Named results |
 | --- | --- | --- | --- |
@@ -137,7 +139,8 @@ What each result says, in the words the owner is given:
 | `not_sent` | "Gmail refused to send this draft. It was not sent, and Diligent will not send this draft again." |
 | `withdrawn` | "Gmail deleted the draft, and it was not in Sent." |
 | `draft_busy` | "Diligent is saving, discarding or sending this draft right now." |
-| `draft_changed`, `gone`, `no_recipient`, `has_bcc`, `not_own_draft` | What was found, and "Gmail was not asked to send." |
+| `draft_changed`, `gone`, `no_recipient`, `has_bcc` | What was found, and "Gmail was not asked to send." |
+| `not_own_draft` | "Diligent sends only a draft it wrote. This draft was written or changed somewhere else. Gmail was not asked to send." |
 | `no_send` | "No send of that draft is recorded." |
 | `send_open`, from a save or a discard | "Gmail was asked to send this draft, and whether it did is not known. The draft was left as it is." |
 | `send_closed`, from a save | "A send of this draft was already asked for and has closed. Diligent sends a draft once, so this draft will not be sent. The draft was left as it is." |
@@ -202,7 +205,9 @@ Every test here counts the send requests that reached the pretend Gmail. For one
 | Gmail's 200 stands over anything written meanwhile, and nothing stands over `sent`, a withdrawal that read the claim as open included | "Gmail's own word that it took the mail stands" |
 | An agent, a caller with no sign-in and a read-only mailbox never reach Google | "an agent, a caller with no sign-in and a mailbox signed in only to read", and `test/ways.test.ts` for the three ways in on a running install |
 | The table refuses a word of a mail in every column of a hold and of a claim; no row, kept answer, activity line, answer or failure text holds a marked word, on failure paths too | "the table has nowhere to put a word of a mail", and `test/ways.test.ts` for the log |
-| Nothing on the server sends by itself, and the send's own file compares no time | "nothing on the server sends by itself" |
+| Nothing on the server sends by itself, the send's own file compares no time, and the entry's one piece of work after an answer is an agent's streamed answer and the log line | "nothing on the server sends by itself" |
+| The trial tallies count a send, each documented refusal with its search, a send of unknown outcome, a check and a withdrawal under the client's own call names, and hold no word, address or ID of the mail | "the trial tallies count a send", and [host](../host/CONTEXT.md)'s `test/trial-tallies.test.ts` for the log of a running install |
+| An observer that fails changes nothing of a send, a check or a withdrawal; it runs after the reply is read and adds no request | "an observer that fails changes nothing of a send" |
 | An install made before this slice gains the table when its database is next opened, and then sends | "an install made before this slice gains the table" |
 | One send call exists, by draft ID, with no message in its body; `messages.send`, an upload and a mail transport do not | [connections](../connections/CONTEXT.md)' `test/never-delete.test.ts` |
 
@@ -218,7 +223,7 @@ One send made 3 requests to Google, which are the renewal, the read of the draft
 - **No page says what a send of a draft already sent answers, or that two sends of one draft cannot both go.** Diligent never makes two.
 - **No page promises that Bcc is hidden from the other recipients.** Bcc stays off: a save refuses one, and a draft that has one is not sent.
 - **What "must match" allows in a reply's subject** is not promised, as the drafts section says under Open. A send changes nothing of it.
-- **A draft Diligent did not write is not sent.** Its send could never be checked against Sent, so it answers `not_own_draft`. That includes a draft of Diligent's whose Message-ID Gmail rewrote after an edit in its own app, if Gmail does that: no page says. Such a draft is sent from Gmail.
+- **A draft Diligent did not write is not sent,** because its send could never be checked against Sent. That includes a draft of Diligent's whose Message-ID Gmail rewrote after an edit in its own app, if Gmail does that: no page says. Making a new draft from one is the screen's pull request.
 - **A program that stops after the claim and before the send** costs the owner a withdrawal though nothing went: no evidence can tell that case from a request still on its way.
 - **After a refusal, such as a sending limit, the owner sends a new draft.** The refused draft stays in Drafts until it is discarded.
 - **A save or discard with no usable answer holds the draft for up to 60 seconds.** A save, a discard or a send of it meanwhile answers `draft_busy`.

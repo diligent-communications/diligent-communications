@@ -294,7 +294,7 @@ const RATE_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'dai
 export const GOOGLE_CALLS = [
   'profile', 'list', 'history', 'notice', 'message', 'full', 'headers', 'threads', 'estimate', 'thread', 'body',
   'labels', 'label', 'changes', 'modify', 'trash', 'untrash', 'reply_parent', 'draft_create', 'draft_update',
-  'draft_get', 'draft_delete', 'batch', 'renewal', 'exchange',
+  'draft_get', 'draft_delete', 'draft_send', 'sent_find', 'batch', 'renewal', 'exchange',
 ] as const satisfies readonly (GmailCall['call'] | 'batch' | 'renewal' | 'exchange')[];
 export const GOOGLE_TRANSPORTS = ['direct', 'bundle_envelope', 'bundle_part'] as const;
 export const GOOGLE_OUTCOMES = ['ok', 'gone', 'expired_history', 'refused_page', 'quota_user', 'quota_other', 'policy', 'auth', 'other_4xx', '5xx', 'no_answer'] as const;
@@ -307,27 +307,34 @@ type SeeReply = (status: number, fields: Record<string, unknown> | null, size: n
 function tallyReply(tally: GoogleTally | undefined, call: CallKind, transport: Transport, request?: GmailCall, parts = 0): SeeReply | undefined {
   if (tally === undefined) return undefined;
   return (status, fields, size) => {
-    let outcome: GoogleOutcome = 'no_answer';
-    if (status >= 200 && status < 300) {
-      outcome = 'ok';
-    } else if (status >= 400 && status < 500) {
-      const reasons = reasonsOf(fields);
-      if (reasons.includes('userRateLimitExceeded')) outcome = 'quota_user';
-      else if (status === 429 || reasons.some((reason) => RATE_REASONS.has(reason))) outcome = 'quota_other';
-      else if (status === 403 && reasons.includes('domainPolicy')) outcome = 'policy';
-      else if (status === 401 || reasons.includes('insufficientPermissions') || reasons.includes('authError') ||
-               ((call === 'exchange' || call === 'renewal') && (fields?.error === 'invalid_grant' || fields?.error === 'invalid_client'))) outcome = 'auth';
-      else {
-        const kind = request === undefined ? null : mailAnswerOf(request, {
-          kind: 'answer', status, fields, retry_after: null, over: false, text: null, type: '',
-        }).kind;
-        outcome = kind === 'gone' ? 'gone' : kind === 'too_old' ? 'expired_history' :
-          kind === 'page_refused' ? 'refused_page' : 'other_4xx';
+    // Counting is watched from the side. Whatever fails in here, the request
+    // it watched is answered exactly as it would have been: this matters most
+    // for a send, whose outcome must be written whatever a count does.
+    try {
+      let outcome: GoogleOutcome = 'no_answer';
+      if (status >= 200 && status < 300) {
+        outcome = 'ok';
+      } else if (status >= 400 && status < 500) {
+        const reasons = reasonsOf(fields);
+        if (reasons.includes('userRateLimitExceeded')) outcome = 'quota_user';
+        else if (status === 429 || reasons.some((reason) => RATE_REASONS.has(reason))) outcome = 'quota_other';
+        else if (status === 403 && reasons.includes('domainPolicy')) outcome = 'policy';
+        else if (status === 401 || reasons.includes('insufficientPermissions') || reasons.includes('authError') ||
+                 ((call === 'exchange' || call === 'renewal') && (fields?.error === 'invalid_grant' || fields?.error === 'invalid_client'))) outcome = 'auth';
+        else {
+          const kind = request === undefined ? null : mailAnswerOf(request, {
+            kind: 'answer', status, fields, retry_after: null, over: false, text: null, type: '',
+          }).kind;
+          outcome = kind === 'gone' ? 'gone' : kind === 'too_old' ? 'expired_history' :
+            kind === 'page_refused' ? 'refused_page' : 'other_4xx';
+        }
+      } else if (status >= 500 && status < 600) {
+        outcome = '5xx';
       }
-    } else if (status >= 500 && status < 600) {
-      outcome = '5xx';
+      tally(call, transport, outcome, status, size, parts);
+    } catch {
+      // Nothing is counted for this reply, and nothing else changes.
     }
-    tally(call, transport, outcome, status, size, parts);
   };
 }
 

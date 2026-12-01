@@ -63,7 +63,7 @@ const sendResults = {
   gone: 'Gmail no longer has the draft, and no send of it is recorded. Gmail was not asked to send.',
   no_recipient: 'The draft has no address in To or Cc. Gmail was not asked to send.',
   has_bcc: 'The draft names a Bcc address, and Bcc is off. Gmail was not asked to send.',
-  not_own_draft: 'The draft does not carry a Message-ID that Diligent wrote, so a send of it could not be checked. Gmail was not asked to send.',
+  not_own_draft: 'Diligent sends only a draft it wrote. This draft was written or changed somewhere else. Gmail was not asked to send.',
   ...mailbox,
 } as const;
 
