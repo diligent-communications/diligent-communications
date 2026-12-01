@@ -667,7 +667,7 @@ test('the handover level is the person\'s setting: at reference only IDs are han
     assert.deepEqual(await way.call('settings_get'), {
       result: 'settings',
       description: 'The settings: handover_level is reference, mail_look_back_days is 14, mail_check_minutes is 15, and no lanes are picked.',
-      settings: { handover_level: 'reference', ...others },
+      settings: { handover_level: 'reference', ...others, mail_signature: '' },
     });
   }
 

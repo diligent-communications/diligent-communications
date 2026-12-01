@@ -1385,6 +1385,7 @@ const PROBES: readonly Probe[] = [
   { operation: 'activity_list', result: 'listed', changes: false },
   { operation: 'settings_get', result: 'settings', changes: false },
   { operation: 'settings_set', input: () => ({ handover_level: 'reference' }), result: 'changed', changes: false },
+  { operation: 'settings_set', why: 'the mail signature', input: () => ({ mail_signature: 'Kind regards' }), result: 'changed', changes: false },
   { operation: 'brief_list', result: 'brief', changes: false },
   { operation: 'matter_get', input: (it) => ({ matter: it.fence }), result: 'matter', changes: false },
   { operation: 'matter_search', input: () => ({ words: 'fence' }), result: 'found', changes: false },
@@ -1518,6 +1519,11 @@ const PROBES: readonly Probe[] = [
   // Organising mail changes Gmail, never a run or an outcome: a change that
   // moves a conversation is noticed by the next mail check, as any is.
   { operation: 'mail_change', input: () => ({ account: 'ffffffffffffffff', threads: 'abc123', change: 'archive' }), result: 'unknown_account', changes: false },
+  // Drafts use Gmail and the door's own bookkeeping. The successful paths
+  // use no sorting rows and are covered by the effects tests.
+  { operation: 'draft_get', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'unknown_account', changes: false },
+  { operation: 'draft_save', input: () => ({ account: 'ffffffffffffffff', kind: 'new', to: '', text: '' }), result: 'unknown_account', changes: false },
+  { operation: 'draft_discard', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'unknown_account', changes: false },
 ];
 
 test('every operation that changes what a run was offered, or the outcome of a message, moves the open run\'s count of changes and the floor of its end, together', async () => {
