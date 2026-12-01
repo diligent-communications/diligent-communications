@@ -258,7 +258,11 @@ test('the program itself runs: a password comes in as a line, and the session fi
 
   const who = await runProgram(['whoami'], '');
   assert.equal(who.code, 0, who.stderr);
-  assert.deepEqual(JSON.parse(who.stdout), { result: 'you', description: 'The caller is the person, at the level you.', level: 'you' });
+  const { signin, ...answer } = JSON.parse(who.stdout) as Record<string, unknown>;
+  assert.deepEqual(answer, { result: 'you', description: 'The caller is the person, at the level you.', level: 'you' });
+  // The ID of this sign-in, never the session the file keeps.
+  assert.equal(typeof signin, 'string');
+  assert.equal(((await kept(home)).session ?? '').includes(signin as string), false);
 
   // Changing the password asks for the current one, then the new one.
   const next = madeUp('password');

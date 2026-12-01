@@ -45,10 +45,14 @@ after(async () => {
 
 test('the person gets the same answer to a read from the screen and from the command line, and a read leaves no record', async () => {
   const before = await activity();
-  const fromScreen = await onScreen.call('whoami');
-  const fromCommandLine = await atCommandLine.call('whoami');
+  const { signin: screenSignIn, ...fromScreen } = await onScreen.call('whoami');
+  const { signin: commandLineSignIn, ...fromCommandLine } = await atCommandLine.call('whoami');
   assert.deepEqual(fromScreen, { result: 'you', description: 'The caller is the person, at the level you.', level: 'you' });
   assert.deepEqual(fromCommandLine, fromScreen);
+  // Each way has a sign-in of its own, and is told its ID.
+  assert.equal(typeof screenSignIn, 'string');
+  assert.equal(typeof commandLineSignIn, 'string');
+  assert.notEqual(screenSignIn, commandLineSignIn);
 
   const listedOnScreen = await onScreen.call('agent_list');
   const listedAtCommandLine = await atCommandLine.call('agent_list');
