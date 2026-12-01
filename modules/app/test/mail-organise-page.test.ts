@@ -8,6 +8,8 @@
 // mailbox signed in again as another address let go of by a tab already open.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
+import { RETURN_PATH } from '../../host/src/addresses.ts';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { after, before, test } from 'node:test';
@@ -153,6 +155,20 @@ async function withMail(it: Setup, hash: string, options: { wide: boolean }, bod
   if (failed !== null) {
     throw failed.error;
   }
+}
+
+// Google's return, as a browser sent on by Google's site brings it, sent
+// with Node's own HTTP: the stand-in page holds the runtime's fetch while it
+// is open, and follows no redirect.
+function returnPast(origin: string, values: { state: string; code?: string }): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    const sent = httpRequest(`${origin}${RETURN_PATH}?${new URLSearchParams(values)}`, { method: 'GET', headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate' } }, (answer) => {
+      answer.resume();
+      resolve(answer.headers.location ?? null);
+    });
+    sent.on('error', reject);
+    sent.end();
+  });
 }
 
 const q = (page: StandInPage, selector: string): PageNode => {
@@ -467,5 +483,204 @@ test('a tab already open lets go of a mailbox another tab found signed in again 
     await page.until(() => lists() > before, 'the mailboxes listed again');
     await page.until(() => status(page).startsWith('Up to date with Gmail') && draws.textContent === 'Primary', 'drawn anew');
     assert.equal(kept(idb, 'mark').find((record) => record.key === 'address')!.data, address);
+  });
+});
+
+// ----- Fix round one.
+
+test('only rows on screen are picked or changed: a conversation Gmail listed but could not read, held nowhere, is never picked or sent', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page, idb }) => {
+    await ready(page);
+    const ghost = 'pt-ghost-0001';
+    // The place made older than the mailbox's change, so the refresh lists it
+    // again; Gmail's answer lists one more conversation it could not read.
+    kept(idb, 'place').find((record) => record.key === 'primary')!.data.mark = '1';
+    page.rewrite('mail_list', (answer) => ({ ...answer, order: [...answer.order, ghost], not_read: [...(answer.not_read ?? []), ghost] }), { when: (input) => input.place === 'primary' && input.page === undefined });
+    await page.windowEvent('focus', {});
+    await page.until(() => status(page).startsWith('Read from Gmail now, but for 1'), 'the partial list');
+    await page.idle();
+    const drawn = picks(page);
+    assert.equal(drawn.includes(ghost), false, 'not drawn');
+    // j moves over the rows drawn only, and Pick all picks them only.
+    for (let index = 0; index < drawn.length + 3; index += 1) {
+      await page.document.fire('keydown', { key: 'j' });
+    }
+    await q(page, '[data-mail-pick-all]').fire('change');
+    assert.ok(q(page, '[data-mail-actions]').textContent.includes(`${drawn.length} picked`));
+    await q(page, '[data-mail-change="trash"]').fire('click');
+    await page.until(() => changes(page).length === 1, 'sent');
+    assert.deepEqual(changes(page)[0]!.threads.split(',').sort(), [...drawn].sort());
+    await page.until(() => notice(page) !== '', 'answered');
+  });
+});
+
+test('a refusal of a change made in another view is put back there only: the place on screen keeps its own rows, picks and key targets', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page, idb }) => {
+    await ready(page);
+    // A Primary conversation that is not in the Billing label.
+    const first = picks(page).find((thread) => thread !== 'pt-work-stone' && thread !== 'pt-work-timber')!;
+    page.rewrite('mail_change', (answer) => ({ ...answer, result: 'changed', threads: [{ thread: first, outcome: 'not_done', reason: 'rate_limited' }] }));
+    const held = page.hold('mail_change');
+    await pick(page, first);
+    void q(page, '[data-mail-change="archive"]').fire('click');
+    await held.reached;
+    page.go(hashOf(it.account, { place: 'label:Label_billing' }));
+    await page.until(() => q(page, '[data-mail-place-title]').textContent === 'Billing' && status(page).startsWith('Up to date') && picks(page).length > 0 && picks(page).every((thread) => thread === 'pt-work-stone' || thread === 'pt-work-timber'), 'Billing shown');
+    const shown = picks(page);
+    assert.equal(shown.includes(first), false);
+    held.release();
+    await page.idle();
+    // A redraw of the place on screen, as the next refresh makes.
+    await page.windowEvent('focus', {});
+    await page.idle();
+    assert.deepEqual(picks(page), shown, 'no row put into the place on screen');
+    assert.ok(q(page, '[data-mail-actions]').textContent.includes('Pick all on this page'), 'nothing picked');
+    // Put back where it came from, on this device.
+    assert.ok(kept(idb, 'place').find((record) => record.key === 'primary')!.data.order.includes(first));
+    // The keys reach only the rows on screen.
+    for (let index = 0; index < shown.length + 3; index += 1) {
+      await page.document.fire('keydown', { key: 'j' });
+      await page.document.fire('keydown', { key: 'x' });
+    }
+    await page.document.fire('keydown', { key: 's' });
+    await page.until(() => changes(page).length === 2, 'sent');
+    for (const thread of changes(page)[1]!.threads.split(',')) {
+      assert.ok(shown.includes(thread), thread);
+    }
+  });
+});
+
+test('an answer that could not be told for certain is said as not known, nothing is put back by guess, and Gmail is read again', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page, idb }) => {
+    await ready(page);
+    const [first] = picks(page) as [string];
+    page.rewrite('mail_change', (answer) => ({ ...answer, result: 'changed', threads: [{ thread: first, outcome: 'not_done', reason: 'unclear' }] }));
+    await pick(page, first);
+    await q(page, '[data-mail-change="archive"]').fire('click');
+    await page.until(() => notice(page) !== '', 'the line');
+    assert.equal(notice(page), 'Diligent could not tell whether Gmail made this change to 1 conversation; it is being read again from Gmail.');
+    assert.equal(q(page, '[data-notice-undo]').hidden, true, 'no Undo');
+    const sentAt = page.requests.findIndex((one) => one.operation === 'mail_change');
+    // At once, not at the refresh every 30 seconds: by the time the page is quiet.
+    await page.idle();
+    const after = page.requests.slice(sentAt).map((one) => one.operation);
+    assert.ok(after.includes('mail_changes') && after.includes('mail_list'), `read again from Gmail at once: ${after.join(' ')}`);
+    await page.until(() => status(page).startsWith('Up to date with Gmail'), 'read');
+    await page.idle();
+    // Gmail did archive it: what is true is shown, and it was not put back.
+    assert.equal(picks(page).includes(first), false);
+    assert.equal(kept(idb, 'place').find((record) => record.key === 'primary')!.data.order.includes(first), false);
+  });
+});
+
+test('a change the install did not answer, even sent again with its request ID, is said as not known, and Gmail is read again', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page }) => {
+    await ready(page);
+    const [first] = picks(page) as [string];
+    page.rewrite('mail_change', () => ({ result: 'unavailable', description: 'The install did not answer.' }), { times: 2 });
+    await pick(page, first);
+    await q(page, '[data-mail-change="archive"]').fire('click');
+    await page.until(() => notice(page) !== '', 'the line');
+    assert.equal(notice(page), 'Diligent could not tell whether Gmail made this change to 1 conversation; it is being read again from Gmail.');
+    const sent = changes(page);
+    assert.equal(sent.length, 2, 'sent once more');
+    assert.equal(sent[0]!.request_id, sent[1]!.request_id, 'with the same request ID');
+    const sentAt = page.requests.findIndex((one) => one.operation === 'mail_change');
+    // At once, not at the refresh every 30 seconds: by the time the page is quiet.
+    await page.idle();
+    const after = page.requests.slice(sentAt).map((one) => one.operation);
+    assert.ok(after.includes('mail_changes') && after.includes('mail_list'), `read again from Gmail at once: ${after.join(' ')}`);
+    await page.until(() => status(page).startsWith('Up to date with Gmail') && !picks(page).includes(first), 'what is true: Gmail did archive it');
+  });
+});
+
+test('after the return from Google to Mailboxes with the mailbox signed in as another address, Mail lets go of the first address at its next refresh', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page, idb }) => {
+    await ready(page);
+    const before = kept(idb, 'mark').find((record) => record.key === 'address')!.data;
+    // Signed in again, as another address, and sent back to Mailboxes.
+    const start = await it.person.call('account_connect_start', { account: it.account });
+    const address = 'robin.new@harbour-joinery.example';
+    // The browser's return, sent past the stand-in page, which stands in for this page's own requests only.
+    assert.equal(await returnPast(it.install.origin, pretendAllow(String(start.address), { as: PRETEND_ACCOUNTS.work, email: address })), '/#/accounts?returned=connected');
+    page.go('#/accounts?returned=connected');
+    await page.until(() => page.document.querySelectorAll('[data-accounts] li').length > 0, 'Mailboxes');
+    await page.idle();
+    const marker = kept(idb, 'mark').find((record) => record.key === 'address')!.data;
+    assert.notEqual(before, address);
+    assert.equal(marker, address, "this device's mark is the new address");
+    assert.equal(kept(idb, 'row').length, 0, "the first address's mail is off this device");
+    // Back to Mail, which listed the mailboxes before: its refresh finds the mark changed.
+    const lists = page.requests.filter((one) => one.operation === 'account_list').length;
+    page.go(hashOf(it.account, { place: 'primary' }));
+    await page.until(() => page.requests.filter((one) => one.operation === 'account_list').length > lists, 'the mailboxes listed again');
+    await page.until(() => status(page).startsWith('Up to date with Gmail'), 'drawn anew');
+  });
+});
+
+test('a mailbox found signed in only to read by a change says so in plain words, and offers no change after', async () => {
+  const it = await setUp(true);
+  await withMail(it, hashOf(it.home!, { place: 'primary' }), { wide: true }, async ({ page }) => {
+    // The list from before its sign-in narrowed: the screen believes it may change it.
+    page.rewrite('account_list', (answer) => ({ ...answer, accounts: answer.accounts.map((one: { id: string }) => ({ ...one, can_change: true })) }), { times: 5 });
+    await page.until(() => status(page).startsWith('Up to date with Gmail') && picks(page).length >= 1, 'the Home mailbox read');
+    await page.idle();
+    const [first] = picks(page) as [string];
+    await pick(page, first);
+    await q(page, '[data-mail-change="star"]').fire('click');
+    await page.until(() => notice(page) !== '', 'the line');
+    assert.equal(notice(page), 'Sign in to Google again to let Diligent change this mailbox.');
+    assert.equal(q(page, '[data-mail-read-only]').textContent, 'Sign in to Google again to let Diligent change this mailbox.');
+  });
+});
+
+test('a key held down is one press: its repeats pick and change nothing', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page }) => {
+    await ready(page);
+    const [first] = picks(page) as [string];
+    await page.document.fire('keydown', { key: 'j' });
+    await page.document.fire('keydown', { key: 'x' });
+    await page.document.fire('keydown', { key: 'x', repeat: true });
+    assert.ok(q(page, '[data-mail-actions]').textContent.includes('1 picked'), 'a repeat of x does not unpick');
+    await page.document.fire('keydown', { key: 's' });
+    await page.until(() => notice(page) === 'Starred 1 conversation.', 'starred');
+    // Still held when the answer came: the repeats send nothing.
+    for (const key of ['s', 's', '#', 'e', 'I', 'U', '!']) {
+      await page.document.fire('keydown', { key, repeat: true });
+    }
+    await page.idle();
+    assert.equal(changes(page).length, 1);
+    assert.equal(changes(page)[0]!.threads, first);
+  });
+});
+
+test('a place opened while a change is on its way is drawn again true when Gmail refuses it, with no row, pick or key target added', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page }) => {
+    await ready(page);
+    const [first] = picks(page) as [string];
+    const bold = () => page.document.querySelector(`.stub-row.mail-unread [data-mail-pick="${first}"]`) !== null;
+    assert.equal(bold(), false, 'read to begin with');
+    page.rewrite('mail_change', (answer) => ({ ...answer, result: 'changed', threads: [{ thread: first, outcome: 'not_done', reason: 'rate_limited' }] }));
+    const held = page.hold('mail_change');
+    await pick(page, first);
+    void q(page, '[data-mail-change="unread"]').fire('click');
+    await held.reached;
+    page.go(hashOf(it.account, { place: 'all' }));
+    await page.until(() => q(page, '[data-mail-place-title]').textContent === 'All Mail' && picks(page).includes(first) && bold(), 'All Mail, the conversation shown as changed');
+    const shown = picks(page);
+    held.release();
+    // Refused: All Mail shows it as it is in Gmail, its rows and picks its own.
+    await page.until(() => !bold(), 'drawn again true');
+    await page.idle();
+    assert.deepEqual(picks(page), shown);
+    assert.ok(q(page, '[data-mail-actions]').textContent.includes('Pick all on this page'), 'nothing picked');
+    assert.equal(notice(page), '', 'no line for a view gone');
   });
 });

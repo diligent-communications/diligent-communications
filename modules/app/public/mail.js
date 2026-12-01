@@ -995,8 +995,9 @@ const DONE_WORDS = {
 const conversations = (count) => `${count} conversation${count === 1 ? '' : 's'}`;
 
 // The one plain line that says what came of a change: how many were done,
-// how many Gmail did not change and are back as they were, and how many are
-// no longer in Gmail and are gone from the list.
+// how many Gmail did not change and are back as they were, how many are no
+// longer in Gmail and are gone from the list, and how many Diligent could not
+// tell, which are read again.
 export function changeLine(change, counts) {
   const [done, todo] = DONE_WORDS[change];
   const parts = [];
@@ -1008,6 +1009,9 @@ export function changeLine(change, counts) {
   }
   if (counts.gone > 0) {
     parts.push(`${counts.gone === 1 ? '1 conversation is' : `${counts.gone} conversations are`} no longer in Gmail, so ${counts.gone === 1 ? 'it has' : 'they have'} gone from the list.`);
+  }
+  if ((counts.unknown ?? 0) > 0) {
+    parts.push(`Diligent could not tell whether Gmail made this change to ${conversations(counts.unknown)}; ${counts.unknown === 1 ? 'it is' : 'they are'} being read again from Gmail.`);
   }
   return parts.join(' ');
 }

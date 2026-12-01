@@ -16,7 +16,7 @@ type Organising = {
   mailActions(place: string, rows: Row[]): { change: string; name: string; key: string }[];
   labelChoices(labels: unknown, rows: Row[]): { id: string; name: string; on: boolean }[];
   changeTurns(threads: string[]): string[][];
-  changeLine(change: string, counts: { done: number; not_done: number; gone: number }): string;
+  changeLine(change: string, counts: { done: number; not_done: number; gone: number; unknown?: number }): string;
   oppositeChange(change: string): string;
   rowsItChanged(before: Row[], change: string, label?: string | null): Row[];
   orderPutBack(current: string[], before: string[], back: string[]): string[];
@@ -109,6 +109,7 @@ test('one plain line says what came of a change', () => {
   assert.equal(mail.changeLine('star', { done: 1, not_done: 0, gone: 0 }), 'Starred 1 conversation.');
   assert.equal(mail.changeLine('trash', { done: 0, not_done: 3, gone: 0 }), 'Gmail did not move to Trash 3 conversations; they are back as they were.');
   assert.equal(mail.changeLine('read', { done: 1, not_done: 1, gone: 2 }), 'Marked read 1 conversation. Gmail did not mark read 1 conversation; it is back as it was. 2 conversations are no longer in Gmail, so they have gone from the list.');
+  assert.equal(mail.changeLine('archive', { done: 1, not_done: 0, gone: 0, unknown: 2 }), 'Archived 1 conversation. Diligent could not tell whether Gmail made this change to 2 conversations; they are being read again from Gmail.');
   for (const change of ['archive', 'inbox', 'read', 'unread', 'star', 'unstar', 'label_add', 'label_remove', 'trash', 'untrash', 'spam', 'not_spam']) {
     assert.ok(mail.changeLine(change, { done: 1, not_done: 1, gone: 0 }).length > 0, change);
   }
