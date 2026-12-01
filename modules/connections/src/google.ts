@@ -878,35 +878,48 @@ function splitAtBlankLine(text: string): [string, string] | null {
 // the requests in the batched request, in the same order", and that a part
 // whose request had a Content-ID has "a matching Content-ID header, with the
 // original value preceded by the string response-". Each request carries one,
-// and an answer is matched to its request by it alone. A part that names no
-// request is passed over: its request has no answer. A request named by more
-// than one part, or by a part that is not `application/http` or cannot be
-// read, is UNCLEAR, whatever any other part naming it says: no part of an
-// ambiguous answer is taken for it.
+// and an answer is matched to its request by it alone. Which requests each
+// part names is found first, from the raw part, before anything else of it is
+// read: every Content-ID that can be read in its head, which is all of it up
+// to its first blank line, or all of it when it has none. A request is clear
+// only when exactly one part names it, that part names no other, and it then
+// reads whole: `application/http`, a blank line after its own headers, and a
+// status line. Every other request a part names is UNCLEAR, whatever any part
+// says: no part of an ambiguous answer is taken for it. A part that names no
+// request changes nothing for the others, and a request no part names has no
+// answer.
 export function answersInBundle(text: string, boundary: string, parts: number): Map<number, Inner | typeof UNCLEAR> {
-  const found = new Map<number, Inner | typeof UNCLEAR>();
-  const pieces = text.split(`--${boundary}`);
-  for (const piece of pieces.slice(1)) {
+  const raw: { piece: string; named: number[] }[] = [];
+  const count = new Map<number, number>();
+  for (const piece of text.split(`--${boundary}`).slice(1)) {
     if (piece.startsWith('--')) {
       break;
     }
-    const outer = splitAtBlankLine(piece.replace(/^\r?\n/, ''));
-    if (outer === null) {
-      continue;
+    const part = piece.replace(/^\r?\n/, '');
+    const blank = /\r?\n\r?\n/.exec(part);
+    const head = blank === null ? part : part.slice(0, blank.index);
+    const named = [...new Set(Array.from(head.matchAll(/^content-id:[ \t]*<response-p([0-9]{1,3})>[ \t]*$/gim), (match) => Number(match[1])).filter((index) => index < parts))];
+    for (const index of named) {
+      count.set(index, (count.get(index) ?? 0) + 1);
     }
-    const id = /^content-id:[ \t]*<response-p([0-9]{1,3})>[ \t]*$/im.exec(outer[0]);
-    const index = id === null ? -1 : Number(id[1]);
-    if (index < 0 || index >= parts) {
-      continue;
-    }
-    if (found.has(index) || !/^content-type:[ \t]*application\/http[ \t]*(?:;[^\r\n]*)?$/im.test(outer[0])) {
+    raw.push({ piece: part, named });
+  }
+  const found = new Map<number, Inner | typeof UNCLEAR>();
+  for (const { piece, named } of raw) {
+    for (const index of named) {
       found.set(index, UNCLEAR);
+    }
+    if (named.length !== 1 || count.get(named[0]!) !== 1) {
+      continue;
+    }
+    const index = named[0]!;
+    const outer = splitAtBlankLine(piece);
+    if (outer === null || !/^content-type:[ \t]*application\/http[ \t]*(?:;[^\r\n]*)?$/im.test(outer[0])) {
       continue;
     }
     const inner = splitAtBlankLine(outer[1]);
     const status = inner === null ? null : /^HTTP\/[0-9.]{1,3} ([0-9]{3})\b/.exec(inner[0]);
     if (inner === null || status === null) {
-      found.set(index, UNCLEAR);
       continue;
     }
     const wait = /^retry-after:[ \t]*(.{1,100}?)[ \t]*$/im.exec(inner[0]);

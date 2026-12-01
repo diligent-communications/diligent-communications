@@ -160,15 +160,25 @@ test('boundaries and parts not of their form are not read', () => {
     part('p2', good, 'Content-Type: text/plain\r\n'),
     // p3: one good part: read.
     part('p3', good),
-    // p5: a request beyond those sent: passed over.
-    part('p5', good),
+    // p4: a part whose head never ends, then a good one: unclear.
+    `--b\r\nContent-Type: application/http\r\nContent-ID: <response-p4>\r\nHTTP/1.1 200 OK\r\n`,
+    part('p4', good),
+    // p5 and p6: one part naming both: unclear, both.
+    `--b\r\nContent-Type: application/http\r\nContent-ID: <response-p5>\r\nContent-ID: <response-p6>\r\n\r\n${good}\r\n`,
+    // A part that names no request: nothing for the others.
+    `--b\r\nContent-Type: application/http\r\n\r\n${good}\r\n`,
+    // p9: a request beyond those sent: passed over.
+    part('p9', good),
     '--b--',
   ].join('');
-  assert.deepEqual([...answersInBundle(broken, 'b', 4).entries()].sort(([a], [b]) => a - b), [
+  assert.deepEqual([...answersInBundle(broken, 'b', 7).entries()].sort(([a], [b]) => a - b), [
     [0, UNCLEAR],
     [1, UNCLEAR],
     [2, UNCLEAR],
     [3, { status: 200, retry_after: null, body: '{}' }],
+    [4, UNCLEAR],
+    [5, UNCLEAR],
+    [6, UNCLEAR],
   ]);
 });
 

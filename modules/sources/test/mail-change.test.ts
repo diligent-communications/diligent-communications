@@ -337,7 +337,7 @@ test('after the changes, no word of a pretend mail is in the database, and each 
 });
 
 test('an answer inside a bundle that is not clear is never done: a Content-ID named twice, a part that cannot be read, or one not an HTTP answer; its clear siblings keep their own', async () => {
-  const { account, box, threads } = await mailbox(5);
+  const { account, box, threads } = await mailbox(6);
   const ok = (thread: string) => `HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ id: thread, historyId: '9000' })}`;
   const part = (id: string, inner: string, type = 'Content-Type: application/http\r\n') => `--x9\r\n${type}Content-ID: <response-${id}>\r\n\r\n${inner}\r\n`;
   const answer = [
@@ -351,6 +351,10 @@ test('an answer inside a bundle that is not clear is never done: a Content-ID na
     part('p2', ok('c0003')),
     // c0004: a part that says done, but not as an HTTP answer.
     part('p3', ok('c0004'), 'Content-Type: text/plain\r\n'),
+    // c0006: a part whose head runs into its body with no blank line, then
+    // a good part that says done.
+    `--x9\r\nContent-Type: application/http\r\nContent-ID: <response-p5>\r\nHTTP/1.1 200 OK\r\n${JSON.stringify({ id: 'c0006', historyId: '9000' })}\r\n`,
+    part('p5', ok('c0006')),
     // c0005: one clear part, done.
     part('p4', ok('c0005')),
     '--x9--\r\n',
@@ -365,6 +369,7 @@ test('an answer inside a bundle that is not clear is never done: a Content-ID na
       { thread: 'c0003', outcome: 'not_done', reason: 'unclear' },
       { thread: 'c0004', outcome: 'not_done', reason: 'unclear' },
       { thread: 'c0005', outcome: 'done' },
+      { thread: 'c0006', outcome: 'not_done', reason: 'unclear' },
     ]);
   } finally {
     it.gmailBehaves(() => 'answer');
