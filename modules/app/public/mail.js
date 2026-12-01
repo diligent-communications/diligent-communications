@@ -140,21 +140,60 @@ function recordId(kind, account, key) {
   return `${kind}\u0000${account}\u0000${key}`;
 }
 
+// The store's own records, apart from mail: the sign-in it belongs to, and the
+// mark a wipe leaves before it deletes the store, so a delete that did not
+// happen still leaves nothing that is read again.
+const OWNER = recordId('meta', '', 'owner');
+const CONDEMNED = recordId('meta', '', 'condemned');
+// The mailboxes disconnected: nothing of them is written while they are.
+const BARRED = recordId('meta', '', 'barred');
+
+// What a store says when it is no longer this page's to use: it belongs to
+// another sign-in, or it was deleted. The cache then keeps and shows nothing.
+export const STORE_LOST = 'store_lost';
+
+function lost() {
+  const error = new Error('This store is no longer this sign-in\'s.');
+  error.code = STORE_LOST;
+  return error;
+}
+
 // A store kept in memory only: for a browser that keeps nothing, and for tests.
 export function memoryBackend() {
   const records = new Map();
+  const barred = new Set();
   return {
     kind: 'memory',
+    async claim() {
+      return true;
+    },
     async get(id) {
       return records.get(id) ?? null;
     },
     async put(record) {
-      records.set(record.id, record);
+      if (!barred.has(record.account)) {
+        records.set(record.id, record);
+      }
     },
     async putAll(list) {
       for (const record of list) {
-        records.set(record.id, record);
+        if (!barred.has(record.account)) {
+          records.set(record.id, record);
+        }
       }
+    },
+    async removeAccount(account, bar) {
+      for (const [id, record] of records) {
+        if (record.account === account) {
+          records.delete(id);
+        }
+      }
+      if (bar) {
+        barred.add(account);
+      }
+    },
+    async unbar(account) {
+      barred.delete(account);
     },
     async getMany(ids) {
       return ids.map((id) => records.get(id) ?? null);
@@ -165,25 +204,36 @@ export function memoryBackend() {
       }
     },
     async all() {
-      return [...records.values()];
+      return [...records.values()].filter((record) => record.kind !== 'meta');
     },
     async wipe() {
       records.clear();
+      return true;
     },
   };
 }
 
 // The browser's own IndexedDB, one database named MAIL_DB with one store of
-// records. Each call opens it, does its one thing, and closes it, so another
-// tab's wipe is never held up by this one. Null when the browser has none.
-export function indexedBackend(idb) {
+// records, belonging to one sign-in, `signin`. Each call opens it, does its
+// one thing, and closes it, so another tab's wipe is never held up by this
+// one. Only `claim` may make the database: any other call that finds none
+// makes none, so a store deleted is never made again by a read or a write
+// still on its way. Every read and write first checks, in its own
+// transaction, that the store belongs to `signin`, and does nothing when it
+// does not. Null when the browser has none.
+export function indexedBackend(idb, signin = null) {
   if (idb === undefined || idb === null || typeof idb.open !== 'function') {
     return null;
   }
-  const open = () =>
+  const open = (make) =>
     new Promise((resolve, reject) => {
       const request = idb.open(MAIL_DB, 1);
       request.onupgradeneeded = () => {
+        if (!make) {
+          // No database: none is made.
+          request.transaction.abort();
+          return;
+        }
         request.result.createObjectStore('records', { keyPath: 'id' });
       };
       request.onsuccess = () => {
@@ -192,39 +242,117 @@ export function indexedBackend(idb) {
         db.onversionchange = () => db.close();
         resolve(db);
       };
-      request.onerror = () => reject(request.error);
+      request.onerror = () => reject(make ? request.error : lost());
       request.onblocked = () => reject(new Error('blocked'));
     });
-  const run = async (mode, work) => {
-    const db = await open();
+  // One transaction: the owner checked first, then the work, or nothing.
+  const run = async (mode, work, { make = false, owned = true } = {}) => {
+    const db = await open(make);
     try {
       return await new Promise((resolve, reject) => {
         const tx = db.transaction('records', mode);
         const store = tx.objectStore('records');
         let result;
-        work(store, (value) => {
+        let refused = null;
+        const done = (value) => {
           result = value;
-        });
+        };
+        if (owned) {
+          const check = store.get(OWNER);
+          const bar = store.get(BARRED);
+          bar.onsuccess = () => {
+            if (check.result?.data !== signin || signin === null) {
+              refused = lost();
+              tx.abort();
+              return;
+            }
+            work(store, done, new Set(bar.result?.data ?? []));
+          };
+        } else {
+          work(store, done, new Set());
+        }
         tx.oncomplete = () => resolve(result);
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error);
+        tx.onerror = () => reject(refused ?? tx.error);
+        tx.onabort = () => reject(refused ?? tx.error);
       });
     } finally {
       db.close();
     }
   };
-  return {
+  const backend = {
     kind: 'indexeddb',
+    // Makes this sign-in's store: a store of another sign-in, one a wipe
+    // marked, or one from before stores had owners is deleted first. False
+    // when that delete did not happen: nothing of it is read.
+    async claim() {
+      let found = null;
+      try {
+        found = await run(
+          'readonly',
+          (store, done) => {
+            const owner = store.get(OWNER);
+            const condemned = store.get(CONDEMNED);
+            condemned.onsuccess = () => done({ owner: owner.result?.data ?? null, condemned: condemned.result !== undefined });
+          },
+          { owned: false },
+        );
+      } catch (error) {
+        if (error?.code !== STORE_LOST) {
+          throw error;
+        }
+      }
+      if (found !== null && found.owner === signin && !found.condemned) {
+        return true;
+      }
+      if (found !== null && !(await backend.wipe())) {
+        return false;
+      }
+      await run('readwrite', (store) => store.put({ id: OWNER, kind: 'meta', account: '', key: 'owner', read_at: Infinity, used_at: 0, size: 0, data: signin }), { make: true, owned: false });
+      return true;
+    },
     get: (id) =>
       run('readonly', (store, done) => {
         const request = store.get(id);
         request.onsuccess = () => done(request.result ?? null);
       }),
-    put: (record) => run('readwrite', (store) => store.put(record)),
-    putAll: (list) =>
-      run('readwrite', (store) => {
-        for (const record of list) {
+    // A disconnected mailbox's record is not written: checked in the
+    // write's own transaction, so a write still on its way when the mailbox
+    // was disconnected writes nothing after its records were taken away.
+    put: (record) =>
+      run('readwrite', (store, done, barred) => {
+        if (!barred.has(record.account)) {
           store.put(record);
+        }
+      }),
+    putAll: (list) =>
+      run('readwrite', (store, done, barred) => {
+        for (const record of list) {
+          if (!barred.has(record.account)) {
+            store.put(record);
+          }
+        }
+      }),
+    // Every record of one mailbox, taken away in one transaction; with `bar`,
+    // the mailbox is barred in the same one, so no write after it lands.
+    removeAccount: (account, bar) =>
+      run('readwrite', (store, done, barred) => {
+        const request = store.getAll();
+        request.onsuccess = () => {
+          for (const record of request.result ?? []) {
+            if (record.account === account) {
+              store.delete(record.id);
+            }
+          }
+          if (bar) {
+            store.put({ id: BARRED, kind: 'meta', account: '', key: 'barred', read_at: Infinity, used_at: 0, size: 0, data: [...new Set([...barred, account])] });
+          }
+        };
+      }),
+    // A mailbox connected again may be written again.
+    unbar: (account) =>
+      run('readwrite', (store, done, barred) => {
+        if (barred.has(account)) {
+          store.put({ id: BARRED, kind: 'meta', account: '', key: 'barred', read_at: Infinity, used_at: 0, size: 0, data: [...barred].filter((one) => one !== account) });
         }
       }),
     getMany: (ids) =>
@@ -238,7 +366,7 @@ export function indexedBackend(idb) {
         });
         done(found);
       }),
-    // Nothing to take away opens nothing, so a store just deleted is not made again.
+    // Nothing to take away opens nothing.
     remove: (ids) =>
       ids.length === 0
         ? Promise.resolve()
@@ -250,51 +378,85 @@ export function indexedBackend(idb) {
     all: () =>
       run('readonly', (store, done) => {
         const request = store.getAll();
-        request.onsuccess = () => done(request.result ?? []);
+        request.onsuccess = () => done((request.result ?? []).filter((record) => record.kind !== 'meta'));
       }),
-    wipe: () =>
-      new Promise((resolve) => {
+    // Deletes the store, after marking it, so that if the delete fails or
+    // is blocked by another tab, the store is still never read again and is
+    // deleted at its next claim. True only when it was deleted.
+    async wipe() {
+      try {
+        await run('readwrite', (store) => store.put({ id: CONDEMNED, kind: 'meta', account: '', key: 'condemned', read_at: Infinity, used_at: 0, size: 0, data: true }), { owned: false });
+      } catch {
+        // No store, or one that cannot be opened: the delete below says which.
+      }
+      return new Promise((resolve) => {
         const request = idb.deleteDatabase(MAIL_DB);
-        request.onsuccess = () => resolve();
-        request.onerror = () => resolve();
-        request.onblocked = () => resolve();
-      }),
+        request.onsuccess = () => resolve(true);
+        request.onerror = () => resolve(false);
+        request.onblocked = () => resolve(false);
+      });
+    },
   };
+  return backend;
 }
 
-// This device's store: the browser's IndexedDB, or memory alone when it has
-// none. The one place the screen names IndexedDB.
-export function deviceBackend(win) {
-  return indexedBackend(win?.indexedDB) ?? memoryBackend();
+// This device's store for one sign-in: the browser's IndexedDB, or memory
+// alone when it has none. The one place the screen names IndexedDB.
+export function deviceBackend(win, signin) {
+  return indexedBackend(win?.indexedDB, signin) ?? memoryBackend();
 }
 
 // Deletes what this device keeps of mail, store and all, when no cache of
-// this page holds it: a store an earlier page kept.
+// this page holds it: a store an earlier page kept. True when it was
+// deleted, or there was none to delete.
 export async function wipeDevice(win) {
-  await indexedBackend(win?.indexedDB)?.wipe();
+  const backend = indexedBackend(win?.indexedDB);
+  return backend === null ? true : backend.wipe();
+}
+
+// When a record, or a part of one, was read from Gmail, and whether that is
+// longer ago than MAIL_KEEP_MS.
+export function tooOld(read_at, now) {
+  return typeof read_at !== 'number' || now - read_at > MAIL_KEEP_MS;
 }
 
 // The cache over a store. Every read first takes away what has been kept
-// longer than MAIL_KEEP_MS, so nothing older is ever shown. A store that
+// longer than MAIL_KEEP_MS, so nothing older is ever used. A store that
 // fails is taken as one that keeps nothing: the Mail tab then reads each
-// place from Gmail when it is shown, and says so.
-export function mailCache(backend, now = () => Date.now()) {
+// place from Gmail when it is shown, and says so. A store that is no longer
+// this sign-in's, or was deleted, keeps nothing more, and `onLost` is told,
+// once.
+export function mailCache(backend, now = () => Date.now(), onLost = () => {}) {
   let working = backend !== null;
+  let told = false;
   const guard = async (work, fallback) => {
     if (!working) {
       return fallback;
     }
     try {
       return await work();
-    } catch {
+    } catch (error) {
       working = false;
+      if (error?.code === STORE_LOST && !told) {
+        told = true;
+        onLost();
+      }
       return fallback;
     }
   };
-  const old = (record) => now() - record.read_at > MAIL_KEEP_MS;
+  const old = (record) => tooOld(record.read_at, now());
   const cache = {
     get keeps() {
       return working;
+    },
+    // Makes the store this sign-in's, deleting any other first. False, and
+    // the cache keeps nothing, when that could not be done.
+    async claim() {
+      const claimed = await guard(() => backend.claim(), false);
+      if (!claimed) {
+        working = false;
+      }
+      return claimed;
     },
     // The data of one record and when it was read from Gmail, or null when
     // there is none or it is too old, which is then taken away.
@@ -365,8 +527,16 @@ export function mailCache(backend, now = () => Date.now()) {
         await backend.remove([recordId(kind, account, key)]);
       }, undefined);
     },
-    // Takes away every record kept longer than MAIL_KEEP_MS. Run when the page
-    // starts, every 15 minutes while it is open, and before every read.
+    // Takes away every record of one kind and mailbox: every conversation of
+    // a mailbox whose changes could not all be followed.
+    async removeKind(kind, account) {
+      return guard(async () => {
+        await backend.remove((await backend.all()).filter((record) => record.kind === kind && record.account === account).map((record) => record.id));
+      }, undefined);
+    },
+    // Takes away every record kept longer than MAIL_KEEP_MS. Run when a
+    // signed-in screen starts, every 15 minutes while it is open, and before
+    // every read.
     async expire() {
       return guard(async () => {
         const gone = (await backend.all()).filter(old).map((record) => record.id);
@@ -390,22 +560,36 @@ export function mailCache(backend, now = () => Date.now()) {
         await backend.remove(gone);
       }
     },
-    // Every record of one mailbox, for a mailbox disconnected or signed in as
-    // another address.
-    async wipeAccount(account) {
+    // Every record of one mailbox: for a mailbox signed in as another
+    // address, and, with `bar`, for one disconnected, which is then written
+    // no more until `unbar`.
+    async wipeAccount(account, bar = false) {
       return guard(async () => {
-        await backend.remove((await backend.all()).filter((record) => record.account === account).map((record) => record.id));
+        await backend.removeAccount(account, bar);
       }, undefined);
+    },
+    // A mailbox connected again.
+    async unbar(account) {
+      return guard(async () => {
+        await backend.unbar(account);
+      }, undefined);
+    },
+    // Keeps and reads nothing more, and leaves the store as it is: for a
+    // store another tab deleted, or that another sign-in now owns.
+    drop() {
+      working = false;
     },
     // Everything, the store itself included: at sign-out, and when the
     // install answers that no one is signed in. A cache wiped keeps nothing
     // more, so a read still on its way then writes nothing after the wipe.
+    // True only when the store was deleted; a delete that failed or was
+    // blocked leaves it marked, so it is deleted at its next claim.
     async wipe() {
       working = false;
       try {
-        await backend?.wipe();
+        return (await backend?.wipe()) !== false;
       } catch {
-        // Nothing more can be done: the next read finds nothing it can use.
+        return false;
       }
     },
     // The pairs `mail_list` is told this device holds, for a page whose
@@ -424,6 +608,131 @@ export function mailCache(backend, now = () => Date.now()) {
     },
   };
   return cache;
+}
+
+// ---------------------------------------------------------------------------
+// A conversation's parts, each with when it was read from Gmail.
+
+// A conversation as `thread_get` gave it now: each message carries when it
+// was read, now.
+export function stampThread(read, at) {
+  return { ...read, read_at: at, messages: read.messages.map((message) => ({ ...message, read_at: at })) };
+}
+
+// A conversation read again for one message, `message`, joined with what was
+// shown: the conversation and its messages as Gmail gave them now, except
+// that a message read whole before, and not read whole now, keeps its body
+// and when that was read. Reading one message never makes another younger.
+export function joinThread(shown, read, at) {
+  const now = stampThread(read, at);
+  const before = new Map((shown?.messages ?? []).map((one) => [one.id, one]));
+  return {
+    ...now,
+    messages: now.messages.map((one) => {
+      const old = before.get(one.id);
+      return one.read !== 'read' && old?.read === 'read' ? old : one;
+    }),
+  };
+}
+
+// When a conversation was read, for keeping it: its oldest part. A record
+// is taken away when that part is a day old, so no part is used longer.
+export function threadReadAt(thread) {
+  const times = [thread.read_at, ...(thread.messages ?? []).map((one) => one.read_at)].filter((one) => typeof one === 'number');
+  return times.length === 0 ? 0 : Math.min(...times);
+}
+
+// ---------------------------------------------------------------------------
+// What changed in a mailbox.
+
+// How many calls of `mail_changes`, each of up to three pages of Gmail's
+// history, one look at what changed may make before it gives up.
+export const MAIL_CHANGE_CALLS = 5;
+
+// Follows what changed in a mailbox since the change number this device
+// keeps, page after page, and moves the number on only past what it read.
+// `read` asks `mail_changes` and gives its answer, or null when the view it
+// was asked for has gone; `holds` says whether that view still stands, and
+// nothing is written once it does not. The answer is the mark the places are
+// compared with, and the conversations that changed, or `all` when every
+// conversation kept must be read again; null when nothing could be said.
+// - The changes read to their end: the conversations named are dropped from
+//   this device, and the number moves to Gmail's number now.
+// - More changes than MAIL_CHANGE_CALLS calls read: every conversation of
+//   the mailbox is dropped from this device, since a change not read could
+//   have altered any of them, and only then does the number move; every
+//   place is read again.
+// - A number Gmail no longer keeps (`too_old`): the same, from Gmail's
+//   number now.
+export async function followChanges(cache, account, read, holds = () => true, calls = MAIL_CHANGE_CALLS) {
+  const kept = await cache.get('mark', account, 'mark');
+  const since = kept?.data.history_id ?? null;
+  if (since === null) {
+    const start = await read({ account });
+    if (start === null || start.result !== 'start' || !holds()) {
+      return null;
+    }
+    await cache.put('mark', account, 'mark', { history_id: start.history_id });
+    return { mark: start.history_id, changed: new Set() };
+  }
+  const changed = new Set();
+  let unplaced = false;
+  let history = since;
+  let page = null;
+  for (let call = 0; call < calls; call += 1) {
+    const asked = await read(page === null ? { account, since } : { account, since, page });
+    if (asked === null) {
+      return null;
+    }
+    if (asked.result === 'too_old') {
+      return startAgain(cache, account, read, holds);
+    }
+    if (asked.result !== 'changes') {
+      return null;
+    }
+    asked.threads.forEach((thread) => changed.add(thread));
+    unplaced ||= asked.unplaced;
+    history = asked.history_id;
+    page = asked.next;
+    if (page === null) {
+      break;
+    }
+  }
+  if (!holds()) {
+    return null;
+  }
+  if (page !== null) {
+    // Not read to the end: nothing kept of the mailbox's conversations can be trusted.
+    await cache.removeKind('thread', account);
+    if (!holds()) {
+      return null;
+    }
+    await cache.put('mark', account, 'mark', { history_id: history });
+    return { mark: `${history}!`, changed: 'all' };
+  }
+  for (const thread of changed) {
+    await cache.remove('thread', account, thread);
+  }
+  if (!holds()) {
+    return null;
+  }
+  // Finding nothing does not make the number younger.
+  await cache.put('mark', account, 'mark', { history_id: history }, kept.read_at);
+  return { mark: unplaced ? `${history}?` : history, changed };
+}
+
+async function startAgain(cache, account, read, holds) {
+  if (!holds()) {
+    return null;
+  }
+  await cache.removeKind('thread', account);
+  await cache.remove('mark', account, 'mark');
+  const start = await read({ account });
+  if (start === null || start.result !== 'start' || !holds()) {
+    return null;
+  }
+  await cache.put('mark', account, 'mark', { history_id: start.history_id });
+  return { mark: `${start.history_id}!`, changed: 'all' };
 }
 
 // ---------------------------------------------------------------------------
@@ -522,17 +831,18 @@ export const FRAME_SANDBOX = 'allow-scripts allow-popups allow-popups-to-escape-
 
 // What the frame says back, read only from the frame this page made: that it
 // is ready, its height, and how many outside pictures and scripts its rules
-// held back. Anything else is not read.
+// held back, each with the one-time value the frame was made with. Anything
+// else is not read.
 export function frameReport(data) {
-  if (data === null || typeof data !== 'object' || data.from !== 'diligent-mail-frame') {
+  if (data === null || typeof data !== 'object' || data.from !== 'diligent-mail-frame' || typeof data.nonce !== 'string' || !/^[0-9a-f-]{36}$/.test(data.nonce)) {
     return null;
   }
   const whole = (value) => (Number.isInteger(value) && value >= 0 && value <= 1_000_000 ? value : 0);
   if (data.kind === 'ready') {
-    return { kind: 'ready' };
+    return { kind: 'ready', nonce: data.nonce };
   }
   if (data.kind === 'shown') {
-    return { kind: 'shown', height: Math.min(whole(data.height), 20_000), pictures: whole(data.pictures), blocked: whole(data.blocked) };
+    return { kind: 'shown', nonce: data.nonce, height: Math.min(whole(data.height), 20_000), pictures: whole(data.pictures), blocked: whole(data.blocked) };
   }
   return null;
 }

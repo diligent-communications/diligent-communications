@@ -140,6 +140,27 @@ test('a wrong password is refused, repeated wrong tries lock the password, and t
   }
 });
 
+test("whoami gives the person the ID of this device's sign-in, as activity lines name it: one for each sign-in, never the secret, and a new one after signing in again", async () => {
+  const { install, password, device } = await withPassword();
+  const second = screen(install);
+  assert.equal((await second.call('sign_in', { password })).result, 'signed_in');
+  const first = (await device.call('whoami')).signin as string;
+  const other = (await second.call('whoami')).signin as string;
+  assert.match(first, /^[A-Za-z0-9_-]{8,}$/);
+  assert.notEqual(first, other, 'one ID for each sign-in');
+  assert.equal((await device.call('whoami')).signin, first, 'the same ID while the sign-in lasts');
+  // Never the secret the cookie holds.
+  for (const cookie of [...device.cookies.values(), ...second.cookies.values()]) {
+    assert.equal(cookie.includes(first) || cookie.includes(other), false);
+  }
+  // The activity lines name it so.
+  assert.ok((await activity(second)).some((entry) => entry.on === `session:${other}`));
+  // Signing in again on the same device is a new sign-in with a new ID.
+  assert.equal((await device.call('sign_in', { password })).result, 'signed_in');
+  const again = (await device.call('whoami')).signin as string;
+  assert.notEqual(again, first);
+});
+
 test('sign_out ends the session on that device and on no other', async () => {
   const { install, password, device } = await withPassword();
   const second = screen(install);

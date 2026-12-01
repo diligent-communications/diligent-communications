@@ -246,7 +246,10 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
           },
         };
       }
-      return { answer: { result: 'you', description: 'The caller is the person, at the level you.', level: 'you' } };
+      // The ID of this device's sign-in, as its activity lines name it: never
+      // the secret, which only the cookie holds. The screen keeps the mail it
+      // holds on this device under it, so another sign-in never reads it.
+      return { answer: { result: 'you', description: 'The caller is the person, at the level you.', level: 'you', signin: caller.kind === 'you' ? caller.session : null } };
     },
 
     async agent_create({ input, now }) {

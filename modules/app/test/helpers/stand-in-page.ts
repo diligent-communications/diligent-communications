@@ -348,7 +348,14 @@ export type StandInPage = {
   // fails, saying what it waited for, and nothing is held any more. Several
   // operations may be held at once; a second hold of one operation replaces
   // the first.
-  hold(operation: string, within?: number): { reached: Promise<void>; release(): void };
+  // With `when`, only a call whose input it takes is held.
+  hold(operation: string, within?: number, when?: (input: Record<string, any>) => boolean): { reached: Promise<void>; release(): void };
+  // Changes the install's answer to the script's next call of `operation`,
+  // once, before the script reads it: an answer the test install cannot be
+  // made to give, such as a change Gmail reports or a conversation gone.
+  // With `when`, only a call whose input it takes; with `times`, that many
+  // calls, until `stop`.
+  rewrite(operation: string, change: (answer: Record<string, any>) => Record<string, any>, options?: { when?: (input: Record<string, any>) => boolean; times?: number }): { stop(): void };
   // Hands the window's listeners of `type` this event, as the browser would,
   // and settles when each has returned.
   windowEvent(type: string, event: unknown): Promise<void>;
@@ -482,7 +489,9 @@ export async function openPage(options: {
   };
 
   // The holds still waiting for their call: one for each operation at most.
-  let waiting: { operation: string; arrive(): void; gate: Promise<void> }[] = [];
+  let waiting: { operation: string; when(input: Record<string, any>): boolean; arrive(): void; gate: Promise<void> }[] = [];
+  // Answers the test changes, one each, before the script reads them.
+  let rewrites: { operation: string; when(input: Record<string, any>): boolean; times: number; change(answer: Record<string, any>): Record<string, any> }[] = [];
   // A fetch of its own, listed in host's routes test: while the page is open,
   // the page's fetch stands in for the runtime's, so the runtime's is kept
   // here, and every request is sent with redirects not followed.
@@ -537,13 +546,28 @@ export async function openPage(options: {
       return response;
     }
     options.cookies?.(response.headers.getSetCookie());
-    const mine = waiting.find((one) => target.endsWith(`/${one.operation}`));
+    let answered = response;
+    let input: Record<string, any> = {};
+    try {
+      input = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+    } catch {
+      input = {};
+    }
+    const rewrite = rewrites.find((one) => target.endsWith(`/${one.operation}`) && one.when(input));
+    if (rewrite !== undefined) {
+      rewrite.times -= 1;
+      if (rewrite.times <= 0) {
+        rewrites = rewrites.filter((one) => one !== rewrite);
+      }
+      answered = new Response(JSON.stringify(rewrite.change(await response.json())), { status: response.status, headers: { 'content-type': 'application/json' } });
+    }
+    const mine = waiting.find((one) => target.endsWith(`/${one.operation}`) && one.when(input));
     if (mine !== undefined) {
       waiting = waiting.filter((one) => one !== mine);
       mine.arrive();
       await mine.gate;
     }
-    return response;
+    return answered;
   };
   // Every request the page started that has not yet been answered or
   // refused, with where it was going. Closing the page waits for these.
@@ -625,12 +649,21 @@ export async function openPage(options: {
       }
       await Promise.all(changed.map((one) => one.listener()));
     },
-    hold(operation, within = 60_000) {
+    rewrite(operation, change, { when = () => true, times = 1 } = {}) {
+      const mine = { operation, when, times, change };
+      rewrites.push(mine);
+      return {
+        stop() {
+          rewrites = rewrites.filter((one) => one !== mine);
+        },
+      };
+    },
+    hold(operation, within = 60_000, when = () => true) {
       let arrive!: () => void;
       let release!: () => void;
       const arrived = new Promise<void>((resolve) => (arrive = resolve));
       const gate = new Promise<void>((resolve) => (release = resolve));
-      const mine = { operation, arrive, gate };
+      const mine = { operation, when, arrive, gate };
       waiting = [...waiting.filter((one) => one.operation !== operation), mine];
       // The wait has a deadline. When it passes, the hold is taken away, so a
       // later call is not held by a wait that has already failed.

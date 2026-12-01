@@ -4,7 +4,7 @@
 // operation returns is ever written into the page as HTML: every word is set
 // as text.
 
-import { FRAME_PAGES, FRAME_SANDBOX, bodiesAhead, deviceBackend, frameReport, isPlaceKey, mailCache, mailCost, mailRowWords, mailWhen, pacer, placeInput, placeIsStale, placeList, placeName, warmOrder, wipeDevice } from './mail.js';
+import { FRAME_PAGES, FRAME_SANDBOX, MAIL_KEEP_MS, bodiesAhead, deviceBackend, followChanges, frameReport, isPlaceKey, joinThread, mailCache, mailCost, mailRowWords, mailWhen, pacer, placeInput, placeIsStale, placeList, placeName, stampThread, threadReadAt, tooOld, warmOrder, wipeDevice } from './mail.js';
 
 export const OPERATION_PATH = '/api/';
 
@@ -506,6 +506,9 @@ async function send(operation, input) {
     signInFirst();
   } else if (answer?.result === 'signed_out' || beginsSession(operation, input, answer)) {
     forgetSession();
+  } else if (answer !== NO_ANSWER) {
+    // The install answered this session as one signed in.
+    drawn.answered = drawn.session;
   }
   return answer;
 }
@@ -629,7 +632,7 @@ const view = { waiting: false, lanes: [], picked: [], walkAgent: null, agents: n
 // put on the screen only while its number is still the latest: an answer that
 // comes back after another row was selected, another view was opened, or the
 // person signed out, is let go.
-const drawn = { latest: 0, session: 0 };
+const drawn = { latest: 0, session: 0, answered: -1 };
 
 function latest(token) {
   return token === drawn.latest;
@@ -2791,6 +2794,10 @@ async function renderAccounts(params, token) {
                 if (endedAnswer(answer)) {
                   return;
                 }
+                // Its mail goes from this device, this page and every other tab at once.
+                if (answer.result === 'disconnected') {
+                  await mailDisconnected(account.id, true);
+                }
                 await rerender();
                 if (session === drawn.session) {
                   showAnswer(answer);
@@ -3249,22 +3256,35 @@ async function renderStart(path, params, token) {
 // device only, for a day at most (mail.js). Every word is set as text; a
 // mail's HTML is handed to the locked frame and to nothing else.
 
-// What the Mail tab holds between draws. `cache` is made at first use.
-// `rows` are the conversations this page has shown, by their ID; `order` and
-// `next` the page on screen. `opened` lists the conversations opened, newest
-// first. `pictures` holds the messages whose outside pictures the person
-// turned on, for as long as their conversation is shown. `busy` the messages
-// asked for whole, until answered. `warmed` the session the reading ahead
-// last ran in, `poll` and `expiry` the timers that ask what changed and take
-// away what is too old.
+// What the Mail tab holds between draws.
+// - `cache` is this sign-in's cache on this device, made once a session
+//   (`cacheFor`) when `whoami` has given the sign-in's ID.
+// - `rows` are the conversations this page has shown, by their ID, each with
+//   when it was read from Gmail; `order` and `next` the page on screen;
+//   `labels` and when they were read, `labelsAt`.
+// - `opened` lists the conversations opened, newest first. `pictures` holds
+//   the messages whose outside pictures the person turned on, while their
+//   conversation is shown; `busy` the messages asked for whole, until
+//   answered; `moreView` the view whose Show more is on its way.
+// - `view` counts the views of Mail: each drawing of an address is a new
+//   one, and so is leaving Mail. `cuts` counts, for each mailbox, the times
+//   it was disconnected or found signed in as another address. A request
+//   carries the view, the mailbox and its cut, the session and the cache it
+//   was asked for, and its answer touches nothing once any of them changed.
+// - `warmed` is the session the reading ahead ran in, `warmRun` its run;
+//   `poll`, `sweep` and `ends` the timers that ask what changed, take away
+//   what is too old, and take away what is on screen when it turns a day old.
 const mail = {
   cache: null,
+  cacheFor: -1,
+  claiming: null,
   pace: pacer(),
   accounts: [],
   account: null,
   place: 'primary',
   search: '',
   labels: null,
+  labelsAt: 0,
   rows: new Map(),
   order: [],
   next: null,
@@ -3274,10 +3294,17 @@ const mail = {
   opened: [],
   pictures: new Set(),
   busy: new Set(),
+  plain: new Set(),
+  moreView: -1,
   warmed: -1,
+  warmRun: 0,
   listedIn: -1,
+  view: 0,
+  cuts: new Map(),
   poll: 0,
-  expiry: 0,
+  sweep: 0,
+  sweepFor: -1,
+  ends: 0,
   frames: new Map(),
 };
 
@@ -3286,21 +3313,64 @@ const mail = {
 export const MAIL_POLL_MS = 30_000;
 export const MAIL_EXPIRE_MS = 15 * 60_000;
 
-// The cache this device keeps: the browser's IndexedDB, or memory alone when
-// it has none.
-function mailCacheNow() {
-  mail.cache ??= mailCache(deviceBackend(window));
-  return mail.cache;
+// A cache that keeps and reads nothing: before this sign-in's cache is made,
+// and after it is let go.
+const NO_CACHE = mailCache(null);
+
+// The other tabs of this browser, told when this one signs out or
+// disconnects a mailbox, so that they too let go of its mail.
+let mailChannel = null;
+
+function tellTabs(message) {
+  try {
+    mailChannel?.postMessage(message);
+  } catch {
+    // A tab that cannot be told learns at its next answer that no one is signed in.
+  }
 }
 
-// Signing out, and an answer that no one is signed in, take every mail off the
-// screen and off this device: the store itself is deleted. A store this page
-// never opened is deleted too, as one a page before it kept.
-function forgetMail() {
-  clearTimeout(mail.poll);
-  clearTimeout(mail.expiry);
-  void (mail.cache !== null ? mail.cache.wipe() : wipeDevice(window));
-  Object.assign(mail, { cache: null, pace: pacer(), accounts: [], account: null, place: 'primary', search: '', labels: null, rows: new Map(), order: [], next: null, matters: new Map(), thread: null, shown: null, opened: [], pictures: new Set(), busy: new Set(), warmed: -1, listedIn: -1, poll: 0, expiry: 0, frames: new Map() });
+// This sign-in's cache, made once a session: `whoami` gives the sign-in's
+// ID, and the store is claimed for it, a store of any other sign-in being
+// deleted first. NO_CACHE when the person is not signed in, or the session
+// ended meanwhile.
+async function ensureMailCache(session) {
+  if (mail.cache !== null && mail.cacheFor === session) {
+    return mail.cache;
+  }
+  if (mail.claiming?.session === session) {
+    return mail.claiming.promise;
+  }
+  const page = document;
+  const promise = (async () => {
+    const who = await call('whoami');
+    if (endedAnswer(who) || who.result !== 'you' || typeof who.signin !== 'string' || session !== drawn.session || !samePage(page)) {
+      return NO_CACHE;
+    }
+    const cache = mailCache(deviceBackend(window, who.signin), undefined, () => mailLost(cache));
+    await cache.claim();
+    if (!samePage(page)) {
+      return NO_CACHE;
+    }
+    if (session !== drawn.session) {
+      // Signed out while the store was being claimed: it goes too.
+      await cache.wipe();
+      return NO_CACHE;
+    }
+    mail.cache = cache;
+    mail.cacheFor = session;
+    return cache;
+  })();
+  mail.claiming = { session, promise };
+  return promise;
+}
+
+// The cache of the session on screen, or one that keeps nothing.
+function mailCacheNow() {
+  return mail.cache ?? NO_CACHE;
+}
+
+// The parts of the screen Mail draws, emptied.
+function clearMailScreen() {
   takeDownMailGrid();
   for (const selector of ['[data-mail-places]', '[data-mail-thread]', '[data-mail-fallback]', '[data-mail-box]']) {
     document.querySelector(selector).replaceChildren();
@@ -3310,12 +3380,142 @@ function forgetMail() {
     line.textContent = '';
     line.hidden = true;
   }
-  for (const selector of ['[data-mail-layout]', '[data-mail-reading]', '[data-mail-more]', '[data-mail-box-row]', '[data-mail-status]']) {
+  for (const selector of ['[data-mail-layout]', '[data-mail-reading]', '[data-mail-more]', '[data-mail-box-row]']) {
     document.querySelector(selector).hidden = true;
   }
   document.querySelector('[data-mail-place-title]').textContent = '';
   document.querySelector('[data-mail-status-text]').textContent = '';
   document.querySelector('[data-mail-words]').value = '';
+}
+
+// What this page holds of the mailbox on screen, let go.
+function resetMailbox() {
+  clearTimeout(mail.ends);
+  Object.assign(mail, { account: null, labels: null, labelsAt: 0, rows: new Map(), order: [], next: null, matters: new Map(), thread: null, shown: null, opened: [], pictures: new Set(), busy: new Set(), plain: new Set(), moreView: -1, ends: 0, frames: new Map() });
+}
+
+// The same, and the view on screen ended: nothing asked for it is drawn or kept after.
+function forgetMailbox() {
+  resetMailbox();
+  mail.view += 1;
+}
+
+// Signing out, and an answer that no one is signed in, take every mail off the
+// screen and off this device: the store itself is deleted, and the other tabs
+// are told to let go of it. A store this page never opened is deleted too, as
+// one a page before it kept. A delete that fails or is blocked leaves the
+// store marked, so it is never read and is deleted when next opened.
+function forgetMail() {
+  clearTimeout(mail.poll);
+  clearTimeout(mail.sweep);
+  const cache = mail.cache;
+  void (cache !== null ? cache.wipe() : wipeDevice(window));
+  tellTabs({ kind: 'signed-out' });
+  forgetMailbox();
+  Object.assign(mail, { cache: null, cacheFor: -1, claiming: null, pace: pacer(), accounts: [], place: 'primary', search: '', warmed: -1, listedIn: -1, cuts: new Map(), poll: 0, sweep: 0, sweepFor: -1 });
+  clearMailScreen();
+  document.querySelector('[data-mail-status]').hidden = true;
+}
+
+// This page's mail let go, its memory and its screen, and its cache too,
+// leaving the store as it is: when another tab signed out, or the store
+// turned out to be another sign-in's or gone. A Mail view shown is drawn
+// again, which asks who is signed in.
+function letGoOfMail() {
+  mail.cache?.drop();
+  forgetMailbox();
+  Object.assign(mail, { cache: null, cacheFor: -1, claiming: null, accounts: [], listedIn: -1 });
+  clearMailScreen();
+  if (!document.querySelector('[data-view="mail"]').hidden) {
+    void rerender();
+  }
+}
+
+// The store was found to be another sign-in's, or gone.
+function mailLost(cache) {
+  if (mail.cache === cache) {
+    letGoOfMail();
+  }
+}
+
+// What another tab said.
+function heardFromTabs(message) {
+  if (message?.kind === 'signed-out') {
+    letGoOfMail();
+  } else if (message?.kind === 'disconnected' && typeof message.account === 'string') {
+    void mailDisconnected(message.account, false);
+  }
+}
+
+// A mailbox disconnected, here or in another tab: its mail is taken off this
+// device, out of this page's memory and off the screen at once; the
+// mailboxes are listed again before Mail is next drawn; and nothing asked
+// for it before writes or draws anything.
+async function mailDisconnected(account, tell) {
+  mail.cuts.set(account, (mail.cuts.get(account) ?? 0) + 1);
+  mail.listedIn = -1;
+  mail.accounts = mail.accounts.filter((one) => one.id !== account);
+  if (mail.account === account) {
+    forgetMailbox();
+    clearMailScreen();
+  }
+  if (tell) {
+    tellTabs({ kind: 'disconnected', account });
+  }
+  const cache = mail.cache ?? (tell ? await ensureMailCache(drawn.session) : null);
+  await cache?.wipeAccount(account, true);
+}
+
+// The mailboxes as `account_list` gave them, checked: a disconnected one has
+// its mail taken off this device and is written no more; a connected one may
+// be written again; and one signed in again as another address keeps none of
+// the first's mail. The Mail view and the reading ahead both check so.
+async function checkMailboxes(accounts, cache) {
+  for (const account of accounts) {
+    if (account.state === 'disconnected') {
+      mail.cuts.set(account.id, (mail.cuts.get(account.id) ?? 0) + 1);
+      await cache.wipeAccount(account.id, true);
+      continue;
+    }
+    await cache.unbar(account.id);
+    const kept = await cache.get('mark', account.id, 'address');
+    if (kept !== null && kept.data !== account.address) {
+      mail.cuts.set(account.id, (mail.cuts.get(account.id) ?? 0) + 1);
+      await cache.wipeAccount(account.id);
+    }
+    await cache.put('mark', account.id, 'address', account.address);
+  }
+}
+
+// What a request for Mail carries: the session, the page, the view it was
+// asked for (or the run of the reading ahead), the mailbox and its cut, and
+// the cache. `holds` says whether all of them are still so.
+function mailFence(account = mail.account) {
+  return { session: drawn.session, page: document, view: mail.view, account, cut: mail.cuts.get(account) ?? 0, cache: mail.cache };
+}
+
+function warmFence(account, run) {
+  return { session: drawn.session, page: document, warm: run, account, cut: mail.cuts.get(account) ?? 0, cache: mail.cache };
+}
+
+function holds(fence) {
+  if (fence.session !== drawn.session || !samePage(fence.page) || fence.cache !== mail.cache) {
+    return false;
+  }
+  if ((mail.cuts.get(fence.account) ?? 0) !== fence.cut) {
+    return false;
+  }
+  return fence.warm !== undefined ? fence.warm === mail.warmRun : fence.view === mail.view && fence.account === mail.account;
+}
+
+function cacheOf(fence) {
+  return fence.cache ?? NO_CACHE;
+}
+
+// Leaving Mail ends its view: nothing asked for it is drawn or kept after.
+function mailLeft() {
+  mail.view += 1;
+  mail.pictures = new Set();
 }
 
 // The line of the Mail tab's status bar: how fresh what it shows is.
@@ -3333,20 +3533,20 @@ function samePage(page) {
   return typeof document !== 'undefined' && document === page;
 }
 
-// A read, paced so the device keeps under its share of the mailbox's quota
-// (mail.js). A wait Gmail asked for holds every read until it has passed.
-// Null when the session ended meanwhile, checked before anything else.
-async function mailRead(operation, input, session) {
-  const page = document;
+// A read for one view, paced so the device keeps under its share of the
+// mailbox's quota (mail.js). A wait Gmail asked for holds every read until it
+// has passed. Null when the view, the mailbox or the session is no longer the
+// one it was asked for, checked before anything else.
+async function mailRead(operation, input, fence) {
   const wait = mail.pace.waitFor(operation === 'mail_list' ? 1_010 : operation === 'thread_get' ? 340 : 50);
   if (wait > 0) {
     await new Promise((resolve) => setTimeout(resolve, wait));
-    if (session !== drawn.session || !samePage(page)) {
-      return null;
-    }
+  }
+  if (!holds(fence)) {
+    return null;
   }
   const answer = await call(operation, input);
-  if (endedAnswer(answer) || session !== drawn.session || !samePage(page)) {
+  if (endedAnswer(answer) || !holds(fence)) {
     return null;
   }
   mail.pace.spend(mailCost(operation, answer));
@@ -3358,82 +3558,85 @@ async function mailRead(operation, input, session) {
   return answer;
 }
 
-// The mailbox's change number, as this device last had it, or the one Gmail
-// gives now. What changed since makes every place this device holds stale,
-// and drops what it held of each conversation that changed. Null when Gmail
-// could not say.
-async function mailMark(account, session) {
-  const cache = mailCacheNow();
-  const kept = await cache.get('mark', account, 'mark');
-  const since = kept?.data.history_id ?? null;
-  const asked = await mailRead('mail_changes', since === null ? { account } : { account, since }, session);
-  if (asked === null) {
+// One row this page holds in memory, or null when it holds none or it was
+// read from Gmail a day ago, which is then let go.
+function memRow(thread) {
+  const held = mail.rows.get(thread);
+  if (held === undefined) {
     return null;
   }
-  if (asked.result === 'start' || asked.result === 'changes') {
-    for (const thread of asked.result === 'changes' ? asked.threads : []) {
-      await cache.remove('thread', account, thread);
-    }
-    // More changes than one call follows, or one that cannot be placed: the
-    // number is not moved on past them, so every place is read again.
-    const mark = asked.result === 'changes' && asked.next !== null ? `${asked.history_id}+` : asked.history_id;
-    await cache.put('mark', account, 'mark', { history_id: asked.history_id }, kept?.read_at);
-    return asked.result === 'changes' && asked.unplaced ? `${mark}?` : mark;
+  if (tooOld(held.read_at, Date.now())) {
+    mail.rows.delete(thread);
+    return null;
   }
-  if (asked.result === 'too_old') {
-    await cache.remove('mark', account, 'mark');
-    const start = await mailRead('mail_changes', { account }, session);
-    if (start?.result === 'start') {
-      await cache.put('mark', account, 'mark', { history_id: start.history_id });
-      return `${start.history_id}!`;
-    }
-  }
-  return null;
+  return held.row;
 }
 
 // Reads one place's first page from Gmail, telling it which conversations
 // this device holds at their change numbers, and keeps what came back. The
-// rows Gmail named the same keep when they were read. Null when it could not.
-async function listPlace(account, key, mark, session) {
-  const cache = mailCacheNow();
+// rows Gmail named the same keep when they were read. Null when it could not,
+// or the request's view went meanwhile.
+async function listPlace(fence, key, mark) {
+  const cache = cacheOf(fence);
+  const account = fence.account;
   const kept = await cache.get('place', account, key);
-  const known = await cache.known(account, kept?.data.order ?? [...mail.rows.keys()].slice(0, 50));
-  const asked = await mailRead('mail_list', { account, ...placeInput(key), ...(known === '' ? {} : { known }) }, session);
+  const known = await cache.known(account, kept?.data.order ?? (fence.warm === undefined ? [...mail.rows.keys()].slice(0, 50) : []));
+  const asked = await mailRead('mail_list', { account, ...placeInput(key), ...(known === '' ? {} : { known }) }, fence);
   if (asked === null || asked.result !== 'listed') {
     return asked;
   }
+  if (!holds(fence)) {
+    return null;
+  }
   await cache.putMany('row', account, asked.rows.map((row) => [row.thread, row]));
+  if (!holds(fence)) {
+    return null;
+  }
   await cache.put('place', account, key, { order: asked.order, next: asked.next, mark });
-  return asked;
+  return holds(fence) ? asked : null;
 }
 
-// The rows of a page, from this device: those it holds, in the page's order.
-async function placeRows(account, order) {
-  const held = await mailCacheNow().getMany('row', account, order.filter((thread) => !mail.rows.has(thread)));
+// The rows of a page, from this page's memory or this device, in the page's
+// order, none read from Gmail a day ago. They join this page's memory only
+// while the view they were asked for stands.
+async function placeRows(fence, order) {
+  const missing = order.filter((thread) => memRow(thread) === null);
+  const held = await cacheOf(fence).getMany('row', fence.account, missing);
+  const keep = holds(fence);
   const rows = [];
   for (const thread of order) {
-    const row = mail.rows.get(thread) ?? held.get(thread)?.data ?? null;
-    if (row !== null) {
-      mail.rows.set(thread, row);
-      rows.push(row);
+    const row = memRow(thread) ?? held.get(thread)?.data ?? null;
+    if (row === null) {
+      continue;
     }
+    if (keep && !mail.rows.has(thread)) {
+      mail.rows.set(thread, { row, read_at: held.get(thread).read_at });
+    }
+    rows.push(row);
   }
   return rows;
 }
 
 // The Mail view: the mailbox, its places, the page of the place on screen
 // from this device at once, then what Gmail says now; and a conversation when
-// one is open.
-async function renderMail(path, params, token) {
+// one is open. Each drawing is a view of its own.
+async function renderMail(path, params) {
   const session = drawn.session;
-  const cache = mailCacheNow();
-  void cache.expire();
+  const page = document;
+  mail.view += 1;
+  const viewNow = mail.view;
+  const here = () => session === drawn.session && mail.view === viewNow && samePage(page);
+  resetMore();
+  const cache = await ensureMailCache(session);
+  if (!here()) {
+    return;
+  }
   const state = document.querySelector('[data-mail-state]');
-  // The mailboxes are asked for once a session, so switching between places
-  // asks nothing before it draws.
+  // The mailboxes are asked for once a session, and again after one was
+  // disconnected, so switching between places asks nothing before it draws.
   if (mail.listedIn !== session) {
     const listed = await call('account_list');
-    if (!latest(token) || endedAnswer(listed)) {
+    if (endedAnswer(listed) || !here()) {
       return;
     }
     if (listed.result !== 'listed') {
@@ -3441,11 +3644,9 @@ async function renderMail(path, params, token) {
       document.querySelector('[data-mail-layout]').hidden = true;
       return;
     }
-    // A disconnected mailbox's mail is taken off this device.
-    for (const account of listed.accounts) {
-      if (account.state === 'disconnected') {
-        await cache.wipeAccount(account.id);
-      }
+    await checkMailboxes(listed.accounts, cache);
+    if (!here()) {
+      return;
     }
     mail.accounts = listed.accounts.filter((account) => account.state !== 'disconnected');
     mail.listedIn = session;
@@ -3457,18 +3658,11 @@ async function renderMail(path, params, token) {
     return;
   }
   const account = mail.accounts.find((one) => one.id === params.get('account')) ?? mail.accounts[0];
-  // The same mailbox signed in again as another address keeps none of the first's mail.
-  const kept = await cache.get('mark', account.id, 'address');
-  if (kept !== null && kept.data !== account.address) {
-    await cache.wipeAccount(account.id);
-  }
-  await cache.put('mark', account.id, 'address', account.address);
   if (mail.account !== account.id) {
-    mail.rows = new Map();
-    mail.matters = new Map();
-    mail.labels = null;
+    resetMailbox();
   }
   mail.account = account.id;
+  const fence = mailFence(account.id);
   const search = (params.get('search') ?? '').trim();
   const key = search === '' && isPlaceKey(params.get('place')) ? params.get('place') : 'primary';
   mail.place = search === '' ? key : '';
@@ -3483,9 +3677,15 @@ async function renderMail(path, params, token) {
     state.hidden = false;
   }
   // The places, from this device first.
-  mail.labels = (await cache.get('labels', account.id, 'labels'))?.data ?? mail.labels;
-  if (!latest(token)) {
+  const labels = await cache.get('labels', account.id, 'labels');
+  if (!holds(fence)) {
     return;
+  }
+  if (labels !== null) {
+    mail.labels = labels.data;
+    mail.labelsAt = labels.read_at;
+  } else if (mail.labels !== null && tooOld(mail.labelsAt, Date.now())) {
+    mail.labels = null;
   }
   drawPlaces();
   // The conversation's pane shows or goes before the rows are drawn, so the
@@ -3493,62 +3693,78 @@ async function renderMail(path, params, token) {
   document.querySelector('[data-mail-reading]').hidden = thread === null;
   // The page on screen, from this device at once.
   const place = mail.place === '' ? null : await cache.get('place', account.id, mail.place);
-  if (!latest(token)) {
+  if (!holds(fence)) {
     return;
   }
   if (place !== null) {
     mail.order = place.data.order;
     mail.next = place.data.next;
-    await drawMailRows(await placeRows(account.id, place.data.order), token);
+    await drawMailRows(await placeRows(fence, place.data.order), fence);
     mailStatus(`From this device, as Gmail had it at ${mailWhenRead(place.read_at)}. Checking Gmail…`);
   } else {
     mail.order = [];
     mail.next = null;
-    await drawMailRows(null, token);
+    await drawMailRows(null, fence);
     mailStatus('Reading from Gmail…');
   }
+  if (!holds(fence)) {
+    return;
+  }
   if (thread !== null) {
-    void openThread(account.id, thread, token);
+    void openThread(fence, thread);
   } else {
     mail.thread = null;
+    mail.shown = null;
     document.querySelector('[data-mail-thread]').replaceChildren();
   }
-  await refreshMail(token, session);
+  await refreshMail(fence);
   startMailTimers(session);
 }
 
 // Asks Gmail what changed and reads the page on screen again only when it
 // must: a search always, a place when anything changed since it was read
-// here, or it was read long enough ago. Then the matters, and the labels when
-// anything changed.
-async function refreshMail(token, session) {
-  const account = mail.account;
-  if (account === null) {
+// here, or it was read long enough ago. The open conversation is read again
+// when it changed, and closed when it is gone. Then the matters, and the
+// labels when anything changed. All of it for the view it was asked for.
+async function refreshMail(fence) {
+  if (fence.account === null || !holds(fence)) {
     return;
   }
-  const cache = mailCacheNow();
-  const mark = await mailMark(account, session);
-  if (session !== drawn.session || (token !== null && !latest(token))) {
+  const account = fence.account;
+  const cache = cacheOf(fence);
+  const marked = await followChanges(cache, account, (input) => mailRead('mail_changes', input, fence), () => holds(fence));
+  if (!holds(fence)) {
     return;
   }
-  if (mark === null) {
+  if (marked === null) {
     const place = mail.place === '' ? null : await cache.get('place', account, mail.place);
-    mailStatus(place === null ? 'Gmail could not be reached, and this device holds nothing of this place.' : `From this device, as Gmail had it at ${mailWhenRead(place.read_at)}. Gmail could not be reached.`);
+    if (holds(fence)) {
+      mailStatus(place === null ? 'Gmail could not be reached, and this device holds nothing of this place.' : `From this device, as Gmail had it at ${mailWhenRead(place.read_at)}. Gmail could not be reached.`);
+    }
     return;
+  }
+  if (mail.thread !== null && (marked.changed === 'all' || marked.changed.has(mail.thread))) {
+    void readThreadAgain(fence, mail.thread);
   }
   const place = mail.place === '' ? null : await cache.get('place', account, mail.place);
+  if (!holds(fence)) {
+    return;
+  }
   let asked = null;
   if (mail.place === '') {
-    asked = await mailRead('mail_list', { account, search: mail.search }, session);
-  } else if (placeIsStale(place, mark, Date.now())) {
-    asked = await listPlace(account, mail.place, mark, session);
+    asked = await mailRead('mail_list', { account, search: mail.search }, fence);
+  } else if (placeIsStale(place, marked.mark, Date.now())) {
+    asked = await listPlace(fence, mail.place, marked.mark);
   }
-  if (asked === null || session !== drawn.session || (token !== null && !latest(token))) {
-    if (asked === null && place !== null && session === drawn.session) {
+  if (!holds(fence)) {
+    return;
+  }
+  if (asked === null) {
+    if (place !== null) {
       mailStatus(`Up to date with Gmail. Read at ${mailWhenRead(place.read_at)}.`);
       // The matters are the Brief's, not Gmail's: asked each time, even for
       // a page this device holds.
-      await drawMatters(account, mail.order, token);
+      await drawMatters(fence, mail.order);
     }
     return;
   }
@@ -3556,111 +3772,212 @@ async function refreshMail(token, session) {
     mailStatus([`From this device.`, asked.description, ADVICE[asked.result]].filter(Boolean).join(' '));
     return;
   }
+  const at = Date.now();
   for (const row of asked.rows) {
-    mail.rows.set(row.thread, row);
+    mail.rows.set(row.thread, { row, read_at: at });
   }
   mail.order = asked.order;
   mail.next = asked.next;
-  await drawMailRows(await placeRows(account, asked.order), token);
+  await drawMailRows(await placeRows(fence, asked.order), fence);
+  if (!holds(fence)) {
+    return;
+  }
   mailStatus(asked.not_read.length > 0 ? `Read from Gmail now, but for ${asked.not_read.length} it did not answer: those are from this device.` : `Up to date with Gmail, at ${mailWhenRead(Date.now())}.`);
-  await drawMatters(account, asked.order, token);
-  const labels = await mailRead('mail_labels', { account }, session);
-  if (labels?.result === 'labels') {
+  await drawMatters(fence, asked.order);
+  const labels = await mailRead('mail_labels', { account }, fence);
+  if (labels?.result === 'labels' && holds(fence)) {
     mail.labels = labels;
+    mail.labelsAt = Date.now();
     await cache.put('labels', account, 'labels', labels);
-    if (token === null || latest(token)) {
+    if (holds(fence)) {
       drawPlaces();
     }
   }
 }
 
 // The matter on the Brief each conversation on the page belongs to.
-async function drawMatters(account, order, token) {
+async function drawMatters(fence, order) {
   if (order.length === 0) {
     return;
   }
-  const found = await call('matter_by_thread', { account, threads: order.slice(0, 100).join(',') });
-  if (endedAnswer(found) || found.result !== 'found' || (token !== null && !latest(token)) || mail.account !== account) {
+  const found = await call('matter_by_thread', { account: fence.account, threads: order.slice(0, 100).join(',') });
+  if (endedAnswer(found) || found.result !== 'found' || !holds(fence)) {
     return;
   }
   mail.matters = new Map(found.matters.map((one) => [one.thread, one]));
-  await drawMailRows(await placeRows(account, mail.order), token);
+  await drawMailRows(await placeRows(fence, mail.order), fence);
 }
 
 // Asks what changed every MAIL_POLL_MS while Mail is shown and the window is
-// seen, and again when the window comes back; takes away what is too old
-// every MAIL_EXPIRE_MS. One of each per session.
+// seen, for the view on screen then, never for none. One per session.
 function startMailTimers(session) {
   if (mail.poll !== 0) {
     return;
   }
-  // Each ends with its session, or with the page it was started on.
+  // It ends with its session, or with the page it was started on.
   const page = document;
   const poll = () => {
     mail.poll = setTimeout(() => {
-      if (session !== drawn.session || typeof document === 'undefined' || document !== page) {
+      if (session !== drawn.session || !samePage(page)) {
         return;
       }
-      if (mailShown()) {
-        void refreshMail(null, session);
+      if (mailShown() && mail.account !== null) {
+        void refreshMail(mailFence());
       }
       poll();
     }, MAIL_POLL_MS);
   };
-  const expire = () => {
-    mail.expiry = setTimeout(() => {
-      if (session !== drawn.session || typeof document === 'undefined' || document !== page) {
-        return;
-      }
-      void mailCacheNow().expire();
-      expire();
-    }, MAIL_EXPIRE_MS);
-  };
   poll();
-  expire();
+}
+
+// On any signed-in screen, once a session: this sign-in's cache is made,
+// what was kept longer than a day is taken away, at once and then every
+// MAIL_EXPIRE_MS while the page is open, before anything is shown from it.
+async function mailStart(session) {
+  if (mail.sweepFor === session) {
+    return;
+  }
+  mail.sweepFor = session;
+  const page = document;
+  await ensureMailCache(session);
+  const sweep = async () => {
+    if (session !== drawn.session || !samePage(page)) {
+      return;
+    }
+    await mailCacheNow().expire();
+    if (session !== drawn.session || !samePage(page)) {
+      return;
+    }
+    dropTooOld();
+    mail.sweep = setTimeout(() => void sweep(), MAIL_EXPIRE_MS);
+  };
+  await sweep();
+}
+
+// What this page holds or shows that was read from Gmail a day ago is let
+// go: rows, the labels, the conversation open. A page on screen is drawn
+// again without it, and a conversation open is read from Gmail again. Then
+// the next such moment is waited for.
+function dropTooOld() {
+  const now = Date.now();
+  clearTimeout(mail.ends);
+  let rowsGone = false;
+  for (const [thread, held] of mail.rows) {
+    if (tooOld(held.read_at, now)) {
+      mail.rows.delete(thread);
+      rowsGone ||= mail.order.includes(thread);
+    }
+  }
+  if (mail.labels !== null && tooOld(mail.labelsAt, now)) {
+    mail.labels = null;
+    if (mail.account !== null) {
+      drawPlaces();
+    }
+  }
+  if (mail.shown !== null && tooOld(threadReadAt(mail.shown), now)) {
+    mail.shown = null;
+    mail.frames = new Map();
+    document.querySelector('[data-mail-thread]').replaceChildren();
+    if (mail.thread !== null && mail.account !== null) {
+      void openThread(mailFence(), mail.thread);
+    }
+  }
+  if (rowsGone && mail.account !== null) {
+    const fence = mailFence();
+    void placeRows(fence, mail.order).then((rows) => (holds(fence) ? drawMailRows(rows, fence) : undefined));
+  }
+  awaitTooOld();
+}
+
+// Waits for the moment the oldest thing this page holds or shows turns a day old.
+function awaitTooOld() {
+  clearTimeout(mail.ends);
+  const times = [...mail.rows.values()].map((held) => held.read_at);
+  if (mail.shown !== null) {
+    times.push(threadReadAt(mail.shown));
+  }
+  if (mail.labels !== null) {
+    times.push(mail.labelsAt);
+  }
+  if (times.length === 0) {
+    return;
+  }
+  const session = drawn.session;
+  const page = document;
+  mail.ends = setTimeout(
+    () => {
+      if (session === drawn.session && samePage(page)) {
+        dropTooOld();
+      }
+    },
+    Math.max(0, Math.min(...times) + MAIL_KEEP_MS - Date.now()) + 1_000,
+  );
 }
 
 function mailShown() {
   return !document.querySelector('[data-view="mail"]').hidden && document.visibilityState !== 'hidden';
 }
 
-// Reads ahead, once a session, from any view once the person is known to be
-// signed in: the labels, the first page of every tab, folder and label, then
-// the 20 newest unread conversations of the tabs and the 20 last opened,
-// whole. Each read is paced, and all of it stops when the session ends.
+// Reads ahead, once a session, from the Brief or Mail once the person is
+// known to be signed in: the labels, the first page of every tab, folder and
+// label, then the 20 newest unread conversations of the tabs and the 20 last
+// opened, whole. It checks the mailboxes as the Mail view does. Each read is
+// paced, and the reading of a mailbox stops when the session ends, the
+// mailbox is disconnected, or the cache is let go.
 async function readAhead(session) {
   if (mail.warmed === session) {
     return;
   }
   mail.warmed = session;
+  mail.warmRun += 1;
+  const run = mail.warmRun;
   const page = document;
+  const cache = await ensureMailCache(session);
+  if (session !== drawn.session || !samePage(page)) {
+    return;
+  }
   const listed = await call('account_list');
   if (endedAnswer(listed) || listed.result !== 'listed' || session !== drawn.session || !samePage(page)) {
     return;
   }
-  const cache = mailCacheNow();
+  await checkMailboxes(listed.accounts, cache);
   void cache.expire();
   for (const account of listed.accounts.filter((one) => one.state === 'connected')) {
-    const labels = await mailRead('mail_labels', { account: account.id }, session);
-    if (labels === null) {
-      return;
-    }
-    if (labels.result === 'labels') {
-      await cache.put('labels', account.id, 'labels', labels);
-    }
-    const mark = await mailMark(account.id, session);
-    if (mark === null) {
+    const fence = warmFence(account.id, run);
+    if (!holds(fence)) {
       continue;
     }
-    for (const key of warmOrder(mail.account === account.id ? mail.place || 'primary' : 'primary', labels.result === 'labels' ? labels : null)) {
-      const place = await cache.get('place', account.id, key);
-      if (!placeIsStale(place, mark, Date.now())) {
-        continue;
-      }
-      const asked = await listPlace(account.id, key, mark, session);
-      if (asked === null) {
+    const labels = await mailRead('mail_labels', { account: account.id }, fence);
+    if (labels === null) {
+      if (session !== drawn.session) {
         return;
       }
+      continue;
+    }
+    if (labels.result === 'labels' && holds(fence)) {
+      await cache.put('labels', account.id, 'labels', labels);
+    }
+    const marked = await followChanges(cache, account.id, (input) => mailRead('mail_changes', input, fence), () => holds(fence));
+    if (marked === null) {
+      continue;
+    }
+    let stopped = false;
+    for (const key of warmOrder(mail.account === account.id ? mail.place || 'primary' : 'primary', labels.result === 'labels' ? labels : null)) {
+      const place = await cache.get('place', account.id, key);
+      if (!holds(fence)) {
+        stopped = true;
+        break;
+      }
+      if (!placeIsStale(place, marked.mark, Date.now())) {
+        continue;
+      }
+      if ((await listPlace(fence, key, marked.mark)) === null) {
+        stopped = true;
+        break;
+      }
+    }
+    if (stopped) {
+      continue;
     }
     const tabRows = [];
     for (const tab of ['primary', 'updates', 'promotions']) {
@@ -3670,15 +3987,19 @@ async function readAhead(session) {
     }
     const opened = (await cache.get('opened', account.id, 'opened'))?.data ?? [];
     for (const thread of bodiesAhead(tabRows, opened)) {
+      if (!holds(fence)) {
+        break;
+      }
       if ((await cache.get('thread', account.id, thread)) !== null) {
         continue;
       }
-      const read = await mailRead('thread_get', { account: account.id, thread, formatted: true }, session);
+      const read = await mailRead('thread_get', { account: account.id, thread, formatted: true }, fence);
       if (read === null) {
-        return;
+        break;
       }
-      if (read.result === 'thread') {
-        await cache.put('thread', account.id, thread, read);
+      if (read.result === 'thread' && holds(fence)) {
+        const stamped = stampThread(read, Date.now());
+        await cache.put('thread', account.id, thread, stamped, threadReadAt(stamped));
       }
     }
   }
@@ -3822,9 +4143,13 @@ function mailGridRow(words) {
   };
 }
 
-// Draws the page's rows, one draw at a time; a set replaced before its turn
-// is never drawn. Null rows: nothing is held yet, and Gmail is being asked.
-async function drawMailRows(rows, token) {
+// Draws the page's rows for one view, one draw at a time; a set replaced
+// before its turn, or of a view gone, is never drawn. Null rows: nothing is
+// held yet, and Gmail is being asked.
+async function drawMailRows(rows, fence) {
+  if (!holds(fence)) {
+    return;
+  }
   const words = (rows ?? []).map((row) => mailRowWords(row, new Date(), mail.labels?.labels, mail.matters));
   const empty = document.querySelector('[data-mail-empty]');
   empty.textContent = rows === null ? 'Reading from Gmail…' : words.length === 0 ? 'No conversation here.' : '';
@@ -3832,12 +4157,13 @@ async function drawMailRows(rows, token) {
   const more = document.querySelector('[data-mail-more]');
   more.hidden = mail.next === null || rows === null;
   mailGrid.draws += 1;
-  const fence = { session: drawn.session, draw: mailGrid.draws, token };
-  const next = mailGrid.queue.then(() => drawMailGridNow(words, fence));
+  const draw = { fence, session: fence.session, draw: mailGrid.draws };
+  const next = mailGrid.queue.then(() => drawMailGridNow(words, draw));
   mailGrid.queue = next.catch(() => false);
   const drawnHere = await next;
   const fallback = document.querySelector('[data-mail-fallback]');
-  if (drawnHere || fence.session !== drawn.session || fence.draw !== mailGrid.draws) {
+  awaitTooOld();
+  if (drawnHere || !holds(fence) || draw.draw !== mailGrid.draws) {
     fallback.replaceChildren();
     return;
   }
@@ -3854,7 +4180,7 @@ async function drawMailRows(rows, token) {
 }
 
 async function drawMailGridNow(words, fence) {
-  const current = () => fence.session === drawn.session && fence.draw === mailGrid.draws && (fence.token === null || latest(fence.token));
+  const current = () => holds(fence.fence) && fence.draw === mailGrid.draws;
   if (!current()) {
     if (fence.session !== drawn.session) {
       takeDownMailGrid();
@@ -3928,75 +4254,130 @@ async function drawMailGridNow(words, fence) {
   return drawnHere && current();
 }
 
-// The next page of the place or search on screen, read from Gmail and added below.
-async function moreMail(button) {
-  const session = drawn.session;
-  if (mail.next === null || mail.account === null || button.disabled) {
-    return;
-  }
-  button.disabled = true;
-  button.textContent = 'Reading from Gmail…';
-  const asked = await mailRead('mail_list', { account: mail.account, ...(mail.place === '' ? { search: mail.search } : placeInput(mail.place)), page: mail.next }, session);
-  // A late answer after signing out, or after another place was opened, writes nothing.
-  if (asked === null) {
-    return;
-  }
+// Show more, free again for a new view: whatever a view before it asked for
+// lets go of it.
+function resetMore() {
+  const button = document.querySelector('[data-mail-more]');
   button.disabled = false;
   button.textContent = 'Show more';
+  mail.moreView = -1;
+}
+
+// The next page of the place or search on screen, read from Gmail and added
+// below, for the view it was asked from: an answer after another place, a
+// search or a mailbox was opened, or after leaving and coming back, touches
+// nothing.
+async function moreMail(button) {
+  if (mail.next === null || mail.account === null || mail.moreView === mail.view) {
+    return;
+  }
+  const fence = mailFence();
+  mail.moreView = fence.view;
+  button.disabled = true;
+  button.textContent = 'Reading from Gmail…';
+  const asked = await mailRead('mail_list', { account: fence.account, ...(mail.place === '' ? { search: mail.search } : placeInput(mail.place)), page: mail.next }, fence);
+  if (asked === null || !holds(fence)) {
+    return;
+  }
+  resetMore();
   if (asked.result !== 'listed') {
     showAnswer(asked);
     return;
   }
+  const at = Date.now();
   for (const row of asked.rows) {
-    mail.rows.set(row.thread, row);
+    mail.rows.set(row.thread, { row, read_at: at });
   }
   mail.order = [...mail.order, ...asked.order.filter((thread) => !mail.order.includes(thread))];
   mail.next = asked.next;
-  await drawMailRows(await placeRows(mail.account, mail.order), null);
+  await drawMailRows(await placeRows(fence, mail.order), fence);
 }
 
 // ----- One conversation.
 
-// Opens a conversation: from this device at once when it holds it, then from
-// Gmail when it does not, or its row says it changed since.
-async function openThread(account, thread, token) {
-  const session = drawn.session;
-  const cache = mailCacheNow();
+// Opens a conversation for one view: from this device at once when it holds
+// it, then from Gmail when it does not, or its row says it changed since.
+async function openThread(fence, thread) {
+  const cache = cacheOf(fence);
+  const account = fence.account;
   if (mail.thread !== thread) {
     mail.pictures = new Set();
-    mail.busy = new Set();
+    mail.plain = new Set();
   }
+  // Nothing asked for in a view before this one is on its way for it.
+  mail.busy = new Set();
   mail.thread = thread;
   const state = document.querySelector('[data-mail-reading-state]');
   state.hidden = true;
-  const opened = [thread, ...((await cache.get('opened', account, 'opened'))?.data ?? []).filter((one) => one !== thread)].slice(0, 20);
-  await cache.put('opened', account, 'opened', opened);
+  const opened = (await cache.get('opened', account, 'opened'))?.data ?? [];
+  if (!holds(fence)) {
+    return;
+  }
+  await cache.put('opened', account, 'opened', [thread, ...opened.filter((one) => one !== thread)].slice(0, 20));
   const kept = await cache.get('thread', account, thread);
-  if (!latest(token)) {
+  if (!holds(fence) || mail.thread !== thread) {
     return;
   }
   if (kept !== null) {
     drawThread(kept.data);
   } else {
     document.querySelector('[data-mail-thread]').replaceChildren();
+    mail.shown = null;
     state.textContent = 'Reading from Gmail…';
     state.hidden = false;
   }
-  const row = mail.rows.get(thread);
-  if (kept !== null && (row === undefined || row.history_id === kept.data.history_id)) {
+  const row = memRow(thread);
+  if (kept !== null && (row === null || row.history_id === kept.data.history_id)) {
     return;
   }
-  const read = await mailRead('thread_get', { account, thread, formatted: true }, session);
-  if (read === null || !latest(token) || mail.thread !== thread) {
+  const read = await mailRead('thread_get', { account, thread, formatted: true }, fence);
+  if (read === null || mail.thread !== thread) {
     return;
   }
   if (read.result !== 'thread') {
     say(state, read);
     return;
   }
+  const stamped = joinThread(mail.shown, read, Date.now());
+  await cache.put('thread', account, thread, stamped, threadReadAt(stamped));
+  if (!holds(fence) || mail.thread !== thread) {
+    return;
+  }
   state.hidden = true;
-  await cache.put('thread', account, thread, read);
-  drawThread(read);
+  drawThread(stamped);
+}
+
+// The open conversation read again after Gmail said it changed: drawn anew,
+// keeping what was read whole of the messages that are still there, or
+// closed when it is gone from Gmail.
+async function readThreadAgain(fence, thread) {
+  const read = await mailRead('thread_get', { account: fence.account, thread, formatted: true }, fence);
+  if (read === null || mail.thread !== thread) {
+    return;
+  }
+  const state = document.querySelector('[data-mail-reading-state]');
+  if (read.result === 'gone') {
+    await cacheOf(fence).remove('thread', fence.account, thread);
+    if (!holds(fence) || mail.thread !== thread) {
+      return;
+    }
+    mail.shown = null;
+    mail.frames = new Map();
+    document.querySelector('[data-mail-thread]').replaceChildren();
+    state.textContent = 'This conversation is no longer in Gmail.';
+    state.hidden = false;
+    return;
+  }
+  if (read.result !== 'thread') {
+    return;
+  }
+  const joined = joinThread(mail.shown, read, Date.now());
+  await cacheOf(fence).put('thread', fence.account, thread, joined, threadReadAt(joined));
+  if (!holds(fence) || mail.thread !== thread) {
+    return;
+  }
+  state.hidden = true;
+  drawThread(joined);
 }
 
 // A conversation: its subject, then each message by who, to whom and when;
@@ -4038,6 +4419,7 @@ function drawThread(answer) {
       return el('section', { class: 'mail-message', 'data-message': message.id }, ...parts);
     }),
   );
+  awaitTooOld();
 }
 
 // Show, for a message not read whole: busy while it is asked for.
@@ -4048,13 +4430,21 @@ function showButton(message) {
 }
 
 // A message read whole: its HTML in the locked frame, with outside pictures
-// off until the person turns them on, or its text; and its attachments by name.
+// off until the person turns them on, or its text; and its attachments by
+// name. Each frame is made with a value of its own, used once, in its
+// address's fragment, which never leaves the browser: only a frame that
+// says it is ready with that value is handed its mail, once. A frame that
+// loads a second document, the mail's own link opened inside it, is taken
+// away, and the message is shown as text.
 function messageBody(message) {
   const parts = [];
-  if (message.html !== undefined && message.html !== null && typeof message.html.data === 'string') {
+  if (message.html !== undefined && message.html !== null && typeof message.html.data === 'string' && !mail.plain.has(message.id)) {
     const on = mail.pictures.has(message.id);
-    const frame = el('iframe', { class: 'mail-frame', title: `The mail from ${message.from}`, sandbox: FRAME_SANDBOX, referrerpolicy: 'no-referrer', loading: 'eager', height: '160', src: on ? FRAME_PAGES.on : FRAME_PAGES.off });
-    mail.frames.set(message.id, { frame, html: message.html, pictures: 0, blocked: 0 });
+    const nonce = crypto.randomUUID();
+    const frame = el('iframe', { class: 'mail-frame', title: `The mail from ${message.from}`, sandbox: FRAME_SANDBOX, referrerpolicy: 'no-referrer', loading: 'eager', height: '160', src: `${on ? FRAME_PAGES.on : FRAME_PAGES.off}#${nonce}` });
+    const held = { frame, html: message.html, nonce, answered: false, loads: 0 };
+    mail.frames.set(message.id, held);
+    frame.addEventListener('load', () => frameLoaded(message.id, held));
     const line = el(
       'p',
       { class: 'mail-pictures', 'data-mail-pictures': message.id },
@@ -4063,12 +4453,30 @@ function messageBody(message) {
     );
     parts.push(line, frame);
   } else {
+    if (mail.plain.has(message.id)) {
+      parts.push(el('p', { class: 'mail-message-meta', 'data-mail-plain': message.id, text: 'This mail tried to open a page inside its frame, so it is shown as text.' }));
+    }
     parts.push(el('p', { class: 'mail-text', text: message.text ?? '' }));
   }
   if (Array.isArray(message.attachments) && message.attachments.length > 0) {
     parts.push(el('ul', { class: 'mail-attachments' }, ...message.attachments.map((one) => el('li', { text: `Attachment: ${one.name}` }))));
   }
   return parts;
+}
+
+// A frame's document loaded. The first is the frame page; a second is
+// something else the frame was moved to: the frame is taken away and its
+// message is shown as text, and nothing is posted to it again.
+function frameLoaded(message, held) {
+  held.loads += 1;
+  if (held.loads < 2 || mail.frames.get(message) !== held) {
+    return;
+  }
+  mail.frames.delete(message);
+  mail.plain.add(message);
+  if (mail.shown !== null) {
+    drawThread(mail.shown);
+  }
 }
 
 // The person's tap: this message's frame is made again from the page whose
@@ -4080,21 +4488,22 @@ function picturesOn(message) {
   }
 }
 
-// Reads one message whole, from its Show; busy until Gmail answers, with no
-// timer. A late answer after signing out, or after another conversation was
-// opened, writes nothing and frees nothing.
+// Reads one message whole, from its Show, for the view it was asked from;
+// busy until Gmail answers, with no timer. A late answer after signing out,
+// after another conversation was opened, or after leaving and coming back,
+// writes nothing and frees nothing. Reading one message makes no other
+// younger: each keeps when it was read.
 async function showMessage(message, button) {
   if (mail.busy.has(message) || mail.account === null || mail.thread === null) {
     return;
   }
-  const session = drawn.session;
-  const account = mail.account;
+  const fence = mailFence();
   const thread = mail.thread;
   mail.busy.add(message);
   button.disabled = true;
   button.textContent = 'Reading from Gmail…';
-  const read = await mailRead('thread_get', { account, thread, open: message, formatted: true }, session);
-  if (read === null || mail.account !== account || mail.thread !== thread) {
+  const read = await mailRead('thread_get', { account: fence.account, thread, open: message, formatted: true }, fence);
+  if (read === null || mail.thread !== thread) {
     return;
   }
   mail.busy.delete(message);
@@ -4105,30 +4514,35 @@ async function showMessage(message, button) {
     }
     return;
   }
-  // The message read now joins what was shown.
-  const got = read.messages.find((one) => one.id === message);
-  const merged = { ...(mail.shown ?? read), messages: (mail.shown ?? read).messages.map((one) => (one.id === message && got !== undefined ? got : one)) };
-  await mailCacheNow().put('thread', account, thread, merged);
-  drawThread(merged);
+  const joined = joinThread(mail.shown, read, Date.now());
+  await cacheOf(fence).put('thread', fence.account, thread, joined, threadReadAt(joined));
+  if (!holds(fence) || mail.thread !== thread) {
+    return;
+  }
+  drawThread(joined);
 }
 
-// What a locked frame says back. Only a frame this page made is heard: it is
-// handed its one mail when it says it is ready, and its height and what its
-// rules held back when it has shown it. The mail is posted to that frame's
-// own window alone; it has an origin no page shares, so it can be named only
-// as any.
+// What a locked frame says back. Only a frame this page made, with the value
+// it was made with, is heard: it is handed its one mail when it first says
+// it is ready, and never again; its height and what its rules held back are
+// read after that. The mail is posted to that frame's own window alone; it
+// has an origin no page shares, so it can be named only as any.
 function heardFromFrame(event) {
   const report = frameReport(event.data);
   if (report === null) {
     return;
   }
   for (const [message, held] of mail.frames) {
-    if (held.frame.contentWindow !== event.source) {
+    if (held.frame.contentWindow !== event.source || report.nonce !== held.nonce) {
       continue;
     }
     if (report.kind === 'ready') {
+      if (held.answered) {
+        continue;
+      }
+      held.answered = true;
       held.frame.contentWindow.postMessage({ to: 'diligent-mail-frame', data: held.html.data, charset: held.html.charset }, '*');
-    } else {
+    } else if (held.answered) {
       held.frame.setAttribute('height', String(Math.max(80, report.height + 8)));
       const line = document.querySelector(`[data-mail-pictures="${message}"] [data-mail-pictures-line]`);
       if (line !== null && !mail.pictures.has(message) && report.blocked > 0) {
@@ -4170,6 +4584,7 @@ function navFor(path, params) {
 async function rerender() {
   drawn.latest += 1;
   const token = drawn.latest;
+  const session = drawn.session;
   const { path, params } = readRoute();
   const wide = screenIs(WIDE);
   const views = viewsFor(path, wide);
@@ -4186,8 +4601,12 @@ async function rerender() {
   if (!views.brief) {
     closeStatus();
   }
-  // The Mail tab has its own bar, with how fresh its list is.
+  // The Mail tab has its own bar, with how fresh its list is. Leaving Mail
+  // ends its view.
   document.querySelector('[data-mail-status]').hidden = !views.mail;
+  if (!views.mail) {
+    mailLeft();
+  }
   const here = navFor(path, params);
   for (const link of document.querySelectorAll('[data-nav]')) {
     link.setAttribute('aria-current', link.getAttribute('data-nav') === here ? 'page' : 'false');
@@ -4231,7 +4650,7 @@ async function rerender() {
       void readAhead(drawn.session);
     }
   } else if (views.mail) {
-    await renderMail(path, params, token);
+    await renderMail(path, params);
     // Read ahead only once the mailboxes were listed: the person is signed in.
     if (mail.listedIn === drawn.session) {
       void readAhead(drawn.session);
@@ -4252,6 +4671,11 @@ async function rerender() {
     state.textContent = params.get('signin') === '1' ? 'Sign in to see the Brief.' : '';
     state.hidden = state.textContent === '';
     await renderSettings(token);
+  }
+  // Any screen a signed-in person sees, the first-run walk apart: the mail
+  // this device keeps is this sign-in's, and what is older than a day goes.
+  if (!views.start && session === drawn.session && drawn.answered === session) {
+    void mailStart(session);
   }
 }
 
@@ -4327,12 +4751,20 @@ if (typeof document !== 'undefined') {
     location.hash = `#/mail?${new URLSearchParams({ account: event.target.value })}`;
   });
   window.addEventListener('message', (event) => heardFromFrame(event));
-  // The window coming back asks Gmail what changed, while Mail is shown.
+  // The window coming back first lets go of what turned a day old, then asks
+  // Gmail what changed, for the view on screen, while Mail is shown.
   const comeBack = () => {
-    if (mailShown()) {
-      void refreshMail(null, drawn.session);
+    if (mailShown() && mail.account !== null) {
+      dropTooOld();
+      void refreshMail(mailFence());
     }
   };
+  // The other tabs of this browser: one that signs out or disconnects a
+  // mailbox tells the others, which let go of its mail.
+  if (typeof window.BroadcastChannel === 'function') {
+    mailChannel = new window.BroadcastChannel('diligent-mail');
+    mailChannel.addEventListener('message', (event) => heardFromTabs(event.data));
+  }
   window.addEventListener('focus', comeBack);
   document.addEventListener('visibilitychange', comeBack);
   document.querySelector('[data-search]').addEventListener('submit', (event) => {
@@ -4373,7 +4805,8 @@ if (typeof document !== 'undefined') {
     // The Mail tab's rows are two-line rows on a phone: they are drawn again.
     window.matchMedia(NARROW).addEventListener('change', () => {
       if (mail.account !== null && mailShown()) {
-        void placeRows(mail.account, mail.order).then((rows) => drawMailRows(rows, null));
+        const fence = mailFence();
+        void placeRows(fence, mail.order).then((rows) => drawMailRows(rows, fence));
       }
     });
     window.matchMedia(WIDE).addEventListener('change', () => void rerender());

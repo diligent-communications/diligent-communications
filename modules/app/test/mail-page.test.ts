@@ -81,10 +81,39 @@ function stubGrid() {
   return { component, made };
 }
 
-type Opened = { page: StandInPage; idb: ReturnType<typeof standInIndexedDB>; grid: ReturnType<typeof stubGrid> };
+type Opened = { page: StandInPage; idb: ReturnType<typeof standInIndexedDB>; grid: ReturnType<typeof stubGrid>; tabs: ReturnType<typeof otherTabs> };
+
+// The browser's channel to this page's other tabs, as far as the page uses
+// it: what the page told them, and a way for the test to speak as one of them.
+function otherTabs() {
+  const told: unknown[] = [];
+  const listeners: ((event: { data: unknown }) => void)[] = [];
+  class Channel {
+    constructor(name: string) {
+      assert.equal(name, 'diligent-mail');
+    }
+    postMessage(message: unknown) {
+      told.push(structuredClone(message));
+    }
+    addEventListener(type: string, listener: (event: { data: unknown }) => void) {
+      assert.equal(type, 'message');
+      listeners.push(listener);
+    }
+    close() {}
+  }
+  return { Channel, told, say: (data: unknown) => listeners.forEach((listener) => listener({ data: structuredClone(data) })) };
+}
+
+// The store's own record of the sign-in it belongs to, as the cache writes it.
+const OWNER_ID = 'meta\u0000\u0000owner';
+function ownedBy(signin: string): [string, unknown] {
+  return [OWNER_ID, { id: OWNER_ID, kind: 'meta', account: '', key: 'owner', read_at: Infinity, used_at: 0, size: 0, data: signin }];
+}
+const HOUR = 3_600_000;
 
 async function withMail(hash: string, options: { wide: boolean; idb?: ReturnType<typeof standInIndexedDB> }, body: (opened: Opened) => Promise<void>): Promise<void> {
   const idb = options.idb ?? standInIndexedDB();
+  const tabs = otherTabs();
   const grid = stubGrid();
   const page = await openPage({
     html,
@@ -93,11 +122,11 @@ async function withMail(hash: string, options: { wide: boolean; idb?: ReturnType
     origin: install.origin,
     headers: () => ({ origin: install.origin, 'sec-fetch-site': 'same-origin', cookie: Array.from(person.cookies, ([name, value]) => `${name}=${value}`).join('; ') }),
     media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
-    window: { DilliGrid: grid.component, indexedDB: idb },
+    window: { DilliGrid: grid.component, indexedDB: idb, BroadcastChannel: tabs.Channel },
   });
   let failed: { error: unknown } | null = null;
   try {
-    await body({ page, idb, grid });
+    await body({ page, idb, grid, tabs });
     // What the page still does once the test has seen what it waited for,
     // reading ahead among it, is let finish before the page is closed.
     await page.idle();
@@ -200,7 +229,7 @@ test('a late answer for one place, after the person switched to another, draws n
     await page.until(() => status(page) !== '', 'Mail opened');
     await page.idle();
     // A search, which is read from Gmail each time, held; then the label.
-    const held = page.hold('mail_list');
+    const held = page.hold('mail_list', undefined, (input) => input.search === 'porch');
     page.go(mailHash({ search: 'porch' }));
     await held.reached;
     page.go(mailHash({ place: 'label:Label_billing' }));
@@ -216,48 +245,73 @@ test('a late answer for one place, after the person switched to another, draws n
   });
 });
 
-test('a conversation with formatted mail: the locked frame, pictures off until a tap, and only the frame this page made is handed the mail', async () => {
+test('a conversation with formatted mail: the locked frame, pictures off until a tap, and only the frame this page made, with its one-time value, is handed the mail, once', async () => {
   await withMail(mailHash({ place: 'primary' }, 'pt-work-timber'), { wide: true }, async ({ page }) => {
     await page.until(() => page.document.querySelector('iframe.mail-frame') !== null, 'the frame');
     const frame = q(page, 'iframe.mail-frame');
     assert.equal(frame.getAttribute('sandbox'), 'allow-scripts allow-popups allow-popups-to-escape-sandbox');
-    assert.equal(frame.getAttribute('src'), '/mail-frame');
+    // The frame page, with a value of its own in the fragment, which never leaves the browser.
+    const [page1, nonce] = frame.getAttribute('src')!.split('#') as [string, string];
+    assert.equal(page1, '/mail-frame');
+    assert.match(nonce, /^[0-9a-f-]{36}$/);
     assert.equal(frame.getAttribute('referrerpolicy'), 'no-referrer');
     assert.equal(frame.getAttribute('srcdoc'), null);
     assert.equal(q(page, '[data-mail-pictures-line]').textContent, 'Outside pictures are off.');
     // The mail's HTML is nowhere in the page: not its words, not its markup.
     assert.equal(page.document.textContent.includes('Timber order confirmed'), false);
     assert.equal(q(page, '[data-view="mail"]').querySelectorAll('script').length, 0);
-    // The frame says it is ready: it is handed the mail, base64url with its character set, and nothing else.
     const posted: unknown[] = [];
-    (frame as unknown as { contentWindow: unknown }).contentWindow = { postMessage: (message: unknown, origin: string) => posted.push([message, origin]) };
-    await page.windowEvent('message', { source: {}, data: { from: 'diligent-mail-frame', kind: 'ready' } });
-    assert.deepEqual(posted, [], 'a message from any other window is not heard');
-    await page.windowEvent('message', { source: (frame as unknown as { contentWindow: unknown }).contentWindow, data: { from: 'diligent-mail-frame', kind: 'ready' } });
+    const window_ = { postMessage: (message: unknown, origin: string) => posted.push([message, origin]) };
+    (frame as unknown as { contentWindow: unknown }).contentWindow = window_;
+    const ready = { from: 'diligent-mail-frame', nonce, kind: 'ready' };
+    // Another window, or this frame without its value or with another, is not answered.
+    await page.windowEvent('message', { source: {}, data: ready });
+    await page.windowEvent('message', { source: window_, data: { from: 'diligent-mail-frame', kind: 'ready' } });
+    await page.windowEvent('message', { source: window_, data: { ...ready, nonce: '00000000-0000-4000-8000-000000000000' } });
+    assert.deepEqual(posted, [], 'no mail for any of them');
+    // The frame says it is ready with its value: it is handed the mail, base64url with its character set, and nothing else.
+    await page.windowEvent('message', { source: window_, data: ready });
     assert.equal(posted.length, 1);
     const [message, origin] = posted[0] as [{ to: string; data: string; charset: string }, string];
     assert.equal(origin, '*');
     assert.equal(message.to, 'diligent-mail-frame');
     assert.equal(message.charset, 'UTF-8');
     assert.ok(Buffer.from(message.data, 'base64url').toString('utf8').includes('Timber order confirmed'));
+    // A second ready, even with the value, gets nothing: the mail is handed over once.
+    await page.windowEvent('message', { source: window_, data: ready });
+    assert.equal(posted.length, 1, 'answered once');
     // What its rules held back is said beside it, and its height set as an attribute.
-    await page.windowEvent('message', { source: (frame as unknown as { contentWindow: unknown }).contentWindow, data: { from: 'diligent-mail-frame', kind: 'shown', height: 412, pictures: 2, blocked: 3 } });
+    await page.windowEvent('message', { source: window_, data: { from: 'diligent-mail-frame', nonce, kind: 'shown', height: 412, pictures: 2, blocked: 3 } });
     assert.equal(q(page, '[data-mail-pictures-line]').textContent, 'Outside pictures are off. 3 held back.');
     assert.equal(frame.getAttribute('height'), '420');
-    // The tap: the frame is made again from the page whose rules let outside pictures in, for this mail only.
+    // The tap: the frame is made again from the page whose rules let outside pictures in, for this mail only, with a new value.
     await q(page, '[data-mail-pictures-on]').fire('click');
     const again = q(page, 'iframe.mail-frame');
     assert.notEqual(again, frame);
-    assert.equal(again.getAttribute('src'), '/mail-frame-pictures');
+    const [page2, nonce2] = again.getAttribute('src')!.split('#') as [string, string];
+    assert.equal(page2, '/mail-frame-pictures');
+    assert.notEqual(nonce2, nonce);
     assert.equal(q(page, '[data-mail-pictures-line]').textContent, 'Outside pictures are on for this mail.');
     assert.equal(page.document.querySelector('[data-mail-pictures-on]'), null);
+    // The frame moved to a second document, the mail's own link opened inside it: the frame goes, and the mail is shown as text.
+    const window2 = { postMessage: (message2: unknown) => (posted as unknown[]).push([message2, '']) };
+    (again as unknown as { contentWindow: unknown }).contentWindow = window2;
+    await again.fire('load');
+    await page.windowEvent('message', { source: window2, data: { from: 'diligent-mail-frame', nonce: nonce2, kind: 'ready' } });
+    assert.equal(posted.length, 2, 'the first document is handed its mail');
+    await again.fire('load');
+    assert.equal(page.document.querySelector('iframe.mail-frame'), null, 'the frame is taken away');
+    assert.ok(q(page, '[data-mail-plain]').textContent.includes('shown as text'));
+    assert.ok(page.document.querySelectorAll('.mail-text').length > 0);
+    await page.windowEvent('message', { source: window2, data: { from: 'diligent-mail-frame', nonce: nonce2, kind: 'ready' } });
+    assert.equal(posted.length, 2, 'and nothing is posted to it again');
     // Another conversation starts with pictures off again.
     page.go(mailHash({ place: 'primary' }, 'pt-work-fence'));
     await page.until(() => (page.document.querySelector('.mail-thread-subject')?.textContent ?? 'Your timber order is confirmed') !== 'Your timber order is confirmed', 'the other conversation');
     await page.idle();
     page.go(mailHash({ place: 'primary' }, 'pt-work-timber'));
     await page.until(() => page.document.querySelector('iframe.mail-frame') !== null, 'the frame again');
-    assert.equal(q(page, 'iframe.mail-frame').getAttribute('src'), '/mail-frame');
+    assert.ok(q(page, 'iframe.mail-frame').getAttribute('src')!.startsWith('/mail-frame#'));
   });
 });
 
@@ -275,7 +329,7 @@ test('Show reads a message whole: busy until Gmail answers, with no timer, and s
   await withMail(mailHash({ place: 'primary' }, 'pt-work-stone'), { wide: true }, async ({ page, idb }) => {
     await page.until(() => page.document.querySelector('[data-mail-show]') !== null, 'a message not read whole');
     await page.idle();
-    const held = page.hold('thread_get');
+    const held = page.hold('thread_get', undefined, (input) => input.open !== undefined);
     const show = q(page, '[data-mail-show]');
     await show.fire('click');
     await held.reached;
@@ -292,7 +346,7 @@ test('an answer to Show that comes after signing out writes nothing on the page 
   await withMail(mailHash({ place: 'primary' }, 'pt-work-stone'), { wide: true }, async ({ page, idb }) => {
     await page.until(() => page.document.querySelector('[data-mail-show]') !== null, 'a message not read whole');
     await page.idle();
-    const late = page.hold('thread_get');
+    const late = page.hold('thread_get', undefined, (input) => input.open !== undefined);
     await q(page, '[data-mail-show]').fire('click');
     await late.reached;
     await q(page, 'form[data-operation="sign_out"]').fire('submit');
@@ -403,4 +457,236 @@ test('a conversation linked to a matter shows the matter, as a link to it, even 
     assert.equal(anchor.getAttribute('href'), `#/matter/${matter.id}`);
     assert.equal(anchor.textContent, 'Fence deposit');
   });
+});
+
+// ----- Fix round one: each answer belongs to one view; a day at most;
+// wipes that hold; the change number moves only past what was read.
+
+test('Show more belongs to the view it was asked from: its page, after another place was opened, adds nothing there, and the new view has its own Show more', async () => {
+  await withMail(mailHash({ place: 'primary' }), { wide: true }, async ({ page }) => {
+    // Primary, read from Gmail with a page after it; its second page is Primary's conversations again.
+    let first: Record<string, any> | null = null;
+    page.rewrite(
+      'mail_list',
+      (answer) => {
+        first = answer;
+        return { ...answer, next: 'page-2' };
+      },
+      { when: (input) => input.place === 'primary' && input.page === undefined, times: Infinity },
+    );
+    await page.until(() => status(page).startsWith('Up to date with Gmail') && !q(page, '[data-mail-more]').hidden, 'Primary with Show more');
+    await page.idle();
+    page.rewrite('mail_list', () => ({ ...first!, next: null }), { when: (input) => input.page === 'page-2' });
+    const held = page.hold('mail_list', undefined, (input) => input.page === 'page-2');
+    const more = q(page, '[data-mail-more]');
+    await more.fire('click');
+    await held.reached;
+    assert.equal(more.textContent, 'Reading from Gmail…');
+    page.go(mailHash({ place: 'label:Label_billing' }));
+    await page.until(() => q(page, '[data-mail-place-title]').textContent === 'Billing' && subjects(page).length === 2 && status(page).startsWith('Up to date'), 'Billing');
+    const shown = subjects(page);
+    assert.equal(more.textContent, 'Show more', 'the new view does not wait on the old one');
+    assert.equal((more as unknown as { disabled: boolean }).disabled, false);
+    // Primary's second page comes now.
+    held.release();
+    await page.idle();
+    assert.deepEqual(subjects(page), shown, "nothing of Primary's page lands under Billing");
+    assert.equal(q(page, '[data-mail-place-title]').textContent, 'Billing');
+  });
+});
+
+test('the refresh when the window comes back is for the view on screen then: its answer, after another place was opened, draws nothing', async () => {
+  await withMail(mailHash({ search: 'porch' }), { wide: true }, async ({ page }) => {
+    await page.until(() => status(page).startsWith('Up to date with Gmail') && subjects(page).length > 0, 'the search');
+    await page.idle();
+    // The window comes back: the search, read again, is held.
+    const held = page.hold('mail_list', undefined, (input) => input.search === 'porch');
+    await page.windowEvent('focus', {});
+    await held.reached;
+    page.go(mailHash({ place: 'label:Label_billing' }));
+    await page.until(() => q(page, '[data-mail-place-title]').textContent === 'Billing' && subjects(page).length === 2 && status(page).startsWith('Up to date'), 'Billing');
+    const shown = subjects(page);
+    held.release();
+    await page.idle();
+    assert.deepEqual(subjects(page), shown, 'the rows stay the label\'s');
+  });
+});
+
+test('leaving a conversation and coming back to it is a new view: an answer to Show asked before writes nothing, and Show is free again', async () => {
+  await withMail(mailHash({ place: 'primary' }, 'pt-work-stone'), { wide: true }, async ({ page, idb }) => {
+    await page.until(() => page.document.querySelector('[data-mail-show]') !== null, 'a message not read whole');
+    await page.idle();
+    const late = page.hold('thread_get', undefined, (input) => input.open !== undefined);
+    const asked = q(page, '[data-mail-show]').getAttribute('data-mail-show')!;
+    await q(page, '[data-mail-show]').fire('click');
+    await late.reached;
+    page.go(mailHash({ place: 'primary' }));
+    await page.until(() => q(page, '[data-mail-reading]').hidden, 'the conversation closed');
+    page.go(mailHash({ place: 'primary' }, 'pt-work-stone'));
+    await page.until(() => page.document.querySelector('[data-mail-show]') !== null && status(page).startsWith('Up to date'), 'the conversation again');
+    // What this device keeps of the conversation: the message asked for is not read whole in it.
+    const thread = `thread\u0000${account}\u0000pt-work-stone`;
+    const wholeKept = () => ((idb.databases.get('diligent-mail')?.get(thread) as { data: { messages: { read: string }[] } } | undefined)?.data.messages ?? []).filter((one) => one.read === 'read').length;
+    const before = wholeKept();
+    late.release();
+    await page.idle();
+    // The message the old Show asked for is still not shown whole, nor kept whole.
+    const show = q(page, `[data-mail-show="${asked}"]`);
+    assert.equal(wholeKept(), before, 'nothing kept from it');
+    assert.equal(show.textContent, 'Show');
+    assert.notEqual((show as unknown as { disabled?: boolean }).disabled, true, 'Show is free');
+  });
+});
+
+test('nothing read from Gmail a day ago is shown, from this device or from memory: a page on screen is drawn again without it', async () => {
+  const realNow = Date.now;
+  try {
+    await withMail(mailHash({ place: 'primary' }), { wide: true }, async ({ page }) => {
+      await page.until(() => status(page).startsWith('Up to date with Gmail') && subjects(page).length > 0, 'Primary');
+      await page.idle();
+      // A day and an hour on, with the window back and Gmail not yet answering.
+      const held = page.hold('mail_changes');
+      Date.now = () => realNow() + 25 * HOUR;
+      await page.windowEvent('focus', {});
+      await page.until(() => subjects(page).length === 0, 'the rows taken away');
+      Date.now = realNow;
+      held.release();
+      await page.idle();
+    });
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('on any screen a signed-in person sees, what this device kept longer than a day is taken away at once', async () => {
+  const signin = (await person.call('whoami')).signin as string;
+  const idb = standInIndexedDB();
+  const record = (key: string, read_at: number): [string, unknown] => [`row\u0000${account}\u0000${key}`, { id: `row\u0000${account}\u0000${key}`, kind: 'row', account, key, read_at, used_at: 0, size: 0, data: { thread: key } }];
+  idb.databases.set('diligent-mail', new Map([ownedBy(signin), record('old', Date.now() - 25 * HOUR), record('new', Date.now() - HOUR)]));
+  await withMail('#/held', { wide: true, idb }, async ({ page }) => {
+    await page.until(() => !idb.databases.get('diligent-mail')?.has(`row\u0000${account}\u0000old`), 'the old record gone');
+    assert.ok(idb.databases.get('diligent-mail')!.has(`row\u0000${account}\u0000new`), 'the young one stays');
+    await page.idle();
+  });
+});
+
+test("the store is this sign-in's: another sign-in's is deleted before anything is shown, and signing out tells the other tabs", async () => {
+  const signin = (await person.call('whoami')).signin as string;
+  const idb = standInIndexedDB();
+  const theirs = `place\u0000${account}\u0000primary`;
+  idb.databases.set('diligent-mail', new Map([ownedBy('another-sign-in'), [theirs, { id: theirs, kind: 'place', account, key: 'primary', read_at: Date.now(), used_at: 0, size: 0, data: { order: ['pt-theirs'], next: null, mark: '1' } }]]));
+  await withMail(mailHash({ place: 'primary' }), { wide: true, idb }, async ({ page, tabs }) => {
+    await page.until(() => status(page).startsWith('Up to date with Gmail'), 'Primary');
+    assert.deepEqual(idb.deleted.slice(0, 1), ['diligent-mail'], 'deleted first');
+    assert.equal((idb.databases.get('diligent-mail')!.get(OWNER_ID) as { data: string }).data, signin);
+    assert.equal(status(page).includes('From this device'), false);
+    await page.idle();
+    await q(page, 'form[data-operation="sign_out"]').fire('submit');
+    await page.until(() => tabs.told.some((one) => (one as { kind: string }).kind === 'signed-out'), 'the other tabs told');
+    await page.idle();
+  });
+  assert.equal((await person.call('sign_in', { password })).result, 'signed_in');
+});
+
+test('a tab told that another signed out lets go of its mail at once and writes nothing more', async () => {
+  await withMail(mailHash({ place: 'primary' }), { wide: true }, async ({ page, idb, tabs }) => {
+    await page.until(() => status(page).startsWith('Up to date with Gmail') && subjects(page).length > 0, 'Primary');
+    await page.idle();
+    // A read of this tab is on its way when the other tab deletes the store and says so.
+    const held = page.hold('mail_changes');
+    await page.windowEvent('focus', {});
+    await held.reached;
+    idb.databases.delete('diligent-mail');
+    // Drawn again, this tab finds no sign-in to keep mail for.
+    page.rewrite('whoami', (answer) => ({ ...answer, signin: null }));
+    tabs.say({ kind: 'signed-out' });
+    assert.equal(subjects(page).length, 0, 'its rows taken off the screen at once');
+    held.release();
+    await page.idle();
+    assert.equal(idb.databases.has('diligent-mail'), false, 'no store made again by what this tab had on its way');
+  });
+});
+
+test('a sign-out whose delete is blocked is not taken as done: the store is marked, and deleted before anything is read when it is next opened', async () => {
+  const idb = standInIndexedDB();
+  await withMail(mailHash({ place: 'primary' }), { wide: true, idb }, async ({ page }) => {
+    await page.until(() => status(page).startsWith('Up to date with Gmail'), 'Primary');
+    await page.idle();
+    idb.deleting = 'blocked';
+    await q(page, 'form[data-operation="sign_out"]').fire('submit');
+    await page.until(() => idb.databases.get('diligent-mail')?.has('meta\u0000\u0000condemned') === true, 'the store marked');
+    await page.idle();
+  });
+  assert.equal((await person.call('sign_in', { password })).result, 'signed_in');
+  idb.deleting = null;
+  await withMail(mailHash({ place: 'primary' }), { wide: true, idb }, async ({ page }) => {
+    await page.until(() => idb.deleted.includes('diligent-mail'), 'deleted when next opened');
+    assert.equal(status(page).startsWith('From this device'), false, 'nothing of it shown');
+    await page.until(() => status(page).startsWith('Up to date with Gmail'), 'Primary from Gmail');
+    await page.idle();
+  });
+});
+
+test('the reading ahead, from the Brief, checks the mailboxes as Mail does: a mailbox now signed in as another address keeps none of the first', async () => {
+  const signin = (await person.call('whoami')).signin as string;
+  const idb = standInIndexedDB();
+  const id = (kind: string, key: string) => `${kind}\u0000${account}\u0000${key}`;
+  idb.databases.set(
+    'diligent-mail',
+    new Map([
+      ownedBy(signin),
+      [id('mark', 'address'), { id: id('mark', 'address'), kind: 'mark', account, key: 'address', read_at: Date.now(), used_at: 0, size: 0, data: 'someone-before@pretend.example' }],
+      [id('row', 'pt-before'), { id: id('row', 'pt-before'), kind: 'row', account, key: 'pt-before', read_at: Date.now(), used_at: 0, size: 0, data: { thread: 'pt-before' } }],
+    ]),
+  );
+  await withMail('#/', { wide: true, idb }, async ({ page }) => {
+    await page.until(() => !idb.databases.get('diligent-mail')?.has(id('row', 'pt-before')), "the first address's mail gone");
+    await page.until(() => (idb.databases.get('diligent-mail')?.get(id('mark', 'address')) as { data: string } | undefined)?.data !== 'someone-before@pretend.example', 'the address now');
+    await page.idle();
+  });
+});
+
+test('a refresh that finds the open conversation changed reads it again, and one that finds it gone closes it', async () => {
+  await withMail(mailHash({ place: 'primary' }, 'pt-work-timber'), { wide: true }, async ({ page }) => {
+    await page.until(() => page.document.querySelector('.mail-thread-subject') !== null && status(page).startsWith('Up to date'), 'the conversation');
+    await page.idle();
+    const named = (answer: Record<string, any>) => ({ ...answer, result: 'changes', threads: ['pt-work-timber'], labels: [], unplaced: false, next: null, history_id: answer.history_id });
+    const timber = (input: Record<string, any>) => input.thread === 'pt-work-timber' && input.open === undefined;
+    // Changed: Gmail names it, and it is read again.
+    const changes = page.rewrite('mail_changes', named, { times: Infinity });
+    const shipped = page.rewrite('thread_get', (answer) => ({ ...answer, subject: 'Your timber order has shipped' }), { when: timber, times: Infinity });
+    await page.windowEvent('focus', {});
+    await page.until(() => q(page, '.mail-thread-subject').textContent === 'Your timber order has shipped', 'read again');
+    await page.idle();
+    shipped.stop();
+    // Gone from Gmail: closed, with a line saying so.
+    const gone = page.rewrite('thread_get', () => ({ result: 'gone', description: 'That conversation is gone.' }), { when: timber, times: Infinity });
+    await page.windowEvent('focus', {});
+    await page.until(() => q(page, '[data-mail-reading-state]').textContent === 'This conversation is no longer in Gmail.', 'closed');
+    assert.equal(q(page, '[data-mail-thread]').children.length, 0);
+    await page.idle();
+    gone.stop();
+    changes.stop();
+  });
+});
+
+test('disconnecting a mailbox takes its mail off this device, this page and the screen at once, and tells the other tabs; Mail lists the mailboxes again', async () => {
+  await withMail(mailHash({ place: 'primary' }), { wide: true }, async ({ page, idb, tabs }) => {
+    await page.until(() => status(page).startsWith('Up to date with Gmail'), 'Primary');
+    await page.idle();
+    const ofIt = () => [...(idb.databases.get('diligent-mail')?.values() ?? [])].filter((record) => (record as { account: string }).account === account);
+    assert.ok(ofIt().length > 0);
+    page.go('#/accounts');
+    await page.until(() => page.document.querySelectorAll('button').some((button) => button.textContent === 'Disconnect'), 'Disconnect');
+    await page.document.querySelectorAll('button').find((button) => button.textContent === 'Disconnect')!.fire('click');
+    await page.until(() => tabs.told.some((one) => (one as { kind: string }).kind === 'disconnected'), 'the other tabs told');
+    assert.deepEqual(tabs.told.find((one) => (one as { kind: string }).kind === 'disconnected'), { kind: 'disconnected', account });
+    await page.until(() => ofIt().length === 0, 'its mail gone from this device');
+    page.go(mailHash({ place: 'primary' }));
+    await page.until(() => q(page, '[data-mail-state]').textContent.includes('No mailbox is connected'), 'listed again');
+    assert.equal(subjects(page).length, 0);
+    await page.idle();
+  });
+  // Connected again, for the tests after this one.
+  await connect(install, person, { label: 'Work', ...pretendSetup('mail-page-again') }, PRETEND_ACCOUNTS.work);
 });

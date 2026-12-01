@@ -40,7 +40,7 @@ Operations, from the [operations table](../../map/target.md#operations). Secret 
 | `password_set` | `password` (s), and `code` (s) or `current` (s) | — | `set`, `wrong_code`, `not_allowed`, `wrong_password`, `locked_out` |
 | `sign_in` | `password` (s) | — | `signed_in`, `wrong_password`, `locked_out` with `until` |
 | `sign_out` | none | You | `signed_out` |
-| `whoami` | none | Read | `you` with `level`, `agent` with the agent's `id`, `name` and `level` |
+| `whoami` | none | Read | `you` with `level` and `signin`, the ID of this device's sign-in as activity lines name it (never the secret), `agent` with the agent's `id`, `name` and `level` |
 | `agent_create` | `request_id`, `name`, `level` | You | `created` with `agent` and, the first time only, `token`; `name_taken` |
 | `agent_list` | none | You | `listed` with `agents` |
 | `agent_set` | `request_id`, `agent`, and `level` or `on` or both | You | `changed` with `agent`, `unknown_agent` |
@@ -98,6 +98,7 @@ The lock stops new sign-ins only: a device that is already signed in keeps worki
 | A sign-in that was checking the old password while it was changed or reset starts no session | `test/overlap.test.ts`: the two tests that begin "a sign-in that was checking the old password" |
 | A password change whose session ended, or whose password was replaced, while it was in flight writes nothing | `test/overlap.test.ts`: the three tests about a password change |
 | `agent_set` writes only the fields given, and a level change never switches an agent back on | `test/overlap.test.ts`: "a level change that overlaps a switch-off", "agent_set writes only the fields it was given" |
+| `whoami` gives the person the ID of this device's sign-in, as activity lines name it: one for each sign-in, never the secret, a new one after signing in again | "whoami gives the person the ID of this device's sign-in" |
 | `sign_out` ends that device's session and no other | "sign_out ends the session on that device" |
 | A session ends by itself when unused | "a session ends by itself" |
 | A caller with no sign-in may call `sign_in`, `password_set` and `account_connect_finish` only | "a caller with no sign-in" |

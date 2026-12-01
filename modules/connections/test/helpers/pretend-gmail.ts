@@ -87,6 +87,8 @@ export function picturesPage(text: string): string {
     `<img src="${OUTSIDE_PICTURE}" alt="A picture from outside the mail" width="240" height="180">`,
     '<div class="band"></div>',
     `<p><a href="https://pretend-pictures.example/order">See the order</a> · <a href="javascript:parent.postMessage('pretend-link-ran','*')">A link that runs a script</a></p>`,
+    '<p><a href="https://pretend-pictures.example/whole-page" target="_top">A link that tries to move the whole page</a></p>',
+    '<p><svg width="260" height="22" xmlns="http://www.w3.org/2000/svg"><a href="/mail-frame-pictures"><text x="0" y="16" fill="#0969da">An SVG link to another frame page</text></a></svg></p>',
     `<script>parent.postMessage('pretend-script-ran','*')</script>`,
     `<img src="pretend-missing.png" alt="" onerror="parent.postMessage('pretend-handler-ran','*')">`,
     '<form action="https://pretend-pictures.example/form"><input name="q" value="pretend"><button>Send</button></form>',

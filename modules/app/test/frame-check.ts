@@ -7,9 +7,11 @@
 // It connects the pretend work mailbox through the pretend Google, whose
 // page is on the install itself. That mailbox holds a newsletter laid out as
 // its sender laid it out, with an outside picture, an outside background and
-// stylesheet, a script, a handler, a refresh, a link that runs a script and a
-// form (the pretend Gmail's `pictures` shape), tied to a made-up matter. It prints the address of that
-// conversation and a password made for this run. In the browser:
+// stylesheet, a script, a handler, a refresh, a link that runs a script, a
+// link that tries to move the whole page, an SVG link to the other frame page
+// and a form (the pretend Gmail's `pictures` shape), tied to a made-up
+// matter. It prints the address of that conversation and a password made for
+// this run. In the browser:
 //
 // - before the tap, the line beside the frame says how many outside things
 //   the frame's rules held back, the picture is not shown, and the page heard
