@@ -1613,7 +1613,7 @@ test('nothing on the server sends by itself: the schedule, a start-up, a mail ch
   // numbers-only log line. It calls no operation, and an agent cannot send.
   assert.equal(worker.split('waitUntil').length - 1, 1);
   assert.ok(worker.includes('ctx.waitUntil(response.body.pipeTo(writable).then(finish, finish));'));
-  assert.ok(worker.includes('const finish = () => console.log(tally.line());'));
+  assert.match(worker, /const finish = \(\) => \{\n\s*if \(log\) console\.log\(tally\.line\(\)\);\n\s*\};/);
   // What counts the requests to Google reads the operations' names and asks
   // for nothing: no door, no work, no request of its own.
   const tallies = await code('modules/host/src/trial-tallies.ts');
