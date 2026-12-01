@@ -7,3 +7,5 @@ This repository is building an app that shows one Brief of what needs the person
 - Browse the [generated map](map/README.md).
 - See the [finished application target](map/target.md).
 - Start a part contract from the [blank template](_templates/module-CONTEXT.md).
+
+Bot PRs: on (set 2026-12-01, Orca item 317)
