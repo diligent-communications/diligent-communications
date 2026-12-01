@@ -1016,6 +1016,39 @@ export function changeLine(change, counts) {
   return parts.join(' ');
 }
 
+// A conversation's row from `thread_get`'s answer, as `mail_list` makes one:
+// who wrote in it, its subject, the snippet of its newest message, when that
+// came, how many messages, the labels of any of them, and whether it is
+// unread. Messages are put in order by their time, as the install does.
+export function rowFromThread(read) {
+  const time = (message) => {
+    const at = typeof message.at === 'string' ? Date.parse(message.at) : Number.NaN;
+    return Number.isNaN(at) ? 0 : at;
+  };
+  const messages = [...read.messages].sort((a, b) => time(a) - time(b));
+  const from = [];
+  for (const message of messages) {
+    const match = /^\s*"?([^"<]*?)"?\s*<([^>]*)>\s*$/.exec(message.from ?? '');
+    const name = (match === null ? (message.from ?? '').trim() : match[1].trim() !== '' ? match[1].trim() : match[2].trim()).slice(0, 200);
+    if (name !== '' && !from.includes(name) && from.length < 3) {
+      from.push(name);
+    }
+  }
+  const labels = [...new Set(messages.flatMap((message) => message.labels ?? []))];
+  const newest = messages.at(-1);
+  return {
+    thread: read.thread,
+    history_id: read.history_id ?? null,
+    from,
+    subject: read.subject ?? '',
+    snippet: newest?.snippet ?? '',
+    at: newest?.at ?? null,
+    count: messages.length,
+    labels,
+    unread: labels.includes('UNREAD'),
+  };
+}
+
 // The opposite of a change, which Undo makes on the conversations it changed.
 const OPPOSITES = { archive: 'inbox', inbox: 'archive', read: 'unread', unread: 'read', star: 'unstar', unstar: 'star', label_add: 'label_remove', label_remove: 'label_add', trash: 'untrash', untrash: 'trash', spam: 'not_spam', not_spam: 'spam' };
 

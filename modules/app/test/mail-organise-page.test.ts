@@ -552,7 +552,13 @@ test('a refusal of a change made in another view is put back there only: the pla
   });
 });
 
-test('an answer that could not be told for certain is said as not known, nothing is put back by guess, and Gmail is read again', async () => {
+// The calls the page made after its first mail_change, by name and conversation.
+function readsAfterChange(page: StandInPage): { operation: string; thread?: string }[] {
+  const sentAt = page.requests.findIndex((one) => one.operation === 'mail_change');
+  return page.requests.slice(sentAt).map((one) => ({ operation: one.operation, thread: (one.input as { thread?: string } | null)?.thread }));
+}
+
+test('an answer that could not be told for certain is said as not known, keeps the row as it was, and reads that conversation again by its ID', async () => {
   const it = await setUp();
   await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page, idb }) => {
     await ready(page);
@@ -563,20 +569,17 @@ test('an answer that could not be told for certain is said as not known, nothing
     await page.until(() => notice(page) !== '', 'the line');
     assert.equal(notice(page), 'Diligent could not tell whether Gmail made this change to 1 conversation; it is being read again from Gmail.');
     assert.equal(q(page, '[data-notice-undo]').hidden, true, 'no Undo');
-    const sentAt = page.requests.findIndex((one) => one.operation === 'mail_change');
     // At once, not at the refresh every 30 seconds: by the time the page is quiet.
     await page.idle();
-    const after = page.requests.slice(sentAt).map((one) => one.operation);
-    assert.ok(after.includes('mail_changes') && after.includes('mail_list'), `read again from Gmail at once: ${after.join(' ')}`);
-    await page.until(() => status(page).startsWith('Up to date with Gmail'), 'read');
-    await page.idle();
-    // Gmail did archive it: what is true is shown, and it was not put back.
-    assert.equal(picks(page).includes(first), false);
-    assert.equal(kept(idb, 'place').find((record) => record.key === 'primary')!.data.order.includes(first), false);
+    assert.ok(readsAfterChange(page).some((one) => one.operation === 'thread_get' && one.thread === first), 'read again by its ID');
+    // The row stays where it was, and holds what Gmail says now: the install did archive it.
+    assert.ok(picks(page).includes(first), 'never removed');
+    const row = kept(idb, 'row').find((record) => record.key === first)!;
+    assert.equal(row.data.labels.includes('INBOX'), false, "Gmail's own labels now");
   });
 });
 
-test('a change the install did not answer, even sent again with its request ID, is said as not known, and Gmail is read again', async () => {
+test('a change the install did not answer, even sent again with its request ID, is said as not known, and that conversation is read again by its ID', async () => {
   const it = await setUp();
   await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page }) => {
     await ready(page);
@@ -589,12 +592,74 @@ test('a change the install did not answer, even sent again with its request ID, 
     const sent = changes(page);
     assert.equal(sent.length, 2, 'sent once more');
     assert.equal(sent[0]!.request_id, sent[1]!.request_id, 'with the same request ID');
-    const sentAt = page.requests.findIndex((one) => one.operation === 'mail_change');
-    // At once, not at the refresh every 30 seconds: by the time the page is quiet.
     await page.idle();
-    const after = page.requests.slice(sentAt).map((one) => one.operation);
-    assert.ok(after.includes('mail_changes') && after.includes('mail_list'), `read again from Gmail at once: ${after.join(' ')}`);
-    await page.until(() => status(page).startsWith('Up to date with Gmail') && !picks(page).includes(first), 'what is true: Gmail did archive it');
+    assert.ok(readsAfterChange(page).some((one) => one.operation === 'thread_get' && one.thread === first), 'read again by its ID');
+    assert.ok(picks(page).includes(first), 'never removed');
+  });
+});
+
+test('a place opened while a change is on its way shows the conversation as Gmail has it when the outcome could not be told and Gmail made no change', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page, idb }) => {
+    await ready(page);
+    const [first] = picks(page) as [string];
+    const bold = () => page.document.querySelector(`.stub-row.mail-unread [data-mail-pick="${first}"]`) !== null;
+    assert.ok(kept(idb, 'place').some((record) => record.key === 'all'), 'All Mail warmed');
+    // Gmail is never asked: it makes no change, and its change number does not move.
+    page.rewrite('mail_change', () => ({ result: 'changed', description: 'Not known.', change: 'unread', threads: [{ thread: first, outcome: 'not_done', reason: 'unclear' }] }), { unsent: true });
+    const held = page.hold('mail_change');
+    await pick(page, first);
+    void q(page, '[data-mail-change="unread"]').fire('click');
+    await held.reached;
+    page.go(hashOf(it.account, { place: 'all' }));
+    await page.until(() => q(page, '[data-mail-place-title]').textContent === 'All Mail' && picks(page).includes(first) && bold(), 'All Mail, the conversation shown as changed');
+    const shown = picks(page);
+    held.release();
+    await page.until(() => readsAfterChange(page).some((one) => one.operation === 'thread_get' && one.thread === first), 'read again by its ID');
+    await page.until(() => picks(page).includes(first) && !bold(), 'as Gmail has it: read');
+    await page.idle();
+    assert.deepEqual(picks(page), shown, "All Mail's own rows");
+    assert.equal(kept(idb, 'row').find((record) => record.key === first)!.data.unread, false);
+  });
+});
+
+test('a conversation loaded by Show more whose change could not be told is read again by its ID, and shown as Gmail has it', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page, idb }) => {
+    await ready(page);
+    // Gmail's first page made to end one conversation early, and its next page to hold it.
+    let cut: string | null = null;
+    kept(idb, 'place').find((record) => record.key === 'primary')!.data.mark = '1';
+    page.rewrite(
+      'mail_list',
+      (answer) => {
+        cut = answer.order.at(-1);
+        return { ...answer, order: answer.order.slice(0, -1), rows: answer.rows.filter((row: { thread: string }) => row.thread !== cut), next: 'pretend-next-page' };
+      },
+      { when: (input) => input.place === 'primary' && input.page === undefined },
+    );
+    await page.windowEvent('focus', {});
+    await page.until(() => cut !== null && !q(page, '[data-mail-more]').hidden, 'a first page with Show more');
+    await page.idle();
+    const later = cut! as string;
+    assert.equal(picks(page).includes(later), false);
+    // Its row as Gmail last gave it, which the next page brings.
+    const held = kept(idb, 'row').find((record) => record.key === later)!.data;
+    page.rewrite('mail_list', () => ({ result: 'listed', description: 'The next page.', rows: [held], order: [later], next: null, not_read: [] }), { unsent: true, when: (input) => input.page === 'pretend-next-page' });
+    await q(page, '[data-mail-more]').fire('click');
+    await page.until(() => picks(page).includes(later), 'loaded by Show more');
+    const bold = () => page.document.querySelector(`.stub-row.mail-unread [data-mail-pick="${later}"]`) !== null;
+    const was = bold();
+    const change = was ? 'read' : 'unread';
+    page.rewrite('mail_change', () => ({ result: 'changed', description: 'Not known.', change, threads: [{ thread: later, outcome: 'not_done', reason: 'unclear' }] }), { unsent: true });
+    await pick(page, later);
+    void q(page, `[data-mail-change="${change}"]`).fire('click');
+    await page.until(() => bold() !== was, 'shown as changed at once');
+    await page.until(() => notice(page).startsWith('Diligent could not tell'), 'not known');
+    await page.idle();
+    assert.ok(readsAfterChange(page).some((one) => one.operation === 'thread_get' && one.thread === later), 'read again by its ID');
+    assert.ok(picks(page).includes(later), 'still on the page');
+    assert.equal(bold(), was, 'as Gmail has it: unchanged');
   });
 });
 

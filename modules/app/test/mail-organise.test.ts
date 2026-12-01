@@ -20,6 +20,7 @@ type Organising = {
   oppositeChange(change: string): string;
   rowsItChanged(before: Row[], change: string, label?: string | null): Row[];
   orderPutBack(current: string[], before: string[], back: string[]): string[];
+  rowFromThread(read: unknown): Record<string, unknown>;
 };
 
 const mail = (await import(pathToFileURL(path.join(import.meta.dirname, '..', 'public', 'mail.js')).href)) as Organising;
@@ -131,4 +132,28 @@ test('conversations put back take their places as they were; anything listed sin
   assert.deepEqual(mail.orderPutBack(['b', 'd'], ['a', 'b', 'c', 'd'], ['a', 'c']), ['a', 'b', 'c', 'd']);
   assert.deepEqual(mail.orderPutBack(['b', 'e'], ['a', 'b', 'c'], ['a']), ['a', 'b', 'e']);
   assert.deepEqual(mail.orderPutBack(['b'], ['a', 'b'], []), ['b']);
+});
+
+test("a conversation's row from thread_get is the row mail_list gives: senders in order, the newest snippet and time, the count, every label, unread", () => {
+  const read = {
+    thread: 't1',
+    history_id: '77',
+    subject: 'Porch steps',
+    messages: [
+      { id: 'm2', from: 'Kit <kit@example.com>', at: '2026-11-30T10:00:00.000Z', labels: ['INBOX', 'UNREAD'], snippet: 'Second' },
+      { id: 'm1', from: '"Hollis Brandt" <h@example.com>', at: '2026-11-30T09:00:00.000Z', labels: ['INBOX', 'Label_1'], snippet: 'First' },
+      { id: 'm3', from: '<only@example.com>', at: '2026-11-30T11:00:00.000Z', labels: ['INBOX'], snippet: 'Third' },
+    ],
+  };
+  assert.deepEqual(mail.rowFromThread(read), {
+    thread: 't1',
+    history_id: '77',
+    from: ['Hollis Brandt', 'Kit', 'only@example.com'],
+    subject: 'Porch steps',
+    snippet: 'Third',
+    at: '2026-11-30T11:00:00.000Z',
+    count: 3,
+    labels: ['INBOX', 'Label_1', 'UNREAD'],
+    unread: true,
+  });
 });

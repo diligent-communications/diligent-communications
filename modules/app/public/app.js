@@ -4,7 +4,7 @@
 // operation returns is ever written into the page as HTML: every word is set
 // as text.
 
-import { FRAME_PAGES, FRAME_SANDBOX, MAIL_KEEP_MS, bodiesAhead, changeLine, changeTurns, changedRow, deviceBackend, followChanges, frameReport, isPlaceKey, joinThread, labelChoices, leavesPlace, mailActions, mailCache, mailCost, mailRowWords, mailWhen, oppositeChange, orderPutBack, pacer, placeInput, placeIsStale, placeList, placeName, rowsItChanged, stampThread, threadReadAt, tooOld, warmOrder, wipeDevice } from './mail.js';
+import { FRAME_PAGES, FRAME_SANDBOX, MAIL_KEEP_MS, bodiesAhead, rowFromThread, changeLine, changeTurns, changedRow, deviceBackend, followChanges, frameReport, isPlaceKey, joinThread, labelChoices, leavesPlace, mailActions, mailCache, mailCost, mailRowWords, mailWhen, oppositeChange, orderPutBack, pacer, placeInput, placeIsStale, placeList, placeName, rowsItChanged, stampThread, threadReadAt, tooOld, warmOrder, wipeDevice } from './mail.js';
 
 export const OPERATION_PATH = '/api/';
 
@@ -3343,6 +3343,9 @@ const mail = {
   // draw drew them: the order can hold conversations Gmail listed but could
   // not read, which are not drawn and are never picked or changed.
   drawn: [],
+  // For each mailbox, the conversations a change could not tell the outcome
+  // of, read again from Gmail one by one until it says.
+  uncertain: new Map(),
 };
 
 // Every 30 seconds while Mail is shown, and again when the window comes back,
@@ -3452,7 +3455,7 @@ function forgetMail() {
   void (cache !== null ? cache.wipe() : wipeDevice(window));
   tellTabs({ kind: 'signed-out' });
   forgetMailbox();
-  Object.assign(mail, { cache: null, cacheFor: -1, claiming: null, pace: pacer(), accounts: [], place: 'primary', search: '', warmed: -1, listedIn: -1, cuts: new Map(), poll: 0, sweep: 0, sweepFor: -1 });
+  Object.assign(mail, { cache: null, cacheFor: -1, claiming: null, pace: pacer(), accounts: [], place: 'primary', search: '', warmed: -1, listedIn: -1, cuts: new Map(), poll: 0, sweep: 0, sweepFor: -1, uncertain: new Map() });
   clearMailScreen();
   document.querySelector('[data-mail-status]').hidden = true;
 }
@@ -3465,7 +3468,7 @@ function letGoOfMail() {
   mail.cache?.drop();
   mail.claims += 1;
   forgetMailbox();
-  Object.assign(mail, { cache: null, cacheFor: -1, claiming: null, accounts: [], listedIn: -1 });
+  Object.assign(mail, { cache: null, cacheFor: -1, claiming: null, accounts: [], listedIn: -1, uncertain: new Map() });
   clearMailScreen();
   if (!document.querySelector('[data-view="mail"]').hidden) {
     void rerender();
@@ -3496,6 +3499,7 @@ async function mailDisconnected(account, tell) {
   mail.disconnects += 1;
   mail.cuts.set(account, (mail.cuts.get(account) ?? 0) + 1);
   mail.listedIn = -1;
+  mail.uncertain.delete(account);
   mail.accounts = mail.accounts.filter((one) => one.id !== account);
   if (mail.account === account) {
     forgetMailbox();
@@ -3552,7 +3556,71 @@ function holds(fence) {
   if ((mail.cuts.get(fence.account) ?? 0) !== fence.cut) {
     return false;
   }
-  return fence.warm !== undefined ? fence.warm === mail.warmRun : fence.view === mail.view && fence.account === mail.account;
+  if (fence.warm !== undefined) {
+    return fence.warm === mail.warmRun;
+  }
+  // A read for the mailbox itself, whatever view is shown.
+  return fence.mailbox === true || (fence.view === mail.view && fence.account === mail.account);
+}
+
+function mailboxFence(account) {
+  return { session: drawn.session, page: document, mailbox: true, account, cut: mail.cuts.get(account) ?? 0, cache: mail.cache };
+}
+
+// Each conversation a change could not tell the outcome of is read again from
+// Gmail by its own ID, with `thread_get`, whatever place or page its row came
+// from: what Gmail says goes into its row, in this page's memory and on this
+// device, and the place on screen is drawn again from its own order. One Gmail
+// says is gone leaves. One whose read fails too keeps its row as it was, and
+// is read again at the next refresh.
+async function readUncertain(account) {
+  const waiting = mail.uncertain.get(account);
+  if (waiting === undefined || waiting.size === 0) {
+    return;
+  }
+  const fence = mailboxFence(account);
+  const cache = cacheOf(fence);
+  let drawAgain = false;
+  for (const thread of [...waiting]) {
+    const read = await mailRead('thread_get', { account, thread, formatted: true }, fence);
+    if (read === null || !holds(fence)) {
+      return;
+    }
+    if (read.result === 'thread') {
+      const at = Date.now();
+      const row = rowFromThread(read);
+      const stamped = stampThread(read, at);
+      await cache.put('row', account, thread, row, at);
+      await cache.put('thread', account, thread, stamped, threadReadAt(stamped));
+      if (!holds(fence)) {
+        return;
+      }
+      waiting.delete(thread);
+      if (mail.account === account) {
+        mail.rows.set(thread, { row, read_at: at });
+        if (mail.thread === thread) {
+          drawThread(joinThread(mail.shown, read, at));
+        }
+      }
+      drawAgain = true;
+    } else if (read.result === 'gone') {
+      await cache.remove('row', account, thread);
+      await cache.remove('thread', account, thread);
+      if (!holds(fence)) {
+        return;
+      }
+      waiting.delete(thread);
+      if (mail.account === account) {
+        mail.rows.delete(thread);
+        mail.order = mail.order.filter((one) => one !== thread);
+      }
+      drawAgain = true;
+    }
+  }
+  if (drawAgain && mail.account === account) {
+    const now = mailFence();
+    void placeRows(now, mail.order).then((rows) => drawMailRows(rows, now));
+  }
 }
 
 function cacheOf(fence) {
@@ -3831,6 +3899,8 @@ async function refreshMail(fence, again = false) {
     }
     return;
   }
+  // A conversation whose change's outcome was not known is read again by its ID.
+  void readUncertain(account);
   // The open conversation looks after itself: the timer and the window
   // coming back read it again whatever the mailbox's change number says, and
   // even when that could not be asked, since the reading ahead or another
@@ -4978,7 +5048,9 @@ async function organise(kind, asked, label = null, undoing = false) {
   const done = threads.filter((thread) => outcome.get(thread) === 'done');
   const gone = threads.filter((thread) => outcome.get(thread) === 'gone');
   const unknown = threads.filter((thread) => outcome.get(thread) === 'unknown');
-  const back = threads.filter((thread) => !done.includes(thread) && !gone.includes(thread) && !unknown.includes(thread));
+  // Those not known keep their rows as they were before the change, as those
+  // Gmail did not change are put back; then each is read again from Gmail.
+  const back = threads.filter((thread) => !done.includes(thread) && !gone.includes(thread));
   // This device put right, for the sign-in, the page and the mailbox the
   // change was made in, whatever is shown now.
   if (cacheHolds(fence)) {
@@ -4992,16 +5064,7 @@ async function organise(kind, asked, label = null, undoing = false) {
       await cache.remove('row', account, thread);
       await cache.remove('thread', account, thread);
     }
-    // Not known: nothing is put back by guess. Their copies go, and so does
-    // the place's, so the refresh reads them again from Gmail.
-    for (const thread of unknown) {
-      await cache.remove('row', account, thread);
-      await cache.remove('thread', account, thread);
-    }
-    if (unknown.length > 0 && place !== '') {
-      await cache.remove('place', account, place);
-    }
-    const now = place === '' || unknown.length > 0 ? null : await cache.get('place', account, place);
+    const now = place === '' ? null : await cache.get('place', account, place);
     if (now !== null && keptPlace !== null && (gone.length > 0 || (leaves && back.length > 0))) {
       const order = leaves ? orderPutBack(now.data.order, keptPlace.data.order, back) : now.data.order;
       await cache.put('place', account, place, { ...now.data, order: order.filter((thread) => !gone.includes(thread)) }, now.read_at);
@@ -5017,7 +5080,7 @@ async function organise(kind, asked, label = null, undoing = false) {
         mail.rows.set(thread, held);
       }
     }
-    for (const thread of [...gone, ...unknown]) {
+    for (const thread of gone) {
       mail.rows.delete(thread);
     }
     if (holds(fence)) {
@@ -5032,6 +5095,15 @@ async function organise(kind, asked, label = null, undoing = false) {
   }
   if (mail.changing === token) {
     mail.changing = null;
+  }
+  // Those not known are remembered, and read again from Gmail at once.
+  if (unknown.length > 0 && cacheHolds(fence)) {
+    const waiting = mail.uncertain.get(account) ?? new Set();
+    for (const thread of unknown) {
+      waiting.add(thread);
+    }
+    mail.uncertain.set(account, waiting);
+    void readUncertain(account);
   }
   // The screen, only for the view the change was made in. Another view of
   // the same mailbox that shows any of those conversations is drawn again
@@ -5060,11 +5132,7 @@ async function organise(kind, asked, label = null, undoing = false) {
     showNotice('Sign in to Google again to let Diligent change this mailbox.');
     return;
   }
-  // What Gmail did with those not known is read again, the open conversation too.
-  if (unknown.length > 0) {
-    void refreshMail(fence, true);
-  }
-  const line = changeLine(kind, { done: done.length, not_done: back.length, gone: gone.length, unknown: unknown.length });
+  const line = changeLine(kind, { done: done.length, not_done: back.length - unknown.length, gone: gone.length, unknown: unknown.length });
   const changed = rowsItChanged(rowsBefore.filter((row) => done.includes(row.thread)), kind, label).map((row) => row.thread);
   const undo =
     changed.length === 0

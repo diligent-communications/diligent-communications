@@ -355,8 +355,10 @@ export type StandInPage = {
   // once, before the script reads it: an answer the test install cannot be
   // made to give, such as a change Gmail reports or a conversation gone.
   // With `when`, only a call whose input it takes; with `times`, that many
-  // calls, until `stop`.
-  rewrite(operation: string, change: (answer: Record<string, any>) => Record<string, any>, options?: { when?: (input: Record<string, any>) => boolean; times?: number }): { stop(): void };
+  // calls, until `stop`. With `unsent`, the call is never sent to the
+  // install: `change` is handed an empty answer and makes the whole of it,
+  // as when Gmail made no change at all.
+  rewrite(operation: string, change: (answer: Record<string, any>) => Record<string, any>, options?: { when?: (input: Record<string, any>) => boolean; times?: number; unsent?: boolean }): { stop(): void };
   // Hands the window's listeners of `type` this event, as the browser would,
   // and settles when each has returned.
   windowEvent(type: string, event: unknown): Promise<void>;
@@ -492,7 +494,7 @@ export async function openPage(options: {
   // The holds still waiting for their call: one for each operation at most.
   let waiting: { operation: string; when(input: Record<string, any>): boolean; arrive(): void; gate: Promise<void> }[] = [];
   // Answers the test changes, one each, before the script reads them.
-  let rewrites: { operation: string; when(input: Record<string, any>): boolean; times: number; change(answer: Record<string, any>): Record<string, any> }[] = [];
+  let rewrites: { operation: string; when(input: Record<string, any>): boolean; times: number; unsent: boolean; change(answer: Record<string, any>): Record<string, any> }[] = [];
   // A fetch of its own, listed in host's routes test: while the page is open,
   // the page's fetch stands in for the runtime's, so the runtime's is kept
   // here, and every request is sent with redirects not followed.
@@ -536,7 +538,14 @@ export async function openPage(options: {
       }
       requests.push({ operation: url.pathname.split('/').pop() ?? '', input });
     }
-    const response = await realFetch(new Request(given, { redirect: 'manual' }));
+    let asked: Record<string, any> = {};
+    try {
+      asked = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+    } catch {
+      asked = {};
+    }
+    const unsent = typeof target === 'string' && target.startsWith('/') && rewrites.some((one) => one.unsent && target.endsWith(`/${one.operation}`) && one.when(asked));
+    const response = unsent ? new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }) : await realFetch(new Request(given, { redirect: 'manual' }));
     // The app never redirects. A redirect is refused, and not followed. Here
     // a redirect not followed comes back as itself, with its own status.
     if ([301, 302, 303, 307, 308].includes(response.status)) {
@@ -650,8 +659,8 @@ export async function openPage(options: {
       }
       await Promise.all(changed.map((one) => one.listener()));
     },
-    rewrite(operation, change, { when = () => true, times = 1 } = {}) {
-      const mine = { operation, when, times, change };
+    rewrite(operation, change, { when = () => true, times = 1, unsent = false } = {}) {
+      const mine = { operation, when, times, unsent, change };
       rewrites.push(mine);
       return {
         stop() {
