@@ -53,7 +53,7 @@ Diligent reads and organises Gmail through a Google set-up of your own, made in 
 
 A mailbox of a Google Workspace organisation may also need its administrator to allow the set-up.
 
-Nothing in the console names the permission Diligent asks for. Diligent asks for it on Google's page each time you connect: which account this is and its address, and `gmail.modify`, to read and organise mail. Google's page says that permission can also compose and send mail; Diligent sends nothing, and nothing it asks for can delete mail for good. A Personal mode set-up has no test users to add and no 7-day limit on its sign-ins, and only the Google account that made it can allow it.
+Nothing in the console names the permission Diligent asks for. Google's page asks for the account, its address and `gmail.modify` to read, organise and draft mail. Google says the scope can also compose and send mail. Diligent sends nothing and never permanently deletes sent or received mail. The owner's Discard permanently deletes only the owner's unsent draft. A Personal mode set-up has no test users to add and no 7-day limit on its sign-ins, and only the Google account that made it can allow it.
 
 **A mailbox connected before Diligent could organise mail** was allowed to read only. It still reads. To archive, label, star, move to Trash or mark as spam in it, sign it in again: on Mailboxes, choose Sign in again beside it, and allow on Google's page, leaving the Gmail permission ticked. Until then, those changes say the mailbox needs a wider permission. The same set-up serves; the console needs nothing new, as far as Google's pages say (see below).
 

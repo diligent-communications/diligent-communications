@@ -433,7 +433,7 @@ This slice lets the person organise mail in Gmail ([issue 71](https://github.com
 | No word of a mail is in the database or the activity record; each line names its mailbox only | `test/mail-change.test.ts`: "after the changes" |
 | From the screen and the command line, on a running install | `test/mail-change-ways.test.ts`: "the person changes mail from the screen and the command line" |
 | A database made before this slice, with a mailbox connected, reads as before and answers `needs_wider_permission` until the mailbox is signed in again | `test/mail-change-ways.test.ts`: "a database made before mail could be changed" |
-| Nothing can delete for good | [connections](../connections/CONTEXT.md)' `test/never-delete.test.ts` |
+| Organising mail cannot permanently delete it. Only the owner's Discard of one unsent draft can do that | [connections](../connections/CONTEXT.md)' `test/never-delete.test.ts` |
 
 ### Open
 

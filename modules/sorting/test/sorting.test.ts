@@ -644,7 +644,7 @@ test('the handover level is the person\'s setting: at reference only IDs are han
   const before = (await it.activity()).length;
 
   const others = { mail_look_back_days: 14, mail_check_minutes: 15, lanes: [] };
-  assert.deepEqual((await it.reader.call('settings_get')).settings, { handover_level: 'full', ...others });
+  assert.deepEqual((await it.reader.call('settings_get')).settings, { handover_level: 'full', ...others, mail_signature: '' });
   const changed = await it.onScreen.call('settings_set', { handover_level: 'reference' });
   assert.deepEqual([changed.result, changed.settings], ['changed', { handover_level: 'reference', ...others }]);
   assert.equal((await it.atCommandLine.call('settings_set', { handover_level: 'reference' })).result, 'already_so');

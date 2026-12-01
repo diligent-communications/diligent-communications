@@ -1,7 +1,7 @@
 ---
 build_step: 1
 status: draft
-consumes: ["../access/CONTEXT.md", "../brief/CONTEXT.md", "../connections/CONTEXT.md", "../links/CONTEXT.md", "../people/CONTEXT.md", "../sorting/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#activity-line", "../../contracts/CONTEXT.md#answer", "../../contracts/CONTEXT.md#caller", "../../contracts/CONTEXT.md#level", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
+consumes: ["../access/CONTEXT.md", "../brief/CONTEXT.md", "../connections/CONTEXT.md", "../effects/CONTEXT.md", "../links/CONTEXT.md", "../people/CONTEXT.md", "../sorting/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#activity-line", "../../contracts/CONTEXT.md#answer", "../../contracts/CONTEXT.md#caller", "../../contracts/CONTEXT.md#level", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
 produces: ["The operations list", "The door: one answer for one call"]
 ---
 # operations — The one door
@@ -24,6 +24,7 @@ It never contains the work itself. The work of an operation belongs to the part 
 - Reference: [access](../access/CONTEXT.md)
 - Reference: [brief](../brief/CONTEXT.md)
 - Reference: [connections](../connections/CONTEXT.md)
+- Reference: [effects](../effects/CONTEXT.md)
 - Reference: [links](../links/CONTEXT.md)
 - Reference: [people](../people/CONTEXT.md)
 - Reference: [sorting](../sorting/CONTEXT.md)
@@ -38,7 +39,7 @@ It never contains the work itself. The work of an operation belongs to the part 
 
 ### Process
 
-The operations list is `src/list.ts`. Each part describes its own operations, and the list joins them. It holds [access](../access/CONTEXT.md)'s seven, [store](../store/CONTEXT.md)'s three, [brief](../brief/CONTEXT.md)'s thirteen, [links](../links/CONTEXT.md)' two, [people](../people/CONTEXT.md)'s one, [sorting](../sorting/CONTEXT.md)'s nine and [connections](../connections/CONTEXT.md)' four. The screen's forms, the commands and the agent tools are all made from it.
+The operations list is `src/list.ts`. Each part describes its own operations, and the list joins them, including [effects](../effects/CONTEXT.md)'s three draft operations. The screen's request code, the commands and the agent tools share the list.
 
 `run` takes the caller, an operation's name and an input, and returns one answer. In order:
 
@@ -61,7 +62,9 @@ What is recorded, one [activity line](../../contracts/CONTEXT.md#activity-line) 
 - A stranger's wrong try that starts a password lock, as `diligent`: one line for one lock. A stranger's other wrong tries leave no line, so a stranger cannot fill the record. A lock started by a signed-in caller's wrong try, the current password in `password_set` included, has no `diligent` line. It is that caller's refused change, recorded under that caller by the first rule here, as `locked_out`.
 - A read leaves no line. Nor does a repeat that returns a kept answer.
 
-A read is an operation whose caller asks for no change: the door keeps no answer of it, as [rule 5](../../map/target.md#rules-every-part-keeps) says, and writes no line for it. That is not the same as nothing being written. The door lands whatever writes a read's work hands it, and a read that may cause the install's own bookkeeping to be written says `bookkeeping` in the list. The five that say so are [sorting](../sorting/CONTEXT.md)'s four reads, whose step 9 says what is written and why, and [sources](../sources/CONTEXT.md)' `source_open`, which may mark a message gone, as step 3 of its slice 4c says.
+A read is an operation whose caller asks for no change: the door keeps no answer of it, as [rule 5](../../map/target.md#rules-every-part-keeps) says, and writes no line for it. That is not the same as nothing being written. The door lands whatever writes a read's work hands it, and a read that may cause the install's own bookkeeping to be written says `bookkeeping` in the list. The six that say so are [sorting](../sorting/CONTEXT.md)'s four reads, whose step 9 says what is written and why, [sources](../sources/CONTEXT.md)' `source_open`, which may mark a message gone, and [effects](../effects/CONTEXT.md)' `draft_get`, which can find a rejected Google sign-in.
+
+Gmail draft writes and their database records have separate outcomes. A serial repeat with a kept answer asks Gmail nothing. Gmail can change a draft before a kept answer lands. The [effects contract](../effects/CONTEXT.md#open) describes when overlaps and lost answers can leave different outcomes.
 
 ### Outputs
 
@@ -80,7 +83,7 @@ A read is an operation whose caller asks for no change: the door keeps no answer
 | A change by a known caller whose writes clash twice answers `unavailable`, lands nothing of the change, and leaves its one line; no answer is kept, and the same call with the same request ID then runs afresh; a read that clashes twice leaves no line | `test/door.test.ts`: "a change whose writes clash twice" |
 | A read takes no request ID and refuses one | `test/repeat.test.ts`: "a change without a request ID is refused, and a read refuses one", and [sorting](../sorting/CONTEXT.md)'s `test/sorting.test.ts`: "a Stop for a run that has ended" |
 | Outside the door, four things land by themselves: access's count of a password try, sorting's close of a quiet run, connections' mark of a sign-in Google rejected, and a mail check's claim on an account and each account's check | `test/door.test.ts`: "outside the door, a landing is made in four places" |
-| The reads that say `bookkeeping` are sorting's four and `source_open` | `test/door.test.ts`: "the levels, request IDs and named results", and "the door's contract names every read that may write bookkeeping", which fails when this contract's count or names leave the list's |
+| The reads that say `bookkeeping` are sorting's four, `source_open` and `draft_get` | `test/door.test.ts`: "the levels, request IDs and named results", and "the door's contract names every read that may write bookkeeping", which fails when this contract's count or names leave the list's |
 | `sign_in`, `sign_out`, `password_set`, `account_connect_start`, `account_connect_finish` and `mail_check` take no request ID, so no answer of theirs is kept | `test/door.test.ts`: "the levels, request IDs and named results" |
 | Every answer is a named result with a description that says what was found, never what to do ([rule 9](../../map/target.md#rules-every-part-keeps)) | `test/door.test.ts`: "an answer that is not one of the named results", "a refusal says what was found" |
 | The change and its record land together ([rule 11](../../map/target.md#rules-every-part-keeps)) | `test/door.test.ts`: "the door writes the record in the same landing as the change" |

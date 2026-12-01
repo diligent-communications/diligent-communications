@@ -7,6 +7,7 @@ import { briefTables, briefWork } from '../../brief/src/brief.ts';
 import { connectionsTables, openConnections } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import { noGoogleYet } from '../../connections/src/google.ts';
+import { draftsWork } from '../../effects/src/drafts.ts';
 import { linksTables, linksWork } from '../../links/src/links.ts';
 import { operationsTables } from '../../operations/src/door.ts';
 import { peopleTables, peopleWork } from '../../people/src/people.ts';
@@ -48,5 +49,6 @@ export function partsWork(
     ...sorting,
     ...connections.work,
     ...sourcesWork(store, connections),
+    ...draftsWork(connections),
   };
 }

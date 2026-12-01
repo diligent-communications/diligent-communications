@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../../contracts/CONTEXT.md#activity-line", "../../contracts/CONTEXT.md#handover-level", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#work"]
-produces: ["A store a part reads its own rows from and lands its writes through", "The activity record and `activity_list`", "The settings, and the four settings so far"]
+produces: ["A store a part reads its own rows from and lands its writes through", "The activity record and `activity_list`", "The install's settings, including the owner's mail signature"]
 ---
 # store — The database
 
@@ -34,7 +34,11 @@ It never calls a model. What the program stores of a mail, and what it does not,
 4. `stillTrue` makes a write that changes nothing and makes the whole landing clash unless a query still finds a row. A part adds one when its writes rest on something it read earlier, so a change made in between is never written over.
 5. `landOne` lands one write by itself, at once, and returns the rows it names. A store `openStore` opens counts every query it sends from its first, its upgrade's batches included, a batch as one, as D1 counts them, so a part can keep inside the invocation's own limit. The database runs one statement whole, so a write that counts and decides in the same statement cannot be split by another request.
 6. `activityWrite` makes the write for one activity line and refuses anything that is not exactly an [activity line](../../contracts/CONTEXT.md#activity-line). `activityWrites` does the same for many lines at once, at most 20 to a statement.
-7. **Settings.** Four settings exist so far: `handover_level`, the [handover level](../../contracts/CONTEXT.md#handover-level), `full` unless changed; `mail_look_back_days`, how far back a newly connected mailbox is looked at, 1 to 90, 14 unless changed; `mail_check_minutes`, how often the schedule checks mail, one of 5, 10, 15, 20, 30 or 60, 15 unless changed; and `lanes`, the lanes the person picked, none unless changed. The lanes are suggestions: a lane outside them is still a lane, and nothing refuses one. They are given to `settings_set` as one text with a comma between lanes; each is taken without its spaces at either end, in lowercase, with a dash for each run of spaces inside it, once, in the order given, and nothing between two commas is no lane, so an empty text picks none. A lane may hold lowercase letters, digits and dashes, and starts with a letter or a digit, as a matter's lane does; one that holds anything else answers `invalid_input`. The text as a whole may not start or end with a space, as any text input may not: the screen takes those off before it sends it. At most 12 lanes, each of at most 30 characters, in a text of at most 400 (proposals); more, or a longer one, answers `invalid_input`. They are stored as a list in one row, and `settings_get` returns them as a list; a row that is not a list the setting can take is read as none. A setting the person has changed is one row; one with no row holds its default, and so does a row that holds a value its setting cannot take. `settingsOf` gives the settings as they are, in one query, for a part that needs one: [sorting](../sorting/CONTEXT.md) reads the handover level this way, and [sources](../sources/CONTEXT.md) the other two. `settings_get` returns them. `settings_set` changes one setting in each call. A value the setting already has answers `already_so` and writes nothing. It takes no setting but those, so any other input, more than one, none, or a value out of bounds answers `invalid_input`. It is the person's, and the [door](../operations/CONTEXT.md) records it like any change. Its answer lists every setting, so it lands only while all of them are as they were read, compared as stored, a setting with no row included; `already_so` rests on the same read, so it lands that guard and nothing else. When another change lands first, of the same setting or another, the landing clashes, the door runs the call again on the settings as they then are, and the answer it gives is true when it lands.
+7. **Settings.** `handover_level` is the [handover level](../../contracts/CONTEXT.md#handover-level), `full` unless changed. `mail_look_back_days` is how far back a newly connected mailbox is looked at, 1 to 90, 14 unless changed. `mail_check_minutes` is how often the schedule checks mail, one of 5, 10, 15, 20, 30 or 60, 15 unless changed. `lanes` are suggestions, none unless changed. They go to `settings_set` as text with a comma between lanes. Each lane is trimmed and taken in lowercase, with a dash for each run of spaces inside it, once in the order given. Empty entries are ignored. A lane is lowercase letters, digits and dashes, starting with a letter or digit. At most 12 lanes of at most 30 characters each fit into the 400-character input. They are stored and returned as a list. A stored value that the setting cannot take reads as none.
+
+   `mail_signature` is the owner's plain text for the mail editor, up to 2,000 characters and empty by default. It is a setting the owner typed, kept in one `store_settings` row until changed or cleared. `settings_get` includes it at the existing Read level. `settings_set` changes it only at You and leaves the same activity line and request fingerprint as any setting change. The receipt, kept answer, activity and logs carry no signature text. The editor will put it into the text the owner sees. The server does not append it to a draft.
+
+   A database made at the start of mail slice 3 already has the generic settings table. On opening it, the absence of a signature row reads as the empty default. There is no data rewrite or schema change. One query reads the current settings. `settings_set` changes one setting per call. Unknown names, missing or multiple settings, and out-of-bounds values are refused. Both `changed` and `already_so` rest on the complete set of raw rows as read. The guard includes missing rows and makes the door try again if another change lands first. The answer lists the other settings as they landed.
 
 Operations, from the [operations table](../../map/target.md#operations):
 
@@ -42,13 +46,13 @@ Operations, from the [operations table](../../map/target.md#operations):
 | --- | --- | --- | --- |
 | `activity_list` | `limit`, 1 to 200, 50 unless given | You | `listed`, with `entries`, newest first |
 | `settings_get` | none | Read | `settings`, with `settings` |
-| `settings_set` | `request_id`, and one of `handover_level`, `mail_look_back_days`, `mail_check_minutes` or `lanes` | You | `changed` and `already_so`, each with `settings` |
+| `settings_set` | `request_id`, and one of `handover_level`, `mail_look_back_days`, `mail_check_minutes`, `lanes` or `mail_signature` | You | `changed` and `already_so`, each with `settings` excluding the signature |
 
 ### Outputs
 
 - A store a part reads its own rows from and lands its writes through
 - The activity record and `activity_list`
-- The settings, and the four settings so far
+- The install's settings, including the owner's mail signature
 
 ### Check
 
@@ -66,7 +70,8 @@ Operations, from the [operations table](../../map/target.md#operations):
 | Many lines are written in few statements | `test/store.test.ts`: "many activity lines are written in few statements" |
 | No sign-in is in any row | `test/nothing-secret.test.ts`, and [host](../host/CONTEXT.md)'s local-file test for the file on a PC |
 | Reading the record adds no line to it | `test/store.test.ts`: "activity_list returns the newest lines first" |
-| A setting holds its default until the person changes it, its bounds are kept, one changes in each call, and these four are all there are | `test/settings.test.ts`: "a setting holds its default" |
+| A setting holds its default until the person changes it, its bounds are kept and one changes in each call | `test/settings.test.ts`: "a setting holds its default" |
+| A database made before the signature gains the empty default, preserves earlier settings, and keeps only the current signature in its own row | [effects](../effects/CONTEXT.md)' `test/ways.test.ts`: "an install with the main database" |
 | The picked lanes are kept in lowercase, once each, in the order given; more than 12, or one of more than 30 characters, is refused and changes nothing; the same lanes however written are already so; an empty text picks none; a stored row that is not a list the setting can take is read as none | `test/settings.test.ts`: "the picked lanes are one setting" |
 | Two changes of one setting at once: one changes it and the other finds it already so | `test/settings.test.ts`: "two changes of one setting sent at once" |
 | Two changes of different settings at once, the lanes and the handover level: each answers the settings as they landed, and both are kept | `test/settings.test.ts`: "two changes of different settings at once" |

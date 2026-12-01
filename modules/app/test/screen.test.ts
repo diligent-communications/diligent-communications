@@ -104,7 +104,7 @@ function calledByScript(source: string): Set<string> {
   return new Set(Array.from(source.matchAll(/\b(?:call|change|mailRead)\('([a-z_]+)'/g), ([, name]) => name!));
 }
 
-test('every operation is called from the screen, by a form or by the script, and each form takes inputs its operation takes', async () => {
+test('every operation other than the draft editor operations is called from the screen, and each form takes inputs its operation takes', async () => {
   const forms = formsOf(page);
   const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
   const called = calledByScript(source);
@@ -112,9 +112,11 @@ test('every operation is called from the screen, by a form or by the script, and
   // to the return address, which the screen shows the person to give Google.
   assert.equal(script.RETURN_PATH, RETURN_PATH);
   const reachedByReturn = new Set(['account_connect_finish']);
+  const draftEditor = new Set(['draft_get', 'draft_save', 'draft_discard']);
   for (const operation of operationList) {
     const mine = forms.filter((form) => form.operation === operation.name);
-    assert.ok(mine.length >= 1 || called.has(operation.name) || reachedByReturn.has(operation.name),`${operation.name} can be called from the screen`);
+    const reached = mine.length >= 1 || called.has(operation.name) || reachedByReturn.has(operation.name);
+    assert.equal(reached, !draftEditor.has(operation.name), `${operation.name} screen entry`);
     for (const form of mine) {
       assert.equal(form.takesRequestId, operation.request_id, `${operation.name} request ID`);
       for (const field of form.fields) {
@@ -167,7 +169,7 @@ test('the notice comes before every control that opens Google\'s page, and says 
   assert.deepEqual(Object.keys(says), ['own', 'asks', 'keeps', 'agent', 'disconnect']);
   assert.match(says.own!, /Google set-up is your own/);
   assert.match(says.asks!, /which account this is and its address, and to read and organise its mail: archive, label, mark read or unread, star, move to Trash and mark as spam\./);
-  assert.match(says.asks!, /can also compose and send mail; Diligent sends nothing\. Nothing it asks for can delete mail for good\./);
+  assert.match(says.asks!, /can also compose and send mail\. Diligent sends nothing and never permanently deletes sent or received mail\. The owner's Discard permanently deletes only the owner's unsent draft\./);
   assert.match(says.keeps!, /no copy of a mail.*a summary, a short quote and a link/);
   assert.match(says.agent!, /handed a mail's words when the handover level is full/);
   assert.match(says.disconnect!, /Disconnect/);

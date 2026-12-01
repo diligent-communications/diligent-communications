@@ -11,7 +11,7 @@ export const connectionsOperations: readonly Operation[] = [
     name: 'account_connect_start',
     part: 'connections',
     meaning:
-      "Begin connecting a Gmail mailbox, or signing one in again. Returns an address of Google's own permission page to open in a browser. It asks which account this is and its address, and to read and organise its mail; nothing it asks for can delete mail for good.",
+      "Begin connecting a Gmail mailbox, or signing one in again. Returns Google's own permission page. It asks which account this is and its address, and to read, organise and draft mail. Only the owner's Discard can permanently delete an unsent draft.",
     level: 'you',
     // It keeps a one-time value. It takes no request ID, because its answer
     // carries that value and its input a secret, and a kept answer would hold

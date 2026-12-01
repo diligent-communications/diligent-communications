@@ -43,7 +43,7 @@ flowchart TB
     links[links: what belongs to what]
     people[people: a page per person]
     plans[plans: projects and goals]
-    effects[effects: what leaves, after a tap]
+    effects[effects: drafts and what leaves after a tap]
   end
 
   subgraph base[Foundations]
@@ -71,7 +71,8 @@ flowchart TB
   effects --> connections
   connections --> google
   phone --> sources
-  sorting & brief & links & people & plans & effects & sources & connections & access --> store
+  sorting & brief & links & people & plans & sources & connections & access --> store
+  effects -. later prepared actions .-> store
 ```
 
 Everything comes in through one door. Mail is read from Gmail when it is needed, and rule 2 says what is kept of it. Nothing leaves except through effects, and only after the person's tap.
@@ -102,7 +103,7 @@ operations writes its activity rows through store, because only store talks to t
 
 **plans.** Projects and goals. Both are standalone and both are built from one block: steps with dates. A project and a goal each have their own ID. It owns projects, goals and steps. It holds the conversation side only. Estimates, costs and bills stay in the person's other apps, linked. Prepare may suggest a step. That suggestion writes nothing until the person accepts, and it does not create, edit or close one.
 
-**effects.** Anything that leaves Diligent or changes Gmail, Calendar or Contacts: a reply, an event, a contact change. It owns prepared actions, the acceptance of each, the sending, and the receipt. It never acts without a recorded acceptance by the person. It is the only part that asks connections to send, and only for an accepted action. connections does not check that acceptance. What a prepared reply may hold is rule 2.
+**effects.** The owner's unsent Gmail drafts and, in later slices, what leaves Diligent: a reply, an event, a contact change. It owns the draft operations, then prepared actions, acceptance, sending and receipts. Gmail holds drafts. Only the owner's Discard permanently deletes an unsent draft. In the sending slice, only effects asks connections to send, and only for an accepted action. What a prepared reply may hold is rule 2.
 
 **sources.** What exists at each source. For mail it notices new messages and reads one when asked, and from piece two it reads a mailbox live for the Mail tab, keeping nothing of it. What it keeps of a mail is the [Source message](../contracts/CONTEXT.md#source-message) shape, which has no place for its words. How far back a newly connected mailbox is sorted is a setting, 14 days unless changed. For texts and call transcripts the words stay until store removes them, because they live nowhere else. It owns the list of source messages. It does not own a clock.
 
@@ -130,7 +131,7 @@ Each part is a folder with a `CONTEXT.md`, and later `src/` and `test/`. Until i
 | `modules/links/` | Links and their undo |
 | `modules/people/` | People |
 | `modules/plans/` | Projects, goals and steps |
-| `modules/effects/` | Prepared actions, acceptance, sending, receipts |
+| `modules/effects/` | Unsent drafts, then prepared actions, acceptance, sending and receipts |
 | `modules/sources/` | Mail, text and call lanes |
 | `modules/connections/` | Sign-ins to Google |
 | `modules/store/` | Database, upgrades, clean-out, export |
@@ -150,8 +151,9 @@ These folders are not part of this design: an evidence archive, an attachment ex
 2. **The program stores no received mail body.** This rule says exactly what is kept out, and what is not. What is guaranteed: the program itself never stores a mail body. `sort_next` passes a mail's words through and keeps no answer, and nothing a reader returns reaches a table, a kept answer, an activity line or a log. What is not: the program cannot tell whether the words an agent writes were copied from the mail. It stores what an agent or the person writes, within limits: a quote of at most 300 characters, a summary of at most 1,200, a reason of at most 200, and the shorter limits of a matter's other lines. A mail shorter than a limit can fit whole. The limits are the guard, and the [sorting guide](../guides/sorting.md) tells an agent to quote a line, not the message. A prepared reply is stored with its matter and holds only the new words, never the quoted original. The limits are proposals, not a decision by the owner. The Mail tab (piece two) reads mail live from Gmail and the server keeps none of it, not even briefly; the owner's choice is that the screen may keep what it has shown on the device that showed it, for at most 24 hours, wiped at sign-out.
 3. **One door, three ways in.** The screen, the command line and an agent call the same operation. What a caller may do depends on its sign-in, never on the way in. The agent connection accepts agent sign-ins only, so an operation at the person's level answers `not_allowed` there. A capability counts as finished only when it works all three ways.
 4. **Every change records who did it.** The person, a named agent, a device (`device:<id>`), or Diligent itself on its schedule. The schedule's mail check is Diligent's own work: it is recorded on its own rows as `diligent`, with no activity line, because no caller asked. A refused attempt at a change by a caller with a sign-in is recorded too. A read is not recorded. Bookkeeping that Diligent writes by itself while sorting, such as closing a run that has gone quiet, is recorded on its own rows as `diligent`, with no activity line: the [sorting contract](../modules/sorting/CONTEXT.md) says which. A stranger's wrong sign-in try is not recorded, except that Diligent records one line itself when a stranger's wrong try locks the password. A lock started by a signed-in caller's wrong try is recorded as that caller's refused change. The device sign-in is defined in piece three. Until then the seam only names that caller.
-5. **A repeat is safe.** An operation that changes something takes a request ID, and its answer is kept in the same landing as the change. Sending the same change again with the same ID is always safe, whatever the first answer was, `unavailable` included: if the change had landed, its kept answer comes back and the change is not made a second time; if it had not, the call runs now, on things as they then are. The one exception is `agent_create`, whose kept answer and repeat return `created` without the token. A read takes no request ID and is refused one, so the answer of a hand-over, which is what carries a mail's words to an agent, is never kept. What a kept `sort_record` answer holds depends on what it answered. For a message that was linked, it holds the matter as that record left it, with the summary and the other lines an agent wrote, within their limits, and the link's ID, not the quote. For no action or held, it holds the message's ID and the outcome, and no matter. A refusal as `matter_dismissed` names the dismissed matter by its title. An agent's own words in such an answer can repeat words from the mail, within their limits, as rule 2 says. After `unavailable` a read is called again, and rule 11 says what it may already have caused to be written. `sign_in`, `sign_out` and `password_set` take no request ID either: no answer and no value made from the password is kept for them. Nor do `account_connect_start`, whose answer carries a one-time value and whose input a secret, `account_connect_finish`, which is Google's return and works once, and `mail_check`, whose checks land apart from the door, so a kept answer could disagree with them: a check is safe to repeat by itself, since a message is noticed once and one check of an account runs at a time. How the door keeps this rule, and where an `unavailable` answer comes from, is in the [operations contract](../modules/operations/CONTEXT.md).
-6. **Nothing leaves without a tap.** Any program that can run commands on that PC, an agent included, can act through a signed-in command line at the person's level. Only effects reaches outward to change anything, and only for an action the person accepted. The Prepare level and the person's tap limit an agent that uses its own sign-in; they do not limit a program on the same PC as a signed-in command line, and nothing says the bridge rule does.
+5. **A repeat is safe.** A database change takes a request ID and the door keeps the answer in the same landing as the change. Repeating that database change with the same ID is safe, including after `unavailable`: if the change had landed, its kept answer comes back and the change is not made a second time; if it had not, the call runs now, on things as they then are. The one exception is `agent_create`, whose kept answer and repeat return `created` without the token. A read takes no request ID and is refused one, so the answer of a hand-over, which is what carries a mail's words to an agent, is never kept. What a kept `sort_record` answer holds depends on what it answered. For a message that was linked, it holds the matter as that record left it, with the summary and the other lines an agent wrote, within their limits, and the link's ID, not the quote. For no action or held, it holds the message's ID and the outcome, and no matter. A refusal as `matter_dismissed` names the dismissed matter by its title. An agent's own words in such an answer can repeat words from the mail, within their limits, as rule 2 says. After `unavailable` a read is called again, and rule 11 says what it may already have caused to be written. `sign_in`, `sign_out` and `password_set` take no request ID either: no answer and no value made from the password is kept for them. Nor do `account_connect_start`, whose answer carries a one-time value and whose input a secret, `account_connect_finish`, which is Google's return and works once, and `mail_check`, whose checks land apart from the door, so a kept answer could disagree with them: a check is safe to repeat by itself, since a message is noticed once and one check of an account runs at a time. How the door keeps this rule, and where an `unavailable` answer comes from, is in the [operations contract](../modules/operations/CONTEXT.md).
+   A Gmail write and the door's record cannot land together. For drafts, only a completed repeat with a kept answer is guaranteed to make no second request to Gmail. See [effects](../modules/effects/CONTEXT.md#open) for overlapping requests and lost answers.
+6. **Nothing leaves without a tap.** Any program that can run commands on that PC, an agent included, can act through a signed-in command line at the owner's level. The owner's `mail_change` organises mail and the owner's draft operations manage unsent drafts. No part can send mail yet. Sending in a later slice belongs to effects, after the owner's tap. The Prepare level limits an agent's own sign-in.
 7. **Only connections holds outside sign-ins.**
 8. **Not reachable is never gone, and never empty.** They are three different results. A mailbox that cannot be read is not reachable.
 9. **Results say what was found, never what to do.** Every result has a name and a plain description that names what it is about. The screen gives the advice.
@@ -185,7 +187,7 @@ Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **
 | sources | `source_open` | Where to open the original, checked live. A message found gone is marked so | You | `open_this`, `gone`, `not_reachable`, `unknown_message` |
 | sources | `mail_labels`, `mail_changes` | The Mail tab's folders and labels with their counts, and what changed since a change number. Live from Gmail, nothing kept. An agent at `reference` is answered `reference_level`, and nothing is asked of Google | Read | `labels`, `start`, `changes`, `too_old`, `page_refused`, and what a mailbox that cannot be read answers |
 | sources | `mail_list`, `thread_get` | A page of a place, a label or a search, reading again only what moved; one conversation, the messages asked for read whole, HTML for the person only. Live from Gmail, nothing kept. At `reference` as above | Prepare | `listed`, `thread`, `gone`, `page_refused`, and what a mailbox that cannot be read answers |
-| sources | `mail_change` | Organise up to 50 whole conversations of one mailbox in Gmail: out of the Inbox or back, read or unread, starred or not, one of the person's labels on or off, to Trash or back, spam or not. Never deletes for good. Nothing of a mail kept: the kept answer names the conversations by ID and what came of each. A mailbox signed in only to read is answered `needs_wider_permission`, and nothing is asked of Google | You | `changed`, `needs_wider_permission`, and what a mailbox that cannot be read answers |
+| sources | `mail_change` | Organise up to 50 whole conversations of one mailbox in Gmail: out of the Inbox or back, read or unread, starred or not, one of the person's labels on or off, to Trash or back, spam or not. No permanent deletion. The kept answer names the conversations by ID and what came of each. A mailbox signed in only to read is answered `needs_wider_permission`, and nothing is asked of Google | You | `changed`, `needs_wider_permission`, and what a mailbox that cannot be read answers |
 | sources | `text_add` | The phone app brings in a text | device or You | `added`, `already_have` |
 | sources | `call_add` | The phone app or a file brings in a transcript | device or You | `added`, `already_have` |
 | sorting | `sort_status` | Per account: waiting, held, last complete sort, last attempt. And the open run. The last mail check, the last try and a look back under way join it with `mail_check` | Read | `status` |
@@ -210,12 +212,13 @@ Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **
 | links | `matter_merge`, `matter_split` | Join two matters, or part one | You | `merged`, `split` |
 | people | `person_list`, `person_get`, `person_edit` | The people and one person's page. Piece 1 has `person_get` only, with a person's name and whether the record is confirmed | Read, and You for the edit | `listed`, `person`, `unknown_person`, `changed` |
 | plans | `project_*`, `goal_*`, `step_*` | Make, list, edit and close projects, goals and steps. Prepare may suggest steps | Read or You | `listed`, `changed`, `suggested` |
+| effects | `draft_save`, `draft_get`, `draft_discard` | Create, replace on a version, read or permanently discard one unsent Gmail draft. No draft words are kept in Diligent | You | `saved`, `draft`, `discarded`, `draft_changed`, `gone`, `refused`, `too_long`, `needs_wider_permission` and mailbox failures |
 | effects | `action_prepare` | Prepare a reply, an event or a contact change. Nothing is sent | Prepare | `prepared` |
 | effects | `action_list`, `action_get` | What is waiting for a tap, with the exact change | Read | `listed`, `action` |
 | effects | `action_edit`, `action_discard` | Change or drop a prepared action | You | `changed`, `discarded` |
 | effects | `action_accept` | The person's tap. It is carried out once | You | `done`, `failed`, `outcome_unknown`, `needs_sign_in` |
 | store | `activity_list` | Who did what | You | `listed` |
-| store | `settings_get`, `settings_set` | Lanes, how long each kind is kept, how often mail is checked, `handover_level`, and how far back a new mailbox is sorted. `handover_level`, `mail_look_back_days`, `mail_check_minutes` and `lanes` are written so far. The lanes picked are suggestions | Read, and You for the change | `settings`, `changed`, `already_so` |
+| store | `settings_get`, `settings_set` | `handover_level`, `mail_look_back_days`, `mail_check_minutes`, the suggested `lanes` and the owner's install-wide plain-text `mail_signature`. How long each kind is kept comes later | Read, and You for the change | `settings`, `changed`, `already_so` |
 | store | `export_make`, `export_restore` | A backup file of the Brief data, and putting one back into an empty install. `not_empty` writes nothing | You | `made`, `restored`, `not_empty` |
 | store | `cleanup_run` | Remove rows whose kept period has ended | — | `cleaned` |
 
@@ -278,13 +281,13 @@ No backup holds a sign-in is a rule about the file `export_make` makes. That fil
 | Part | 1 Mail to Brief | 2 Reply | 3 Texts | 4 Calls | 5 Projects and goals | 6 Calendar and contacts |
 | --- | --- | --- | --- | --- | --- | --- |
 | host, operations, access, store, cli, mcp, app | First | adds | adds | adds | adds | adds |
-| connections | First, read mail, read-only | adds organising mail, never deleting for good, then sending | | | | adds Calendar and Contacts |
+| connections | First, read mail, read-only | adds organising mail and unsent draft calls, then sending | | | | adds Calendar and Contacts |
 | sources | First, mail | reads a mailbox live for the Mail tab | adds texts | adds calls | | |
 | sorting | First | | same rules | same rules | | |
 | brief | First | | | | | |
 | links | First, including `link_move_message` and `link_remove_person` | | | | adds project links | |
 | people | First, a name on the line | | | | the page | Google Contacts |
-| effects | | First | adds text replies | | | adds events and contacts |
+| effects | | First, unsent drafts | adds text replies | | | adds events and contacts |
 | plans | | | | | First | |
 | guides | First, the sorting guide and the recipes | | | | | |
 

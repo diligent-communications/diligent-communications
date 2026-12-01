@@ -1,7 +1,7 @@
 ---
 build_step: 1
 status: draft
-consumes: ["../access/CONTEXT.md", "../app/CONTEXT.md", "../brief/CONTEXT.md", "../connections/CONTEXT.md", "../links/CONTEXT.md", "../mcp/CONTEXT.md", "../operations/CONTEXT.md", "../people/CONTEXT.md", "../sorting/CONTEXT.md", "../sources/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#answer", "../../contracts/CONTEXT.md#caller", "../../contracts/CONTEXT.md#reading"]
+consumes: ["../access/CONTEXT.md", "../app/CONTEXT.md", "../brief/CONTEXT.md", "../connections/CONTEXT.md", "../effects/CONTEXT.md", "../links/CONTEXT.md", "../mcp/CONTEXT.md", "../operations/CONTEXT.md", "../people/CONTEXT.md", "../sorting/CONTEXT.md", "../sources/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#answer", "../../contracts/CONTEXT.md#caller", "../../contracts/CONTEXT.md#reading"]
 produces: ["The running program", "The address of each operation, and the session cookie"]
 ---
 # host — The running program
@@ -25,6 +25,7 @@ It never decides a message, a matter or a send. It never keeps a sign-in, and it
 - Reference: [app](../app/CONTEXT.md)
 - Reference: [brief](../brief/CONTEXT.md)
 - Reference: [connections](../connections/CONTEXT.md)
+- Reference: [effects](../effects/CONTEXT.md)
 - Reference: [links](../links/CONTEXT.md)
 - Reference: [mcp](../mcp/CONTEXT.md)
 - Reference: [operations](../operations/CONTEXT.md)

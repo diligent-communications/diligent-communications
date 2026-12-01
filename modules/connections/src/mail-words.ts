@@ -104,6 +104,22 @@ function textOf(data: string, charset: string | null): string | null {
   return decoder.decode(bytes).replaceAll('\r\n', '\n');
 }
 
+// Gmail can hand back a Subject that is already text or still contains RFC
+// 2047 words. Decode the words we understand and leave an unknown one intact.
+export function subjectText(value: string): string {
+  return value.replace(/(\?=)[ \t]*(?:\r\n[ \t]+)?[ \t]*(?==\?)/g, '$1')
+    .replace(/=\?([A-Za-z0-9_.:+-]{1,40})\?([bq])\?([!-~]+?)\?=/gi, (word, charset: string, encoding: string, data: string) => {
+      try {
+        const binary = encoding.toLowerCase() === 'b'
+          ? atob(data)
+          : data.replaceAll('_', ' ').replace(/=([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+        return new TextDecoder(charset, { fatal: true, ignoreBOM: false }).decode(Uint8Array.from(binary, (byte) => byte.charCodeAt(0)));
+      } catch {
+        return word;
+      }
+    });
+}
+
 // The characters the HTML standard counts as space inside a tag. A carriage
 // return is among them because the standard turns it into a line feed first.
 const TAG_SPACE = new Set(['\t', '\n', '\f', '\r', ' ']);

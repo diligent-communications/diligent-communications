@@ -50,7 +50,8 @@ const BUNDLE_PATH = '/batch';
 // a message can be answered with its headers alone; the snippet is an extra
 // Gmail is seen to give, and it is given unless a test says.
 // `date` is its Date header, or null for none: by default the header says `at`.
-export type PretendMessage = { id: string; thread: string; labels: string[]; at: number; says: string; words: PretendWords | null; body: BodyShape; snippet: boolean; date: string | null; history: number; deleted: boolean };
+type Header = { name: string; value: string };
+export type PretendMessage = { id: string; thread: string; labels: string[]; at: number; says: string; words: PretendWords | null; body: BodyShape; snippet: boolean; date: string | null; history: number; deleted: boolean; headers: readonly Header[] };
 
 export type PretendWords = { sender: string; subject: string; body: string };
 
@@ -97,7 +98,9 @@ export function picturesPage(text: string): string {
   ].join('\r\n');
 }
 
-type NewMessage = { id: string; thread?: string; labels?: string[]; at: number; says?: string; words?: PretendWords; body?: BodyShape; snippet?: boolean; date?: string | null };
+type NewMessage = { id: string; thread?: string; labels?: string[]; at: number; says?: string; words?: PretendWords; body?: BodyShape; snippet?: boolean; date?: string | null; headers?: readonly Header[] };
+
+type PretendDraft = { raw: string; message: PretendMessage; payload: { mimeType: string; headers: Header[]; parts: unknown[] } };
 
 // A change the history records besides an added message: a message deleted
 // for good, or labels added to or removed from one, each in a record of its own.
@@ -105,6 +108,7 @@ export type PretendChange = { history: number; id: string; kind: 'deleted' | 'la
 
 export type PretendMailbox = {
   messages: PretendMessage[];
+  drafts: Map<string, PretendDraft>;
   // Every deletion and change of labels, in the order they were made.
   changes: PretendChange[];
   // The mailbox's current history ID.
@@ -237,6 +241,37 @@ function textPart(partId: string, type: string, charset: string, data: string, s
   return { partId, mimeType: type, filename: '', headers: [{ name: 'Content-Type', value: `${type}; charset="${charset}"` }], body: { size, data } };
 }
 
+function draftMime(raw: string): { payload: PretendDraft['payload']; text: string } | null {
+  try {
+    const mime = new TextDecoder().decode(Uint8Array.from(atob(raw.replaceAll('-', '+').replaceAll('_', '/')), (byte) => byte.charCodeAt(0)));
+    const split = mime.indexOf('\r\n\r\n');
+    if (split < 0) return null;
+    const headers = mime.slice(0, split).replace(/\r\n[ \t]+/g, ' ').split('\r\n').map((line) => {
+      const colon = line.indexOf(':');
+      if (colon < 1) throw new Error('Invalid draft header.');
+      return { name: line.slice(0, colon), value: line.slice(colon + 1).trim() };
+    });
+    const content = headers.find(({ name }) => name.toLowerCase() === 'content-type')?.value ?? '';
+    const boundary = /^multipart\/alternative; boundary="([\w-]+)"$/.exec(content)?.[1];
+    if (boundary === undefined) return null;
+    const parts = mime.slice(split + 4).split(`--${boundary}`);
+    if (parts.length !== 4 || parts[0] !== '' || parts[3]?.trim() !== '--') return null;
+    let text = '';
+    const payload = { mimeType: 'multipart/alternative', headers, parts: ['plain', 'html'].map((type, index) => {
+      const part = parts[index + 1]!;
+      const prefix = `\r\nContent-Type: text/${type}; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n`;
+      if (!part.toLowerCase().startsWith(prefix.toLowerCase()) || !part.endsWith('\r\n')) throw new Error('Invalid draft part.');
+      const data = part.slice(prefix.length, -2).replaceAll('\r\n', '');
+      const bytes = atob(data);
+      if (type === 'plain') text = new TextDecoder().decode(Uint8Array.from(bytes, (byte) => byte.charCodeAt(0)));
+      return textPart(String(index), `text/${type}`, 'UTF-8', data.replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, ''), bytes.length);
+    }) };
+    return { payload, text };
+  } catch {
+    return null;
+  }
+}
+
 // The parts of a message in the `full` format, by its body's shape, with an
 // attachment whose data is not in the answer.
 function partsOf(message: PretendMessage, body: string, full: boolean): Record<string, unknown>[] {
@@ -305,9 +340,11 @@ function newMailbox(): PretendMailbox {
     date: message.date === undefined ? new Date(message.at).toUTCString() : message.date,
     history,
     deleted: false,
+    headers: message.headers ?? [],
   });
   const mailbox: PretendMailbox = {
     messages: [],
+    drafts: new Map(),
     changes: [],
     changed: [],
     history: 1000,
@@ -524,6 +561,8 @@ export function pretendGmail(
   const requests: SeenRequest[] = [];
   const calls: SeenRequest[] = [];
   const answered: string[] = [];
+  let nextDraft = 0;
+  let nextVersion = 0;
   const behave = options.behave ?? (() => 'answer');
 
   function mailbox(account: string): PretendMailbox {
@@ -563,12 +602,13 @@ export function pretendGmail(
       { name: 'To', value: `Robin Ames <robin@${WORDS.address}>` },
       { name: 'Subject', value: words.subject },
       ...(message.date === null ? [] : [{ name: 'Date', value: message.date }]),
+      ...message.headers,
     ];
     if (format === 'metadata' && options.minimal !== 'everything') {
       // Only the headers asked for, as Google's page says of `metadataHeaders`,
       // and the snippet only when the message gives it. What the page promises
       // is the ID, the labels and those headers.
-      const headers = { headers: top.filter((header) => asked.includes(header.name)) };
+      const headers = { headers: top.filter((header) => asked.some((name) => name.toLowerCase() === header.name.toLowerCase())) };
       if (options.minimal === 'documented') {
         return { id: message.id, labelIds: message.labels, payload: headers };
       }
@@ -656,6 +696,13 @@ export function pretendGmail(
     const box = mailbox(account);
     const path = url.pathname.slice(MAILBOX_PATH.length);
     const max = Math.min(500, Math.max(1, Number(url.searchParams.get('maxResults') ?? '100')));
+    const draft = /^drafts\/([A-Za-z0-9_-]+)$/.exec(path);
+    if (draft !== null) {
+      const held = box.drafts.get(draft[1]!);
+      if (held === undefined || held.message.deleted) return error(404, 'notFound', 'Draft not found.');
+      const message = { id: held.message.id, threadId: held.message.thread, labelIds: ['DRAFT'] };
+      return { id: draft[1], message: url.searchParams.get('format') === 'minimal' ? message : { ...message, payload: held.payload } };
+    }
     if (path === 'profile') {
       return { emailAddress: `robin@${WORDS.address}`, messagesTotal: box.messages.length, threadsTotal: box.messages.length, historyId: String(box.history) };
     }
@@ -780,6 +827,33 @@ export function pretendGmail(
     return error(404, 'notFound', 'Not Found');
   }
 
+  function savedDraft(url: URL, account: string, sent: string, method: string): unknown {
+    const box = mailbox(account);
+    const path = url.pathname.slice(MAILBOX_PATH.length);
+    const id = method === 'POST' ? (path === 'drafts' ? `r-${++nextDraft}` : undefined) : /^drafts\/([A-Za-z0-9_-]+)$/.exec(path)?.[1];
+    if (id === undefined) return error(404, 'notFound', 'Draft not found.');
+    const old = box.drafts.get(id);
+    if (method === 'PUT' && (old === undefined || old.message.deleted)) return error(404, 'notFound', 'Draft not found.');
+    const request = JSON.parse(sent) as { message?: { raw?: unknown; threadId?: unknown } };
+    const raw = request.message?.raw;
+    const mime = typeof raw === 'string' ? draftMime(raw) : null;
+    if (typeof raw !== 'string' || mime === null) return error(400, 'badRequest', 'Invalid draft MIME.');
+    const { payload, text } = mime;
+    const header = (name: string) => payload.headers.find((header) => header.name.toLowerCase() === name)?.value ?? '';
+    const version = `draft-message-${++nextVersion}`;
+    const subject = header('subject');
+    const parent = box.messages.find((message) => !message.deleted && message.thread === request.message?.threadId &&
+      message.headers.some(({ name, value }) => name.toLowerCase() === 'message-id' && value === header('in-reply-to')));
+    const sameSubject = (value: string) => value.replace(/^re:\s*/i, '');
+    const joined = parent !== undefined && header('references').split(/ +/).at(-1) === header('in-reply-to') &&
+      sameSubject(subject) === sameSubject(parent.words?.subject ?? `Porch steps, ${parent.id} ${WORDS.subject}`);
+    if (old !== undefined) box.remove(old.message.id);
+    const message = box.add({ id: version, thread: joined ? parent.thread : `thread-${version}`, labels: ['DRAFT'], at: Date.now(),
+      says: text, words: { sender: header('from'), subject, body: text } });
+    box.drafts.set(id, { raw, message, payload });
+    return { id, message: { id: version, threadId: message.thread, labelIds: message.labels } };
+  }
+
   // One request to the mailbox, as Gmail answers it, whether it came alone or
   // inside a bundle.
   async function answerOne(seen: SeenRequest, url: URL, signal: AbortSignal, sent = ''): Promise<Response> {
@@ -795,7 +869,17 @@ export function pretendGmail(
     if (account === null) {
       return error(401, 'authError', 'Invalid Credentials');
     }
-    const answer = seen.method === 'POST' ? changed(url, account, sent) : found(url, account);
+    if (seen.method === 'DELETE') {
+      const id = /^drafts\/([A-Za-z0-9_-]+)$/.exec(url.pathname.slice(MAILBOX_PATH.length))![1]!;
+      const box = mailbox(account);
+      const draft = box.drafts.get(id);
+      if (draft === undefined || draft.message.deleted) return error(404, 'notFound', 'Draft not found.');
+      box.remove(draft.message.id);
+      box.drafts.delete(id);
+      return new Response(null, { status: 204 });
+    }
+    const draftWrite = seen.method !== 'GET' && /\/drafts(?:\/|$)/.test(url.pathname);
+    const answer = draftWrite ? savedDraft(url, account, sent, seen.method) : seen.method === 'POST' ? changed(url, account, sent) : found(url, account);
     if (answer instanceof Response) {
       return answer;
     }
@@ -825,7 +909,7 @@ export function pretendGmail(
       }
       const method = line[1]!;
       if (method === 'DELETE') {
-        throw new Error('The pretend Gmail was asked to delete, inside a bundle: Diligent never deletes.');
+        throw new Error('The pretend Gmail was asked to delete inside a bundle: no bundle can delete.');
       }
       const url = new URL(line[2]!, GMAIL_ORIGIN);
       // The body of a part: what follows its own headers' blank line.
@@ -863,13 +947,13 @@ export function pretendGmail(
         }
         return answerBundle(request);
       }
-      if (request.method === 'DELETE') {
-        throw new Error(`The pretend Gmail was asked to delete ${url.pathname}: Diligent never deletes.`);
+      if (request.method === 'DELETE' && !/^\/gmail\/v1\/users\/me\/drafts\/[A-Za-z0-9_-]+$/.test(url.pathname)) {
+        throw new Error(`The pretend Gmail was asked to delete ${url.pathname}: Diligent only discards individual unsent drafts.`);
       }
-      if (url.origin !== GMAIL_ORIGIN || !url.pathname.startsWith(MAILBOX_PATH) || (request.method !== 'GET' && request.method !== 'POST')) {
+      if (url.origin !== GMAIL_ORIGIN || !url.pathname.startsWith(MAILBOX_PATH) || !['GET', 'POST', 'PUT', 'DELETE'].includes(request.method)) {
         throw new Error(`The pretend Gmail answers only Gmail's own mailbox address and its bundle address, and was sent ${request.method} ${url.origin}${url.pathname}.`);
       }
-      return answerOne(seen, url, request.signal, request.method === 'POST' ? await request.text() : '');
+      return answerOne(seen, url, request.signal, request.method === 'GET' ? '' : await request.text());
     },
   };
 }

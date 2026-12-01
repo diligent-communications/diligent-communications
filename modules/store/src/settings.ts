@@ -10,9 +10,9 @@ import type { Store } from './store.ts';
 // mailbox is looked at, in days. `mail_check_minutes` is how often the
 // schedule checks mail. `lanes` are the lanes the person picked, offered as
 // suggestions: a lane outside them is still a lane.
-export type Settings = { handover_level: HandoverLevel; mail_look_back_days: number; mail_check_minutes: number; lanes: string[] };
+export type Settings = { handover_level: HandoverLevel; mail_look_back_days: number; mail_check_minutes: number; lanes: string[]; mail_signature: string };
 
-export const SETTING_DEFAULTS: Settings = { handover_level: 'full', mail_look_back_days: 14, mail_check_minutes: 15, lanes: [] };
+export const SETTING_DEFAULTS: Settings = { handover_level: 'full', mail_look_back_days: 14, mail_check_minutes: 15, lanes: [], mail_signature: '' };
 
 export const SETTING_CHOICES = { handover_level: HANDOVER_LEVELS } as const;
 
@@ -25,8 +25,9 @@ export const CHECK_MINUTES = [5, 10, 15, 20, 30, 60] as const;
 // The picked lanes: at most this many, each of at most this many
 // characters, given as one text with a comma between lanes (proposals).
 export const LANES = { most: 12, longest: 30, text: 400 } as const;
+export const SIGNATURE_LIMIT = 2_000;
 
-const NAMES = ['handover_level', 'mail_look_back_days', 'mail_check_minutes', 'lanes'] as const;
+const NAMES = ['handover_level', 'mail_look_back_days', 'mail_check_minutes', 'lanes', 'mail_signature'] as const;
 type Name = (typeof NAMES)[number];
 
 // The lanes a text names: each lane between commas, its spaces at each end
@@ -57,6 +58,9 @@ export function lanesOf(text: unknown): string[] | null {
 // The value a setting would take from what was given, or undefined when it is
 // not one of the setting's.
 function valueFrom(name: Name, given: unknown): Settings[Name] | undefined {
+  if (name === 'mail_signature') {
+    return typeof given === 'string' && given.isWellFormed() && given.length <= SIGNATURE_LIMIT && !/[\u0000-\u0008\u000b-\u001f\u007f]/.test(given) ? given : undefined;
+  }
   if (name === 'handover_level') {
     return isHandoverLevel(given) ? given : undefined;
   }
@@ -100,7 +104,7 @@ export const SETTINGS_TABLE = 'CREATE TABLE store_settings (name TEXT PRIMARY KE
 async function settingsRead(store: Store): Promise<{ settings: Settings; stored: Record<Name, string | null> }> {
   const rows = await store.rows<{ name: string; value: string }>('SELECT name, value FROM store_settings');
   const settings: Settings = { ...SETTING_DEFAULTS, lanes: [] };
-  const kept: Record<Name, string | null> = { handover_level: null, mail_look_back_days: null, mail_check_minutes: null, lanes: null };
+  const kept: Record<Name, string | null> = { handover_level: null, mail_look_back_days: null, mail_check_minutes: null, lanes: null, mail_signature: null };
   for (const { name, value } of rows) {
     if ((NAMES as readonly string[]).includes(name)) {
       kept[name as Name] = value;
@@ -111,6 +115,8 @@ async function settingsRead(store: Store): Promise<{ settings: Settings; stored:
       settings[name] = Number(value);
     } else if (name === 'lanes') {
       settings.lanes = storedLanes(value) ?? [];
+    } else if (name === 'mail_signature') {
+      settings.mail_signature = String(valueFrom(name, value) ?? '');
     }
   }
   return { settings, stored: kept };
@@ -141,6 +147,12 @@ function same(a: Settings[Name], b: Settings[Name]): boolean {
   return stored(a) === stored(b);
 }
 
+// The door keeps settings_set answers. Only settings_get shows the signature,
+// so an older kept answer cannot retain it after the owner changes it.
+function receipt({ mail_signature: _signature, ...settings }: Settings) {
+  return settings;
+}
+
 export function settingsWork(store: Store): Readonly<Record<string, Work>> {
   return {
     async settings_get() {
@@ -157,19 +169,19 @@ export function settingsWork(store: Store): Readonly<Record<string, Work>> {
         return {
           answer: {
             result: 'invalid_input',
-            description: `The input is not what this operation takes. Give one of handover_level, mail_look_back_days (${LOOK_BACK_DAYS.min} to ${LOOK_BACK_DAYS.max}), mail_check_minutes (${CHECK_MINUTES.join(', ')}) or lanes (at most ${LANES.most}, each of at most ${LANES.longest} characters, with a comma between them).`,
+            description: `The input is not what this operation takes. Give one of handover_level, mail_look_back_days (${LOOK_BACK_DAYS.min} to ${LOOK_BACK_DAYS.max}), mail_check_minutes (${CHECK_MINUTES.join(', ')}), lanes or mail_signature.`,
           },
         };
       }
       const { settings, stored: kept } = await settingsRead(store);
-      // Either answer lists every setting, so it rests on all of them as read.
+      // The receipt and any change rest on the settings as read.
       const guard = stillAsRead(kept);
       if (same(settings[name], value)) {
-        return { answer: { result: 'already_so', description: `The settings already were: ${words(settings)}.`, settings }, writes: [guard] };
+        return { answer: { result: 'already_so', description: `The settings already were: ${words(settings)}.`, settings: receipt(settings) }, writes: [guard] };
       }
       const after: Settings = { ...settings, [name]: value };
       return {
-        answer: { result: 'changed', description: `The settings are now: ${words(after)}.`, settings: after },
+        answer: { result: 'changed', description: `The settings are now: ${words(after)}.`, settings: receipt(after) },
         writes: [
           guard,
           {

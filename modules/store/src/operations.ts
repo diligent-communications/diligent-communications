@@ -1,6 +1,6 @@
 import type { Operation } from '../../../contracts/operation.ts';
 import { HANDOVER_LEVELS } from '../../../contracts/source-message.ts';
-import { CHECK_MINUTES, LANES, LOOK_BACK_DAYS } from './settings.ts';
+import { CHECK_MINUTES, LANES, LOOK_BACK_DAYS, SIGNATURE_LIMIT } from './settings.ts';
 
 export const ACTIVITY_LIMIT = { default: 50, most: 200 } as const;
 
@@ -70,6 +70,15 @@ export const storeOperations: readonly Operation[] = [
         required: false,
         min: 0,
         max: LANES.text,
+      },
+      mail_signature: {
+        kind: 'text',
+        meaning: `The owner's plain-text mail signature for this install, at most ${SIGNATURE_LIMIT} characters. Empty clears it.`,
+        required: false,
+        lines: 'many',
+        keep_space: true,
+        min: 0,
+        max: SIGNATURE_LIMIT,
       },
     },
     results: {

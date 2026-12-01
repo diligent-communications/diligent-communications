@@ -27,14 +27,14 @@ after(async () => {
 
 const you: Caller = { kind: 'you', session: 'ab12' };
 
-test('a setting holds its default until the person changes it, and these four are all there are so far', async () => {
+test('a setting holds its default until the person changes it, and these five are all there are so far', async () => {
   // The defaults, written here: full, 14 days back, every 15 minutes, no lanes picked.
   const defaults = { handover_level: 'full', mail_look_back_days: 14, mail_check_minutes: 15, lanes: [] as string[] };
-  assert.deepEqual(SETTING_DEFAULTS, defaults);
+  const withSignature = { ...defaults, mail_signature: '' };
+  assert.deepEqual(SETTING_DEFAULTS, withSignature);
   assert.deepEqual(Object.keys(SETTING_CHOICES), ['handover_level']);
-  // `settings_set` takes those four settings and no other.
-  assert.deepEqual(Object.keys(storeOperations.find((operation) => operation.name === 'settings_set')!.input), ['handover_level', 'mail_look_back_days', 'mail_check_minutes', 'lanes']);
-  assert.deepEqual(await settingsOf(store), defaults);
+  assert.deepEqual(Object.keys(storeOperations.find((operation) => operation.name === 'settings_set')!.input), ['handover_level', 'mail_look_back_days', 'mail_check_minutes', 'lanes', 'mail_signature']);
+  assert.deepEqual(await settingsOf(store), withSignature);
   assert.deepEqual(await store.rows('SELECT * FROM store_settings'), []);
 
   const door = openDoor({ store, work: partsWork(store, openAccess({ store, setupCode: madeUp('setup-code') }), noReaderYet) });
@@ -47,7 +47,7 @@ test('a setting holds its default until the person changes it, and these four ar
   });
   assert.equal((await set({ mail_look_back_days: 30 })).result, 'changed');
   assert.equal((await set({ mail_check_minutes: 5 })).result, 'changed');
-  assert.deepEqual(await settingsOf(store), { handover_level: 'reference', mail_look_back_days: 30, mail_check_minutes: 5, lanes: [] });
+  assert.deepEqual(await settingsOf(store), { ...withSignature, handover_level: 'reference', mail_look_back_days: 30, mail_check_minutes: 5 });
   assert.equal((await store.rows('SELECT name, value FROM store_settings')).length, 3);
   // The bounds: 1 to 90 days, and an interval of 5, 10, 15, 20, 30 or 60
   // minutes. One setting a call.
@@ -68,7 +68,7 @@ test('a setting holds its default until the person changes it, and these four ar
     { sql: "UPDATE store_settings SET value = '7' WHERE name = 'mail_check_minutes'", values: [] },
     { sql: "INSERT INTO store_settings (name, value, set_at) VALUES ('lanes', '[\"Work\"]', '2026-11-30T00:00:00.000Z')", values: [] },
   ]);
-  assert.deepEqual(await settingsOf(store), defaults);
+  assert.deepEqual(await settingsOf(store), withSignature);
 });
 
 test('two changes of one setting sent at once: one changes it, and the other finds it already so', async () => {
@@ -147,7 +147,7 @@ test('two changes of different settings at once each answer the settings as they
     assert.equal(answer.result, 'changed');
     assert.deepEqual(answer.settings, { handover_level: 'reference', mail_look_back_days: 14, mail_check_minutes: 15, lanes: ['work', 'home'] });
     assert.equal(answer.description, 'The settings are now: handover_level is reference, mail_look_back_days is 14, mail_check_minutes is 15, and the lanes picked are work, home.');
-    assert.deepEqual(await settingsOf(mine), { handover_level: 'reference', mail_look_back_days: 14, mail_check_minutes: 15, lanes: ['work', 'home'] });
+    assert.deepEqual(await settingsOf(mine), { handover_level: 'reference', mail_look_back_days: 14, mail_check_minutes: 15, lanes: ['work', 'home'], mail_signature: '' });
     // An answer that the settings already were is true when it is given too.
     const second = held(1);
     const already = openDoor({ store: second.store, work }).run(you, 'settings_set', { request_id: crypto.randomUUID(), handover_level: 'reference' });

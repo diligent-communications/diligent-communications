@@ -77,6 +77,9 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'connections.account_connect_start',
     'connections.account_disconnect',
     'connections.account_list',
+    'effects.draft_discard',
+    'effects.draft_get',
+    'effects.draft_save',
     'links.link_accept_person',
     'links.link_remove_person',
     'people.person_get',
@@ -107,6 +110,7 @@ test('the operations list is well formed: unique lowercase names, and the operat
 // mailbox, sorted with its own results.
 const MAIL_READ_FAILURES = ['disconnected', 'domain_policy', 'needs_sign_in', 'not_reachable', 'rate_limited', 'reference_level', 'refused_address', 'setup_refused', 'unknown_account', 'unreadable'];
 const mailRead = (...own: string[]) => [...MAIL_READ_FAILURES, ...own].sort().join(' ');
+const draftResults = (...own: string[]) => [...MAIL_READ_FAILURES.filter((name) => name !== 'reference_level'), 'gone', 'needs_wider_permission', ...own].sort().join(' ');
 
 test('the levels, request IDs and named results are the ones the operations table gives', () => {
   const table = Object.fromEntries(
@@ -164,6 +168,9 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // Organising mail: the person's alone, a change with a request ID and a
     // kept answer. No agent reaches it, so no reference_level.
     mail_change: ['you', true, mailRead('changed', 'needs_wider_permission').split(' ').filter((name) => name !== 'reference_level').join(' ')],
+    draft_save: ['you', true, draftResults('draft_changed', 'refused', 'saved', 'too_long')],
+    draft_get: ['you', false, draftResults('draft', 'too_long')],
+    draft_discard: ['you', true, draftResults('discarded')],
     // Neither takes a request ID: start's answer carries the one-time value,
     // and finish is Google's return.
     account_connect_start: ['you', false, 'no_google_setup no_key open_this'],
@@ -176,7 +183,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
   const next = operationList.find((operation) => operation.name === 'sort_next')!;
   assert.deepEqual([next.changes, next.request_id], [false, false]);
   // The reads that say they may cause bookkeeping to be written are sorting's
-  // four, and source_open, which may mark a message gone.
+  // four, source_open, and draft_get.
   assert.deepEqual(
     operationList.filter((operation) => operation.bookkeeping === true).map((operation) => [operation.part, operation.name, operation.changes]),
     [
@@ -185,6 +192,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
       ['sorting', 'sort_receipt', false],
       ['sorting', 'held_list', false],
       ['sources', 'source_open', false],
+      ['effects', 'draft_get', false],
     ],
   );
   // The three sign-in operations, and the two that connect a mailbox, take no
@@ -199,17 +207,17 @@ test("the door's contract names every read that may write bookkeeping, as the op
   const marked = operationList.filter((operation) => operation.bookkeeping === true);
   const sorting = marked.filter((operation) => operation.part === 'sorting');
   const others = marked.filter((operation) => operation.part !== 'sorting');
-  assert.deepEqual(others.map((operation) => operation.name), ['source_open']);
+  assert.deepEqual(others.map((operation) => operation.name), ['source_open', 'draft_get']);
   const words = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
   // The sentence that says which reads they are, and its count, from the list.
   assert.ok(
-    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, and [sources](../sources/CONTEXT.md)' \`source_open\`, which may mark a message gone`),
+    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [sources](../sources/CONTEXT.md)' \`source_open\`, which may mark a message gone, and [effects](../effects/CONTEXT.md)' \`draft_get\`, which can find a rejected Google sign-in`),
     'the sentence on reads that write bookkeeping',
   );
   // And the check row that names them.
-  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]} and \`source_open\` |`), 'the check row');
+  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`source_open\` and \`draft_get\` |`), 'the check row');
   // No other count of them is left behind.
-  assert.equal(/The (four|six) that say so are|are sorting's four \|/.test(contract), false);
+  assert.equal(/The (four|five) that say so are|are sorting's four \|/.test(contract), false);
 });
 
 test('the door opens only when every listed operation has its work and no work is unlisted', () => {

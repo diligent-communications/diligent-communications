@@ -37,6 +37,7 @@ flowchart TD
     folder11 --> folder2
     folder11 --> folder4
     folder11 --> folder6
+    folder11 --> folder7
     folder11 --> folder9
     folder12 --> folder16
     folder14 --> folder12
@@ -57,6 +58,7 @@ flowchart TD
     folder5 --> folder11
     folder5 --> folder8
     folder6 --> folder16
+    folder7 --> folder6
     folder8 --> folder10
     folder8 --> folder11
     folder8 --> folder12
@@ -67,6 +69,7 @@ flowchart TD
     folder8 --> folder3
     folder8 --> folder4
     folder8 --> folder6
+    folder8 --> folder7
     folder8 --> folder9
     folder9 --> folder16
 ```
@@ -78,8 +81,8 @@ flowchart TD
 | [modules/app](../modules/app/CONTEXT.md) | 1 (draft) | Draft | The screen: the Brief, a matter, Mail, search, the held list, mailboxes, settings and the first-run walk | — |
 | [modules/brief](../modules/brief/CONTEXT.md) | 1 (draft) | Draft | The Brief, a matter and a search, A matter's changes: edit in place and its state, A message moved to another matter, What a sort writes on a matter, Saved views, The person's own fields and their values, The matter of a mail conversation | — |
 | [modules/cli](../modules/cli/CONTEXT.md) | 1 (draft) | Draft | The `diligent` command: one operation per command, The local bridge, `diligent mcp`, which keeps an agent's own sign-in | — |
-| [modules/connections](../modules/connections/CONTEXT.md) | 1 (draft) | Draft | The accounts and their states, A usable Google sign-in for an account, for connections' own requests, A mailbox open for one call, for another part's requests to Gmail, One message's words, read through an open mailbox, Where to open one message in Gmail's own web mail, Requests for the Mail tab, through an open mailbox, alone or in a bundle, The permission to organise mail, and whether each mailbox has it, Three changes through an open mailbox, alone or in a bundle | — |
-| [modules/effects](../modules/effects/CONTEXT.md) | 2 (draft) | Draft | None | — |
+| [modules/connections](../modules/connections/CONTEXT.md) | 1 (draft) | Draft | The accounts and their states, A usable Google sign-in for an account, for connections' own requests, A mailbox open for one call, for another part's requests to Gmail, One message's words, read through an open mailbox, Where to open one message in Gmail's own web mail, Requests for the Mail tab, through an open mailbox, alone or in a bundle, The permission to organise mail, and whether each mailbox has it, Three changes through an open mailbox, alone or in a bundle, Draft and parent-header requests through an open mailbox | — |
+| [modules/effects](../modules/effects/CONTEXT.md) | 2 (draft) | Draft | Owner operations to create, replace, read and discard unsent Gmail drafts | — |
 | [modules/host](../modules/host/CONTEXT.md) | 1 (draft) | Draft | The running program, The address of each operation, and the session cookie | — |
 | [modules/links](../modules/links/CONTEXT.md) | 1 (draft) | Draft | Every link, and its undo, A person accepted on a matter, or taken off it, The matter of a linked message | — |
 | [modules/mcp](../modules/mcp/CONTEXT.md) | 1 (draft) | Draft | The agent connection: every operation as a tool | — |
@@ -88,4 +91,4 @@ flowchart TD
 | [modules/plans](../modules/plans/CONTEXT.md) | 5 (draft) | Draft | None | — |
 | [modules/sorting](../modules/sorting/CONTEXT.md) | 1 (draft) | Draft | One outcome for every source message, and its history, Sort runs and their receipts, The freshness numbers at the top of the Brief, The held list, and a held message sent back | — |
 | [modules/sources](../modules/sources/CONTEXT.md) | 1 (draft) | Draft | The list of source messages, The reader a running install has, Each account's mail check: its bookmark, its last complete check, its last try and its look back under way, `mail_check`, and the schedule's mail check, `source_open`, Whether each message can still be found at its source, Where each message came from, `mail_labels`, `mail_changes`, `mail_list` and `thread_get`, The mail of one account in a list of conversations, `mail_change` | — |
-| [modules/store](../modules/store/CONTEXT.md) | 1 (draft) | Draft | A store a part reads its own rows from and lands its writes through, The activity record and `activity_list`, The settings, and the four settings so far | — |
+| [modules/store](../modules/store/CONTEXT.md) | 1 (draft) | Draft | A store a part reads its own rows from and lands its writes through, The activity record and `activity_list`, The install's settings, including the owner's mail signature | — |

@@ -61,7 +61,7 @@ test('a connection starts with an address of the Google page that asks which acc
   assert.match(values.get('nonce') ?? '', /^[A-Za-z0-9_-]{43}$/);
   assert.notEqual(values.get('nonce'), values.get('state'));
   assert.equal(start.description.includes('which Google account this is and its address, and to read and organise its mail'), true);
-  assert.equal(start.description.includes('Nothing it asks for can delete mail for good.'), true);
+  assert.match(start.description, /never permanently deletes sent or received mail\. The owner's Discard permanently deletes only the owner's unsent draft\./);
   // The answer holds no secret beside the address.
   assert.deepEqual(Object.keys(start).sort(), ['address', 'description', 'result']);
   assert.equal(String(start.address).includes(setup.client_secret), false);

@@ -38,7 +38,7 @@ export type AnyOperationResult = keyof typeof ANY_OPERATION_RESULTS;
 // types. It is never a command-line argument, never kept and never recorded.
 // A text with `lines: 'many'` may hold line breaks; no other text may.
 export type InputField =
-  | { kind: 'text'; meaning: string; required: boolean; min?: number; max: number; secret?: true; lines?: 'many' }
+  | { kind: 'text'; meaning: string; required: boolean; min?: number; max: number; secret?: true; lines?: 'many'; keep_space?: true }
   | { kind: 'choice'; meaning: string; required: boolean; choices: readonly string[] }
   | { kind: 'yes_no'; meaning: string; required: boolean }
   | { kind: 'count'; meaning: string; required: boolean; min: number; max: number };
@@ -76,6 +76,7 @@ const CONTROL = /[\u0000-\u001f\u007f]/;
 // Characters a many-lined text input may not hold: control characters other
 // than the line break.
 const CONTROL_BUT_LINE_BREAK = /[\u0000-\u0009\u000b-\u001f\u007f]/;
+const CONTROL_BUT_TEXT_SPACE = /[\u0000-\u0008\u000b-\u001f\u007f]/;
 
 export function isOperation(value: unknown): value is Operation {
   if (!isRecord(value) || !isName(value.name) || !isName(value.part)) {
@@ -121,7 +122,8 @@ function isInputField(value: unknown): value is InputField {
     return (
       Number.isInteger(value.max) &&
       (value.min === undefined || Number.isInteger(value.min)) &&
-      (value.lines === undefined || value.lines === 'many')
+      (value.lines === undefined || value.lines === 'many') &&
+      (value.keep_space === undefined || (value.keep_space === true && value.lines === 'many'))
     );
   }
   if (value.kind === 'choice') {
@@ -187,6 +189,9 @@ function fieldProblem(field: InputField, value: unknown): string | null {
     }
     if (value.length < min || value.length > field.max) {
       return `must be ${min} to ${field.max} characters`;
+    }
+    if (field.keep_space === true) {
+      return CONTROL_BUT_TEXT_SPACE.test(value) ? 'must not hold a control character other than a tab or line break' : null;
     }
     const control = field.lines === 'many' ? CONTROL_BUT_LINE_BREAK : CONTROL;
     if (field.secret !== true && (control.test(value) || value !== value.trim())) {

@@ -12,6 +12,9 @@ import type { Caller } from '../../../../contracts/who.ts';
 import type { Connections, Mailbox } from '../../../connections/src/connections.ts';
 import { googleSignIn } from '../../../connections/src/google.ts';
 import type { Send } from '../../../connections/src/google.ts';
+import { draftsWork } from '../../../effects/src/drafts.ts';
+import { openDoor } from '../../../operations/src/door.ts';
+import { operationList } from '../../../operations/src/list.ts';
 import type { Store } from '../../../store/src/store.ts';
 import { mailChangeWork } from '../../src/mail-change.ts';
 import { mailReadWork } from '../../src/mail-read.ts';
@@ -111,6 +114,7 @@ function replay(answers: { bundle: string | null; list: string | null; one: stri
 function connectionsWith(send: Send): Connections {
   const google = googleSignIn(send);
   const mailbox: Mailbox = {
+    address: 'timing@example.test',
     ask: (request) => google.mail('timing-sign-in', request),
     askAll: (requests) => google.batch('timing-sign-in', requests),
     stillConnected: { sql: 'SELECT 1', values: [] },
@@ -194,8 +198,35 @@ async function measure(): Promise<Record<string, Timing>> {
   return results;
 }
 
+async function timeDraftSave(): Promise<Timing> {
+  const parent = JSON.stringify({ id: 'parent', threadId: 'conversation', payload: { headers: [
+    { name: 'Subject', value: 'Porch steps' }, { name: 'Message-ID', value: '<parent@example.test>' },
+  ] } });
+  const replies: Record<string, string> = {
+    'GET /gmail/v1/users/me/messages/parent': parent,
+    'GET /gmail/v1/users/me/drafts/r-1': JSON.stringify({ id: 'r-1', message: { id: 'old-version' } }),
+    'PUT /gmail/v1/users/me/drafts/r-1': JSON.stringify({ id: 'r-1', message: { id: 'new-version', threadId: 'conversation' } }),
+  };
+  const connections = connectionsWith(async (request) => {
+    const body = replies[`${request.method} ${new URL(request.url).pathname}`];
+    return new Response(body, { status: body === undefined ? 404 : 200, headers: { 'content-type': 'application/json' } });
+  });
+  // Real door and draft work, with immediate replies from D1 and the three
+  // Gmail endpoints. The counted test separately measures actual D1 and the
+  // token renewal. This reading excludes provider and database wait time.
+  const memory: Store = { rows: async () => [], land: async () => 'landed', landOne: async () => [] };
+  const work = Object.fromEntries(operationList.map(({ name }) => [name, async () => { throw new Error('Unexpected operation in the timing probe.'); }]));
+  const door = openDoor({ store: memory, work: { ...work, ...draftsWork(connections) } });
+  const input = { account: '1234567890abcdef', kind: 'reply', thread: 'conversation', message: 'parent', draft: 'r-1', version: 'old-version', to: 'recipient@example.test', text: '&'.repeat(40_000) };
+  return timed(async () => {
+    const { answer } = await door.run(you, 'draft_save', { ...input, request_id: crypto.randomUUID() });
+    if (answer.result !== 'saved' || answer.joined !== true) throw new Error(`The draft timing probe answered ${answer.result}.`);
+    return answer;
+  });
+}
+
 export default {
-  async fetch(): Promise<Response> {
-    return Response.json(await measure());
+  async fetch(request: Request): Promise<Response> {
+    return Response.json(new URL(request.url).pathname === '/draft-save' ? await timeDraftSave() : await measure());
   },
 } satisfies ExportedHandler;

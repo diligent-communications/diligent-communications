@@ -161,7 +161,7 @@ A provider's ID, a thread's and a label's are letters, digits and the marks `_ .
 - `results`: its own named results, each with its meaning.
 - `shown_once`: answer fields left out of the kept answer and of a repeat.
 
-`checkInput` accepts an input only when it is exactly what the operation takes. A refusal names the field and the rule and never repeats the value. A text that is not a secret is refused when it starts or ends with a space or holds a control character. A many-lined text may also hold line breaks, and nothing else of that kind, a tab included. In it each Windows line ending is turned into a plain line break, and its length is counted after that. The input `checkInput` accepts is the one the operation's work is given.
+`checkInput` accepts an input only when it is exactly what the operation takes. A refusal names the field and the rule and never repeats the value. A text that is not a secret is refused when it starts or ends with a space or holds a control character. A many-lined text may also hold line breaks. Only a many-lined field marked `keep_space: true` can hold tabs and keep its starting and ending spaces or line breaks. In a many-lined text each Windows line ending becomes a plain line break, and its length is counted after that. The input `checkInput` accepts is the one the operation's work is given.
 
 ### Work
 

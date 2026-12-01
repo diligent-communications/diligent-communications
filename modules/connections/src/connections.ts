@@ -5,7 +5,7 @@ import type { Outcome, Work, Write } from '../../../contracts/operation.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 import { originalAddress } from './google.ts';
-import type { Google, MailAnswer, MailCall } from './google.ts';
+import type { DraftCall, Google, MailAnswer, MailCall } from './google.ts';
 import { randomValue, seal, sha256, unseal } from './seal.ts';
 
 // What Diligent asks Google for: which account this is and its address, and
@@ -110,7 +110,9 @@ export type SignIn =
 // in Gmail's own web mail, built from the mailbox's address and Gmail's ID
 // for the message only, or null when the ID is not of its form.
 export type Mailbox = {
-  ask(request: MailCall): Promise<MailAnswer>;
+  // The mailbox's own From address, as Google gave it.
+  address: string;
+  ask(request: MailCall | DraftCall): Promise<MailAnswer>;
   // Up to BATCH_PARTS requests in one bundle, each answered in the order given.
   askAll(requests: readonly MailCall[]): Promise<MailAnswer[]>;
   stillConnected: Write;
@@ -125,6 +127,7 @@ export type Mailbox = {
 // own write of the rejection left, so that what was found is never kept
 // against a sign-in made since. It is null when there was no account to read.
 export type MailboxOpened = ({ kind: 'ready'; mailbox: Mailbox } | { kind: Exclude<SignIn['kind'], 'ready'>; stillAsRead: Write | null }) & { queries: number };
+type MailboxForChange = MailboxOpened | { kind: 'needs_wider_permission'; queries: number };
 
 export type Connections = {
   work: Readonly<Record<string, Work>>;
@@ -134,6 +137,7 @@ export type Connections = {
   // One mailbox, open for one call, for another part's requests to Gmail. It
   // renews the sign-in once, as `signIn` does. See the contract, step 7.
   openMailbox(account: string): Promise<MailboxOpened>;
+  openMailbox(account: string, permission: 'change'): Promise<MailboxForChange>;
   // The accounts and their states, in the order they were made. One query.
   accountStates(): Promise<{ id: string; state: AccountState }[]>;
   // Whether a connected mailbox's sign-in may only read its mail, as one
@@ -307,7 +311,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       return {
         answer: {
           result: 'open_this',
-          description: `Open this address in a browser. It is Google's own permission page. It asks which Google account this is and its address, and to read and organise its mail: archive, labels, read or unread, star, Trash and spam. Google's page says this permission can also compose and send mail; Diligent sends nothing. Nothing it asks for can delete mail for good. It works once, for ${ONE_TIME_MINUTES} minutes.`,
+          description: `Open this address in a browser. It is Google's own permission page. It asks which Google account this is and its address, and to read and organise its mail: archive, labels, read or unread, star, Trash and spam. Diligent can also save unsent drafts. Google's page says this permission can also compose and send mail. Diligent sends nothing and never permanently deletes sent or received mail. The owner's Discard permanently deletes only the owner's unsent draft. It works once, for ${ONE_TIME_MINUTES} minutes.`,
           address,
         },
         ...(row === undefined ? {} : { on: `account:${row.id}` }),
@@ -520,8 +524,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
   // A renewal of one account's sign-in, with the version of the row it was
   // handed over at. A sign-in is handed over only while the row is still
   // connected at the version read.
-  async function renewal(id: string, at: Date, on: Store = store): Promise<{ answer: SignIn; version: number; address: string }> {
-    const row = await accountRow(id, on);
+  async function renewal(row: AccountRow | undefined, at: Date, on: Store): Promise<{ answer: SignIn; version: number; address: string }> {
     if (row === undefined) {
       return { answer: { kind: 'unknown_account' }, version: 0, address: '' };
     }
@@ -582,10 +585,12 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
   }
 
   async function signIn(id: string, at: Date = new Date()): Promise<SignIn> {
-    return (await renewal(id, at)).answer;
+    return (await renewal(await accountRow(id), at, store)).answer;
   }
 
-  async function openMailbox(id: string): Promise<MailboxOpened> {
+  async function openMailbox(id: string): Promise<MailboxOpened>;
+  async function openMailbox(id: string, permission: 'change'): Promise<MailboxForChange>;
+  async function openMailbox(id: string, permission?: 'change'): Promise<MailboxForChange> {
     // Every query the renewal makes is counted, for the caller's own limit.
     let queries = 0;
     const counted: Store = {
@@ -593,7 +598,11 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       land: (writes) => ((queries += 1), store.land(writes)),
       landOne: (write) => ((queries += 1), store.landOne(write)),
     };
-    const { answer, version, address } = await renewal(id, new Date(), counted);
+    const row = await accountRow(id, counted);
+    if (permission === 'change' && row?.state === 'connected' && row.can_change === 0) {
+      return { kind: 'needs_wider_permission', queries };
+    }
+    const { answer, version, address } = await renewal(row, new Date(), counted);
     if (answer.kind !== 'ready') {
       const stillAsRead = answer.kind === 'unknown_account' ? null : stillTrue('SELECT 1 FROM connections_accounts WHERE id = ? AND version = ?', [id, version]);
       return { kind: answer.kind, stillAsRead, queries };
@@ -603,6 +612,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       queries,
       kind: 'ready',
       mailbox: {
+        address,
         // The short-lived sign-in stays in this closure, for these requests only.
         ask: (request) => google.mail(bearer, request),
         askAll: (requests) => google.batch(bearer, requests),

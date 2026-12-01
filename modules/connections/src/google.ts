@@ -8,7 +8,7 @@
 import { isAccountAddress } from '../../../contracts/account.ts';
 import { SOURCE_LIMITS, isProviderId } from '../../../contracts/source-message.ts';
 import type { MessageWords } from '../../../contracts/source-message.ts';
-import { cutText, decodeEntities, headersSeen, readingOf, wordsOfFull, wordsOfHeaders } from './mail-words.ts';
+import { cutText, decodeEntities, headerOf, headersSeen, readingOf, subjectText, wordsOfFull, wordsOfHeaders } from './mail-words.ts';
 import type { Reading } from './mail-words.ts';
 
 // Google's sign-in page, where the person allows the permission, and the
@@ -51,6 +51,9 @@ export const BATCH_PARTS = 50;
 // (proposals). Over them, nothing of the answer is parsed.
 export const BATCH_LIMIT = 1_048_576;
 export const GMAIL_BODY_LIMIT = 1_048_576;
+// A draft made from 40,000 bytes of text, even when every byte expands to
+// an HTML entity, plus both MIME parts and up to 100 addresses.
+export const DRAFT_RAW_LIMIT = 786_432;
 export const GMAIL_THREAD_LIMIT = 262_144;
 // The most conversations one page of a place asks for, and the most history
 // records one page of changes asks for, which is Gmail's own most.
@@ -120,22 +123,34 @@ export type MailCall =
   | { call: 'trash'; id: string }
   | { call: 'untrash'; id: string };
 
+// Draft requests go alone. The batch seam keeps the existing mailbox calls.
+export type DraftCall = { call: 'reply_parent'; id: string }
+  | { call: 'draft_create'; raw: string; thread: string | null }
+  | { call: 'draft_update'; id: string; raw: string; thread: string | null }
+  | { call: 'draft_get'; id: string; format: 'minimal' | 'full' }
+  | { call: 'draft_delete'; id: string };
+type GmailCall = MailCall | DraftCall;
+
 // The most labels one change adds or removes: Gmail's page on `modify` says
 // "You can add up to 100 labels with each update", and the same of removing.
 export const CHANGE_LABELS = 100;
 
-// The method of each request to Gmail: a change is a POST, everything else a
-// GET. No request is ever a DELETE.
-export function methodOf(request: MailCall): 'GET' | 'POST' {
-  return request.call === 'modify' || request.call === 'trash' || request.call === 'untrash' ? 'POST' : 'GET';
+export function methodOf(request: GmailCall) {
+  if (request.call === 'draft_delete') return 'DELETE';
+  if (request.call === 'draft_update') return 'PUT';
+  return request.call === 'modify' || request.call === 'trash' || request.call === 'untrash' || request.call === 'draft_create' ? 'POST' : 'GET';
 }
 
-// The body of a request, as JSON, or null for one with none: only `modify`
-// carries one, the labels to add and to remove. Gmail's pages on `trash` and
-// `untrash` say "The request body must be empty."
-export function bodyOf(request: MailCall): string | null {
+// The body of a request, as JSON, or null for one with none.
+export function bodyOf(request: GmailCall): string | null {
+  if (request.call === 'draft_create' || request.call === 'draft_update') {
+    return JSON.stringify({ message: { raw: request.raw, ...(request.thread === null ? {} : { threadId: request.thread }) } });
+  }
   return request.call === 'modify' ? JSON.stringify({ addLabelIds: request.add, removeLabelIds: request.remove }) : null;
 }
+
+type DraftIdentity = { id: string; version: string; thread: string | null };
+type DraftWords = { to: string; cc: string; bcc: string; subject: string; text: string };
 
 // A conversation as one page of a place lists it: its ID, its own history ID
 // (the change number that moves whenever it changes), and Gmail's snippet.
@@ -181,6 +196,11 @@ const LISTING_LABELS = new Set(['SPAM', 'TRASH']);
 // answer to a list or the history over GMAIL_ANSWER_LIMIT, so that a smaller
 // page can be asked for.
 export type MailAnswer =
+  | { kind: 'reply_parent'; thread: string; message_id: string; references: string; subject: string }
+  | ({ kind: 'draft_saved' | 'draft_version' } & DraftIdentity)
+  | ({ kind: 'draft_words'; words: DraftWords } & DraftIdentity)
+  | { kind: 'draft_refused' }
+  | { kind: 'draft_deleted' }
   | { kind: 'profile'; history_id: string }
   | { kind: 'list'; messages: Listed[]; next: string | null }
   | { kind: 'history'; messages: Added[]; changes: Changed[]; records: (string | null)[]; next: string | null; history_id: string }
@@ -224,7 +244,7 @@ export type Google = {
   token(form: Readonly<Record<string, string>>): Promise<TokenAnswer>;
   // Sends one request to Gmail with a short-lived sign-in. Only connections'
   // own code holds one to give.
-  mail(bearer: string, request: MailCall): Promise<MailAnswer>;
+  mail(bearer: string, request: GmailCall): Promise<MailAnswer>;
   // Sends up to BATCH_PARTS requests to Gmail in one bundle, and answers each,
   // in the order given.
   batch(bearer: string, requests: readonly MailCall[]): Promise<MailAnswer[]>;
@@ -263,7 +283,7 @@ function isSize(size: number, most: number): boolean {
 
 // The address of one request to Gmail, or null when it would not be on
 // Gmail's own address. The query is written here and nowhere else.
-export function gmailAddress(request: MailCall): URL | null {
+export function gmailAddress(request: GmailCall): URL | null {
   const query = new URLSearchParams();
   let path: string;
   if (request.call === 'profile') {
@@ -329,6 +349,19 @@ export function gmailAddress(request: MailCall): URL | null {
     path = `messages/${encodeURIComponent(request.id)}`;
     query.set('format', 'full');
     query.set('fields', 'id,labelIds,internalDate,payload');
+  } else if (request.call === 'draft_delete') {
+    if (!MESSAGE_ID.test(request.id)) return null;
+    path = `drafts/${encodeURIComponent(request.id)}`;
+  } else if (request.call === 'draft_create' || request.call === 'draft_update' || request.call === 'draft_get') {
+    if (request.call !== 'draft_create' && !MESSAGE_ID.test(request.id)) return null;
+    if (request.call !== 'draft_get' && (
+      request.raw.length > DRAFT_RAW_LIMIT || request.raw.length % 4 === 1 || !/^[A-Za-z0-9_-]+$/.test(request.raw) ||
+      (request.thread !== null && !MESSAGE_ID.test(request.thread))
+    )) return null;
+    path = request.call === 'draft_create' ? 'drafts' : `drafts/${encodeURIComponent(request.id)}`;
+    if (request.call === 'draft_get') query.set('format', request.format);
+    const full = request.call === 'draft_get' && request.format === 'full';
+    query.set('fields', full ? 'id,message(id,threadId,payload)' : 'id,message(id,threadId)');
   } else if (request.call === 'labels') {
     path = 'labels';
     query.set('fields', 'labels(id,name,type,labelListVisibility)');
@@ -377,6 +410,10 @@ export function gmailAddress(request: MailCall): URL | null {
     } else if (request.call === 'full') {
       query.set('format', 'full');
       query.set('fields', 'id,payload');
+    } else if (request.call === 'reply_parent') {
+      query.set('format', 'metadata');
+      for (const name of ['Message-ID', 'References', 'Subject']) query.append('metadataHeaders', name);
+      query.set('fields', 'id,threadId,payload/headers');
     } else {
       query.set('format', 'metadata');
       query.append('metadataHeaders', 'From');
@@ -571,7 +608,27 @@ function nextOf(value: unknown): string | null | undefined {
 // The named fields of a good answer to a request to Gmail, each checked for
 // its form, or null when any is missing or not of its form. Nothing else of
 // Gmail's answer is handed on.
-function goodMailAnswer(request: MailCall, fields: Record<string, unknown>): MailAnswer | null {
+function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): MailAnswer | null {
+  if (request.call === 'draft_create' || request.call === 'draft_update' || request.call === 'draft_get') {
+    const { id, message } = fields;
+    if (typeof id !== 'string' || !MESSAGE_ID.test(id) || (request.call !== 'draft_create' && request.id !== id) ||
+      !isFields(message) || typeof message.id !== 'string' || !MESSAGE_ID.test(message.id)) return null;
+    const identity = { id, version: message.id, thread: typeof message.threadId === 'string' && MESSAGE_ID.test(message.threadId) ? message.threadId : null };
+    if (request.call !== 'draft_get') return { kind: 'draft_saved', ...identity };
+    if (request.format === 'minimal') return { kind: 'draft_version', ...identity };
+    if (!isFields(message.payload)) return null;
+    const { headers } = message.payload;
+    const { text } = readingOf(message.payload);
+    return { kind: 'draft_words', ...identity, words: {
+      to: headerOf(headers, 'to'), cc: headerOf(headers, 'cc'), bcc: headerOf(headers, 'bcc'),
+      subject: subjectText(headerOf(headers, 'subject')), text,
+    } };
+  }
+  if (request.call === 'reply_parent') {
+    if (fields.id !== request.id || typeof fields.threadId !== 'string' || !MESSAGE_ID.test(fields.threadId) || !isFields(fields.payload)) return null;
+    const { headers } = fields.payload;
+    return { kind: 'reply_parent', thread: fields.threadId, message_id: headerOf(headers, 'message-id'), references: headerOf(headers, 'references'), subject: subjectText(headerOf(headers, 'subject')) };
+  }
   if (request.call === 'profile') {
     return typeof fields.historyId === 'string' && HISTORY_ID.test(fields.historyId) ? { kind: 'profile', history_id: fields.historyId } : null;
   }
@@ -769,17 +826,20 @@ function reasonsOf(fields: Record<string, unknown> | null): string[] {
 }
 
 // What Gmail's answer means, from its page on errors and nothing guessed.
-function mailAnswerOf(request: MailCall, asked: Asked): MailAnswer {
+function mailAnswerOf(request: GmailCall, asked: Asked): MailAnswer {
   if (asked.kind !== 'answer') {
     return { kind: asked.kind };
   }
   const { status, fields } = asked;
+  if (request.call === 'draft_delete' && (status === 204 || (status === 200 && fields !== null && Object.keys(fields).length === 0))) {
+    return { kind: 'draft_deleted' };
+  }
   if (status === 200) {
     if (asked.over) {
       // A good answer with one message in the `full` format can be too large
       // to read, and so can a page of a list or of the history, which can be
       // asked for smaller. Any other good answer over its limit is not reachable.
-      if (request.call === 'full' || request.call === 'body') {
+      if (request.call === 'full' || request.call === 'body' || (request.call === 'draft_get' && request.format === 'full')) {
         return { kind: 'too_large' };
       }
       return request.call === 'list' || request.call === 'history' || request.call === 'threads' || request.call === 'changes' ? { kind: 'too_large_page' } : { kind: 'not_reachable' };
@@ -806,13 +866,18 @@ function mailAnswerOf(request: MailCall, asked: Asked): MailAnswer {
       request.call === 'label' ||
       request.call === 'modify' ||
       request.call === 'trash' ||
-      request.call === 'untrash')
+      request.call === 'untrash' ||
+      request.call === 'reply_parent' ||
+      request.call === 'draft_get' ||
+      request.call === 'draft_delete' ||
+      request.call === 'draft_update')
   ) {
     return { kind: 'gone' };
   }
   if (status === 404 && (request.call === 'history' || request.call === 'changes')) {
     return { kind: 'too_old' };
   }
+  if (status === 400 && (request.call === 'draft_create' || request.call === 'draft_update')) return { kind: 'draft_refused' };
   if (status === 400 && (request.call === 'modify' || request.call === 'trash' || request.call === 'untrash')) {
     return { kind: 'change_refused' };
   }
@@ -839,11 +904,11 @@ export function originalAddress(mailbox: string, id: string): string | null {
 }
 
 // The most of Gmail's answer to one request that is read.
-function limitOf(request: MailCall): number {
+function limitOf(request: GmailCall): number {
   if (request.call === 'full') {
     return GMAIL_FULL_LIMIT;
   }
-  if (request.call === 'body') {
+  if (request.call === 'body' || (request.call === 'draft_get' && request.format === 'full')) {
     return GMAIL_BODY_LIMIT;
   }
   return request.call === 'thread' || request.call === 'changes' ? GMAIL_THREAD_LIMIT : GMAIL_ANSWER_LIMIT;

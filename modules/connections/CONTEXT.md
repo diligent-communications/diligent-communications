@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../store/CONTEXT.md", "../../contracts/CONTEXT.md#account", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#work"]
-produces: ["The accounts and their states", "A usable Google sign-in for an account, for connections' own requests", "A mailbox open for one call, for another part's requests to Gmail", "One message's words, read through an open mailbox", "Where to open one message in Gmail's own web mail", "Requests for the Mail tab, through an open mailbox, alone or in a bundle", "The permission to organise mail, and whether each mailbox has it", "Three changes through an open mailbox, alone or in a bundle"]
+produces: ["The accounts and their states", "A usable Google sign-in for an account, for connections' own requests", "A mailbox open for one call, for another part's requests to Gmail", "One message's words, read through an open mailbox", "Where to open one message in Gmail's own web mail", "Requests for the Mail tab, through an open mailbox, alone or in a bundle", "The permission to organise mail, and whether each mailbox has it", "Three changes through an open mailbox, alone or in a bundle", "Draft and parent-header requests through an open mailbox"]
 ---
 # connections — Sign-ins to outside accounts
 
@@ -238,7 +238,7 @@ This slice adds the requests to Gmail that [sources](../sources/CONTEXT.md)' rea
 
 ## Piece two, slice 2: the permission to organise mail, and the three changes (in review)
 
-This slice asks Google for the permission to organise mail, keeps whether each mailbox's sign-in has it, and adds the three requests [sources](../sources/CONTEXT.md)' `mail_change` makes ([issue 71](https://github.com/diligent-communications/diligent-communications/issues/71)). Nothing it asks for, and no request it can make, deletes mail for good.
+This slice asks Google for the permission to organise mail, keeps whether each mailbox's sign-in has it, and adds the three requests [sources](../sources/CONTEXT.md)' `mail_change` makes ([issue 71](https://github.com/diligent-communications/diligent-communications/issues/71)). Organising mail cannot permanently delete it.
 
 ### Inputs
 
@@ -247,18 +247,18 @@ This slice asks Google for the permission to organise mail, keeps whether each m
 
 ### Process
 
-17. **The permission.** Start asks for `openid`, `email` and `https://www.googleapis.com/auth/gmail.modify` in place of `gmail.readonly`, and nothing else. Google's [page on Gmail's permissions](https://developers.google.com/workspace/gmail/api/auth/scopes) says of it: "Read, compose, and send emails from your Gmail account. This scope does not allow immediate, permanent deletion of threads and messages". So the notice and start's answer say that Google's page names sending too, that Diligent sends nothing, and that nothing it asks for can delete mail for good. Every read's page lists `gmail.modify` among its scopes beside `gmail.readonly`, so the reads are as before.
+17. **The permission.** Start asks for `openid`, `email` and `https://www.googleapis.com/auth/gmail.modify` in place of `gmail.readonly`, and nothing else. Google's [page on Gmail's permissions](https://developers.google.com/workspace/gmail/api/auth/scopes) says of it: "Read, compose, and send emails from your Gmail account. This scope does not allow immediate, permanent deletion of threads and messages". The notice and start's answer say that Diligent sends nothing and never permanently deletes sent or received mail. The owner's Discard permanently deletes only an unsent draft. Every earlier read's page lists `gmail.modify` among its scopes beside `gmail.readonly`.
     - **What was granted.** Google's [page on web sign-ins](https://developers.google.com/identity/protocols/oauth2/web-server) says "users may not grant your app access to all of them. Your app must verify which scopes were actually granted", and of the answer's `scope`: "The scopes of access granted by the access_token expressed as a list of space-delimited, case-sensitive strings." Finish connects when that list holds `gmail.modify` or `gmail.readonly`, and is `refused` when it holds neither, as before.
     - **`can_change`.** The account row gains a column, `can_change`, 1 when the list held `gmail.modify` and 0 otherwise, written by every finish that connects, a sign-in again included. So a mailbox signed in again granting less reads only again.
     - **An install made before this slice.** Its database has no such column. As every part's tables are, it gains it in its own start-up steps: the next request to the install opens the store, which applies the new step, `ALTER TABLE connections_accounts ADD COLUMN can_change INTEGER NOT NULL DEFAULT 0`, in one batch with its record, and every row there is, connected or not, takes 0. Such a mailbox reads as before, because `gmail.readonly` covers every read; changing it answers `needs_wider_permission` until the person signs it in again from Mailboxes, and allows the wider permission on Google's page.
     - **What the screen is told.** `account_list` gives each account `can_change`, true when its last sign-in was granted `gmail.modify`, so the screen offers no change for a mailbox signed in only to read and sends nothing for it.
     - **`readOnly(account)`**, in the seam: true when the account is connected and `can_change` is 0; false when it is connected and may change, or is not connected, so that opening it says what it is; null when the install has no such account. One query, and no request to Google.
-18. **Three more requests to Gmail**, written in `gmailAddress` beside the others and sent through `askGoogle`, each on one whole conversation by its ID, of the form step 13 requires, each asking only for `fields=id,historyId`. Each is a POST; every other request stays a GET; no request is ever a DELETE (`methodOf`).
+18. **Three more requests to Gmail**, written in `gmailAddress` beside the others and sent through `askGoogle`, each on one whole conversation by its ID, of the form step 13 requires, each asking only for `fields=id,historyId`. Organising mail uses POST and the existing reads use GET.
     - **[`threads.modify`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.threads/modify)**: "Modifies the labels applied to the thread. This applies to all messages in the thread." Its body is `{"addLabelIds": [...], "removeLabelIds": [...]}` as JSON. At least one label, each of a label's ID's form, and at most 100 each way: "You can add up to 100 labels with each update", and the same of removing.
     - **[`threads.trash`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.threads/trash)**: "Moves the specified thread to the trash. Any messages that belong to the thread are also moved to the trash." **[`threads.untrash`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.threads/untrash)**: "Removes the specified thread from the trash. Any messages that belong to the thread are also removed from the trash." Both: "The request body must be empty."
     - **Their answers.** Each page says "If successful, the response body contains an instance of Thread." It is `changed` only when its `id` is the conversation asked for; its `historyId` is handed on when of its form. A 404 is `gone`, as for the reads. A 400 is `change_refused`. Anything else is read as step 8 says.
     - **In a bundle.** A part of a bundle carries its method, `POST`, and, for `modify`, `Content-Type: application/json` and its body after a blank line, as [Gmail's page on bundles](https://developers.google.com/workspace/gmail/api/guides/batch) shows a part with a body. Everything else of step 15 is as before.
-19. **Nothing can delete for good.** Gmail's calls that do, [`threads.delete`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.threads/delete) ("Immediately and permanently deletes the specified thread ... This operation cannot be undone"), [`messages.delete`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/delete) and [`messages.batchDelete`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/batchDelete), each say "Requires the following OAuth scope: https://mail.google.com/". Diligent never asks for it, has no request kind for any of them, and sends no DELETE. The pretend Gmail stops any test that sends it one.
+19. **Sent and received mail cannot be permanently deleted.** Gmail's [`threads.delete`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.threads/delete), [`messages.delete`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/delete) and [`messages.batchDelete`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/batchDelete) each require `https://mail.google.com/`. Diligent never asks for it and has no request kind for any of them. The only DELETE is the owner's Discard, sent alone for one unsent draft by draft ID.
 20. **The pretend Gmail** makes the three changes on every message of the conversation, each change a record of its history, as the pages say, answers with the conversation's ID and change number, answers 404 for a conversation with no message, and 400 for a label the mailbox does not have. The pretend Google grants all that is asked unless a test says what to grant.
 
 ### Outputs
@@ -272,8 +272,8 @@ This slice asks Google for the permission to organise mail, keeps whether each m
 
 | Hard rule | Test |
 | --- | --- |
-| Start asks for exactly `openid`, `email` and `gmail.modify`, and says nothing it asks for can delete mail for good | `test/connect.test.ts`: "a connection starts with an address" |
-| The permission that deletes for good is never asked for; every request kind is a GET or a POST and none goes to a call that deletes; no code holds a DELETE request, a call that deletes or that permission; the pretend Gmail stops a DELETE, alone or in a bundle | `test/never-delete.test.ts` |
+| Start asks for exactly `openid`, `email` and `gmail.modify`, and explains what the owner can discard | `test/connect.test.ts`: "a connection starts with an address" |
+| No route or permission can permanently delete sent or received mail. The pretend Gmail refuses every DELETE outside the single-draft endpoint and every bundled DELETE | `test/never-delete.test.ts` |
 | `can_change` is 1 only when `gmail.modify` was granted, and every finish rewrites it | [sources](../sources/CONTEXT.md)' `test/mail-change.test.ts`: "a mailbox signed in only to read" |
 | A database made before this slice gains the column on its next request, every row at 0: it reads, and a change answers `needs_wider_permission` until a sign-in again | [sources](../sources/CONTEXT.md)' `test/mail-change-ways.test.ts`: "a database made before mail could be changed" |
 | Each change asks Gmail exactly this, by POST, with its body; one alone, more in a bundle | [sources](../sources/CONTEXT.md)' `test/mail-change.test.ts`: "each change moves its labels", "50 conversations are changed in one bundle" |
@@ -286,6 +286,44 @@ This slice asks Google for the permission to organise mail, keeps whether each m
 - **Whether a Personal mode set-up needs the permission added** on its Data Access page is not settled by Google's pages, which the set-up guide quotes. The console was not seen: it needs the owner's sign-in.
 - **Sending.** Google's page says `gmail.modify` can also compose and send. Diligent has no request that sends; sending comes with its own slice.
 - **A renewal's own `scope`** is not read: `can_change` is what the last finish was granted. A permission the person takes back on Google's page leaves `can_change` as it was; what follows is what renewing the sign-in, or Gmail, then answers.
+
+## Mail slice 3: unsent drafts (complete)
+
+### Inputs
+
+- Working: `src/google.ts`, `src/connections.ts`, `src/mail-words.ts`
+- Working: `test/helpers/pretend-gmail.ts`, `test/never-delete.test.ts`
+
+### Process
+
+1. `openMailbox(account, 'change')` refuses a read-only connected row before renewal, from the very row the renewal would use. It returns the mailbox's address and the existing connection-version check. Effects asks only through this open mailbox. The draft calls use `askGoogle`, the existing 10-second request and read budget, manual redirect refusal and one fixed origin. Draft requests go singly. The raw input is bounded at 786,432 base64url characters. Draft metadata and write answers have the existing 65,536-byte cap and a full draft has the existing 1,048,576-byte mail body cap.
+2. The client asks only for known IDs and shapes. Create and replace send `message.raw` and, for a reply, `message.threadId`. The draft's returned message ID is its version. A full read extracts the recipient and subject headers and text from the message payload. A missing entity is `gone`; a timeout, nonmatching ID, unreadable answer or unexplained error is `not_reachable`. The usual rate-limit, redirect and domain-policy results apply. A write's 400 is a refusal without Google's words. Discard accepts an empty JSON success or 204, and asks only by draft ID.
+
+Gmail facts checked 2026-12-01:
+
+| What the client uses | Current wording and where it is stated |
+| --- | --- |
+| How to represent the draft message | “The Gmail API requires MIME email messages compliant with RFC 2822 and encoded as base64URL strings.” [Create and send email messages](https://developers.google.com/workspace/gmail/api/guides/sending). The draft guide says “`messages.raw`” and its request example uses `message.raw`. [Draft guide](https://developers.google.com/workspace/gmail/api/guides/drafts) |
+| Create and replace | “`POST https://gmail.googleapis.com/gmail/v1/users/{userId}/drafts`” and “`PUT https://gmail.googleapis.com/gmail/v1/users/{userId}/drafts/{id}`”. The success body “contains an instance of `Draft`”. [Create](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/create), [update](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/update) |
+| Version and discard boundary | The container “provides a stable ID because the underlying message IDs change every time the message is replaced”. After a send “the draft is automatically deleted” and the guide describes a separate new message in Sent. [Draft guide](https://developers.google.com/workspace/gmail/api/guides/drafts) |
+| Read the draft or its version | “Gets the specified draft.” [Get draft](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/get). Minimal “Returns only email message ID and labels”; full returns “body content parsed in the `payload` field”. [Format](https://developers.google.com/workspace/gmail/api/reference/rest/v1/Format) |
+| Read the parent headers | “When given and format is `METADATA`, only include headers specified.” [Get message](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/get) |
+| Join the requested conversation | “The requested `threadId` must be specified” on the message within the draft and “The `Subject` headers must match.” [Message resource](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages). “The `References` and `In-Reply-To` headers must be set in compliance with the RFC 2822 standard.” [Threads](https://developers.google.com/workspace/gmail/api/guides/threads) |
+| Discard one draft | “Immediately and permanently deletes the specified draft. Does not simply trash it.” A successful body is “an empty JSON object”. [Delete draft](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/delete) |
+| Scope and refusal | Each method above lists `https://www.googleapis.com/auth/gmail.modify` in “Authorization scopes”. Google says of 404, “The requested resource couldn't be found.” [Errors](https://developers.google.com/workspace/gmail/api/guides/handle-errors) |
+
+### Outputs
+
+- Draft and parent-header requests through an open mailbox
+
+### Check
+
+[Effects](../effects/CONTEXT.md)' `test/drafts.test.ts` checks methods, URLs, headers, versions, responses, redirects, timeout and limits through the client. `test/never-delete.test.ts` checks that only Discard has a DELETE and that no Gmail send call exists.
+
+### Open
+
+- The [format page](https://developers.google.com/workspace/gmail/api/reference/rest/v1/Format) does not promise a `threadId` for metadata or minimal. A parent without it cannot prove it is in the requested conversation and is refused. Save and read only report a conversation if Gmail supplies one. MIME and the partial response masks have been exercised against pretend Gmail. Google has not been asked in this slice.
+- Gmail's update page documents no conditional version option. The live version check and update are two requests. The package that formats the message does not provide a Gmail client or change that boundary.
 
 ## Still to come in piece one (draft)
 
