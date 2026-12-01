@@ -199,6 +199,10 @@ export type MailAnswer =
   // person has since deleted. Gmail's pages do not say which changes it
   // answers so; the app copes with any.
   | { kind: 'change_refused' }
+  // A change whose answer inside a bundle was unclear: its Content-ID named
+  // in more than one part, or a part naming it that could not be read or was
+  // not an HTTP answer. Whether Gmail made it is not known, so it is not done.
+  | { kind: 'change_unclear' }
   // A request of a bundle whose answer was too long to read: it can be asked
   // for alone.
   | { kind: 'ask_alone' }
@@ -859,7 +863,9 @@ export function boundaryOf(type: string): string | null {
 }
 
 // One answer inside a bundle: its status, the wait it asked for and its body.
+// UNCLEAR when the answer for that request cannot be told for certain.
 type Inner = { status: number; retry_after: number | null; body: string };
+export const UNCLEAR = 'unclear';
 
 // The text before the first blank line and the text after it.
 function splitAtBlankLine(text: string): [string, string] | null {
@@ -872,10 +878,13 @@ function splitAtBlankLine(text: string): [string, string] | null {
 // the requests in the batched request, in the same order", and that a part
 // whose request had a Content-ID has "a matching Content-ID header, with the
 // original value preceded by the string response-". Each request carries one,
-// and an answer is matched to its request by it alone. A part that cannot be
-// read, or that names no request, is passed over: its request is not reachable.
-export function answersInBundle(text: string, boundary: string, parts: number): Map<number, Inner> {
-  const found = new Map<number, Inner>();
+// and an answer is matched to its request by it alone. A part that names no
+// request is passed over: its request has no answer. A request named by more
+// than one part, or by a part that is not `application/http` or cannot be
+// read, is UNCLEAR, whatever any other part naming it says: no part of an
+// ambiguous answer is taken for it.
+export function answersInBundle(text: string, boundary: string, parts: number): Map<number, Inner | typeof UNCLEAR> {
+  const found = new Map<number, Inner | typeof UNCLEAR>();
   const pieces = text.split(`--${boundary}`);
   for (const piece of pieces.slice(1)) {
     if (piece.startsWith('--')) {
@@ -887,12 +896,17 @@ export function answersInBundle(text: string, boundary: string, parts: number): 
     }
     const id = /^content-id:[ \t]*<response-p([0-9]{1,3})>[ \t]*$/im.exec(outer[0]);
     const index = id === null ? -1 : Number(id[1]);
-    if (index < 0 || index >= parts || found.has(index)) {
+    if (index < 0 || index >= parts) {
+      continue;
+    }
+    if (found.has(index) || !/^content-type:[ \t]*application\/http[ \t]*(?:;[^\r\n]*)?$/im.test(outer[0])) {
+      found.set(index, UNCLEAR);
       continue;
     }
     const inner = splitAtBlankLine(outer[1]);
     const status = inner === null ? null : /^HTTP\/[0-9.]{1,3} ([0-9]{3})\b/.exec(inner[0]);
     if (inner === null || status === null) {
+      found.set(index, UNCLEAR);
       continue;
     }
     const wait = /^retry-after:[ \t]*(.{1,100}?)[ \t]*$/im.exec(inner[0]);
@@ -965,13 +979,18 @@ async function sendBundle(send: Send, waitMs: number, bearer: string, requests: 
     each = () => ({ kind: 'ask_alone' });
   } else {
     const named = boundaryOf(asked.type);
-    const inside = named === null || asked.text === null ? new Map<number, Inner>() : answersInBundle(asked.text, named, requests.length);
+    const inside = named === null || asked.text === null ? new Map<number, Inner | typeof UNCLEAR>() : answersInBundle(asked.text, named, requests.length);
     each = (index) => {
       const inner = inside.get(index);
+      const request = requests[index]!;
       if (inner === undefined) {
         return { kind: 'not_reachable' };
       }
-      const request = requests[index]!;
+      // An unclear answer: a read is not reachable, and read again later; a
+      // change is not done, with its own reason.
+      if (inner === UNCLEAR) {
+        return request.call === 'modify' || request.call === 'trash' || request.call === 'untrash' ? { kind: 'change_unclear' } : { kind: 'not_reachable' };
+      }
       // A character is at most three bytes here, so a body that short is under
       // its limit without counting its bytes.
       const limit = limitOf(request);

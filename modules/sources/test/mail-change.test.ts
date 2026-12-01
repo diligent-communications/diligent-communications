@@ -335,3 +335,73 @@ test('after the changes, no word of a pretend mail is in the database, and each 
   assert.ok(lines.every((line) => line.on === null || /^account:[0-9a-f]{16}$/.test(line.on)), JSON.stringify(lines.slice(0, 3)));
   assert.equal(JSON.stringify(activity).includes('Porch job'), false);
 });
+
+test('an answer inside a bundle that is not clear is never done: a Content-ID named twice, a part that cannot be read, or one not an HTTP answer; its clear siblings keep their own', async () => {
+  const { account, box, threads } = await mailbox(5);
+  const ok = (thread: string) => `HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ id: thread, historyId: '9000' })}`;
+  const part = (id: string, inner: string, type = 'Content-Type: application/http\r\n') => `--x9\r\n${type}Content-ID: <response-${id}>\r\n\r\n${inner}\r\n`;
+  const answer = [
+    // c0001: one clear part, done.
+    part('p0', ok('c0001')),
+    // c0002: named by two parts that each say done.
+    part('p1', ok('c0002')),
+    part('p1', ok('c0002')),
+    // c0003: a part that cannot be read, then one that says done.
+    part('p2', 'garbled'),
+    part('p2', ok('c0003')),
+    // c0004: a part that says done, but not as an HTTP answer.
+    part('p3', ok('c0004'), 'Content-Type: text/plain\r\n'),
+    // c0005: one clear part, done.
+    part('p4', ok('c0005')),
+    '--x9--\r\n',
+  ].join('');
+  it.gmailBehaves((_, url) => (url.pathname === '/batch' ? { status: 200, headers: { 'content-type': 'multipart/mixed; boundary=x9' }, body: answer } : 'answer'));
+  try {
+    const changed = await it.run(you, 'mail_change', { account, threads: threads.join(','), change: 'star' });
+    assert.equal(changed.result, 'changed', JSON.stringify(changed));
+    assert.deepEqual(changed.threads, [
+      { thread: 'c0001', outcome: 'done' },
+      { thread: 'c0002', outcome: 'not_done', reason: 'unclear' },
+      { thread: 'c0003', outcome: 'not_done', reason: 'unclear' },
+      { thread: 'c0004', outcome: 'not_done', reason: 'unclear' },
+      { thread: 'c0005', outcome: 'done' },
+    ]);
+  } finally {
+    it.gmailBehaves(() => 'answer');
+  }
+  // The pretend Gmail was never reached: the answer was the test's alone.
+  assert.equal(box.changed.length, 0);
+});
+
+test('what is typed where an ID goes, an address or a line of mail, is refused with fixed words, and kept nowhere', async () => {
+  const { account } = await mailbox(1);
+  const address = 'hollis.brandt@harbour-joinery.example';
+  const line = 'Please send the porch measurements before Friday';
+  const tries = [
+    { account: address, threads: 'c0001', change: 'archive' },
+    { account: line, threads: 'c0001', change: 'archive' },
+    { account: 'ffffffffffffffff', threads: 'c0001', change: 'archive' },
+    { account, threads: address, change: 'archive' },
+    { account, threads: line, change: 'archive' },
+    { account, threads: 'c0001', change: 'label_add', label: address },
+    { account, threads: 'c0001', change: 'label_add', label: line },
+  ];
+  const before = it.sent();
+  const answers = [];
+  for (const input of tries) {
+    const request_id = crypto.randomUUID();
+    const answer = await it.run(you, 'mail_change', { ...input, request_id });
+    assert.equal(answer.result, input.account === 'ffffffffffffffff' ? 'unknown_account' : 'invalid_input', JSON.stringify(answer));
+    answers.push(answer);
+    // Asked again with the same request ID, it is answered the same: kept, or refused again.
+    assert.equal(JSON.stringify(await it.run(you, 'mail_change', { ...input, request_id })), JSON.stringify(answer));
+  }
+  assert.equal(it.sent(), before, 'nothing was sent to Google');
+  const unknown = answers[2]!;
+  assert.equal(unknown.result, 'unknown_account');
+  assert.equal(unknown.description, 'No mailbox has the ID given.');
+  const everything = [JSON.stringify(answers), await wholeDatabase(it.database), JSON.stringify(await it.run(you, 'activity_list', { limit: 200 }))].join('\n');
+  for (const typed of [address, line, 'hollis.brandt', 'porch measurements']) {
+    assert.equal(everything.includes(typed), false, typed);
+  }
+});

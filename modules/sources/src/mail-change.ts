@@ -38,11 +38,17 @@ type Change = keyof typeof CHANGES;
 // What became of one conversation: changed, gone from Gmail, or not changed,
 // with the app's own reason, never Gmail's words.
 // `refused` is Gmail answering that it would not make the change, as for a
-// label deleted since it was listed.
-type Reason = 'refused' | 'rate_limited' | 'not_reachable' | 'domain_policy' | 'refused_address';
+// label deleted since it was listed. `unclear` is an answer inside a bundle
+// that could not be told for certain, so it is not taken as done.
+type Reason = 'refused' | 'unclear' | 'rate_limited' | 'not_reachable' | 'domain_policy' | 'refused_address';
 type Each = { thread: string; outcome: 'done' | 'gone' } | { thread: string; outcome: 'not_done'; reason: Reason };
 
 const account = { kind: 'text', meaning: 'The ID of the mailbox, as account_list gives it.', required: true, max: 64 } as const;
+
+// The form of this install's own ID for a mailbox: 16 lowercase hexadecimal
+// characters, as connections makes it. Anything else is refused unread, so
+// nothing typed in its place reaches an answer, a kept answer or a line.
+const ACCOUNT_ID = /^[0-9a-f]{16}$/;
 const { reference_level: _reference, ...MAILBOX_RESULTS } = COMMON_RESULTS;
 
 export const mailChangeOperations: readonly Operation[] = [
@@ -104,7 +110,7 @@ function eachOf(thread: string, answer: MailAnswer): Each {
     return { thread, outcome: 'gone' };
   }
   const reason: Reason =
-    answer.kind === 'change_refused' ? 'refused' : answer.kind === 'rate_limited' || answer.kind === 'domain_policy' || answer.kind === 'refused_address' ? answer.kind : 'not_reachable';
+    answer.kind === 'change_refused' ? 'refused' : answer.kind === 'change_unclear' ? 'unclear' : answer.kind === 'rate_limited' || answer.kind === 'domain_policy' || answer.kind === 'refused_address' ? answer.kind : 'not_reachable';
   return { thread, outcome: 'not_done', reason };
 }
 
@@ -125,7 +131,10 @@ async function askAll(mailbox: Mailbox, requests: readonly MailCall[]): Promise<
 export function mailChangeWork(connections: Connections): Readonly<Record<string, Work>> {
   return {
     async mail_change({ input }) {
-      const id = String(input.account);
+      if (typeof input.account !== 'string' || !ACCOUNT_ID.test(input.account)) {
+        return invalid('account must be the ID of a mailbox, as account_list gives it.');
+      }
+      const id = input.account;
       const threads = idsOf(input.threads, MAIL_CHANGE_LIMITS.threads);
       if (threads === null) {
         return invalid(`threads must be up to ${MAIL_CHANGE_LIMITS.threads} conversation IDs separated by commas.`);
@@ -145,7 +154,7 @@ export function mailChangeWork(connections: Connections): Readonly<Record<string
       // A mailbox signed in only to read is told so before anything is asked of Google.
       const readOnly = await connections.readOnly(id);
       if (readOnly === null) {
-        return failed('unknown_account', id);
+        return says('unknown_account', 'No mailbox has the ID given.');
       }
       if (readOnly) {
         return says('needs_wider_permission', `The mailbox ${id} was signed in only to read its mail. Sign it in to Google again, from Mailboxes, to let Diligent change it.`);
@@ -164,7 +173,7 @@ export function mailChangeWork(connections: Connections): Readonly<Record<string
       const reasons = new Set(each.map((one) => (one.outcome === 'not_done' ? one.reason : one.outcome)));
       const only = [...reasons][0];
       const wait = answers.reduce<number | null>((most, answer) => (answer.kind === 'rate_limited' && answer.wait_seconds !== null ? Math.max(most ?? 0, answer.wait_seconds) : most), null);
-      if (reasons.size === 1 && only !== 'done' && only !== 'gone' && only !== 'refused') {
+      if (reasons.size === 1 && only !== 'done' && only !== 'gone' && only !== 'refused' && only !== 'unclear') {
         return { ...failed(only as Failure, id, wait), on: `account:${id}` };
       }
       const done = each.filter((one) => one.outcome === 'done').length;

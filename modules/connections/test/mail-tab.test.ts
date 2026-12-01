@@ -3,7 +3,7 @@
 // it itself, so nothing is sent.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BATCH_ADDRESS, answersInBundle, boundaryOf, gmailAddress, googleSignIn } from '../src/google.ts';
+import { BATCH_ADDRESS, UNCLEAR, answersInBundle, boundaryOf, gmailAddress, googleSignIn } from '../src/google.ts';
 import type { MailCall, Send } from '../src/google.ts';
 import { readingOf } from '../src/mail-words.ts';
 
@@ -147,9 +147,29 @@ test('boundaries and parts not of their form are not read', () => {
   assert.equal(boundaryOf('application/json'), null);
   assert.equal(boundaryOf('multipart/mixed'), null);
   assert.equal(boundaryOf(`multipart/mixed; boundary=${'a'.repeat(71)}`), null);
-  const broken = `--b\r\nContent-ID: <response-p0>\r\n\r\nnot an answer\r\n--b\r\nContent-ID: <response-p0>\r\n\r\nHTTP/1.1 200 OK\r\n\r\n{}\r\n--b\r\nContent-ID: <response-p5>\r\n\r\nHTTP/1.1 200 OK\r\n\r\n{}\r\n--b--`;
-  // The first part has no status line; the second is read; a third names a request beyond those sent.
-  assert.deepEqual([...answersInBundle(broken, 'b', 2).entries()], [[0, { status: 200, retry_after: null, body: '{}' }]]);
+  const part = (id: string, inner: string, type = 'Content-Type: application/http\r\n') => `--b\r\n${type}Content-ID: <response-${id}>\r\n\r\n${inner}\r\n`;
+  const good = 'HTTP/1.1 200 OK\r\n\r\n{}';
+  const broken = [
+    // p0: a part with no status line, then a good one: unclear, the good one not taken.
+    part('p0', 'not an answer'),
+    part('p0', good),
+    // p1: two good parts: unclear.
+    part('p1', good),
+    part('p1', good),
+    // p2: a good-looking part that is not application/http: unclear.
+    part('p2', good, 'Content-Type: text/plain\r\n'),
+    // p3: one good part: read.
+    part('p3', good),
+    // p5: a request beyond those sent: passed over.
+    part('p5', good),
+    '--b--',
+  ].join('');
+  assert.deepEqual([...answersInBundle(broken, 'b', 4).entries()].sort(([a], [b]) => a - b), [
+    [0, UNCLEAR],
+    [1, UNCLEAR],
+    [2, UNCLEAR],
+    [3, { status: 200, retry_after: null, body: '{}' }],
+  ]);
 });
 
 test("a message read whole for the Mail tab: its headers, its plain text, else its HTML as text, its HTML whole, and its attachments by name only", () => {

@@ -395,15 +395,15 @@ This slice lets the person organise mail in Gmail ([issue 71](https://github.com
    | `untrash` | untrash | Gmail takes it out of Trash |
 
    Every change sets a state rather than turning one round, so making it again changes nothing more.
-3. **What is refused before anything is asked of Google**, as `invalid_input`: more than 50 IDs, an ID not of its form, a change not named above, a label with any other change, `label_add` or `label_remove` without one, and a label that is one of Gmail's own, whose IDs are capitals such as INBOX or CATEGORY_SOCIAL. An account the install does not have is `unknown_account`.
+3. **What is refused before anything is asked of Google**, as `invalid_input`, in fixed words that repeat nothing given: an account that is not of the form of this install's own ID for a mailbox, 16 lowercase hexadecimal characters; more than 50 conversation IDs, or one not of its form, letters, digits, `-` and `_`; a change not named above; a label with any other change, `label_add` or `label_remove` without one, a label not of a label ID's form, and a label that is one of Gmail's own, whose IDs are capitals such as INBOX or CATEGORY_SOCIAL. An account of the right form that the install does not have is `unknown_account`, in fixed words: "No mailbox has the ID given." So an address or a line of mail typed where an ID goes reaches no answer, kept answer or activity line.
 4. **A mailbox signed in only to read** answers `needs_wider_permission`, after one query and before any request to Google, saying to sign it in again from Mailboxes. Connections' step 17 says which mailboxes those are. A mailbox that is not connected answers what opening it says, such as `disconnected`.
 5. **Asking.** One conversation is one request alone. Two to 50 are one bundle. Nothing of Gmail's answer but whether each was changed is used.
 6. **What came of each conversation**, by its ID, in the order given:
    - `done`: Gmail answered with that conversation.
    - `gone`: Gmail answered 404, "The requested resource couldn't be found" ([errors](https://developers.google.com/workspace/gmail/api/guides/handle-errors)).
-   - `not_done`, with one of the app's own reasons, never Gmail's words: `refused` (Gmail answered 400, as it may for a label deleted since it was listed), `rate_limited`, `domain_policy`, `refused_address` or `not_reachable`.
+   - `not_done`, with one of the app's own reasons, never Gmail's words: `refused` (Gmail answered 400, as it may for a label deleted since it was listed), `unclear` (its answer inside the bundle was not clear, as connections' step 15 says, so whether Gmail made it is not known), `rate_limited`, `domain_policy`, `refused_address` or `not_reachable`.
 
-   When every conversation was `not_done` for the same reason other than `refused`, the answer is that reason, as a read's is, with the longest wait asked for when `rate_limited`. Otherwise it is `changed`, with the change, each conversation's outcome and the wait when one was asked for.
+   When every conversation was `not_done` for the same reason other than `refused` and `unclear`, the answer is that reason, as a read's is, with the longest wait asked for when `rate_limited`. Otherwise it is `changed`, with the change, each conversation's outcome and the wait when one was asked for.
 7. **Nothing of a mail is kept.** The answer, and so the kept answer, names the change, the conversations by their IDs and what came of each. It holds no subject, sender, snippet or label name. The activity line is the door's: who, `mail_change`, `account:<id>` and the result.
 8. **Within the free plan.** A change of 50 conversations sends two requests, the sign-in's renewal and one bundle, and at most 12 queries, counted. Its processing inside the local runtime took 0.42 ms on average over 200 runs, the slowest single run 6 ms, the runtime's clock moving in whole milliseconds (`test/time-mail-read.ts`, run on a PC, 2026-11-30). Gmail's [quota page](https://developers.google.com/workspace/gmail/api/reference/quota) counts `threads.modify` and `threads.untrash` at 10 units and `threads.trash` at 20, and allows a mailbox 6,000 a minute, so 50 changes are 500 or 1,000.
 
@@ -421,11 +421,13 @@ This slice lets the person organise mail in Gmail ([issue 71](https://github.com
 | A change is seen in the mailbox's history as label changes, and keeps every message | `test/mail-change.test.ts`: "a change is seen by the next mail check" |
 | 50 go in one bundle; 51 are refused before anything is sent | `test/mail-change.test.ts`: "50 conversations are changed in one bundle" |
 | Each conversation says done, gone or not done with the app's own reason; Gmail's words are never handed on | `test/mail-change.test.ts`: "each conversation says what came of it", "a label deleted in Gmail" |
+| An answer inside a bundle that is not clear is never done, and a clear one beside it keeps its own | `test/mail-change.test.ts`: "an answer inside a bundle that is not clear is never done" |
 | All failing for one reason, alone, in a bundle, or the bundle refused whole, is that reason, with its wait | `test/mail-change.test.ts`: "when every conversation failed for one reason" |
 | Never twice: the same request ID gets the kept answer and Gmail is not asked again, even after the mailbox changed | `test/mail-change.test.ts`: "a change is never made twice" |
 | A mailbox signed in only to read answers `needs_wider_permission` and nothing is sent; signed in again with the wider permission it changes; narrowed again, it reads only | `test/mail-change.test.ts`: "a mailbox signed in only to read" |
 | A disconnected mailbox, one signed in only to read included, and an unknown one are said so before anything is sent | `test/mail-change.test.ts`: "a disconnected mailbox says so" |
 | A system label, a label with another change, no label, a change not named, a bad ID: refused before anything is sent | `test/mail-change.test.ts`: "what is not a change is refused" |
+| An address or a line of mail typed where the account, a conversation or the label goes is refused in fixed words; an unknown account is fixed words; neither is in an answer, the request ledger, the database or the activity record | `test/mail-change.test.ts`: "what is typed where an ID goes" |
 | Only the person: an agent at any level is `not_allowed`, in the process and on its connection | `test/mail-change.test.ts`: "only the person may change mail"; `test/mail-change-ways.test.ts`: "the person changes mail from the screen and the command line" |
 | 50 conversations take two requests and at most 12 queries | `test/mail-change.test.ts`: "a change of 50 conversations stays within the free plan" |
 | No word of a mail is in the database or the activity record; each line names its mailbox only | `test/mail-change.test.ts`: "after the changes" |
@@ -445,6 +447,7 @@ This slice lets the person organise mail in Gmail ([issue 71](https://github.com
 - **A change after a lost answer.** The door keeps the answer only once Gmail has answered. A request whose answer was lost before then, sent again with the same request ID, is asked of Gmail again; every change sets a state, so it changes nothing more.
 - **No agent changes mail yet.** Whether an agent may organise mail, and at what level, is for a later slice.
 - **Undo** and the screen's buttons and keys come with the screen's slice.
+- **A word typed where a conversation ID goes.** Gmail's pages do not say what form its conversation IDs take, so any of letters, digits, `-` and `_` is taken, and named in the answer by what came of it. A single such word typed in place of an ID is kept in that answer as given.
 - **The pretend Gmail** answers a change to a conversation with no message left with 404, and a label it does not have with 400, as the trial must confirm Gmail does.
 
 ## Still to come in piece one (draft)
