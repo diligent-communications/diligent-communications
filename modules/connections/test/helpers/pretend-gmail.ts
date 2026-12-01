@@ -109,6 +109,9 @@ export type PretendChange = { history: number; id: string; kind: 'deleted' | 'la
 export type PretendMailbox = {
   messages: PretendMessage[];
   drafts: Map<string, PretendDraft>;
+  // Every draft this mailbox sent, in order: the draft's ID and the ID of the
+  // message Gmail made in Sent for it.
+  sent: { draft: string; message: string }[];
   // Every deletion and change of labels, in the order they were made.
   changes: PretendChange[];
   // The mailbox's current history ID.
@@ -151,9 +154,10 @@ const SYSTEM_LABELS = ['INBOX', 'SPAM', 'TRASH', 'UNREAD', 'STARRED', 'IMPORTANT
 
 // How the pretend Gmail answers one request. `answer` is as Gmail would.
 // `no_answer` never answers. `{ status }` answers with that status, these
-// headers and this body instead. A test may return a promise it settles later,
-// to hold the answer.
-export type GmailBehaviour = 'answer' | 'no_answer' | { status: number; headers?: Record<string, string>; body?: unknown };
+// headers and this body instead. `late` does what Gmail would and then does
+// not answer inside the wait, as an answer that comes too late. A test may
+// return a promise it settles later, to hold the answer.
+export type GmailBehaviour = 'answer' | 'no_answer' | 'late' | { status: number; headers?: Record<string, string>; body?: unknown };
 
 export type SeenRequest = { method: string; url: string; authorization: string | null; redirect: string };
 
@@ -345,6 +349,7 @@ function newMailbox(): PretendMailbox {
   const mailbox: PretendMailbox = {
     messages: [],
     drafts: new Map(),
+    sent: [],
     changes: [],
     changed: [],
     history: 1000,
@@ -405,13 +410,18 @@ function newMailbox(): PretendMailbox {
 // `before:` in seconds, the two that are on Gmail's list of search words and
 // that the program sends. A word it does not know is refused, so a word the
 // program should not send is never taken for one it may. Spam and Trash are
-// left out unless `includeSpamTrash` is `true`.
+// left out unless `includeSpamTrash` is `true`. `rfc822msgid:` finds every
+// message whose Message-ID header is the one given, a draft's own copy
+// included, as Gmail's search box does: only a label narrows it.
 function searchOf(q: string, spamAndTrash: boolean): ((message: PretendMessage) => boolean) | null {
   const tests: ((message: PretendMessage) => boolean)[] = [];
   for (const word of q.split(' ').filter((part) => part !== '')) {
     const after = /^after:([0-9]{1,12})$/.exec(word);
     const before = /^before:([0-9]{1,12})$/.exec(word);
-    if (after !== null) {
+    const carries = /^rfc822msgid:(<[^<>\s]{1,300}>)$/.exec(word);
+    if (carries !== null) {
+      tests.push((message) => message.headers.some(({ name, value }) => name.toLowerCase() === 'message-id' && value === carries[1]));
+    } else if (after !== null) {
       const seconds = Number(after[1]);
       tests.push((message) => Math.floor(message.at / 1000) > seconds);
     } else if (before !== null) {
@@ -712,9 +722,11 @@ export function pretendGmail(
       if (search === null || start === null) {
         return error(400, 'badRequest', 'Invalid value');
       }
-      // Newest first, as Gmail lists, counted in what is there now.
+      // Newest first, as Gmail lists, counted in what is there now. Only
+      // messages with every label asked for, as the list's page says.
       const tie = box.ties === 'one_way' ? 1 : -1;
-      const listed = box.messages.filter((message) => !message.deleted && search(message)).sort((a, b) => b.at - a.at || (a.id < b.id ? tie : -tie));
+      const labelled = url.searchParams.getAll('labelIds');
+      const listed = box.messages.filter((message) => !message.deleted && search(message) && labelled.every((label) => message.labels.includes(label))).sort((a, b) => b.at - a.at || (a.id < b.id ? tie : -tie));
       const page = listed.slice(start, start + max);
       const next = start + max < listed.length ? { nextPageToken: `pretend-page-${start + max}` } : {};
       return { messages: page.map((message) => ({ id: message.id, threadId: message.thread })), ...next, resultSizeEstimate: listed.length };
@@ -848,10 +860,41 @@ export function pretendGmail(
     const joined = parent !== undefined && header('references').split(/ +/).at(-1) === header('in-reply-to') &&
       sameSubject(subject) === sameSubject(parent.words?.subject ?? `Porch steps, ${parent.id} ${WORDS.subject}`);
     if (old !== undefined) box.remove(old.message.id);
+    // The draft's own copy carries its Message-ID header, as any message does.
     const message = box.add({ id: version, thread: joined ? parent.thread : `thread-${version}`, labels: ['DRAFT'], at: Date.now(),
-      says: text, words: { sender: header('from'), subject, body: text } });
+      says: text, words: { sender: header('from'), subject, body: text }, headers: [{ name: 'Message-ID', value: header('message-id') }] });
     box.drafts.set(id, { raw, message, payload });
     return { id, message: { id: version, threadId: message.thread, labelIds: message.labels } };
+  }
+
+  // Sending a draft, as Gmail's pages say: the request names an existing
+  // draft by its ID, "the draft is automatically deleted and a new message
+  // with an updated ID is created with the SENT system label", and the answer
+  // is that message. A draft Gmail no longer has is answered 404. Diligent
+  // sends a draft as it is, so a body that holds anything but the draft's ID
+  // is not answered at all: the test that caused it fails.
+  function sentDraft(account: string, sent: string): unknown {
+    const box = mailbox(account);
+    let asked: unknown;
+    try {
+      asked = JSON.parse(sent);
+    } catch {
+      asked = null;
+    }
+    const keys = typeof asked === 'object' && asked !== null && !Array.isArray(asked) ? Object.keys(asked) : [];
+    const id = (asked as { id?: unknown } | null)?.id;
+    if (keys.length !== 1 || keys[0] !== 'id' || typeof id !== 'string') {
+      throw new Error('The pretend Gmail was asked to send with more than a draft ID in the body: Diligent sends only a draft Gmail holds, as it is.');
+    }
+    const draft = box.drafts.get(id);
+    if (draft === undefined || draft.message.deleted) return error(404, 'notFound', 'Requested entity was not found.');
+    box.remove(draft.message.id);
+    box.drafts.delete(id);
+    const made = `sent-message-${++nextVersion}`;
+    const message = box.add({ id: made, thread: draft.message.thread, labels: ['SENT'], at: Date.now(), says: draft.message.says,
+      ...(draft.message.words === null ? {} : { words: draft.message.words }), headers: draft.message.headers });
+    box.sent.push({ draft: id, message: made });
+    return { id: made, threadId: message.thread, labelIds: message.labels };
   }
 
   // One request to the mailbox, as Gmail answers it, whether it came alone or
@@ -879,7 +922,13 @@ export function pretendGmail(
       return new Response(null, { status: 204 });
     }
     const draftWrite = seen.method !== 'GET' && /\/drafts(?:\/|$)/.test(url.pathname);
-    const answer = draftWrite ? savedDraft(url, account, sent, seen.method) : seen.method === 'POST' ? changed(url, account, sent) : found(url, account);
+    const sending = seen.method === 'POST' && url.pathname === `${MAILBOX_PATH}drafts/send`;
+    const answer = sending ? sentDraft(account, sent) : draftWrite ? savedDraft(url, account, sent, seen.method) : seen.method === 'POST' ? changed(url, account, sent) : found(url, account);
+    // An answer that comes too late: what was asked is done, and nothing is
+    // heard of it inside the wait.
+    if (behaviour === 'late') {
+      return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
+    }
     if (answer instanceof Response) {
       return answer;
     }
@@ -946,6 +995,11 @@ export function pretendGmail(
           return new Response(behaviour.body === undefined ? null : typeof behaviour.body === 'string' ? behaviour.body : JSON.stringify(behaviour.body), { status: behaviour.status, headers: { 'content-type': 'application/json', ...behaviour.headers } });
         }
         return answerBundle(request);
+      }
+      // The one send there is names a draft at the metadata address. A send
+      // of a message built at send time, and an upload, are never answered.
+      if (/\/messages\/send$|\/messages\/import$|\/messages$/.test(url.pathname) && request.method !== 'GET' || url.pathname.includes('/upload/')) {
+        throw new Error(`The pretend Gmail was asked to ${request.method} ${url.pathname}: Diligent sends only a draft Gmail holds, by its ID.`);
       }
       if (request.method === 'DELETE' && !/^\/gmail\/v1\/users\/me\/drafts\/[A-Za-z0-9_-]+$/.test(url.pathname)) {
         throw new Error(`The pretend Gmail was asked to delete ${url.pathname}: Diligent only discards individual unsent drafts.`);

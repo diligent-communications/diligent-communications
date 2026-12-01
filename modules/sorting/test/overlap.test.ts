@@ -1524,6 +1524,10 @@ const PROBES: readonly Probe[] = [
   { operation: 'draft_get', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'unknown_account', changes: false },
   { operation: 'draft_save', input: () => ({ account: 'ffffffffffffffff', kind: 'new', to: '', text: '' }), result: 'unknown_account', changes: false },
   { operation: 'draft_discard', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'unknown_account', changes: false },
+  // A send uses Gmail and effects' own claim row, never a sorting row. Its
+  // paths that reach Gmail are covered by the effects tests.
+  { operation: 'mail_send', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1', version: 'v-1' }), result: 'unknown_account', changes: false },
+  { operation: 'send_status', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'no_send', changes: false },
 ];
 
 test('every operation that changes what a run was offered, or the outcome of a message, moves the open run\'s count of changes and the floor of its end, together', async () => {

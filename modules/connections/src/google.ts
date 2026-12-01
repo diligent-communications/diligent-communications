@@ -124,11 +124,16 @@ export type MailCall =
   | { call: 'untrash'; id: string };
 
 // Draft requests go alone. The batch seam keeps the existing mailbox calls.
+// `draft_send` is the one request that makes mail leave: it names a draft
+// Gmail already holds by its ID, and its body is that ID and nothing else.
+// `sent_find` looks in Sent for a mail carrying one Message-ID Diligent made.
 export type DraftCall = { call: 'reply_parent'; id: string }
   | { call: 'draft_create'; raw: string; thread: string | null }
   | { call: 'draft_update'; id: string; raw: string; thread: string | null }
-  | { call: 'draft_get'; id: string; format: 'minimal' | 'full' }
-  | { call: 'draft_delete'; id: string };
+  | { call: 'draft_get'; id: string; format: 'minimal' | 'metadata' | 'full' }
+  | { call: 'draft_delete'; id: string }
+  | { call: 'draft_send'; id: string }
+  | { call: 'sent_find'; message_id: string };
 type GmailCall = MailCall | DraftCall;
 
 // The most labels one change adds or removes: Gmail's page on `modify` says
@@ -138,7 +143,7 @@ export const CHANGE_LABELS = 100;
 export function methodOf(request: GmailCall) {
   if (request.call === 'draft_delete') return 'DELETE';
   if (request.call === 'draft_update') return 'PUT';
-  return request.call === 'modify' || request.call === 'trash' || request.call === 'untrash' || request.call === 'draft_create' ? 'POST' : 'GET';
+  return request.call === 'modify' || request.call === 'trash' || request.call === 'untrash' || request.call === 'draft_create' || request.call === 'draft_send' ? 'POST' : 'GET';
 }
 
 // The body of a request, as JSON, or null for one with none.
@@ -146,8 +151,15 @@ export function bodyOf(request: GmailCall): string | null {
   if (request.call === 'draft_create' || request.call === 'draft_update') {
     return JSON.stringify({ message: { raw: request.raw, ...(request.thread === null ? {} : { threadId: request.thread }) } });
   }
+  // The draft's ID alone: a send carries no mail of its own.
+  if (request.call === 'draft_send') return JSON.stringify({ id: request.id });
   return request.call === 'modify' ? JSON.stringify({ addLabelIds: request.add, removeLabelIds: request.remove }) : null;
 }
+
+// A Message-ID as Diligent writes one on a draft it builds: a random UUID at
+// a name that is no host. Only this form is kept or searched for, so no word
+// of a mail can ride in one.
+export const OWN_MESSAGE_ID = /^<[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}@diligent\.invalid>$/;
 
 type DraftIdentity = { id: string; version: string; thread: string | null };
 type DraftWords = { to: string; cc: string; bcc: string; subject: string; text: string };
@@ -199,8 +211,20 @@ export type MailAnswer =
   | { kind: 'reply_parent'; thread: string; message_id: string; references: string; subject: string }
   | ({ kind: 'draft_saved' | 'draft_version' } & DraftIdentity)
   | ({ kind: 'draft_words'; words: DraftWords } & DraftIdentity)
+  // A draft by its headers: who it goes to, and its own Message-ID header.
+  | ({ kind: 'draft_headers'; to: string; cc: string; bcc: string; message_id: string } & DraftIdentity)
   | { kind: 'draft_refused' }
   | { kind: 'draft_deleted' }
+  // What a send came to. `draft_sent` is a 200 that reads as the message:
+  // Gmail took the mail. `send_refused` is a 4xx with no narrower name: Gmail
+  // refused this request. `send_unknown` is everything else: no answer in the
+  // wait, a redirect, a 5xx, an answer that does not read. Whether Gmail sent
+  // the mail is then not known, and nothing here sends again.
+  | { kind: 'draft_sent'; id: string; thread: string | null }
+  | { kind: 'send_refused' }
+  | { kind: 'send_unknown' }
+  // The mail in Sent that carries the Message-ID asked for, or null for none.
+  | { kind: 'sent_found'; message: Listed | null }
   | { kind: 'profile'; history_id: string }
   | { kind: 'list'; messages: Listed[]; next: string | null }
   | { kind: 'history'; messages: Added[]; changes: Changed[]; records: (string | null)[]; next: string | null; history_id: string }
@@ -352,6 +376,22 @@ export function gmailAddress(request: GmailCall): URL | null {
   } else if (request.call === 'draft_delete') {
     if (!MESSAGE_ID.test(request.id)) return null;
     path = `drafts/${encodeURIComponent(request.id)}`;
+  } else if (request.call === 'draft_send') {
+    // The metadata address, never the upload one: nothing is uploaded.
+    if (!MESSAGE_ID.test(request.id)) return null;
+    path = 'drafts/send';
+    query.set('fields', 'id,threadId');
+  } else if (request.call === 'sent_find') {
+    if (!OWN_MESSAGE_ID.test(request.message_id)) return null;
+    path = 'messages';
+    // The label keeps the draft's own copy, which carries the same
+    // Message-ID, from counting as sent. A sent mail moved to Trash is still
+    // a sent mail, so Trash is included.
+    query.set('q', `rfc822msgid:${request.message_id}`);
+    query.append('labelIds', 'SENT');
+    query.set('includeSpamTrash', 'true');
+    query.set('maxResults', '1');
+    query.set('fields', 'messages(id,threadId)');
   } else if (request.call === 'draft_create' || request.call === 'draft_update' || request.call === 'draft_get') {
     if (request.call !== 'draft_create' && !MESSAGE_ID.test(request.id)) return null;
     if (request.call !== 'draft_get' && (
@@ -360,8 +400,8 @@ export function gmailAddress(request: GmailCall): URL | null {
     )) return null;
     path = request.call === 'draft_create' ? 'drafts' : `drafts/${encodeURIComponent(request.id)}`;
     if (request.call === 'draft_get') query.set('format', request.format);
-    const full = request.call === 'draft_get' && request.format === 'full';
-    query.set('fields', full ? 'id,message(id,threadId,payload)' : 'id,message(id,threadId)');
+    const format = request.call === 'draft_get' ? request.format : 'minimal';
+    query.set('fields', format === 'full' ? 'id,message(id,threadId,payload)' : format === 'metadata' ? 'id,message(id,threadId,payload/headers)' : 'id,message(id,threadId)');
   } else if (request.call === 'labels') {
     path = 'labels';
     query.set('fields', 'labels(id,name,type,labelListVisibility)');
@@ -618,11 +658,23 @@ function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): Ma
     if (request.format === 'minimal') return { kind: 'draft_version', ...identity };
     if (!isFields(message.payload)) return null;
     const { headers } = message.payload;
+    if (request.format === 'metadata') {
+      if (!Array.isArray(headers)) return null;
+      return { kind: 'draft_headers', ...identity, to: everyHeader(headers, 'to'), cc: everyHeader(headers, 'cc'), bcc: everyHeader(headers, 'bcc'), message_id: headerOf(headers, 'message-id').trim() };
+    }
     const { text } = readingOf(message.payload);
     return { kind: 'draft_words', ...identity, words: {
       to: headerOf(headers, 'to'), cc: headerOf(headers, 'cc'), bcc: headerOf(headers, 'bcc'),
       subject: subjectText(headerOf(headers, 'subject')), text,
     } };
+  }
+  if (request.call === 'sent_find') {
+    const raw = fields.messages ?? [];
+    if (!Array.isArray(raw)) return null;
+    if (raw.length === 0) return { kind: 'sent_found', message: null };
+    // An entry that does not read is not a mail found, and not none either.
+    const message = listedOf(raw[0]);
+    return message === null ? null : { kind: 'sent_found', message };
   }
   if (request.call === 'reply_parent') {
     if (fields.id !== request.id || typeof fields.threadId !== 'string' || !MESSAGE_ID.test(fields.threadId) || !isFields(fields.payload)) return null;
@@ -818,6 +870,43 @@ function dateHeaderOf(payload: unknown): number | null {
   return Number.isFinite(at) && at >= 0 && at <= Date.now() ? at : null;
 }
 
+// Every value of one header, joined with commas: a draft made elsewhere may
+// name its recipients in more than one header of a name.
+function everyHeader(headers: readonly unknown[], name: string): string {
+  return headers
+    .flatMap((header) => (isFields(header) && typeof header.name === 'string' && header.name.toLowerCase() === name && typeof header.value === 'string' ? [header.value.trim()] : []))
+    .filter((value) => value !== '')
+    .join(', ');
+}
+
+// What Gmail's answer to a send means. Only a 200 that reads as the message
+// says Gmail took the mail, and only a 4xx says it refused this request.
+// Anything else leaves the outcome unknown: it is never read as not sent.
+function sendAnswerOf(asked: Asked): MailAnswer {
+  if (asked.kind !== 'answer') {
+    return { kind: 'send_unknown' };
+  }
+  const { status, fields } = asked;
+  if (status === 200) {
+    const id = fields?.id;
+    if (asked.over || typeof id !== 'string' || !MESSAGE_ID.test(id)) {
+      return { kind: 'send_unknown' };
+    }
+    return { kind: 'draft_sent', id, thread: typeof fields?.threadId === 'string' && MESSAGE_ID.test(fields.threadId) ? fields.threadId : null };
+  }
+  if (status < 400 || status > 499) {
+    return { kind: 'send_unknown' };
+  }
+  const reasons = reasonsOf(fields);
+  if (status === 429 || (status === 403 && reasons.some((reason) => RATE_REASONS.has(reason)))) {
+    return { kind: 'rate_limited', wait_seconds: asked.retry_after };
+  }
+  if (status === 403 && reasons.includes('domainPolicy')) {
+    return { kind: 'domain_policy' };
+  }
+  return status === 404 ? { kind: 'gone' } : { kind: 'send_refused' };
+}
+
 // The reasons a refusal from Gmail gives, as its page on errors shows them.
 function reasonsOf(fields: Record<string, unknown> | null): string[] {
   const error = fields?.error;
@@ -827,6 +916,9 @@ function reasonsOf(fields: Record<string, unknown> | null): string[] {
 
 // What Gmail's answer means, from its page on errors and nothing guessed.
 function mailAnswerOf(request: GmailCall, asked: Asked): MailAnswer {
+  if (request.call === 'draft_send') {
+    return sendAnswerOf(asked);
+  }
   if (asked.kind !== 'answer') {
     return { kind: asked.kind };
   }

@@ -69,6 +69,9 @@ export type MailSetup = {
   // tool calls of one request to the agent connection share them: one door,
   // one reader and its one budget.
   request(): (caller: Caller, operation: string, input?: Record<string, unknown>) => Promise<Answer>;
+  // One call through parts opened over another store: one that fails a
+  // landing, as the program stopping there would, or one that clashes.
+  runOn(on: Store): (caller: Caller, operation: string, input?: Record<string, unknown>) => Promise<Answer>;
   // Runs one call as the host would, counted: the tables are checked, the
   // door runs it, and every request to Google and every query is counted.
   counted(operation: string, input?: Record<string, unknown>): Promise<{ answer: Answer; requests: number; queries: number }>;
@@ -154,6 +157,7 @@ export async function mailSetUp(
     },
     run,
     request: () => through(open(perCall())),
+    runOn: (on) => through(open(on)),
     async counted(operation, input = {}) {
       // The person's session, made once, as the screen's would be.
       if (session === null) {

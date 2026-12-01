@@ -8,6 +8,7 @@ import { connectionsTables, openConnections } from '../../connections/src/connec
 import type { Connections } from '../../connections/src/connections.ts';
 import { noGoogleYet } from '../../connections/src/google.ts';
 import { draftsWork } from '../../effects/src/drafts.ts';
+import { effectsTables, sendWork } from '../../effects/src/send.ts';
 import { linksTables, linksWork } from '../../links/src/links.ts';
 import { operationsTables } from '../../operations/src/door.ts';
 import { peopleTables, peopleWork } from '../../people/src/people.ts';
@@ -20,7 +21,7 @@ import type { Store, Tables } from '../../store/src/store.ts';
 import type { Work } from '../../../contracts/operation.ts';
 import type { Reader } from '../../../contracts/source-message.ts';
 
-export const PART_TABLES: readonly Tables[] = [storeTables, operationsTables, accessTables, briefTables, linksTables, peopleTables, sourcesTables, sortingTables, connectionsTables];
+export const PART_TABLES: readonly Tables[] = [storeTables, operationsTables, accessTables, briefTables, linksTables, peopleTables, sourcesTables, sortingTables, connectionsTables, effectsTables];
 
 // The work of every listed operation, with access's own as given. `reader`
 // is what reads one message's words at its source, for sorting: one reader,
@@ -49,6 +50,7 @@ export function partsWork(
     ...sorting,
     ...connections.work,
     ...sourcesWork(store, connections),
-    ...draftsWork(connections),
+    ...draftsWork(store, connections),
+    ...sendWork(store, connections),
   };
 }

@@ -8,7 +8,7 @@ import { wholeDatabase } from '../../sources/test/helpers/pretend-mailbox.ts';
 import { openStore } from '../../store/src/store.ts';
 import { PART_TABLES } from '../../host/src/parts.ts';
 
-test('the running Worker keeps draft operations at the owner level on all three ways in', async (t) => {
+test('the running Worker keeps the draft operations, the send and its status at the owner level on all three ways in', async (t) => {
   const install = await startInstall({ pretendGoogle: true });
   t.after(() => install.close());
   const person = screen(install);
@@ -38,6 +38,29 @@ test('the running Worker keeps draft operations at the owner level on all three 
   for (const [name, fields] of [['draft_save', input], ['draft_get', read], ['draft_discard', read]] as const) {
     assert.equal((await agent.call(name, fields)).result, 'not_allowed');
   }
+  // The send, and the read of what came of it: the owner's from the screen
+  // and the command line, and never an agent's. One send reaches Gmail.
+  const second = await cli.call('draft_save', input);
+  assert.equal(second.result, 'saved');
+  const send = { account, draft: second.draft, version: second.version };
+  const status = { account, draft: second.draft };
+  for (const [name, fields] of [['mail_send', send], ['send_status', status], ['send_status', { account }]] as const) {
+    assert.equal((await agent.call(name, fields)).result, 'not_allowed');
+  }
+  assert.equal((await person.call('send_status', status)).result, 'no_send');
+  assert.deepEqual((await cli.call('send_status', { account })).claims, []);
+  const sent = await cli.call('mail_send', send);
+  assert.equal(sent.result, 'sent');
+  assert.match(String(sent.message), /^sent-message-\d+$/);
+  // The same tap from the other way in, with its own request ID, is answered
+  // from the claim: the same answer, and nothing more is sent.
+  assert.deepEqual(await person.call('mail_send', send), sent);
+  assert.deepEqual(await person.call('send_status', status), sent);
+  assert.deepEqual(await cli.call('send_status', status), sent);
+  assert.equal((await agent.call('mail_send', send)).result, 'not_allowed');
+  assert.equal((await person.call('draft_get', status)).result, 'gone');
+  const claims = await (await install.database()).prepare('SELECT draft, state, sent_message FROM effects_send_claims').all<{ draft: string; state: string; sent_message: string }>();
+  assert.deepEqual(claims.results, [{ draft: second.draft, state: 'sent', sent_message: sent.message }]);
   assert.equal((await cli.call('draft_discard', read)).result, 'discarded');
   assert.equal((await person.call('draft_discard', read)).result, 'gone');
   assert.equal((await person.call('draft_get', read)).result, 'gone');

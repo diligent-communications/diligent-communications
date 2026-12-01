@@ -4,7 +4,9 @@ import { Buffer } from 'node:buffer';
 import type { Operation, Outcome, Work } from '../../../contracts/operation.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import type { MailAnswer } from '../../connections/src/google.ts';
+import type { Store } from '../../store/src/store.ts';
 import { DRAFT_LIMITS, draftAddress, draftAddresses, draftRaw, isHeaderText, replyHeaders } from './message.ts';
+import { hasOpenSend } from './send.ts';
 
 const ACCOUNT_ID = /^[0-9a-f]{16}$/;
 const MAIL_ID = /^[A-Za-z0-9_-]{1,200}$/;
@@ -27,17 +29,21 @@ const common = {
   domain_policy: 'The administrator of the mailbox does not let this app reach Gmail.',
   too_long: 'The draft is over the size or recipient limit.',
 } as const;
+// A draft Gmail was asked to send is left as it is until what came of the
+// send is known: a check looks at that draft.
+const send_open = 'Gmail was asked to send this draft, and whether it did is not known. The draft was left as it is.';
 
 const saveResults = {
   saved: 'Gmail saved a draft. joined says whether Gmail named the requested conversation.',
   draft_changed: 'The draft in Gmail has a different version.',
   refused: 'Gmail refused the draft or the reply headers could not be used.',
+  send_open,
   ...common,
 } as const;
 
 const getResults = { draft: 'The draft in Gmail, with its version and plain text.', ...common } as const;
 const { too_long: _size, ...discardFailures } = common;
-const discardResults = { discarded: 'Gmail permanently discarded the unsent draft.', ...discardFailures } as const;
+const discardResults = { discarded: 'Gmail permanently discarded the unsent draft.', send_open, ...discardFailures } as const;
 
 export const draftOperations: readonly Operation[] = [
   {
@@ -97,7 +103,7 @@ function gmailFailure(reply: MailAnswer): Outcome {
   }
 }
 
-export function draftsWork(connections: Connections): Readonly<Record<string, Work>> {
+export function draftsWork(store: Store, connections: Connections): Readonly<Record<string, Work>> {
   return {
     async draft_save({ input, now }) {
       const account = String(input.account);
@@ -123,6 +129,7 @@ export function draftsWork(connections: Connections): Readonly<Record<string, Wo
       if (to.length + cc.length > DRAFT_LIMITS.recipients || Buffer.byteLength(text) > DRAFT_LIMITS.text) return says('too_long');
       let subject = String(input.subject ?? '');
       if (!isHeaderText(subject)) return invalid('subject', 'must be on one line without control characters');
+      if (id !== null && await hasOpenSend(store, account, id)) return says('send_open', { draft: id }, `account:${account}`);
 
       const opened = await connections.openMailbox(account, 'change');
       if (opened.kind !== 'ready') return says(opened.kind);
@@ -171,6 +178,7 @@ export function draftsWork(connections: Connections): Readonly<Record<string, Wo
       const id = String(input.draft);
       if (!ACCOUNT_ID.test(account)) return invalid('account', 'must be a mailbox ID');
       if (!MAIL_ID.test(id)) return invalid('draft', 'must be a draft ID');
+      if (await hasOpenSend(store, account, id)) return says('send_open', { draft: id }, `account:${account}`);
       const opened = await connections.openMailbox(account, 'change');
       if (opened.kind !== 'ready') return says(opened.kind);
       if (!await opened.mailbox.isStillConnected()) return says('not_reachable');

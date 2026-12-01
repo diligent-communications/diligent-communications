@@ -13,6 +13,7 @@ import type { Connections, Mailbox } from '../../../connections/src/connections.
 import { googleSignIn } from '../../../connections/src/google.ts';
 import type { Send } from '../../../connections/src/google.ts';
 import { draftsWork } from '../../../effects/src/drafts.ts';
+import { sendWork } from '../../../effects/src/send.ts';
 import { openDoor } from '../../../operations/src/door.ts';
 import { operationList } from '../../../operations/src/list.ts';
 import type { Store } from '../../../store/src/store.ts';
@@ -216,7 +217,7 @@ async function timeDraftSave(): Promise<Timing> {
   // token renewal. This reading excludes provider and database wait time.
   const memory: Store = { rows: async () => [], land: async () => 'landed', landOne: async () => [] };
   const work = Object.fromEntries(operationList.map(({ name }) => [name, async () => { throw new Error('Unexpected operation in the timing probe.'); }]));
-  const door = openDoor({ store: memory, work: { ...work, ...draftsWork(connections) } });
+  const door = openDoor({ store: memory, work: { ...work, ...draftsWork(memory, connections) } });
   const input = { account: '1234567890abcdef', kind: 'reply', thread: 'conversation', message: 'parent', draft: 'r-1', version: 'old-version', to: 'recipient@example.test', text: '&'.repeat(40_000) };
   return timed(async () => {
     const { answer } = await door.run(you, 'draft_save', { ...input, request_id: crypto.randomUUID() });
@@ -225,8 +226,37 @@ async function timeDraftSave(): Promise<Timing> {
   });
 }
 
+// One send of a draft with 100 recipients: the real door and the real send
+// work, the real Gmail client reading a draft's headers and the answer to the
+// send, and a store that answers at once: no claim found, the claim taken,
+// the outcome written. Waiting on Gmail and the database is not here.
+async function timeMailSend(): Promise<Timing> {
+  const recipients = Array.from({ length: 100 }, (_, index) => `recipient-${index}@harbour-joinery.example`).join(', ');
+  const replies: Record<string, string> = {
+    'GET /gmail/v1/users/me/drafts/r-1': JSON.stringify({ id: 'r-1', message: { id: 'version-1', threadId: 'conversation', payload: { headers: [
+      { name: 'From', value: 'timing@example.test' }, { name: 'To', value: recipients }, { name: 'Subject', value: 'Re: Porch steps' },
+      { name: 'Message-ID', value: '<0f8fad5b-d9cb-469f-a165-70867728950e@diligent.invalid>' }, { name: 'In-Reply-To', value: '<parent@example.test>' },
+      { name: 'References', value: Array.from({ length: 40 }, (_, index) => `<earlier-${index}@example.test>`).join(' ') },
+    ] } } }),
+    'POST /gmail/v1/users/me/drafts/send': JSON.stringify({ id: 'sent-1', threadId: 'conversation', labelIds: ['SENT'] }),
+  };
+  const connections = connectionsWith(async (request) => {
+    const body = replies[`${request.method} ${new URL(request.url).pathname}`];
+    return new Response(body, { status: body === undefined ? 404 : 200, headers: { 'content-type': 'application/json' } });
+  });
+  const memory: Store = { rows: async () => [], land: async () => 'landed', landOne: async <Row>() => [{ serial: 1 }] as Row[] };
+  const work = Object.fromEntries(operationList.map(({ name }) => [name, async () => { throw new Error('Unexpected operation in the timing probe.'); }]));
+  const door = openDoor({ store: memory, work: { ...work, ...sendWork(memory, connections) } });
+  return timed(async () => {
+    const { answer } = await door.run(you, 'mail_send', { account: '1234567890abcdef', draft: 'r-1', version: 'version-1', request_id: crypto.randomUUID() });
+    if (answer.result !== 'sent') throw new Error(`The send timing probe answered ${answer.result}.`);
+    return answer;
+  });
+}
+
 export default {
   async fetch(request: Request): Promise<Response> {
-    return Response.json(new URL(request.url).pathname === '/draft-save' ? await timeDraftSave() : await measure());
+    const { pathname } = new URL(request.url);
+    return Response.json(pathname === '/draft-save' ? await timeDraftSave() : pathname === '/mail-send' ? await timeMailSend() : await measure());
   },
 } satisfies ExportedHandler;
