@@ -232,6 +232,8 @@ test('closing waits for the body of an answer, so the script finishes drawing be
     origin,
     headers: () => ({ origin }),
   });
+  // The look for the draw stops when the test ends, and after 60 seconds.
+  let stop = false;
   try {
     // The headers have reached the client: the stand-in is already waiting
     // on the rest of this answer, and the matter is not drawn yet.
@@ -245,19 +247,20 @@ test('closing waits for the body of an answer, so the script finishes drawing be
     await new Promise((resolve) => setTimeout(resolve, 30));
     assert.equal(closed, false, 'close stays pending while the body is held');
     release();
-    const drawn = await Promise.race([
-      (async () => {
-        while (!page.document.textContent.includes('No such matter.')) {
-          await new Promise((resolve) => setTimeout(resolve, 5));
-        }
-        return true;
-      })(),
-      closing.then(() => false),
-    ]);
+    const started = Date.now();
+    let drawn = false;
+    while (!stop && !closed && Date.now() - started <= 60_000) {
+      if (page.document.textContent.includes('No such matter.')) {
+        drawn = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
     assert.equal(drawn, true, 'the matter is drawn before the page is closed');
     await closing;
     assert.deepEqual(page.failures, []);
   } finally {
+    stop = true;
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
