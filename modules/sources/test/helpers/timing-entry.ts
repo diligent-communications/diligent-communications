@@ -189,9 +189,21 @@ async function measure(): Promise<Record<string, Timing>> {
   // the conversation's ID and change number, as `fields=id,historyId` asks.
   const ids = Array.from({ length: 50 }, (_, index) => `18c${String(index).padStart(13, '0')}`);
   const change = mailChangeWork(connectionsWith(replay({ bundle: bundle(ids.map((id) => JSON.stringify({ id, historyId: '90002' }))), list: null, one: null })));
-  results['mail_change, 50 conversations in one bundle'] = await timed(() => change.mail_change!({ caller: you, input: { account: 'a1', threads: ids.join(','), change: 'archive' }, now: new Date() }).then((outcome) => outcome.answer));
   const labelled = mailChangeWork(connectionsWith(replay({ bundle: bundle(ids.map((id) => JSON.stringify({ id, historyId: '90003' }))), list: null, one: null })));
-  results['mail_change, 50 conversations, a label added'] = await timed(() => labelled.mail_change!({ caller: you, input: { account: 'a1', threads: ids.join(','), change: 'label_add', label: 'Label_12' }, now: new Date() }).then((outcome) => outcome.answer));
+  for (const [name, work, action] of [
+    ['mail_change, 50 conversations in one bundle', change, { change: 'archive' }],
+    ['mail_change, 50 conversations, a label added', labelled, { change: 'label_add', label: 'Label_12' }],
+  ] as const) {
+    const run = async () => (await work.mail_change!({
+      caller: you, input: { account: '1234567890abcdef', threads: ids.join(','), ...action }, now: new Date(),
+    })).answer;
+    const answer = await run();
+    if (answer.result !== 'changed' || !Array.isArray(answer.threads) || answer.threads.length !== ids.length ||
+        !answer.threads.every((thread, index) => thread.thread === ids[index] && thread.outcome === 'done')) {
+      throw new Error(`The mail change timing probe did not complete all 50 changes (${answer.result}).`);
+    }
+    results[name] = await timed(run);
+  }
 
   // The floor: an answer made with no work at all.
   results['nothing: an empty answer, for the floor'] = await timed(async () => ({ result: 'x', description: 'x' }));
