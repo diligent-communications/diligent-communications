@@ -594,34 +594,33 @@ function say(target, answer) {
 // `about` is the matter whose Done the notice on the screen offers to undo.
 const notice = { timer: 0, about: null };
 
-// The matters whose Done is on its way: from the press until its notice.
-const doing = new Set();
+// The matters whose Done was pressed and whose pressed row may still be on
+// the screen. A matter is held from its press until a drawing made from a
+// read begun after its change answered has taken that row away or put a
+// fresh one in its place. `answered` says its change has answered.
+const doing = new Map();
 
-// The second tap of a double tap on a phone's row. When a row leaves, the
-// row below moves up into its place, under the thumb, so the second tap
-// would mark another matter done. That tap is told from a press the person
-// means by where its button is on the screen: it comes within DOUBLE_PRESS
-// milliseconds of the last press taken, on a button in the same place, to
-// within SAME_PLACE pixels each way. A press on a row anywhere else, which
-// is at least a row's height away, is the person's own, and so is every
-// press on a screen wider than a phone. `donePress` is the last press taken:
-// when, and where its button was.
+// A draw that finished as the latest has put what its reads gave on the
+// screen. A matter's change, once answered, starts a draw at once, so any
+// draw that is the latest after that began its reads after the answer: every
+// matter whose change has answered is let go. A draw thrown away as
+// superseded does not come here and lets go of nothing: the rows it would
+// have replaced are still there.
+function doneDrawn() {
+  for (const [matter, held] of doing) {
+    if (held.answered) {
+      doing.delete(matter);
+    }
+  }
+}
+
+// After a press on Done is taken, every press on any Done is dropped for
+// this many milliseconds, on every screen. When a row leaves, the row below
+// moves up under the thumb, so the second tap of a double tap would mark
+// another matter done; nothing is compared to tell it from a press the
+// person means. `donePressed` is when the last press was taken.
 export const DOUBLE_PRESS = 400;
-export const SAME_PLACE = 12;
-const donePress = { at: 0, place: null };
-
-// Where a button is on the screen, or null when the page cannot say.
-function placeOf(button) {
-  const box = button?.getBoundingClientRect?.() ?? null;
-  return box === null ? null : { left: box.left, top: box.top };
-}
-
-// Whether a press on `button` now is the second tap of a double tap.
-function secondTap(button, now) {
-  const place = placeOf(button);
-  const last = donePress.place;
-  return screenIs(NARROW) && place !== null && last !== null && now - donePress.at < DOUBLE_PRESS && Math.abs(place.left - last.left) <= SAME_PLACE && Math.abs(place.top - last.top) <= SAME_PLACE;
-}
+let donePressed = 0;
 
 // Whether the notice on the screen offers to undo this matter's Done.
 function noticeUndoes(matter) {
@@ -793,20 +792,21 @@ function readRoute() {
 }
 
 // Done is one change, however it is pressed. A second press on the same
-// matter, on its row, in the plain list or on its page, while the first is on
-// its way or its row is still on the screen, sends nothing. Nor does the
-// second tap of a double tap on a phone, which lands on the row that moved
-// up (secondTap); `button` is the button pressed, when it is a row's. And an
-// answer that the matter was done already never takes away a notice that
-// offers to undo that matter's Done.
-async function markDone(matter, button = null) {
+// matter, on its row, in the plain list or on its page, sends nothing while
+// the row that was pressed may still be on the screen (doing). No press on
+// any Done is taken within DOUBLE_PRESS of the last one taken. A change that
+// was refused, or could not be asked for, made nothing, so its matter is let
+// go at once and can be pressed again. And an answer that the matter was
+// done already never takes away a notice that offers to undo that matter's
+// Done.
+async function markDone(matter) {
   const now = Date.now();
-  if (doing.has(matter.id) || secondTap(button, now)) {
+  if (doing.has(matter.id) || now - donePressed < DOUBLE_PRESS) {
     return;
   }
-  donePress.at = now;
-  donePress.place = placeOf(button);
-  doing.add(matter.id);
+  donePressed = now;
+  const held = { answered: false };
+  doing.set(matter.id, held);
   try {
     const session = drawn.session;
     const answer = await change('matter_set_state', { matter: matter.id, to: 'done' });
@@ -821,6 +821,8 @@ async function markDone(matter, button = null) {
     if (answer.result === 'changed') {
       rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
     }
+    // The draw that begins here reads after this answer.
+    held.answered = true;
     await rerender();
     if (session !== drawn.session) {
       return;
@@ -831,7 +833,9 @@ async function markDone(matter, button = null) {
     }
     showNotice(`Done: ${matter.title}.`, undo, matter.id);
   } finally {
-    doing.delete(matter.id);
+    if (!held.answered && doing.get(matter.id) === held) {
+      doing.delete(matter.id);
+    }
   }
 }
 
@@ -1151,11 +1155,21 @@ export function phoneColumns(columns) {
 //   in `gave`. So the row is never wider than a room of 234 px or more.
 // - A layout kept before Done was in the row, the matter and its main action
 //   and nothing else, becomes the matter and Done.
+// - Every column of the grid is in it: one the layout does not name follows
+//   those it names, not chosen, and Done is after them all. The component
+//   then has no column to add after Done, so in its order, which the move
+//   buttons of its Columns menu work on, Done is last: a move never passes
+//   Done, and always passes the next column the menu shows.
 export function narrowFit(layout, room, columns = GRID_COLUMNS) {
   const widthOf = (key) => Math.max(COLUMN_LEAST, columns.find((one) => one.key === key)?.width ?? FIELD_WIDTH);
   const own = ownColumns(layout).map((column) => ({ key: column.key, chosen: column.hidden !== true || column.key === 'matter' }));
   if (!own.some((column) => column.key === 'matter')) {
     own.unshift({ key: 'matter', chosen: true });
+  }
+  for (const column of columns) {
+    if (column.key !== 'done' && !own.some((one) => one.key === column.key)) {
+      own.push({ key: column.key, chosen: false });
+    }
   }
   const others = () => own.filter((column) => column.chosen && column.key !== 'matter');
   const left = () => Math.floor(room) - 2 - DONE_WIDTH - others().reduce((sum, column) => sum + widthOf(column.key), 0);
@@ -1207,6 +1221,15 @@ function shownShape(layout, columns) {
   const shown = layout.columns.filter((column) => column.hidden !== true);
   const drawn = [...shown.filter((column) => column.pin === 'left'), ...shown.filter((column) => column.pin !== 'left' && column.pin !== 'right'), ...shown.filter((column) => column.pin === 'right')];
   return JSON.stringify(drawn.map((column) => [column.key, widthOf(column), column.pin ?? '']));
+}
+
+// Whether Done is the last column of a layout in the component's own order,
+// which puts a column pinned left first and one pinned right last, hidden
+// ones counted. The move buttons of the Columns menu work on that order.
+function doneLast(layout) {
+  const edge = (column) => (column.pin === 'left' ? 0 : column.pin === 'right' ? 2 : 1);
+  const order = layout.columns.map((column, at) => ({ column, at })).sort((a, b) => edge(a.column) - edge(b.column) || a.at - b.at);
+  return order.at(-1)?.column.key === 'done';
 }
 
 // What is kept of a layout on this device: which columns, their order,
@@ -1325,7 +1348,9 @@ function layoutStore(mode, columns = GRID_COLUMNS, groups = GRID_GROUPS, room = 
     // what the grid draws now is not the kept layout fitted, the grid is
     // made again with that. So a column chosen that does not fit never
     // leaves the row too wide, and a width or a pin set there, which a
-    // phone's layout does not hold, is not left on the grid.
+    // phone's layout does not hold, is not left on the grid. Nor is an order
+    // with a column after Done, which the menu's move buttons would then
+    // move past Done and not past a column the menu shows.
     save(layout) {
       if (!narrow) {
         store.keep(layout);
@@ -1338,7 +1363,8 @@ function layoutStore(mode, columns = GRID_COLUMNS, groups = GRID_GROUPS, room = 
       store.keep(layout === null ? null : phoneKept(layout, gave, touched?.chosen === false ? touched.key : null));
       const fit = store.fit();
       grid.gave = fit.gave;
-      if (shownShape(fit.layout, columns) !== shownShape(layout ?? defaultView('narrow', room, columns), columns) && grid.fits < FIT_LIMIT) {
+      const held = layout ?? defaultView('narrow', room, columns);
+      if ((shownShape(fit.layout, columns) !== shownShape(held, columns) || !doneLast(held)) && grid.fits < FIT_LIMIT) {
         grid.fits += 1;
         grid.remake = true;
         // The Brief is drawn again in this same turn, on no timer: the
@@ -1554,7 +1580,7 @@ function rowNodes(words) {
     done: [
       cell(
         'cell-done',
-        el('button', { type: 'button', class: 'button button-plain', 'aria-label': controls.done.label, onclick: (event) => void markDone(record, event.currentTarget ?? event.target) }, icon('done'), el('span', { text: controls.done.text })),
+        el('button', { type: 'button', class: 'button button-plain', 'aria-label': controls.done.label, onclick: () => void markDone(record) }, icon('done'), el('span', { text: controls.done.text })),
       ),
     ],
     source: [cell('cell-source', el('a', { class: 'button button-plain', href: list(controls.source.href), 'aria-label': controls.source.label, text: controls.source.text }))],
@@ -1696,7 +1722,7 @@ function fallbackList(rows) {
       'li',
       { class: 'fallback-row' },
       el('a', { class: 'row-title', href: fromList(`#/matter/${words.id}`), text: words.title }),
-      el('button', { type: 'button', class: 'button button-plain', 'aria-label': rowControls(words).done.label, onclick: (event) => void markDone(record, event.currentTarget ?? event.target) }, icon('done'), el('span', { text: 'Done' })),
+      el('button', { type: 'button', class: 'button button-plain', 'aria-label': rowControls(words).done.label, onclick: () => void markDone(record) }, icon('done'), el('span', { text: 'Done' })),
     );
   });
 }
@@ -6123,6 +6149,10 @@ async function rerender() {
   // this device keeps is this sign-in's, and what is older than a day goes.
   if (!views.start && session === drawn.session && drawn.answered === session) {
     void mailStart(session);
+  }
+  // This draw is on the screen, unless a newer one began meanwhile.
+  if (latest(token) && session === drawn.session) {
+    doneDrawn();
   }
 }
 

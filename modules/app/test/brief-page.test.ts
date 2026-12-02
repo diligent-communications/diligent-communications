@@ -33,7 +33,7 @@ const script = pathToFileURL(path.join(publicFolder, 'app.js'));
 let it: BriefInstall;
 let html: string;
 let limit: number;
-let screenScript: { GRID_START_LIMIT: number; FIT_LIMIT: number; DOUBLE_PRESS: number; SAME_PLACE: number; waitWords(since: string, now: Date): string; SOURCE_WORDS: Record<string, string>; WAITING_LINE: string; SHEET_WORDS: Record<string, string> };
+let screenScript: { GRID_START_LIMIT: number; FIT_LIMIT: number; DOUBLE_PRESS: number; waitWords(since: string, now: Date): string; SOURCE_WORDS: Record<string, string>; WAITING_LINE: string; SHEET_WORDS: Record<string, string> };
 
 before(async () => {
   it = await startBriefInstall();
@@ -401,7 +401,8 @@ for (const [label, hash, setUp] of [
       await page.idle();
       // The row is the matter and Done, and the Columns menu cannot hide Done.
       const options = made.at(-1)!;
-      assert.deepEqual(options.defaultView.columns.map((column) => column.key), ['matter', 'done'], 'the two-line row, with Done at its right end');
+      assert.deepEqual(options.defaultView.columns.filter((column) => column.hidden !== true).map((column) => column.key), ['matter', 'done'], 'the two-line row, with Done at its right end');
+      assert.equal(options.defaultView.columns.at(-1)!.key, 'done', 'Done is the last column of the layout');
       assert.deepEqual(options.columns.filter((column) => column.required === true).map((column) => column.key), ['matter', 'done']);
       const row = rowOf()!;
       const done = row.querySelector('.cell-done button')!;
@@ -491,6 +492,7 @@ for (const [label, hash, setUp] of [
 
       // The second press comes with the first answer already back, while the
       // Brief is still being loaded again and the row is still on the screen.
+      await afterDoublePress();
       const held = page.hold('brief_list');
       const second = rowOf()!.querySelector('.cell-done button')!;
       const pressed = second.fire('click');
@@ -505,6 +507,7 @@ for (const [label, hash, setUp] of [
 
       // A later answer for the same matter, that it was done already, from a
       // control left over from before: the notice keeps its Undo.
+      await afterDoublePress();
       await second.fire('click');
       await page.idle();
       assert.equal(sentDone(), 3, 'the control left over was let through, and answered that the matter was done already');
@@ -516,16 +519,14 @@ for (const [label, hash, setUp] of [
   });
 }
 
-// The second tap of a double tap, and a press the person means. When a row
-// leaves, the row below moves up into its place, under the thumb, and the
-// second tap lands on that row's Done. The screen tells the two apart by
-// where the pressed button is on the screen, which the stand-in page is told
-// here as a browser would know it: the second tap is on a button in the same
-// place as the last press, and a press the person means is on a row somewhere
-// else, a row's height away or more.
-test("on a phone the second tap of a double tap, on the row that moved up into the first row's place, sends nothing; a press on a row at another place is taken at once, and so is one in the same place later than a double tap; and on a wide screen every press on another row is taken", async () => {
+// A wait longer than the time after a press on Done in which no other press
+// on any Done is taken, for a test that presses twice and means both.
+const afterDoublePress = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, screenScript.DOUBLE_PRESS + 60));
+
+// Three matters of the Brief, for the tests that press more than one row's
+// Done. The command line answers one call at a time.
+function threeMatters(): { ids: string[]; each<Value>(ask: (id: string) => Promise<Value>): Promise<Value[]>; openAgain(): Promise<unknown>; states(): Promise<string[]> } {
   const ids = [it.brief.matters.lumber!, it.brief.matters.deposit!, it.brief.matters.water!];
-  // The command line answers one call at a time.
   const each = async <Value>(ask: (id: string) => Promise<Value>): Promise<Value[]> => {
     const answers: Value[] = [];
     for (const id of ids) {
@@ -533,41 +534,174 @@ test("on a phone the second tap of a double tap, on the row that moved up into t
     }
     return answers;
   };
-  const titles = await each(async (id) => (await matterNow(id)).title);
-  const openAgain = (): Promise<unknown> => each((id) => it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' }));
-  const states = (): Promise<string[]> => each(async (id) => (await matterNow(id)).state);
-  const doneOf = (page: StandInPage, title: string): PageNode => page.document.querySelectorAll('.stub-row').find((one) => one.querySelector('.row-title')!.textContent === title)!.querySelector('.cell-done button')!;
-  // Where a button is on the screen: its left edge and its top, in pixels.
-  const put = (button: PageNode, top: number): PageNode => Object.assign(button, { getBoundingClientRect: () => ({ left: 269, top }) });
-  assert.deepEqual([screenScript.DOUBLE_PRESS, screenScript.SAME_PLACE], [400, 12]);
+  return {
+    ids,
+    each,
+    openAgain: () => each((id) => it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' })),
+    states: () => each(async (id) => (await matterNow(id)).state),
+  };
+}
 
-  await withPage('#/', { wide: false, grid: stubGrid(WORKS) }, async (page) => {
-    await page.until(() => stubTitles(page).length > 0, 'the rows drawn');
-    await page.idle();
-    // The first row's Done is pressed. The second row has moved up into its
-    // place and is pressed there, and the third, a row lower, is pressed
-    // too, all at once.
-    const [first, second, third] = [put(doneOf(page, titles[0]!), 300), put(doneOf(page, titles[1]!), 300), put(doneOf(page, titles[2]!), 352)];
-    await Promise.all([first.fire('click'), second.fire('click'), third.fire('click')]);
-    await page.idle();
-    assert.deepEqual(await states(), ['done', 'open', 'done'], 'the tap on the row that moved up sent nothing, and the press a row lower was taken');
-    // The same place again, later than a double tap would come: taken.
-    await new Promise((resolve) => setTimeout(resolve, screenScript.DOUBLE_PRESS + 60));
-    await put(doneOf(page, titles[1]!), 352).fire('click');
-    await page.idle();
-    assert.deepEqual(await states(), ['done', 'done', 'done']);
-  }).finally(openAgain);
+const doneOf = (page: StandInPage, title: string): PageNode => page.document.querySelectorAll('.stub-row').find((one) => one.querySelector('.row-title')!.textContent === title)!.querySelector('.cell-done button')!;
 
+// The second tap of a double tap. When a row leaves, the row below moves up
+// under the thumb, and the second tap lands on that row's Done, wherever on
+// the screen that button then is: near the foot of a long list the page
+// settles at a new scroll limit and the button is some 25 px lower. So
+// nothing is compared: after a press on Done is taken, every press on any
+// Done is dropped for 400 ms, on every screen. A press the person means, on
+// another row inside that time, is lost too, and is pressed again.
+// The test goes through the real sequence: the first press, the row gone and
+// the list drawn again with new rows, and then the tap on the row that moved
+// up. How long the install took to answer is taken out of it: once the list
+// is drawn again, the screen's clock is set to a known time after the first
+// press, and runs on from there.
+for (const wide of [false, true]) {
+  test(`on a ${wide ? 'wide screen' : 'phone'}, after a press on Done is taken, a press on any Done within 400 ms sends nothing: the second tap of a double tap, on the row that moved up once the first row was gone and the list was drawn again, at another place on the screen, and a press on another row; and a press 400 ms after the first is taken`, async () => {
+    const three = threeMatters();
+    const titles = await three.each(async (id) => (await matterNow(id)).title);
+    // Where a button is on the screen. Nothing reads it any more.
+    const put = (button: PageNode, top: number): PageNode => Object.assign(button, { getBoundingClientRect: () => ({ left: 269, top }) });
+    assert.equal(screenScript.DOUBLE_PRESS, 400);
+    const real = Date.now;
+    await withPage('#/', { wide, grid: stubGrid(WORKS) }, async (page) => {
+      await page.until(() => stubTitles(page).length > 0, 'the rows drawn');
+      await page.idle();
+      const sent = (): number => page.requests.filter((one) => one.operation === 'matter_set_state').length;
+      const before = doneOf(page, titles[1]!);
+
+      // The first tap.
+      const pressed = real();
+      await put(doneOf(page, titles[0]!), 300).fire('click');
+      // Its row leaves, and the list is drawn again: the row below is a new
+      // row, moved up, with a new button.
+      await page.until(() => !stubTitles(page).includes(titles[0]!), 'the first row gone');
+      await page.idle();
+      assert.deepEqual(await three.states(), ['done', 'open', 'open']);
+      const movedUp = put(doneOf(page, titles[1]!), 325);
+      assert.notEqual(movedUp, before, 'the list was drawn again between the two taps');
+
+      // The second tap, 380 ms after the first, lands on that button, 25 px
+      // lower than the first was. And a press on the third row, which the
+      // person means, comes inside the 400 ms too.
+      const setClock = (sincePress: number): void => {
+        const from = real();
+        Date.now = () => pressed + sincePress + (real() - from);
+      };
+      setClock(380);
+      await movedUp.fire('click');
+      await put(doneOf(page, titles[2]!), 377).fire('click');
+      Date.now = real;
+      await page.idle();
+      assert.equal(sent(), 1, 'neither press sent anything');
+      assert.deepEqual(await three.states(), ['done', 'open', 'open'], 'the matter that moved up is not marked done');
+
+      // The same button, 400 ms and a little after the first press: taken.
+      setClock(430);
+      await movedUp.fire('click');
+      Date.now = real;
+      await page.until(() => !stubTitles(page).includes(titles[1]!), 'the second row gone');
+      await page.idle();
+      assert.equal(sent(), 2);
+      assert.deepEqual(await three.states(), ['done', 'done', 'open']);
+      assert.equal('SAME_PLACE' in screenScript, false, 'the screen compares no place');
+    }).finally(() => {
+      Date.now = real;
+      return three.openAgain();
+    });
+  });
+}
+
+// Two matters marked done one after the other on a wide screen. The first
+// one's read of the Brief is still on its way when the second is pressed, so
+// when it comes back it is thrown away as superseded and draws nothing: the
+// first matter's row, the one that was pressed, is still on the screen. The
+// matter stays held until a drawing made from a read begun after its change
+// answered has replaced that row.
+test("a matter marked done stays held while the row that was pressed is still showing: a read thrown away as superseded lets go of nothing, so a press on that row sends no second request; the drawing from a later read lets it go; and a change that was refused lets its matter go at once", async () => {
+  const three = threeMatters();
+  const titles = await three.each(async (id) => (await matterNow(id)).title);
   await withPage('#/', { wide: true, grid: stubGrid(WORKS) }, async (page) => {
     await page.until(() => stubTitles(page).length > 0, 'the rows drawn');
     await page.idle();
-    // On a wide screen two rows' Done pressed at once in the very same place
-    // are both taken.
-    const [first, second] = [put(doneOf(page, titles[0]!), 300), put(doneOf(page, titles[1]!), 300)];
-    await Promise.all([first.fire('click'), second.fire('click')]);
+    const doneSent = (id: string): number => page.requests.filter((one) => one.operation === 'matter_set_state' && (one.input as { matter: string; to: string }).matter === id && (one.input as { to: string }).to === 'done').length;
+    const noticeText = (): string => (q(page, '[data-notice]').hidden ? '' : q(page, '[data-notice-text]').textContent);
+    const [a, b] = [doneOf(page, titles[0]!), doneOf(page, titles[1]!)];
+
+    // A change that is refused changes nothing, so its matter is let go at
+    // once: the same row can be pressed again.
+    page.rewrite('matter_set_state', () => ({ result: 'not_allowed', description: 'The install refused the change.' }), { unsent: true });
+    await a.fire('click');
+    await page.until(() => noticeText().includes('The install refused the change.'), 'the refusal said');
     await page.idle();
-    assert.deepEqual(await states(), ['done', 'done', 'open']);
-  }).finally(openAgain);
+    assert.equal((await matterNow(three.ids[0]!)).state, 'open');
+    const refused = doneSent(three.ids[0]!);
+
+    // The first matter is marked done. Its change answers, and the read of
+    // the Brief that follows is held on its way.
+    await afterDoublePress();
+    const firstRead = page.hold('brief_list');
+    await a.fire('click');
+    await firstRead.reached;
+    assert.equal((await matterNow(three.ids[0]!)).state, 'done', 'the first change has answered');
+    assert.equal(doneSent(three.ids[0]!), refused + 1, 'the row let go by the refusal was pressed again and taken');
+
+    // The second matter is marked done. Its change answers, and its read,
+    // begun later, is held too: the first read is now superseded.
+    await afterDoublePress();
+    const secondRead = page.hold('brief_list');
+    await b.fire('click');
+    await secondRead.reached;
+    assert.equal((await matterNow(three.ids[1]!)).state, 'done', 'the second change has answered');
+
+    // The older read comes back, is thrown away, and draws nothing. The first
+    // matter's notice is shown; its pressed row is still on the screen.
+    firstRead.release();
+    await page.until(() => noticeText() === `Done: ${titles[0]}.`, "the first matter's notice");
+    assert.equal(doneOf(page, titles[0]!), a, 'the row that was pressed is still showing');
+    await afterDoublePress();
+    await a.fire('click');
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(doneSent(three.ids[0]!), refused + 1, 'a press on that row sends no second request');
+
+    // The later read comes back and is drawn: both rows are gone, and the
+    // first matter is let go. A control left over from before is taken, and
+    // answered that the matter was done already.
+    secondRead.release();
+    await page.until(() => !stubTitles(page).includes(titles[0]!) && !stubTitles(page).includes(titles[1]!), 'both rows gone');
+    await page.idle();
+    await afterDoublePress();
+    await a.fire('click');
+    await page.idle();
+    assert.equal(doneSent(three.ids[0]!), refused + 2, 'let go once a later read was drawn');
+    assert.deepEqual(await three.states(), ['done', 'done', 'open']);
+
+    // A drawing made from a read begun before a matter's change answered
+    // lets go of nothing either, though it is the latest and puts a fresh
+    // row in the place of the one pressed. The Brief is asked for again, as
+    // when the address changes, and that read is held. The third matter is
+    // pressed, and its answer is held on its way back. The read is drawn:
+    // it was made before the change, so the matter has a fresh row, open.
+    // A press on that row sends no second request.
+    await afterDoublePress();
+    const c = doneOf(page, titles[2]!);
+    const earlyRead = page.hold('brief_list');
+    page.go('#/?again=1');
+    await earlyRead.reached;
+    const answer = page.hold('matter_set_state');
+    await c.fire('click');
+    await answer.reached;
+    earlyRead.release();
+    await page.until(() => stubTitles(page).includes(titles[2]!) && doneOf(page, titles[2]!) !== c, 'the Brief drawn from the earlier read, with a fresh row for the third matter');
+    await afterDoublePress();
+    await doneOf(page, titles[2]!).fire('click');
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(doneSent(three.ids[2]!), 1, 'no second request from a row drawn from a read made before the change answered');
+    answer.release();
+    await page.until(() => noticeText() === `Done: ${titles[2]}.`, "the third matter's notice");
+    await page.idle();
+    assert.deepEqual(await three.states(), ['done', 'done', 'done']);
+  }).finally(three.openAgain);
 });
 
 // A stand-in for the grid that keeps a layout and draws a Columns menu the
@@ -817,8 +951,9 @@ test("on a phone the Columns menu changes which columns are chosen and their ord
     assert.equal(phone.model().panel().querySelectorAll('[data-phone-note]').length, 1, 'said once');
     assert.deepEqual(phone.model().drawn(), [['matter', 235], ['done', 104]]);
 
-    // Person is chosen. The component draws it at once, after Done, which
-    // leaves the row too wide. The grid is asked for again in the same turn,
+    // Person is chosen. The component draws it at once beside the matter at
+    // the width the matter had, which leaves the row too wide. The grid is
+    // asked for again in the same turn,
     // on no timer, so that drawing is taken down before a browser shows it;
     // and it is made with Done last.
     const asked = phone.grid.made.created;
@@ -843,18 +978,25 @@ test("on a phone the Columns menu changes which columns are chosen and their ord
     await phone.made(2, 'the grid made again without the pin');
     assert.deepEqual(phone.model().drawn(), [['matter', 147], ['person', 88], ['done', 104]], 'Done is last');
     assert.equal(phone.model().layout().columns.some((column) => column.pin !== undefined), false, 'no column of the grid is pinned');
+    // Pinned left, the component draws Person first, before the matter, with
+    // Done still last. The grid is made again in the person's order.
+    await phone.page.document.fire('pointerdown');
+    phone.model().setCol('person', { pin: 'left' });
+    await phone.made(3, 'the grid made again without the pin left');
+    assert.deepEqual(phone.model().drawn(), [['matter', 147], ['person', 88], ['done', 104]], 'the matter is first');
+    assert.equal(phone.model().layout().columns.some((column) => column.pin !== undefined), false, 'no column of the grid is pinned');
 
     // The component is told Person is 136 px wide, as its width field tells
     // it. The screen sets the widths on a phone: Person is 88 px again, and
     // no width is kept.
     await phone.page.document.fire('pointerdown');
     phone.model().setCol('person', { width: 136 });
-    await phone.made(3, 'the grid made again at its own widths');
+    await phone.made(4, 'the grid made again at its own widths');
     assert.deepEqual(phone.model().drawn(), [['matter', 147], ['person', 88], ['done', 104]]);
     // And Done told to be first, wider and pinned left.
     await phone.page.document.fire('pointerdown');
     phone.model().setCol('done', { width: 200, pin: 'left' });
-    await phone.made(4, 'the grid made again with Done last at its own width');
+    await phone.made(5, 'the grid made again with Done last at its own width');
     assert.deepEqual(phone.model().drawn(), [['matter', 147], ['person', 88], ['done', 104]]);
 
     // The order is the person's: Person moved left of the matter, with its
@@ -872,6 +1014,86 @@ test("on a phone the Columns menu changes which columns are chosen and their ord
     assert.deepEqual(['done', 'width', 'pin'].filter((word) => written.includes(word)), []);
     // The menu is a phone's each time it is drawn again.
     assert.deepEqual([phone.model().row('done'), phone.model().row('person')!.querySelector('select'), phone.model().panel().querySelectorAll('[data-phone-note]').length], [undefined, null, 1]);
+  });
+});
+
+// The move buttons of the Columns menu work on the component's own order of
+// its layout, hidden columns counted. The menu on a phone has no row for
+// Done, so Done must not be in the way there: a column moved "left" past
+// Done's place would move past nothing the person can see. The layout the
+// grid is given on a phone, and the first layout Restore standard layout
+// puts back, name every column, with Done after them all.
+test("on a phone a move in the Columns menu moves the column past the next column the menu shows, and does nothing at an end, from Restore standard layout on, before the column is chosen: Done is not in the order the move buttons work on, whatever the component is told", async () => {
+  const local = recordingStorage();
+  await withPhoneGrid(local, async (phone) => {
+    const others = ['from', 'wait', 'lane', 'timing', 'owes', 'next', 'source'];
+    const menu = (): string[] => phone.model().rows().map((row) => row.getAttribute('data-grid-col')!);
+    const held = (): string[] => phone.model().layout().columns.map((column) => column.key);
+    const keptOrder = (): string[] => (phone.kept()?.columns ?? []).map((column) => column.key);
+    const arrow = (key: string, by: -1 | 1): PageNode & { disabled?: boolean } => phone.model().row(key)!.querySelectorAll('.dg-mini')[by < 0 ? 0 : 1]!;
+    // A press on a move button, as a browser hands it on: one that is off takes no press.
+    const move = async (key: string, by: -1 | 1): Promise<void> => {
+      await phone.page.document.fire('pointerdown');
+      if (arrow(key, by).disabled !== true) {
+        await arrow(key, by).fire('click');
+      }
+      await phone.page.idle();
+    };
+
+    // A column is chosen, and then Restore standard layout.
+    await phone.tick('person', true);
+    await phone.made(1, 'Person shown');
+    await phone.page.document.fire('pointerdown');
+    await phone.model().panel().querySelector('.tracker-clear')!.fire('click');
+    await phone.page.idle();
+    assert.equal(phone.kept(), null, 'nothing is kept');
+    assert.deepEqual(held(), ['matter', 'person', ...others, 'done'], 'the layout the component holds names every column, Done last');
+    assert.deepEqual(menu(), ['matter', 'person', ...others]);
+    assert.deepEqual(phone.model().drawn(), [['matter', 235], ['done', 104]]);
+
+    // Person is not chosen. Moved left, it passes the matter, the row above
+    // it in the menu, there and in what is kept.
+    const made = phone.grid.made.created;
+    await move('person', -1);
+    assert.deepEqual(menu(), ['person', 'matter', ...others], 'Person is above the matter in the menu');
+    assert.deepEqual(keptOrder(), ['person', 'matter', ...others], 'and before it in what is kept');
+    assert.deepEqual(held().at(-1), 'done');
+    assert.equal(phone.grid.made.created, made, 'the grid shows the same columns and is not made again');
+    // Chosen now, it is drawn where it was moved to.
+    await phone.tick('person', true);
+    await phone.page.until(() => phone.grid.made.created === made + 1 && stubTitles(phone.page).length > 0, 'Person shown');
+    await phone.page.idle();
+    assert.deepEqual(phone.model().drawn(), [['person', 88], ['matter', 147], ['done', 104]]);
+
+    // At an end a move does nothing: the first row's move left and the last
+    // row's move right are off.
+    assert.deepEqual([arrow('person', -1).disabled, arrow('source', 1).disabled], [true, true]);
+    await move('person', -1);
+    await move('source', 1);
+    assert.deepEqual(menu(), ['person', 'matter', ...others]);
+    assert.deepEqual(held().at(-1), 'done', 'Done is still last');
+    // The last row moved left passes the row above it, and that row is then the last.
+    await move('source', -1);
+    assert.deepEqual(menu(), ['person', 'matter', 'from', 'wait', 'lane', 'timing', 'owes', 'source', 'next']);
+    assert.deepEqual([arrow('next', 1).disabled, arrow('source', 1).disabled], [true, false]);
+    await move('source', 1);
+    assert.deepEqual(menu(), ['person', 'matter', ...others]);
+
+    // The component is told to pin From right, a column that is not chosen.
+    // In its own order a column pinned right is last, after Done, and From's
+    // move left would then pass Done and no row of the menu. The grid is
+    // made again with Done last and no pin, and From's move passes the
+    // matter, the row above it.
+    const before = phone.grid.made.created;
+    await phone.page.document.fire('pointerdown');
+    phone.model().setCol('from', { pin: 'right' });
+    await phone.page.until(() => phone.grid.made.created === before + 1 && stubTitles(phone.page).length > 0, 'the grid made again with Done last');
+    await phone.page.idle();
+    assert.deepEqual(held(), ['person', 'matter', ...others, 'done']);
+    assert.equal(phone.model().layout().columns.some((column) => column.pin !== undefined), false, 'no column is pinned');
+    await move('from', -1);
+    assert.deepEqual(menu(), ['person', 'from', 'matter', 'wait', 'lane', 'timing', 'owes', 'next', 'source']);
+    assert.deepEqual(keptOrder(), ['person', 'from', 'matter', 'wait', 'lane', 'timing', 'owes', 'next', 'source']);
   });
 });
 
