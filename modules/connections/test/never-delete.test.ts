@@ -23,6 +23,7 @@ const ANYTHING = 'https://mail.google.com/';
 // One draft request of each kind there is, typed so that a kind added later
 // is tested here too.
 const DRAFT_KINDS: { [K in DraftCall['call']]: Extract<DraftCall, { call: K }> } = {
+  drafts: { call: 'drafts' },
   draft_create: { call: 'draft_create', raw: 'YWJj', thread: null },
   draft_update: { call: 'draft_update', id: 'r-1', raw: 'YWJj', thread: null },
   draft_get: { call: 'draft_get', id: 'r-1', format: 'full' },

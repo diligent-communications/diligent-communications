@@ -8,7 +8,7 @@
 import { isAccountAddress } from '../../../contracts/account.ts';
 import { SOURCE_LIMITS, isProviderId } from '../../../contracts/source-message.ts';
 import type { MessageWords } from '../../../contracts/source-message.ts';
-import { cutText, decodeEntities, headerOf, headersSeen, readingOf, subjectText, wordsOfFull, wordsOfHeaders } from './mail-words.ts';
+import { cutText, decodeEntities, headerOf, headersSeen, readingOf, READING_LIMITS, subjectText, wordsOfFull, wordsOfHeaders } from './mail-words.ts';
 import type { Reading } from './mail-words.ts';
 
 // Google's sign-in page, where the person allows the permission, and the
@@ -58,6 +58,7 @@ export const GMAIL_THREAD_LIMIT = 262_144;
 // The most conversations one page of a place asks for, and the most history
 // records one page of changes asks for, which is Gmail's own most.
 export const THREAD_PAGE_SIZE = 50;
+const DRAFT_PAGE_SIZE = 500;
 export const CHANGES_PAGE_SIZE = 500;
 // The longest search words sent, and the most labels one listing names.
 export const QUERY_LIMIT = 1_000;
@@ -129,9 +130,11 @@ export type MailCall =
 // `sent_find` looks in Sent for a mail carrying one Message-ID of the form
 // Diligent writes.
 export type DraftCall = { call: 'reply_parent'; id: string }
+  | { call: 'drafts' }
   | { call: 'draft_create'; raw: string; thread: string | null }
   | { call: 'draft_update'; id: string; raw: string; thread: string | null }
-  | { call: 'draft_get'; id: string; format: 'minimal' | 'metadata' | 'full' }
+  | { call: 'draft_get'; id: string; format: 'minimal' | 'full' }
+  | { call: 'draft_get'; id: string; format: 'metadata'; preserve_reply?: true }
   | { call: 'draft_delete'; id: string }
   | { call: 'draft_send'; id: string }
   | { call: 'sent_find'; message_id: string };
@@ -163,14 +166,14 @@ export function bodyOf(request: GmailCall): string | null {
 export const OWN_MESSAGE_ID = /^<[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}@diligent\.invalid>$/;
 
 type DraftIdentity = { id: string; version: string; thread: string | null };
-type DraftWords = { to: string; cc: string; bcc: string; subject: string; text: string };
+type DraftWords = { to: string; cc: string; bcc: string; subject: string; text: string; own: boolean };
 
 // A conversation as one page of a place lists it: its ID, its own history ID
 // (the change number that moves whenever it changes), and Gmail's snippet.
 export type ListedThread = { id: string; history_id: string | null; snippet: string };
 
 // One message of a conversation, by its headers: who, when and what about.
-export type ThreadMessage = { id: string; labels: string[]; happened_at: number | null; snippet: string; from: string; to: string; cc: string; subject: string; date: string };
+export type ThreadMessage = { id: string; labels: string[]; happened_at: number | null; snippet: string; from: string; reply_to?: string; to: string; cc: string; subject: string; date: string };
 
 // A label as the mailbox's list names it. `shown` is false for a label the
 // person hid from the label list in Gmail.
@@ -210,6 +213,8 @@ const LISTING_LABELS = new Set(['SPAM', 'TRASH']);
 // page can be asked for.
 export type MailAnswer =
   | { kind: 'reply_parent'; thread: string; message_id: string; references: string; subject: string }
+  | { kind: 'drafts'; drafts: DraftIdentity[] }
+  | ({ kind: 'draft_reply'; in_reply_to: string; references: string; subject: string } & DraftIdentity)
   | ({ kind: 'draft_saved' | 'draft_version' } & DraftIdentity)
   | ({ kind: 'draft_words'; words: DraftWords } & DraftIdentity)
   // A draft by its headers: whether its To, Cc and Bcc hold anything, never
@@ -297,7 +302,7 @@ const RATE_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'dai
 export const GOOGLE_CALLS = [
   'profile', 'list', 'history', 'notice', 'message', 'full', 'headers', 'threads', 'estimate', 'thread', 'body',
   'labels', 'label', 'changes', 'modify', 'trash', 'untrash', 'reply_parent', 'draft_create', 'draft_update',
-  'draft_get', 'draft_delete', 'draft_send', 'sent_find', 'batch', 'renewal', 'exchange',
+  'draft_get', 'draft_delete', 'draft_send', 'sent_find', 'drafts', 'batch', 'renewal', 'exchange',
 ] as const satisfies readonly (GmailCall['call'] | 'batch' | 'renewal' | 'exchange')[];
 export const GOOGLE_TRANSPORTS = ['direct', 'bundle_envelope', 'bundle_part'] as const;
 export const GOOGLE_OUTCOMES = ['ok', 'gone', 'expired_history', 'refused_page', 'quota_user', 'quota_other', 'policy', 'auth', 'other_4xx', '5xx', 'no_answer'] as const;
@@ -418,7 +423,7 @@ export function gmailAddress(request: GmailCall): URL | null {
     }
     path = `threads/${encodeURIComponent(request.id)}`;
     query.set('format', 'metadata');
-    for (const header of ['From', 'To', 'Cc', 'Subject', 'Date']) {
+    for (const header of ['From', 'Reply-To', 'To', 'Cc', 'Subject', 'Date']) {
       query.append('metadataHeaders', header);
     }
     query.set('fields', 'id,historyId,messages(id,labelIds,internalDate,snippet,payload/headers)');
@@ -429,6 +434,11 @@ export function gmailAddress(request: GmailCall): URL | null {
     path = `messages/${encodeURIComponent(request.id)}`;
     query.set('format', 'full');
     query.set('fields', 'id,labelIds,internalDate,payload');
+  } else if (request.call === 'drafts') {
+    path = 'drafts';
+    query.set('maxResults', String(DRAFT_PAGE_SIZE));
+    query.set('includeSpamTrash', 'false');
+    query.set('fields', 'drafts(id,message(id,threadId))');
   } else if (request.call === 'draft_delete') {
     if (!MESSAGE_ID.test(request.id)) return null;
     path = `drafts/${encodeURIComponent(request.id)}`;
@@ -720,10 +730,26 @@ function nextOf(value: unknown): string | null | undefined {
   return typeof value === 'string' && PAGE_TOKEN.test(value) ? value : undefined;
 }
 
+function ownDraftMessageId(headers: unknown): string | null {
+  const id = headerOf(headers, 'message-id').trim();
+  return OWN_MESSAGE_ID.test(id) ? id : null;
+}
+
 // The named fields of a good answer to a request to Gmail, each checked for
 // its form, or null when any is missing or not of its form. Nothing else of
 // Gmail's answer is handed on.
 function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): MailAnswer | null {
+  if (request.call === 'drafts') {
+    const entries = fields.drafts ?? [];
+    if (!Array.isArray(entries) || entries.length > DRAFT_PAGE_SIZE) return null;
+    const drafts: DraftIdentity[] = [];
+    for (const entry of entries) {
+      if (!isFields(entry) || typeof entry.id !== 'string' || !MESSAGE_ID.test(entry.id)) continue;
+      const message = listedOf(entry.message);
+      if (message !== null && message.thread !== null) drafts.push({ id: entry.id, version: message.id, thread: message.thread });
+    }
+    return { kind: 'drafts', drafts };
+  }
   if (request.call === 'draft_create' || request.call === 'draft_update' || request.call === 'draft_get') {
     const { id, message } = fields;
     if (typeof id !== 'string' || !MESSAGE_ID.test(id) || (request.call !== 'draft_create' && request.id !== id) ||
@@ -735,15 +761,16 @@ function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): Ma
     const { headers } = message.payload;
     if (request.format === 'metadata') {
       if (!Array.isArray(headers)) return null;
+      if (request.preserve_reply) return { kind: 'draft_reply', ...identity,
+        in_reply_to: headerOf(headers, 'in-reply-to'), references: headerOf(headers, 'references'), subject: subjectText(headerOf(headers, 'subject')) };
       // Of the headers, only these four facts are handed on. No address and
       // no other header value leaves the client.
-      const own = headerOf(headers, 'message-id').trim();
-      return { kind: 'draft_headers', ...identity, has_to: anyHeader(headers, 'to'), has_cc: anyHeader(headers, 'cc'), has_bcc: anyHeader(headers, 'bcc'), message_id: OWN_MESSAGE_ID.test(own) ? own : null };
+      return { kind: 'draft_headers', ...identity, has_to: anyHeader(headers, 'to'), has_cc: anyHeader(headers, 'cc'), has_bcc: anyHeader(headers, 'bcc'), message_id: ownDraftMessageId(headers) };
     }
     const { text } = readingOf(message.payload);
     return { kind: 'draft_words', ...identity, words: {
       to: headerOf(headers, 'to'), cc: headerOf(headers, 'cc'), bcc: headerOf(headers, 'bcc'),
-      subject: subjectText(headerOf(headers, 'subject')), text,
+      subject: subjectText(headerOf(headers, 'subject')), text, own: ownDraftMessageId(headers) !== null,
     } };
   }
   if (request.call === 'sent_find') {
@@ -859,7 +886,8 @@ function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): Ma
       // ID, labels, and email headers", so the internal date is not promised:
       // when it is not there, the Date header gives the time, as the mail
       // check's does, and with neither the time is none.
-      messages.push({ id: entry.id, labels: labelsOf(entry.labelIds) ?? [], happened_at: internalOf(entry.internalDate) ?? dateHeaderOf(entry.payload), snippet: snippetOf(entry.snippet), ...headersSeen(headers) });
+      const reply_to = cutText(headerOf(headers, 'reply-to'), READING_LIMITS.header);
+      messages.push({ id: entry.id, labels: labelsOf(entry.labelIds) ?? [], happened_at: internalOf(entry.internalDate) ?? dateHeaderOf(entry.payload), snippet: snippetOf(entry.snippet), ...headersSeen(headers), ...(reply_to === '' ? {} : { reply_to }) });
     }
     return { kind: 'thread', id: request.id, history_id: typeof fields.historyId === 'string' && HISTORY_ID.test(fields.historyId) ? fields.historyId : null, messages };
   }

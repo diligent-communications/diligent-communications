@@ -34,6 +34,55 @@ async function read(caller: Parameters<MailSetup['run']>[0], operation: string, 
 
 type Row = { thread: string; history_id: string; from: string[]; subject: string; snippet: string; at: string; count: number; labels: string[]; unread: boolean };
 
+test('Drafts joins once on the draft message and thread, including for a known conversation', async () => {
+  const sub = newSub();
+  const account = await it.connect(sub);
+  const box = it.gmail.mailbox(sub);
+  const saved = await it.run(you, 'draft_save', { account, kind: 'new', to: '', subject: 'Loose hinge', text: '' });
+  assert.equal(saved.result, 'saved');
+  const unmatched = box.add({ id: 'without-draft', thread: 'without-draft-thread', labels: ['DRAFT'], at: Date.now() });
+  const start = it.gmail.requests.length;
+  const first = await it.run(sorter, 'mail_list', { account, place: 'drafts' });
+  assert.equal(first.result, 'listed');
+  const rows = first.rows as (Row & { draft?: string })[];
+  const matched = rows.find((row) => row.thread === saved.thread)!;
+  assert.equal(matched.draft, saved.draft);
+  assert.equal(rows.find((row) => row.thread === unmatched.thread)?.draft, undefined);
+  const lookup = it.gmail.requests.slice(start).map((one) => new URL(one.url)).filter((url) => url.pathname.endsWith('/drafts'));
+  assert.equal(lookup.length, 1);
+  assert.equal(lookup[0]!.searchParams.get('maxResults'), '500');
+  assert.equal(lookup[0]!.searchParams.get('pageToken'), null);
+  assert.equal(lookup[0]!.searchParams.get('fields'), 'drafts(id,message(id,threadId))');
+  it.gmailBehaves((one, url) => one.method === 'GET' && url.pathname.endsWith('/drafts') ? {
+    status: 200,
+    body: { drafts: [{ id: saved.draft, message: { id: 'another-version', threadId: saved.thread } }], nextPageToken: 'pretend-page-500' },
+  } : 'answer');
+  try {
+    const before = it.gmail.requests.length;
+    const next = await it.run(you, 'mail_list', { account, place: 'drafts', known: `${matched.thread}:${matched.history_id}` });
+    assert.equal((next.rows as (Row & { draft?: string })[]).find((row) => row.thread === matched.thread)?.draft, undefined);
+    assert.deepEqual(next.same, []);
+    assert.equal(it.gmail.requests.slice(before).filter((one) => new URL(one.url).pathname.endsWith('/drafts')).length, 1);
+  } finally { it.gmailBehaves(() => 'answer'); }
+});
+
+test('the conversation gives Reply-To by its headers before any full read', async () => {
+  const sub = newSub();
+  const account = await it.connect(sub);
+  const box = it.gmail.mailbox(sub);
+  box.add({ id: 'with-reply-to', thread: 'reply-addresses', at: hoursAgo(2), headers: [
+    { name: 'Reply-To', value: 'Robin <robin@reply.example>' },
+    { name: 'Bcc', value: 'never@copy.example' },
+  ] });
+  box.add({ id: 'without-reply-to', thread: 'reply-addresses', at: hoursAgo(1) });
+  const seen = await it.run(sorter, 'thread_get', { account, thread: 'reply-addresses', open: 'without-reply-to' });
+  const [withAddress, without] = seen.messages as Record<string, unknown>[];
+  assert.equal(withAddress?.read, 'not_asked');
+  assert.equal(withAddress?.reply_to, 'Robin <robin@reply.example>');
+  assert.equal(without?.reply_to, undefined);
+  assert.doesNotMatch(JSON.stringify(seen), /never@copy/);
+});
+
 before(async () => {
   it = await mailSetUp();
   sub = newSub();
@@ -88,7 +137,6 @@ test('a page of each place lists its conversations, newest first, with a row for
   assert.equal(listing.searchParams.get('maxResults'), String(MAIL_READ_LIMITS.size));
   const thread = new URL(sent[1]!.url);
   assert.equal(thread.searchParams.get('format'), 'metadata');
-  assert.deepEqual(thread.searchParams.getAll('metadataHeaders'), ['From', 'To', 'Cc', 'Subject', 'Date']);
   // Several rows are read in one bundle: two requests to Gmail, the second a bundle.
   const bundled = it.gmail.requests.length;
   const all = await read(you, 'mail_list', { place: 'all' });

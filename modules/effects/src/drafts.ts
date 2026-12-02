@@ -7,7 +7,7 @@ import type { MailAnswer } from '../../connections/src/google.ts';
 import type { Store } from '../../store/src/store.ts';
 import { confirmHold, holderOf, releaseHold, rowOf, takeHold } from './fence.ts';
 import type { Row } from './fence.ts';
-import { DRAFT_LIMITS, draftAddress, draftAddresses, draftRaw, isHeaderText, replyHeaders } from './message.ts';
+import { DRAFT_LIMITS, draftAddress, draftAddresses, draftRaw, isHeaderText, replyHeaders, savedReplyHeaders } from './message.ts';
 import { DRAFT_BUSY } from './send.ts';
 
 const ACCOUNT_ID = /^[0-9a-f]{16}$/;
@@ -72,12 +72,12 @@ export const draftOperations: readonly Operation[] = [
       draft,
       version: { kind: 'text', required: false, max: 200, meaning: 'The version last read for that draft.' },
       kind: { kind: 'choice', required: true, choices: kinds, meaning: 'What is being drafted.' },
-      thread: { kind: 'text', required: false, max: 200, meaning: 'The conversation to reply to.' },
-      message: { kind: 'text', required: false, max: 200, meaning: 'The message in that conversation to reply to.' },
+      thread: { kind: 'text', required: false, max: 200, meaning: 'The conversation of an explicit reply parent. Omit along with message to keep a replacement draft in its conversation.' },
+      message: { kind: 'text', required: false, max: 200, meaning: 'The message to reply to. Omit on a replacement to keep the draft’s own reply headers.' },
       to: { ...addressList, required: true },
       cc: addressList,
       bcc: { ...addressList, meaning: 'Reserved. Bcc is off.' },
-      subject: { kind: 'text', required: false, min: 0, max: DRAFT_LIMITS.subject, meaning: 'The subject for a new mail or forward. A reply uses the parent subject.' },
+      subject: { kind: 'text', required: false, min: 0, max: DRAFT_LIMITS.subject, meaning: 'The subject to save. A new reply uses its parent subject. A replacement without a parent or subject keeps the draft’s subject.' },
       text: { kind: 'text', required: true, lines: 'many', keep_space: true, min: 0, max: 65_536, meaning: 'The draft text, up to 40,000 UTF-8 bytes.' },
     },
     results: saveResults,
@@ -111,6 +111,19 @@ function says(result: Result, fields: Record<string, unknown> = {}, on?: string)
 
 function invalid(field: string, rule: string): Outcome {
   return { answer: { result: 'invalid_input', description: `\`${field}\` ${rule}.` } };
+}
+
+function draftContent(input: Record<string, unknown>) {
+  const to = draftAddresses(String(input.to));
+  const cc = draftAddresses(String(input.cc ?? ''));
+  if (to === null) return invalid('to', 'must contain bare ASCII mail addresses');
+  if (cc === null) return invalid('cc', 'must contain bare ASCII mail addresses');
+  if (input.bcc !== undefined && input.bcc !== '') return invalid('bcc', 'is off');
+  const text = String(input.text);
+  if (to.length + cc.length > DRAFT_LIMITS.recipients || Buffer.byteLength(text) > DRAFT_LIMITS.text) return says('too_long');
+  const subject = input.subject === undefined ? undefined : String(input.subject);
+  if (subject !== undefined && !isHeaderText(subject)) return invalid('subject', 'must be on one line without control characters');
+  return { to, cc, text, subject };
 }
 
 function gmailFailure(reply: MailAnswer): Outcome {
@@ -166,20 +179,15 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
         return invalid('version', 'must be a message ID and be given with a draft ID');
       }
       const replying = input.kind === 'reply' || input.kind === 'reply_all';
-      const thread = input.thread === undefined ? null : String(input.thread);
+      let thread = input.thread === undefined ? null : String(input.thread);
       const message = input.message === undefined ? null : String(input.message);
-      if (replying ? thread === null || !MAIL_ID.test(thread) : thread !== null) return invalid('thread', 'must be a conversation ID, given only for a reply');
-      if (replying ? message === null || !MAIL_ID.test(message) : message !== null) return invalid('message', 'must be a message ID, given only for a reply');
+      const preserveReply = id !== null && message === null;
+      const needsParent = replying && !preserveReply;
+      if (needsParent ? thread === null || !MAIL_ID.test(thread) : thread !== null) return invalid('thread', 'must be a conversation ID, given only with a reply parent');
+      if (needsParent ? message === null || !MAIL_ID.test(message) : message !== null) return invalid('message', 'must be a message ID, given only for a reply');
 
-      const to = draftAddresses(String(input.to));
-      const cc = draftAddresses(String(input.cc ?? ''));
-      if (to === null) return invalid('to', 'must contain bare ASCII mail addresses');
-      if (cc === null) return invalid('cc', 'must contain bare ASCII mail addresses');
-      if (input.bcc !== undefined && input.bcc !== '') return invalid('bcc', 'is off');
-      const text = String(input.text);
-      if (to.length + cc.length > DRAFT_LIMITS.recipients || Buffer.byteLength(text) > DRAFT_LIMITS.text) return says('too_long');
-      let subject = String(input.subject ?? '');
-      if (!isHeaderText(subject)) return invalid('subject', 'must be on one line without control characters');
+      const content = preserveReply ? null : draftContent(input);
+      if (content !== null && 'answer' in content) return content;
       if (id !== null) {
         const row = await rowOf(store, account, id);
         const refusal = row?.state === 'held' ? null : refusedBy(row, account, id, true);
@@ -190,19 +198,23 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
       if (opened.kind !== 'ready') return says(opened.kind);
       const { mailbox } = opened;
       if (!draftAddress(mailbox.address)) return says('refused');
-      let reply: ReturnType<typeof replyHeaders> = null;
-      if (message !== null) {
-        const parent = await mailbox.ask({ call: 'reply_parent', id: message });
-        if (parent.kind !== 'reply_parent') return gmailFailure(parent);
-        if (parent.thread !== thread) return invalid('message', 'must be in the conversation given');
-        reply = replyHeaders(parent);
-        if (reply === null) return says('refused');
-        subject = reply.subject;
-      } else if (input.kind === 'forward' && !/^fwd:/i.test(subject)) {
-        subject = `Fwd: ${subject}`;
+      let raw = null;
+      if (content !== null) {
+        let subject = content.subject ?? '';
+        let reply: ReturnType<typeof replyHeaders> = null;
+        if (message !== null) {
+          const parent = await mailbox.ask({ call: 'reply_parent', id: message });
+          if (parent.kind !== 'reply_parent') return gmailFailure(parent);
+          if (parent.thread !== thread) return invalid('message', 'must be in the conversation given');
+          reply = replyHeaders(parent);
+          if (reply === null) return says('refused');
+          subject = id === null ? reply.subject : content.subject ?? reply.subject;
+        } else if (input.kind === 'forward' && !/^fwd:/i.test(subject)) {
+          subject = `Fwd: ${subject}`;
+        }
+        raw = await draftRaw({ ...content, from: mailbox.address, subject, reply }, now);
+        if (raw === null) return says('refused');
       }
-      const raw = await draftRaw({ from: mailbox.address, to, cc, subject, text, reply }, now);
-      if (raw === null) return says('refused');
 
       // A new draft has no row: nothing can send it yet. A save of an
       // existing draft first takes the draft's row as held, so no send of
@@ -216,11 +228,22 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
         // Keep this read close to the replacement. Gmail gives no conditional
         // PUT here. An edit made in Gmail between the GET and the PUT can
         // still win or be lost.
-        if (id !== null) {
+        if (id !== null && preserveReply) {
+          const replacement = draftContent(input);
+          if ('answer' in replacement) return replacement;
+          const current = await mailbox.ask({ call: 'draft_get', id, format: 'metadata', preserve_reply: true });
+          if (current.kind !== 'draft_reply') return gmailFailure(current);
+          if (current.version !== version) return says('draft_changed', { draft: id }, `account:${account}`);
+          thread = current.thread;
+          const reply = savedReplyHeaders(current.in_reply_to, current.references);
+          if (reply === null || (thread === null && (reply.message !== undefined || reply.references !== undefined))) return says('refused');
+          raw = await draftRaw({ ...replacement, from: mailbox.address, subject: replacement.subject ?? current.subject, reply }, now);
+        } else if (id !== null) {
           const current = await mailbox.ask({ call: 'draft_get', id, format: 'minimal' });
           if (current.kind !== 'draft_version') return gmailFailure(current);
           if (current.version !== version) return says('draft_changed', { draft: id }, `account:${account}`);
         }
+        if (raw === null) return says('refused');
         if (!await mailbox.isStillConnected()) return says('not_reachable');
         // The hold is still this save's own, said just before Gmail is asked.
         if (id !== null && holder !== null && !await confirmHold(store, account, id, holder)) return says('draft_busy', { draft: id }, `account:${account}`);

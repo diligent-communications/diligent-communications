@@ -714,6 +714,15 @@ export function pretendGmail(
     const box = mailbox(account);
     const path = url.pathname.slice(MAILBOX_PATH.length);
     const max = Math.min(500, Math.max(1, Number(url.searchParams.get('maxResults') ?? '100')));
+    if (path === 'drafts') {
+      const start = pageOf(url.searchParams.get('pageToken'));
+      if (start === null) return error(400, 'badRequest', 'Invalid value');
+      const live = [...box.drafts].filter(([, draft]) => !draft.message.deleted).reverse();
+      return {
+        drafts: live.slice(start, start + max).map(([id, { message }]) => ({ id, message: { id: message.id, threadId: message.thread } })),
+        ...(start + max < live.length ? { nextPageToken: `pretend-page-${start + max}` } : {}),
+      };
+    }
     const draft = /^drafts\/([A-Za-z0-9_-]+)$/.exec(path);
     if (draft !== null) {
       const held = box.drafts.get(draft[1]!);

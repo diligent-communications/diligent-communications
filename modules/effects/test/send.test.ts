@@ -686,7 +686,7 @@ test('a send that lost its hold to a save cannot claim, and a save or discard th
   // the hold over, and that save is held at its own read of the version.
   const one = await drafted({}, slow);
   const from = slow.gmail.calls.length;
-  const gates = gatesAt(t, slow, { send: (request) => isDraftRead(request, 'metadata'), save: (request) => isDraftRead(request, 'minimal') });
+  const gates = gatesAt(t, slow, { send: (request) => isDraftRead(request, 'metadata'), save: (request) => isDraftRead(request, 'metadata') });
   const sending = slow.run(you, 'mail_send', one.send);
   await reached(gates.send.arrived, sending, 'the send');
   await pass(slow, HOLD_LAPSE_MS + 1_000);
@@ -752,7 +752,7 @@ test('a hold lapses after 60 seconds and not before, and a holder that lost its 
   // as it was, says its hold is its own, is told it is not, and does not write.
   const two = await drafted({}, slow);
   const before = slow.gmail.calls.length;
-  const gates = gatesAt(t, slow, { save: (request) => isDraftRead(request, 'minimal'), send: (request) => isDraftRead(request, 'metadata') });
+  const gates = gatesAt(t, slow, { save: (request) => isDraftRead(request, 'metadata'), send: (request) => isDraftRead(request, 'metadata') });
   const saving = slow.run(you, 'draft_save', { ...mail, ...two.send, text: 'Too late' });
   await reached(gates.save.arrived, saving, 'the save');
   await pass(slow, HOLD_LAPSE_MS + 1_000);
@@ -774,7 +774,7 @@ test('a hold lapses after 60 seconds and not before, and a holder that lost its 
   const three = await drafted({}, slow);
   const saveFrom = slow.gmail.calls.length;
   const saveReq = { ...mail, ...three.send, text: 'In flight past lapse', request_id: 'draft-save-lapsed-01' };
-  const saveGates = gatesAt(t, slow, { put: (request) => request.method === 'PUT', send: (request) => isDraftRead(request, 'metadata') });
+  const saveGates = gatesAt(t, slow, { put: (request) => request.method === 'PUT', send: (request) => isDraftRead(request, 'metadata') && slow.gmail.calls.slice(saveFrom).some((call) => call.method === 'PUT') });
   const writing = slow.run(you, 'draft_save', saveReq);
   await reached(saveGates.put.arrived, writing, 'the save PUT');
   await pass(slow, HOLD_LAPSE_MS + 1_000);
