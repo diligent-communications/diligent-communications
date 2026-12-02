@@ -116,7 +116,7 @@ function returned(result: string): Response {
   });
 }
 
-async function answer(request: Request, env: Env, ctx: ExecutionContext, readerFor: ReaderFor, google: Google, seeOperation: (name: string) => void): Promise<Response> {
+async function answer(request: Request, env: Env, ctx: ExecutionContext, readerFor: ReaderFor, google: Google, seeOperation: (name: string) => void, seeSentMessageId?: (agrees: boolean) => void): Promise<Response> {
   const url = new URL(request.url);
   const isAgentConnection = url.pathname === AGENT_CONNECTION_PATH;
   // Google's return is a page Google's own site sends the browser to, so it
@@ -141,7 +141,7 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, readerF
   const store = await openStore(env.DB, PART_TABLES);
   const access = openAccess({ store, setupCode: env.SETUP_CODE });
   const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google, returnTo: `${url.origin}${RETURN_PATH}` });
-  const door = openDoor({ store, work: partsWork(store, access, readerFor(connections), connections) });
+  const door = openDoor({ store, work: partsWork(store, access, readerFor(connections), connections, seeSentMessageId) });
 
   if (isReturn) {
     // The return carries no session: the session cookie is never sent with a
@@ -235,7 +235,7 @@ export function program(readerFor: ReaderFor, google: Google = noGoogleYet): Exp
       };
       let streaming = false;
       try {
-        const response = await answer(request, env, ctx, readerFor, google.observe?.(tally.google) ?? google, tally.operation);
+        const response = await answer(request, env, ctx, readerFor, google.observe?.(tally.google) ?? google, tally.operation, log ? tally.sentMessageId : undefined);
         // The agent connection can send its headers before its tool finishes.
         if (log && response.body !== null && response.headers.get('content-type')?.includes('text/event-stream')) {
           const { writable, readable } = new TransformStream<Uint8Array, Uint8Array>();

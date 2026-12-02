@@ -46,6 +46,7 @@ const reader: Caller = { kind: 'agent', id: '0a0b0c', name: 'reader', level: 're
 const nobody: Caller = { kind: 'nobody' };
 
 type Setup = {
+  access: ReturnType<typeof openAccess>;
   database: Database;
   store: Store;
   // A door that lands at once.
@@ -134,6 +135,7 @@ async function setUp(mails: readonly PretendMail[]): Promise<Setup> {
     runKept.set(door, memory);
   }
   return {
+    access,
     database,
     store,
     ...doors,
@@ -1356,7 +1358,7 @@ async function standing(): Promise<Standing> {
 type Probe = {
   operation: string;
   why?: string;
-  caller?: Caller;
+  caller?: Caller | ((it: Standing) => Promise<Caller>);
   // A probe that changes the sort gets a standing sort of its own.
   own?: true;
   first?: (it: Standing) => Promise<void>;
@@ -1371,6 +1373,13 @@ async function nextRun(it: Standing): Promise<void> {
   assert.equal((await run(it.setup.door, sorter, 'sort_start')).result, 'started');
 }
 
+async function agentSwitchOff(it: Standing): Promise<Record<string, unknown>> {
+  const { agents } = await run(it.setup.door, you, 'agent_list');
+  const [agent] = agents as { id: string }[];
+  assert.ok(agent);
+  return { agent: agent.id, on: false };
+}
+
 const PROBES: readonly Probe[] = [
   // What is not sorting's, one after another on one standing sort.
   { operation: 'whoami', result: 'you', changes: false },
@@ -1378,15 +1387,22 @@ const PROBES: readonly Probe[] = [
   { operation: 'agent_list', result: 'listed', changes: false },
   {
     operation: 'agent_set',
-    input: async (it) => ({ agent: ((await run(it.setup.door, you, 'agent_list')).agents as { id: string }[])[0]!.id, on: false }),
-    result: 'changed',
+    why: 'without a standing session',
+    input: agentSwitchOff,
+    result: 'not_signed_in',
     changes: false,
   },
-  // Capture devices are access's own rows: pairing one, a finish with a code
-  // that is not one, listing, changing and removing touch nothing of a sort.
+  // The capture device and its line are independent of a sort.
   { operation: 'capture_pair_start', input: () => ({ name: 'A made-up phone', kind: 'phone' }), result: 'pair_this', changes: false },
   { operation: 'capture_pair_finish', input: () => ({ code: 'not a code' }), result: 'refused', changes: false },
   { operation: 'capture_list', result: 'listed', changes: false },
+  { operation: 'line_list', caller: reader, result: 'listed', changes: false },
+  {
+    operation: 'line_set',
+    input: async (it) => ({ line: ((await run(it.setup.door, reader, 'line_list')).lines as { id: string }[])[0]!.id, label: 'Renamed line' }),
+    result: 'changed',
+    changes: false,
+  },
   {
     operation: 'capture_set',
     input: async (it) => ({ device: ((await run(it.setup.door, you, 'capture_list')).devices as { id: string }[])[0]!.id, on: false }),
@@ -1452,6 +1468,21 @@ const PROBES: readonly Probe[] = [
   { operation: 'person_get', input: (it) => ({ person: it.person }), result: 'person', changes: false },
   { operation: 'password_set', caller: nobody, input: (it) => ({ code: it.setup.setupCode, password: (it.made.password = madeUp('password')) }), result: 'set', changes: false },
   { operation: 'sign_in', caller: nobody, input: (it) => ({ password: it.made.password }), result: 'signed_in', changes: false },
+  {
+    operation: 'agent_set',
+    why: 'with the person signed in',
+    caller: async ({ setup, made }) => {
+      const { answer, session } = await setup.door.run(nobody, 'sign_in', { password: made.password });
+      assert.equal(answer.result, 'signed_in');
+      assert.ok(session !== undefined && 'begin' in session);
+      const { caller } = await setup.access.identify({ session: session.begin, token: null }, setup.clock.now);
+      assert.equal(caller.kind, 'you');
+      return caller;
+    },
+    input: agentSwitchOff,
+    result: 'changed',
+    changes: false,
+  },
   { operation: 'sign_out', result: 'signed_out', changes: false },
 
   // Sorting's own, each on a standing sort of its own.
@@ -1546,6 +1577,7 @@ const PROBES: readonly Probe[] = [
   { operation: 'mail_send', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1', version: 'v-1' }), result: 'unknown_account', changes: false },
   { operation: 'send_status', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'no_send', changes: false },
   { operation: 'send_withdraw', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'no_send', changes: false },
+  { operation: 'send_cancel', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'cancelled', changes: false },
 ];
 
 test('every operation that changes what a run was offered, or the outcome of a message, moves the open run\'s count of changes and the floor of its end, together', async () => {
@@ -1559,11 +1591,12 @@ test('every operation that changes what a run was offered, or the outcome of a m
     const about = probe.why === undefined ? probe.operation : `${probe.operation}, ${probe.why}`;
     const it = probe.own ? await standing() : (shared ??= await standing());
     await probe.first?.(it);
+    const caller = typeof probe.caller === 'function' ? await probe.caller(it) : probe.caller ?? you;
     minutes(it.setup, 1);
     const called = it.setup.clock.now.toISOString();
     const before = await offeredState(it.setup);
     assert.ok(before.run !== undefined, `${about}: a run is open`);
-    const answer = await run(it.setup.door, probe.caller ?? you, probe.operation, (await probe.input?.(it)) ?? {});
+    const answer = await run(it.setup.door, caller, probe.operation, (await probe.input?.(it)) ?? {});
     assert.equal(answer.result, probe.result, about);
     const touched = touchedBetween(before, await offeredState(it.setup));
     assert.equal(touched.length > 0, probe.changes, `${about}: whether it changed a row of what a run was offered, or a message's outcome`);

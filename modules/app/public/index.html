@@ -445,13 +445,14 @@
                   <div class="settings-row">
                     <div class="settings-label">
                       <label class="settings-title" for="agent-set-level">Level</label>
-                      <p class="settings-description" id="agent-set-level-help">Choose read access or allow the agent to prepare the Brief.</p>
+                      <p class="settings-description" id="agent-set-level-help">Act for you reaches the same operations as Prepare for now. Choosing it from another level replaces the agent’s token.</p>
                     </div>
                     <div class="settings-control">
                       <select id="agent-set-level" aria-describedby="agent-set-level-help" name="level">
                         <option value="">leave as it is</option>
                         <option value="read">read</option>
                         <option value="prepare">prepare</option>
+                        <option value="act">Act for you</option>
                       </select>
                     </div>
                   </div>
@@ -1484,7 +1485,7 @@
           </div>
         </div>
         <code class="agent-token" tabindex="0" data-agent-token></code>
-        <p class="settings-description">If you lose the token, create a new agent.</p>
+        <p class="settings-description" data-agent-token-loss>If you lose the token, create a new agent.</p>
         <p class="settings-description" role="status" data-agent-copy-status></p>
         <div class="agent-dialog-actions">
           <button type="button" class="button button-main" data-agent-done>Done</button>
@@ -1521,7 +1522,13 @@
     <div id="views-sheet" class="sheet sheet-form" popover="manual" aria-label="Save this layout as a view"></div>
     <div id="fields-sheet" class="sheet sheet-form" popover="manual" aria-label="Your fields"></div>
 
-    <aside class="mail-send-notices" data-mail-send-notices aria-label="Mail sending" hidden></aside>
+    <div class="mail-send-notices">
+      <aside data-mail-send-notices aria-label="Mail sending" hidden></aside>
+      <aside class="mail-send-row" data-mail-write-drop aria-label="Compose send notice" hidden>
+        <span role="status" data-mail-write-drop-text></span>
+        <button type="button" class="button button-quiet" data-mail-write-drop-dismiss>Dismiss</button>
+      </aside>
+    </div>
     <div class="notice" data-notice role="status" aria-live="polite" hidden>
       <span data-notice-text></span>
       <button type="button" class="notice-action" data-notice-undo hidden>Undo</button>

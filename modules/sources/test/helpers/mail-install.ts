@@ -73,7 +73,7 @@ export type MailSetup = {
   // One call through parts opened over another store: one that fails a
   // landing, as the program stopping there would, or one that clashes. With
   // `tally`, its requests to Gmail are watched as the host watches them.
-  runOn(on: Store, tally?: GoogleTally): (caller: Caller, operation: string, input?: Record<string, unknown>) => Promise<Answer>;
+  runOn(on: Store, tally?: GoogleTally, seeSentMessageId?: (agrees: boolean) => void): (caller: Caller, operation: string, input?: Record<string, unknown>) => Promise<Answer>;
   // Runs one call as the host would, counted: the tables are checked, the
   // door runs it, and every request to Google and every query is counted.
   counted(operation: string, input?: Record<string, unknown>): Promise<{ answer: Answer; requests: number; queries: number }>;
@@ -124,9 +124,9 @@ export async function mailSetUp(
   const key = await readKey(options.key ?? madeUpKey());
   const returnTo = `${install.origin}/connect/google`;
   const setupCode = madeUp('setup-code');
-  const open = (on: Store, tally?: GoogleTally) => {
+  const open = (on: Store, tally?: GoogleTally, seeSentMessageId?: (agrees: boolean) => void) => {
     const connections = openConnections({ store: on, key, google: tally === undefined ? google : google.observe!(tally), returnTo });
-    return { connections, door: openDoor({ store: on, work: partsWork(on, openAccess({ store: on, setupCode }), gmailReader(connections), connections) }) };
+    return { connections, door: openDoor({ store: on, work: partsWork(on, openAccess({ store: on, setupCode }), gmailReader(connections), connections, seeSentMessageId) }) };
   };
   const { connections, door } = open(store);
   let session: string | null = null;
@@ -159,7 +159,7 @@ export async function mailSetUp(
     },
     run,
     request: () => through(open(perCall())),
-    runOn: (on, tally) => through(open(on, tally)),
+    runOn: (on, tally, seeSentMessageId) => through(open(on, tally, seeSentMessageId)),
     async counted(operation, input = {}) {
       // The person's session, made once, as the screen's would be.
       if (session === null) {

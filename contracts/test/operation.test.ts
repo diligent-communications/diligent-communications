@@ -26,7 +26,8 @@ test('an operation description is complete, and only a change takes a request ID
   assert.equal(isOperation(sample), true);
   assert.equal(isOperation({ ...sample, level: 'none' }), true);
   assert.equal(isOperation({ ...sample, name: 'Sample.Make' }), false);
-  assert.equal(isOperation({ ...sample, level: 'act' }), false);
+  assert.equal(isOperation({ ...sample, level: 'act' }), true);
+  assert.equal(isOperation({ ...sample, level: 'unknown' }), false);
   assert.equal(isOperation({ ...sample, results: {} }), false);
   assert.equal(isOperation({ ...sample, changes: false }), false);
   assert.equal(isOperation({ ...sample, input: { request_id: sample.input.name } }), false);
@@ -59,7 +60,7 @@ test('open to a device is a mark an operation carries, said as true or not at al
   assert.equal(isOperation({ ...read, bookkeeping: true }), true);
   // It is never said of an operation an agent's level reaches, nor of one
   // that needs no session.
-  for (const level of ['read', 'prepare', 'none']) {
+  for (const level of ['read', 'prepare', 'act', 'none']) {
     assert.equal(isOperation({ ...sample, level }), true, level);
     assert.equal(isOperation({ ...marked, level }), false, level);
   }
@@ -103,7 +104,7 @@ test('an input is accepted only when it is exactly what the operation takes', ()
     [{ name: 'one' }, '`request_id` is missing'],
     [{ ...good, request_id: 'short' }, '`request_id` must be 8 to 100 letters, digits, dots, colons, dashes or underscores'],
     [{ request_id: 'request-0001' }, '`name` is missing'],
-    [{ ...good, extra: 1 }, '`extra` is not an input of `sample_make`'],
+    [{ ...good, extra: 1 }, 'the input contains a field this operation does not take'],
     [{ ...good, name: '' }, '`name` must be 1 to 10 characters'],
     [{ ...good, name: 'much too long' }, '`name` must be 1 to 10 characters'],
     [{ ...good, name: ' one' }, '`name` must not start or end with a space, or hold a control character'],
@@ -133,7 +134,7 @@ test('an operation that takes no request ID refuses one', () => {
   assert.deepEqual(checkInput(read, {}), { ok: true, input: {} });
   assert.deepEqual(checkInput(read, { request_id: 'request-0001' }), {
     ok: false,
-    about: '`request_id` is not an input of `sample_list`',
+    about: 'the input contains a field this operation does not take',
   });
 });
 

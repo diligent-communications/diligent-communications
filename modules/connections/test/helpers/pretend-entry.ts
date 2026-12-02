@@ -14,7 +14,8 @@ import { RETURN_PATH } from '../../../host/src/addresses.ts';
 import { program } from '../../../host/src/worker.ts';
 import { gmailReader } from '../../../sources/src/reader.ts';
 import { HOME, MAILS, WORK, bodyOf, senderOf, subjectOf } from '../../../sources/test/helpers/pretend-mails.ts';
-import { WORDS, pretendGmail } from './pretend-gmail.ts';
+import { GMAIL_BODY_LIMIT } from '../../src/google.ts';
+import { NATIVE_DRAFT_SHAPES, WORDS, addNativeDraft, pretendGmail } from './pretend-gmail.ts';
 import type { PretendMailbox } from './pretend-gmail.ts';
 import { PRETEND_ACCOUNTS, PRETEND_PAGE, pretendGoogle, pretendPage } from './pretend-google.ts';
 
@@ -47,6 +48,8 @@ function fill(): void {
   boxes[HOME]!.add({ id: 'ph-draft-0001', at: now - 1 * hour, labels: ['DRAFT'], says: 'A note not yet sent.' });
   // One message of each shape the body's rule names, in a mailbox of its own.
   const shapes = gmail.mailbox(PRETEND_ACCOUNTS.shapes);
+  const drafts = gmail.mailbox(PRETEND_ACCOUNTS.drafts);
+  for (const shape of NATIVE_DRAFT_SHAPES) addNativeDraft(drafts, shape);
   const sender = `Ines Varga <ines@${WORDS.sender}>`;
   for (const [index, [id, body, text]] of ([
     ['ps-both', 'both', `The lime delivery is on Tuesday. ${WORDS.body}`],
@@ -57,6 +60,26 @@ function fill(): void {
   ] as const).entries()) {
     shapes.add({ id, at: now - (3 + index) * hour, body, words: { sender, subject: `Yard note ${index} ${WORDS.subject}`, body: text }, says: "Here's the price list you asked for, with this year's rates." });
   }
+  const agentReads = gmail.mailbox(PRETEND_ACCOUNTS.agentReads);
+  agentReads.add({ id: 'source-for-agent', at: now - hour });
+  // A draft made in Gmail may have Bcc even though Diligent cannot save one with Bcc.
+  for (const [id, version, bcc] of [
+    ['draft-with-bcc', 'draft-version', 'hidden-one@example.test, hidden-two@example.test'],
+    ['draft-with-long-bcc', 'long-draft-version', 'a'.repeat(GMAIL_BODY_LIMIT) + '@example.test'],
+  ] as const) {
+    const message = agentReads.add({ id: version, labels: ['DRAFT'], at: now - hour });
+    agentReads.drafts.set(id, { raw: '', message, payload: {
+      mimeType: 'multipart/alternative',
+      headers: [
+        { name: 'To', value: 'visible@example.test' },
+        { name: 'Cc', value: 'copied@example.test' },
+        { name: 'Bcc', value: bcc },
+        { name: 'Subject', value: 'A draft subject' },
+        { name: 'Message-ID', value: '<agent-read-draft@mail.gmail.com>' },
+      ],
+      parts: [{ mimeType: 'text/plain', body: { data: btoa('A draft body'), size: 12 } }],
+    } });
+  }
 }
 
 const inner = program(gmailReader, pretendGoogle({ gmail }));
@@ -65,6 +88,18 @@ export default {
   async fetch(request, env, ctx): Promise<Response> {
     fill();
     const url = new URL(request.url);
+    if (url.pathname === '/__test/gmail-send-count' && request.method === 'GET') {
+      return Response.json(gmail.requests.filter(({ method, url }) => method === 'POST' && new URL(url).pathname.endsWith('/drafts/send')).length);
+    }
+    if (url.pathname === '/__test/seed-separate-reply' && request.method === 'POST') {
+      const thread = 'pt-reply-subject-spacing';
+      // Removing the reply prefix and its spacing makes the outgoing Subject
+      // differ from this parent's leading spaces, so it opens a new thread.
+      gmail.mailbox(PRETEND_ACCOUNTS.work).add({ id: 'pw-reply-subject-spacing', thread, at: Date.now(), labels: [],
+        says: 'The shelf is ready.', words: { sender: 'Kim <kim@example.test>', subject: '  Shelf note', body: 'The shelf is ready.' },
+        headers: [{ name: 'Message-ID', value: '<shelf-note@example.test>' }] });
+      return Response.json({ thread });
+    }
     if (url.pathname === PRETEND_PAGE && request.method === 'GET') {
       return pretendPage(url, RETURN_PATH);
     }

@@ -1249,11 +1249,81 @@ test('export payload: exact files and hashes, a working browser global, server m
   assert.equal(typeof sandbox.window.DilliGrid.create, 'function');
   assert.equal(sandbox.window.DilliGrid.version, built.version);
   assert.ok(sandbox.window.DilliGrid.css.includes('data-dilli-grid'));
+  const quotedString = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g;
+  const withoutComments = source => source.replace(
+    /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\/\*[\s\S]*?\*\/|(?<!\\)\/\/[^\n]*/g,
+    token => token.startsWith('/') ? ' ' : token);
+  const withoutStrings = source => source.replace(quotedString, token => ' '.repeat(token.length));
   for (const name of ['grid-contract.js', 'grid-fields.js']) {
-    const imports = [...built.files[name].matchAll(/from '([^']+)'/g)].map(m => m[1]);
-    assert.ok(imports.every(path => path === './grid-fields.js'), name + ' imports only the shared payload: ' + imports);
+    const source = withoutComments(built.files[name]);
+    const code = withoutStrings(source);
+    // Only named static imports are used. Account for every import keyword,
+    // including those followed by a comment or a dynamic expression.
+    const imports = [...code.matchAll(/\bimport\b/g)].map(({ index }) =>
+      /^import\s+\{[\w\s,]+\}\s+from\s+(['"])([^'"\\]+)\1\s*;/.exec(source.slice(index))?.[2]);
+    assert.deepEqual(imports, name === 'grid-contract.js' ? ['./grid-fields.js'] : [], name + ' imports only package modules');
+    assert.doesNotMatch(code, /\brequire\b|\bexport\s*[*{]/, name + ' uses named imports and local export declarations');
   }
-  assert.ok(!/contact-merge\.js|(FROM|INTO|UPDATE) (app_settings|brief_grid_mutations|people)\b/.test(built.files['grid-contract.js']), 'no Brief storage or contact internals in the shared server module');
+  // The storage adapter has a fixed query set. Check each complete prepare
+  // argument, including its closing parenthesis, and the bindings it uses.
+  const source = withoutComments(built.files['grid-contract.js']);
+  const code = withoutStrings(source);
+  assert.doesNotMatch(code, /\x60/, 'server SQL uses quoted strings instead of templates');
+  const preparationForms = [
+    `"SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM " + DOCS + " WHERE " + where + " AND document_key=?) THEN 1 ELSE json('grid_guard_changed') END"`,
+    `"SELECT CASE WHEN EXISTS(SELECT 1 FROM " + DOCS + " WHERE " + where + " AND document_key=? AND value_json=?) THEN 1 ELSE json('grid_guard_changed') END"`,
+    `"SELECT name FROM sqlite_master WHERE type='table' AND name IN (?,?)"`,
+    `'SELECT value_json FROM ' + DOCS + ' WHERE ' + where + ' AND document_key=?'`,
+    `'SELECT document_key AS key,value_json FROM ' + DOCS + ' WHERE ' + where + ' AND document_key IN (' + group.map(() => '?').join(',') + ')'`,
+    `'SELECT document_key AS key,value_json FROM ' + DOCS + ' WHERE ' + where + ' AND document_key>? AND document_key<? ORDER BY document_key LIMIT ?'`,
+    `'SELECT COALESCE(MAX(sequence),0) AS w FROM ' + AUDIT + ' WHERE ' + where`,
+    `'SELECT sequence,source,receipt_json FROM ' + AUDIT + ' WHERE ' + where + ' AND request_id=?'`,
+    `'SELECT sequence,source,receipt_json,recorded_at FROM ' + AUDIT + ' WHERE ' + where + (before ? ' AND sequence<?' : '') + ' ORDER BY sequence DESC LIMIT ?'`,
+    `'UPDATE ' + DOCS + ' SET value_json=?,updated_at=? WHERE ' + where + ' AND document_key=? AND value_json=?'`,
+    `'INSERT INTO ' + DOCS + ' (owner_scope,table_id,document_key,value_json,updated_at) SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM ' + DOCS + ' WHERE ' + where + ' AND document_key=?)'`,
+    `'INSERT INTO ' + AUDIT + " (owner_scope,table_id,request_id,source,receipt_json,recorded_at) VALUES (?,?,?,'write',?,?)"`
+  ].map(argument => 'db.prepare(' + argument + ')');
+  const dbForms = [
+    `db, { scope, table }) {
+  const DOCS = 'dilli_grid_documents', AUDIT = 'dilli_grid_mutations';
+  const where = 'owner_scope=? AND table_id=?';`,
+    'db.batch([',
+    ...preparationForms
+  ];
+  const observed = [...code.matchAll(/\b(?:db(?:\.prepare)?|prepare)\b/g)].map(({ index }) =>
+    dbForms.find(form => source.startsWith(form, index)));
+  assert.ok(observed.every(Boolean), 'server SQL uses reviewed complete preparation forms');
+  assert.deepEqual(observed.sort(), dbForms.sort(), 'server SQL prepares the reviewed statement set');
+  const tableOperands = /\b(?:DOCS|AUDIT|where)\b/g;
+  const reviewedCode = withoutStrings(dbForms.join('\n')) + '\n.bind(DOCS, AUDIT)';
+  assert.deepEqual(code.match(tableOperands)?.sort(), reviewedCode.match(tableOperands).sort(),
+    'server SQL table bindings are used only in their reviewed forms');
+
+  // Check complete DDL too, including the index target and both trigger bodies.
+  assert.deepEqual(DILLI_GRID_SCHEMA_SQL, [
+    `CREATE TABLE dilli_grid_documents (
+  owner_scope TEXT NOT NULL CHECK(length(owner_scope)=32),
+  table_id TEXT NOT NULL CHECK(length(table_id) BETWEEN 2 AND 64),
+  document_key TEXT NOT NULL CHECK(length(document_key) BETWEEN 1 AND 200),
+  value_json TEXT NOT NULL CHECK(json_valid(value_json)),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(owner_scope,table_id,document_key)
+)`,
+    `CREATE TABLE dilli_grid_mutations (
+  sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_scope TEXT NOT NULL CHECK(length(owner_scope)=32),
+  table_id TEXT NOT NULL CHECK(length(table_id) BETWEEN 2 AND 64),
+  request_id TEXT NOT NULL CHECK(length(request_id) BETWEEN 8 AND 100),
+  source TEXT NOT NULL CHECK(source IN ('write')),
+  receipt_json TEXT NOT NULL CHECK(json_valid(receipt_json)),
+  recorded_at TEXT NOT NULL,
+  UNIQUE(owner_scope,table_id,request_id)
+)`,
+    'CREATE INDEX dilli_grid_mutations_owner_sequence ON dilli_grid_mutations(owner_scope,table_id,sequence)',
+    ...['UPDATE', 'DELETE'].map(event => `CREATE TRIGGER dilli_grid_mutations_no_${event.toLowerCase()} BEFORE ${event} ON dilli_grid_mutations
+BEGIN SELECT RAISE(ABORT,'dilli grid mutation audit is append-only');
+END`)
+  ], 'server SQL uses reviewed complete schema statements');
   for (const name of ['dilli-grid.browser.js', 'dilli-grid.css', 'tabulator.min.js', 'tabulator.min.css']) {
     assert.equal(readFileSync(new URL('../dist/' + name, import.meta.url), 'utf8'), built.files[name]);
   }

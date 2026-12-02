@@ -18,6 +18,8 @@ export function trialTallies(trigger: 'request' | 'schedule') {
   let notices = 0;
   let largestBundle = 0;
   let returned = 0;
+  let sentMessageIdAgree = 0;
+  let sentMessageIdDiffer = 0;
   let operation: string | undefined;
   let check = false;
   let lookBack = false;
@@ -38,6 +40,10 @@ export function trialTallies(trigger: 'request' | 'schedule') {
   };
   return {
     google,
+    sentMessageId(agrees: boolean) {
+      if (agrees) sentMessageIdAgree += 1;
+      else sentMessageIdDiffer += 1;
+    },
     operation(name: string) {
       const known = operations.get(name) ?? 'other';
       operation = operation === undefined || operation === known ? known : 'other';
@@ -57,6 +63,8 @@ export function trialTallies(trigger: 'request' | 'schedule') {
         notice_band: band(notices, 5, 20, 45),
         returned_band: band(returned, 4096, 65_536, 262_144),
         gmail: [...rows.values()],
+        sent_message_id_agree: sentMessageIdAgree,
+        sent_message_id_differ: sentMessageIdDiffer,
         overflow,
       };
     },

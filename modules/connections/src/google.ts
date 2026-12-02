@@ -8,6 +8,7 @@
 import { isAccountAddress } from '../../../contracts/account.ts';
 import { SOURCE_LIMITS, isProviderId } from '../../../contracts/source-message.ts';
 import type { MessageWords } from '../../../contracts/source-message.ts';
+import { DraftAgentView } from './draft-view.ts';
 import { cutText, decodeEntities, headerOf, headersSeen, readingOf, READING_LIMITS, subjectText, wordsOfFull, wordsOfHeaders } from './mail-words.ts';
 import type { Reading } from './mail-words.ts';
 
@@ -51,6 +52,9 @@ export const BATCH_PARTS = 50;
 // (proposals). Over them, nothing of the answer is parsed.
 export const BATCH_LIMIT = 1_048_576;
 export const GMAIL_BODY_LIMIT = 1_048_576;
+// An agent's full draft has a separate response budget so the reader can
+// reduce Bcc to its presence before applying the usual mail body limit.
+const AGENT_DRAFT_RESPONSE_LIMIT = 2 * GMAIL_BODY_LIMIT;
 // A draft made from 40,000 bytes of text, even when every byte expands to
 // an HTML entity, plus both MIME parts and up to 100 addresses.
 export const DRAFT_RAW_LIMIT = 786_432;
@@ -127,16 +131,17 @@ export type MailCall =
 // Draft requests go alone. The batch seam keeps the existing mailbox calls.
 // `draft_send` is the one request that makes mail leave: it names a draft
 // Gmail already holds by its ID, and its body is that ID and nothing else.
-// `sent_find` looks in Sent for a mail carrying one Message-ID of the form
-// Diligent writes.
+// `sent_find` looks in Sent for the Message-ID held in a claim.
 export type DraftCall = { call: 'reply_parent'; id: string }
   | { call: 'drafts' }
   | { call: 'draft_create'; raw: string; thread: string | null }
   | { call: 'draft_update'; id: string; raw: string; thread: string | null }
-  | { call: 'draft_get'; id: string; format: 'minimal' | 'full' }
-  | { call: 'draft_get'; id: string; format: 'metadata'; preserve_reply?: true }
+  | { call: 'draft_get'; id: string; format: 'minimal' }
+  | { call: 'draft_get'; id: string; format: 'metadata' }
+  | { call: 'draft_get'; id: string; format: 'full'; bcc?: 'presence'; editableText?: (payload: Record<string, unknown>) => string | null }
   | { call: 'draft_delete'; id: string }
   | { call: 'draft_send'; id: string }
+  | { call: 'sent_header'; id: string; expected: string }
   | { call: 'sent_find'; message_id: string };
 type GmailCall = MailCall | DraftCall;
 
@@ -160,13 +165,16 @@ export function bodyOf(request: GmailCall): string | null {
   return request.call === 'modify' ? JSON.stringify({ addLabelIds: request.add, removeLabelIds: request.remove }) : null;
 }
 
-// A Message-ID as Diligent writes one on a draft it builds: a random UUID at
-// a name that is no host. Only this form is kept or searched for, so no word
-// of a mail can ride in one.
-export const OWN_MESSAGE_ID = /^<[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}@diligent\.invalid>$/;
+// New claims use Gmail's draft header. The store uses the same alphabet and
+// suffix for its constraint. Older claims can still search by their own ID.
+export const GMAIL_MESSAGE_ID_LOCAL = 'A-Za-z0-9+=_.-';
+export const GMAIL_MESSAGE_ID_SUFFIX = '@mail.gmail.com>';
+export const GMAIL_MESSAGE_ID_MAX = 200;
+export const GMAIL_MESSAGE_ID = new RegExp(`^<[${GMAIL_MESSAGE_ID_LOCAL}]{1,${GMAIL_MESSAGE_ID_MAX - GMAIL_MESSAGE_ID_SUFFIX.length - 1}}${GMAIL_MESSAGE_ID_SUFFIX.replaceAll('.', '\\.')}$`);
+const LEGACY_MESSAGE_ID = /^<[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}@diligent\.invalid>$/;
 
 type DraftIdentity = { id: string; version: string; thread: string | null };
-type DraftWords = { to: string; cc: string; bcc: string; subject: string; text: string; own: boolean };
+type DraftWords = { to: string; cc: string; bcc: string; subject: string; text: string; can_send: boolean; can_edit: boolean };
 
 // A conversation as one page of a place lists it: its ID, its own history ID
 // (the change number that moves whenever it changes), and Gmail's snippet.
@@ -214,12 +222,10 @@ const LISTING_LABELS = new Set(['SPAM', 'TRASH']);
 export type MailAnswer =
   | { kind: 'reply_parent'; thread: string; message_id: string; references: string; subject: string }
   | { kind: 'drafts'; drafts: DraftIdentity[] }
-  | ({ kind: 'draft_reply'; in_reply_to: string; references: string; subject: string } & DraftIdentity)
   | ({ kind: 'draft_saved' | 'draft_version' } & DraftIdentity)
-  | ({ kind: 'draft_words'; words: DraftWords } & DraftIdentity)
+  | ({ kind: 'draft_words'; words: DraftWords; has_bcc: boolean; in_reply_to: string; references: string } & DraftIdentity)
   // A draft by its headers: whether its To, Cc and Bcc hold anything, never
-  // what they hold, and its Message-ID when that is of the form Diligent
-  // writes. The form is all that is known of it: nothing binds it to a draft.
+  // what they hold, and its Message-ID when that is of Gmail's form.
   | ({ kind: 'draft_headers'; has_to: boolean; has_cc: boolean; has_bcc: boolean; message_id: string | null } & DraftIdentity)
   | { kind: 'draft_refused' }
   | { kind: 'draft_deleted' }
@@ -232,6 +238,7 @@ export type MailAnswer =
   // redirect, a 5xx, any other status, a body that does not read. Whether
   // Gmail sent the mail is then not known, and nothing here sends again.
   | { kind: 'draft_sent'; id: string; thread: string | null }
+  | { kind: 'sent_header'; agrees: boolean }
   | { kind: 'send_refused' }
   | { kind: 'send_unknown' }
   // The mails in Sent that carry the Message-ID asked for, as far as this
@@ -302,7 +309,7 @@ const RATE_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'dai
 export const GOOGLE_CALLS = [
   'profile', 'list', 'history', 'notice', 'message', 'full', 'headers', 'threads', 'estimate', 'thread', 'body',
   'labels', 'label', 'changes', 'modify', 'trash', 'untrash', 'reply_parent', 'draft_create', 'draft_update',
-  'draft_get', 'draft_delete', 'draft_send', 'sent_find', 'drafts', 'batch', 'renewal', 'exchange',
+  'draft_get', 'draft_delete', 'draft_send', 'sent_header', 'sent_find', 'drafts', 'batch', 'renewal', 'exchange',
 ] as const satisfies readonly (GmailCall['call'] | 'batch' | 'renewal' | 'exchange')[];
 export const GOOGLE_TRANSPORTS = ['direct', 'bundle_envelope', 'bundle_part'] as const;
 export const GOOGLE_OUTCOMES = ['ok', 'gone', 'expired_history', 'refused_page', 'quota_user', 'quota_other', 'policy', 'auth', 'other_4xx', '5xx', 'no_answer'] as const;
@@ -448,11 +455,12 @@ export function gmailAddress(request: GmailCall): URL | null {
     path = 'drafts/send';
     query.set('fields', 'id,threadId');
   } else if (request.call === 'sent_find') {
-    if (!OWN_MESSAGE_ID.test(request.message_id)) return null;
+    if (!GMAIL_MESSAGE_ID.test(request.message_id) && !LEGACY_MESSAGE_ID.test(request.message_id)) return null;
     path = 'messages';
     // The label keeps the draft's own copy, which carries the same
     // Message-ID, from counting as sent. A sent mail moved to Trash is still
     // a sent mail, so Trash is included.
+    // Set the raw query value so URLSearchParams escapes literal + and =.
     query.set('q', `rfc822msgid:${request.message_id}`);
     query.append('labelIds', 'SENT');
     query.set('includeSpamTrash', 'true');
@@ -511,7 +519,11 @@ export function gmailAddress(request: GmailCall): URL | null {
       return null;
     }
     path = `messages/${encodeURIComponent(request.id)}`;
-    if (request.call === 'notice') {
+    if (request.call === 'sent_header') {
+      query.set('format', 'metadata');
+      query.set('metadataHeaders', 'Message-ID');
+      query.set('fields', 'id,payload/headers');
+    } else if (request.call === 'notice') {
       query.set('format', 'metadata');
       query.set('metadataHeaders', 'Date');
       query.set('fields', 'id,threadId,labelIds,internalDate,payload/headers');
@@ -555,29 +567,38 @@ export type Send = (request: Request) => Promise<Response>;
 // What an answer whose body is over the limit reads as.
 const OVER = Symbol('over the limit');
 
-// Reads an answer's body up to the limit and no further, or OVER. When the
-// wait runs out, the read stops.
-async function readCapped(response: Response, limit: number, signal: AbortSignal): Promise<string | typeof OVER> {
+// Checks the bytes received before decoding each chunk. An agent's draft
+// must also fit the limit after projection. When the wait runs out, the read stops.
+async function readCapped(response: Response, limit: number, signal: AbortSignal, draftAgentView: boolean): Promise<string | typeof OVER> {
   if (response.body === null) {
     return '';
   }
   const reader = response.body.getReader();
   signal.addEventListener('abort', () => void reader.cancel().catch(() => undefined), { once: true });
   const decoder = new TextDecoder();
+  const draft = draftAgentView ? new DraftAgentView(limit) : null;
+  const responseLimit = draftAgentView ? AGENT_DRAFT_RESPONSE_LIMIT : limit;
+  let done = false;
   let received = 0;
   let text = '';
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      return text + decoder.decode();
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) {
+        done = true;
+        const tail = decoder.decode();
+        if (draft === null) return text + tail;
+        return draft.append(tail) ? draft.finish() : OVER;
+      }
+      received += chunk.value.byteLength;
+      if (received > responseLimit) return OVER;
+      const decoded = decoder.decode(chunk.value, { stream: true });
+      if (draft === null) text += decoded;
+      else if (!draft.append(decoded)) return OVER;
     }
-    received += value.byteLength;
-    if (received > limit) {
-      // The rest is let go without waiting for it to be.
-      void reader.cancel().catch(() => undefined);
-      return OVER;
-    }
-    text += decoder.decode(value, { stream: true });
+  } finally {
+    // The rest is let go without waiting for it to be.
+    if (!done) void reader.cancel().catch(() => undefined);
   }
 }
 
@@ -601,7 +622,7 @@ type Asked =
 // it has, the answer is not reachable, whatever was read: nothing read before
 // or after the stop is parsed. A redirect is never followed, so nothing is sent
 // to another address and nothing is attached to one.
-async function askGoogle(send: Send, waitMs: number, limit: number, address: URL, init: { method: string; headers: Record<string, string>; body?: string }, read: 'json' | 'text' = 'json', see?: SeeReply): Promise<Asked> {
+async function askGoogle(send: Send, waitMs: number, limit: number, address: URL, init: { method: string; headers: Record<string, string>; body?: string }, read: 'json' | 'text' | 'agent_draft' = 'json', see?: SeeReply): Promise<Asked> {
   const signal = AbortSignal.timeout(waitMs);
   const ranOut = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
   ranOut.catch(() => undefined);
@@ -622,7 +643,7 @@ async function askGoogle(send: Send, waitMs: number, limit: number, address: URL
     void response.body?.cancel().catch(() => undefined);
     return { kind: 'refused_address' };
   }
-  const text = await Promise.race([readCapped(response, limit, signal), ranOut]).catch(() => null);
+  const text = await Promise.race([readCapped(response, limit, signal, read === 'agent_draft' && response.status === 200), ranOut]).catch(() => null);
   if (signal.aborted) {
     see?.(response.status, null, 0);
     return { kind: 'not_reachable' };
@@ -732,15 +753,20 @@ function nextOf(value: unknown): string | null | undefined {
   return typeof value === 'string' && PAGE_TOKEN.test(value) ? value : undefined;
 }
 
-function ownDraftMessageId(headers: unknown): string | null {
+function draftMessageId(headers: unknown): string | null {
   const id = headerOf(headers, 'message-id').trim();
-  return OWN_MESSAGE_ID.test(id) ? id : null;
+  return GMAIL_MESSAGE_ID.test(id) ? id : null;
 }
 
 // The named fields of a good answer to a request to Gmail, each checked for
 // its form, or null when any is missing or not of its form. Nothing else of
 // Gmail's answer is handed on.
 function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): MailAnswer | null {
+  if (request.call === 'sent_header') {
+    if (fields.id !== request.id || !isFields(fields.payload)) return null;
+    const id = headerOf(fields.payload.headers, 'message-id').trim();
+    return id === '' ? null : { kind: 'sent_header', agrees: id === request.expected };
+  }
   if (request.call === 'drafts') {
     const entries = fields.drafts ?? [];
     if (!Array.isArray(entries) || entries.length > DRAFT_PAGE_SIZE) return null;
@@ -763,17 +789,20 @@ function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): Ma
     const { headers } = message.payload;
     if (request.format === 'metadata') {
       if (!Array.isArray(headers)) return null;
-      if (request.preserve_reply) return { kind: 'draft_reply', ...identity,
-        in_reply_to: headerOf(headers, 'in-reply-to'), references: headerOf(headers, 'references'), subject: subjectText(headerOf(headers, 'subject')) };
       // Of the headers, only these four facts are handed on. No address and
       // no other header value leaves the client.
-      return { kind: 'draft_headers', ...identity, has_to: anyHeader(headers, 'to'), has_cc: anyHeader(headers, 'cc'), has_bcc: anyHeader(headers, 'bcc'), message_id: ownDraftMessageId(headers) };
+      return { kind: 'draft_headers', ...identity, has_to: anyHeader(headers, 'to'), has_cc: anyHeader(headers, 'cc'), has_bcc: anyHeader(headers, 'bcc'), message_id: draftMessageId(headers) };
     }
-    const { text } = readingOf(message.payload);
-    return { kind: 'draft_words', ...identity, words: {
-      to: headerOf(headers, 'to'), cc: headerOf(headers, 'cc'), bcc: headerOf(headers, 'bcc'),
-      subject: subjectText(headerOf(headers, 'subject')), text, own: ownDraftMessageId(headers) !== null,
-    } };
+    const editable = request.editableText?.(message.payload) ?? null;
+    return {
+      kind: 'draft_words', ...identity, has_bcc: Array.isArray(headers) && anyHeader(headers, 'bcc'),
+      in_reply_to: headerOf(headers, 'in-reply-to'), references: headerOf(headers, 'references'),
+      words: {
+        to: headerOf(headers, 'to'), cc: headerOf(headers, 'cc'), bcc: request.bcc === 'presence' ? '' : headerOf(headers, 'bcc'),
+        subject: subjectText(headerOf(headers, 'subject')), text: editable ?? readingOf(message.payload).text,
+        can_send: draftMessageId(headers) !== null, can_edit: editable !== null,
+      },
+    };
   }
   if (request.call === 'sent_find') {
     // Gmail's list page shows a successful response as
@@ -1394,11 +1423,12 @@ function googleClient(send: Send, waitMs: number, tally?: GoogleTally): Google {
         return { kind: 'refused_address' };
       }
       const json = bodyOf(request);
+      const read = request.call === 'draft_get' && request.format === 'full' && request.bcc === 'presence' ? 'agent_draft' : 'json';
       const asked = await askGoogle(send, waitMs, limitOf(request), address, {
         method: methodOf(request),
         headers: { authorization: `Bearer ${bearer}`, accept: 'application/json', ...(json === null ? {} : { 'content-type': 'application/json' }) },
         ...(json === null ? {} : { body: json }),
-      }, 'json', tallyReply(tally, request.call, 'direct', request));
+      }, read, tallyReply(tally, request.call, 'direct', request));
       return mailAnswerOf(request, asked);
     },
     batch: (bearer, requests) => sendBundle(send, waitMs, bearer, requests, tally),

@@ -1,12 +1,12 @@
 import { hasFields, isRecord } from './record-fields.ts';
 
-// The three levels. Each one includes the ones before it. A capture device is
-// a kind of caller, not a fourth level: it holds none of them.
-export const LEVELS = ['read', 'prepare', 'you'] as const;
+// Each level includes the ones before it. A capture device holds no level.
+export const LEVELS = ['read', 'prepare', 'act', 'you'] as const;
 export type Level = (typeof LEVELS)[number];
 
-// Prepare is the most an agent can hold.
-export const AGENT_LEVELS = ['read', 'prepare'] as const;
+// Only the person's session holds You. A new agent starts at Read or Prepare.
+export const INITIAL_AGENT_LEVELS = ['read', 'prepare'] as const;
+export const AGENT_LEVELS = [...INITIAL_AGENT_LEVELS, 'act'] as const;
 export type AgentLevel = (typeof AGENT_LEVELS)[number];
 
 export function isLevel(value: unknown): value is Level {
