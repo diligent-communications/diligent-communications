@@ -2145,18 +2145,18 @@ test('a later check closes as withdrawn a claim the refusal closed after the del
 });
 
 test("Gmail's own word that it took the mail stands over anything written meanwhile", async (t) => {
-  const one = await drafted();
-  const from = it.gmail.calls.length;
+  const one = await drafted({}, slow);
+  const from = slow.gmail.calls.length;
   sendBehaves(t, async (): Promise<GmailBehaviour> => {
-    await it.database.prepare("UPDATE effects_send_claims SET state = 'withdrawn', closed_at = ? WHERE account = ? AND draft = ?").bind(new Date().toISOString(), one.account, one.draft).run();
+    await slow.database.prepare("UPDATE effects_send_claims SET state = 'withdrawn', closed_at = ? WHERE account = ? AND draft = ?").bind(new Date().toISOString(), one.account, one.draft).run();
     return 'answer';
-  });
-  const answer = await it.run(you, 'mail_send', one.send);
+  }, slow);
+  const answer = await slow.run(you, 'mail_send', one.send);
   assert.equal(answer.result, 'sent');
   assert.deepEqual((await rows(one)).map((row) => [row.state, row.reason, row.sent_message]), [['sent', null, one.box.sent[0]!.message]]);
   // And nothing stands over sent: a withdrawal of it answers sent and deletes nothing.
-  assert.equal((await it.run(you, 'send_withdraw', one.where)).result, 'sent');
-  assert.equal(sends(from), 1);
+  assert.equal((await slow.run(you, 'send_withdraw', one.where)).result, 'sent');
+  assert.equal(sends(from, slow), 1);
 
   // A withdrawal that read the claim as open, while Gmail's 200 lands and the
   // mail cannot be found in Sent by its Message-ID, does not write over sent.
