@@ -527,6 +527,39 @@ test('Show more belongs to the view it was asked from: its page, after another p
   });
 });
 
+test('Show more appends its page and replaces the first search page it interrupted', async () => {
+  await withMail(mailHash({ place: 'primary' }), { wide: true }, async ({ page }) => {
+    await page.until(() => status(page).startsWith('Up to date'), 'Primary');
+    await page.idle();
+    const row = (thread: string, subject: string) => ({ thread, subject, history_id: '22', from: ['Test Sender'], labels: ['INBOX'], snippet: '', count: 1, at: null, unread: false });
+    const answer = (one: ReturnType<typeof row>, next: string | null) => ({ result: 'listed', rows: [one], order: [one.thread], next, not_read: [] });
+    const search = (input: Record<string, unknown>) => input.search === 'porch' && input.page === undefined;
+    const more = q(page, '[data-mail-more]');
+    page.rewrite('mail_list', () => answer(row('first', 'First page'), 'page-2'), { when: search, unsent: true });
+    page.go(mailHash({ search: 'porch' }));
+    await page.until(() => !more.hidden && status(page).startsWith('Up to date'), 'a search with Show more');
+    await page.idle();
+    const held = page.hold('mail_list', undefined, search);
+    try {
+      page.rewrite('mail_list', () => answer(row('older', 'Older first page'), 'old-page-2'), { when: search, unsent: true });
+      await page.windowEvent('focus', {});
+      await held.reached;
+      page.rewrite('mail_list', () => answer(row('second', 'Second page'), null), { when: (input) => input.page === 'page-2', unsent: true });
+      page.rewrite('mail_list', () => answer(row('newer', 'Refreshed first page'), 'new-page-2'), { when: search, unsent: true });
+      await more.fire('click');
+      await page.until(() => subjects(page).includes('Second page'), 'the next page appended');
+      held.release();
+      await page.until(() => subjects(page)[0] === 'Refreshed first page', 'the interrupted first page read again');
+      await page.idle();
+      assert.deepEqual(subjects(page), ['Refreshed first page', 'Second page']);
+      assert.ok(more.hidden, 'the appended page still ends the list');
+      assert.match(status(page), /^Up to date/);
+    } finally {
+      held.release();
+    }
+  });
+});
+
 test('checking a fresh place while Show more waits leaves its next page free to draw', async () => {
   await withMail(mailHash({ place: 'primary' }), { wide: true }, async ({ page }) => {
     page.rewrite('mail_list', (answer) => ({ ...answer, next: 'page-2' }), {

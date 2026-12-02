@@ -489,6 +489,35 @@ test('a phone long press selects, a selection tap toggles, and moving the touch 
   });
 });
 
+test('starring an open conversation replaces the first search page it interrupted without waiting for a poll', async () => {
+  const it = await setUp();
+  const thread = 'pt-work-timber';
+  await withMail(it, hashOf(it.account, { search: 'timber' }, thread), { wide: true }, async ({ page }) => {
+    const search = (input: Record<string, unknown>) => input.search === 'timber';
+    const held = page.hold('mail_list', undefined, search);
+    try {
+      await held.reached;
+      const star = '[data-mail-thread-actions] [data-mail-change="star"]';
+      await page.until(() => page.document.querySelector(star) !== null, 'the open conversation can be starred');
+      assert.deepEqual(picks(page), []);
+      assert.equal(status(page), 'Reading from Gmail…');
+      await q(page, star).fire('click');
+      await page.until(() => notice(page).startsWith('Starred'), 'Gmail confirmed the star');
+      // The first render starts polling only after its own read settles.
+      // The replacement must arrive while that original answer is still held.
+      await page.until(() => picks(page).includes(thread) && status(page).startsWith('Up to date'), 'the interrupted search read again before polling starts');
+      const footer = status(page);
+      held.release();
+      await page.idle();
+      assert.ok(q(page, `[data-mail-row="${thread}"] [data-mail-row-change="unstar"]`));
+      assert.equal(status(page), footer, 'the older answer does not change the footer');
+      assert.equal(page.requests.filter((one) => one.operation === 'mail_list' && search(one.input as Record<string, unknown>)).length, 2);
+    } finally {
+      held.release();
+    }
+  });
+});
+
 test('the newest draw alone writes the rows, order and status for the same search', async () => {
   const it = await setUp();
   await withMail(it, hashOf(it.account, { search: 'porch' }), { wide: true }, async ({ page }) => {
