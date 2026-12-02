@@ -10,6 +10,7 @@ import { startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { PASSWORD_LENGTH } from '../../access/src/limits.ts';
 import { operationList } from '../../operations/src/list.ts';
+import { cssRules } from './helpers/css-rules.ts';
 
 type StatusItem = { key: string; name: string; short: string; attention: boolean; lines: { kind: string; text: string; heldText?: string; run?: string }[] };
 
@@ -920,7 +921,11 @@ test("Mail's targets are 44 px to a thumb: a place, the places' fold, a phone's 
   assert.ok(mouse >= 0);
   assert.equal(Array.from(css.matchAll(/\.mail-place,\n\s+\.mail-places-summary \{/g)).length, 1, 'made smaller in that one place');
   assert.match(css, /@media \(max-width: 600px\) \{\s+\.mail-row \{\s+--mail-row-control: var\(--base-size-44\);/);
-  assert.match(css, /@media \(min-width: 601px\) and \(pointer: coarse\) \{\s+\.mail-row \{\s+--mail-row-control: var\(--base-size-44\);\s+min-height: var\(--base-size-44\);/);
+  const coarseRow = cssRules(css).find((rule) => rule.media === '(min-width: 601px) and (pointer: coarse)' && rule.selectors.includes('.mail-row'));
+  assert.ok(coarseRow, 'desktop touch has a row size rule');
+  for (const property of ['--mail-row-control', 'min-height']) {
+    assert.equal(coarseRow.declarations.get(property), 'var(--base-size-44)', `${property} keeps desktop touch controls 44 px tall`);
+  }
   assert.match(css, /\.mail-row-button \{[^}]*height: var\(--mail-row-control\);/);
   assert.ok(ruleOf('.mail-row > .mail-pick').includes('min-height: var(--mail-row-control);'));
   // Its buttons and links are the shared ones, each 44 by 44 px.
