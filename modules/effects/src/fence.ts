@@ -14,7 +14,7 @@
 import type { Store, Tables } from '../../store/src/store.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Write } from '../../../contracts/operation.ts';
-import { GMAIL_MESSAGE_ID_LOCAL, GMAIL_MESSAGE_ID_SUFFIX } from '../../connections/src/google.ts';
+import { GMAIL_MESSAGE_ID_LOCAL, GMAIL_MESSAGE_ID_MAX, GMAIL_MESSAGE_ID_SUFFIX } from '../../connections/src/google.ts';
 
 export const HOLD_LAPSE_MS = 60_000;
 
@@ -26,8 +26,7 @@ export const HOLD_KINDS = ['save', 'discard', 'send'] as const;
 export type HoldKind = (typeof HOLD_KINDS)[number];
 
 // Every column is an ID Gmail or Diligent made, the caller's request ID, a
-// state, a kind or a reason from a fixed list, or a time, and the table
-// refuses anything else, so it has nowhere to put a word of a mail. A held
+// state, a kind or a reason from a fixed list, or a time. A held
 // row has a kind, its holder's token and a time, and nothing of a claim. A
 // claim has the request ID that opened it, the draft's version and the
 // draft's Message-ID. `withdrawing_at`
@@ -40,6 +39,7 @@ const LEGACY_MESSAGE_ID_CHECK = "length(message_id) = 55 AND message_id GLOB '<*
 const localLength = `length(message_id) - ${GMAIL_MESSAGE_ID_SUFFIX.length + 1}`;
 const GMAIL_MESSAGE_ID_CHECK = `
         instr(message_id, char(0)) = 0 AND ${localLength} > 0 AND substr(message_id, 1, 1) = '<'
+        AND length(message_id) <= ${GMAIL_MESSAGE_ID_MAX}
         AND substr(message_id, -${GMAIL_MESSAGE_ID_SUFFIX.length}) = '${GMAIL_MESSAGE_ID_SUFFIX}'
         AND substr(message_id, 2, ${localLength}) NOT GLOB '*[^${GMAIL_MESSAGE_ID_LOCAL}]*'`;
 const claimColumns = (messageIdCheck: string) => `kind TEXT CHECK (kind IS NULL OR kind IN (${HOLD_KINDS.map((kind) => `'${kind}'`).join(', ')})),

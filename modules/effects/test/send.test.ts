@@ -63,6 +63,7 @@ const isSend = (request: SeenRequest) => request.method === 'POST' && pathOf(req
 const isDraftRead = (request: SeenRequest, format: string) => request.method === 'GET' && /^drafts\/[^/]+$/.test(pathOf(request)) && new URL(request.url).searchParams.get('format') === format;
 const isDraftWrite = (request: SeenRequest) => (request.method === 'PUT' || request.method === 'DELETE') && /^drafts\/[^/]+$/.test(pathOf(request));
 const isSearch = (request: SeenRequest) => request.method === 'GET' && pathOf(request) === 'messages';
+const gmailMessageIdOfLength = (length: number) => `<${'a'.repeat(length - '<@mail.gmail.com>'.length)}@mail.gmail.com>`;
 
 // How many send requests reached the pretend Gmail since `from`, whatever it
 // then answered, or did not.
@@ -439,6 +440,22 @@ test('the owner sends a draft: one request with the draft ID alone, the row hold
   assert.equal((await it.run(you, 'draft_get', one.where)).result, 'gone');
   assert.equal((await it.run(you, 'draft_discard', one.where)).result, 'gone');
   assert.deepEqual(await states(one), ['sent']);
+});
+
+test('the whole Gmail Message-ID can be 200 characters and one character more is refused before a claim', async () => {
+  const refused = await drafted();
+  refused.box.drafts.get(refused.draft)!.payload.headers.find(({ name }) => name === 'Message-ID')!.value = gmailMessageIdOfLength(201);
+  const from = it.gmail.calls.length;
+  assert.equal((await it.run(you, 'mail_send', refused.send)).result, 'not_own_draft');
+  assert.deepEqual(await rows(refused), []);
+  assert.equal(sends(from), 0);
+
+  const allowed = await drafted();
+  const messageId = gmailMessageIdOfLength(200);
+  allowed.box.drafts.get(allowed.draft)!.payload.headers.find(({ name }) => name === 'Message-ID')!.value = messageId;
+  assert.equal((await it.run(you, 'mail_send', allowed.send)).result, 'sent');
+  assert.equal((await rows(allowed))[0]!.message_id, messageId);
+  assert.equal(sends(from), 1);
 });
 
 test('the answer is lost and the request is repeated with the same ID: the kept answer or the row answers, and one send reached Gmail', async () => {
@@ -903,7 +920,7 @@ test('a send that lost its hold to a save cannot claim, and a save or discard th
   // the hold over, and that save is held at its own read of the version.
   const one = await drafted({}, slow);
   const from = slow.gmail.calls.length;
-  const gates = gatesAt(t, slow, { send: (request) => isDraftRead(request, 'metadata'), save: (request) => isDraftRead(request, 'metadata') });
+  const gates = gatesAt(t, slow, { send: (request) => isDraftRead(request, 'metadata'), save: (request) => isDraftRead(request, 'full') });
   const sending = slow.run(you, 'mail_send', one.send);
   await reached(gates.send.arrived, sending, 'the send');
   await pass(slow, HOLD_LAPSE_MS + 1_000);
@@ -969,7 +986,7 @@ test('a hold lapses after 60 seconds and not before, and a holder that lost its 
   // as it was, says its hold is its own, is told it is not, and does not write.
   const two = await drafted({}, slow);
   const before = slow.gmail.calls.length;
-  const gates = gatesAt(t, slow, { save: (request) => isDraftRead(request, 'metadata'), send: (request) => isDraftRead(request, 'metadata') });
+  const gates = gatesAt(t, slow, { save: (request) => isDraftRead(request, 'full'), send: (request) => isDraftRead(request, 'metadata') });
   const saving = slow.run(you, 'draft_save', { ...mail, ...two.send, text: 'Too late' });
   await reached(gates.save.arrived, saving, 'the save');
   await pass(slow, HOLD_LAPSE_MS + 1_000);
@@ -2649,6 +2666,8 @@ test('the Gmail ID upgrade preserves rows from before and after cancellation, ro
     assert.deepEqual(await steps(), [1, 2, 3, 4, 5, 6, 7].map((step) => ({ step })));
     assert.deepEqual(await read(), before);
     await insertClaim('r-new', 'open', gmailId);
+    await insertClaim('r-at-bound', 'open', gmailMessageIdOfLength(200));
+    await assert.rejects(insertClaim('r-past-bound', 'open', gmailMessageIdOfLength(201)), /SQLITE_CONSTRAINT/);
     await assert.rejects(db.prepare("INSERT INTO effects_send_claims (account, draft, state, request_id, closed_at, message_id) VALUES (?, 'r-new-cancelled', 'cancelled', 'request-cancel', ?, ?)").bind(account, now, gmailId).run(), /SQLITE_CONSTRAINT/);
     for (const invalid of ['<@mail.gmail.com>', '<x!@mail.gmail.com>', '<x@MAIL.GMAIL.COM>', '<x@mail.gmail.com>\u0000suffix', '<x@elsewhere.test>']) {
       await assert.rejects(insertClaim('r-invalid', 'open', invalid), /SQLITE_CONSTRAINT/);

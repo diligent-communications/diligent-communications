@@ -132,8 +132,9 @@ export type DraftCall = { call: 'reply_parent'; id: string }
   | { call: 'drafts' }
   | { call: 'draft_create'; raw: string; thread: string | null }
   | { call: 'draft_update'; id: string; raw: string; thread: string | null }
-  | { call: 'draft_get'; id: string; format: 'minimal' | 'full' }
-  | { call: 'draft_get'; id: string; format: 'metadata'; preserve_reply?: true }
+  | { call: 'draft_get'; id: string; format: 'minimal' }
+  | { call: 'draft_get'; id: string; format: 'metadata' }
+  | { call: 'draft_get'; id: string; format: 'full'; editableText?: (payload: Record<string, unknown>) => string | null }
   | { call: 'draft_delete'; id: string }
   | { call: 'draft_send'; id: string }
   | { call: 'sent_header'; id: string; expected: string }
@@ -164,11 +165,12 @@ export function bodyOf(request: GmailCall): string | null {
 // suffix for its constraint. Older claims can still search by their own ID.
 export const GMAIL_MESSAGE_ID_LOCAL = 'A-Za-z0-9+=_.-';
 export const GMAIL_MESSAGE_ID_SUFFIX = '@mail.gmail.com>';
-export const GMAIL_MESSAGE_ID = new RegExp(`^<[${GMAIL_MESSAGE_ID_LOCAL}]+${GMAIL_MESSAGE_ID_SUFFIX.replaceAll('.', '\\.')}$`);
+export const GMAIL_MESSAGE_ID_MAX = 200;
+export const GMAIL_MESSAGE_ID = new RegExp(`^<[${GMAIL_MESSAGE_ID_LOCAL}]{1,${GMAIL_MESSAGE_ID_MAX - GMAIL_MESSAGE_ID_SUFFIX.length - 1}}${GMAIL_MESSAGE_ID_SUFFIX.replaceAll('.', '\\.')}$`);
 const LEGACY_MESSAGE_ID = /^<[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}@diligent\.invalid>$/;
 
 type DraftIdentity = { id: string; version: string; thread: string | null };
-type DraftWords = { to: string; cc: string; bcc: string; subject: string; text: string; own: boolean };
+type DraftWords = { to: string; cc: string; bcc: string; subject: string; text: string; can_send: boolean; can_edit: boolean };
 
 // A conversation as one page of a place lists it: its ID, its own history ID
 // (the change number that moves whenever it changes), and Gmail's snippet.
@@ -216,9 +218,8 @@ const LISTING_LABELS = new Set(['SPAM', 'TRASH']);
 export type MailAnswer =
   | { kind: 'reply_parent'; thread: string; message_id: string; references: string; subject: string }
   | { kind: 'drafts'; drafts: DraftIdentity[] }
-  | ({ kind: 'draft_reply'; in_reply_to: string; references: string; subject: string } & DraftIdentity)
   | ({ kind: 'draft_saved' | 'draft_version' } & DraftIdentity)
-  | ({ kind: 'draft_words'; words: DraftWords } & DraftIdentity)
+  | ({ kind: 'draft_words'; words: DraftWords; in_reply_to: string; references: string } & DraftIdentity)
   // A draft by its headers: whether its To, Cc and Bcc hold anything, never
   // what they hold, and its Message-ID when that is of Gmail's form.
   | ({ kind: 'draft_headers'; has_to: boolean; has_cc: boolean; has_bcc: boolean; message_id: string | null } & DraftIdentity)
@@ -775,17 +776,20 @@ function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): Ma
     const { headers } = message.payload;
     if (request.format === 'metadata') {
       if (!Array.isArray(headers)) return null;
-      if (request.preserve_reply) return { kind: 'draft_reply', ...identity,
-        in_reply_to: headerOf(headers, 'in-reply-to'), references: headerOf(headers, 'references'), subject: subjectText(headerOf(headers, 'subject')) };
       // Of the headers, only these four facts are handed on. No address and
       // no other header value leaves the client.
       return { kind: 'draft_headers', ...identity, has_to: anyHeader(headers, 'to'), has_cc: anyHeader(headers, 'cc'), has_bcc: anyHeader(headers, 'bcc'), message_id: draftMessageId(headers) };
     }
-    const { text } = readingOf(message.payload);
-    return { kind: 'draft_words', ...identity, words: {
-      to: headerOf(headers, 'to'), cc: headerOf(headers, 'cc'), bcc: headerOf(headers, 'bcc'),
-      subject: subjectText(headerOf(headers, 'subject')), text, own: draftMessageId(headers) !== null,
-    } };
+    const editable = request.editableText?.(message.payload) ?? null;
+    return {
+      kind: 'draft_words', ...identity,
+      in_reply_to: headerOf(headers, 'in-reply-to'), references: headerOf(headers, 'references'),
+      words: {
+        to: headerOf(headers, 'to'), cc: headerOf(headers, 'cc'), bcc: headerOf(headers, 'bcc'),
+        subject: subjectText(headerOf(headers, 'subject')), text: editable ?? readingOf(message.payload).text,
+        can_send: draftMessageId(headers) !== null, can_edit: editable !== null,
+      },
+    };
   }
   if (request.call === 'sent_find') {
     // Gmail's list page shows a successful response as

@@ -172,7 +172,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // Organising mail: the person's alone, a change with a request ID and a
     // kept answer. No agent reaches it, so no reference_level.
     mail_change: ['you', true, mailRead('changed', 'needs_wider_permission').split(' ').filter((name) => name !== 'reference_level').join(' ')],
-    draft_save: ['you', true, draftResults('draft_busy', 'draft_changed', 'refused', 'saved', 'send_closed', 'send_open', 'too_long')],
+    draft_save: ['you', true, draftResults('draft_busy', 'draft_changed', 'draft_read_only', 'refused', 'saved', 'send_closed', 'send_open', 'too_long')],
     draft_get: ['you', false, draftResults('draft', 'too_long')],
     draft_discard: ['you', true, draftResults('discarded', 'draft_busy', 'send_open')],
     // The one operation that makes mail leave: the person's alone, with a

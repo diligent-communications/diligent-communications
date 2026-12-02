@@ -308,7 +308,7 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
         stopReplays(entry);
       }
       entry.withdraw = entry.claimKnown && !entry.settled;
-      uncertain(entry, result === 'draft_gone' ? 'The draft is no longer in Drafts and was not found in Sent.'
+      uncertain(entry, result === 'draft_gone' ? 'The draft is no longer in Drafts and was not found in Sent. To send this mail, start a new draft.'
         : answer.in_drafts ? 'The draft is still in Drafts.' : entry.replaying ? '' : BEFORE_CLAIM[result]);
     }
     draw();

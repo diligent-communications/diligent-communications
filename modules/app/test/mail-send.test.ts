@@ -272,7 +272,7 @@ test('the owner sees a checked outcome and only the actions supported by that cl
   const cases = [
     ['sent', 'sent', /Gmail took the mail/, false, false],
     ['outcome_unknown', 'outcome_unknown', /could not tell whether this mail went/, true, false],
-    ['draft_gone', 'draft_gone', /no longer in Drafts and was not found in Sent/, true, false],
+    ['draft_gone', 'draft_gone', /no longer in Drafts and was not found in Sent.*start a new draft/, true, false],
     ['not_sent', 'not_sent', /Gmail refused to send/, false, true],
     ['withdrawn', 'withdrawn', /Gmail deleted the draft/, false, true],
     ['draft_busy', 'no_send', /saving, discarding or sending this draft.*No send of that draft is recorded/, false, false],

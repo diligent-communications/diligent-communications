@@ -102,7 +102,10 @@ type NewMessage = { id: string; thread?: string; labels?: string[]; at: number; 
 
 // `raw` is the submitted MIME for tests of the builder. Draft reads use the
 // stored payload, with the replacement Message-ID.
-type PretendDraft = { raw: string; message: PretendMessage; payload: { mimeType: string; headers: Header[]; parts: unknown[] } };
+type DraftPayload = { mimeType: string; headers: Header[]; parts: unknown[]; body?: { size: number; data?: string } };
+type PretendDraft = { raw: string; message: PretendMessage; payload: DraftPayload };
+
+export const NATIVE_DRAFT_SHAPES = ['attachment', 'formatted', 'plain-only', 'extra-part'] as const;
 
 // A change the history records besides an added message: a message deleted
 // for good, or labels added to or removed from one, each in a record of its own.
@@ -255,6 +258,27 @@ function textPart(partId: string, type: string, charset: string, data: string, s
   return { partId, mimeType: type, filename: '', headers: [{ name: 'Content-Type', value: `${type}; charset="${charset}"` }], body: { size, data } };
 }
 
+export function addNativeDraft(box: PretendMailbox, shape: (typeof NATIVE_DRAFT_SHAPES)[number]) {
+  const id = `r-native-${shape}`;
+  const subject = `Native draft ${shape}`;
+  const text = 'A draft written in Gmail.';
+  const html = shape === 'formatted' ? `<strong>${text}</strong>` : `<div style="white-space: pre-wrap">${text}</div>`;
+  const from = 'native@example.test';
+  const messageId = { name: 'Message-ID', value: `<CA+native-${shape}=@mail.gmail.com>` };
+  const headers = [{ name: 'From', value: from }, { name: 'To', value: 'recipient@example.test' }, { name: 'Subject', value: subject }, messageId];
+  const part = (partId: string, type: string, value: string) => textPart(partId, type, 'UTF-8', base64url(value), new TextEncoder().encode(value).length);
+  const alternative = { mimeType: 'multipart/alternative', body: { size: 0 }, parts: [part('1', 'text/plain', text), part('2', 'text/html', html)] };
+  const payload: DraftPayload = shape === 'plain-only'
+    ? { mimeType: 'text/plain', headers: [...headers, { name: 'Content-Type', value: 'text/plain; charset=UTF-8' }], parts: [], body: { size: text.length, data: base64url(text) } }
+    : shape === 'attachment'
+      ? { mimeType: 'multipart/mixed', headers, body: { size: 0 }, parts: [alternative,
+        { mimeType: 'application/pdf', filename: 'example.pdf', body: { size: 123, attachmentId: 'fixture-file' } }] }
+      : { ...alternative, headers, parts: shape === 'extra-part' ? [...alternative.parts, part('3', 'text/calendar', 'BEGIN:VCALENDAR')] : alternative.parts };
+  const message = box.add({ id: `native-${shape}`, labels: ['DRAFT'], at: Date.now(), words: { sender: from, subject, body: text }, headers: [messageId] });
+  box.drafts.set(id, { raw: '', message, payload });
+  return { id, subject, version: message.id };
+}
+
 function draftMime(raw: string): { payload: PretendDraft['payload']; text: string } | null {
   try {
     const mime = new TextDecoder().decode(Uint8Array.from(atob(raw.replaceAll('-', '+').replaceAll('_', '/')), (byte) => byte.charCodeAt(0)));
@@ -271,7 +295,7 @@ function draftMime(raw: string): { payload: PretendDraft['payload']; text: strin
     const parts = mime.slice(split + 4).split(`--${boundary}`);
     if (parts.length !== 4 || parts[0] !== '' || parts[3]?.trim() !== '--') return null;
     let text = '';
-    const payload = { mimeType: 'multipart/alternative', headers, parts: ['plain', 'html'].map((type, index) => {
+    const payload = { mimeType: 'multipart/alternative', headers, body: { size: 0 }, parts: ['plain', 'html'].map((type, index) => {
       const part = parts[index + 1]!;
       const prefix = `\r\nContent-Type: text/${type}; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n`;
       if (!part.toLowerCase().startsWith(prefix.toLowerCase()) || !part.endsWith('\r\n')) throw new Error('Invalid draft part.');

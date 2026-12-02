@@ -91,7 +91,7 @@ Ask your agent to sort, or set a schedule for it in your agent's own tool. Dilig
 
 In Mail, choose Compose or open a conversation and choose Reply, Reply all or Forward. Use commas between addresses in To and Cc. The editor saves a draft after three quiet seconds and on Close. The editor's bar says when Gmail saved it or what got in the way.
 
-Open Drafts to keep writing. A draft without a Gmail-form Message-ID opens to read and can be copied into a new draft. If Gmail's draft ID is unavailable, the row opens the conversation for reading. Discard asks before deleting an unsent draft for good.
+Open Drafts to keep writing. A draft whose body Diligent cannot recreate opens read only. Its words can be copied into a new draft. If Gmail's draft ID is unavailable, the row opens the conversation for reading. Discard asks before deleting an unsent draft for good.
 
 On a wide screen, drag the composer by its title bar, resize it from its edge, or open it full size in Mail. The title bar and bottom-right resize handle also take the arrow keys. Hold Shift for larger steps.
 

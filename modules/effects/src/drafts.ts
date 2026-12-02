@@ -7,7 +7,7 @@ import type { MailAnswer } from '../../connections/src/google.ts';
 import type { Store } from '../../store/src/store.ts';
 import { confirmHold, holderOf, releaseHold, rowOf, takeHold } from './fence.ts';
 import type { Row } from './fence.ts';
-import { DRAFT_LIMITS, draftAddress, draftAddresses, draftRaw, isHeaderText, replyHeaders, savedReplyHeaders } from './message.ts';
+import { DRAFT_LIMITS, draftAddress, draftAddresses, draftRaw, editableDraftText, isHeaderText, replyHeaders, savedReplyHeaders } from './message.ts';
 import { DRAFT_BUSY } from './send.ts';
 
 const ACCOUNT_ID = /^[0-9a-f]{16}$/;
@@ -42,6 +42,7 @@ const send_closed = 'A send of this draft was already asked for and has closed. 
 const saveResults = {
   saved: 'Gmail saved a draft. joined says whether Gmail named the requested conversation.',
   draft_changed: 'The draft in Gmail has a different version.',
+  draft_read_only: 'Diligent cannot replace this draft without losing its original content.',
   refused: 'Gmail refused the draft or the reply headers could not be used.',
   send_open,
   send_closed,
@@ -49,7 +50,7 @@ const saveResults = {
   ...common,
 } as const;
 
-const getResults = { draft: 'The draft in Gmail, with its version and plain text.', ...common } as const;
+const getResults = { draft: 'The draft in Gmail, with its version, plain text, can_send and can_edit.', ...common } as const;
 const { too_long: _size, ...discardFailures } = common;
 const discardResults = { discarded: 'Gmail permanently discarded the unsent draft.', send_open, draft_busy: DRAFT_BUSY, ...discardFailures } as const;
 
@@ -228,20 +229,19 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
         // Keep this read close to the replacement. Gmail gives no conditional
         // PUT here. An edit made in Gmail between the GET and the PUT can
         // still win or be lost.
-        if (id !== null && preserveReply) {
-          const replacement = draftContent(input);
-          if ('answer' in replacement) return replacement;
-          const current = await mailbox.ask({ call: 'draft_get', id, format: 'metadata', preserve_reply: true });
-          if (current.kind !== 'draft_reply') return gmailFailure(current);
+        if (id !== null) {
+          const replacement = preserveReply ? draftContent(input) : content;
+          if (replacement !== null && 'answer' in replacement) return replacement;
+          const current = await mailbox.ask({ call: 'draft_get', id, format: 'full', editableText: editableDraftText });
+          if (current.kind !== 'draft_words') return gmailFailure(current);
           if (current.version !== version) return says('draft_changed', { draft: id }, `account:${account}`);
-          thread = current.thread;
-          const reply = savedReplyHeaders(current.in_reply_to, current.references);
-          if (reply === null || (thread === null && (reply.message !== undefined || reply.references !== undefined))) return says('refused');
-          raw = await draftRaw({ ...replacement, from: mailbox.address, subject: replacement.subject ?? current.subject, reply }, now);
-        } else if (id !== null) {
-          const current = await mailbox.ask({ call: 'draft_get', id, format: 'minimal' });
-          if (current.kind !== 'draft_version') return gmailFailure(current);
-          if (current.version !== version) return says('draft_changed', { draft: id }, `account:${account}`);
+          if (!current.words.can_edit) return says('draft_read_only', { draft: id }, `account:${account}`);
+          if (preserveReply && replacement !== null) {
+            thread = current.thread;
+            const reply = savedReplyHeaders(current.in_reply_to, current.references);
+            if (reply === null || (thread === null && (reply.message !== undefined || reply.references !== undefined))) return says('refused');
+            raw = await draftRaw({ ...replacement, from: mailbox.address, subject: replacement.subject ?? current.words.subject, reply }, now);
+          }
         }
         if (raw === null) return says('refused');
         if (!await mailbox.isStillConnected()) return says('not_reachable');
@@ -264,7 +264,7 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
       if (!MAIL_ID.test(id)) return invalid('draft', 'must be a draft ID');
       const opened = await connections.openMailbox(account, 'change');
       if (opened.kind !== 'ready') return says(opened.kind);
-      const found = await opened.mailbox.ask({ call: 'draft_get', id, format: 'full' });
+      const found = await opened.mailbox.ask({ call: 'draft_get', id, format: 'full', editableText: editableDraftText });
       if (found.kind !== 'draft_words') return gmailFailure(found);
       return says('draft', { draft: found.id, version: found.version, thread: found.thread, ...found.words });
     },
