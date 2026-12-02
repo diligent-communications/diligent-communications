@@ -527,6 +527,78 @@ test('Show more belongs to the view it was asked from: its page, after another p
   });
 });
 
+test('checking a fresh place while Show more waits leaves its next page free to draw', async () => {
+  await withMail(mailHash({ place: 'primary' }), { wide: true }, async ({ page }) => {
+    page.rewrite('mail_list', (answer) => ({ ...answer, next: 'page-2' }), {
+      when: (input) => input.place === 'primary' && input.page === undefined,
+    });
+    const more = q(page, '[data-mail-more]');
+    await page.until(() => !more.hidden && status(page).startsWith('Up to date with Gmail, at'), 'first page with Show more');
+    await page.idle();
+    const first = subjects(page);
+    const next = { thread: 'second-page', history_id: '22', from: ['Test Sender'], subject: 'Second page conversation', labels: ['INBOX'], snippet: '', count: 1, at: null, unread: false };
+    const secondPage = (input: Record<string, unknown>) => input.page === 'page-2';
+    page.rewrite('mail_list', () => ({ result: 'listed', rows: [next], order: [next.thread], next: null, not_read: [] }), { when: secondPage, unsent: true });
+    const held = page.hold('mail_list', undefined, secondPage);
+    try {
+      await more.fire('click');
+      await held.reached;
+      await page.windowEvent('focus', {});
+      await page.until(() => status(page).startsWith('Up to date with Gmail. Read at'), 'the fresh first page checked');
+      const footer = status(page);
+      assert.deepEqual(subjects(page), first);
+      assert.equal(more.textContent, 'Reading from Gmail…');
+      held.release();
+      await page.idle();
+      assert.deepEqual(subjects(page), [...first, next.subject]);
+      assert.ok(more.hidden, 'the second page ended the list');
+      assert.equal(status(page), footer, 'the fresh first page remains up to date');
+    } finally {
+      held.release();
+    }
+  });
+});
+
+test('checking a fresh place while its saved first page waits leaves that page free to draw', async () => {
+  const idb = standInIndexedDB();
+  const gap = { held: null as ReturnType<typeof idb.pause> | null };
+  const open = idb.open;
+  // Hold the first cache open after Primary is saved. Other cache opens,
+  // including the fresh check's, still answer while the first draw waits.
+  idb.open = (name, version) => {
+    if (gap.held === null && kept(idb, 'place').some((record) => record.key === 'primary')) {
+      gap.held = idb.pause();
+      const request = open(name, version);
+      idb.paused = null;
+      return request;
+    }
+    return open(name, version);
+  };
+  await withMail(mailHash({ place: 'primary' }), { wide: true, idb }, async ({ page }) => {
+    try {
+      await page.until(() => gap.held !== null, 'Primary saved before the first draw');
+      await gap.held!.reached;
+      assert.deepEqual(subjects(page), []);
+      const checked = page.hold('mail_changes');
+      try {
+        await page.windowEvent('focus', {});
+        await checked.reached;
+      } finally {
+        checked.release();
+      }
+      await page.idle();
+      const beforeDraw = { rows: subjects(page), footer: status(page) };
+      gap.held!.release();
+      await page.idle();
+      assert.deepEqual(beforeDraw, { rows: [], footer: 'Reading from Gmail…' }, 'the saved page has yet to draw');
+      assert.ok(subjects(page).includes('Your timber order is confirmed'));
+      assert.ok(status(page).startsWith('Up to date with Gmail, at'));
+    } finally {
+      gap.held?.release();
+    }
+  });
+});
+
 test('the refresh when the window comes back is for the view on screen then: its answer, after another place was opened, draws nothing', async () => {
   await withMail(mailHash({ search: 'porch' }), { wide: true }, async ({ page }) => {
     await page.until(() => status(page).startsWith('Up to date with Gmail') && subjects(page).length > 0, 'the search');

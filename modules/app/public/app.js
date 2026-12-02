@@ -3325,6 +3325,8 @@ const mail = {
   view: 0,
   readyView: -1,
   listRead: 0,
+  refreshCheck: null,
+  replacingList: null,
   cuts: new Map(),
   disconnects: 0,
   claims: 0,
@@ -3571,7 +3573,8 @@ function holds(fence) {
   }
   // A read for the mailbox itself, whatever view is shown.
   return fence.mailbox === true || (fence.view === mail.view && fence.account === mail.account &&
-    (fence.listRead === undefined || fence.listRead === mail.listRead));
+    (fence.listRead === undefined || fence.listRead === mail.listRead) &&
+    (fence.refreshCheck === undefined || fence.refreshCheck === mail.refreshCheck));
 }
 
 function mailboxFence(account) {
@@ -3883,15 +3886,20 @@ async function refreshMail(viewFence, again = false, readMarks = true) {
   if (viewFence.account === null || viewFence.view !== mail.readyView || !holds(viewFence)) {
     return;
   }
-  const fence = mailListFence(viewFence);
-  const account = fence.account;
-  const cache = cacheOf(fence);
+  // A freshness check observes the list number without advancing it. It
+  // can replace an older check while leaving a pending draw alone.
+  const check = { ...viewFence, listRead: mail.listRead, refreshCheck: {} };
+  mail.refreshCheck = check.refreshCheck;
+  // The pending first-page read will report what it actually drew.
+  const canReport = mail.replacingList !== check.listRead;
+  const account = check.account;
+  const cache = cacheOf(check);
   // Another tab that found this mailbox signed in again as another address
   // wiped its mail from this device and wrote the new address in its marker.
   // This tab, still holding the first address's mail in memory and on the
   // screen, lets go of all of it and lists the mailboxes again.
   const marker = await cache.get('mark', account, 'address');
-  if (!holds(fence)) {
+  if (!holds(check)) {
     return;
   }
   const listedAs = mail.accounts.find((one) => one.id === account)?.address;
@@ -3914,13 +3922,13 @@ async function refreshMail(viewFence, again = false, readMarks = true) {
   if (again && mail.thread !== null) {
     void readThreadAgain(viewFence, mail.thread);
   }
-  const marked = await followChanges(cache, account, (input) => mailRead('mail_changes', input, fence), () => holds(fence));
-  if (!holds(fence)) {
+  const marked = await followChanges(cache, account, (input) => mailRead('mail_changes', input, check), () => holds(check));
+  if (!holds(check)) {
     return;
   }
   if (marked === null) {
     const place = mail.place === '' ? null : await cache.get('place', account, mail.place);
-    if (holds(fence)) {
+    if (canReport && holds(check)) {
       mailStatus(place === null ? 'Gmail could not be reached, and this device holds nothing of this place.' : `From this device, as Gmail had it at ${mailWhenRead(place.read_at)}. Gmail could not be reached.`);
     }
     return;
@@ -3930,25 +3938,36 @@ async function refreshMail(viewFence, again = false, readMarks = true) {
     void readThreadAgain(viewFence, mail.thread);
   }
   const place = mail.place === '' ? null : await cache.get('place', account, mail.place);
-  if (!holds(fence)) {
+  if (!holds(check)) {
     return;
   }
-  let asked = null;
-  if (mail.place === '') {
-    asked = await mailRead('mail_list', { account, search: mail.search }, fence);
-  } else if (placeIsStale(place, marked.mark, Date.now())) {
-    asked = await listPlace(fence, mail.place, marked.mark);
-  }
-  if (!holds(fence)) {
-    return;
-  }
-  if (asked === null) {
-    if (place !== null) {
+  if (mail.place !== '' && !placeIsStale(place, marked.mark, Date.now())) {
+    if (canReport) {
       mailStatus(`Up to date with Gmail. Read at ${mailWhenRead(place.read_at)}.`);
       if (readMarks) {
         void readMailMatters(viewFence);
       }
     }
+    return;
+  }
+  const fence = mailListFence(viewFence);
+  mail.replacingList = fence.listRead;
+  try {
+    await replaceMailList(fence, viewFence, marked.mark);
+  } finally {
+    if (mail.replacingList === fence.listRead) {
+      mail.replacingList = null;
+    }
+  }
+}
+
+async function replaceMailList(fence, viewFence, mark) {
+  const account = fence.account;
+  const cache = cacheOf(fence);
+  const asked = mail.place === ''
+    ? await mailRead('mail_list', { account, search: mail.search }, fence)
+    : await listPlace(fence, mail.place, mark);
+  if (asked === null || !holds(fence)) {
     return;
   }
   if (asked.result !== 'listed') {
@@ -5279,16 +5298,25 @@ function cacheHolds(fence) {
 // Gmail's own letters, when focus is not in a field: x picks the row the
 // keys are on, j and k move it, e archives, Shift+I marks read, Shift+U
 // unread, s stars or unstars, l opens the label picker, # moves to Trash and
-// ! marks as spam. Escape closes the label picker.
+// ! marks as spam. Escape closes the phone places list or the label picker.
 function mailKey(event) {
-  if (!mailShown() || mail.account === null || mail.readyView !== mail.view || event.ctrlKey || event.metaKey || event.altKey) {
+  if (!mailShown() || event.ctrlKey || event.metaKey || event.altKey) {
+    return;
+  }
+  const key = event.key;
+  if (key === 'Escape' && screenIs(NARROW) && document.querySelector('[data-mail-places-box]').open) {
+    setMailPlacesOpen(false);
+    document.querySelector('[data-mail-places-toggle]').focus();
+    event.preventDefault?.();
+    return;
+  }
+  if (mail.account === null || mail.readyView !== mail.view) {
     return;
   }
   const tag = String(event.target?.tagName ?? event.target?.tag ?? '').toLowerCase();
   if (['input', 'textarea', 'select'].includes(tag) || event.target?.isContentEditable === true) {
     return;
   }
-  const key = event.key;
   if (key === 'j' || key === 'k') {
     if (mail.drawn.length === 0) {
       return;

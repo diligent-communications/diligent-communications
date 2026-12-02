@@ -388,25 +388,62 @@ test('a mailbox signed in only to read says so where its changes would be, with 
   });
 });
 
-test('on a phone each row has its pick box and selection actions take over the header', async () => {
+test('on a phone the header holds places, search and the selection bar', async () => {
   const it = await setUp();
   await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: false }, async ({ page }) => {
+    page.rewrite('mail_labels', (answer) => ({
+      ...answer,
+      tabs: ['primary', 'updates', 'promotions'].map((place, i) => ({ place, unread_about: i + 1 })),
+      labels: [
+        ...['STARRED', 'IMPORTANT', 'SENT', 'DRAFT', 'SPAM', 'TRASH'].map((id, i) => ({ id, name: id, kind: 'folder', unread: 4 + i, threads: 14 + i })),
+        { id: 'Label_billing', name: 'Billing', kind: 'label', shown: true, unread: 7 },
+        { id: 'Label_jobs', name: 'Jobs', kind: 'label', shown: true, unread: 8 },
+      ],
+    }), { times: Infinity });
     await ready(page);
     assert.ok(page.document.querySelectorAll('.mail-row .mail-pick .mail-initial').length >= 3, 'each row has a round initial for its pick box');
     assert.ok(q(page, '[data-mail-actions]').hidden, 'Pick all starts hidden');
-    assert.ok(q(page, '[data-mail-header-search]').querySelector('[data-mail-search]'));
+    const search = q(page, '[data-mail-header-search] [data-mail-search]');
     const places = q(page, '[data-mail-places-toggle]');
     assert.equal(places.getAttribute('aria-expanded'), 'false');
     await places.fire('click');
     assert.equal(places.getAttribute('aria-expanded'), 'true');
-    assert.ok(q(page, '[data-mail-place="drafts"]'));
-    await places.fire('click');
+    const entries = q(page, '[data-mail-places]').querySelectorAll('[data-mail-place]');
+    assert.deepEqual(entries.map((entry) => {
+      const count = entry.querySelector('.mail-place-count');
+      return [entry.getAttribute('data-mail-place'), entry.querySelector('.mail-place-name')!.textContent, count?.textContent, count?.getAttribute('aria-label')];
+    }), [
+      ['primary', 'Primary', '~1', 'about 1 unread'],
+      ['updates', 'Updates', '~2', 'about 2 unread'],
+      ['promotions', 'Promotions', '~3', 'about 3 unread'],
+      ['starred', 'Starred', '4', '4'],
+      ['important', 'Important', '5', '5'],
+      ['sent', 'Sent', '16', '16'],
+      ['drafts', 'Drafts', '17', '17'],
+      ['all', 'All Mail', undefined, undefined],
+      ['spam', 'Spam', '18', '18'],
+      ['trash', 'Trash', '19', '19'],
+      ['label:Label_billing', 'Billing', '7', '7'],
+      ['label:Label_jobs', 'Jobs', '8', '8'],
+    ]);
+    const focusedPlace = entries[0]!;
+    focusedPlace.focus();
+    await page.document.fire('keydown', { key: 'Escape', target: focusedPlace });
+    assert.equal(places.getAttribute('aria-expanded'), 'false');
+    assert.equal((q(page, '[data-mail-places-box]') as unknown as { open: boolean }).open, false);
+    assert.equal(page.document.activeElement, places);
     const [first] = picks(page) as [string];
     await pick(page, first);
     assert.equal(q(page, '[data-mail-actions]').getAttribute('data-picked'), 'yes');
     assert.ok(q(page, '[data-mail-header-actions]').querySelector('[data-mail-actions]'));
     await q(page, '[aria-label="Stop selecting"]').fire('click');
     assert.ok(q(page, '[data-mail-actions]').hidden);
+    q(page, '[data-mail-header-search] [data-mail-words]').value = ' porch ';
+    const before = page.requests.length;
+    await search.fire('submit');
+    await page.until(() => q(page, '[data-mail-place-title]').textContent === 'Search: porch' &&
+      page.requests.slice(before).some((request) => request.operation === 'mail_list' && (request.input as { search?: string } | null)?.search === 'porch') &&
+      status(page).startsWith('Up to date with Gmail'), 'the header search completes');
   });
 });
 
