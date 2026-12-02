@@ -9,7 +9,7 @@ export const storeOperations: readonly Operation[] = [
   {
     name: 'activity_list',
     part: 'store',
-    meaning: 'Who did what, newest first.',
+    meaning: 'Who did what, newest first. Only the person sees password and session activity.',
     level: 'read',
     changes: false,
     request_id: false,

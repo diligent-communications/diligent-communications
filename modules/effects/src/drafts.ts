@@ -267,7 +267,10 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
       if (refused) return refused;
       const opened = await connections.openMailbox(account, 'change');
       if (opened.kind !== 'ready') return says(opened.kind);
-      const found = await opened.mailbox.ask({ call: 'draft_get', id, format: 'full', editableText: editableDraftText });
+      const found = await opened.mailbox.ask({
+        call: 'draft_get', id, format: 'full', editableText: editableDraftText,
+        bcc: caller.kind === 'agent' ? 'presence' : undefined,
+      });
       if (found.kind !== 'draft_words') return gmailFailure(found);
       const { bcc: _bcc, ...words } = found.words;
       const shown = caller.kind === 'agent' ? { ...words, has_bcc: found.has_bcc } : found.words;

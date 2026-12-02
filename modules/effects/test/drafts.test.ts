@@ -274,6 +274,10 @@ test('draft changes are refused to an agent, and neither a read-only mailbox nor
     assert.equal((await it.run(nobody, operation, { account, ...fields })).result, 'not_signed_in');
     assert.equal((await it.run(you, operation, { account, ...fields })).result, 'needs_wider_permission');
   }
+  assert.equal((await it.run(you, 'settings_set', { handover_level: 'reference' })).result, 'changed');
+  assert.equal((await it.run(sorter, 'draft_get', { account, draft: 'r-9' })).result, 'reference_level');
+  assert.equal((await it.run(you, 'draft_get', { account, draft: 'r-9' })).result, 'needs_wider_permission');
+  assert.equal((await it.run(you, 'settings_set', { handover_level: 'full' })).result, 'changed');
   assert.equal(it.sent(), from);
 });
 

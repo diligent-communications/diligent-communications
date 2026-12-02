@@ -16,6 +16,7 @@ import { ANY_OPERATION_RESULTS, isAnswer } from '../../../contracts/operation.ts
 import type { Answer } from '../../../contracts/operation.ts';
 import { isAgent } from '../../../contracts/agent.ts';
 import type { Agent } from '../../../contracts/agent.ts';
+import type { ActivityEntry } from '../../../contracts/activity.ts';
 import { connect } from '../../connections/test/helpers/connect.ts';
 import { PRETEND_ACCOUNTS, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
 import { AGENT_CONNECTION_PATH } from '../../mcp/src/address.ts';
@@ -145,6 +146,10 @@ test('agent reads agree on the screen request path, command-line bridge and agen
   const password = madeUp('password');
   assert.equal((await person.call('password_set', { code: install.setupCode, password })).result, 'set');
   assert.equal((await cli.call('sign_in', { password })).result, 'signed_in');
+  assert.equal((await person.call('sign_in', { password: madeUp('wrong password') })).result, 'wrong_password');
+  const signedOut = screen(install);
+  assert.equal((await signedOut.call('sign_in', { password })).result, 'signed_in');
+  assert.equal((await signedOut.call('sign_out')).result, 'signed_out');
   const connected = await connect(install, person, { label: 'Test mailbox', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.agentReads);
   assert.equal(connected.location, '/#/accounts?returned=connected');
   const [{ id: account }] = (await person.call('account_list')).accounts as [{ id: string }];
@@ -160,7 +165,7 @@ test('agent reads agree on the screen request path, command-line bridge and agen
   const before = (await claims()).results;
 
   async function waysFor(level: 'read' | 'prepare') {
-    const made = await person.call('agent_create', { name: level, level });
+    const made = await person.call('agent_create', { name: `${level}@example.test`, level });
     assert.equal(made.result, 'created');
     const token = String(made.token);
     const bridgeCLI = commandLine(install);
@@ -187,15 +192,26 @@ test('agent reads agree on the screen request path, command-line bridge and agen
     return { answer, requests: asks.reduce((total, row) => total + Number(row[1]), 0) };
   }
 
-  const activity = await person.call('activity_list');
-  for (const way of Object.values(readers)) {
-    assert.deepEqual(await counted(way, 'activity_list'), { answer: activity, requests: 0 });
-    const { answer, requests } = await counted(way, 'agent_list');
-    assert.equal(answer.result, 'listed');
-    assert.ok(Array.isArray(answer.agents) && answer.agents.every(isAgent));
-    assert.deepEqual(answer.agents.map(({ name, level }) => [name, level]).sort(), [['prepare', 'prepare'], ['read', 'read']]);
-    assert.equal(requests, 0);
+  async function checkLocalReads() {
+    const activity = await person.call('activity_list');
+    const entries = activity.entries as ActivityEntry[];
+    assert.deepEqual(entries.filter(({ on }) => on?.startsWith('session:')).map(({ operation }) => operation),
+      ['sign_out', 'sign_in', 'sign_in', 'password_set']);
+    assert.ok(entries.some(({ operation, result }) => operation === 'sign_in' && result === 'wrong_password'));
+    const shared = entries.filter(({ operation }) => !['password_set', 'sign_in', 'sign_out'].includes(operation));
+    for (const way of Object.values(readers)) {
+      const activity = await counted(way, 'activity_list');
+      assert.deepEqual(activity, { answer: { result: 'listed', description: `The activity record, newest first: ${shared.length} of its lines.`, entries: shared }, requests: 0 });
+      assert.deepEqual((await counted(way, 'activity_list', { limit: 1 })).answer.entries, shared.slice(0, 1));
+      const { answer, requests } = await counted(way, 'agent_list');
+      const expectedAgents = await person.call('agent_list');
+      assert.ok(Array.isArray(expectedAgents.agents) && expectedAgents.agents.every(isAgent));
+      assert.deepEqual(expectedAgents.agents.map(({ name }) => name).sort(), ['prepare@example.test', 'read@example.test']);
+      assert.deepEqual(answer, { ...expectedAgents, agents: expectedAgents.agents.map(({ name: _name, ...metadata }) => metadata) });
+      assert.equal(requests, 0);
+    }
   }
+  await checkLocalReads();
 
   const original = { message };
   const whichDraft = { account, draft };
@@ -228,10 +244,15 @@ test('agent reads agree on the screen request path, command-line bridge and agen
     assert.equal(ownerDraft.can_edit, false);
     assert.equal(bcc, 'hidden-one@example.test, hidden-two@example.test');
     assert.deepEqual(await cli.call('draft_get', whichDraft), ownerDraft);
+    const longDraft = { account, draft: 'draft-with-long-bcc' };
+    assert.equal((await person.call('draft_get', longDraft)).result, 'too_long');
     for (const way of Object.values(preparers)) {
       const { answer, requests } = await counted(way, 'draft_get', whichDraft);
       assert.deepEqual(answer, { ...expected, has_bcc: true });
       assert.ok(requests > 0);
+      const long = await counted(way, 'draft_get', longDraft);
+      assert.deepEqual(long.answer, { ...answer, draft: longDraft.draft, version: 'long-draft-version', thread: 'tlong-draft-version' });
+      assert.equal(long.requests, requests);
     }
     // The agent connection never accepts a session cookie as its sign-in.
     const cookie = [...person.cookies].map(([name, value]) => `${name}=${value}`).join('; ');
@@ -241,6 +262,7 @@ test('agent reads agree on the screen request path, command-line bridge and agen
   });
 
   assert.equal((await person.call('settings_set', { handover_level: 'reference' })).result, 'changed');
+  await checkLocalReads();
   for (const [operation, input, expected, ways] of [
     ['source_open', original, opened, readers],
     ['draft_get', whichDraft, await person.call('draft_get', whichDraft), preparers],

@@ -8,6 +8,7 @@
 import { isAccountAddress } from '../../../contracts/account.ts';
 import { SOURCE_LIMITS, isProviderId } from '../../../contracts/source-message.ts';
 import type { MessageWords } from '../../../contracts/source-message.ts';
+import { DraftAgentView } from './draft-view.ts';
 import { cutText, decodeEntities, headerOf, headersSeen, readingOf, READING_LIMITS, subjectText, wordsOfFull, wordsOfHeaders } from './mail-words.ts';
 import type { Reading } from './mail-words.ts';
 
@@ -134,7 +135,7 @@ export type DraftCall = { call: 'reply_parent'; id: string }
   | { call: 'draft_update'; id: string; raw: string; thread: string | null }
   | { call: 'draft_get'; id: string; format: 'minimal' }
   | { call: 'draft_get'; id: string; format: 'metadata' }
-  | { call: 'draft_get'; id: string; format: 'full'; editableText?: (payload: Record<string, unknown>) => string | null }
+  | { call: 'draft_get'; id: string; format: 'full'; bcc?: 'presence'; editableText?: (payload: Record<string, unknown>) => string | null }
   | { call: 'draft_delete'; id: string }
   | { call: 'draft_send'; id: string }
   | { call: 'sent_header'; id: string; expected: string }
@@ -565,27 +566,37 @@ const OVER = Symbol('over the limit');
 
 // Reads an answer's body up to the limit and no further, or OVER. When the
 // wait runs out, the read stops.
-async function readCapped(response: Response, limit: number, signal: AbortSignal): Promise<string | typeof OVER> {
+async function readCapped(response: Response, limit: number, signal: AbortSignal, draftAgentView: boolean): Promise<string | typeof OVER> {
   if (response.body === null) {
     return '';
   }
   const reader = response.body.getReader();
   signal.addEventListener('abort', () => void reader.cancel().catch(() => undefined), { once: true });
   const decoder = new TextDecoder();
+  const draft = draftAgentView ? new DraftAgentView(limit) : null;
+  let done = false;
   let received = 0;
   let text = '';
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      return text + decoder.decode();
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) {
+        done = true;
+        const tail = decoder.decode();
+        if (draft === null) return text + tail;
+        return draft.append(tail) ? draft.finish() : OVER;
+      }
+      if (draft === null) {
+        received += chunk.value.byteLength;
+        if (received > limit) return OVER;
+        text += decoder.decode(chunk.value, { stream: true });
+      } else if (!draft.append(decoder.decode(chunk.value, { stream: true }))) {
+        return OVER;
+      }
     }
-    received += value.byteLength;
-    if (received > limit) {
-      // The rest is let go without waiting for it to be.
-      void reader.cancel().catch(() => undefined);
-      return OVER;
-    }
-    text += decoder.decode(value, { stream: true });
+  } finally {
+    // The rest is let go without waiting for it to be.
+    if (!done) void reader.cancel().catch(() => undefined);
   }
 }
 
@@ -609,7 +620,7 @@ type Asked =
 // it has, the answer is not reachable, whatever was read: nothing read before
 // or after the stop is parsed. A redirect is never followed, so nothing is sent
 // to another address and nothing is attached to one.
-async function askGoogle(send: Send, waitMs: number, limit: number, address: URL, init: { method: string; headers: Record<string, string>; body?: string }, read: 'json' | 'text' = 'json', see?: SeeReply): Promise<Asked> {
+async function askGoogle(send: Send, waitMs: number, limit: number, address: URL, init: { method: string; headers: Record<string, string>; body?: string }, read: 'json' | 'text' | 'agent_draft' = 'json', see?: SeeReply): Promise<Asked> {
   const signal = AbortSignal.timeout(waitMs);
   const ranOut = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
   ranOut.catch(() => undefined);
@@ -630,7 +641,7 @@ async function askGoogle(send: Send, waitMs: number, limit: number, address: URL
     void response.body?.cancel().catch(() => undefined);
     return { kind: 'refused_address' };
   }
-  const text = await Promise.race([readCapped(response, limit, signal), ranOut]).catch(() => null);
+  const text = await Promise.race([readCapped(response, limit, signal, read === 'agent_draft' && response.status === 200), ranOut]).catch(() => null);
   if (signal.aborted) {
     see?.(response.status, null, 0);
     return { kind: 'not_reachable' };
@@ -785,7 +796,7 @@ function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): Ma
       kind: 'draft_words', ...identity, has_bcc: Array.isArray(headers) && anyHeader(headers, 'bcc'),
       in_reply_to: headerOf(headers, 'in-reply-to'), references: headerOf(headers, 'references'),
       words: {
-        to: headerOf(headers, 'to'), cc: headerOf(headers, 'cc'), bcc: headerOf(headers, 'bcc'),
+        to: headerOf(headers, 'to'), cc: headerOf(headers, 'cc'), bcc: request.bcc === 'presence' ? '' : headerOf(headers, 'bcc'),
         subject: subjectText(headerOf(headers, 'subject')), text: editable ?? readingOf(message.payload).text,
         can_send: draftMessageId(headers) !== null, can_edit: editable !== null,
       },
@@ -1410,11 +1421,12 @@ function googleClient(send: Send, waitMs: number, tally?: GoogleTally): Google {
         return { kind: 'refused_address' };
       }
       const json = bodyOf(request);
+      const read = request.call === 'draft_get' && request.format === 'full' && request.bcc === 'presence' ? 'agent_draft' : 'json';
       const asked = await askGoogle(send, waitMs, limitOf(request), address, {
         method: methodOf(request),
         headers: { authorization: `Bearer ${bearer}`, accept: 'application/json', ...(json === null ? {} : { 'content-type': 'application/json' }) },
         ...(json === null ? {} : { body: json }),
-      }, 'json', tallyReply(tally, request.call, 'direct', request));
+      }, read, tallyReply(tally, request.call, 'direct', request));
       return mailAnswerOf(request, asked);
     },
     batch: (bearer, requests) => sendBundle(send, waitMs, bearer, requests, tally),
