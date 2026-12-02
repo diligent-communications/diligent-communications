@@ -58,6 +58,7 @@ flowchart TD
     folder5 --> folder11
     folder5 --> folder8
     folder6 --> folder16
+    folder7 --> folder16
     folder7 --> folder6
     folder8 --> folder10
     folder8 --> folder11
@@ -81,8 +82,8 @@ flowchart TD
 | [modules/app](../modules/app/CONTEXT.md) | 1 (draft) | Draft | The screen: the Brief, a matter, Mail, search, the held list, mailboxes, settings and the first-run walk | — |
 | [modules/brief](../modules/brief/CONTEXT.md) | 1 (draft) | Draft | The Brief, a matter and a search, A matter's changes: edit in place and its state, A message moved to another matter, What a sort writes on a matter, Saved views, The person's own fields and their values, The matter of a mail conversation | — |
 | [modules/cli](../modules/cli/CONTEXT.md) | 1 (draft) | Draft | The `diligent` command: one operation per command, The local bridge, `diligent mcp`, which keeps an agent's own sign-in | — |
-| [modules/connections](../modules/connections/CONTEXT.md) | 1 (draft) | Draft | The accounts and their states, A usable Google sign-in for an account, for connections' own requests, A mailbox open for one call, for another part's requests to Gmail, One message's words, read through an open mailbox, Where to open one message in Gmail's own web mail, Requests for the Mail tab, through an open mailbox, alone or in a bundle, The permission to organise mail, and whether each mailbox has it, Three changes through an open mailbox, alone or in a bundle, Draft and parent-header requests through an open mailbox | — |
-| [modules/effects](../modules/effects/CONTEXT.md) | 2 (draft) | Draft | Owner operations to create, replace, read and discard unsent Gmail drafts | — |
+| [modules/connections](../modules/connections/CONTEXT.md) | 1 (draft) | Draft | The accounts and their states, A usable Google sign-in for an account, for connections' own requests, A mailbox open for one call, for another part's requests to Gmail, One message's words, read through an open mailbox, Where to open one message in Gmail's own web mail, Requests for the Mail tab, through an open mailbox, alone or in a bundle, The permission to organise mail, and whether each mailbox has it, Three changes through an open mailbox, alone or in a bundle, Draft and parent-header requests through an open mailbox, The send of one draft by its ID, and the Sent search, through an open mailbox | — |
+| [modules/effects](../modules/effects/CONTEXT.md) | 2 (draft) | Draft | Owner operations to create, replace, read and discard unsent Gmail drafts, The owner's send of one draft, once, and the read of what came of it | — |
 | [modules/host](../modules/host/CONTEXT.md) | 1 (draft) | Draft | The running program, The address of each operation, and the session cookie | — |
 | [modules/links](../modules/links/CONTEXT.md) | 1 (draft) | Draft | Every link, and its undo, A person accepted on a matter, or taken off it, The matter of a linked message | — |
 | [modules/mcp](../modules/mcp/CONTEXT.md) | 1 (draft) | Draft | The agent connection: every operation as a tool | — |

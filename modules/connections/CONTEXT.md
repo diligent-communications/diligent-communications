@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../store/CONTEXT.md", "../../contracts/CONTEXT.md#account", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#work"]
-produces: ["The accounts and their states", "A usable Google sign-in for an account, for connections' own requests", "A mailbox open for one call, for another part's requests to Gmail", "One message's words, read through an open mailbox", "Where to open one message in Gmail's own web mail", "Requests for the Mail tab, through an open mailbox, alone or in a bundle", "The permission to organise mail, and whether each mailbox has it", "Three changes through an open mailbox, alone or in a bundle", "Draft and parent-header requests through an open mailbox"]
+produces: ["The accounts and their states", "A usable Google sign-in for an account, for connections' own requests", "A mailbox open for one call, for another part's requests to Gmail", "One message's words, read through an open mailbox", "Where to open one message in Gmail's own web mail", "Requests for the Mail tab, through an open mailbox, alone or in a bundle", "The permission to organise mail, and whether each mailbox has it", "Three changes through an open mailbox, alone or in a bundle", "Draft and parent-header requests through an open mailbox", "The send of one draft by its ID, and the Sent search, through an open mailbox"]
 ---
 # connections — Sign-ins to outside accounts
 
@@ -247,7 +247,7 @@ This slice asks Google for the permission to organise mail, keeps whether each m
 
 ### Process
 
-17. **The permission.** Start asks for `openid`, `email` and `https://www.googleapis.com/auth/gmail.modify` in place of `gmail.readonly`, and nothing else. Google's [page on Gmail's permissions](https://developers.google.com/workspace/gmail/api/auth/scopes) says of it: "Read, compose, and send emails from your Gmail account. This scope does not allow immediate, permanent deletion of threads and messages". The notice and start's answer say that Diligent sends nothing and never permanently deletes sent or received mail. The owner's Discard permanently deletes only an unsent draft. Every earlier read's page lists `gmail.modify` among its scopes beside `gmail.readonly`.
+17. **The permission.** Start asks for `openid`, `email` and `https://www.googleapis.com/auth/gmail.modify` in place of `gmail.readonly`, and nothing else. Google's [page on Gmail's permissions](https://developers.google.com/workspace/gmail/api/auth/scopes) says of it: "Read, compose, and send emails from your Gmail account. This scope does not allow immediate, permanent deletion of threads and messages". The notice and start's answer say that Diligent sends a draft only when the owner asks it to, and never permanently deletes sent or received mail. The owner's Discard permanently deletes only an unsent draft. Every earlier read's page lists `gmail.modify` among its scopes beside `gmail.readonly`.
     - **What was granted.** Google's [page on web sign-ins](https://developers.google.com/identity/protocols/oauth2/web-server) says "users may not grant your app access to all of them. Your app must verify which scopes were actually granted", and of the answer's `scope`: "The scopes of access granted by the access_token expressed as a list of space-delimited, case-sensitive strings." Finish connects when that list holds `gmail.modify` or `gmail.readonly`, and is `refused` when it holds neither, as before.
     - **`can_change`.** The account row gains a column, `can_change`, 1 when the list held `gmail.modify` and 0 otherwise, written by every finish that connects, a sign-in again included. So a mailbox signed in again granting less reads only again.
     - **An install made before this slice.** Its database has no such column. As every part's tables are, it gains it in its own start-up steps: the next request to the install opens the store, which applies the new step, `ALTER TABLE connections_accounts ADD COLUMN can_change INTEGER NOT NULL DEFAULT 0`, in one batch with its record, and every row there is, connected or not, takes 0. Such a mailbox reads as before, because `gmail.readonly` covers every read; changing it answers `needs_wider_permission` until the person signs it in again from Mailboxes, and allows the wider permission on Google's page.
@@ -284,7 +284,7 @@ This slice asks Google for the permission to organise mail, keeps whether each m
 - **Not tried against Google.** The trial must confirm that Google's answer lists `gmail.modify` when it is granted, and what its page shows the person, which may differ from the scope page's words.
 - **The owner's existing mailboxes** read as before after the upgrade and change nothing until each is signed in again: [the set-up guide](../../guides/set-up.md#3-a-google-set-up-for-each-mailbox-the-walks-second-step) says how.
 - **Whether a Personal mode set-up needs the permission added** on its Data Access page is not settled by Google's pages, which the set-up guide quotes. The console was not seen: it needs the owner's sign-in.
-- **Sending.** Google's page says `gmail.modify` can also compose and send. Diligent has no request that sends; sending comes with its own slice.
+- **Sending.** Google's page says `gmail.modify` can also compose and send. Diligent's one request that sends names a draft Gmail holds by its ID: see [mail slice 3](#mail-slice-3-the-send-and-the-sent-search-in-review).
 - **A renewal's own `scope`** is not read: `can_change` is what the last finish was granted. A permission the person takes back on Google's page leaves `can_change` as it was; what follows is what renewing the sign-in, or Gmail, then answers.
 
 ## Mail slice 3: unsent drafts (complete)
@@ -318,16 +318,70 @@ Gmail facts checked 2026-12-01:
 
 ### Check
 
-[Effects](../effects/CONTEXT.md)' `test/drafts.test.ts` checks methods, URLs, headers, versions, responses, redirects, timeout and limits through the client. `test/never-delete.test.ts` checks that only Discard has a DELETE and that no Gmail send call exists.
+[Effects](../effects/CONTEXT.md)' `test/drafts.test.ts` checks methods, URLs, headers, versions, responses, redirects, timeout and limits through the client. `test/never-delete.test.ts` checks that only Discard has a DELETE.
 
 ### Open
 
 - The [format page](https://developers.google.com/workspace/gmail/api/reference/rest/v1/Format) does not promise a `threadId` for metadata or minimal. A parent without it cannot prove it is in the requested conversation and is refused. Save and read only report a conversation if Gmail supplies one. MIME and the partial response masks have been exercised against pretend Gmail. Google has not been asked in this slice.
 - Gmail's update page documents no conditional version option. The live version check and update are two requests. The package that formats the message does not provide a Gmail client or change that boundary.
 
+## Mail slice 3: the send and the Sent search (in review)
+
+### Inputs
+
+- Working: `src/google.ts`
+- Working: `test/helpers/pretend-gmail.ts`, `test/never-delete.test.ts`
+
+### Process
+
+3. **Three requests more**, written in `gmailAddress` beside the others. Each goes alone through `askGoogle`, to Gmail's one address, with the client's one wait of 10 seconds, its refusal of a redirect and the 65,536-byte cap on an answer. None can go in a bundle: a bundle takes no draft request.
+   - **The send**, `draft_send`: a POST to `drafts/send`, Gmail's metadata address for the call and never its upload address. Its body is `{"id": "<the draft's ID>"}` and nothing else, built in one place from an ID of the form every draft request requires. It asks only for `fields=id,threadId`. This is the one request Diligent has that makes mail leave. There is no `messages.send`, no send that carries a message, no upload and no mail transport.
+   - **A draft by its headers**, `draft_get` in the `metadata` format. Gmail's page for the call takes no list of header names, so the answer holds every header of the draft and no body. Of them the client hands on four facts and nothing else: whether a To, a Cc and a Bcc header hold anything, in any header of that name, and the draft's Message-ID when it is of Diligent's own form, or none. No address, no subject and no other header value leaves the client.
+   - **The Sent search**, `sent_find`: a GET of `messages` with `q=rfc822msgid:<the Message-ID>`, `labelIds=SENT`, `includeSpamTrash=true`, `maxResults=2` and `fields=messages(id,threadId),nextPageToken`. Only a Message-ID of Diligent's own form, `<a random UUID@diligent.invalid>`, builds an address, so nothing else can ride in the search. The label keeps a draft's own copy, which carries the same Message-ID, out of the answer. Trash is included because a sent mail moved to Trash was still sent. Two are asked for so that more than one match can be told from exactly one. Two is a maximum, not a promise that the page is the whole search, so Gmail's token for a next page is asked for too.
+4. **What the send's answer is handed on as**, read by its status and its body and nothing guessed. `draft_sent`, with the message's ID and its conversation's when of their form, is a 200 whose body has an ID of Gmail's form. A refusal is one of the four statuses Gmail's page on errors lists for a request it did not carry out, 400, 401, 403 or 429, and only with a body that reads as Gmail's own error naming that same status: `rate_limited`, with the wait asked for, for a 429 or a 403 that names a rate limit; `domain_policy` for a 403 that names the organisation's policy; `send_refused` for any other. `gone` is a 404 whose body reads so: the draft is not there. `send_unknown` is everything else: no answer inside the wait, a redirect, a 5xx, any status the page does not list, a listed status whose body does not read or names another status, and a 200 that does not read or is over the cap. An answer to a send is never handed on as `not_reachable` or `refused_address`, which for other requests mean nothing changed. A send whose draft ID is not of its form is `refused_address`, and is not sent.
+5. **What the search is handed on as.** `sent_found` with the messages on the page, none, one or two, each by its ID and conversation, and `more`, which is true when Gmail gave a token for a next page. The token itself is not handed on and no next page is asked for: a page with more to come is not the whole search, and [effects](../effects/CONTEXT.md) treats it as no evidence. None found reads as no list of messages, or an empty one. The search uses its own entry check, apart from the general listing reader: each entry must carry both `id` and `threadId` as strings of Gmail's ID form. A list that is `null` or is not a list, a token that is not text, and an entry with a missing, `null`, non-string or malformed `id` or `threadId` each make the answer `not_reachable`: it is neither a mail found nor none.
+6. **The pretend Gmail** sends a draft as the pages say: the draft leaves Drafts, a new message with a new ID and the label `SENT` carries the draft's headers, and the answer is that message. A draft it does not have is answered 404. It refuses to answer, so the test that caused it fails, a send whose body holds anything but a draft's ID, a POST to `messages/send`, `messages/import` or `messages`, and any upload address. Its message search reads `rfc822msgid:` and finds every message with that Message-ID, a draft's own copy included, unless `labelIds` narrows it. A test can have it do what was asked and then give no answer inside the wait, or hold a request and do it when the test says, whether or not its caller has given up, so a send can be applied before or after a delete of the same draft.
+
+Gmail facts checked 2026-12-01:
+
+| What the client uses | Current wording and where it is stated |
+| --- | --- |
+| Send an existing draft | “Sends the specified, existing draft to the recipients in the `To`, `Cc`, and `Bcc` headers.” “Metadata URI, for metadata-only requests: `POST https://gmail.googleapis.com/gmail/v1/users/{userId}/drafts/send`”. “The request body contains an instance of `Draft`.” “If successful, the response body contains an instance of `Message`.” [Send draft](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/send) |
+| Send it as it is, by its ID | “When sending a draft, you can send it as-is, or you can provide updates in the send request.” [Draft guide](https://developers.google.com/workspace/gmail/api/guides/drafts). The resource's `id` is “The immutable ID of the draft.” [Draft resource](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts) |
+| Read a draft's headers | `format`: “The format to return the draft in.” [Get draft](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/get). `metadata`: “Returns only email message ID, labels, and email headers.” [Format](https://developers.google.com/workspace/gmail/api/reference/rest/v1/Format) |
+| Search by Message-ID | `q`: “Supports the same query format as the Gmail search box. For example, `"from:someuser@example.com rfc822msgid:<somemsgid@example.com> is:unread"`.” [List messages](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list). `rfc822msgid`: “Find emails with a specific message-id header.” [Search help](https://support.google.com/mail/answer/7190) |
+| In Sent only | `labelIds[]`: “Only return messages with labels that match all of the specified label IDs.” [List messages](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list) |
+| Trash included | `includeSpamTrash`: “Include messages from `SPAM` and `TRASH` in the results.” [List messages](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list) |
+| What a listing gives | “each message resource contains only an `id` and a `threadId`” [List messages](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list). On the [Message resource](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages), `id` (`string`) is “The immutable ID of the message.” and `threadId` (`string`) is “The ID of the thread the message belongs to.” |
+| How many, and whether there are more | `maxResults`: “Maximum number of messages to return. This field defaults to 100. The maximum allowed value for this field is 500.” `nextPageToken`: “Token to retrieve the next page of results in the list.” The response is shown as `messages`, `nextPageToken` and `resultSizeEstimate`. [List messages](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list) |
+| The statuses read as a refusal, and their body | 400: “The server couldn't fulfill the request due to a client error.” 401: “The request contains invalid credentials.” 403: “The server received and understood the request, but the user doesn't have permission to perform the request.” 429: “Too many requests to the API.” Each sample body on the page begins `{ "error": { "code":` with that status, or holds it beside `"errors"`. [Errors](https://developers.google.com/workspace/gmail/api/guides/handle-errors) |
+| Scope | The pages of the send, the draft read and the list each name `https://www.googleapis.com/auth/gmail.modify` under “Authorization scopes”. |
+
+### Outputs
+
+- The send of one draft by its ID, and the Sent search, through an open mailbox
+
+### Check
+
+| Hard rule | Test |
+| --- | --- |
+| The one send request is a POST to `drafts/send` whose body is the draft's ID alone; no other request goes to an address that sends, uploads, imports or inserts, and none but a save carries a message | `test/never-delete.test.ts`: "the one send request names a draft Gmail holds by its ID" |
+| One send call exists in app code, asked for in one place in effects; `messages.send`, an upload, an import and a mail transport do not; the only two operations about sending are the owner's | `test/never-delete.test.ts`: "one send call exists in app code". It fails when a second is added |
+| The Sent search is a GET for a Message-ID of Diligent's form with the label `SENT` and Trash included, and builds no address for any other text | `test/never-delete.test.ts`: "the one send request names a draft Gmail holds by its ID" |
+| The pretend Gmail sends by draft ID alone and is never asked for another kind of send | `test/never-delete.test.ts`: "the pretend Gmail sends a draft by its ID alone" |
+| Each answer to a send is handed on as step 4 says: a 200, the four listed refusals each with its error body, a 429's wait, a 404, a 5xx, a redirect, no answer, a status the page does not list, and a listed status whose body does not read | [Effects](../effects/CONTEXT.md)' `test/send.test.ts`: "a documented refusal closes the claim as not sent only after Sent is searched once", "only what Gmail documents as a refusal closes a claim", "a 404 to the send proves only that the draft is gone" |
+| A copy of a mail outside Sent is not found by the search, and two matches are handed on as two | [Effects](../effects/CONTEXT.md)' `test/send.test.ts`: "only exactly one mail in Sent with the Message-ID is proof" |
+| Of a draft's headers only whether To, Cc and Bcc hold anything, and a Message-ID of Diligent's form, are handed on | [Effects](../effects/CONTEXT.md)' `test/send.test.ts`: "a refusal found by the read of the draft leaves no row behind" |
+
+### Open
+
+- Nothing here has been tried against Gmail. The trial must confirm that the send takes a body of the ID alone and honours `fields`, that a draft's `metadata` answer lists its Bcc header, that the search finds a sent mail by the Message-ID its draft carried, with the angle brackets the method page shows, that a search that finds nothing answers with no list of messages or an empty one and no token, which the list's page does not say, and that a refusal's body names its status as the page's samples do. Gmail's search help writes the same search word without the angle brackets.
+- No page says that Gmail keeps the Message-ID it is given, or what a send of a draft already sent answers. [Effects](../effects/CONTEXT.md#open-1) says how its rules cope.
+- A draft whose headers are over the 65,536-byte cap is not reachable, and so is not sent.
+
 ## Still to come in piece one (draft)
 
-Draft. Sending comes with piece two, and Calendar and Contacts with piece six. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
+Draft. Calendar and Contacts come with piece six. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
 
 ### Open
 

@@ -4,7 +4,11 @@ import { Buffer } from 'node:buffer';
 import type { Operation, Outcome, Work } from '../../../contracts/operation.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import type { MailAnswer } from '../../connections/src/google.ts';
+import type { Store } from '../../store/src/store.ts';
+import { confirmHold, holderOf, releaseHold, rowOf, takeHold } from './fence.ts';
+import type { Row } from './fence.ts';
 import { DRAFT_LIMITS, draftAddress, draftAddresses, draftRaw, isHeaderText, replyHeaders } from './message.ts';
+import { DRAFT_BUSY } from './send.ts';
 
 const ACCOUNT_ID = /^[0-9a-f]{16}$/;
 const MAIL_ID = /^[A-Za-z0-9_-]{1,200}$/;
@@ -27,17 +31,37 @@ const common = {
   domain_policy: 'The administrator of the mailbox does not let this app reach Gmail.',
   too_long: 'The draft is over the size or recipient limit.',
 } as const;
+// A draft Gmail was asked to send is left as it is until what came of the
+// send is known: a check looks at that draft.
+const send_open = 'Gmail was asked to send this draft, and whether it did is not known. The draft was left as it is.';
+// A draft is sent once, ever. One whose send has closed, as sent, refused or
+// withdrawn, is never sent again, so a save of it would be a draft that
+// cannot go.
+const send_closed = 'A send of this draft was already asked for and has closed. Diligent sends a draft once, so this draft will not be sent. The draft was left as it is.';
 
 const saveResults = {
   saved: 'Gmail saved a draft. joined says whether Gmail named the requested conversation.',
   draft_changed: 'The draft in Gmail has a different version.',
   refused: 'Gmail refused the draft or the reply headers could not be used.',
+  send_open,
+  send_closed,
+  draft_busy: DRAFT_BUSY,
   ...common,
 } as const;
 
 const getResults = { draft: 'The draft in Gmail, with its version and plain text.', ...common } as const;
 const { too_long: _size, ...discardFailures } = common;
-const discardResults = { discarded: 'Gmail permanently discarded the unsent draft.', ...discardFailures } as const;
+const discardResults = { discarded: 'Gmail permanently discarded the unsent draft.', send_open, draft_busy: DRAFT_BUSY, ...discardFailures } as const;
+
+// Results answered only before a hold is taken and with no Gmail write in this
+// run, beside `draft_busy`. `not_reachable`, `refused_address` and the reply-
+// parent results are left out because the same names can follow a Gmail write,
+// and those must stay kept.
+const preHoldUnkept = [
+  'draft_busy',
+  'needs_wider_permission', 'unknown_account', 'disconnected',
+  'needs_sign_in', 'setup_refused', 'unreadable',
+] as const;
 
 export const draftOperations: readonly Operation[] = [
   {
@@ -60,6 +84,7 @@ export const draftOperations: readonly Operation[] = [
     // An advisory wait is for this response. The kept answer holds the fixed
     // result and, on success, the Gmail identifiers and join result.
     shown_once: ['wait_seconds'],
+    not_kept: preHoldUnkept,
   },
   {
     name: 'draft_get', part: 'effects', level: 'you', changes: false, request_id: false, bookkeeping: true,
@@ -73,6 +98,7 @@ export const draftOperations: readonly Operation[] = [
     input: { account, draft: { ...draft, required: true } },
     results: discardResults,
     shown_once: ['wait_seconds'],
+    not_kept: preHoldUnkept,
   },
 ];
 
@@ -97,9 +123,40 @@ function gmailFailure(reply: MailAnswer): Outcome {
   }
 }
 
-export function draftsWork(connections: Connections): Readonly<Record<string, Work>> {
+export function draftsWork(store: Store, connections: Connections): Readonly<Record<string, Work>> {
+  // What a draft's row refuses a save or a discard with, or null when it
+  // refuses neither. Another's hold: Diligent is busy with the draft. An open
+  // claim: nothing of Diligent's changes a draft under its own send. A closed
+  // claim refuses a save, and lets a discard through: no send can follow it.
+  function refusedBy(row: Row | undefined, account: string, id: string, saving: boolean): Outcome | null {
+    if (row === undefined) return null;
+    const on = `account:${account}`;
+    if (row.state === 'held') return says('draft_busy', { draft: id }, on);
+    if (row.state === 'open') return says('send_open', { draft: id }, on);
+    return saving ? says('send_closed', { draft: id }, on) : null;
+  }
+  // A write Gmail gave no usable answer to may still be on its way, so its
+  // hold is kept until it lapses.
+  const unanswered = (reply: MailAnswer) => reply.kind === 'not_reachable' || reply.kind === 'refused_address';
+  // What came of a run's one write to Gmail, by the run's name. When the door
+  // runs that run's work again after a clash, it is answered this again:
+  // Gmail is not asked a second time, and a run that has asked Gmail to
+  // change a draft never answers that the draft is busy.
+  const asked = new Map<string, Outcome>();
+  const answeredAs = (run: string | undefined, outcome: Outcome): Outcome => {
+    if (run !== undefined) {
+      asked.set(run, outcome);
+      // Only the second pass reads this, and the door makes it at once, so
+      // the oldest are dropped: nothing here grows with the install's use.
+      if (asked.size > 100) asked.delete(asked.keys().next().value!);
+    }
+    return outcome;
+  };
+
   return {
-    async draft_save({ input, now }) {
+    async draft_save({ input, now, run }) {
+      const before = run === undefined ? undefined : asked.get(run);
+      if (before !== undefined) return before;
       const account = String(input.account);
       if (!ACCOUNT_ID.test(account)) return invalid('account', 'must be a mailbox ID');
       const id = input.draft === undefined ? null : String(input.draft);
@@ -123,6 +180,11 @@ export function draftsWork(connections: Connections): Readonly<Record<string, Wo
       if (to.length + cc.length > DRAFT_LIMITS.recipients || Buffer.byteLength(text) > DRAFT_LIMITS.text) return says('too_long');
       let subject = String(input.subject ?? '');
       if (!isHeaderText(subject)) return invalid('subject', 'must be on one line without control characters');
+      if (id !== null) {
+        const row = await rowOf(store, account, id);
+        const refusal = row?.state === 'held' ? null : refusedBy(row, account, id, true);
+        if (refusal !== null) return refusal;
+      }
 
       const opened = await connections.openMailbox(account, 'change');
       if (opened.kind !== 'ready') return says(opened.kind);
@@ -142,19 +204,36 @@ export function draftsWork(connections: Connections): Readonly<Record<string, Wo
       const raw = await draftRaw({ from: mailbox.address, to, cc, subject, text, reply }, now);
       if (raw === null) return says('refused');
 
-      // Keep this read close to the replacement. Gmail gives no conditional
-      // PUT here. An edit between the GET and the PUT can still win or be lost.
-      if (id !== null) {
-        const current = await mailbox.ask({ call: 'draft_get', id, format: 'minimal' });
-        if (current.kind !== 'draft_version') return gmailFailure(current);
-        if (current.version !== version) return says('draft_changed', { draft: id }, `account:${account}`);
+      // A new draft has no row: nothing can send it yet. A save of an
+      // existing draft first takes the draft's row as held, so no send of
+      // Diligent's and no other save or discard runs beside it.
+      const holder = id === null ? null : await holderOf('save', run);
+      if (id !== null && holder !== null && !await takeHold(store, account, id, 'save', holder)) {
+        return refusedBy(await rowOf(store, account, id), account, id, true) ?? says('draft_busy', { draft: id }, `account:${account}`);
       }
-      if (!await mailbox.isStillConnected()) return says('not_reachable');
-      const saved = await mailbox.ask(id === null ? { call: 'draft_create', raw, thread } : { call: 'draft_update', id, raw, thread });
-      if (saved.kind !== 'draft_saved') return gmailFailure(saved);
-      if (saved.version === version) return says('not_reachable');
-      return says('saved', { draft: saved.id, version: saved.version, thread: saved.thread, joined: thread !== null && saved.thread === thread }, `account:${account}`);
+      let keep = false;
+      try {
+        // Keep this read close to the replacement. Gmail gives no conditional
+        // PUT here. An edit made in Gmail between the GET and the PUT can
+        // still win or be lost.
+        if (id !== null) {
+          const current = await mailbox.ask({ call: 'draft_get', id, format: 'minimal' });
+          if (current.kind !== 'draft_version') return gmailFailure(current);
+          if (current.version !== version) return says('draft_changed', { draft: id }, `account:${account}`);
+        }
+        if (!await mailbox.isStillConnected()) return says('not_reachable');
+        // The hold is still this save's own, said just before Gmail is asked.
+        if (id !== null && holder !== null && !await confirmHold(store, account, id, holder)) return says('draft_busy', { draft: id }, `account:${account}`);
+        const saved = await mailbox.ask(id === null ? { call: 'draft_create', raw, thread } : { call: 'draft_update', id, raw, thread });
+        keep = unanswered(saved);
+        if (saved.kind !== 'draft_saved') return answeredAs(run, gmailFailure(saved));
+        if (saved.version === version) return answeredAs(run, says('not_reachable'));
+        return answeredAs(run, says('saved', { draft: saved.id, version: saved.version, thread: saved.thread, joined: thread !== null && saved.thread === thread }, `account:${account}`));
+      } finally {
+        if (id !== null && holder !== null && !keep) await releaseHold(store, account, id, holder);
+      }
     },
+    // A read: no row of a draft refuses it, whatever its state.
     async draft_get({ input }) {
       const account = String(input.account);
       const id = String(input.draft);
@@ -166,17 +245,44 @@ export function draftsWork(connections: Connections): Readonly<Record<string, Wo
       if (found.kind !== 'draft_words') return gmailFailure(found);
       return says('draft', { draft: found.id, version: found.version, thread: found.thread, ...found.words });
     },
-    async draft_discard({ input }) {
+    async draft_discard({ input, run }) {
+      const before = run === undefined ? undefined : asked.get(run);
+      if (before !== undefined) return before;
       const account = String(input.account);
       const id = String(input.draft);
       if (!ACCOUNT_ID.test(account)) return invalid('account', 'must be a mailbox ID');
       if (!MAIL_ID.test(id)) return invalid('draft', 'must be a draft ID');
+      // A draft whose send is open is withdrawn with `send_withdraw`, never
+      // discarded. One whose send has closed can have no send behind it, so
+      // it is discarded without a hold, where Gmail still has it.
+      const row = await rowOf(store, account, id);
+      if (row?.state === 'open') return says('send_open', { draft: id }, `account:${account}`);
       const opened = await connections.openMailbox(account, 'change');
       if (opened.kind !== 'ready') return says(opened.kind);
-      if (!await opened.mailbox.isStillConnected()) return says('not_reachable');
-      const discarded = await opened.mailbox.ask({ call: 'draft_delete', id });
-      if (discarded.kind !== 'draft_deleted') return gmailFailure(discarded);
-      return says('discarded', { draft: id }, `account:${account}`);
+      let holder: string | null = null;
+      if (row === undefined || row.state === 'held') {
+        const mine = await holderOf('discard', run);
+        if (await takeHold(store, account, id, 'discard', mine)) {
+          holder = mine;
+        } else {
+          // Another's hold, or a claim opened meanwhile, refuses. A claim
+          // that has closed meanwhile lets the discard through.
+          const met = await rowOf(store, account, id);
+          const refusal = met === undefined ? says('draft_busy', { draft: id }, `account:${account}`) : refusedBy(met, account, id, false);
+          if (refusal !== null) return refusal;
+        }
+      }
+      let keep = false;
+      try {
+        if (!await opened.mailbox.isStillConnected()) return says('not_reachable');
+        if (holder !== null && !await confirmHold(store, account, id, holder)) return says('draft_busy', { draft: id }, `account:${account}`);
+        const discarded = await opened.mailbox.ask({ call: 'draft_delete', id });
+        keep = unanswered(discarded);
+        if (discarded.kind !== 'draft_deleted') return answeredAs(run, gmailFailure(discarded));
+        return answeredAs(run, says('discarded', { draft: id }, `account:${account}`));
+      } finally {
+        if (holder !== null && !keep) await releaseHold(store, account, id, holder);
+      }
     },
   };
 }

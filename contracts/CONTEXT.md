@@ -160,11 +160,12 @@ A provider's ID, a thread's and a label's are letters, digits and the marks `_ .
 - `input`: each input's kind (`text`, `choice`, `yes_no` or `count`), its limits, whether it is required, and whether it is `secret`. A secret is a sign-in the person types. A text may be declared many-lined (`lines: 'many'`).
 - `results`: its own named results, each with its meaning.
 - `shown_once`: answer fields left out of the kept answer and of a repeat.
+- `not_kept`: named results of its own that the door keeps no answer of, as it keeps none of `unavailable`. Each says nothing was done and to ask again, so the same request ID later runs afresh. Only an operation that takes a request ID may name any, and each must be one of its results.
 
 `checkInput` accepts an input only when it is exactly what the operation takes. A refusal names the field and the rule and never repeats the value. A text that is not a secret is refused when it starts or ends with a space or holds a control character. A many-lined text may also hold line breaks. Only a many-lined field marked `keep_space: true` can hold tabs and keep its starting and ending spaces or line breaks. In a many-lined text each Windows line ending becomes a plain line break, and its length is counted after that. The input `checkInput` accepts is the one the operation's work is given.
 
 ### Work
 
-`operation.ts`. What a part's work hands the door for one call: the `answer`; `on`, what was changed; `writes`, the database changes that must land together; `as`, who the call is recorded under when the call itself proved the person or the install acted by itself; and `session`, a session to begin or end on the calling device, which travels beside the answer and is never in it.
+`operation.ts`. The door gives a work the `caller`, the checked `input`, the time as `now`, and `run`, a name for this one run of the operation: the door gives the same name when it runs the work again after a clash, and to no other call. A work called with no `run` is a run of its own. What a part's work hands the door for one call: the `answer`; `on`, what was changed; `writes`, the database changes that must land together; `as`, who the call is recorded under when the call itself proved the person or the install acted by itself; and `session`, a session to begin or end on the calling device, which travels beside the answer and is never in it.
 
 A write is one SQL statement and its values. Only [store](../modules/store/CONTEXT.md) runs one.

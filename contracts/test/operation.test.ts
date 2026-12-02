@@ -31,6 +31,12 @@ test('an operation description is complete, and only a change takes a request ID
   assert.equal(isOperation({ ...sample, input: { request_id: sample.input.name } }), false);
   assert.equal(isOperation({ ...sample, input: { name: { kind: 'file', meaning: 'x', required: true } } }), false);
   assert.equal(isOperation({ ...sample, shown_once: ['Not A Name'] }), false);
+  // A result the door does not keep is one of the operation's own named
+  // results, and only an operation that keeps answers can name one.
+  assert.equal(isOperation({ ...sample, not_kept: ['made'] }), true);
+  assert.equal(isOperation({ ...sample, not_kept: ['other_result'] }), false);
+  assert.equal(isOperation({ ...sample, not_kept: [] }), false);
+  assert.equal(isOperation({ ...sample, changes: false, request_id: false, not_kept: ['made'] }), false);
   // Only a read is said to cause bookkeeping, and it is said as true or not at all.
   const read = { ...sample, changes: false, request_id: false };
   assert.equal(isOperation(read), true);

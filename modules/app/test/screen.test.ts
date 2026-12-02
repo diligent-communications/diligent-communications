@@ -114,7 +114,7 @@ test('every operation for the screen has a caller, and each form takes inputs it
   const reachedByReturn = new Set(['account_connect_finish']);
   const withoutScreenEntry = new Set([
     // Draft operations are used by the editor planned for a later slice.
-    'draft_get', 'draft_save', 'draft_discard',
+    'draft_get', 'draft_save', 'draft_discard', 'mail_send', 'send_status', 'send_withdraw',
     // The removed Matter column was this operation's only screen caller.
     'matter_by_thread',
   ]);
@@ -174,7 +174,7 @@ test('the notice comes before every control that opens Google\'s page, and says 
   assert.deepEqual(Object.keys(says), ['own', 'asks', 'keeps', 'agent', 'disconnect']);
   assert.match(says.own!, /Google set-up is your own/);
   assert.match(says.asks!, /which account this is and its address, and to read and organise its mail: archive, label, mark read or unread, star, move to Trash and mark as spam\./);
-  assert.match(says.asks!, /can also compose and send mail\. Diligent sends nothing and never permanently deletes sent or received mail\. The owner's Discard permanently deletes only the owner's unsent draft\./);
+  assert.match(says.asks!, /can also compose and send mail\. Diligent sends a draft only when the owner asks it to, and never permanently deletes sent or received mail\. The owner's Discard permanently deletes only the owner's unsent draft\./);
   assert.match(says.keeps!, /no copy of a mail.*a summary, a short quote and a link/);
   assert.match(says.agent!, /handed a mail's words when the handover level is full/);
   assert.match(says.disconnect!, /Disconnect/);
