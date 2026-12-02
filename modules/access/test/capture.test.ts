@@ -1174,7 +1174,7 @@ test('a kept answer is not given again to a device whose standing has gone: a re
       // kept answer in it.
       assert.equal(answer.result, expected, one.name);
       assert.equal(JSON.stringify(answer).includes(PROTECTED), false, one.name);
-      assert.deepEqual(await added(after), refusalLine(device, expected), one.name);
+      assert.deepEqual(await added(after), [], one.name);
     }
     // Either way the change was made once, the work ran once, and the kept
     // answer is still the one that was kept.
@@ -1216,7 +1216,7 @@ test("on the door's second pass too: a call whose landing clashed because the sa
       assert.equal(answer.result, expected, one.name);
       assert.equal(JSON.stringify(answer).includes(PROTECTED), false, one.name);
     }
-    assert.deepEqual(await added(after), expected === 'added' ? [] : refusalLine(device, expected), one.name);
+    assert.deepEqual(await added(after), [], one.name);
     // The change was made once.
     assert.equal(await probeRows(device.id), 1, one.name);
   }

@@ -558,7 +558,6 @@ test("a device's landing that clashes on its standing lands nothing of the work,
 
 test('a kept answer is given again to a device only out of a landing that checks its standing, on the first pass and on the second; when the check clashes the device is read again and answered as a new call, never with the kept answer', async () => {
   const at = new Date('2026-01-02T03:04:05.006Z');
-  const line = (result: string): Write => activityWrite({ at: at.toISOString(), who: 'device:9c41', operation: 'probe_add', on: null, result });
   const KEPT = { result: 'added', description: 'The kept answer of an earlier call.', value: PROTECTED };
   // A store that already holds a kept answer for every request ID asked of
   // it, under whatever fingerprint the door then looks for, and in which the
@@ -596,18 +595,19 @@ test('a kept answer is given again to a device only out of a landing that checks
 
   // Removed or paired again, switched off, its door closed: a new call's
   // answer each time, with nothing of the kept answer in it.
-  const cases: [string, Caller, unknown, Write[][]][] = [
-    ['removed', { kind: 'nobody' }, { answer: { result: 'not_signed_in', description: `${ANY_OPERATION_RESULTS.not_signed_in} \`probe_add\` needs a sign-in.` } }, []],
-    ['switched off', { ...device, on: false }, { answer: { result: 'switched_off', description: "The caller's sign-in is switched off. This capture device is switched off." } }, [[line('switched_off')]]],
-    ['its door closed', { ...device, doors: { ...doors, texts: false } }, { answer: { result: 'door_off', description: DOOR_OFF_WORDS } }, [[line('door_off')]]],
+  const cases: [string, Caller, unknown][] = [
+    ['removed', { kind: 'nobody' }, { answer: { result: 'not_signed_in', description: `${ANY_OPERATION_RESULTS.not_signed_in} \`probe_add\` needs a sign-in.` } }],
+    ['switched off', { ...device, on: false }, { answer: { result: 'switched_off', description: "The caller's sign-in is switched off. This capture device is switched off." } }],
+    ['its door closed', { ...device, doors: { ...doors, texts: false } }, { answer: { result: 'door_off', description: DOOR_OFF_WORDS } }],
   ];
-  for (const [name, now, expected, recorded] of cases) {
+  const seen: Write = { sql: 'UPDATE device seen', values: [] };
+  for (const [name, now, expected] of cases) {
     const store = holding(() => true);
-    const answered = await open(store).run(device, 'probe_add', request, [], standingAs(now));
+    const answered = await open(store).run(device, 'probe_add', request, [seen], standingAs(now));
     assert.deepEqual(answered, expected, name);
     assert.equal(JSON.stringify(answered).includes(PROTECTED), false, name);
-    // The one landing before the refusal was the check, which clashed.
-    assert.deepEqual(store.landed.slice(1), recorded, name);
+    // The pending note was in the clashing batch. No fallback batch writes it.
+    assert.deepEqual(store.landed, [[{ sql: CHECK, values: ['texts'] }, seen]], name);
   }
   // On the second pass: the first pass found no kept answer and ran the
   // work, its landing clashed because another call with the same request ID
@@ -627,6 +627,14 @@ test('a kept answer is given again to a device only out of a landing that checks
   const answered = await open(late).run(device, 'probe_add', request, [], leaving);
   assert.equal(answered.answer.result, 'not_signed_in');
   assert.equal(JSON.stringify(answered).includes(PROTECTED), false);
+
+  // The competing request can leave a kept reply and standing can go away
+  // before the waiting call is allowed to make its second pass.
+  const overtaken = holding(() => true, 1);
+  const closed = { ...device, doors: { ...doors, texts: false } };
+  assert.equal((await open(overtaken).run(device, 'probe_add', request, [seen], standingAs(closed))).answer.result, 'door_off');
+  assert.equal(overtaken.asked, 2);
+  assert.equal(overtaken.landed.length, 1);
 });
 
 test('a marked operation whose work hands back nothing to write still gives a device its result only out of a landing that checks its standing, for the door it comes through or for none', async () => {

@@ -317,7 +317,7 @@ test('device request IDs are disjoint from each other and the shared person and 
   assert.equal((await rows('SELECT request_id FROM operations_requests WHERE request_id = ?', key)).length, 1);
 });
 
-test('a denied kept answer runs no work, the refusal is recorded, and restoration reveals only the original receipt', async () => {
+test('a denied kept answer writes no rows, and restoration reveals only the original receipt', async () => {
   const device = await pair();
   const door = await here();
   const fields = input(device.line);
@@ -325,19 +325,24 @@ test('a denied kept answer runs no work, the refusal is recorded, and restoratio
   assert.equal(first.result, 'added');
   const original = await workRows(device, fields);
   await sql('UPDATE sources_lines SET device = ? WHERE id = ?', 'testdevice', device.line);
+  await sql('UPDATE access_devices SET last_seen_at = NULL WHERE id = ?', device.id);
+  const before = door.writesReported.length;
   const refusal = await add(door, device, fields);
   assert.equal(refusal.result, 'unknown_line');
   assert.equal('message' in refusal, false);
   assert.equal(door.workRuns(), 1);
   assert.deepEqual(await workRows(device, fields), original);
-  assert.deepEqual((await textActivity(device.id)).map(({ result }) => result), ['added', 'unknown_line']);
+  assert.deepEqual((await textActivity(device.id)).map(({ result }) => result), ['added']);
+  assert.deepEqual(await rows('SELECT last_seen_at FROM access_devices WHERE id = ?', device.id), [{ last_seen_at: null }]);
+  assert.deepEqual(door.writesReported.slice(before), [[0, 0]]);
   await sql('UPDATE sources_lines SET device = ? WHERE id = ?', device.id, device.line);
   assert.deepEqual(await add(door, device, fields), first);
+  assert.equal(typeof (await rows('SELECT last_seen_at FROM access_devices WHERE id = ?', device.id))[0]?.last_seen_at, 'string');
   await person.call('capture_remove', { device: device.id });
   assert.equal((await add(door, device, fields)).result, 'not_signed_in');
   assert.equal(door.workRuns(), 1);
   assert.deepEqual(await workRows(device, fields), original);
-  assert.equal((await textActivity(device.id)).length, 2);
+  assert.equal((await textActivity(device.id)).length, 1);
 });
 
 test('a held replay and a fresh comparison both lose the answer when the line changes ownership', async () => {
@@ -347,6 +352,7 @@ test('a held replay and a fresh comparison both lose the answer when the line ch
     const first = await add(await here(), device, fields);
     assert.equal(first.result, 'added');
     const before = await workRows(device, fields);
+    await sql('UPDATE access_devices SET last_seen_at = NULL WHERE id = ?', device.id);
     let moved = false;
     const held = await here({
       async beforeLand(writes) {
@@ -362,7 +368,9 @@ test('a held replay and a fresh comparison both lose the answer when the line ch
     assert.equal('message' in result, false);
     assert.equal(held.workRuns(), replay ? 0 : 2);
     assert.deepEqual(await workRows(device, fields), before);
-    assert.deepEqual((await textActivity(device.id)).map(({ result }) => result), ['added', 'unknown_line']);
+    assert.deepEqual((await textActivity(device.id)).map(({ result }) => result), replay ? ['added'] : ['added', 'unknown_line']);
+    const seen = (await rows('SELECT last_seen_at FROM access_devices WHERE id = ?', device.id))[0]?.last_seen_at;
+    assert.equal(replay ? seen : typeof seen, replay ? null : 'string');
     if (!replay) assert.deepEqual(await receipt(device.id, asked), []);
   }
 });
@@ -391,14 +399,18 @@ test('standing holds when add and removal, switch-off, re-pair or door close lan
       assert.equal((await add(door, phone, fields)).result, addFirst ? 'added' : refused, `${name}, add first ${addFirst}`);
       if (addFirst) {
         await change(phone);
+        await sql('UPDATE access_devices SET last_seen_at = NULL WHERE id = ?', phone.id);
+        const before = door.statements.length;
         assert.equal((await add(door, phone, fields)).result, refused, name);
+        assert.equal(door.statements.length, before, name);
+        assert.deepEqual(await rows('SELECT last_seen_at FROM access_devices WHERE id = ?', phone.id), name === 'remove' ? [] : [{ last_seen_at: null }], name);
       }
       const landed = addFirst ? 1 : 0;
       assert.equal((await text(phone.line)).length, landed, name);
       assert.equal((await words(phone.line)).length, landed, name);
       assert.equal((await days(phone.id)).length, landed, name);
       assert.equal((await receipt(phone.id, fields)).length, landed, name);
-      const results = [...(addFirst ? ['added'] : []), ...(refused === 'not_signed_in' ? [] : [refused])];
+      const results = addFirst ? ['added'] : refused === 'not_signed_in' ? [] : [refused];
       assert.deepEqual((await textActivity(phone.id)).map(({ result }) => result), results, name);
     }
   }

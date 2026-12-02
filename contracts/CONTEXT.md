@@ -216,7 +216,7 @@ Each is empty until there has been one. Check-ins, and where a line's freshness 
 
 A work may supply a `finalCheck`, a guard that goes last in its landing, after activity, the kept answer and last-seen bookkeeping. The guard can make the whole landing clash, so any time-sensitive answer it protects is checked at the end of the landing.
 
-A part may also supply a `KeptAnswerCheck` for a marked operation. For a matching device replay the door gives the check the same `Call` as the work. It returns a guard for the decision at landing and, when the answer must be withheld, a refusal. Nothing of the work lands on a withheld replay. The kept answer stays, and refusal activity and last-seen bookkeeping follow the door's usual rules.
+A part may also supply a `KeptAnswerCheck` for a marked operation. For a matching device replay the door gives the check the same `Call` as the work. It returns a guard for the decision at landing and, when the answer must be withheld, a refusal. A withheld replay writes no rows, including activity and last-seen bookkeeping. The kept answer stays.
 
 ### Standing
 
