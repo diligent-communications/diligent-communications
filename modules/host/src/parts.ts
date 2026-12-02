@@ -9,6 +9,7 @@ import type { Connections } from '../../connections/src/connections.ts';
 import { noGoogleYet } from '../../connections/src/google.ts';
 import { draftsWork } from '../../effects/src/drafts.ts';
 import { effectsTables } from '../../effects/src/fence.ts';
+import { preparedWork } from '../../effects/src/prepared.ts';
 import { sendWork } from '../../effects/src/send.ts';
 import { linksTables, linksWork } from '../../links/src/links.ts';
 import { operationsTables } from '../../operations/src/door.ts';
@@ -56,5 +57,6 @@ export function partsWork(
     ...sourcesWork(store, connections),
     ...draftsWork(store, connections),
     ...sendWork(store, connections, seeSentMessageId),
+    ...preparedWork(store, connections),
   };
 }

@@ -134,7 +134,7 @@ export type MailCall =
 // `sent_find` looks in Sent for the Message-ID held in a claim.
 export type DraftCall = { call: 'reply_parent'; id: string }
   | { call: 'drafts' }
-  | { call: 'draft_create'; raw: string; thread: string | null }
+  | { call: 'draft_create'; raw: string; thread: string | null; prepared?: true }
   | { call: 'draft_update'; id: string; raw: string; thread: string | null }
   | { call: 'draft_get'; id: string; format: 'minimal' }
   | { call: 'draft_get'; id: string; format: 'metadata' }
@@ -1106,6 +1106,11 @@ function mailAnswerOf(request: GmailCall, asked: Asked): MailAnswer {
       return request.call === 'list' || request.call === 'history' || request.call === 'threads' || request.call === 'changes' ? { kind: 'too_large_page' } : { kind: 'not_reachable' };
     }
     return (fields === null ? null : goodMailAnswer(request, fields)) ?? { kind: 'not_reachable' };
+  }
+  // A prepared creation can be tried again only on a definite refusal.
+  // Require Gmail's own matching error before using a status for that.
+  if (request.call === 'draft_create' && request.prepared && (asked.over || !isFields(fields?.error) || fields.error.code !== status)) {
+    return { kind: 'not_reachable' };
   }
   // Any other status is read by its status alone, whatever the size of its
   // body: an answer over its limit has no fields, so no reasons.

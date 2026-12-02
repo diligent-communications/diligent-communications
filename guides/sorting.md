@@ -6,6 +6,8 @@ This page adds no rule of the install's. Every rule here is the [sorting contrac
 
 The limit of each text is in that tool input's description. The larger maximum in an input's schema is not the limit.
 
+See [Prepare a reply in Mail](prepared-replies.md) when you have enough information to propose mail for the owner.
+
 Every answer has a result, which is one word, and a description in plain words. This page says what to do on each result.
 
 ## What you are doing
