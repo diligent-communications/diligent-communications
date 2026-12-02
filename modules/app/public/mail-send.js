@@ -280,8 +280,9 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
       if (!live(entry)) return;
       entry.copy = result !== 'sent' && entry.words !== null;
       if (result !== 'sent' && entry.words === null) entry.detail = 'The draft text is unavailable.';
-      if (result !== 'not_sent') void entry.area.cache.remove('draft-context', account, entry.id);
-      updated(entry.area, result === 'sent' || result === 'withdrawn' ? entry.context?.thread ?? null : null);
+      const leftDrafts = result === 'sent' || result === 'withdrawn';
+      if (leftDrafts) void entry.area.cache.remove('draft-context', account, entry.id);
+      updated(entry.area, leftDrafts ? entry.context?.thread ?? null : null);
     } else if (result === 'no_send') {
       const preClaim = entry.raw?.result;
       const gone = entry.gone && !entry.recovering && (!entry.localAttempt || entry.raw !== null);

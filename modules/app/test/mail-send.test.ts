@@ -195,7 +195,9 @@ test('cancel appears after repeats stop, asks once, keeps busy available and cle
     return input.draft ? { result: 'no_send' } : { result: 'listed', claims: [] };
   });
   const control = 'data-mail-send-cancel';
+  const reply = { kind: 'reply', parent: { thread: 'thread-1', message: 'message-1' }, originalSubject: 'Paint sample', version: 'version-1', thread: 'thread-1' };
   await screen.visit();
+  await screen.cache.put('draft-context', screen.account, 'r-1', reply);
   screen.tap();
   assert.equal(screen.spot.find(control), undefined, 'Undo is not cancellation on the server');
   screen.tick();
@@ -230,6 +232,7 @@ test('cancel appears after repeats stop, asks once, keeps busy available and cle
   assert.equal(screen.spot.find('data-mail-send-check'), undefined);
   assert.equal(screen.sender.available(screen.account, 'r-1'), false);
   assert.deepEqual(await screen.cache.entries('send', screen.account), []);
+  assert.deepEqual((await screen.cache.get('draft-context', screen.account, 'r-1'))?.data, reply, 'the original reply context is available after a reload');
   const copy = screen.spot.find('data-mail-send-copy');
   assert.ok(copy, 'the owner can make a new draft after cancellation');
   await copy.click();
