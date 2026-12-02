@@ -33,7 +33,7 @@ const script = pathToFileURL(path.join(publicFolder, 'app.js'));
 let it: BriefInstall;
 let html: string;
 let limit: number;
-let screenScript: { GRID_START_LIMIT: number; FIT_LIMIT: number; waitWords(since: string, now: Date): string; SOURCE_WORDS: Record<string, string>; WAITING_LINE: string; SHEET_WORDS: Record<string, string> };
+let screenScript: { GRID_START_LIMIT: number; FIT_LIMIT: number; DOUBLE_PRESS: number; waitWords(since: string, now: Date): string; SOURCE_WORDS: Record<string, string>; WAITING_LINE: string; SHEET_WORDS: Record<string, string> };
 
 before(async () => {
   it = await startBriefInstall();
@@ -402,7 +402,7 @@ for (const [label, hash, setUp] of [
       // The row is the matter and Done, and the Columns menu cannot hide Done.
       const options = made.at(-1)!;
       assert.deepEqual(options.defaultView.columns.map((column) => column.key), ['matter', 'done'], 'the two-line row, with Done at its right end');
-      assert.deepEqual(options.columns.filter((column) => column.required === true).map((column) => column.key), ['done']);
+      assert.deepEqual(options.columns.filter((column) => column.required === true).map((column) => column.key), ['matter', 'done']);
       const row = rowOf()!;
       const done = row.querySelector('.cell-done button')!;
       assert.deepEqual([done.tag, done.getAttribute('type'), done.getAttribute('aria-label'), done.textContent], ['button', 'button', `Done: ${was.title}`, 'Done'], 'a real button, named');
@@ -452,6 +452,251 @@ for (const [label, hash, setUp] of [
   });
 }
 
+// Done pressed twice on one row, before the row has gone. It is one Done:
+// one change, and a notice whose Undo is never taken away by a later answer
+// that the matter was done already.
+for (const [label, hash, setUp] of [
+  ['the Brief', '#/', async () => {}],
+  ['Waiting', '#/?show=waiting', async (id: string) => void (await it.atCommandLine.call('matter_set_state', { matter: id, to: 'waiting' }))],
+] as const) {
+  test(`two presses on one row's Done, on ${label}, make one change and leave its Undo: pressed in one tick, pressed again with the first answer already back, and when a later answer says the matter was done already`, async () => {
+    const id = it.brief.matters.registration!;
+    await setUp(id);
+    const was = await matterNow(id);
+    const grid = stubGrid(WORKS);
+    await withPage(hash, { wide: false, grid }, async (page) => {
+      const rowOf = (): PageNode | undefined => page.document.querySelectorAll('.stub-row').find((one) => one.querySelector('.row-title')!.textContent === was.title);
+      const sentDone = (): number => page.requests.filter((one) => one.operation === 'matter_set_state' && (one.input as { to: string }).to === 'done').length;
+      const notice = q(page, '[data-notice]');
+      const undo = q(page, '[data-notice-undo]');
+      const offersUndo = (): boolean => !notice.hidden && !undo.hidden && q(page, '[data-notice-text]').textContent === `Done: ${was.title}.`;
+      const putBack = async (): Promise<void> => {
+        await undo.fire('click');
+        await eventually(async () => (await matterNow(id)).state === was.state, 'the matter put back');
+        await page.until(() => rowOf() !== undefined, 'its row back in the grid');
+        await page.idle();
+      };
+      await page.until(() => rowOf() !== undefined, 'the rows drawn in the grid');
+      await page.idle();
+
+      // A press on Done later than a double press would come.
+      const later = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, screenScript.DOUBLE_PRESS + 60));
+      assert.equal(screenScript.DOUBLE_PRESS, 400);
+
+      // Two presses in one tick, and with them a press on the row that moves
+      // up under the thumb when the first row leaves: one change, on the row
+      // pressed first.
+      const first = rowOf()!.querySelector('.cell-done button')!;
+      const otherRow = page.document.querySelectorAll('.stub-row').find((one) => one !== rowOf())!;
+      const otherTitle = otherRow.querySelector('.row-title')!.textContent;
+      await Promise.all([first.fire('click'), first.fire('click'), otherRow.querySelector('.cell-done button')!.fire('click')]);
+      await page.idle();
+      assert.equal(sentDone(), 1, 'two presses in one tick, and one on the next row, send one change');
+      assert.equal((await matterNow(id)).state, 'done');
+      assert.equal(stubTitles(page).includes(otherTitle), true, 'the other row is still there');
+      assert.equal(offersUndo(), true, 'the notice offers Undo');
+      await putBack();
+      assert.equal((await matterNow(id)).state, was.state, 'and Undo works');
+
+      // The second press comes with the first answer already back, later than
+      // a double press, while the Brief is still being loaded again and the
+      // row is still on the screen.
+      await later();
+      const held = page.hold('brief_list');
+      const second = rowOf()!.querySelector('.cell-done button')!;
+      const pressed = second.fire('click');
+      await held.reached;
+      assert.equal((await matterNow(id)).state, 'done', 'the first answer is back');
+      await later();
+      await second.fire('click');
+      held.release();
+      await pressed;
+      await page.idle();
+      assert.equal(sentDone(), 2, 'the second press sent nothing');
+      assert.equal(offersUndo(), true, 'the notice still offers Undo');
+
+      // A later answer for the same matter, that it was done already, from a
+      // control left over from before: the notice keeps its Undo.
+      await later();
+      await second.fire('click');
+      await page.idle();
+      assert.equal(sentDone(), 3, 'the control left over was let through, and answered that the matter was done already');
+      assert.equal(offersUndo(), true, 'the notice that offers Undo is not replaced by one that does not');
+      await putBack();
+      assert.equal((await matterNow(id)).state, was.state, 'and Undo still works');
+      // The matter is open again for the tests after this one, whatever happened here.
+    }).finally(() => it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' }));
+  });
+}
+
+// A stand-in for the grid that also draws the component's Columns menu: a
+// row for each column it was given, marked with the column's key, holding a
+// box to show it and its two small buttons, to move it left and right, as
+// the component's own rows do. `made` keeps the options each grid was made with.
+function menuGrid(): ReturnType<typeof stubGrid> & { options: GridOptions[] } {
+  const options: GridOptions[] = [];
+  const grid = stubGrid({ ...WORKS, seen: (_rows, given) => void (options.at(-1) === given ? undefined : options.push(given)) });
+  const create = grid.component.create;
+  grid.component.create = (document, given) => {
+    const one = create(document, given);
+    return {
+      ...one,
+      mount: () => {
+        const answer = one.mount();
+        const bar = (given.root ?? document).querySelector('[data-grid-toolbar]')!;
+        for (const column of given.columns) {
+          bar.append(menuRow(document, column.key));
+        }
+        return answer;
+      },
+    };
+  };
+  return Object.assign(grid, { options });
+}
+
+function menuRow(document: { createElement(tag: string): PageNode }, key: string): PageNode {
+  const row = document.createElement('div');
+  row.setAttribute('class', 'dg-col-row');
+  row.setAttribute('data-grid-col', key);
+  const show = document.createElement('input');
+  show.setAttribute('type', 'checkbox');
+  row.append(show);
+  for (const way of ['left', 'right']) {
+    const move = document.createElement('button');
+    move.setAttribute('class', 'dg-mini');
+    move.setAttribute('aria-label', `Move ${key} ${way}`);
+    row.append(move);
+  }
+  return row;
+}
+
+test("on a phone a column the person chose that does not fit gives way, on opening the Brief and at once when the columns change: the grid is made again with the kept layout fitted, the line beside the filter names the column, and what is kept is the person's choice, with nothing of Done, of the matter's width or of a wide screen's layout", async () => {
+  {
+    // Kept on this phone: Person shown, 136 px wide. Kept for a wide screen: a layout of its own.
+    const local = recordingStorage();
+    const person = { columns: [{ key: 'matter' }, { key: 'person', width: 136 }], sort: [], group: '', filters: [] };
+    const wide = JSON.stringify({ columns: [{ key: 'matter', width: 300, pin: 'left' }, { key: 'done', width: 90, pin: 'right' }], sort: [{ key: 'wait', dir: 'desc' }], group: 'lane', filters: [] });
+    local.kept.set('diligent-brief-layout-narrow', JSON.stringify(person));
+    local.kept.set('diligent-brief-layout-wide', wide);
+    const grid = menuGrid();
+    type Handed = { columns: { key: string; width?: number; hidden?: boolean }[]; sort: unknown[]; group: string };
+    const handed = (): Handed => grid.options.at(-1)!.savedLayout.load() as Handed;
+    const shownIn = (layout: Handed): [string, number | undefined][] => layout.columns.filter((column) => column.hidden !== true).map((column) => [column.key, column.width]);
+    const keptNow = (): Handed => JSON.parse(local.kept.get('diligent-brief-layout-narrow')!) as Handed;
+    await withPage('#/', { wide: false, grid, window: { localStorage: local.storage } }, async (page) => {
+      const kinds = q(page, '[data-kinds]') as PageNode & { clientWidth?: number };
+      kinds.clientWidth = 341;
+      const line = q(page, '[data-filter-count]');
+      await page.until(() => stubTitles(page).length > 0, 'the rows drawn');
+      await page.idle();
+
+      // On opening, with 341 px of room: the matter and Done fit it, and Person gave way.
+      assert.deepEqual(shownIn(handed()), [['matter', 235], ['done', 104]], 'the row is 339 px, in 341 px of room');
+      assert.deepEqual(handed().columns.find((column) => column.key === 'person'), { key: 'person', width: 136, hidden: true });
+      assert.equal(line.textContent, 'Not shown at this width: Person');
+      assert.deepEqual(keptNow(), person, 'opening wrote nothing: Person is still chosen');
+
+      // A sort made while Person is not shown, as the component hands it: the
+      // same grid, and Person still chosen in what is kept.
+      const made = grid.made.created;
+      await page.document.fire('pointerdown');
+      grid.options.at(-1)!.savedLayout.save({ ...handed(), sort: [{ key: 'matter', dir: 'asc' }] });
+      await page.until(() => keptNow().sort.length === 1, 'the sort kept');
+      await page.idle();
+      assert.equal(grid.made.created, made, 'a sort makes no grid again');
+      assert.deepEqual(keptNow().columns, person.columns);
+
+      // Person set to a phone's width in the Columns menu: now it fits, so the
+      // grid is made again at once, with Done last.
+      await page.document.fire('pointerdown');
+      grid.options.at(-1)!.savedLayout.save({ ...handed(), columns: [{ key: 'matter', width: 235 }, { key: 'person', width: 88 }, { key: 'done', width: 104 }] });
+      await page.until(() => grid.made.created === made + 1 && stubTitles(page).length > 0, 'the grid made again when its columns changed');
+      await page.idle();
+      assert.deepEqual(shownIn(handed()), [['matter', 147], ['person', 88], ['done', 104]], 'the row is 339 px, in 341 px of room');
+      assert.equal(line.textContent, '');
+
+      // Lane ticked as well, which the component shows at once, after Done.
+      // The two do not fit beside the matter: Lane, the last, gives way.
+      await page.document.fire('pointerdown');
+      grid.options.at(-1)!.savedLayout.save({ ...handed(), columns: [{ key: 'matter', width: 147 }, { key: 'person', width: 88 }, { key: 'done', width: 104 }, { key: 'lane' }] });
+      await page.until(() => grid.made.created === made + 2 && stubTitles(page).length > 0, 'the grid made again, with the column that does not fit given way');
+      await page.idle();
+      assert.deepEqual(shownIn(handed()), [['matter', 147], ['person', 88], ['done', 104]]);
+      assert.equal(line.textContent, 'Not shown at this width: Lane');
+      assert.deepEqual(keptNow().columns, [{ key: 'matter' }, { key: 'person', width: 88 }, { key: 'lane' }], 'Lane is still the person\'s choice');
+
+      // Done moved first and made 60 px wide, and the matter 999 px, as the
+      // menu's own controls would have it: the grid is made again with Done
+      // last at its own width, and neither is kept.
+      await page.document.fire('pointerdown');
+      grid.options.at(-1)!.savedLayout.save({ ...handed(), columns: [{ key: 'done', width: 60 }, { key: 'matter', width: 999 }, { key: 'person', width: 88 }, { key: 'lane', hidden: true }] });
+      await page.until(() => grid.made.created === made + 3 && stubTitles(page).length > 0, 'the grid made again with Done last');
+      await page.idle();
+      assert.deepEqual(shownIn(handed()), [['matter', 147], ['person', 88], ['done', 104]]);
+      assert.deepEqual(keptNow().columns, [{ key: 'matter' }, { key: 'person', width: 88 }, { key: 'lane' }]);
+      assert.equal(local.kept.get('diligent-brief-layout-narrow')!.includes('done'), false, 'nothing of Done is kept');
+      assert.equal(keptNow().columns.some((column) => column.key === 'matter' && column.width !== undefined), false, 'no width for the matter is kept');
+
+      // A layout kept before Done was in the row, with Done hidden and widths
+      // in it, and then a view chosen on the phone, which keeps the phone's
+      // own columns: what is kept afterwards has nothing of Done and no width
+      // for the matter, and its main action is hidden as it is when it is read.
+      local.kept.set('diligent-brief-layout-narrow', JSON.stringify({ columns: [{ key: 'matter', width: 242 }, { key: 'next', width: 112 }, { key: 'done', width: 80, hidden: true }], sort: [{ key: 'lane', dir: 'asc' }], group: 'owes', filters: [] }));
+      await page.document.fire('pointerdown');
+      await buttonIn(q(page, '[data-views]'), 'Standard').fire('click');
+      await page.until(() => grid.made.created === made + 4 && stubTitles(page).length > 0, 'Standard chosen, and the grid made again');
+      await page.idle();
+      assert.deepEqual(keptNow(), { columns: [{ key: 'matter' }, { key: 'next', width: 112, hidden: true }], sort: [], group: '', filters: [] });
+      assert.deepEqual(shownIn(handed()), [['matter', 235], ['done', 104]]);
+    });
+    // Nothing done on the phone changed the layout kept for a wide screen.
+    assert.equal(local.kept.get('diligent-brief-layout-wide'), wide);
+    assert.equal(local.writes.some((write) => write.key === 'diligent-brief-layout-wide'), false, 'it was not written at all');
+  }
+});
+
+test("on a phone the Columns menu has no row for Done, so nothing to move, resize or hide it with, and the column before it cannot be moved past it; each time the component draws its controls again, Done's row is taken out again", async () => {
+  let controlsChanged: () => void = () => {};
+  const watcher = class {
+    constructor(heard: () => void) {
+      controlsChanged = heard;
+    }
+    observe(): void {}
+  };
+  const grid = menuGrid();
+  await withPage('#/', { wide: false, grid, window: { MutationObserver: watcher } }, async (page) => {
+    await page.until(() => stubTitles(page).length > 0, 'the rows drawn');
+    await page.idle();
+    const bar = q(page, '[data-grid-toolbar]');
+    const rows = (): PageNode[] => bar.querySelectorAll('[data-grid-col]');
+    const keys = (): string[] => rows().map((row) => row.getAttribute('data-grid-col')!);
+    const moves = (row: PageNode): (boolean | undefined)[] => row.querySelectorAll('.dg-mini').map((button) => (button as PageNode & { disabled?: boolean }).disabled);
+    assert.equal(grid.options.at(-1)!.columns.some((column) => column.key === 'done'), true, 'Done is a column of the grid');
+    assert.equal(keys().includes('done'), false, 'the menu has no row for Done');
+    assert.equal(keys().at(-1), 'source');
+    assert.deepEqual(moves(rows().at(-1)!), [undefined, true], 'the last row cannot be moved right, past Done');
+    assert.deepEqual(moves(rows().at(-2)!), [undefined, undefined], 'the others move as they did');
+    assert.deepEqual(grid.options.at(-1)!.columns.filter((column) => column.required === true).map((column) => column.key), ['matter', 'done'], 'and neither the matter nor Done can be hidden');
+
+    // The component draws its controls again, Done's row among them.
+    bar.append(menuRow(page.document as unknown as { createElement(tag: string): PageNode }, 'done'));
+    assert.equal(keys().includes('done'), true);
+    controlsChanged();
+    assert.equal(keys().includes('done'), false, 'taken out again');
+    assert.deepEqual(moves(rows().at(-1)!), [undefined, true]);
+  });
+  // A wide screen's menu is the component's own, Done's row among them.
+  const wideGrid = menuGrid();
+  await withPage('#/', { wide: true, grid: wideGrid, window: { MutationObserver: watcher } }, async (page) => {
+    await page.until(() => stubTitles(page).length > 0, 'the rows drawn');
+    await page.idle();
+    const rows = q(page, '[data-grid-toolbar]').querySelectorAll('[data-grid-col]');
+    assert.equal(rows.map((row) => row.getAttribute('data-grid-col')).includes('done'), true);
+    assert.equal(rows.every((row) => row.querySelectorAll('.dg-mini').every((button) => (button as PageNode & { disabled?: boolean }).disabled !== true)), true);
+    assert.equal(wideGrid.options.at(-1)!.columns.some((column) => column.required === true), false);
+  });
+});
+
 test("on a phone the grid is fitted to its room: made again, once, for the room read with its rows drawn, when they give the page a scrollbar and when the phone's width changes; never for a room read with no row drawn, and never over and over", async () => {
   // The room the grid has, as a browser gives it: the width inside the box of
   // the kinds, and a ResizeObserver, which tells the page each time that
@@ -476,8 +721,10 @@ test("on a phone the grid is fitted to its room: made again, once, for the room 
     render: (paint) => {
       // A grid just made has no row, and the page no scrollbar: the browser
       // tells of that room, which is not the one the rows will have.
+      // The page, emptied, has gone back to its top.
       if (stubTitles(on!).length === 0) {
         kinds!.clientWidth = inside;
+        (q(on!, 'body') as PageNode & { scrollTop?: number }).scrollTop = 0;
         roomChanged();
       }
       paint();
@@ -534,6 +781,27 @@ test("on a phone the grid is fitted to its room: made again, once, for the room 
     assert.equal(base.made.created, 3, 'once');
     assert.deepEqual(stubTitles(page), ['Renew the trailer registration']);
 
+    // Width after width in one visit, each one settled and each told by the
+    // window: turned, turned back, turned again, shrunk, and more. Every one
+    // gets its fitted grid, because the limit counts only fits with nothing
+    // from outside between them. Each time, where the page was scrolled to is
+    // kept, though making the grid again takes the page back to its top.
+    const body = q(page, 'body') as PageNode & { scrollTop?: number };
+    const widthsOfTheVisit = [341, 326, 341, 326, 311, 356];
+    for (const [nth, next] of widthsOfTheVisit.entries()) {
+      inside = next;
+      kinds.clientWidth = inside - 15;
+      body.scrollTop = 240;
+      await page.windowEvent('resize', {});
+      roomChanged();
+      await page.until(() => base.made.created === 4 + nth && stubTitles(page).length === 1, `the grid made for width ${nth + 1} of ${widthsOfTheVisit.length}`);
+      await page.idle();
+      assert.equal(widths().at(-1), inside - 15 - 104 - 2, `fitted to width ${nth + 1}`);
+      assert.equal(body.scrollTop, 240, 'the page is where it was scrolled to');
+    }
+    const settled = 3 + widthsOfTheVisit.length;
+    assert.equal(base.made.created, settled, 'one grid for each width');
+
     // A browser whose room changed every time the grid was made would have
     // it made for ever. Counted from a draw of the person's own, here the
     // filter cleared, it is made again a few times running, and then left.
@@ -541,14 +809,14 @@ test("on a phone the grid is fitted to its room: made again, once, for the room 
     await filter.fire('input');
     await page.until(() => stubTitles(page).length > 1, 'every row drawn');
     await page.idle();
-    assert.equal(base.made.created, 3);
+    assert.equal(base.made.created, settled);
     assert.equal(screenScript.FIT_LIMIT, 3);
     flips = true;
     kinds.clientWidth = inside - 30;
     roomChanged();
-    await page.until(() => base.made.created === 3 + screenScript.FIT_LIMIT, 'the grid made again up to the limit');
+    await page.until(() => base.made.created === settled + screenScript.FIT_LIMIT, 'the grid made again up to the limit');
     await page.idle();
-    assert.equal(base.made.created, 3 + screenScript.FIT_LIMIT, 'and no more');
+    assert.equal(base.made.created, settled + screenScript.FIT_LIMIT, 'and no more');
     assert.ok(stubTitles(page).length > 1, 'its rows are still drawn');
     flips = false;
   });
@@ -2754,7 +3022,7 @@ test("choosing a saved view copies it into this device's layout and makes the gr
       await buttonIn(q(page, '[data-views]'), 'By stage').fire('click');
       await page.until(() => tabsOf(page)[1] === 'By stage:true' && phoneGrid.made.rendered === 2, 'the view chosen on a phone, and the grid drawn again');
       const phone = JSON.parse(local.kept.get('diligent-brief-layout-narrow')!) as typeof layout;
-      assert.deepEqual(phone.columns.map((column) => column.key), ['matter', 'done'], 'the phone keeps its two-line rows');
+      assert.deepEqual(phone.columns, [{ key: 'matter' }], 'the phone keeps its two-line rows, and nothing of Done or of a width is kept');
       assert.deepEqual([phone.sort, phone.group], [layout.sort, layout.group]);
     });
     // No ID or name of a view is in the browser's storage.
