@@ -1,5 +1,5 @@
 import { ANY_OPERATION_RESULTS, DOOR_OFF, REQUEST_ID_FIELD, checkInput } from '../../../contracts/operation.ts';
-import type { Answer, AnyOperationResult, Operation, Outcome, Standing, Work, Write } from '../../../contracts/operation.ts';
+import type { Answer, AnyOperationResult, KeptAnswerCheck, Operation, Outcome, Standing, Work, Write } from '../../../contracts/operation.ts';
 import { OPEN_DOORS, levelOf, levelReaches, whoOf } from '../../../contracts/who.ts';
 import type { Caller, OpenDoor, Who } from '../../../contracts/who.ts';
 import { activityWrite, activityWrites } from '../../store/src/activity.ts';
@@ -46,8 +46,14 @@ export function refusal(result: AnyOperationResult, about?: string): Answer {
 // `operations` is the list the door serves. The running program gives none,
 // so it serves the operations list and nothing else. A test may give its own,
 // to put an operation of its own beside the list's.
-export function openDoor(options: { store: Store; work: Readonly<Record<string, Work>>; now?: () => Date; operations?: readonly Operation[] }): Door {
-  const { store, work } = options;
+export function openDoor(options: {
+  store: Store;
+  work: Readonly<Record<string, Work>>;
+  now?: () => Date;
+  operations?: readonly Operation[];
+  keptChecks?: Readonly<Record<string, KeptAnswerCheck>>;
+}): Door {
+  const { store, work, keptChecks } = options;
   const now = options.now ?? (() => new Date());
   const operations = new Map((options.operations ?? operationList).map((operation) => [operation.name, operation]));
   for (const name of operations.keys()) {
@@ -58,6 +64,12 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
   for (const name of Object.keys(work)) {
     if (!operations.has(name)) {
       throw new Error(`The work ${name} is not in the operations list.`);
+    }
+  }
+  for (const name of Object.keys(keptChecks ?? {})) {
+    const operation = operations.get(name);
+    if (operation?.device !== true || !operation.request_id) {
+      throw new Error(`The kept-answer check for ${name} needs a listed device operation with a request ID.`);
     }
   }
   // The device mark opens an operation to a device or the person, and to no
@@ -104,15 +116,15 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
   // one does not land, so it lands once, even while the request's calls run
   // at the same time. `after` lands it by itself when no landing of a call
   // has, so no answer, failure or early return of a call can leave it out.
-  type Landing = (writes: readonly Write[]) => Promise<'landed' | 'clash'>;
+  type Landing = (writes: readonly Write[], finalCheck?: Write) => Promise<'landed' | 'clash'>;
   function noting(seen: readonly Write[]): { land: Landing; after(): Promise<void> } {
     let unseen = seen;
-    const land: Landing = async (writes) => {
+    const land: Landing = async (writes, finalCheck) => {
       const taken = unseen;
       unseen = [];
       let landed: 'landed' | 'clash' = 'clash';
       try {
-        landed = await store.land([...writes, ...taken]);
+        landed = await store.land([...writes, ...taken, ...(finalCheck === undefined ? [] : [finalCheck])]);
         return landed;
       } finally {
         if (landed !== 'landed') {
@@ -232,7 +244,10 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
       return refuse(land, operation, who, at, refusal('invalid_input', `For \`${name}\`, ${check.about}.`));
     }
     const requestId = operation.request_id ? String(check.input[REQUEST_ID_FIELD]) : null;
-    const fingerprint = requestId === null ? null : await fingerprintOf(name, who, check.input);
+    // A slash cannot occur in a caller-supplied request ID. The person and
+    // agents keep their existing keys, including those already in the store.
+    const requestKey = requestId !== null && caller.kind === 'device' ? `device:${caller.id}/${requestId}` : requestId;
+    const fingerprint = requestKey === null ? null : await fingerprintOf(name, who, check.input);
     // This run's own name, made here and nowhere kept. The work is handed the
     // same one when it is run again below, and no other call ever has it.
     const run = crypto.randomUUID();
@@ -265,10 +280,10 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
     // A clash means another request landed first. The second pass then finds
     // what that request left, such as its kept answer.
     for (let pass = 0; pass < 2; pass += 1) {
-      if (requestId !== null && fingerprint !== null) {
+      if (requestKey !== null && fingerprint !== null) {
         const kept = await store.rows<{ fingerprint: string; answer: string }>(
           'SELECT fingerprint, answer FROM operations_requests WHERE request_id = ?',
-          requestId,
+          requestKey,
         );
         if (kept[0] !== undefined) {
           if (kept[0].fingerprint !== fingerprint) {
@@ -279,8 +294,15 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
           // after it, as after any call. A device is given it only when its
           // standing holds now, on this pass or the next: the kept answer was
           // right for the device as it was when it was kept.
-          if (reader.kind !== 'device' || (await land(standingNow())) === 'landed') {
+          if (reader.kind !== 'device') {
             return { answer: JSON.parse(kept[0].answer) as Answer };
+          }
+          const checked = await keptChecks?.[name]?.({ caller: reader, input: check.input, now: at, run });
+          const denied = checked?.refusal;
+          const guard = checked === undefined ? [] : [checked.guard];
+          const replayWrites = [...standingNow(), ...guard, ...(denied === undefined ? [] : record(operation, who, at, denied.result))];
+          if ((await land(replayWrites)) === 'landed') {
+            return { answer: denied ?? (JSON.parse(kept[0].answer) as Answer) };
           }
           const turned = await readAgain();
           if (turned !== null) {
@@ -308,21 +330,21 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
       // A result the operation says is not kept leaves its line and no kept
       // answer, as `unavailable` leaves none, so the same request ID sent
       // again runs afresh.
-      if (requestId !== null && fingerprint !== null && !(operation.not_kept ?? []).includes(answer.result)) {
+      if (requestKey !== null && fingerprint !== null && !(operation.not_kept ?? []).includes(answer.result)) {
         const kept: Answer = { ...answer };
         for (const field of operation.shown_once ?? []) {
           delete kept[field];
         }
         writes.push({
           sql: 'INSERT INTO operations_requests (request_id, fingerprint, answer, kept_at) VALUES (?, ?, ?, ?)',
-          values: [requestId, fingerprint, JSON.stringify(kept), at.toISOString()],
+          values: [requestKey, fingerprint, JSON.stringify(kept), at.toISOString()],
         });
       }
       // The check is the landing's first write, so nothing of the work lands
       // without it: not a row of the work, the line of the accepted call or
       // its kept answer. A device's result with nothing to write still goes
       // through a landing, which is then the check alone.
-      if ((await land([...standingNow(), ...writes])) === 'landed') {
+      if ((await land([...standingNow(), ...writes], outcome.finalCheck)) === 'landed') {
         return outcome.session === undefined ? { answer } : { answer, session: outcome.session };
       }
       const turned = await readAgain();

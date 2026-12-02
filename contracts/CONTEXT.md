@@ -117,8 +117,8 @@ The limits here, with how many fields there may be, were chosen while building a
 `source-message.ts`. One mail, text or call that came in, as Diligent keeps it. A text or a call is the same row as a mail: IDs and times only. It has no field for a subject, a sender or a body, whatever its kind.
 
 - `id`, Diligent's own ID for the message. A [link](#link)'s `message` end is this ID.
-- `kind`: `mail`, `text` or `call`. `account`: this install's ID for the mailbox of a mail, or for the [line](#line) of a text or a call, never a mail address or a phone number. `provider_id`: the provider's own ID for the message, and `thread`, its ID for the thread, or empty.
-- `happened_at` and `noticed_at`, both UTC times, and `hints`, at most 50 marks its source gave it: label IDs from the mail client for a mail, and for a text or a call what the capture device said of it. `CAPTURE_HINTS` lists those words: `in` and `out` for which way it went, `sms`, `mms` and `rcs` for how a text travelled, and `missed` and `voicemail` for a call. A text or a call carries no hint but these, so its row has no free place for words. A mail's hints are checked as before. Which of the words go together, and on which kind, is said by the slice that brings a text or a call in.
+- `kind`: `mail`, `text` or `call`. `account`: this install's ID for the mailbox of a mail, or for the [line](#line) of a text or a call, never a mail address or a phone number. `provider_id`: the provider's own ID for the message, or for a text, `sms:` or `mms:` followed by the phone's own ID. `thread` is the provider's ID for the thread or empty.
+- `happened_at` and `noticed_at`, both UTC times, and `hints`, at most 50 marks its source gave it: label IDs from the mail client for a mail, and for a text or a call what the capture device said of it. `CAPTURE_HINTS` lists those words: `in` and `out` for which way it went, `sms`, `mms` and `rcs` for how a text travelled, and `missed` and `voicemail` for a call. A text or a call carries no hint but these, so its row has no free place for words. A mail's hints are checked as before. A text carries exactly two: `in` or `out`, and `sms` or `mms`. The call slice says which hints a call carries.
 - `reachable`: `yes`, `gone` or `not_reachable`.
 - `outcome`: empty while the message waits to be sorted, then `no_action`, `linked` or `held`. `reason` is one line of at most 200 characters: needed for `held`, allowed for `no_action`, empty otherwise.
 - `outcome_by`, `outcome_at` and `run`: who recorded the outcome, when, and in which [sort run](#sort-run). All three are empty exactly while the outcome is.
@@ -144,13 +144,14 @@ The source of a text or a call is the install's own [kept words](#kept-words). T
 `kept-words.ts`. The words of one text, or of one call's transcript, as Diligent keeps them.
 
 - `message`: the ID of the [source message](#source-message) they belong to.
-- `with`, who the text or call was with, and `sender`, who sent it: each one line, as the phone gave it, or empty. `direction`: `in` or `out`.
+- `with`, who the text or call was with, and `sender`, who sent it: each one line, as reported at intake, or empty. `direction`: `in` or `out`.
 - `words`: the text of a text, or the transcript of a call, which is empty for a call that has none. `attachments`: how many pictures or files came with it, as a count. `words_by`: what made a transcript, one line, empty for a text.
-- `remove_after`: the UTC time after which none of it may be returned.
+- `by`: who brought the text or transcript in, `you` or `device:<id>`, as the activity record writes a caller. It does not change.
+- `remove_after`: the UTC time at and after which none of it may be returned.
 
 Once whole, the words are kept in this shape and in no other. A source message, a [line](#line) and an activity line have no field of it, and it has no field for audio or a picture. The parts of a long transcript wait apart until the last one arrives: a staged part is never kept past the earlier of seven days and its call's `remove_after`, and a transcript's staged parts are removed when it is completed or replaced. What an agent writes while sorting is not this shape: the [target map](../map/target.md#what-is-stored-and-for-how-long) says what stays of that.
 
-The shape sets no length for the words: the slice that brings texts in sets one with its inputs. Storing them and answering no read with them after `remove_after` are built by the text slice, removing them by the clean-out slice, and staging a transcript's parts by the call slice.
+`text_add` accepts up to 20,000 UTF-16 units of text after normalizing Windows line endings. It sets `remove_after` to 365 days after the earlier of when the text happened and when it was stored, using the database clock. Any landing that releases a text's words must hold them unexpired. S3a stores words through its test door. S3b builds the first read, the clean-out slice removes the words, and the call slice stages a transcript's parts.
 
 A call's words can arrive after the call was sorted. A call sorted as needing no action before its words arrived goes back to wait when they arrive. A call already linked to a matter stays linked, and the matter shows the new words. Both are built by the call slice.
 
@@ -172,7 +173,7 @@ A call's words can arrive after the call was sorted. A call sorted as needing no
 
 ### Line
 
-`line.ts`. What a text or a call arrives on, as it is shown: `id`, this install's own ID for it, which is the `account` of each of its texts and calls; `label`, the person's name for it, 1 to 60 characters on one line; and `number`, the line's number as the phone reported it, at most 40 characters, or empty when it reported none. The number is shown and never identifies the line. A line's ID is minted by the install, and its form alone does not prove whose line it is: the slice that takes texts in checks a line against the ones the install made. The two limits were chosen while building and are proposals, each one constant in `line.ts`.
+`line.ts`. What a text or a call arrives on, as it is shown: `id`, this install's own ID for it, which is the `account` of each of its texts and calls; `label`, the person's name for it, 1 to 60 characters on one line; and `number`, the line's number as the phone reported it, at most 40 characters, or empty when it reported none. The number is shown and never identifies the line. A line's ID is minted by the install, and its form alone does not prove whose line it is: pairing makes a line for each capture device, and a device can add a text only to its own line. The person can add a text to any existing line. The two limits were chosen while building and are proposals, each one constant in `line.ts`.
 
 ### Line freshness
 
@@ -207,11 +208,15 @@ Each is empty until there has been one. Check-ins, and where a line's freshness 
 - `shown_once`: answer fields left out of the kept answer and of a repeat.
 - `not_kept`: named results of its own that the door keeps no answer of, as it keeps none of `unavailable`. Each says nothing was done and to ask again, so the same request ID later runs afresh. Only an operation that takes a request ID may name any, and each must be one of its results.
 
-`checkInput` accepts an input only when it is exactly what the operation takes. A refusal names the field and the rule and never repeats the value. A text that is not a secret is refused when it starts or ends with a space or holds a control character. A many-lined text may also hold line breaks. Only a many-lined field marked `keep_space: true` can hold tabs and keep its starting and ending spaces or line breaks. In a many-lined text each Windows line ending becomes a plain line break, and its length is counted after that. The input `checkInput` accepts is the one the operation's work is given.
+`checkInput` accepts an input only when it is exactly what the operation takes. A refusal names a recognized field and the rule and never repeats the value. An unknown field's name is not returned. A text that is not a secret is refused when it starts or ends with a space or holds a control character. A many-lined text may also hold line breaks. Only a many-lined field marked `keep_space: true` can hold tabs and keep its starting and ending spaces or line breaks. In a many-lined text each Windows line ending becomes a plain line break, and its length is counted after that. The input `checkInput` accepts is the one the operation's work is given.
 
 ### Work
 
 `operation.ts`. The door gives a work the `caller`, the checked `input`, the time as `now`, and `run`, a name for this one run of the operation: the door gives the same name when it runs the work again after a clash, and to no other call. A work called with no `run` is a run of its own. What a part's work hands the door for one call: the `answer`; `on`, what was changed; `writes`, the database changes that must land together; `as`, who the call is recorded under when the call itself proved the person, proved a capture device by its pairing code, or the install acted by itself; and `session`, a session to begin or end on the calling device, which travels beside the answer and is never in it.
+
+A work may supply a `finalCheck`, a guard that goes last in its landing, after activity, the kept answer and last-seen bookkeeping. The guard can make the whole landing clash, so any time-sensitive answer it protects is checked at the end of the landing.
+
+A part may also supply a `KeptAnswerCheck` for a marked operation. For a matching device replay the door gives the check the same `Call` as the work. It returns a guard for the decision at landing and, when the answer must be withheld, a refusal. Nothing of the work lands on a withheld replay. The kept answer stays, and refusal activity and last-seen bookkeeping follow the door's usual rules.
 
 ### Standing
 

@@ -184,7 +184,7 @@ function isInputField(value: unknown): value is InputField {
 export type InputCheck = { ok: true; input: Record<string, unknown> } | { ok: false; about: string };
 
 // Checks an input against what the operation takes. A refusal names the field
-// and the rule, never the value, because the value may be a secret. An
+// and the rule for a recognized field. Unknown names and values may be secret. An
 // accepted input comes back with each Windows line ending in a many-lined text
 // written as a plain line break, which is what its limit counts.
 export function checkInput(operation: Operation, input: unknown): InputCheck {
@@ -197,7 +197,7 @@ export function checkInput(operation: Operation, input: unknown): InputCheck {
   }
   for (const name of Object.keys(input)) {
     if (!Object.hasOwn(fields, name)) {
-      return { ok: false, about: `\`${name}\` is not an input of \`${operation.name}\`` };
+      return { ok: false, about: 'the input contains a field this operation does not take' };
     }
   }
   const checked: Record<string, unknown> = { ...input };
@@ -268,6 +268,8 @@ export type Outcome = {
   // What the change was made on, such as `agent:4f2a`.
   on?: string;
   writes?: readonly Write[];
+  // A guard checked after every other statement of the landing.
+  finalCheck?: Write;
   // Who this call is recorded under, when it is not the caller as identified:
   // `you` when the call itself proved the person, `device:<id>` when it
   // proved a capture device by its pairing code, `diligent` when the install
@@ -302,3 +304,8 @@ export type Call = { caller: Caller; input: Record<string, unknown>; now: Date; 
 
 // The work behind one operation. It belongs to the part that owns the operation.
 export type Work = (call: Call) => Promise<Outcome>;
+
+// The owning part's check before a matching device replay can be answered.
+// The guard holds the decision in the landing. A refusal withholds the kept
+// answer and runs no work, with only the door's usual refusal bookkeeping.
+export type KeptAnswerCheck = (call: Call) => Promise<{ guard: Write; refusal?: Answer }>;

@@ -200,7 +200,7 @@ test('the person pairs, lists, changes and removes a capture device from the scr
   assert.equal(PAIRING_MINUTES, 10);
   assert.equal(new Date(String(first.expires_at)).getTime() - new Date(device.made_at).getTime(), 10 * 60_000);
   assert.match(String(first.code), /^dlp_[A-Za-z0-9_-]{43}$/);
-  assert.deepEqual(Object.keys(first).sort(), ['code', 'description', 'device', 'expires_at', 'result']);
+  assert.deepEqual(Object.keys(first).sort(), ['code', 'description', 'device', 'expires_at', 'line', 'result']);
   // A repeat gives the same answer without the code, and makes no second device.
   const { code: _code, ...rest } = first;
   assert.deepEqual(await asPerson('capture_pair_start', request), rest);
@@ -341,13 +341,14 @@ test('a caller with no sign-in may call capture_pair_finish: the door lets it th
   // call, whose own refusals are the results any operation can return.
   const here = await openHere();
   let ran = 0;
+  const assembled = partsWork(here.store, here.access, noReaderYet);
   const watched = openDoor({
     store: here.store,
     work: {
-      ...partsWork(here.store, here.access, noReaderYet),
+      ...assembled,
       capture_pair_finish: async (call) => {
         ran += 1;
-        return here.access.work.capture_pair_finish!(call);
+        return assembled.capture_pair_finish!(call);
       },
     },
   });
@@ -365,7 +366,7 @@ test('a good code pairs its device once: the token is in that answer only, and i
   const { device, code } = await start();
   const before = await lineCount();
   const answer = await asNobody('capture_pair_finish', { code });
-  assert.deepEqual(Object.keys(answer).sort(), ['description', 'device', 'result', 'token']);
+  assert.deepEqual(Object.keys(answer).sort(), ['description', 'device', 'line', 'result', 'token']);
   assert.deepEqual([answer.result, answer.device], ['paired', device.id]);
   assert.match(String(answer.token), /^dld_[A-Za-z0-9_-]{43}$/);
   const token = String(answer.token);
@@ -495,7 +496,7 @@ test('the person starts pairing again for a device there is: it gives a new code
   const request = { request_id: madeUp('request'), device: device.id };
   const again = await asPerson('capture_pair_start', request);
   assert.equal(again.result, 'pair_this');
-  assert.deepEqual(Object.keys(again).sort(), ['code', 'description', 'device', 'expires_at', 'result']);
+  assert.deepEqual(Object.keys(again).sort(), ['code', 'description', 'device', 'expires_at', 'line', 'result']);
   // The same device, as it is: no new one was made.
   assert.deepEqual(again.device, seen);
   assert.match(String(again.code), /^dlp_[A-Za-z0-9_-]{43}$/);
@@ -1017,7 +1018,7 @@ test('a device may call the operations that are marked for it, each through the 
   // The refusal for the door was a refused change, with its line, and no
   // answer of it was kept: the very same request, sent again now the door is
   // on, runs and adds.
-  assert.deepEqual(await rows(`SELECT 1 FROM operations_requests WHERE request_id = '${shut.request_id}'`), []);
+  assert.deepEqual(await rows(`SELECT 1 FROM operations_requests WHERE request_id = 'device:${device.id}/${shut.request_id}'`), []);
   assert.equal((await here.call(token, 'probe_add', shut)).result, 'added');
   assert.equal(await probeRows(device.id), 2);
   assert.equal((await here.call(token, 'probe_ask')).result, 'told');
@@ -1128,7 +1129,7 @@ test("a marked write that was let in lands nothing once its device is removed, s
     assert.equal(await probeRows(device.id), landed, one.name);
     assert.equal(probeRuns, ran + 1, one.name);
     assert.deepEqual(await added(after), landed === 1 ? [[`device:${device.id}`, 'probe_add', 'probe:1', 'added']] : refusalLine(device, expected), one.name);
-    const kept = await rows<{ answer: string }>(`SELECT answer FROM operations_requests WHERE request_id = '${request.request_id}'`);
+    const kept = await rows<{ answer: string }>(`SELECT answer FROM operations_requests WHERE request_id = 'device:${device.id}/${request.request_id}'`);
     assert.deepEqual(kept.map((row) => (JSON.parse(row.answer) as Answer).result), landed === 1 ? ['added'] : [], one.name);
     if (landed === 0) {
       assert.equal(JSON.stringify(answer).includes(PROTECTED), false, one.name);
@@ -1179,7 +1180,7 @@ test('a kept answer is not given again to a device whose standing has gone: a re
     // answer is still the one that was kept.
     assert.equal(await probeRows(device.id), 1, one.name);
     assert.equal(probeRuns, ran, one.name);
-    const kept = await rows<{ answer: string }>(`SELECT answer FROM operations_requests WHERE request_id = '${request.request_id}'`);
+    const kept = await rows<{ answer: string }>(`SELECT answer FROM operations_requests WHERE request_id = 'device:${device.id}/${request.request_id}'`);
     assert.deepEqual(kept.map((row) => JSON.parse(row.answer) as Answer), [first], one.name);
     // The same request once more, not held, is answered the same.
     assert.equal((await plain.call(token, 'probe_add', request)).result, expected, one.name);

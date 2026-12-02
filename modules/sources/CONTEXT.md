@@ -1,8 +1,8 @@
 ---
 build_step: 1
 status: draft
-consumes: ["../store/CONTEXT.md", "../connections/CONTEXT.md", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "The mail of one account in a list of conversations", "`mail_change`"]
+consumes: ["../store/CONTEXT.md", "../connections/CONTEXT.md", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#line", "../../contracts/CONTEXT.md#kept-words", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
+produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "The mail of one account in a list of conversations", "`mail_change`", "Capture lines, `line_list` and `line_set`", "Kept text words and per-device daily text counts"]
 ---
 # sources — What exists at each source
 
@@ -10,11 +10,42 @@ One job: say what exists at each source.
 
 ## What it owns
 
-The list of source messages, and each account's mail check.
+The list of source messages, each account's mail check, capture lines, kept text words and daily capture counts.
 
 ## What it never does
 
-It never holds a Google sign-in, and it never decides an outcome. Its table has no place for a message's words: step 1 of the process says how.
+It never holds a Google sign-in, and it never decides an outcome. Its source message table has no place for words. The words of a text are in their own table with a one-year return deadline.
+
+## Texts and calls slice S3a: a text comes in
+
+### Inputs
+
+- Working: `src/lines.ts`, `src/text-add.ts`
+- Reference: [Line](../../contracts/CONTEXT.md#line)
+- Reference: [Kept words](../../contracts/CONTEXT.md#kept-words)
+
+### Process
+
+Sources supplies access with the insert, lookup and landing guard for a device's line. Pairing starts with the device name as the label and no reported number. The stored device binding is unique and fixed, even after device removal. Pairing again keeps the line. The public `line_list` (Read) returns only each line's ID, label and number. The public `line_set` (You) changes a line's label, takes a request ID and answers `changed` with the line or `unknown_line`. A device may call neither.
+
+`text_add` has work and an operation definition for the test door. A running install's HTTP address, CLI catalog and agent tools do not serve it. S3a has no read of kept text words, including through sorting or Source.
+
+1. The door checks standing and input. The work checks field form and then checks the line exists and is the device's own, or exists for the person. The age check follows, then the check for a date more than five minutes ahead, the repeat check, and the daily limits. A feeder starts with `texts` off and would follow the same rules if that door were enabled and `text_add` were served.
+2. A text's identity is its line, `sms` or `mms`, and the phone's ID, compared bytewise. For a fresh request against that identity, `already_have` means the unexpired stored fields match, thread included. A difference, unavailable words, or a device comparing against another intake origin yields `id_in_use`. Both results leave the existing text and quota alone. A matching request ID is a replay of the receipt, with the device's line and standing held at the landing that gives it. If withheld, nothing of the work lands and its kept answer stays. Refusal activity and last-seen bookkeeping follow the door's usual rules.
+3. An add lands the waiting source message, kept words, any device count, activity and kept answer together. The source insert is plain so a racing duplicate rolls back. The words row names its message with a unique foreign key. It is the only row with `with`, `sender` and `words`. Its immutable `by` is `device:<id>` for a device add, and `you` for a person's add even on a device's line. Person adds do not use the device's quota. When served, a command-line add is for made-up words because shell history can keep its arguments.
+4. The add's one database clock reading is the inserted message's `noticed_at`. It controls the 365-day age check, five-minute allowance, UTC day and expiry, all with UTC times in millisecond form. The original event time is preserved even when it is ahead. A decision read before a landing must still hold. A repeat that compares words holds their expiry in its landing's final statement. A fresh refusal for unknown line, a date ahead, or a daily limit is not kept, so the same request can be retried.
+5. The proposed daily limits for each device are 1,000 texts and 3,000,000 stored UTF-8 bytes of `with`, `sender` and normalized `words` per UTC day. An accepted empty text with an attachment counts as one. The count and update use the same day. When both limits would be passed, `texts` is named first. The transport still limits the entire body to 65,536 bytes.
+
+If the host reports `unavailable`, the add may already have landed. Retry with the same request ID and checked input to recover the receipt or run afresh. No clean-out runs in this slice. Live phone capture has the refusal-write and deployed capacity gates in [issue #129](https://github.com/diligent-communications/diligent-communications/issues/129).
+
+### Outputs
+
+- Capture lines, `line_list` and `line_set`
+- Kept text words and per-device daily text counts
+
+### Check
+
+`test/text-add.test.ts` covers the test door and running catalog, pairing and upgrade, device and line standing, request scope, comparison, UTC cutoffs and daily limits, transaction rollback, body size and a marker search after each test.
 
 ## Slice 3: what sorting reads (complete)
 

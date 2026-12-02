@@ -134,6 +134,8 @@ test('every operation is offered as a tool on the agent connection, in either fo
     'field_list',
     'held_list',
     'held_release',
+    'line_list',
+    'line_set',
     'link_accept_person',
     'link_move_message',
     'link_remove_person',

@@ -101,6 +101,8 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'sorting.sort_start',
     'sorting.sort_status',
     'sorting.sort_stop',
+    'sources.line_list',
+    'sources.line_set',
     'sources.mail_change',
     'sources.mail_changes',
     'sources.mail_check',
@@ -174,6 +176,8 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // Each entry of its answer has its own result: see the sources contract.
     // No request ID: each account's check lands by itself, so no answer is kept.
     mail_check: ['you', false, 'checked unknown_account'],
+    line_list: ['read', false, 'listed'],
+    line_set: ['you', true, 'changed unknown_line'],
     // A read that may mark a message gone: no request ID and no kept answer.
     source_open: ['you', false, 'gone not_reachable open_this unknown_message'],
     // The Mail tab's reads: no request ID, no kept answer, no line. The two
