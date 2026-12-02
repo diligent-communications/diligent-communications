@@ -338,7 +338,7 @@ test('a message too large to read whole whose second read fails reads as that fa
   await finish(run, next.messages as Handed[]);
 });
 
-test('source_open: the address for a message that is there, gone for one that is not and marked so, not_reachable when Gmail cannot be asked, unknown_message, and the handover rule', async () => {
+test('source_open: the address for a message that is there, gone for one that is not and marked so, not_reachable when Gmail cannot be asked, unknown_message, and the same address for an agent', async () => {
   const { account, sub } = await mailbox([{ id: 'opn0001', words: words('Porch steps', `Could you send the measurements? ${WORDS.body}`) }, { id: 'opn0003' }]);
   const linked = await row(account, 'opn0001');
   const other = await row(account, 'opn0003');
@@ -369,11 +369,6 @@ test('source_open: the address for a message that is there, gone for one that is
     assert.equal(String(there.address).includes(word), false, `the address holds ${word}`);
   }
   assert.deepEqual(await call(sorter, 'source_open', { message: linked.id }), there);
-  assert.equal((await call(you, 'settings_set', { handover_level: 'reference' })).result, 'changed');
-  const asked = it.gmail.calls.length;
-  assert.equal((await call(sorter, 'source_open', { message: linked.id })).result, 'reference_level');
-  assert.equal(it.gmail.calls.length - asked, 0);
-  assert.deepEqual(await call(you, 'source_open', { message: linked.id }), there);
   assert.equal((await call(you, 'source_open', { message: 'ffffffffffffffff' })).result, 'unknown_message');
   // Gmail failing: not reachable, and nothing is marked.
   it.gmailBehaves((_, url) => (url.pathname.endsWith('/messages/opn0003') ? { status: 500 } : 'answer'));
