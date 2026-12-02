@@ -307,6 +307,23 @@ test('cancel wins a lapsed hold and the released holder cannot turn it into a cl
   assert.equal(sends(from, slow), 0, 'no send reached Gmail after cancellation');
 });
 
+test('cancel loses to a live hold acquired after its read and before its landing', async (t) => {
+  const one = await drafted({}, slow);
+  const from = slow.gmail.calls.length;
+  const fence = gateLanding(t, slow, (writes) => writes.some(isCancellation));
+  const cancelling = fence.run(you, 'send_cancel', one.where);
+  await reached(fence.arrived, cancelling, 'cancellation landing');
+  const gate = holdAtGmail(t, (request) => isDraftRead(request, 'metadata'), slow);
+  const sending = slow.run(you, 'mail_send', one.send);
+  await reached(gate.arrived, sending, 'draft read inside the new hold');
+  fence.release();
+  assert.equal((await cancelling).result, 'draft_busy', 'cancel cannot take the new live hold');
+  assert.deepEqual(await states(one), ['held']);
+  gate.release();
+  assert.equal((await sending).result, 'sent');
+  assert.equal(sends(from, slow), 1);
+});
+
 test('cancel loses to a claim written after its read and before its landing', async (t) => {
   const one = await drafted({}, slow);
   const from = slow.gmail.calls.length;
