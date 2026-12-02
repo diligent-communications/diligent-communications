@@ -27,13 +27,13 @@ export function draftAddresses(value: string): string[] | null {
 }
 
 type Parent = { message_id: string; references: string; subject: string };
-type Reply = { message: string; references: string[]; subject: string };
+type Reply = { message?: string; references?: string[] };
+const unfold = (value: string) => value.replace(/\r\n[ \t]+/g, ' ').replaceAll('\t', ' ');
 
 // Unfold only RFC folding, then validate the complete parent values. A bare
 // line break, a missing Message-ID or a malformed References field cannot be
 // used to ask Gmail to join a conversation.
-export function replyHeaders(parent: Parent): Reply | null {
-  const unfold = (value: string) => value.replace(/\r\n[ \t]+/g, ' ').replaceAll('\t', ' ');
+export function replyHeaders(parent: Parent): (Reply & { subject: string }) | null {
   const message = unfold(parent.message_id).trim();
   const prior = unfold(parent.references);
   const subject = unfold(parent.subject);
@@ -44,8 +44,21 @@ export function replyHeaders(parent: Parent): Reply | null {
   return { message, references: [...ids, message], subject: /^re:/i.test(subject) ? subject : `Re: ${subject}` };
 }
 
+// A replacement already has its parent IDs. Keep each header's own list,
+// including an absent header, without appending anything to References.
+export function savedReplyHeaders(inReplyTo: string, references: string): Reply | null {
+  const parent = unfold(inReplyTo);
+  const prior = unfold(references);
+  const ids = (value: string) => value.trim() === '' ? [] : value.trim().split(/ +/);
+  const parents = ids(parent);
+  const earlier = ids(prior);
+  if (!isHeaderText(parent) || !isHeaderText(prior) || parent.length > 8192 || prior.length > 9173 ||
+    [...parents, ...earlier].some((id) => id.length > 980 || !MESSAGE_ID.test(id))) return null;
+  return { message: parents.length === 0 ? undefined : parents.join(' '), references: earlier.length === 0 ? undefined : earlier };
+}
+
 export async function draftRaw(mail: { from: string; to: readonly string[]; cc: readonly string[]; subject: string; text: string; reply: Reply | null }, now: Date): Promise<string | null> {
-  const replyValues = mail.reply === null ? [] : [mail.reply.message, ...mail.reply.references];
+  const replyValues = [mail.reply?.message ?? '', ...(mail.reply?.references ?? [])];
   if (![mail.from, mail.subject, ...mail.to, ...mail.cc, ...replyValues].every(isHeaderText)) return null;
   const uuid = crypto.randomUUID();
   const text = mail.text.replaceAll('\n', '\r\n');

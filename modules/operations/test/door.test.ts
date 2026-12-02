@@ -485,8 +485,9 @@ test("outside the door, a landing is made in five places: access counts a passwo
   // same counting store first, then its own: the claim, letting a claim go
   // (twice), and the landing of one account's check. In effects, the fence:
   // taking a hold, saying it is still one's own, and letting it go. Then the
-  // send: a close as sent, a close as not sent or withdrawn, the claim, and
-  // the mark that Gmail confirmed a withdrawal's delete.
+  // send: a close as sent, a close as not sent or withdrawn, the claim, the
+  // mark that a withdrawal has started, and the mark that Gmail confirmed
+  // a withdrawal's delete.
   assert.deepEqual(found, [
     'access/src/access.ts: landOne',
     'connections/src/connections.ts: landOne',
@@ -495,6 +496,7 @@ test("outside the door, a landing is made in five places: access counts a passwo
     'effects/src/fence.ts: landOne',
     'effects/src/fence.ts: landOne',
     'effects/src/fence.ts: landOne',
+    'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',

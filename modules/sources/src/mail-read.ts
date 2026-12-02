@@ -262,6 +262,7 @@ function inOrder(messages: readonly ThreadMessage[]): ThreadMessage[] {
 
 export type MailRow = {
   thread: string;
+  draft?: string;
   history_id: string | null;
   from: string[];
   subject: string;
@@ -481,9 +482,18 @@ export function mailReadWork(store: Store, connections: Connections): Readonly<R
       if (listed.kind !== 'threads') {
         return failedBy(listed, id);
       }
+      const inDrafts = input.place === 'drafts';
+      const drafts = new Map<string, string>();
+      if (inDrafts && listed.threads.length > 0) {
+        const lookup = await open.mailbox.ask({ call: 'drafts' });
+        if (lookup.kind === 'drafts') {
+          for (const draft of lookup.drafts) drafts.set(`${draft.thread}:${draft.version}`, draft.id);
+        }
+      }
       // A conversation is read again only when its change number moved, or
-      // Gmail gave none to compare.
-      const same = listed.threads.filter((thread) => thread.history_id !== null && known.get(thread.id) === thread.history_id);
+      // Gmail gave none to compare. Drafts rereads its rows to join the live
+      // draft message IDs and clear any draft ID handed out by an earlier page.
+      const same = inDrafts ? [] : listed.threads.filter((thread) => thread.history_id !== null && known.get(thread.id) === thread.history_id);
       const need = listed.threads.filter((thread) => !same.includes(thread));
       const answers = await askEach(open.mailbox, need.map((thread): MailCall => ({ call: 'thread', id: thread.id })));
       const rows: MailRow[] = [];
@@ -493,7 +503,13 @@ export function mailReadWork(store: Store, connections: Connections): Readonly<R
       need.forEach((thread, index) => {
         const answer = answers[index]!;
         if (answer.kind === 'thread') {
-          rows.push(rowOf(thread, answer));
+          const row = rowOf(thread, answer);
+          if (inDrafts) {
+            const latest = inOrder(answer.messages).findLast((message) => message.labels.includes('DRAFT'));
+            const draft = latest === undefined ? undefined : drafts.get(`${thread.id}:${latest.id}`);
+            if (draft !== undefined) row.draft = draft;
+          }
+          rows.push(row);
         } else if (answer.kind === 'gone') {
           // Gone between the page and its reading: it is left off the page.
           gone.add(thread.id);
@@ -565,7 +581,8 @@ export function mailReadWork(store: Store, connections: Connections): Readonly<R
         subject: messages.find((message) => message.subject !== '')?.subject ?? '',
         messages: messages.map((message) => {
           const answer = read.get(message.id);
-          const seen = { id: message.id, from: message.from, to: message.to, cc: message.cc, subject: message.subject, date: message.date, at: iso(message.happened_at), labels: message.labels, snippet: message.snippet };
+          const { reply_to } = message;
+          const seen = { id: message.id, from: message.from, ...(reply_to === undefined ? {} : { reply_to }), to: message.to, cc: message.cc, subject: message.subject, date: message.date, at: iso(message.happened_at), labels: message.labels, snippet: message.snippet };
           if (answer === undefined) {
             return { ...seen, read: 'not_asked' };
           }

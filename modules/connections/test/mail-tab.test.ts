@@ -38,7 +38,7 @@ test("each of the Mail tab's requests is on the mailbox's own address, asks only
   assert.deepEqual([estimate.searchParams.get('maxResults'), estimate.searchParams.get('fields'), estimate.searchParams.get('includeSpamTrash')], ['1', 'resultSizeEstimate', 'false']);
   const thread = gmailAddress({ call: 'thread', id: '18f2a' })!;
   assert.equal(thread.pathname, '/gmail/v1/users/me/threads/18f2a');
-  assert.deepEqual([thread.searchParams.get('format'), thread.searchParams.getAll('metadataHeaders'), thread.searchParams.get('fields')], ['metadata', ['From', 'To', 'Cc', 'Subject', 'Date'], 'id,historyId,messages(id,labelIds,internalDate,snippet,payload/headers)']);
+  assert.deepEqual([thread.searchParams.get('format'), thread.searchParams.getAll('metadataHeaders'), thread.searchParams.get('fields')], ['metadata', ['From', 'Reply-To', 'To', 'Cc', 'Subject', 'Date'], 'id,historyId,messages(id,labelIds,internalDate,snippet,payload/headers)']);
   const body = gmailAddress({ call: 'body', id: '18f2b' })!;
   assert.deepEqual([body.pathname, body.searchParams.get('format'), body.searchParams.get('fields')], ['/gmail/v1/users/me/messages/18f2b', 'full', 'id,labelIds,internalDate,payload']);
   assert.equal(gmailAddress({ call: 'labels' })!.searchParams.get('fields'), 'labels(id,name,type,labelListVisibility)');

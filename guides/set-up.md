@@ -87,6 +87,16 @@ A lane is a tag on each matter, such as Work or Home. In the walk's step "Your l
 
 Ask your agent to sort, or set a schedule for it in your agent's own tool. Diligent never starts or wakes an agent. The top of the Brief says how fresh the sorting is, how many messages wait to be sorted, and how many are held, and the walk's "What is set up" says the same in one line.
 
+## Write mail
+
+In Mail, choose Compose or open a conversation and choose Reply, Reply all or Forward. Use commas between addresses in To and Cc. The editor saves a draft after three quiet seconds and on Close. The editor's bar says when Gmail saved it or what got in the way.
+
+Open Drafts to keep writing. A draft made outside Diligent opens to read and can be copied into a Diligent draft. If Gmail's draft ID is unavailable, the row opens the conversation for reading. Discard asks before deleting an unsent draft for good.
+
+On a wide screen, drag the composer by its title bar, resize it from its edge, or open it full size in Mail. The title bar and bottom-right resize handle also take the arrow keys. Hold Shift for larger steps.
+
+After Gmail saves the draft, Send starts a ten-second wait with Undo. Undo follows you to other screens and restores the saved draft in Mail. Closing the tab during the wait leaves the draft in Drafts. If Diligent cannot tell whether the mail went, Check reads what Gmail knows. An open claim shows the draft's subject and recipients when this device has them. Withdraw can permanently delete that unsent draft after you confirm. When Gmail takes the mail, the notice says so.
+
 ## Read the trial tallies
 
 In the Cloudflare dashboard, open the trial Worker and choose **Observability → Events**. Select the trial's time range and filter the custom field `event` to **trial_tallies**. Read or export `trigger`, `kind` and the `gmail` rows. Sum each row's count by call, transport, status and outcome. Compare the direct and bundle-envelope Gmail totals to the Gmail host totals in **Metrics**. Read inner parts and the OAuth calls separately. Check for nonzero `overflow` and missing invocations before treating the counts as complete.

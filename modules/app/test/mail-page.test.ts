@@ -949,3 +949,282 @@ test('mail is kept on this device only: nothing the screen sends back to the ins
     assert.ok(page.requests.some((one) => one.operation === 'thread_get'), 'the conversation was read');
   });
 });
+
+test('compose keeps typing on the device, retries a busy save, closes with an update and confirms permanent discard', async () => {
+  await withMail(mailHash({ place: 'primary' }), { wide: true }, async ({ page, idb }) => {
+    await page.until(() => status(page).startsWith('Up to date'), 'Mail is ready');
+    await q(page, '[data-mail-write-compose]').fire('click');
+    await page.until(() => page.document.querySelector('[data-mail-write-dock] textarea') !== null, 'the docked compose panel');
+    const edit = async (name: string, value: string) => {
+      const field = q(page, `[data-mail-write-editor] [name="${name}"]`);
+      field.value = value;
+      await field.fire('input');
+    };
+    page.rewrite('draft_save', () => ({ result: 'draft_busy' }), { unsent: true });
+    await edit('to', 'robin@example.test');
+    await edit('subject', 'A blue hinge');
+    await edit('text', '<strong>This is literal text.</strong>');
+    await page.until(() => /This is literal text/.test(JSON.stringify(kept(idb, 'draft'))), 'locally kept typing');
+    assert.equal(page.requests.some((one) => one.operation === 'draft_save'), false, 'three seconds of typing quiet first');
+    const send = q(page, '.mail-write-wide-send') as PageNode & { disabled: boolean };
+    assert.equal(send.disabled, true);
+    await page.until(() => q(page, '[data-mail-write-status]').textContent === 'Saved', 'the retried save');
+    const saves = page.requests.filter((one) => one.operation === 'draft_save');
+    assert.equal(saves.length, 2);
+    assert.deepEqual(saves[1]?.input, saves[0]?.input);
+    assert.equal(send.disabled, false);
+    await send.fire('click');
+    assert.match(q(page, '[data-mail-send-wait]').textContent, /Sending…/);
+    await q(page, '[data-mail-send-undo]').fire('click');
+    assert.equal(q(page, '[data-mail-write-editor] [name="subject"]').value, 'A blue hinge');
+    await edit('text', 'Updated at close.');
+    await q(page, '[data-mail-write-editor] [aria-label="Close"]').fire('click');
+    await page.until(() => page.document.querySelector('[data-mail-write-editor]') === null, 'close saves and dismisses');
+    const rowIn = (place: 'drafts' | 'all') => page.document.querySelectorAll('.mail-row-link').find((link) =>
+      link.textContent.includes('A blue hinge') && link.getAttribute('href')?.endsWith(`&place=${place}`));
+    page.go(mailHash({ place: 'drafts' }));
+    await page.until(() => rowIn('drafts') !== undefined, 'the Drafts row');
+    page.go(mailHash({ place: 'all' }));
+    await page.until(() => rowIn('all') !== undefined && status(page).startsWith('Up to date'), 'the shared conversation row from All Mail');
+    page.go(mailHash({ place: 'drafts' }));
+    await page.until(() => rowIn('drafts') !== undefined, 'the cached Drafts row');
+    const row = rowIn('drafts')!;
+    assert.doesNotMatch(row.getAttribute('aria-label') ?? '', /read only/);
+    await row.fire('click');
+    await page.until(() => page.document.querySelector('[data-mail-write-editor] textarea') !== null, 'the draft reopened');
+    assert.equal(q(page, '[data-mail-write-editor] textarea').value, 'Updated at close.');
+    await q(page, '[data-mail-write-discard]').fire('click');
+    assert.match(q(page, 'dialog[open]').textContent, /delete this unsent draft for good/);
+    assert.equal(page.requests.some((one) => one.operation === 'draft_discard'), false);
+    await q(page, '[data-mail-write-confirm-discard]').fire('click');
+    await page.until(() => page.document.querySelector('[data-mail-write-editor]') === null && !subjects(page).includes('A blue hinge'), 'confirmation discards the draft');
+    assert.equal(page.requests.some((one) => one.operation === 'mail_send'), false);
+  });
+});
+
+test('Reply all puts the signature above a plain quote and uses Reply-To; the editor reports a save refusal', async () => {
+  await withMail(mailHash({ place: 'primary' }, 'pt-work-timber'), { wide: true }, async ({ page }) => {
+    await page.until(() => page.document.querySelector('[data-mail-write-reply="reply_all"]') !== null, 'conversation actions');
+    page.rewrite('settings_get', (answer) => ({ ...answer, settings: { ...answer.settings, mail_signature: 'Robin' } }));
+    page.rewrite('thread_get', (answer) => ({ ...answer, messages: answer.messages.map((message: Record<string, unknown>) => ({
+      ...message, reply_to: '"Birch, Kim" <kim@example.test>', to: 'tess@example.test', cc: 'sage@example.test',
+      text: 'See you on Tuesday.\nBring the plan.', read: 'read',
+    })) }), { when: (input) => typeof input.open === 'string' });
+    page.rewrite('draft_save', () => ({ result: 'too_long' }), { unsent: true });
+    await q(page, '[data-mail-write-reply="reply_all"]').fire('click');
+    await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') !== null, 'inline reply');
+    assert.equal(q(page, '[data-mail-write-inline] [name="to"]').value, 'kim@example.test, tess@example.test');
+    assert.equal(q(page, '[data-mail-write-inline] [name="cc"]').value, 'sage@example.test');
+    assert.match(q(page, '[data-mail-write-inline] textarea').value, /Robin\n\n.*wrote:\n> See you on Tuesday\.\n> Bring the plan\./s);
+    await page.until(() => q(page, '[data-mail-write-status]').textContent.startsWith('Not saved'), 'named refusal');
+    const save = page.requests.find((one) => one.operation === 'draft_save')!.input as Record<string, unknown>;
+    assert.equal(save.kind, 'reply_all');
+    assert.equal(save.thread, 'pt-work-timber');
+    assert.equal(typeof save.message, 'string');
+    assert.equal(Object.hasOwn(save, 'bcc'), false);
+    assert.equal(page.requests.some((one) => one.operation === 'mail_send'), false);
+  });
+});
+
+test('Send focuses To for missing or malformed recipients and accepts a saved Cc-only address', async () => {
+  const saved = await person.call('draft_save', { account, kind: 'new', to: '', subject: 'Recipient check', text: 'The saved words.', request_id: crypto.randomUUID() });
+  assert.equal(saved.result, 'saved');
+  await withMail(mailHash({ place: 'drafts' }), { wide: true }, async ({ page }) => {
+    const row = () => page.document.querySelectorAll('.mail-row-link').find((link) => /Recipient check/.test(link.textContent) && !link.getAttribute('aria-label')?.endsWith('read only'));
+    await page.until(() => row() !== undefined, 'the saved Drafts row');
+    await row()!.fire('click');
+    await page.until(() => page.document.querySelector('.mail-write-wide-send') !== null, 'the editor');
+    const editor = q(page, '[data-mail-write-editor]');
+    const send = q(page, '.mail-write-wide-send') as PageNode & { disabled: boolean };
+    const to = q(page, 'input[name="to"]');
+    const cc = q(page, 'input[name="cc"]');
+    const hint = q(page, '[data-mail-write-recipient]');
+    await page.until(() => !send.disabled, 'the editor finished checking the saved draft');
+
+    for (const value of ['', 'not an address']) {
+      if (value !== cc.value) {
+        cc.value = value;
+        await cc.fire('input');
+      }
+      cc.focus();
+      assert.equal(send.disabled, false, 'Send can explain which field needs an address');
+      await send.fire('click');
+      assert.equal(page.document.querySelector('[data-mail-write-editor]'), editor);
+      assert.equal(page.document.activeElement, to);
+      assert.equal(hint.textContent, 'Add at least one address in To or Cc.');
+      assert.equal(page.document.querySelector('[data-mail-send-undo]'), null);
+    }
+
+    cc.value = 'kim@example.test';
+    await cc.fire('input');
+    assert.equal(hint.textContent, '');
+    assert.equal(send.disabled, true, 'Send waits for the valid address to be saved');
+    await page.until(() => !send.disabled, 'the Cc-only address was saved');
+    await send.fire('click');
+    await q(page, '[data-mail-send-undo]').fire('click');
+    assert.equal(q(page, 'input[name="cc"]').value, 'kim@example.test');
+    assert.equal(page.requests.some((one) => one.operation === 'mail_send'), false);
+  });
+});
+
+test('the Send tap checks that a recipient is still in the editor after the latest save', async () => {
+  const saved = await person.call('draft_save', { account, kind: 'new', to: 'kim@example.test', subject: 'Recipient removed', text: 'The saved words.', request_id: crypto.randomUUID() });
+  assert.equal(saved.result, 'saved');
+  await withMail(mailHash({ place: 'drafts' }), { wide: false }, async ({ page }) => {
+    const row = () => page.document.querySelectorAll('.mail-row-link').find((link) => /Recipient removed/.test(link.textContent) && !link.getAttribute('aria-label')?.endsWith('read only'));
+    const send = () => page.document.querySelector('.mail-write-phone-send') as (PageNode & { disabled: boolean }) | null;
+    await page.until(() => row() !== undefined, 'the saved Drafts row');
+    await row()!.fire('click');
+    await page.until(() => send()?.disabled === false, 'Send ready on a saved recipient');
+    const to = q(page, 'input[name="to"]');
+    // Change the visible input before a redraw can change Send's state.
+    to.value = '';
+    assert.equal(send()?.disabled, false);
+    await send()!.fire('click');
+    assert.equal(q(page, 'input[name="to"]'), to);
+    assert.equal(page.document.activeElement, to);
+    assert.equal(q(page, '[data-mail-write-recipient]').textContent, 'Add at least one address in To or Cc.');
+    assert.equal(page.document.querySelector('[data-mail-send-undo]'), null);
+    assert.equal(page.requests.some((one) => one.operation === 'mail_send'), false);
+  });
+});
+
+test('a waiting draft stays closed on this page, Undo follows navigation, and a later Send waits for a new save', async () => {
+  const saved = await person.call('draft_save', { account, kind: 'new', to: 'kim@example.test', subject: 'Labels for boxes', text: 'The saved words.', request_id: crypto.randomUUID() });
+  assert.equal(saved.result, 'saved');
+  const id = String(saved.draft);
+  await withMail(mailHash({ place: 'drafts' }), { wide: true }, async ({ page }) => {
+    const row = () => page.document.querySelectorAll('.mail-row-link').find((link) => /Labels for boxes/.test(link.textContent) && !link.getAttribute('aria-label')?.endsWith('read only'));
+    const editor = () => page.document.querySelector('[data-mail-write-editor]');
+    const send = () => q(page, '.mail-write-wide-send') as PageNode & { disabled: boolean };
+    await page.until(() => row() !== undefined, 'the saved Drafts row');
+    await row()!.fire('click');
+    await page.until(() => editor() !== null && !send().disabled, 'the eligible editor');
+    await send().fire('click');
+    const reads = page.requests.filter((one) => one.operation === 'draft_get').length;
+    await row()!.fire('click');
+    assert.equal(editor(), null);
+    assert.equal(page.requests.filter((one) => one.operation === 'draft_get').length, reads);
+    assert.equal(page.document.activeElement, q(page, '[data-mail-send-undo]'));
+    page.go('#/settings');
+    await page.until(() => q(page, '[data-view="mail"]').hidden, 'navigation away from Mail');
+    assert.match(q(page, '[data-mail-send-notices]').textContent, /Sending…Undo/);
+    assert.equal(q(page, '[data-mail-send-notices]').hidden, false);
+    await q(page, '[data-mail-send-undo]').fire('click');
+    await page.until(() => editor() !== null && !q(page, '[data-view="mail"]').hidden, 'Undo returned to Mail');
+    assert.equal(q(page, '[data-mail-write-editor] textarea').value, 'The saved words.');
+    assert.equal(send().disabled, false);
+    const held = page.hold('draft_save', undefined, (input) => input.draft === id);
+    const text = q(page, '[data-mail-write-editor] textarea');
+    text.value = 'An edit after Undo.';
+    await text.fire('input');
+    assert.equal(send().disabled, true);
+    await held.reached;
+    assert.equal(send().disabled, true);
+    held.release();
+    await page.until(() => !send().disabled, 'the later save was answered');
+    await send().fire('click');
+    await q(page, '[data-mail-send-undo]').fire('click');
+    assert.equal(q(page, '[data-mail-write-editor] textarea').value, 'An edit after Undo.');
+    assert.equal(page.requests.some((one) => one.operation === 'mail_send'), false);
+  });
+});
+
+test('Escape leaves the editor behind Withdraw, Discard, the label picker, and the phone places list', async () => {
+  const saved = await person.call('draft_save', { account, kind: 'new', to: 'kim@example.test', subject: 'A box of labels', text: 'For the shelf.', request_id: crypto.randomUUID() });
+  assert.equal(saved.result, 'saved');
+  await withMail(mailHash({ place: 'drafts' }), { wide: false }, async ({ page }) => {
+    const row = () => page.document.querySelectorAll('.mail-row-link').find((link) => /A box of labels/.test(link.textContent) && !link.getAttribute('aria-label')?.endsWith('read only'));
+    const editor = () => page.document.querySelector('[data-mail-write-editor]');
+    const escape = (preventDefault = () => {}) => page.document.fire('keydown', { key: 'Escape', preventDefault });
+    page.rewrite('send_status', () => ({ result: 'listed', claims: [{ draft: 'r-synthetic-withdraw' }] }), {
+      when: (input) => input.draft === undefined, times: Infinity, unsent: true,
+    });
+    await page.until(() => row() !== undefined && page.document.querySelector('[data-mail-send-withdraw]') !== null, 'Drafts and an open claim');
+    await row()!.fire('click');
+    await page.until(() => editor() !== null, 'editor opened');
+    for (const selector of ['[data-mail-send-withdraw]', '[data-mail-write-discard]']) {
+      await q(page, selector).fire('click');
+      const dialog = q(page, 'dialog[open]');
+      let prevented = false;
+      await escape(() => { prevented = true; });
+      assert.ok(editor());
+      assert.equal(prevented, false, 'the platform dialog gets its own cancel');
+      dialog.close();
+    }
+    const pick = row()!.parent!.querySelector('[data-mail-pick]')!;
+    (pick as PageNode & { checked: boolean }).checked = true;
+    await pick.fire('change');
+    await q(page, '[data-mail-change="label"]').fire('click');
+    const places = q(page, '[data-mail-places-toggle]');
+    await places.fire('click');
+    await escape();
+    assert.equal(page.document.querySelector('[data-mail-label-picker]'), null);
+    assert.equal(places.getAttribute('aria-expanded'), 'true');
+    assert.ok(editor());
+    await escape();
+    assert.equal(places.getAttribute('aria-expanded'), 'false');
+    assert.ok(editor());
+    await escape();
+    assert.equal(editor(), null);
+  });
+});
+
+test('Reply and Forward leave the unsaved dock in place, and a reply copy keeps its parent or explains a new conversation', async () => {
+  for (const fallback of [false, true]) {
+    await withMail(mailHash({ place: 'primary' }, 'pt-work-timber'), { wide: true }, async ({ page }) => {
+      await page.until(() => page.document.querySelector('[data-mail-write-reply="forward"]') !== null, 'conversation actions');
+      await q(page, '[data-mail-write-compose]').fire('click');
+      await page.until(() => page.document.querySelector('[data-mail-write-dock] textarea') !== null, 'dock opened');
+      const dock = q(page, '[data-mail-write-dock] textarea');
+      dock.value = 'A separate new mail.';
+      await dock.fire('input');
+      page.rewrite('thread_get', (answer) => ({ ...answer, messages: answer.messages.map((message: Record<string, unknown>) => ({
+        ...message, text: 'The original note.', read: 'read',
+      })) }), { when: (input) => typeof input.open === 'string', times: 2 });
+      await q(page, '[data-mail-write-reply="forward"]').fire('click');
+      await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') !== null, 'separate forward');
+      assert.equal(q(page, '[data-mail-write-dock] textarea'), dock);
+      assert.match(q(page, '[data-mail-write-inline] textarea').value, /The original note/);
+      await q(page, '[data-mail-write-inline] [aria-label="Close"]').fire('click');
+      await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') === null, 'forward closed');
+      // The list fixture has no Gmail Message-ID on this parent. These
+      // replies let the screen exercise the saved and missing-parent paths.
+      const saveReply = (draft: string) => page.rewrite('draft_save', () => ({ result: 'saved', draft, version: `v-${draft}`, thread: 'pt-work-timber' }), {
+        when: (input) => input.kind === 'reply' && input.draft === undefined, unsent: true,
+      });
+      saveReply('r-original-reply');
+      await q(page, '[data-mail-write-reply="reply"]').fire('click');
+      await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') !== null, 'separate reply');
+      assert.equal(dock.value, 'A separate new mail.');
+      const saves = () => page.requests.flatMap((one) => one.operation === 'draft_save' ? [one.input as Record<string, unknown>] : []);
+      const prior = saves().filter((input) => input.kind === 'reply').length;
+      const replySaved = () => q(page, '[data-mail-write-inline] [data-mail-write-status]').textContent === 'Saved';
+      await page.until(replySaved, 'reply saved');
+      const original = saves().filter((input) => input.kind === 'reply').at(-1)!;
+      assert.ok(original);
+      page.rewrite('draft_save', () => ({ result: 'send_closed' }), { when: (input) => typeof input.draft === 'string' && input.kind === 'reply', unsent: true });
+      page.rewrite('send_status', () => ({ result: 'not_sent' }), { when: (input) => typeof input.draft === 'string', unsent: true });
+      const reply = q(page, '[data-mail-write-inline] textarea');
+      reply.value = 'A newer reply.';
+      await reply.fire('input');
+      await page.until(() => page.document.querySelector('[data-mail-send-copy]') !== null, 'the checked copy action');
+      if (fallback) page.rewrite('draft_save', () => ({ result: 'gone' }), { when: (input) => typeof input.message === 'string', unsent: true });
+      else saveReply('r-copy-reply');
+      await q(page, '[data-mail-send-copy]').fire('click');
+      await page.until(replySaved, 'the copy saved');
+      const replies = saves().filter((input) => input.kind === 'reply');
+      assert.ok(replies.length > prior);
+      const copy = replies.at(-1)!;
+      assert.equal(copy.thread, original.thread);
+      assert.equal(copy.message, original.message);
+      assert.equal(copy.text, 'A newer reply.');
+      if (fallback) {
+        assert.match(q(page, '[data-mail-write-inline] .mail-write-note').textContent, /This copy will start a new conversation/);
+        assert.ok(saves().some((input) => input.kind === 'new' && input.text === 'A newer reply.'));
+      }
+      assert.equal(q(page, '[data-mail-write-inline] textarea').value, 'A newer reply.');
+      assert.equal(q(page, '[data-mail-write-dock] textarea'), dock);
+    });
+  }
+});

@@ -284,6 +284,7 @@ This slice gives the Mail tab its server side ([issue 67](https://github.com/dil
 4. **`mail_list`** (Prepare), for `account` and exactly one of `place`, `label` and `search`, with `page`, `size` (1 to 50, 25 unless given) and `known`.
    - **Places.** `place` is one of `primary`, `updates`, `promotions`, `inbox`, `starred`, `important`, `sent`, `drafts`, `all`, `spam` and `trash`. A tab is the Inbox with Gmail's own search words: `category:primary`, `category:promotions`, and `{category:updates category:social category:forums}` for Updates, which takes in Social and Forums, so the three tabs hold the whole inbox between them. [Gmail's search help](https://support.google.com/mail/answer/7190) lists `category:primary` and the rest, and says of "OR or { }": "Find emails that match one or more of your search criteria". Spam and Trash are in only for themselves and their own label; a search leaves them out, as Gmail's own box does.
    - **Reading only what moved.** It asks for one page, then reads by their headers, in bundles of up to 50, only the conversations that are not in `known` at the same change number. `known` is up to 50 pairs of a conversation's ID and change number. A conversation whose number Gmail did not give is read again. One read alone goes alone.
+   - **Drafts.** A nonempty page makes one additional request to [Gmail's draft list](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/list). A listed draft has its own [immutable ID](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts) and its embedded message “only contains an `id` and a `threadId`”. The reader rereads the conversations even when `known` matches, and puts `draft` on a row only when both IDs match its newest message labelled `DRAFT`. A missing match or unavailable lookup leaves the row readable without a draft ID. This adds only the draft ID to the row and uses the same Prepare level on all three ways in.
    - **The answer, `listed`.**
      - `order`: the page's conversations.
      - `rows`: a row for each one read: the first three senders by name, the subject, the snippet, when its newest message came, how many messages it has, its labels, and whether it is unread.
@@ -293,7 +294,7 @@ This slice gives the Mail tab its server side ([issue 67](https://github.com/dil
    - **Gone.** A conversation gone between the page and its reading is left off the page.
    - **A bundle too long to read.** Its conversations are asked for one at a time, at most 10, and the rest are not read.
 5. **`thread_get`** (Prepare), for `account`, `thread`, `open` and `formatted`.
-   - **Messages.** It gives every message of the conversation by its headers, oldest first, with `read` saying whether it was read whole: `read`, `not_asked`, `too_large`, `gone` or `not_read`.
+   - **Messages.** It gives every message of the conversation by its headers, oldest first, with `reply_to` as text when the message has a Reply-To header value. `read` says whether the message was read whole: `read`, `not_asked`, `too_large`, `gone` or `not_read`.
    - **What is read whole.** The messages named in `open`, up to 10, those of this conversation only; else the newest and the unread, newest first, up to 5.
    - **What a message read whole carries.** Its text, `text_cut`, and its attachments by name. With `formatted`, also its HTML as Gmail sent it, base64url, with its character set, for the screen to decode and show in its locked frame.
    - **Agents.** An agent is never given HTML, whatever it asks for.
@@ -305,7 +306,7 @@ This slice gives the Mail tab its server side ([issue 67](https://github.com/dil
 
    | Read | Requests to Google, the renewal included | Database queries |
    | --- | --- | --- |
-   | `mail_list` | At most 13: the renewal, the page, one bundle, and 10 alone | Under 10 |
+   | `mail_list` | At most 13: the renewal, the page, one bundle, and 10 alone. Drafts makes at most 14. | Under 10 |
    | `thread_get` | At most 13 | Under 10 |
    | `mail_labels` | At most 13: the renewal, the labels, one bundle, and 10 alone | Under 10 |
    | `mail_changes` | At most 4 | Under 10 |
@@ -342,6 +343,7 @@ This slice gives the Mail tab its server side ([issue 67](https://github.com/dil
 
 ### Open
 
+- **Drafts.** The one lookup uses `maxResults=500`. [Gmail's draft list](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/list) says the “maximum allowed value for this field is 500”. It can return fewer. Rows beyond that page may lack an ID, as can drafts that change between the reads or whose lookup exceeds the 64 KiB answer limit. The lookup costs five additional [Gmail quota units](https://developers.google.com/workspace/gmail/api/guides/quotas) per nonempty Drafts page.
 - **The screen.** The four reads are reached from the screen by [app](../app/CONTEXT.md)'s Mail tab, item 16, which also says what the device keeps of them, for how long, and the locked frame a mail's HTML is shown in.
 - **What no page promises, and how the code copes**, each from the page as read on 2026-11-30:
   - **Primary.** No page says `CATEGORY_PERSONAL` is Primary, or that every Primary conversation carries it ([labels](https://developers.google.com/workspace/gmail/api/guides/labels) says only that it "Corresponds to messages that are displayed in the Personal tab"). So Primary is found by Gmail's own search words, and shows what Gmail's box shows for them.
