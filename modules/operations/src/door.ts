@@ -1,5 +1,5 @@
 import { ANY_OPERATION_RESULTS, REQUEST_ID_FIELD, checkInput } from '../../../contracts/operation.ts';
-import type { Answer, AnyOperationResult, Operation, Outcome, Work, Write } from '../../../contracts/operation.ts';
+import type { Answer, AnyOperationResult, Operation, Outcome, Standing, Work, Write } from '../../../contracts/operation.ts';
 import { levelOf, levelReaches, whoOf } from '../../../contracts/who.ts';
 import type { Caller, Who } from '../../../contracts/who.ts';
 import { activityWrite, activityWrites } from '../../store/src/activity.ts';
@@ -23,12 +23,14 @@ export type Door = {
   // `seen` are access's own writes that note the caller was seen. They land
   // with the call's first landing, or by themselves when the call makes none,
   // whatever it answers: an unknown name, a refusal and a failure included.
-  run(caller: Caller, name: string, input: unknown, seen?: readonly Write[]): Promise<Ran>;
+  // `standing` is a capture device's, as access gave it with the caller: the
+  // door lands nothing of a device's call without checking it in the landing.
+  run(caller: Caller, name: string, input: unknown, seen?: readonly Write[], standing?: Standing): Promise<Ran>;
   // The calls one request carries, as one function: each runs as `run` does,
   // and what access noted of the caller being seen lands once, with the
   // request's first landing, so a batch of reads costs one write for it, not
   // one for each call.
-  calls(caller: Caller, seen?: readonly Write[]): (name: string, input: unknown) => Promise<Ran>;
+  calls(caller: Caller, seen?: readonly Write[], standing?: Standing): (name: string, input: unknown) => Promise<Ran>;
   // Refuses, in one landing, every call a switched-off agent made in one
   // request, and returns the one answer they all get. Each call that names an
   // operation that changes something leaves one line, as `run` would leave
@@ -108,9 +110,9 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
 
   // Runs one call with the request's landings, and lands the note of the
   // caller being seen after it if the call did not.
-  async function within(notes: ReturnType<typeof noting>, caller: Caller, name: string, input: unknown): Promise<Ran> {
+  async function within(notes: ReturnType<typeof noting>, caller: Caller, name: string, input: unknown, standing: Standing | undefined): Promise<Ran> {
     try {
-      return await attempt(notes.land, caller, name, input);
+      return await attempt(notes.land, caller, name, input, standing);
     } finally {
       await notes.after();
     }
@@ -126,13 +128,13 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
   }
 
   const door: Door = {
-    calls(caller, seen = []) {
+    calls(caller, seen = [], standing) {
       const notes = noting(seen);
-      return (name, input) => within(notes, caller, name, input);
+      return (name, input) => within(notes, caller, name, input, standing);
     },
 
-    run(caller, name, input, seen = []) {
-      return within(noting(seen), caller, name, input);
+    run(caller, name, input, seen = [], standing) {
+      return within(noting(seen), caller, name, input, standing);
     },
 
     async refuseSwitchedOff(caller, names, seen = []) {
@@ -151,35 +153,47 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
     },
   };
 
-  // One call, every landing of it through `land`.
-  async function attempt(land: Landing, caller: Caller, name: string, input: unknown): Promise<Ran> {
-    const operation = operations.get(name);
-    if (operation === undefined) {
-      return { answer: refusal('invalid_input', 'There is no operation with that name.') };
-    }
-    const at = now();
-    const who = whoOf(caller);
-    const level = levelOf(caller);
-
+  // Who may call: the refusal a caller gets for an operation, as that caller
+  // is read now, or nothing when it may call it. `recorded` is false for a
+  // caller nobody could name.
+  function turnedAway(operation: Operation, caller: Caller): { answer: Answer; recorded: boolean } | null {
+    const { name } = operation;
     if ((caller.kind === 'agent' || caller.kind === 'device') && !caller.on) {
-      return refuse(land, operation, who, at, switchedOff(caller));
+      return { answer: switchedOff(caller), recorded: true };
     }
     // A capture device holds no level. It may call an operation that carries
     // the device mark, and no other, whatever that other's level: one that
     // needs no session included. A marked operation is at the person's level,
     // so the checks below open it to the person and to no agent.
     if (caller.kind === 'device') {
-      if (operation.device !== true) {
-        return refuse(land, operation, who, at, refusal('not_allowed', `\`${name}\` is not open to a capture device.`));
-      }
-    } else if (operation.level === 'none') {
-      if (caller.kind === 'agent') {
-        return refuse(land, operation, who, at, refusal('not_allowed', `\`${name}\` is the person's.`));
-      }
-    } else if (level === null) {
-      return { answer: refusal('not_signed_in', `\`${name}\` needs a sign-in.`) };
-    } else if (!levelReaches(level, operation.level)) {
-      return refuse(land, operation, who, at, refusal('not_allowed', `\`${name}\` needs the level ${operation.level}.`));
+      return operation.device === true ? null : { answer: refusal('not_allowed', `\`${name}\` is not open to a capture device.`), recorded: true };
+    }
+    const level = levelOf(caller);
+    if (operation.level === 'none') {
+      return caller.kind === 'agent' ? { answer: refusal('not_allowed', `\`${name}\` is the person's.`), recorded: true } : null;
+    }
+    if (level === null) {
+      return { answer: refusal('not_signed_in', `\`${name}\` needs a sign-in.`), recorded: false };
+    }
+    return levelReaches(level, operation.level) ? null : { answer: refusal('not_allowed', `\`${name}\` needs the level ${operation.level}.`), recorded: true };
+  }
+
+  // One call, every landing of it through `land`.
+  async function attempt(land: Landing, caller: Caller, name: string, input: unknown, standing: Standing | undefined): Promise<Ran> {
+    const operation = operations.get(name);
+    if (operation === undefined) {
+      return { answer: refusal('invalid_input', 'There is no operation with that name.') };
+    }
+    const at = now();
+    const who = whoOf(caller);
+    const turned = turnedAway(operation, caller);
+    if (turned !== null) {
+      return turned.recorded ? refuse(land, operation, who, at, turned.answer) : { answer: turned.answer };
+    }
+    // A device's call lands only with its standing checked in the landing,
+    // so a device let in with nothing to check it by is let no further.
+    if (caller.kind === 'device' && standing === undefined) {
+      throw new Error('A capture device was let in with no standing to check its landing by.');
     }
 
     const check = checkInput(operation, input);
@@ -192,6 +206,9 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
     // same one when it is run again below, and no other call ever has it.
     const run = crypto.randomUUID();
 
+    // The caller the work is given. It is the caller as identified, until a
+    // device's landing clashes and the device is read again.
+    let reader = caller;
     // A clash means another request landed first. The second pass then finds
     // what that request left, such as its kept answer.
     for (let pass = 0; pass < 2; pass += 1) {
@@ -211,7 +228,7 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
         }
       }
 
-      const outcome = await work[name]!({ caller, input: check.input, now: at, run });
+      const outcome = await work[name]!({ caller: reader, input: check.input, now: at, run });
       const { answer } = outcome;
       if (!Object.hasOwn(operation.results, answer.result) && !Object.hasOwn(ANY_OPERATION_RESULTS, answer.result)) {
         throw new Error(`${name} answered ${answer.result}, which is not one of its named results.`);
@@ -233,8 +250,25 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
           values: [requestId, fingerprint, JSON.stringify(kept), at.toISOString()],
         });
       }
-      if ((await land(writes)) === 'landed') {
+      // A device's standing is checked by the landing that lands its call:
+      // the device still there, still on, its token still the one this
+      // request came with, and the door the work says it went through still
+      // on. The check is the landing's first write, so nothing of the call
+      // lands without it: not a row of the work, its line or its kept answer.
+      const guarded = reader.kind === 'device' && writes.length > 0 ? [standing!.holds(outcome.door), ...writes] : writes;
+      if ((await land(guarded)) === 'landed') {
         return outcome.session === undefined ? { answer } : { answer, session: outcome.session };
+      }
+      if (reader.kind === 'device') {
+        // The clash may be the device's own standing. It is read again, so
+        // the answer is what a new call would get: nobody's, a switched-off
+        // device's, or, from the work run again below with the device as it
+        // is now, `door_off`. The first reading is never used again.
+        reader = await standing!.again();
+        const fresh = turnedAway(operation, reader);
+        if (fresh !== null) {
+          return fresh.recorded ? refuse(land, operation, whoOf(reader), at, fresh.answer) : { answer: fresh.answer };
+        }
       }
     }
     // Two clashes in a row: nothing of the call landed. It is a refused

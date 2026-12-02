@@ -84,8 +84,8 @@ test('after every kind of sign-in has been made and used, none is in the databas
   }
 
   // Two capture devices, one paired from the screen and one at the command
-  // line: a repeat of each start, a wrong code, a code finished twice, and
-  // each token used.
+  // line: a repeat of each start, a wrong code, a code tried a second time,
+  // each device paired again with a second code, and each token used.
   const pairings: Record<string, string> = {};
   for (const [label, way] of [['Screen', onScreen], ['Terminal', atCommandLine]] as const) {
     const startRequest = { request_id: madeUp('request'), name: `Paired from the ${label}`, kind: label === 'Screen' ? 'phone' : 'feeder' };
@@ -94,20 +94,29 @@ test('after every kind of sign-in has been made and used, none is in the databas
     await way.call('capture_pair_start', startRequest);
     const code = String(started.code);
     answers.push((await post(running, 'capture_pair_finish', { code: `${code}x` })).answer);
-    // A finish whose answer was lost, then the one the device keeps.
-    // From the screen's side the device finishes it itself, with no sign-in.
-    // At the command line the person does, and the way keeps that answer.
+    // A finish whose answer was lost. From the screen's side the device
+    // finishes it itself, with no sign-in. At the command line the person
+    // does, and the way keeps that answer.
     const lost = label === 'Screen' ? (await post(running, 'capture_pair_finish', { code })).answer : await way.call('capture_pair_finish', { code });
     if (label === 'Screen') {
       answers.push(lost);
     }
-    const kept = (await post(running, 'capture_pair_finish', { code })).answer;
+    // The code is used once, so the person starts pairing again for that
+    // device, and the second code gives the token the device keeps.
+    const second = (await post(running, 'capture_pair_finish', { code })).answer;
+    answers.push(second);
+    const againRequest = { request_id: madeUp('request'), device: (started.device as { id: string }).id };
+    const again = await way.call('capture_pair_start', againRequest);
+    await way.call('capture_pair_start', againRequest);
+    assert.equal(again.result, 'pair_this');
+    const kept = (await post(running, 'capture_pair_finish', { code: String(again.code) })).answer;
     answers.push(kept);
-    assert.deepEqual([lost.result, kept.result], ['paired', 'paired']);
+    assert.deepEqual([lost.result, second.result, kept.result], ['paired', 'refused', 'paired']);
     answers.push((await post(running, 'whoami', {}, { authorization: `Bearer ${String(lost.token)}` })).answer);
     answers.push((await post(running, 'sign_out', {}, { authorization: `Bearer ${String(kept.token)}` })).answer);
     await way.call('capture_list');
     pairings[`code${label}`] = code;
+    pairings[`againCode${label}`] = String(again.code);
     pairings[`lostDeviceToken${label}`] = String(lost.token);
     pairings[`deviceToken${label}`] = String(kept.token);
   }
@@ -203,7 +212,8 @@ test('after every kind of sign-in has been made and used, none is in the databas
   }
   // Two agents' tokens, and two tokens for each of the two devices.
   assert.equal(answers.filter((answer) => 'token' in answer).length, 6);
-  assert.equal(answers.filter((answer) => 'code' in answer).length, 2);
+  // A first code and a second for each of the two devices.
+  assert.equal(answers.filter((answer) => 'code' in answer).length, 4);
 
   // Every record, as the person reads it.
   for (const [name, secret] of Object.entries(secrets)) {
@@ -215,10 +225,10 @@ test('after every kind of sign-in has been made and used, none is in the databas
   // sign-in, and it kept its session and never the password.
   const printed = terminal.printed.join('\n') + terminal.said.join('\n');
   assert.equal(printed.split(terminalToken).length - 1, 1);
-  for (const name of ['codeTerminal', 'lostDeviceTokenTerminal']) {
+  for (const name of ['codeTerminal', 'againCodeTerminal', 'lostDeviceTokenTerminal']) {
     assert.equal(printed.split(pairings[name]!).length - 1, 1, `the command line printed the ${name} once`);
   }
-  for (const name of ['codeScreen', 'lostDeviceTokenScreen', 'deviceTokenScreen', 'deviceTokenTerminal']) {
+  for (const name of ['codeScreen', 'againCodeScreen', 'lostDeviceTokenScreen', 'deviceTokenScreen', 'deviceTokenTerminal']) {
     assert.equal(printed.includes(pairings[name]!), false, `the command line printed the ${name}`);
   }
   for (const name of ['firstPassword', 'terminalSession', 'firstCode']) {

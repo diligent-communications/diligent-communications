@@ -1,6 +1,6 @@
 import { doorsWhenMade } from '../../../contracts/capture-device.ts';
 import type { CaptureDevice, CaptureKind } from '../../../contracts/capture-device.ts';
-import type { Outcome, Work, Write } from '../../../contracts/operation.ts';
+import type { Outcome, Standing, Work, Write } from '../../../contracts/operation.ts';
 import { OPEN_DOORS } from '../../../contracts/who.ts';
 import type { Caller } from '../../../contracts/who.ts';
 import { stillTrue } from '../../store/src/store.ts';
@@ -11,7 +11,8 @@ import { DEVICE_PREFIX, PAIRING_PREFIX, fingerprint, newId, newSignIn } from './
 // A capture device's token and its pairing code are each kept only as a
 // fingerprint, each in its own column and nowhere else. A device has no
 // column for the fourth door, `people_out`, so it has nowhere to be on. A
-// device that has not finished pairing has no fingerprint yet.
+// device that has not finished pairing has no fingerprint yet. A device has
+// at most one pending code, and a code's row is removed when it is used.
 export const captureSteps: readonly string[] = [
   'CREATE TABLE access_devices (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, kind TEXT NOT NULL, is_on INTEGER NOT NULL, texts INTEGER NOT NULL, calls INTEGER NOT NULL, contacts_in INTEGER NOT NULL, fingerprint TEXT UNIQUE, made_at TEXT NOT NULL, last_seen_at TEXT) STRICT',
   'CREATE TABLE access_pairings (device TEXT PRIMARY KEY, fingerprint TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL) STRICT',
@@ -39,29 +40,44 @@ function doorsInWords(device: CaptureDevice): string {
   return on.length === 0 ? 'no door on' : `${on.length === 1 ? 'the door' : 'the doors'} ${on.join(', ')} on`;
 }
 
+function callerOf(row: DeviceRow): Caller {
+  const device = deviceOf(row);
+  return { kind: 'device', id: device.id, on: device.on, doors: device.doors };
+}
+
 // The capture device a token is the sign-in of, or nothing. `seen` notes the
-// device was seen. The first note also uses the device's pairing code up, so
-// the code cannot make another token after the device has called with this
-// one. Both are written only while this token is still the device's own: a
-// token that a later finish of the same code has stopped notes nothing.
-export async function deviceOfToken(store: Store, token: string, now: Date): Promise<{ caller: Caller; seen: Write[] } | null> {
+// device was seen, and is written only while this token is still the
+// device's own. `standing` is how the door ties a landing to the device as it
+// is when the landing lands, not as it was read here: the device still there,
+// still on, this token still its token, and the door named still on.
+export async function deviceOfToken(store: Store, token: string, now: Date): Promise<{ caller: Caller; seen: Write[]; standing: Standing } | null> {
   if (!token.startsWith(DEVICE_PREFIX)) {
     return null;
   }
   const kept = await fingerprint(token);
-  const row = (await store.rows<DeviceRow>(`SELECT ${DEVICE_COLUMNS} FROM access_devices WHERE fingerprint = ?`, kept))[0];
+  const read = async (): Promise<DeviceRow | undefined> => (await store.rows<DeviceRow>(`SELECT ${DEVICE_COLUMNS} FROM access_devices WHERE fingerprint = ?`, kept))[0];
+  const row = await read();
   if (row === undefined) {
     return null;
   }
-  const device = deviceOf(row);
-  const first = row.last_seen_at === null;
-  const stale = first || row.last_seen_at! < new Date(now.getTime() - DEVICE_SEEN_EVERY_SECONDS * 1000).toISOString();
+  const stale = row.last_seen_at === null || row.last_seen_at < new Date(now.getTime() - DEVICE_SEEN_EVERY_SECONDS * 1000).toISOString();
   return {
-    caller: { kind: 'device', id: device.id, on: device.on, doors: device.doors },
-    seen: [
-      ...(first ? [{ sql: 'DELETE FROM access_pairings WHERE device = ?1 AND EXISTS (SELECT 1 FROM access_devices WHERE id = ?1 AND fingerprint = ?2)', values: [row.id, kept] }] : []),
-      ...(stale ? [{ sql: 'UPDATE access_devices SET last_seen_at = ? WHERE id = ? AND fingerprint = ?', values: [now.toISOString(), row.id, kept] }] : []),
-    ],
+    caller: callerOf(row),
+    seen: stale ? [{ sql: 'UPDATE access_devices SET last_seen_at = ? WHERE id = ? AND fingerprint = ?', values: [now.toISOString(), row.id, kept] }] : [],
+    standing: {
+      holds(door) {
+        // The door's name goes into the statement, so it is one of the three
+        // and nothing else.
+        if (door !== undefined && !OPEN_DOORS.some((one) => one === door)) {
+          throw new TypeError('A capture device has no such door.');
+        }
+        return stillTrue(`SELECT 1 FROM access_devices WHERE id = ? AND fingerprint = ? AND is_on = 1${door === undefined ? '' : ` AND ${door} = 1`}`, [row.id, kept]);
+      },
+      async again() {
+        const current = await read();
+        return current === undefined ? { kind: 'nobody' } : callerOf(current);
+      },
+    },
   };
 }
 
@@ -80,14 +96,61 @@ export function captureWork(store: Store): Record<string, Work> {
 
   return {
     async capture_pair_start({ input, now }) {
+      const code = newSignIn(PAIRING_PREFIX);
+      const expires_at = new Date(now.getTime() + PAIRING_MINUTES * 60_000).toISOString();
+      // A code that has run out is removed here, so the started pairings
+      // never hold more than the codes that can still be used and the ones
+      // that ran out since the last start.
+      const runOut: Write = { sql: 'DELETE FROM access_pairings WHERE expires_at <= ?', values: [now.toISOString()] };
+
+      // Pairing again, for a device there already is. It is the person's way
+      // back from a lost token: a new code for the same device. The device's
+      // token goes on working until that code is finished.
+      if (input.device !== undefined) {
+        if (input.name !== undefined || input.kind !== undefined) {
+          return {
+            answer: { result: 'invalid_input', description: 'The input is not what this operation takes. For `capture_pair_start`, give `name` and `kind` for a new device, or `device` alone for one there is.' },
+          };
+        }
+        const row = await deviceRow(input.device);
+        if (row === undefined) {
+          return unknown;
+        }
+        if (row.is_on !== 1) {
+          return { answer: { result: 'device_off', description: `The capture device "${row.name}" is switched off, and a device that is off is not paired.` } };
+        }
+        return {
+          answer: {
+            result: 'pair_this',
+            description: `A new pairing code was made for the capture device "${row.name}". It is in this answer only the first time, and can be used until ${expires_at}. The token the device has goes on working until this code is used.`,
+            device: deviceOf(row),
+            code,
+            expires_at,
+          },
+          on: `device:${row.id}`,
+          writes: [
+            // No code is made for a device that was switched off or removed
+            // since it was read.
+            stillTrue('SELECT 1 FROM access_devices WHERE id = ? AND is_on = 1', [row.id]),
+            runOut,
+            // A device has one pending code. An earlier one stops here.
+            { sql: 'DELETE FROM access_pairings WHERE device = ?', values: [row.id] },
+            { sql: 'INSERT INTO access_pairings (device, fingerprint, expires_at) VALUES (?, ?, ?)', values: [row.id, await fingerprint(code), expires_at] },
+          ],
+        };
+      }
+
+      if (input.name === undefined || input.kind === undefined) {
+        return {
+          answer: { result: 'invalid_input', description: 'The input is not what this operation takes. For `capture_pair_start`, give `name` and `kind` for a new device, or `device` alone for one there is.' },
+        };
+      }
       const name = String(input.name);
       if ((await store.rows('SELECT 1 FROM access_devices WHERE name = ?', name)).length > 0) {
         return { answer: { result: 'name_taken', description: `Another capture device is already named "${name}".` } };
       }
       const kind = input.kind as CaptureKind;
       const device: CaptureDevice = { id: newId(), name, kind, on: true, doors: doorsWhenMade(kind), made_at: now.toISOString(), last_seen_at: null };
-      const code = newSignIn(PAIRING_PREFIX);
-      const expires_at = new Date(now.getTime() + PAIRING_MINUTES * 60_000).toISOString();
       return {
         answer: {
           result: 'pair_this',
@@ -98,10 +161,7 @@ export function captureWork(store: Store): Record<string, Work> {
         },
         on: `device:${device.id}`,
         writes: [
-          // A code that has run out is removed here, so the started pairings
-          // never hold more than the codes that can still be used and the
-          // ones that ran out since the last start.
-          { sql: 'DELETE FROM access_pairings WHERE expires_at <= ?', values: [now.toISOString()] },
+          runOut,
           {
             sql: 'INSERT INTO access_devices (id, name, kind, is_on, texts, calls, contacts_in, fingerprint, made_at, last_seen_at) VALUES (?, ?, ?, 1, ?, ?, ?, NULL, ?, NULL)',
             values: [device.id, name, kind, device.doors.texts ? 1 : 0, device.doors.calls ? 1 : 0, device.doors.contacts_in ? 1 : 0, device.made_at],
@@ -111,9 +171,11 @@ export function captureWork(store: Store): Record<string, Work> {
       };
     },
 
-    // A wrong code is not locked, as a wrong set-up code is not: its length
-    // is its limit on guessing. One description covers every refusal, so an
-    // answer never says whether a code was once good.
+    // A code is used once: the landing that gives the device its token
+    // removes the code, so a second finish of it finds none and is refused as
+    // a wrong code is. A wrong code is not locked, as a wrong set-up code is
+    // not: its length is its limit on guessing. One description covers every
+    // refusal, so an answer never says whether a code was once good.
     async capture_pair_finish({ caller, input, now }) {
       const code = String(input.code);
       if (!code.startsWith(PAIRING_PREFIX)) {
@@ -121,12 +183,13 @@ export function captureWork(store: Store): Record<string, Work> {
       }
       const kept = await fingerprint(code);
       const pairing = (
-        await store.rows<{ device: string; expires_at: string; last_seen_at: string | null }>(
-          'SELECT access_pairings.device, access_pairings.expires_at, access_devices.last_seen_at FROM access_pairings JOIN access_devices ON access_devices.id = access_pairings.device WHERE access_pairings.fingerprint = ?',
+        await store.rows<{ device: string; expires_at: string; is_on: number }>(
+          'SELECT access_pairings.device, access_pairings.expires_at, access_devices.is_on FROM access_pairings JOIN access_devices ON access_devices.id = access_pairings.device WHERE access_pairings.fingerprint = ?',
           kept,
         )
       )[0];
-      if (pairing === undefined || pairing.expires_at <= now.toISOString() || pairing.last_seen_at !== null) {
+      // A device that is switched off is not paired.
+      if (pairing === undefined || pairing.expires_at <= now.toISOString() || pairing.is_on !== 1) {
         return REFUSED;
       }
       const token = newSignIn(DEVICE_PREFIX);
@@ -142,12 +205,15 @@ export function captureWork(store: Store): Record<string, Work> {
         // call, from a session, stays the person's.
         ...(caller.kind === 'you' ? {} : { as: `device:${pairing.device}` as const }),
         writes: [
-          // Nothing is written if the device called with an earlier token of
-          // this code, or was removed, while this was being done.
-          stillTrue('SELECT 1 FROM access_pairings JOIN access_devices ON access_devices.id = access_pairings.device WHERE access_pairings.fingerprint = ? AND access_devices.last_seen_at IS NULL', [kept]),
-          // The device has one token. A token an earlier finish of this code
-          // made stops here.
+          // Nothing is written if, while this was being done, the code was
+          // used by another finish or ended, or its device was switched off
+          // or removed.
+          stillTrue('SELECT 1 FROM access_pairings JOIN access_devices ON access_devices.id = access_pairings.device WHERE access_pairings.fingerprint = ? AND access_devices.is_on = 1', [kept]),
+          // The device has one token. The one it had, if it had one, stops in
+          // the landing that gives it this one.
           { sql: 'UPDATE access_devices SET fingerprint = ? WHERE id = ?', values: [await fingerprint(token), pairing.device] },
+          // And the code is used up in that same landing.
+          { sql: 'DELETE FROM access_pairings WHERE fingerprint = ?', values: [kept] },
         ],
       };
     },
@@ -211,6 +277,9 @@ export function captureWork(store: Store): Record<string, Work> {
           // Only the fields given are written.
           ...(input.name === undefined ? [] : [{ sql: 'UPDATE access_devices SET name = ? WHERE id = ?', values: [device.name, device.id] }]),
           ...(input.on === undefined ? [] : [{ sql: 'UPDATE access_devices SET is_on = ? WHERE id = ?', values: [device.on ? 1 : 0, device.id] }]),
+          // Switching a device off ends a pairing that is pending for it.
+          // Switching it on again does not bring that code back.
+          ...(input.on === false ? [{ sql: 'DELETE FROM access_pairings WHERE device = ?', values: [device.id] }] : []),
           ...given.map((door) => ({ sql: `UPDATE access_devices SET ${door} = ? WHERE id = ?`, values: [device.doors[door] ? 1 : 0, device.id] })),
         ],
       };

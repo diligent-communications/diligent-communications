@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { ANY_OPERATION_RESULTS, isOperation } from '../../../contracts/operation.ts';
-import type { Operation, Work, Write } from '../../../contracts/operation.ts';
+import type { Operation, Standing, Work, Write } from '../../../contracts/operation.ts';
 import type { Caller } from '../../../contracts/who.ts';
 import { activityWrite } from '../../store/src/activity.ts';
 import type { Store } from '../../store/src/store.ts';
@@ -135,7 +135,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // Pairing a capture device. The start's answer carries the one-time code
     // once. The finish takes no request ID, so the token it answers with is
     // in no kept answer.
-    capture_pair_start: ['you', true, 'name_taken pair_this'],
+    capture_pair_start: ['you', true, 'device_off name_taken pair_this unknown_device'],
     capture_pair_finish: ['none', false, 'paired refused'],
     capture_list: ['you', false, 'listed'],
     capture_set: ['you', true, 'changed name_taken unknown_device'],
@@ -290,12 +290,19 @@ const probe: Operation = {
   input: {},
   results: { added: 'It was added.', door_off: 'The door this goes through is off.' },
 };
-const probeWork: Work = async ({ caller }) => ({
-  answer: caller.kind === 'device' && !caller.doors.texts ? { result: 'door_off', description: 'The texts door of this device is off.' } : { result: 'added', description: 'A stand-in answer.' },
-  on: 'probe:1',
-});
+const probeWork: Work = async ({ caller }) =>
+  caller.kind === 'device' && !caller.doors.texts
+    ? { answer: { result: 'door_off', description: 'The texts door of this device is off.' } }
+    : { answer: { result: 'added', description: 'A stand-in answer.' }, on: 'probe:1', writes: [{ sql: 'INSERT probe', values: [] }], ...(caller.kind === 'device' ? { door: 'texts' as const } : {}) };
 const doors = { texts: true, calls: true, contacts_in: true, people_out: false } as const;
 const device: Caller = { kind: 'device', id: '9c41', on: true, doors };
+// A stand-in for what access hands the door with a device: the check a
+// landing begins with, which says which door it was asked about, and the
+// device as it would be read again.
+const CHECK = 'CHECK standing';
+function standingAs(again: Caller = device): Standing {
+  return { holds: (door) => ({ sql: CHECK, values: [door ?? null] }), again: async () => again };
+}
 
 test('a device may call only an operation that carries the device mark: every operation in the list refuses it, whatever its level, and nothing runs', async () => {
   // No operation in the list is open to a device in this slice.
@@ -364,17 +371,29 @@ test('an operation that carries the device mark runs for a device and for the pe
 
   // The device: its work runs, and the change is recorded under the device.
   const asDevice = open();
-  assert.equal((await asDevice.door.run(device, 'probe_add', input())).answer.result, 'added');
+  assert.equal((await asDevice.door.run(device, 'probe_add', input(), [], standingAs())).answer.result, 'added');
+  // One landing. It begins with the check of the device's standing, for the
+  // door the work said it went through, before the work's row, the line and
+  // the kept answer.
   assert.equal(asDevice.store.landed.length, 1);
-  assert.deepEqual(asDevice.store.landed[0]![0], line('device:9c41', 'added', 'probe:1'));
-  assert.ok(asDevice.store.landed[0]![1]!.sql.startsWith('INSERT INTO operations_requests'));
-  // The work is handed the device with its doors, as the person set them.
-  assert.equal((await asDevice.door.run({ ...device, doors: { ...doors, texts: false } }, 'probe_add', input())).answer.result, 'door_off');
+  assert.deepEqual(asDevice.store.landed[0]!.slice(0, 3), [{ sql: CHECK, values: ['texts'] }, { sql: 'INSERT probe', values: [] }, line('device:9c41', 'added', 'probe:1')]);
+  assert.ok(asDevice.store.landed[0]![3]!.sql.startsWith('INSERT INTO operations_requests'));
+  assert.equal(asDevice.store.landed[0]!.length, 4);
+  // The work is handed the device with its doors, as the person set them. A
+  // refusal the work makes for its door names no door, and its line and kept
+  // answer still land only with the device's standing checked.
+  assert.equal((await asDevice.door.run({ ...device, doors: { ...doors, texts: false } }, 'probe_add', input(), [], standingAs())).answer.result, 'door_off');
+  assert.deepEqual(asDevice.store.landed[1]![0], { sql: CHECK, values: [null] });
+  // A device let in with no standing to check is let no further: its work
+  // does not run and nothing lands.
+  await assert.rejects(asDevice.door.run(device, 'probe_add', input()), /let in with no standing/);
+  assert.equal(asDevice.store.landed.length, 2);
 
   // The person.
   const asPerson = open();
   assert.equal((await asPerson.door.run(you, 'probe_add', input())).answer.result, 'added');
-  assert.deepEqual(asPerson.store.landed[0]![0], line('you', 'added', 'probe:1'));
+  // The person is asked no door and has no standing to check.
+  assert.deepEqual(asPerson.store.landed[0]!.slice(0, 2), [{ sql: 'INSERT probe', values: [] }, line('you', 'added', 'probe:1')]);
 
   // An agent, at Read and at Prepare: not allowed, and the refusal recorded.
   for (const level of ['read', 'prepare'] as const) {
@@ -411,10 +430,85 @@ test('an operation that carries the device mark runs for a device and for the pe
     }),
   });
   const same = { request_id: 'request-0001' };
-  assert.equal((await shared.run(device, 'probe_add', same)).answer.result, 'added');
-  assert.equal((await shared.run(device, 'probe_add', same)).answer.result, 'added');
+  assert.equal((await shared.run(device, 'probe_add', same, [], standingAs())).answer.result, 'added');
+  assert.equal((await shared.run(device, 'probe_add', same, [], standingAs())).answer.result, 'added');
   assert.equal((await shared.run(you, 'probe_add', same)).answer.result, 'request_id_reused');
   assert.deepEqual(said, ['device']);
+});
+
+test("a device's landing that clashes on its standing lands nothing of the work, and the device is read again: the answer is a new call's, and the first reading is not used again", async () => {
+  const at = new Date('2026-01-02T03:04:05.006Z');
+  const line = (result: string): Write => activityWrite({ at: at.toISOString(), who: 'device:9c41', operation: 'probe_add', on: null, result });
+  // A store in which the device's standing no longer holds: every landing
+  // that begins with the check for a door in `closed`, or for any door when
+  // the device is gone or off, clashes, as the real check would.
+  const failing = (fails: (door: unknown) => boolean): Store & { landed: Write[][] } => {
+    const plain = standIn();
+    return { ...plain, land: async (writes) => (writes.some((write) => write.sql === CHECK && fails(write.values[0])) ? (plain.landed.push([...writes]), 'clash') : plain.land(writes)) };
+  };
+  const seenBy: Caller[] = [];
+  const open = (store: Store): ReturnType<typeof openDoor> =>
+    openDoor({
+      store,
+      now: () => at,
+      operations: [...operationList, probe],
+      work: workFor({
+        probe_add: async (call) => {
+          seenBy.push(call.caller);
+          return probeWork(call);
+        },
+      }),
+    });
+  const input = (): Record<string, unknown> => ({ request_id: crypto.randomUUID() });
+  const landedWork = (store: { landed: Write[][] }): number => store.landed.filter((writes, index) => index > 0 || !writes.some((write) => write.sql === CHECK)).flat().filter((write) => write.sql === 'INSERT probe').length;
+
+  // Removed, or paired again: read again, the token is nobody's.
+  const gone = failing(() => true);
+  assert.deepEqual(await open(gone).run(device, 'probe_add', input(), [], standingAs({ kind: 'nobody' })), {
+    answer: { result: 'not_signed_in', description: `${ANY_OPERATION_RESULTS.not_signed_in} \`probe_add\` needs a sign-in.` },
+  });
+  // The one landing was the one that clashed. Nobody leaves no line.
+  assert.equal(gone.landed.length, 1);
+  assert.equal(landedWork(gone), 0);
+
+  // Switched off: read again, it is a switched-off device, and its refused
+  // change leaves its line.
+  const off = failing(() => true);
+  const ran = await open(off).run(device, 'probe_add', input(), [], standingAs({ ...device, on: false }));
+  assert.equal(ran.answer.result, 'switched_off');
+  assert.deepEqual(off.landed.slice(1), [[line('switched_off')]]);
+  assert.equal(landedWork(off), 0);
+
+  // Its door closed: read again it is still a device that may call, so the
+  // work runs again, with the device as it is now, and answers for its door.
+  seenBy.length = 0;
+  const shut = failing((door) => door === 'texts');
+  const closed: Caller = { ...device, doors: { ...doors, texts: false } };
+  const again = await open(shut).run(device, 'probe_add', input(), [], standingAs(closed));
+  assert.equal(again.answer.result, 'door_off');
+  assert.deepEqual(seenBy, [device, closed]);
+  assert.equal(shut.landed.length, 2);
+  assert.deepEqual(shut.landed[1]!.slice(0, 2), [{ sql: CHECK, values: [null] }, line('door_off')]);
+  assert.ok(shut.landed[1]![2]!.sql.startsWith('INSERT INTO operations_requests'));
+  assert.ok(String(shut.landed[1]![2]!.values[2]).includes('door_off'));
+  assert.equal(landedWork(shut), 0);
+
+  // A clash that was not the device's standing: it is still read again, and
+  // the work runs again for the same device, as after any clash.
+  seenBy.length = 0;
+  let clashes = 1;
+  const plain = standIn();
+  const once: Store & { landed: Write[][] } = { ...plain, land: async (writes) => (clashes-- > 0 ? 'clash' : plain.land(writes)) };
+  assert.equal((await open(once).run(device, 'probe_add', input(), [], standingAs())).answer.result, 'added');
+  assert.deepEqual(seenBy, [device, device]);
+  assert.deepEqual(plain.landed[0]![0], { sql: CHECK, values: ['texts'] });
+
+  // One request's several calls share the standing, as they share the caller.
+  const batch = standIn();
+  const call = open(batch).calls(device, [], standingAs());
+  assert.equal((await call('probe_add', input())).answer.result, 'added');
+  assert.equal((await call('probe_add', input())).answer.result, 'added');
+  assert.deepEqual(batch.landed.map((writes) => writes[0]), [{ sql: CHECK, values: ['texts'] }, { sql: CHECK, values: ['texts'] }]);
 });
 
 test('a device that is switched off is refused every operation, a marked one included, and a refused change leaves its line', async () => {

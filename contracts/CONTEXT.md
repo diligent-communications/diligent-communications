@@ -33,11 +33,11 @@ None of these shapes is stored with a version number yet. Each heading names the
 - `agent`: an agent's `id`, `name`, `level`, and whether it is `on`.
 - `device`: a capture device, which is anything that brings texts or calls in with a sign-in of its own, such as the phone app. Its `id`, whether it is `on`, and its [doors](#doors). It has no level, and what it does is recorded as `device:<id>`.
 
-A caller is a device when its request presents a capture device's token. [access](../modules/access/CONTEXT.md) says how a device is paired and how its token is read, and the [door](../modules/operations/CONTEXT.md), in its step 3, what a device may call: only an [operation](#operation) that carries the device mark.
+A caller is a device when its request to an operation's address presents a capture device's token. [access](../modules/access/CONTEXT.md) says how a device is paired and how its token is read, and the [door](../modules/operations/CONTEXT.md), in its step 3, what a device may call: only an [operation](#operation) that carries the device mark. What is read of a device here is as it was when the request was identified. The door ties what it lands to the device as it is then, with the device's [standing](#standing).
 
 Code that reads a caller names the kind it means. A caller that is not an agent is not thereby the person: it may be a device, or nobody.
 
-On the agent connection a device's sign-in is no sign-in: step 4 of the [host](../modules/host/CONTEXT.md) contract refuses every request there that has no agent sign-in.
+On the agent connection a device's sign-in is no sign-in: step 4 of the [host](../modules/host/CONTEXT.md) contract refuses every request there that has no agent sign-in. Google's return reads no token at all: step 8 of that contract.
 
 ### Doors
 
@@ -210,6 +210,15 @@ Each is empty until there has been one. Check-ins, and where a line's freshness 
 
 ### Work
 
-`operation.ts`. The door gives a work the `caller`, the checked `input`, the time as `now`, and `run`, a name for this one run of the operation: the door gives the same name when it runs the work again after a clash, and to no other call. A work called with no `run` is a run of its own. What a part's work hands the door for one call: the `answer`; `on`, what was changed; `writes`, the database changes that must land together; `as`, who the call is recorded under when the call itself proved the person, proved a capture device by its pairing code, or the install acted by itself; and `session`, a session to begin or end on the calling device, which travels beside the answer and is never in it.
+`operation.ts`. The door gives a work the `caller`, the checked `input`, the time as `now`, and `run`, a name for this one run of the operation: the door gives the same name when it runs the work again after a clash, and to no other call. A work called with no `run` is a run of its own. What a part's work hands the door for one call: the `answer`; `on`, what was changed; `writes`, the database changes that must land together; `as`, who the call is recorded under when the call itself proved the person, proved a capture device by its pairing code, or the install acted by itself; `session`, a session to begin or end on the calling device, which travels beside the answer and is never in it; and `door`, the [door](#doors) of a capture device that the work let the call through, when the caller is a device. A work that answers `door_off` names none.
+
+### Standing
+
+`operation.ts`. A capture device's standing, which [access](../modules/access/CONTEXT.md) hands the [door](../modules/operations/CONTEXT.md) beside a `device` [caller](#caller) and beside no other.
+
+- `holds`, given a door or none, makes a [write](#work) that changes nothing and makes a whole landing clash unless, as the landing lands, the device is still there, is on, and the token the request came with is still its token, and the door given, if one is, is still on.
+- `again` reads the caller as a new request with the same token would be identified now: the device as it is, or nobody when the token is no longer a sign-in.
+
+Step 7 of the door's contract says how it uses both.
 
 A write is one SQL statement and its values. Only [store](../modules/store/CONTEXT.md) runs one.

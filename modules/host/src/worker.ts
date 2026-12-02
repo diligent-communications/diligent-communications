@@ -209,8 +209,8 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, readerF
   if (input === undefined) {
     return json(400, refusal('invalid_input', `The input must be JSON, sent as application/json. ${TOO_LARGE}`));
   }
-  const { caller, seen } = await access.identify({ session: sessionCookie(request), token: bearer(request) });
-  const ran = await door.run(caller, name, input, seen);
+  const { caller, seen, standing } = await access.identify({ session: sessionCookie(request), token: bearer(request) });
+  const ran = await door.run(caller, name, input, seen, standing);
   return json(200, ran.answer, ran.session === undefined ? {} : { 'set-cookie': cookieHeader(ran.session, url) });
 }
 

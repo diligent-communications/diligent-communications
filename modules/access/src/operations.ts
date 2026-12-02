@@ -123,17 +123,20 @@ export const accessOperations: readonly Operation[] = [
   {
     name: 'capture_pair_start',
     part: 'access',
-    meaning: `Make a capture device, a phone or a feeder, and begin pairing it. Its one-time pairing code is in the first answer only, and is good for ${PAIRING_MINUTES} minutes.`,
+    meaning: `Begin pairing a capture device: a new one, a phone or a feeder, given \`name\` and \`kind\`, or one there already is, given \`device\`, which is how a lost token is replaced. The one-time pairing code is in the first answer only, is good for ${PAIRING_MINUTES} minutes, and is used once.`,
     level: 'you',
     changes: true,
     request_id: true,
     input: {
-      name: { kind: 'text', meaning: 'A name for the device, not used by another capture device.', required: true, min: CAPTURE_NAME_LENGTH.min, max: CAPTURE_NAME_LENGTH.max },
-      kind: { kind: 'choice', meaning: 'What it is: the phone app, or a feeder such as a call service. A feeder is made with only the calls door on.', required: true, choices: CAPTURE_KINDS },
+      name: { kind: 'text', meaning: 'For a new device: a name for it, not used by another capture device.', required: false, min: CAPTURE_NAME_LENGTH.min, max: CAPTURE_NAME_LENGTH.max },
+      kind: { kind: 'choice', meaning: 'For a new device: what it is, the phone app, or a feeder such as a call service. A feeder is made with only the calls door on.', required: false, choices: CAPTURE_KINDS },
+      device: { kind: 'text', meaning: 'To pair again a device there already is: its ID. Its token goes on working until the new code is used.', required: false, max: 64 },
     },
     results: {
-      pair_this: 'The capture device was made, and its pairing code is ready.',
+      pair_this: 'A pairing code is ready, for a new capture device or for the one named.',
       name_taken: 'Another capture device already has that name.',
+      unknown_device: 'No capture device has that ID.',
+      device_off: 'That capture device is switched off, and a device that is off is not paired.',
     },
     shown_once: ['code'],
   },
@@ -141,7 +144,7 @@ export const accessOperations: readonly Operation[] = [
     name: 'capture_pair_finish',
     part: 'access',
     meaning:
-      "A capture device presents its pairing code and is given its token, in that answer only. It needs no session. Until the device first calls with its token, the same code may be presented again while it is good, which makes a new token and stops the earlier one.",
+      'A capture device presents its pairing code and is given its token, in that answer only. It needs no session. A code is used once, and the token the device had before, if it had one, stops when the new one is given.',
     level: 'none',
     changes: true,
     // No request ID, so no answer of it is kept: the token is in no kept answer.

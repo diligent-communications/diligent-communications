@@ -1,11 +1,12 @@
 // Capture devices: pairing one, managing it, and what its token may call.
 //
-// Most of this goes through a running install by the ways in. Two things
-// cannot: a clock that moves, and an operation a device may call, since no
-// operation in the list is open to one yet. For those the parts are opened
-// here in Node over the install's own database, as the overlap tests do, with
-// the real access and the real door, a clock the test moves, and one
-// test-only operation that carries the device mark beside the list's own.
+// Most of this goes through a running install by the ways in. Three things
+// cannot: a clock that moves, a landing held while something else lands, and
+// an operation a device may call, since no operation in the list is open to
+// one yet. For those the parts are opened here in Node over the install's own
+// database, as the overlap tests do, with the real access and the real door,
+// a clock the test moves, and one test-only operation that carries the
+// device mark beside the list's own and writes one real row.
 //
 // After every test, every pairing code and token any of them made is searched
 // for: in every cell of every table, in every answer, in the activity record
@@ -19,6 +20,7 @@ import type { CaptureDevice } from '../../../contracts/capture-device.ts';
 import { ANY_OPERATION_RESULTS } from '../../../contracts/operation.ts';
 import type { Answer, Operation, Work, Write } from '../../../contracts/operation.ts';
 import type { Caller } from '../../../contracts/who.ts';
+import { RETURN_PATH } from '../../host/src/addresses.ts';
 import { PART_TABLES, partsWork } from '../../host/src/parts.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
@@ -324,10 +326,38 @@ test("an agent at Read and at Prepare, and a caller with no sign-in, are refused
   await finish(code);
 });
 
-test("a caller with no sign-in may call capture_pair_finish, and the access contract's list of such operations is the list's own", async () => {
+test('a caller with no sign-in may call capture_pair_finish: the door lets it through to the work, which answers a good code paired and a wrong one refused', async () => {
   assert.deepEqual(
     operationList.filter((operation) => operation.level === 'none').map((operation) => operation.name).sort(),
     ['account_connect_finish', 'capture_pair_finish', 'password_set', 'sign_in'],
+  );
+  // On a running install, with no cookie and no token.
+  const { device, code } = await start();
+  const wrong = await asNobody('capture_pair_finish', { code: `dlp_${'a'.repeat(43)}` });
+  const good = await asNobody('capture_pair_finish', { code });
+  assert.deepEqual([wrong.result, good.result, good.device], ['refused', 'paired', device.id]);
+  // Through a door opened here the work can be watched. It ran once for each
+  // call: it was the work that answered, not the door's check of who may
+  // call, whose own refusals are the results any operation can return.
+  const here = await openHere();
+  let ran = 0;
+  const watched = openDoor({
+    store: here.store,
+    work: {
+      ...partsWork(here.store, here.access, noReaderYet),
+      capture_pair_finish: async (call) => {
+        ran += 1;
+        return here.access.work.capture_pair_finish!(call);
+      },
+    },
+  });
+  const second = await start();
+  const nobody: Caller = { kind: 'nobody' };
+  const refused = noted((await watched.run(nobody, 'capture_pair_finish', { code: `dlp_${'b'.repeat(43)}` })).answer);
+  const paired = noted((await watched.run(nobody, 'capture_pair_finish', { code: second.code })).answer);
+  assert.deepEqual(
+    [ran, refused.result, paired.result, paired.device, ...[wrong, good, refused, paired].map((answer) => Object.hasOwn(ANY_OPERATION_RESULTS, answer.result))],
+    [2, 'refused', 'paired', second.device.id, false, false, false, false],
   );
 });
 
@@ -394,7 +424,7 @@ test('a wrong code is refused however often it is tried, never locks, and leaves
 test('a code that has run out is refused: a stored time moved past its ten minutes refuses it, and the next start removes it', async () => {
   const { device, code, expires_at } = await start();
   const database = await install.database();
-  const moveTo = (time: string) => database.prepare('UPDATE access_pairings SET expires_at = ? WHERE device = ?').bind(time, device.id).run();
+  const moveTo = (time: string, id = device.id) => database.prepare('UPDATE access_pairings SET expires_at = ? WHERE device = ?').bind(time, id).run();
   // As if the ten minutes had just ended, and long ago.
   for (const past of [new Date(Date.now() - 1000).toISOString(), '2020-01-01T00:00:00.000Z']) {
     await moveTo(past);
@@ -403,46 +433,110 @@ test('a code that has run out is refused: a stored time moved past its ten minut
   // Only the time decided: put back, the same code pairs.
   await moveTo(expires_at);
   const token = await finish(code);
-  // Run out again, with its device not yet seen, the row is removed by the
-  // next start, so the started pairings do not grow without end.
-  await moveTo('2020-01-01T00:00:00.000Z');
-  assert.equal((await rows<{ device: string }>('SELECT device FROM access_pairings')).some((row) => row.device === device.id), true);
-  await start();
-  assert.equal((await rows<{ device: string }>('SELECT device FROM access_pairings')).some((row) => row.device === device.id), false);
-  assert.equal((await asNobody('capture_pair_finish', { code })).result, 'refused');
-  // The token it made before it ran out is still the device's sign-in.
   assert.deepEqual(await withToken(token, 'whoami'), NOT_OPEN('whoami'));
+
+  // A code that ran out and was never used is removed by the next start, so
+  // the started pairings do not grow without end.
+  const other = await start();
+  await moveTo('2020-01-01T00:00:00.000Z', other.device.id);
+  assert.equal((await rows<{ device: string }>('SELECT device FROM access_pairings')).some((row) => row.device === other.device.id), true);
+  await start();
+  assert.equal((await rows<{ device: string }>('SELECT device FROM access_pairings')).some((row) => row.device === other.device.id), false);
+  assert.equal((await asNobody('capture_pair_finish', { code: other.code })).result, 'refused');
 });
 
-test("a code used twice: before the device's first call with its token it makes a new token and stops the earlier one, and after that call it is used up", async () => {
+test('a code is used once: a second finish of it is refused as a wrong code is, at once and later, whoever asks, and the token it made stands', async () => {
   const { device, code } = await start();
-  const first = await finish(code);
-  // The answer was lost. The same code, inside its ten minutes, again.
-  const second = await finish(code);
-  assert.notEqual(second, first);
-  // The first token stopped, and a call with a stopped token uses nothing up.
-  assert.equal((await withToken(first, 'whoami')).result, 'not_signed_in');
-  const third = await finish(code);
-  assert.equal((await withToken(second, 'whoami')).result, 'not_signed_in');
-  // On the agent connection a device's token is no sign-in, so a request
-  // there is not the device's first call either.
-  const list = { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) };
-  const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${third}` };
-  assert.equal((await install.fetch('/mcp', { ...list, headers })).status, 401);
-  assert.equal((await listed()).find((one) => one.id === device.id)!.last_seen_at, null);
-  const fourth = await finish(code);
-  assert.equal((await withToken(third, 'whoami')).result, 'not_signed_in');
-
-  // The device's first call with its token, whatever that call answers.
-  assert.deepEqual(await withToken(fourth, 'whoami'), NOT_OPEN('whoami'));
-  // The code is used up, and stays so. The token goes on working.
+  const before = await lineCount();
+  const token = await finish(code);
+  // The code was used up in the landing that made the token.
+  assert.deepEqual(await rows(`SELECT device FROM access_pairings WHERE device = '${device.id}'`), []);
+  const refused = { result: 'refused', description: 'That is not a pairing code of this install that can still be used.' };
+  // At once, before the device has ever called with its token.
   for (let again = 0; again < 3; again += 1) {
-    assert.equal((await asNobody('capture_pair_finish', { code })).result, 'refused');
+    assert.deepEqual(await asNobody('capture_pair_finish', { code }), refused);
   }
-  assert.deepEqual(await rows("SELECT device FROM access_pairings WHERE device = '" + device.id + "'"), []);
-  assert.deepEqual(await withToken(fourth, 'whoami'), NOT_OPEN('whoami'));
-  // One device, with one token, however often its code was used.
-  assert.equal((await listed()).filter((one) => one.name === device.name).length, 1);
+  assert.equal((await listed()).find((one) => one.id === device.id)!.last_seen_at, null);
+  // From the person's own session too.
+  assert.deepEqual(await atTerminal('capture_pair_finish', { code }), refused);
+  // The token was not replaced, and after the device has called it is the same.
+  assert.deepEqual(await withToken(token, 'whoami'), NOT_OPEN('whoami'));
+  assert.deepEqual(await asNobody('capture_pair_finish', { code }), refused);
+  assert.deepEqual(await withToken(token, 'whoami'), NOT_OPEN('whoami'));
+  // One token was ever made for this device.
+  assert.equal(answers.filter((answer) => answer.result === 'paired' && answer.device === device.id).length, 1);
+  // The one pairing, and the person's refused try. A stranger's leave no line.
+  assert.deepEqual(await added(before), [
+    [`device:${device.id}`, 'capture_pair_finish', `device:${device.id}`, 'paired'],
+    ['you', 'capture_pair_finish', null, 'refused'],
+  ]);
+});
+
+test('the person starts pairing again for a device there is: it gives a new code, the old token works until that code is finished, and then the device has a new token and the old one has stopped', async () => {
+  const { device, code, token } = await paired();
+  assert.deepEqual(await withToken(token, 'whoami'), NOT_OPEN('whoami'));
+  const seen = (await listed()).find((one) => one.id === device.id)!;
+  const before = await lineCount();
+
+  const request = { request_id: madeUp('request'), device: device.id };
+  const again = await asPerson('capture_pair_start', request);
+  assert.equal(again.result, 'pair_this');
+  assert.deepEqual(Object.keys(again).sort(), ['code', 'description', 'device', 'expires_at', 'result']);
+  // The same device, as it is: no new one was made.
+  assert.deepEqual(again.device, seen);
+  assert.match(String(again.code), /^dlp_[A-Za-z0-9_-]{43}$/);
+  assert.notEqual(again.code, code);
+  assert.equal(again.description, `A new pairing code was made for the capture device "${device.name}". It is in this answer only the first time, and can be used until ${String(again.expires_at)}. The token the device has goes on working until this code is used.`);
+  // A repeat is the same answer without the code, and makes no second code.
+  const { code: _code, ...rest } = again;
+  assert.deepEqual(await asPerson('capture_pair_start', request), rest);
+  // The first code is not brought back by any of this.
+  assert.equal((await asNobody('capture_pair_finish', { code })).result, 'refused');
+
+  // While the new code waits, the device's token goes on working.
+  assert.deepEqual(await withToken(token, 'whoami'), NOT_OPEN('whoami'));
+  // Starting again once more, from the command line, replaces the code that
+  // was waiting: a device has one pending code.
+  const second = await atTerminal('capture_pair_start', { device: device.id });
+  assert.equal(second.result, 'pair_this');
+  assert.equal((await asNobody('capture_pair_finish', { code: String(again.code) })).result, 'refused');
+  assert.deepEqual(await withToken(token, 'whoami'), NOT_OPEN('whoami'));
+  assert.equal((await rows(`SELECT device FROM access_pairings WHERE device = '${device.id}'`)).length, 1);
+
+  // The new code finished: the device has the new token, and the old one
+  // stopped in the same landing.
+  const fresh = await finish(String(second.code));
+  assert.notEqual(fresh, token);
+  assert.equal((await withToken(token, 'whoami')).result, 'not_signed_in');
+  assert.deepEqual(await withToken(fresh, 'whoami'), NOT_OPEN('whoami'));
+  assert.equal(answers.find((answer) => answer.token === fresh)!.device, device.id);
+  // It is the same device still: one row, its name, kind and doors as they were.
+  const after = (await listed()).filter((one) => one.name === device.name);
+  assert.deepEqual(after.map((one) => ({ ...one, last_seen_at: null })), [device]);
+  // And that code is used up like any other.
+  assert.equal((await asNobody('capture_pair_finish', { code: String(second.code) })).result, 'refused');
+
+  // What is not a start: no such device, both ways at once, and neither.
+  assert.equal((await asPerson('capture_pair_start', { device: 'nosuchdevice' })).result, 'unknown_device');
+  for (const input of [{ device: device.id, name: 'Another name' }, { device: device.id, kind: 'phone' }, {}, { name: 'A name alone' }, { kind: 'phone' }]) {
+    assert.equal((await asPerson('capture_pair_start', input)).result, 'invalid_input', JSON.stringify(input));
+  }
+  assert.deepEqual(await added(before), [
+    ['you', 'capture_pair_start', `device:${device.id}`, 'pair_this'],
+    ['you', 'capture_pair_start', `device:${device.id}`, 'pair_this'],
+    [`device:${device.id}`, 'capture_pair_finish', `device:${device.id}`, 'paired'],
+    ['you', 'capture_pair_start', null, 'unknown_device'],
+    ...Array.from({ length: 5 }, (): [string, string, null, string] => ['you', 'capture_pair_start', null, 'invalid_input']),
+  ]);
+
+  // A device whose first code ran out before it was ever used is paired the
+  // same way: the person starts again, and nothing has to be removed.
+  const never = await start();
+  await (await install.database()).prepare('UPDATE access_pairings SET expires_at = ? WHERE device = ?').bind('2020-01-01T00:00:00.000Z', never.device.id).run();
+  assert.equal((await asNobody('capture_pair_finish', { code: never.code })).result, 'refused');
+  const renewed = await asPerson('capture_pair_start', { device: never.device.id });
+  assert.equal(renewed.result, 'pair_this');
+  assert.deepEqual(await withToken(await finish(String(renewed.code)), 'whoami'), NOT_OPEN('whoami'));
 });
 
 test('two devices: each code pairs its own device, each token is its own device, and one changes nothing of the other', async () => {
@@ -476,15 +570,34 @@ test('two devices: each code pairs its own device, each token is its own device,
   assert.deepEqual({ ...left, last_seen_at: null }, two.device);
 });
 
-test("a removed device's token is refused on its next call, and so is its code", async () => {
-  const { device, code, token } = await paired();
-  // Not yet seen, so its code could still be used: removal ends that too.
+test("a removed device's token is no sign-in at all from its next call, and a code that was waiting for it is refused", async () => {
+  const { device, token } = await paired();
+  assert.deepEqual(await withToken(token, 'whoami'), NOT_OPEN('whoami'));
+  // A code is waiting for it too: removal ends that as well.
+  const pending = await asPerson('capture_pair_start', { device: device.id });
   const before = await lineCount();
   assert.equal((await asPerson('capture_remove', { device: device.id })).result, 'removed');
+  // The caller is nobody now. An operation that needs a sign-in says so.
   assert.deepEqual(await withToken(token, 'whoami'), { result: 'not_signed_in', description: `${ANY_OPERATION_RESULTS.not_signed_in} \`whoami\` needs a sign-in.` });
-  assert.equal((await withToken(token, 'sign_out', {})).result, 'not_signed_in');
-  assert.equal((await asNobody('capture_pair_finish', { code })).result, 'refused');
-  // It is nobody now, so its calls leave no line: only the removal did.
+  for (const operation of ['sign_out', 'capture_list', 'agent_list', 'brief_list']) {
+    assert.equal((await withToken(token, operation)).result, 'not_signed_in', operation);
+  }
+  // And the four that need none answer it as they answer anyone with no
+  // sign-in, by their own rules: word for word what a request with no token
+  // at all is answered.
+  const open: [string, Record<string, unknown>][] = [
+    ['sign_in', {}],
+    ['password_set', { password: madeUp('password') }],
+    ['capture_pair_finish', { code: 'not a code' }],
+    ['capture_pair_finish', { code: String(pending.code) }],
+    ['account_connect_finish', {}],
+  ];
+  assert.deepEqual(open.map(([name]) => name).filter((name, at, all) => all.indexOf(name) === at).sort(), operationList.filter((operation) => operation.level === 'none').map((operation) => operation.name).sort());
+  for (const [operation, input] of open) {
+    assert.deepEqual(await withToken(token, operation, input), await asNobody(operation, input), operation);
+  }
+  assert.equal((await asNobody('capture_pair_finish', { code: String(pending.code) })).result, 'refused');
+  // It is nobody, so its calls leave no line: only the removal did.
   assert.deepEqual(await added(before), [['you', 'capture_remove', `device:${device.id}`, 'removed']]);
   assert.deepEqual(await rows(`SELECT * FROM access_devices WHERE id = '${device.id}'`), []);
   assert.deepEqual(await rows(`SELECT * FROM access_pairings WHERE device = '${device.id}'`), []);
@@ -495,9 +608,11 @@ test("a removed device's token is refused on its next call, and so is its code",
   assert.equal((await withToken(token, 'whoami')).result, 'not_signed_in');
 });
 
-test("a switched-off device's token is refused on its next call, on every operation, and works again when the device is switched on", async () => {
+test("a switched-off device's token is refused on its next call, on every operation, and works again when the device is switched on; a code that was waiting for it is ended, and none is made or finished while it is off", async () => {
   const { device, token } = await paired();
   assert.deepEqual(await withToken(token, 'whoami'), NOT_OPEN('whoami'));
+  // A code is waiting for it when it is switched off.
+  const pending = await asPerson('capture_pair_start', { device: device.id });
   assert.equal((await asPerson('capture_set', { device: device.id, on: false })).result, 'changed');
   const before = await lineCount();
   const off = { result: 'switched_off', description: "The caller's sign-in is switched off. This capture device is switched off." };
@@ -509,11 +624,38 @@ test("a switched-off device's token is refused on its next call, on every operat
     [`device:${device.id}`, 'sign_in', null, 'switched_off'],
     [`device:${device.id}`, 'capture_pair_finish', null, 'switched_off'],
   ]);
-  // Switching it off erased nothing: it is listed, off, with its doors.
+  // Switching it off ended the code that was waiting, and no code is made
+  // for a device that is off.
+  assert.deepEqual(await rows(`SELECT device FROM access_pairings WHERE device = '${device.id}'`), []);
+  assert.equal((await asNobody('capture_pair_finish', { code: String(pending.code) })).result, 'refused');
+  assert.deepEqual(await asPerson('capture_pair_start', { device: device.id }), {
+    result: 'device_off',
+    description: `The capture device "${device.name}" is switched off, and a device that is off is not paired.`,
+  });
+  assert.deepEqual(await rows(`SELECT device FROM access_pairings WHERE device = '${device.id}'`), []);
+  // Switching it off erased nothing else: it is listed, off, with its doors.
   assert.deepEqual({ ...(await listed()).find((one) => one.id === device.id)!, last_seen_at: null }, { ...device, on: false });
-  // On again, the same token is its sign-in again.
+  // On again, the same token is its sign-in again. The ended code stays ended.
   assert.equal((await asPerson('capture_set', { device: device.id, on: true })).result, 'changed');
   assert.deepEqual(await withToken(token, 'whoami'), NOT_OPEN('whoami'));
+  assert.equal((await asNobody('capture_pair_finish', { code: String(pending.code) })).result, 'refused');
+
+  // The finish refuses an off device by itself, whatever else would have
+  // ended the code first: here a code is waiting, and the device's row is
+  // switched off straight in the database, past `capture_set`.
+  const waiting = await asPerson('capture_pair_start', { device: device.id });
+  const database = await install.database();
+  await database.prepare('UPDATE access_devices SET is_on = 0 WHERE id = ?').bind(device.id).run();
+  assert.equal((await rows(`SELECT device FROM access_pairings WHERE device = '${device.id}'`)).length, 1);
+  assert.equal((await asNobody('capture_pair_finish', { code: String(waiting.code) })).result, 'refused');
+  assert.equal((await withToken(token, 'whoami')).result, 'switched_off');
+  // Nothing was given: on again, the old token is still the device's, and
+  // the code, which was never used or ended, now pairs.
+  await database.prepare('UPDATE access_devices SET is_on = 1 WHERE id = ?').bind(device.id).run();
+  assert.deepEqual(await withToken(token, 'whoami'), NOT_OPEN('whoami'));
+  const fresh = await finish(String(waiting.code));
+  assert.equal((await withToken(token, 'whoami')).result, 'not_signed_in');
+  assert.deepEqual(await withToken(fresh, 'whoami'), NOT_OPEN('whoami'));
 });
 
 test('a device can call nothing in the operations list: on the operation address its token is refused every operation, and nothing is changed', async () => {
@@ -595,9 +737,47 @@ test("on the agent connection a device's token is no sign-in: every request is r
   assert.equal((await install.fetch('/mcp', { method: 'POST', headers, body: bodies[1]! })).status, 401);
 });
 
+test("the Google return answers a request that carries a device's token exactly as it answers one without it", async () => {
+  // The return is a browser's route. It reads no `Authorization` header, so
+  // a device's token changes nothing of it, whichever way the return goes.
+  const { device, token } = await paired();
+  const before = await lineCount();
+  const returns = [`${RETURN_PATH}?state=${'c'.repeat(43)}&code=a-made-up-code`, `${RETURN_PATH}?state=${'c'.repeat(43)}`, `${RETURN_PATH}?error=access_denied`, RETURN_PATH];
+  const told = async (path: string, headers: Record<string, string>): Promise<unknown> => {
+    const response = await install.fetch(path, { headers });
+    return {
+      status: response.status,
+      location: response.headers.get('location'),
+      store: response.headers.get('cache-control'),
+      referrer: response.headers.get('referrer-policy'),
+      cookies: response.headers.getSetCookie(),
+      body: await response.text(),
+    };
+  };
+  const presented = [{ authorization: `Bearer ${token}` }, { authorization: `Bearer dld_${'d'.repeat(43)}` }, { authorization: `Bearer ${reader.token}` }];
+  for (const state of ['on', 'off']) {
+    for (const path of returns) {
+      const plain = (await told(path, {})) as { status: number; location: string };
+      assert.equal(plain.status, 303, path);
+      assert.ok(plain.location.startsWith('/#/accounts?returned='), path);
+      for (const headers of presented) {
+        assert.deepEqual(await told(path, headers), plain, `${state} ${path}`);
+      }
+    }
+    // The same while the device is switched off: it is not refused there as
+    // a device, because it is not read as one.
+    await asPerson('capture_set', { device: device.id, on: state === 'on' ? false : true });
+  }
+  // The route did not read the token: the device was not noted as seen, and
+  // nothing but the two switches was recorded.
+  assert.equal((await listed()).find((one) => one.id === device.id)!.last_seen_at, null);
+  assert.deepEqual((await added(before)).map((line) => line[1]), ['capture_set', 'capture_set']);
+});
+
 // A test-only operation that carries the device mark. No operation in the
 // list carries it yet. It is served only by the door opened below, in this
-// file, and no running install knows it.
+// file, and no running install knows it. It writes one real row, into a
+// table this file makes, and says it went through the texts door.
 const probe: Operation = {
   name: 'probe_add',
   part: 'probe',
@@ -606,13 +786,27 @@ const probe: Operation = {
   changes: true,
   device: true,
   request_id: true,
-  input: {},
+  input: { mark: { kind: 'text', meaning: 'A made-up mark to keep.', required: false, max: 64 } },
   results: { added: 'It was added.', door_off: 'The door this goes through is off.' },
 };
-const probeWork: Work = async ({ caller }) => ({
-  answer: caller.kind === 'device' && !caller.doors.texts ? { result: 'door_off', description: 'The texts door of this device is off.' } : { result: 'added', description: 'A made-up thing was added.' },
-  on: 'probe:1',
-});
+// What each run of the probe's work was told of the texts door.
+const probeRuns: (boolean | null)[] = [];
+const probeWork: Work = async ({ caller, input }) => {
+  probeRuns.push(caller.kind === 'device' ? caller.doors.texts : null);
+  if (caller.kind === 'device' && !caller.doors.texts) {
+    return { answer: { result: 'door_off', description: 'The texts door of this device is off.' } };
+  }
+  return {
+    answer: { result: 'added', description: 'A made-up thing was added.' },
+    on: 'probe:1',
+    ...(caller.kind === 'device' ? { door: 'texts' as const } : {}),
+    writes: [{ sql: 'INSERT INTO probe_rows (mark, by) VALUES (?, ?)', values: [typeof input.mark === 'string' ? input.mark : 'unmarked', caller.kind] }],
+  };
+};
+
+async function probeRows(mark: string): Promise<number> {
+  return (await rows<{ n: number }>(`SELECT COUNT(*) AS n FROM probe_rows WHERE mark = '${mark}'`))[0]!.n;
+}
 
 type Opened = {
   store: Store;
@@ -621,15 +815,18 @@ type Opened = {
   // The time the door and access read.
   clock: { now: Date };
   // One call as the caller a token is, or as nobody with none, identified by
-  // the real access at the clock's time.
+  // the real access at the clock's time, with the standing access gave.
   call(token: string | null, operation: string, input?: Record<string, unknown>): Promise<Answer>;
   asYou(operation: string, input?: Record<string, unknown>): Promise<Answer>;
 };
 
 // The parts, opened here over the install's own database: the real access
-// and the real door, with the probe beside the list's operations.
+// and the real door, with the probe beside the list's operations. With
+// `landing`, each landing of this door waits on it first.
 async function openHere(landing?: (writes: readonly Write[]) => Promise<void>): Promise<Opened> {
-  const store = await openStore((await install.database()) as unknown as D1Database, PART_TABLES);
+  const database = await install.database();
+  await database.prepare('CREATE TABLE IF NOT EXISTS probe_rows (id INTEGER PRIMARY KEY AUTOINCREMENT, mark TEXT NOT NULL, by TEXT NOT NULL) STRICT').run();
+  const store = await openStore(database as unknown as D1Database, PART_TABLES);
   const waiting: Store =
     landing === undefined
       ? store
@@ -653,13 +850,30 @@ async function openHere(landing?: (writes: readonly Write[]) => Promise<void>): 
     door,
     clock,
     async call(token, operation, input = {}) {
-      const { caller, seen } = await access.identify({ session: null, token }, clock.now);
-      return noted((await door.run(caller, operation, withId(operation, input), seen)).answer);
+      const { caller, seen, standing } = await access.identify({ session: null, token }, clock.now);
+      return noted((await door.run(caller, operation, withId(operation, input), seen, standing)).answer);
     },
     async asYou(operation, input = {}) {
       return noted((await door.run(you, operation, withId(operation, input))).answer);
     },
   };
+}
+
+// A door whose first landing that writes anything waits until it is let go.
+async function openHeld(): Promise<{ here: Opened; reached: Promise<void>; release(): void }> {
+  let arrive!: () => void;
+  let release!: () => void;
+  const reached = new Promise<void>((resolve) => (arrive = resolve));
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let holding = true;
+  const here = await openHere(async (writes) => {
+    if (holding && writes.length > 0) {
+      holding = false;
+      arrive();
+      await gate;
+    }
+  });
+  return { here, reached, release };
 }
 
 test('with the clock moved: a code is good until its ten minutes end and not at the moment they do, and a token made in time outlasts them', async () => {
@@ -673,31 +887,30 @@ test('with the clock moved: a code is good until its ten minutes end and not at 
   const at = (milliseconds: number): void => void (here.clock.now = new Date(made.getTime() + milliseconds));
   const tenMinutes = 10 * 60_000;
 
-  at(tenMinutes - 1);
-  const inTime = await here.call(null, 'capture_pair_finish', { code });
-  assert.equal(inTime.result, 'paired');
   // At the moment the ten minutes end, and after, the code is refused, though
-  // its device has still not called.
+  // it was never used.
   for (const late of [tenMinutes, tenMinutes + 1, 24 * 60 * 60_000, 366 * 24 * 60 * 60_000]) {
     at(late);
     assert.equal((await here.call(null, 'capture_pair_finish', { code })).result, 'refused', String(late));
   }
-  // The clock moved back inside them, it is good again: only the time decides.
+  // The clock moved back inside them, it is good: only the time decided.
   at(tenMinutes - 1);
-  const again = await here.call(null, 'capture_pair_finish', { code });
-  assert.equal(again.result, 'paired');
+  const inTime = await here.call(null, 'capture_pair_finish', { code });
+  assert.equal(inTime.result, 'paired');
+  // And it was good once: the same moment again, it is used up.
+  assert.equal((await here.call(null, 'capture_pair_finish', { code })).result, 'refused');
   // A year on, the token it made is still the device's sign-in.
   at(366 * 24 * 60 * 60_000);
-  assert.equal((await here.call(String(again.token), 'probe_add')).result, 'added');
-  assert.equal((await here.call(String(inTime.token), 'probe_add')).result, 'not_signed_in');
+  assert.equal((await here.call(String(inTime.token), 'probe_add')).result, 'added');
 });
 
 test('a device may call the one operation that is marked for it, through the doors the person set, and the person may call it too; an agent may not, nor a caller with no sign-in', async () => {
   const here = await openHere();
   const { device, token } = await paired();
   const before = await lineCount();
-  // The device, identified from its token by the real access.
-  assert.equal((await here.call(token, 'probe_add')).result, 'added');
+  // The device, identified from its token by the real access. Its row lands.
+  assert.equal((await here.call(token, 'probe_add', { mark: device.id })).result, 'added');
+  assert.equal(await probeRows(device.id), 1);
   // The person, and the person's own session on the running install has no
   // such operation at all.
   assert.equal((await here.asYou('probe_add')).result, 'added');
@@ -723,53 +936,198 @@ test('a device may call the one operation that is marked for it, through the doo
   // A door the person switched off answers `door_off` on the device's next
   // call, and switched on again it is open again. The person is asked no door.
   assert.equal((await asPerson('capture_set', { device: device.id, texts: false })).result, 'changed');
-  assert.equal((await here.call(token, 'probe_add')).result, 'door_off');
+  assert.equal((await here.call(token, 'probe_add', { mark: device.id })).result, 'door_off');
   assert.equal((await here.asYou('probe_add')).result, 'added');
   assert.equal((await asPerson('capture_set', { device: device.id, calls: false, contacts_in: false })).result, 'changed');
-  assert.equal((await here.call(token, 'probe_add')).result, 'door_off');
+  assert.equal((await here.call(token, 'probe_add', { mark: device.id })).result, 'door_off');
+  assert.equal(await probeRows(device.id), 1);
   assert.equal((await asPerson('capture_set', { device: device.id, texts: true })).result, 'changed');
-  assert.equal((await here.call(token, 'probe_add')).result, 'added');
+  assert.equal((await here.call(token, 'probe_add', { mark: device.id })).result, 'added');
+  assert.equal(await probeRows(device.id), 2);
 
   // `whoami` tells nobody but the person that it is the person. The door
   // refuses a device before it, and its work refuses one by itself.
-  const { caller } = await here.access.identify({ session: null, token }, here.clock.now);
+  const { caller, standing } = await here.access.identify({ session: null, token }, here.clock.now);
   assert.equal(caller.kind, 'device');
   await assert.rejects(here.access.work.whoami!({ caller, input: {}, now: here.clock.now }), /whoami reached access without the person or an agent/);
   await assert.rejects(here.access.work.whoami!({ caller: { kind: 'nobody' }, input: {}, now: here.clock.now }), /whoami reached access without the person or an agent/);
+  // Access hands a device's standing with the device, and with no other
+  // caller. A device let in without one is let no further: nothing runs.
+  assert.ok(standing !== undefined);
+  assert.equal((await here.access.identify({ session: null, token: reader.token }, here.clock.now)).standing, undefined);
+  await assert.rejects(here.door.run(caller, 'probe_add', { request_id: madeUp('request'), mark: device.id }), /let in with no standing/);
+  assert.equal(await probeRows(device.id), 2);
+  // A standing names only a door there is.
+  assert.throws(() => standing.holds('people_out' as never), /no such door/);
+  assert.throws(() => standing.holds('texts = 1 OR 1' as never), /no such door/);
 
   // Switched off, then removed: refused on the next call, the marked one too.
   assert.equal((await asPerson('capture_set', { device: device.id, on: false })).result, 'changed');
-  assert.equal((await here.call(token, 'probe_add')).result, 'switched_off');
+  assert.equal((await here.call(token, 'probe_add', { mark: device.id })).result, 'switched_off');
   assert.equal((await asPerson('capture_set', { device: device.id, on: true })).result, 'changed');
-  assert.equal((await here.call(token, 'probe_add')).result, 'added');
+  assert.equal((await here.call(token, 'probe_add', { mark: device.id })).result, 'added');
   assert.equal((await asPerson('capture_remove', { device: device.id })).result, 'removed');
-  assert.equal((await here.call(token, 'probe_add')).result, 'not_signed_in');
+  assert.equal((await here.call(token, 'probe_add', { mark: device.id })).result, 'not_signed_in');
+  assert.equal(await probeRows(device.id), 3);
 });
 
-test("a second finish that overlaps the device's first call makes no token: the code was used up while it was being answered", async () => {
-  // The held door's first landing waits until it is let go.
-  let arrive!: () => void;
-  let release!: () => void;
-  const reached = new Promise<void>((resolve) => (arrive = resolve));
-  const gate = new Promise<void>((resolve) => (release = resolve));
-  let holding = true;
-  const held = await openHere(async (writes) => {
-    if (holding && writes.length > 0) {
-      holding = false;
-      arrive();
-      await gate;
+test("a marked write that was let in lands nothing once its device is removed, switched off, paired again or has its door closed before the landing: the landing checks the device as it then is, and the answer is a new call's", async () => {
+  type Case = {
+    name: string;
+    // What the person does while the device's write waits to land.
+    meanwhile(device: CaptureDevice): Promise<void>;
+    result: string;
+    // How many rows of the write land, and what the record gains for it.
+    rows: number;
+    line: [string, string, string | null, string] | null;
+    // What the texts door was at each run of the work.
+    runs: boolean[];
+  };
+  const set = async (device: CaptureDevice, input: Record<string, unknown>): Promise<void> => {
+    assert.equal((await asPerson('capture_set', { device: device.id, ...input })).result, 'changed');
+  };
+  const who = (device: CaptureDevice): string => `device:${device.id}`;
+  let fresh = '';
+  const cases: Case[] = [
+    // Nothing happens, and a door it did not come through is closed: the
+    // write lands. These show the wait itself refuses nothing.
+    { name: 'nothing', meanwhile: async () => {}, result: 'added', rows: 1, line: ['', 'probe_add', 'probe:1', 'added'], runs: [true] },
+    { name: 'another door closed', meanwhile: (device) => set(device, { calls: false, contacts_in: false }), result: 'added', rows: 1, line: ['', 'probe_add', 'probe:1', 'added'], runs: [true] },
+    {
+      name: 'removed',
+      meanwhile: async (device) => void assert.equal((await asPerson('capture_remove', { device: device.id })).result, 'removed'),
+      result: 'not_signed_in',
+      rows: 0,
+      line: null,
+      runs: [true],
+    },
+    { name: 'switched off', meanwhile: (device) => set(device, { on: false }), result: 'switched_off', rows: 0, line: ['', 'probe_add', null, 'switched_off'], runs: [true] },
+    {
+      name: 'paired again',
+      meanwhile: async (device) => {
+        const again = await asPerson('capture_pair_start', { device: device.id });
+        fresh = await finish(String(again.code));
+      },
+      result: 'not_signed_in',
+      rows: 0,
+      line: null,
+      runs: [true],
+    },
+    // The work is run again with the device as it is now, and says so itself.
+    { name: 'its door closed', meanwhile: (device) => set(device, { texts: false }), result: 'door_off', rows: 0, line: ['', 'probe_add', null, 'door_off'], runs: [true, false] },
+    // Closed and opened again before the landing: the door is open as it lands.
+    {
+      name: 'its door closed and opened again',
+      meanwhile: async (device) => {
+        await set(device, { texts: false });
+        await set(device, { texts: true });
+      },
+      result: 'added',
+      rows: 1,
+      line: ['', 'probe_add', 'probe:1', 'added'],
+      runs: [true],
+    },
+  ];
+  for (const one of cases) {
+    const { device, token } = await paired();
+    const { here, reached, release } = await openHeld();
+    const request = { request_id: madeUp('request'), mark: device.id };
+    probeRuns.length = 0;
+    // The device is let in, its work runs, and its landing waits.
+    const calling = here.call(token, 'probe_add', request);
+    await Promise.race([reached, calling]);
+    assert.deepEqual(probeRuns, [true], one.name);
+    assert.equal(await probeRows(device.id), 0, one.name);
+    const before = await lineCount();
+    await one.meanwhile(device);
+    const after = await lineCount();
+    release();
+    const answer = await calling;
+    assert.equal(answer.result, one.result, one.name);
+    // No row of the work landed, nor its line, nor a kept answer that says it did.
+    assert.equal(await probeRows(device.id), one.rows, one.name);
+    assert.deepEqual(probeRuns, one.runs, one.name);
+    assert.deepEqual(await added(after), one.line === null ? [] : [[who(device), ...one.line.slice(1)]], one.name);
+    assert.ok(after >= before);
+    const kept = await rows<{ answer: string }>(`SELECT answer FROM operations_requests WHERE request_id = '${request.request_id}'`);
+    assert.deepEqual(kept.map((row) => (JSON.parse(row.answer) as Answer).result), one.result === 'added' || one.result === 'door_off' ? [one.result] : [], one.name);
+    // It is the answer a new call with the same token gets now.
+    const plain = await openHere();
+    assert.equal((await plain.call(token, 'probe_add', { mark: device.id })).result, one.result, one.name);
+    assert.equal(await probeRows(device.id), one.rows * 2, one.name);
+    // A device paired again goes on with its new token.
+    if (one.name === 'paired again') {
+      assert.equal((await plain.call(fresh, 'probe_add', { mark: device.id })).result, 'added');
+      assert.equal(await probeRows(device.id), 1);
     }
-  });
-  const { device, code, token } = await paired();
-  // A second finish of the same code reads the pairing, which is still good,
-  // and stops just before it lands its new token.
-  const finishing = held.call(null, 'capture_pair_finish', { code });
-  await Promise.race([reached, finishing]);
-  // Meanwhile the device calls with the token it has.
-  assert.deepEqual(await withToken(token, 'whoami'), NOT_OPEN('whoami'));
-  release();
-  // The second finish finds the code used up, and the device's token stands.
-  assert.equal((await finishing).result, 'refused');
-  assert.deepEqual(await withToken(token, 'whoami'), NOT_OPEN('whoami'));
-  assert.equal((await listed()).filter((one) => one.id === device.id).length, 1);
+  }
+});
+
+test('two finishes of one code at the same moment make one token, and a finish that was reading a good code while its device was switched off or removed makes none', async () => {
+  // Two at once: the first to land uses the code up, and the other, which
+  // read it as good, is refused in its landing.
+  {
+    const { device, code } = await start();
+    const { here, reached, release } = await openHeld();
+    const first = here.call(null, 'capture_pair_finish', { code });
+    await Promise.race([reached, first]);
+    const token = await finish(code);
+    release();
+    assert.equal((await first).result, 'refused');
+    assert.deepEqual(await withToken(token, 'whoami'), NOT_OPEN('whoami'));
+    assert.equal(answers.filter((answer) => answer.result === 'paired' && answer.device === device.id).length, 1);
+    assert.equal((await asNobody('capture_pair_finish', { code })).result, 'refused');
+  }
+  // Switched off, or removed, between the read and the landing. For a device
+  // that already has a token, that token is not replaced either.
+  for (const ending of ['off', 'removed'] as const) {
+    const { device, token } = await paired();
+    const again = await asPerson('capture_pair_start', { device: device.id });
+    const { here, reached, release } = await openHeld();
+    const finishing = here.call(null, 'capture_pair_finish', { code: String(again.code) });
+    await Promise.race([reached, finishing]);
+    assert.equal((await asPerson(ending === 'off' ? 'capture_set' : 'capture_remove', { device: device.id, ...(ending === 'off' ? { on: false } : {}) })).result, ending === 'off' ? 'changed' : 'removed');
+    release();
+    assert.equal((await finishing).result, 'refused', ending);
+    assert.equal(answers.filter((answer) => answer.result === 'paired' && answer.device === device.id).length, 1, ending);
+    if (ending === 'off') {
+      // On again, the device still has the token it had, and the code is gone.
+      assert.equal((await asPerson('capture_set', { device: device.id, on: true })).result, 'changed');
+      assert.deepEqual(await withToken(token, 'whoami'), NOT_OPEN('whoami'));
+      assert.equal((await asNobody('capture_pair_finish', { code: String(again.code) })).result, 'refused');
+    } else {
+      assert.equal((await withToken(token, 'whoami')).result, 'not_signed_in');
+    }
+  }
+  // The finish's landing checks that the device is on by itself, whatever
+  // else would have ended the code: here the device's row is switched off
+  // straight in the database, so the code is still waiting when it lands.
+  {
+    const { device, token } = await paired();
+    const again = await asPerson('capture_pair_start', { device: device.id });
+    const { here, reached, release } = await openHeld();
+    const finishing = here.call(null, 'capture_pair_finish', { code: String(again.code) });
+    await Promise.race([reached, finishing]);
+    const database = await install.database();
+    await database.prepare('UPDATE access_devices SET is_on = 0 WHERE id = ?').bind(device.id).run();
+    assert.equal((await rows(`SELECT device FROM access_pairings WHERE device = '${device.id}'`)).length, 1);
+    release();
+    assert.equal((await finishing).result, 'refused');
+    assert.equal(answers.filter((answer) => answer.result === 'paired' && answer.device === device.id).length, 1);
+    await database.prepare('UPDATE access_devices SET is_on = 1 WHERE id = ?').bind(device.id).run();
+    assert.deepEqual(await withToken(token, 'whoami'), NOT_OPEN('whoami'));
+  }
+  // A start for a device there is, overlapped by its switch-off, leaves no
+  // code waiting for a device that is off: it answers as a new start would.
+  {
+    const { device } = await paired();
+    const { here, reached, release } = await openHeld();
+    const starting = here.asYou('capture_pair_start', { device: device.id });
+    await Promise.race([reached, starting]);
+    assert.equal((await asPerson('capture_set', { device: device.id, on: false })).result, 'changed');
+    release();
+    const answer = await starting;
+    assert.deepEqual([answer.result, 'code' in answer], ['device_off', false]);
+    assert.deepEqual(await rows(`SELECT device FROM access_pairings WHERE device = '${device.id}'`), []);
+  }
 });

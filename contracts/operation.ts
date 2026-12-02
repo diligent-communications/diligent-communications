@@ -1,6 +1,6 @@
 import { isRecord } from './record-fields.ts';
 import { isLevel } from './who.ts';
-import type { Caller, Level, Who } from './who.ts';
+import type { Caller, Level, OpenDoor, Who } from './who.ts';
 
 // What an operation answers: the name of the result, a plain description that
 // names what it is about, and the fields that result carries.
@@ -251,6 +251,24 @@ export type Outcome = {
   // A session to begin or end on the calling device. It travels beside the
   // answer and is never part of it.
   session?: { begin: string } | { end: true };
+  // The door of a capture device this call went through, when the caller is
+  // a device and the work let it through one. The door lands the call only
+  // while that door is still on. A work that answers `door_off` names none.
+  door?: OpenDoor;
+};
+
+// A capture device's standing, as access hands it to the door beside the
+// caller. What was read of a device when it was identified may be old by the
+// time its call lands, so the door asks again, in the landing itself.
+export type Standing = {
+  // A write that changes nothing and makes the whole landing clash unless,
+  // as the landing lands, the device is still there, is on, and the token the
+  // request came with is still its token, and the door named, if one is, is
+  // still on.
+  holds(door?: OpenDoor): Write;
+  // The caller as a new request with the same token would be identified now:
+  // the device as it is, or nobody when the token is no longer a sign-in.
+  again(): Promise<Caller>;
 };
 
 // `run` names one run of an operation through the door. The door makes a new

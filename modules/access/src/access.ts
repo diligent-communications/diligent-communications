@@ -1,5 +1,5 @@
 import type { Agent } from '../../../contracts/agent.ts';
-import type { Outcome, Work, Write } from '../../../contracts/operation.ts';
+import type { Outcome, Standing, Work, Write } from '../../../contracts/operation.ts';
 import type { AgentLevel, Caller } from '../../../contracts/who.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
@@ -34,7 +34,9 @@ export type Credentials = { session: string | null; token: string | null };
 
 export type Access = {
   // Says who is calling. `seen` are the writes that note the caller was seen.
-  identify(credentials: Credentials, now?: Date): Promise<{ caller: Caller; seen: Write[] }>;
+  // `standing` comes with a capture device and with no other caller: the
+  // door checks it in the landing of that device's call.
+  identify(credentials: Credentials, now?: Date): Promise<{ caller: Caller; seen: Write[]; standing?: Standing }>;
   work: Readonly<Record<string, Work>>;
 };
 
