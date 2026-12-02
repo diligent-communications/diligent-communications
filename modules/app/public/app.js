@@ -3529,8 +3529,15 @@ function writeMailScope() {
   if (box === null) return null;
   const fence = mailFence();
   const valid = () => cacheHolds(fence);
+  const sendHere = (replyThread) => {
+    // A save can answer after navigation changed the URL and before its
+    // hashchange handler parks the editor.
+    const { path, params } = readRoute();
+    return viewsFor(path, false).mail && (params.get('account') ?? mail.account) === box.id &&
+      (replyThread === null || path === `/mail/thread/${replyThread}`);
+  };
   return { account: box.id, address: box.address, canChange: box.can_change !== false, cache: cacheOf(fence), valid,
-    thread: () => mail.thread, visible: () => valid() && box.id === mail.account && mailShown() };
+    thread: () => mail.thread, visible: () => valid() && box.id === mail.account && mailShown(), sendHere };
 }
 
 async function writeMailParent(thread, id) {

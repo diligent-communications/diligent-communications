@@ -1354,6 +1354,27 @@ test('closing, leaving, or suspending Compose drops its pending Send press', asy
   }
 });
 
+test('a Send press is dropped when the URL changes before the Mail view redraws', async () => {
+  await pressCase('Shelf note during navigation', 0, async (page, clock) => {
+    const held = page.hold('draft_save');
+    const locationSlot = Object.getOwnPropertyDescriptor(globalThis, 'location')!;
+    try {
+      await composeSend(page).fire('click');
+      await held.reached;
+      // A browser changes the address before delivering its hashchange event.
+      Object.defineProperty(globalThis, 'location', { ...locationSlot, value: { hash: '#/settings' } });
+      held.release();
+      await page.idle();
+      assert.equal(q(page, '[data-view="mail"]').hidden, false, 'the old view is still painted');
+      assert.equal(composeStatus(page), 'Saved');
+      assert.equal(clock.count(10_000), 0);
+    } finally {
+      held.release();
+      Object.defineProperty(globalThis, 'location', locationSlot);
+    }
+  });
+});
+
 test('a mailbox switch, disconnect or sign-out drops the pending Send press', async () => {
   await connect(install, person, { label: 'Home', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.home);
   const home = ((await person.call('account_list')).accounts as { id: string; address: string }[]).find((one) => one.address === 'robin.ashdown@mailbox.example')!.id;

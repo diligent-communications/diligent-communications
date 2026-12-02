@@ -128,6 +128,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
 
   function canSend(draft) {
     return isOpen(draft) && draft.area.visible() && !draft.readOnly && !draft.closing && !draft.confirming &&
+      draft.area.sendHere(draft.slot === 'inline' ? draft.parent?.thread : null) &&
       draft.block === null && sender.available(draft.area.account, draft.id);
   }
 
