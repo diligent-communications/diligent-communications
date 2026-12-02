@@ -1578,6 +1578,30 @@ const PROBES: readonly Probe[] = [
   { operation: 'send_status', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'no_send', changes: false },
   { operation: 'send_withdraw', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'no_send', changes: false },
   { operation: 'send_cancel', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'cancelled', changes: false },
+  // Preparing and discarding a reply write only effects' own row. Supply a
+  // local mailbox standing so the successful calls exercise those writes.
+  {
+    operation: 'action_prepare', caller: sorter,
+    first: async ({ setup }) => {
+      const at = setup.clock.now.toISOString();
+      await setup.database.prepare(`INSERT INTO connections_accounts (id, provider_id, label, address, state, state_at, setup, sign_in, version, made_at, can_change)
+        VALUES ('0123456789abcdef', 'synthetic-preparation', 'Preparation test', 'prepare@example.test', 'connected', ?, 'v1.fake.setup', 'v1.fake.grant', 1, ?, 1)`).bind(at, at).run();
+    },
+    input: () => ({ account: '0123456789abcdef', thread: 'proposal-thread', message: 'proposal-parent', kind: 'reply', words: 'Synthetic reply.' }),
+    result: 'prepared', changes: false,
+  },
+  { operation: 'action_list', caller: reader, result: 'listed', changes: false },
+  {
+    operation: 'action_get', caller: sorter,
+    input: async ({ setup, made }) => {
+      const listed = await run(setup.door, reader, 'action_list', { account: '0123456789abcdef', thread: 'proposal-thread' });
+      const [action] = listed.actions as string[];
+      assert.ok(action);
+      return { action: (made.prepared = action) };
+    },
+    result: 'action', changes: false,
+  },
+  { operation: 'action_discard', input: ({ made }) => ({ action: made.prepared }), result: 'discarded', changes: false },
 ];
 
 test('every operation that changes what a run was offered, or the outcome of a message, moves the open run\'s count of changes and the floor of its end, together', async () => {

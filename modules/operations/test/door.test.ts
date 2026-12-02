@@ -82,6 +82,10 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'connections.account_connect_start',
     'connections.account_disconnect',
     'connections.account_list',
+    'effects.action_discard',
+    'effects.action_get',
+    'effects.action_list',
+    'effects.action_prepare',
     'effects.draft_discard',
     'effects.draft_get',
     'effects.draft_save',
@@ -189,9 +193,13 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // Organising mail: the person's alone, a change with a request ID and a
     // kept answer. No agent reaches it, so no reference_level.
     mail_change: ['you', true, mailRead('changed', 'needs_wider_permission').split(' ').filter((name) => name !== 'reference_level').join(' ')],
-    draft_save: ['you', true, draftResults('draft_busy', 'draft_changed', 'draft_read_only', 'refused', 'saved', 'send_closed', 'send_open', 'too_long')],
+    draft_save: ['you', true, draftResults('draft_busy', 'draft_changed', 'draft_read_only', 'prepared_create_unknown', 'prepared_unavailable', 'refused', 'saved', 'send_closed', 'send_open', 'too_long')],
     draft_get: ['prepare', false, draftResults('draft', 'reference_level', 'too_long')],
     draft_discard: ['you', true, draftResults('discarded', 'draft_busy', 'send_open')],
+    action_prepare: ['prepare', true, 'already_prepared mailbox_unavailable prepared too_long too_many'],
+    action_list: ['read', false, 'listed'],
+    action_get: ['prepare', false, 'action unknown_action'],
+    action_discard: ['you', true, 'discarded unknown_action'],
     // The one operation that makes mail leave: the person's alone, with a
     // request ID. What came of a send is a read that may write the claim's
     // outcome: no request ID, no kept answer, no line. A withdrawal is the
@@ -930,10 +938,11 @@ test('a change whose writes clash twice answers unavailable and still leaves its
 test('a result an operation names as not kept leaves its line and no kept answer, so the same request ID runs afresh; no other result is named', async () => {
   // Three operations name unkept results, and nothing else does.
   const draftUnkept = ['draft_busy', 'needs_wider_permission', 'unknown_account', 'disconnected', 'needs_sign_in', 'setup_refused', 'unreadable'];
+  const saveUnkept = [...draftUnkept, 'prepared_unavailable', 'prepared_create_unknown'];
   const sendUnkept = [...draftUnkept, 'not_reachable', 'refused_address'];
   assert.deepEqual(
     operationList.filter((operation) => operation.not_kept !== undefined).map((operation) => [operation.name, operation.not_kept]),
-    [['draft_save', draftUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept]],
+    [['draft_save', saveUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept]],
   );
   const store = standIn();
   const at = new Date('2026-01-02T03:04:05.006Z');
@@ -1046,7 +1055,7 @@ test('a switched-off agent is refused several calls in one landing: one line for
   await assert.rejects(door.refuseSwitchedOff({ kind: 'nobody' }, ['agent_set']));
 });
 
-test("outside the door, a landing is made in five places: access counts a password try, sorting closes a quiet run, connections marks a sign-in Google rejected, a mail check claims an account and lands each account's check, and effects holds a draft, claims it for a send and writes what came of it", async () => {
+test('outside the door, a landing is made only at the points listed in the contract', async () => {
   // A part hands its writes to the door, which lands them with the record of
   // the call. What a part lands by itself stands when the call then fails, so
   // each place that does it is named here, and in step 7 of the contract.
@@ -1078,8 +1087,9 @@ test("outside the door, a landing is made in five places: access counts a passwo
   // its queries and hands each landing on, unchanged. In the mail check, the
   // same counting store first, then its own: the claim, letting a claim go
   // (twice), and the landing of one account's check. In effects, the fence:
-  // taking a hold, saying it is still one's own, and letting it go. Then the
-  // send: a close as sent, a close as not sent or withdrawn, the claim, the
+  // taking a hold, saying it is still one's own, and letting it go. For
+  // prepared replies, reserving a create and sweeping expired proposals.
+  // Then the send: a close as sent, a close as not sent or withdrawn, the claim, the
   // mark that a withdrawal has started, and the mark that Gmail confirmed
   // a withdrawal's delete.
   assert.deepEqual(found, [
@@ -1090,6 +1100,8 @@ test("outside the door, a landing is made in five places: access counts a passwo
     'effects/src/fence.ts: landOne',
     'effects/src/fence.ts: landOne',
     'effects/src/fence.ts: landOne',
+    'effects/src/prepared.ts: land',
+    'effects/src/prepared.ts: land',
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',
