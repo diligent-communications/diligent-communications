@@ -504,6 +504,14 @@ async function send(operation, input) {
   if (session !== drawn.session) {
     return SESSION_ENDED;
   }
+  // How many requests of this session the install answered, and how many it
+  // did not: a draw compares them before and after, to know whether its own
+  // requests were answered.
+  if (answer === NO_ANSWER) {
+    drawn.unanswered += 1;
+  } else {
+    drawn.heard += 1;
+  }
   if (answer?.result === 'not_signed_in') {
     signInFirst();
   } else if (answer?.result === 'signed_out' || beginsSession(operation, input, answer)) {
@@ -654,7 +662,7 @@ const view = { waiting: false, lanes: [], picked: [], walkAgent: null, agents: n
 // put on the screen only while its number is still the latest: an answer that
 // comes back after another row was selected, another view was opened, or the
 // person signed out, is let go.
-const drawn = { latest: 0, session: 0, answered: -1 };
+const drawn = { latest: 0, session: 0, answered: -1, view: null, heard: 0, unanswered: 0 };
 
 function latest(token) {
   return token === drawn.latest;
@@ -715,10 +723,11 @@ function forgetSession() {
   for (const selector of ['[data-freshness]', '[data-filter-count]', '[data-panel-matter]', '[data-matter]', '[data-held]', '[data-found]', '[data-accounts]', '[data-views]', '[data-steps]', '[data-start-lanes]', '[data-start-keep]', '[data-start-serve]', '[data-agents]']) {
     document.querySelector(selector).replaceChildren();
   }
-  // The status bar and the detail over it, the agents' rows and what each
-  // setting is now.
+  // The status bar's items are gone, and the detail over it is closed: the
+  // bar stays, as on every view, and says only that no one is signed in. The
+  // agents' rows and what each setting is now go too.
   closeStatus();
-  document.querySelector('[data-status-bar]').hidden = true;
+  drawSignedOut();
   agentsBusy.clear();
   agentsShown.clear();
   for (const now of document.querySelectorAll('[data-setting-now]')) {
@@ -730,7 +739,7 @@ function forgetSession() {
   for (const selector of ['[data-panel-matter]', '[data-matter]']) {
     document.querySelector(selector).setAttribute('data-shows', '');
   }
-  for (const selector of ['[data-kinds]', '[data-brief-tools]', '[data-views-bar]', '[data-panel]', '[data-brief-state]', '[data-retry]', '[data-notice]']) {
+  for (const selector of ['[data-kinds]', '[data-brief-tools]', '[data-views-bar]', '[data-brief-actions]', '[data-panel]', '[data-brief-state]', '[data-retry]', '[data-notice]']) {
     document.querySelector(selector).hidden = true;
   }
   // What every form showed, in Settings and on Mailboxes: a new agent's
@@ -1352,10 +1361,27 @@ function screenIs(query) {
   return typeof window.matchMedia === 'function' && window.matchMedia(query).matches;
 }
 
-// A narrow screen shows each matter as a two-line row. A wide one shows a
-// matter's details beside the grid.
+// A narrow screen shows each matter as a two-line row. From 1000 px the
+// window is a fixed frame; from 1024 px Mail's list and reading pane sit
+// side by side (at least 320 px each); from 1152 px a matter's details sit
+// beside the grid (at least 320 px beside at least 640 px for the Brief).
 const NARROW = '(max-width: 600px)';
 const WIDE = '(min-width: 1000px)';
+const MAIL_SPLIT = '(min-width: 1024px)';
+const MATTER_BESIDE = '(min-width: 1152px)';
+
+// Reveal a focused control by moving only its own scrollport.
+function revealInScrollport(port, element) {
+  if (!(port.clientHeight > 0)) return;
+  const top = port.getBoundingClientRect().top + port.clientTop;
+  const bottom = top + port.clientHeight;
+  const row = element.getBoundingClientRect();
+  if (row.top < top) {
+    port.scrollTop += row.top - top;
+  } else if (row.bottom > bottom) {
+    port.scrollTop += Math.min(row.top - top, row.bottom - bottom);
+  }
+}
 
 // The grid while it works: `broken` once it could not start or draw, after
 // which the Brief is the plain list until the page is loaded again. `queue`
@@ -1422,6 +1448,29 @@ function fitGridToRoom() {
 // What a phone's Columns menu says of the two things it does not offer.
 export const PHONE_MENU_NOTE = 'On a phone the screen sets the widths and pins.';
 
+let columnsFitStyle = null;
+let changedColumnBox = null;
+
+function fitColumnsMenu() {
+  if (!screenIs(WIDE)) return;
+  const brief = document.querySelector('[data-view="brief"]');
+  if (brief.hidden) return;
+  const panel = brief.querySelector('[data-grid-columns][open] .dg-menu-panel');
+  if (panel === null) return;
+  const { top, width } = panel.getBoundingClientRect();
+  // Use the unshifted anchor to fit after switching from fixed to anchored.
+  const anchorRight = panel.parentElement.getBoundingClientRect().left + width;
+  if (columnsFitStyle === null) {
+    // Set geometry in the app stylesheet, without an inline style attribute.
+    const sheet = document.querySelector('link[href="/app.css"]')?.sheet;
+    if (!sheet) return;
+    const rule = sheet.insertRule('[data-view="brief"] [data-grid-columns] > .dg-menu-panel {}', sheet.cssRules.length);
+    columnsFitStyle = sheet.cssRules[rule].style;
+  }
+  columnsFitStyle.setProperty('--frame-columns-top', `${top}px`);
+  columnsFitStyle.setProperty('--frame-columns-anchor-right', `${anchorRight}px`);
+}
+
 // A phone's Columns menu offers what a phone's layout holds: which columns
 // are chosen, and their order. The component draws a row for every column,
 // each marked with its key, with a list to pin it and a field for its width,
@@ -1436,7 +1485,35 @@ export const PHONE_MENU_NOTE = 'On a phone the screen sets the widths and pins.'
 //   person can untick it.
 function trimColumnsMenu() {
   const bar = document.querySelector('[data-view="brief"] [data-grid-toolbar]');
+  // The component restores focus by label. The old row still has the key
+  // of the checkbox that changed, even after the component replaces it.
+  const changed = changedColumnBox;
+  const restoredKey = changed !== null && changed.closest('[data-grid-toolbar]') !== bar
+    ? changed.closest('[data-grid-col]')?.getAttribute('data-grid-col') ?? null
+    : null;
+  if (restoredKey !== null) changedColumnBox = null;
+  // Wrap each row's checkbox and column name in a clickable label on every
+  // screen so the column name shares the checkbox's hit target without
+  // editing the pinned grid component.
+  for (const row of bar.querySelectorAll('[data-grid-col]')) {
+    const box = row.querySelector('input[type="checkbox"]');
+    const name = row.querySelector('.dg-col-name');
+    if (box !== null && name !== null && name.closest('.dg-col-toggle') === null) {
+      const focused = restoredKey === null
+        ? document.activeElement === box
+        : row.getAttribute('data-grid-col') === restoredKey;
+      const toggle = el('label', { class: 'dg-col-toggle' });
+      toggle.append(box, name);
+      row.prepend(toggle);
+      // Moving the checkbox into its label can remove browser focus.
+      if (focused) {
+        box.focus({ preventScroll: true });
+        revealInScrollport(row.closest('.dg-menu-panel'), box);
+      }
+    }
+  }
   if (!screenIs(NARROW)) {
+    fitColumnsMenu();
     return;
   }
   bar.querySelector('[data-grid-col="done"]')?.remove();
@@ -1466,7 +1543,16 @@ function trimColumnsMenu() {
 function columnTouched(event) {
   const box = event.target;
   const row = box?.closest?.('[data-grid-col]') ?? null;
-  if (screenIs(NARROW) && row !== null && box.getAttribute('type') === 'checkbox') {
+  if (row === null || box.getAttribute('type') !== 'checkbox') return;
+  if (box === document.activeElement) {
+    changedColumnBox = box;
+    // A local toggle redraws synchronously. Forget a change with no redraw
+    // after the observer has had a chance to see the replacement.
+    setTimeout(() => {
+      if (changedColumnBox === box) changedColumnBox = null;
+    }, 0);
+  }
+  if (screenIs(NARROW)) {
     grid.touched = { key: row.getAttribute('data-grid-col'), chosen: box.checked === true };
   }
 }
@@ -1714,6 +1800,8 @@ function layoutNow(mode) {
 // on a wider screen only; a narrow one only chooses.
 function drawViews() {
   document.querySelector('[data-views-bar]').hidden = false;
+  // Save view and Add field are shown with the strip, with any Brief.
+  document.querySelector('[data-brief-actions]').hidden = false;
   const strip = document.querySelector('[data-views]');
   const narrow = screenIs(NARROW);
   document.querySelector('[data-views-open]').hidden = narrow || view.views === null;
@@ -1987,6 +2075,7 @@ async function renderBrief(token) {
     document.querySelector('[data-kinds]').hidden = true;
     document.querySelector('[data-brief-tools]').hidden = true;
     document.querySelector('[data-views-bar]').hidden = true;
+    document.querySelector('[data-brief-actions]').hidden = true;
     return;
   }
   view.lanes = answer.lanes;
@@ -2041,9 +2130,18 @@ async function drawBrief() {
     first = first && shown[kind].length === 0;
     section.querySelector('[data-kind-count]').textContent = String(shown[kind].length);
   }
+  // The grid draws its rows again by taking them out and putting them back,
+  // which for a moment leaves their region with nothing to scroll. Where the
+  // region was scrolled to is put back once they are drawn, so a matter
+  // opened or closed beside the grid leaves the rows where they were.
+  const region = document.querySelector('[data-scroll="rows"]');
+  const scrolled = region.scrollTop;
   const gridDrawn = await drawGrid(Object.fromEntries(KIND_ORDER.map((kind) => [kind, shown[kind].map(gridRow)])));
   if (mine !== grid.draws || view.brief === null) {
     return;
+  }
+  if (region.scrollTop !== scrolled) {
+    region.scrollTop = scrolled;
   }
   // The grid may have been made again, and other columns given way.
   document.querySelector('[data-filter-count]').textContent = toolsLine(showing, total, gridDrawn ? gaveTitles() : []);
@@ -2073,9 +2171,17 @@ async function renderFreshness(token) {
   const mailboxes = listed.result === 'listed' ? listed.accounts : null;
   view.labels = new Map((mailboxes ?? []).map((mailbox) => [mailbox.id, mailbox.label]));
   const items = statusItems(status, mailboxes, view.agents, view.labels);
+  // The bar is on every view, and each view asks again. Items that say what
+  // they said are left as they are, with any detail open over them: the bar
+  // is a status region, and one drawn again is read out again.
+  const said = JSON.stringify(items);
+  if (said === statusShown.said) {
+    return;
+  }
   // A detail still open shows the item it was opened for, drawn again.
   const open = items.find((item) => item.key === statusShown.key);
   closeStatus();
+  statusShown.said = said;
   box.replaceChildren(
     ...items.map((item) => {
       const dot = el('span', { class: 'status-dot', 'aria-hidden': 'true' });
@@ -2099,8 +2205,21 @@ async function renderFreshness(token) {
   }
 }
 
-// The item whose lines the detail over the status bar shows, if it is open.
-const statusShown = { key: null };
+// The item whose lines the detail over the status bar shows, if it is open,
+// and what the bar's items say now, so they are drawn again only when that
+// changes.
+const statusShown = { key: null, said: null };
+
+// What the bar says where no one is signed in: at the walk's first step, and
+// when a session ends. It asks the install nothing.
+const SIGNED_OUT_STATUS = 'Not signed in';
+
+function drawSignedOut() {
+  statusShown.said = null;
+  document.querySelector('[data-freshness]').replaceChildren(
+    el('span', { class: 'status-item', 'data-signed-out': '' }, el('span', { class: 'status-dot', 'aria-hidden': 'true' }), el('span', { text: SIGNED_OUT_STATUS })),
+  );
+}
 
 // One line of an item in full, as the detail over the status bar shows it.
 function freshnessRow(line) {
@@ -3764,9 +3883,14 @@ export function bridgeCommands(origin, name) {
   return { keep: `node modules/cli/src/bin.ts --install ${origin} mcp --token`, serve: `node modules/cli/src/bin.ts mcp --agent ${named}` };
 }
 
-async function renderStart(path, params, token) {
+// The step of the walk an address shows.
+function walkStep(path, params) {
   const asked = path === '/start' ? (params.get('signin') === '1' ? 'signin' : 'overview') : path.slice('/start/'.length);
-  const step = WALK_STEPS.includes(asked) ? asked : 'overview';
+  return WALK_STEPS.includes(asked) ? asked : 'overview';
+}
+
+async function renderStart(path, params, token) {
+  const step = walkStep(path, params);
   for (const section of document.querySelectorAll('[data-view="start"] [data-step]')) {
     section.hidden = section.getAttribute('data-step') !== step;
   }
@@ -3895,6 +4019,8 @@ const mail = {
   // draw drew them: the order can hold conversations Gmail listed but could
   // not read, which are not drawn and are never picked or changed.
   drawn: [],
+  returnFocus: null,
+  openIndex: -1,
   // For each mailbox, the conversations a change could not tell the outcome
   // of, read again from Gmail one by one until it says.
   uncertain: new Map(),
@@ -4038,7 +4164,7 @@ function clearMailScreen(switching = false) {
 // What this page holds of the mailbox on screen, let go.
 function resetMailbox() {
   clearTimeout(mail.ends);
-  Object.assign(mail, { account: null, labels: null, labelsAt: 0, matters: new Map(), rows: new Map(), order: [], next: null, thread: null, shown: null, opened: [], pictures: new Set(), busy: new Set(), plain: new Set(), moreView: -1, readyView: -1, ends: 0, frames: new Map(), picked: new Set(), pickedIn: null, cursor: null, changing: null, picking: false, drawn: [] });
+  Object.assign(mail, { account: null, labels: null, labelsAt: 0, matters: new Map(), rows: new Map(), order: [], next: null, thread: null, shown: null, opened: [], pictures: new Set(), busy: new Set(), plain: new Set(), moreView: -1, readyView: -1, ends: 0, frames: new Map(), picked: new Set(), pickedIn: null, cursor: null, changing: null, picking: false, drawn: [], returnFocus: null, openIndex: -1 });
   mail.draftIds.clear();
 }
 
@@ -4382,6 +4508,20 @@ async function renderMail(path, params) {
   const key = search === '' && isPlaceKey(params.get('place')) ? params.get('place') : 'primary';
   const pickedIn = search === '' ? key : `search:${search}`;
   const thread = path.startsWith('/mail/thread/') ? path.slice('/mail/thread/'.length) : null;
+  const prevThread = mail.thread;
+  const reading = document.querySelector('[data-mail-reading]');
+  const active = document.activeElement;
+  const inFrame = screenIs(WIDE);
+  const openingFromRow = inFrame && thread !== null && thread !== prevThread &&
+    active?.classList?.contains('mail-row-link') && active.getAttribute('data-mail-row-thread') === thread;
+  mail.returnFocus = null;
+  if (inFrame && thread === null && prevThread !== null && active?.closest?.('[data-mail-reading]')) {
+    const index = mail.drawn.indexOf(prevThread);
+    mail.returnFocus = { view: viewNow, thread: prevThread, index: index >= 0 ? index : mail.openIndex };
+  }
+  if (thread !== null && thread !== prevThread) {
+    mail.openIndex = mail.drawn.indexOf(thread);
+  }
   writer.leave(thread, params.get('account') ?? mail.account);
   layoutMailHeader();
   if (mail.pickedIn !== pickedIn || (params.has('account') && params.get('account') !== mail.account)) {
@@ -4474,7 +4614,10 @@ async function renderMail(path, params) {
     mail.labels = null;
   }
   drawPlaces();
-  document.querySelector('[data-mail-reading]').hidden = thread === null;
+  reading.hidden = thread === null;
+  if (openingFromRow && (document.activeElement === active || document.activeElement === document.body)) {
+    reading.focus({ preventScroll: true });
+  }
   // The page on screen, from this device at once.
   const place = mail.place === '' ? null : await cache.get('place', account.id, mail.place);
   if (!holds(fence)) {
@@ -4925,14 +5068,17 @@ function setMailPlacesOpen(open) {
 // place is picked, so the conversations come first, and a refresh leaves it
 // as the person left it.
 function drawPlaces() {
-  const key = `${screenIs(WIDE) ? 'wide' : 'narrow'}:${mail.pickedIn}`;
-  if (screenIs(WIDE)) {
+  const list = document.querySelector('[data-mail-places]');
+  const active = document.activeElement;
+  const focused = active?.closest('[data-mail-places]') === list ? active.getAttribute('data-mail-place') : null;
+  const wide = screenIs(WIDE);
+  const key = `${wide ? 'wide' : 'narrow'}:${mail.pickedIn}`;
+  if (wide) {
     setMailPlacesOpen(true);
   } else if (placesDrawnFor !== key) {
     setMailPlacesOpen(false);
   }
   placesDrawnFor = key;
-  const list = document.querySelector('[data-mail-places]');
   const places = placeList(mail.labels);
   const item = (place) =>
     el(
@@ -4959,6 +5105,15 @@ function drawPlaces() {
   const title = placeName(mail.place, mail.labels?.labels);
   document.querySelector('[data-mail-place-title]').textContent = mail.place === '' ? `Search: ${mail.search}` : title;
   document.querySelector('[data-mail-heading-place]').textContent = mail.place === '' ? 'Search results' : title;
+  if (focused !== null) {
+    const links = [...list.querySelectorAll('[data-mail-place]')];
+    const target = document.querySelector('[data-mail-places-box]').open
+      ? links.find((link) => link.getAttribute('data-mail-place') === focused)
+        ?? links.find((link) => link.getAttribute('aria-current') === 'page') ?? links[0]
+      : document.querySelector('[data-mail-places-toggle]');
+    target?.focus({ preventScroll: wide });
+    if (target && wide) revealInScrollport(list.closest('[data-scroll="places"]'), target);
+  }
 }
 
 // ----- Mail conversation rows. The same nodes lay out at both widths.
@@ -5091,7 +5246,8 @@ function drawMailRows(rows, fence, open = mail.thread, changed = []) {
   const lines = conversations.map((row) => mailRow(mail.place === 'drafts' ? { ...row, draft: mail.draftIds.get(row.thread) } : row, now, canChange, row.thread === open));
   list.replaceChildren(...lines);
   list.inert = false;
-  drawMailActions();
+  // An action that changed the rows has its own focus return below.
+  drawMailActions(rows !== null && changed.length === 0);
   if (oldIndex >= 0) {
     const same = lines[mail.drawn.indexOf(focusedThread)];
     const action = active.getAttribute('data-mail-row-change');
@@ -5100,10 +5256,17 @@ function drawMailRows(rows, fence, open = mail.thread, changed = []) {
       : same?.querySelector(action === 'star' || action === 'unstar' ? '.mail-row-button' : `[data-mail-row-change="${action}"]`);
     const next = same ?? lines[Math.min(oldIndex, lines.length - 1)];
     const heading = screenIs(NARROW) ? '[data-mail-heading-place]' : '[data-mail-place-title]';
-    (control && !control.disabled ? control : next?.querySelector('.mail-row-link') ?? document.querySelector(heading)).focus({ preventScroll: true });
+    const target = control && !control.disabled ? control : next?.querySelector('.mail-row-link') ?? document.querySelector(heading);
+    focusInMailList(target, next);
     if (next && !same) {
       mail.cursor = next.getAttribute('data-mail-row');
       showPickBoxes();
+    }
+  } else if (rows !== null && mail.returnFocus?.view === mail.view) {
+    const back = mail.returnFocus;
+    mail.returnFocus = null;
+    if (!document.activeElement || document.activeElement === document.body || document.activeElement.closest('[data-mail-reading]')) {
+      focusMailRow(back.thread, back.index);
     }
   }
   const empty = document.querySelector('[data-mail-empty]');
@@ -5112,6 +5275,24 @@ function drawMailRows(rows, fence, open = mail.thread, changed = []) {
   document.querySelector('[data-mail-more]').hidden = mail.next === null || rows === null;
   awaitTooOld();
   return true;
+}
+
+// Returns keyboard focus to a conversation's row in the list, falling back to
+// a neighbouring row or the place heading when that row is gone.
+function focusMailRow(thread, fallbackIndex = -1) {
+  const lines = document.querySelectorAll('[data-mail-row]');
+  const same = thread === null ? null : lines[mail.drawn.indexOf(thread)];
+  const next = same ?? (fallbackIndex >= 0 ? lines[Math.min(fallbackIndex, lines.length - 1)] : lines[0]);
+  const heading = screenIs(NARROW) ? '[data-mail-heading-place]' : '[data-mail-place-title]';
+  focusInMailList(next?.querySelector('.mail-row-link') ?? document.querySelector(heading), next);
+}
+
+function focusInMailList(target, row) {
+  if (target === null) return;
+  target.focus({ preventScroll: true });
+  if (screenIs(WIDE)) {
+    revealInScrollport(document.querySelector('[data-mail-list]'), row ?? target);
+  }
 }
 
 // The grid let the arrows move through a row and between rows. On the list
@@ -5528,9 +5709,9 @@ async function showMessage(message, button) {
 
 // What a locked frame says back. Only a frame this page made, with the value
 // it was made with, is heard: it is handed its one mail when it first says
-// it is ready, and never again; its height and what its rules held back are
-// read after that. The mail is posted to that frame's own window alone; it
-// has an origin no page shares, so it can be named only as any.
+// it is ready, and never again. After that it can report dimensions and
+// pictures or signal Escape while it owns focus. The mail goes to its
+// window alone, whose origin no page shares and can be named only as any.
 function heardFromFrame(event) {
   const report = frameReport(event.data);
   if (report === null) {
@@ -5551,6 +5732,10 @@ function heardFromFrame(event) {
       }
       held.answered = true;
       held.frame.contentWindow.postMessage({ to: 'diligent-mail-frame', data: held.html.data, charset: held.html.charset }, '*');
+    } else if (report.kind === 'escape') {
+      if (held.answered && document.activeElement === held.frame && mailShown() && screenIs(MAIL_SPLIT)) {
+        escapeMail();
+      }
     } else if (held.answered) {
       held.frame.setAttribute('height', String(Math.max(80, report.height + 8)));
       const line = document.querySelector(`[data-mail-pictures="${message}"] [data-mail-pictures-line]`);
@@ -5703,17 +5888,20 @@ function actionNodes(threads) {
 
 // The bar over the list: Pick all, how many are picked, and the changes for
 // them once one is. On a phone it stays above the status bar while any is.
-function drawMailActions() {
+function drawMailActions(keepActionFocus = false) {
   const bar = document.querySelector('[data-mail-actions]');
+  const active = document.activeElement;
+  const focused = keepActionFocus && active?.closest('[data-mail-actions]') === bar && active.closest('button') === active ? active : null;
   if (mail.account === null || mail.drawn.length === 0 || (screenIs(NARROW) && mail.picked.size === 0)) {
     bar.replaceChildren();
     bar.hidden = true;
     drawThreadActions();
+    if (focused !== null) focusMailRow(null);
     return;
   }
   const count = mail.picked.size;
   const all = mail.drawn.every((thread) => mail.picked.has(thread));
-  const restorePickAll = document.activeElement?.hasAttribute('data-mail-pick-all');
+  const restorePickAll = active?.closest('[data-mail-actions]') === bar && active.hasAttribute('data-mail-pick-all');
   const pickAllBox = el('input', { type: 'checkbox', 'data-mail-pick-all': '', checked: all, 'aria-label': 'Pick all on this page', onchange: () => pickAll() });
   pickAllBox.indeterminate = count > 0 && !all;
   bar.replaceChildren(
@@ -5734,7 +5922,13 @@ function drawMailActions() {
   );
   bar.setAttribute('data-picked', count > 0 ? 'yes' : 'no');
   bar.hidden = false;
-  if (restorePickAll) {
+  if (focused !== null) {
+    const attr = ['data-mail-change', 'data-mail-label'].find((name) => focused.hasAttribute(name));
+    const replacement = attr === undefined
+      ? bar.querySelector('.mail-stop-picking')
+      : [...bar.querySelectorAll(`[${attr}]`)].find((button) => button.getAttribute(attr) === focused.getAttribute(attr));
+    focusInMailList(replacement && !replacement.disabled ? replacement : pickAllBox);
+  } else if (restorePickAll) {
     pickAllBox.focus({ preventScroll: true });
   }
   drawThreadActions();
@@ -5929,6 +6123,10 @@ async function organise(kind, asked, label = null, undoing = false) {
   }
   const open = mail.thread;
   const close = open !== null && threads.includes(open) && ((leaves && done.includes(open)) || gone.includes(open));
+  if (close) {
+    const at = mail.drawn.indexOf(open);
+    if (at >= 0) mail.openIndex = at;
+  }
   if (open !== null && threads.includes(open)) {
     if (back.includes(open) && mail.shown !== null && shownBefore !== null) {
       mail.shown = shownBefore;
@@ -5973,21 +6171,29 @@ function cacheHolds(fence) {
 // keys are on, j and k move it, e archives, Shift+I marks read, Shift+U
 // unread, s stars or unstars, l opens the label picker, # moves to Trash and
 // ! marks as spam. Escape closes the phone places list or the label picker.
+function escapeMail() {
+  if (document.querySelector('dialog[open]')) return false;
+  if (mail.picking) {
+    toggleLabelPicker();
+    document.querySelector('[data-mail-change="label"]')?.focus();
+  } else if (screenIs(NARROW) && document.querySelector('[data-mail-places-box]').open) {
+    setMailPlacesOpen(false);
+    document.querySelector('[data-mail-places-toggle]').focus();
+  } else if (writer.escape()) {
+    // Handled by the open compose or reply editor.
+  } else if (mail.thread !== null && screenIs(MAIL_SPLIT) && document.activeElement?.closest?.('[data-mail-reading]')) {
+    focusMailRow(mail.thread, mail.openIndex);
+  } else return false;
+  return true;
+}
+
 function mailKey(event) {
   if (!mailShown() || event.ctrlKey || event.metaKey || event.altKey) {
     return;
   }
   const key = event.key;
   if (key === 'Escape') {
-    if (event.defaultPrevented || document.querySelector('dialog[open]')) return;
-    if (mail.picking) {
-      toggleLabelPicker();
-      document.querySelector('[data-mail-change="label"]')?.focus();
-    } else if (screenIs(NARROW) && document.querySelector('[data-mail-places-box]').open) {
-      setMailPlacesOpen(false);
-      document.querySelector('[data-mail-places-toggle]').focus();
-    } else if (!writer.escape()) return;
-    event.preventDefault?.();
+    if (!event.defaultPrevented && escapeMail()) event.preventDefault?.();
     return;
   }
   if (mail.account === null || mail.readyView !== mail.view) {
@@ -6054,11 +6260,11 @@ function mailKey(event) {
 // ---------------------------------------------------------------------------
 // Which view an address shows.
 
-export function viewsFor(path, wide) {
+export function viewsFor(path, beside) {
   const matter = path.startsWith('/matter/');
   return {
-    brief: path === '/' || (matter && wide),
-    matter: matter && !wide,
+    brief: path === '/' || (matter && beside),
+    matter: matter && !beside,
     mail: path === '/mail' || path.startsWith('/mail/thread/'),
     search: path === '/search',
     held: path === '/held',
@@ -6066,6 +6272,46 @@ export function viewsFor(path, wide) {
     settings: path === '/settings',
     start: path === '/start' || path.startsWith('/start/'),
   };
+}
+
+// What goes back to its top when the address changes: 'all', or the names of
+// the regions, as the page marks them with data-scroll, that do. Opening a
+// matter beside the grid, or closing it, keeps the Brief where it was, and
+// the other matter's details start at their top. In Mail on a wide screen
+// the places stay, the list goes back when the mailbox, the place or the
+// search changes, and the conversation when another one opens. On a narrower
+// screen the Brief and Mail keep the page where it was, as they did. Every
+// other change starts at the top.
+export function scrollResets(before, now, wide, beside = wide) {
+  const from = viewsFor(before.path, beside);
+  const to = viewsFor(now.path, beside);
+  const same = (name) => before.params.get(name) === now.params.get(name);
+  if (from.brief && to.brief && same('show')) {
+    return before.path === now.path ? [] : ['panel'];
+  }
+  if (from.mail && to.mail) {
+    if (!wide) {
+      return [];
+    }
+    return [...(same('account') && same('place') && same('search') ? [] : ['list']), ...(before.path === now.path ? [] : ['reading'])];
+  }
+  return 'all';
+}
+
+// The keys that scroll a page, and the region they scroll on a view in the
+// frame when focus is on nothing, by the name the page marks it with: the
+// Brief's rows, Mail's conversation when one is open and its list otherwise,
+// and the one body of every other view.
+const SCROLL_KEYS = ['PageDown', 'PageUp', 'Home', 'End', 'ArrowDown', 'ArrowUp', ' '];
+
+export function scrollOwnerFor(views, reading) {
+  if (views.brief) {
+    return 'rows';
+  }
+  if (views.mail) {
+    return reading ? 'reading' : 'list';
+  }
+  return 'page';
 }
 
 // The navigation entry an address belongs to.
@@ -6084,9 +6330,10 @@ async function rerender() {
   drawn.latest += 1;
   const token = drawn.latest;
   const session = drawn.session;
+  const asked = { heard: drawn.heard, unanswered: drawn.unanswered };
   const { path, params } = readRoute();
-  const wide = screenIs(WIDE);
-  const views = viewsFor(path, wide);
+  const beside = screenIs(MATTER_BESIDE);
+  const views = viewsFor(path, beside);
   if (!Object.values(views).some(Boolean)) {
     location.hash = '#/';
     return;
@@ -6094,14 +6341,15 @@ async function rerender() {
   for (const [name, shown] of Object.entries(views)) {
     document.querySelector(`[data-view="${name}"]`).hidden = !shown;
   }
-  // The status bar is the Brief's: it is shown with the Brief, beside a
-  // matter open on it too, and with no other view.
-  document.querySelector('[data-status-bar]').hidden = !views.brief;
-  if (!views.brief) {
+  // The status bar is on every view. A detail open over it closes when the
+  // view changes.
+  const shown = Object.keys(views).find((name) => views[name]);
+  if (shown !== drawn.view) {
+    drawn.view = shown;
     closeStatus();
   }
-  // The Mail tab has its own bar, with how fresh its list is. Leaving Mail
-  // ends its view.
+  // With Mail the bar also says how fresh Mail's list is. Leaving Mail ends
+  // its view.
   document.querySelector('[data-mail-status]').hidden = !views.mail;
   if (!views.mail) {
     mailLeft();
@@ -6156,6 +6404,7 @@ async function rerender() {
     }
   } else if (views.matter) {
     view.open = null;
+    document.querySelector('[data-matter-back]')?.setAttribute('href', params.get('show') === 'waiting' ? '#/?show=waiting' : '#/');
     await renderMatter(open, params, boxes[1].box, boxes[1].state, token);
   } else if (views.search) {
     await renderSearch(params.get('words') ?? '', token);
@@ -6170,6 +6419,23 @@ async function rerender() {
     state.textContent = params.get('signin') === '1' ? 'Sign in to see the Brief.' : '';
     state.hidden = state.textContent === '';
     await renderSettings(token);
+  }
+  // The status bar's items. The Brief asks for them with its rows. Every
+  // other view asks once it is drawn, with two exceptions. The walk's first
+  // step asks the install nothing: there the bar says that no one is signed
+  // in, unless this session has already answered that someone is, when it
+  // keeps the mailboxes and sorting it showed. And a view the install did not
+  // answer does not ask it twice more: while this draw was under way a
+  // request went unanswered and none was answered, so the bar keeps what it
+  // said, as it does when the Brief cannot be loaded.
+  if (!views.brief && latest(token) && session === drawn.session) {
+    if (views.start && walkStep(path, params) === 'signin') {
+      if (drawn.answered !== session) {
+        drawSignedOut();
+      }
+    } else if (!(drawn.unanswered > asked.unanswered && drawn.heard === asked.heard)) {
+      await renderFreshness(token);
+    }
   }
   // Any screen a signed-in person sees, the first-run walk apart: the mail
   // this device keeps is this sign-in's, and what is older than a day goes.
@@ -6231,6 +6497,18 @@ if (typeof document !== 'undefined') {
   // Mail search, Show more, the mailbox chosen, and the locked frame reports.
   const mailRows = document.querySelector('[data-mail-rows]');
   mailRows.addEventListener('keydown', mailRowKey);
+  mailRows.addEventListener('click', (event) => {
+    if (!screenIs(WIDE) || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
+      return;
+    }
+    const link = event.target?.closest?.('.mail-row-link');
+    if (link && mail.place !== 'drafts' && link.getAttribute('data-mail-row-thread') === mail.thread) {
+      const reading = document.querySelector('[data-mail-reading]');
+      if (!reading.hidden) {
+        reading.focus({ preventScroll: true });
+      }
+    }
+  });
   bindMailSelection(mailRows);
   for (const compose of document.querySelectorAll('[data-mail-write-compose]')) {
     compose.addEventListener('click', () => void writer.begin('new', null, null, compose));
@@ -6254,6 +6532,17 @@ if (typeof document !== 'undefined') {
   window.addEventListener('pageshow', (event) => { if (event.persisted && mailShown()) writer.enter(mail.place); });
   // Gmail's own letters, when focus is not in a field.
   document.addEventListener('keydown', (event) => mailKey(event));
+  // In the frame the page itself does not scroll, so a key that scrolls,
+  // pressed while focus is on nothing, would do nothing. Focus goes to the
+  // region that scrolls on this view first, and the same key then scrolls it.
+  document.addEventListener('keydown', (event) => {
+    const nowhere = document.activeElement === null || document.activeElement === document.body;
+    if (!nowhere || !SCROLL_KEYS.includes(event.key) || event.ctrlKey || event.altKey || event.metaKey || !screenIs(WIDE)) {
+      return;
+    }
+    const owner = scrollOwnerFor(viewsFor(readRoute().path, screenIs(MATTER_BESIDE)), !document.querySelector('[data-mail-reading]').hidden);
+    document.querySelector(`[data-view="${drawn.view}"] [data-scroll="${owner}"]`)?.focus({ preventScroll: true });
+  });
   // The window coming back first lets go of what turned a day old, then asks
   // Gmail what changed, for the view on screen, while Mail is shown.
   const comeBack = () => {
@@ -6313,6 +6602,11 @@ if (typeof document !== 'undefined') {
       }
     });
     window.matchMedia(WIDE).addEventListener('change', () => void rerender());
+    window.matchMedia(MATTER_BESIDE).addEventListener('change', () => {
+      if (readRoute().path.startsWith('/matter/')) {
+        void rerender();
+      }
+    });
   }
   // The browser tells of each change of the room the grid has, and a narrow
   // grid is fitted to it.
@@ -6321,24 +6615,33 @@ if (typeof document !== 'undefined') {
   }
   // The count of fits running starts again at each thing done from outside.
   window.addEventListener('resize', fitsStartAgain);
+  window.addEventListener('resize', fitColumnsMenu);
   document.addEventListener('pointerdown', fitsStartAgain, true);
   document.addEventListener('keydown', fitsStartAgain, true);
   document.addEventListener('click', fitsStartAgain, true);
   document.addEventListener('change', fitsStartAgain, true);
   // The browser tells of each time the component draws its controls again,
   // and a phone's Columns menu is trimmed of Done's row.
+  document.querySelector('[data-view="brief"] [data-grid-toolbar]').addEventListener('toggle', fitColumnsMenu, true);
   if (typeof window.MutationObserver === 'function') {
     new window.MutationObserver(trimColumnsMenu).observe(document.querySelector('[data-view="brief"] [data-grid-toolbar]'), { childList: true, subtree: true });
   }
-  // A box of a phone's Columns menu ticked or unticked is heard here first,
-  // before the component hears it and hands its layout to be kept.
+  // Hear a toggle before the component redraws and saves the layout.
   document.querySelector('[data-view="brief"] [data-grid-toolbar]').addEventListener('change', columnTouched, true);
   let shownBefore = readRoute();
   window.addEventListener('hashchange', () => {
-    // Opening a matter beside the grid, or closing it, keeps the Brief where it was.
     const now = readRoute();
-    if (!(screenIs(WIDE) && viewsFor(shownBefore.path, true).brief && viewsFor(now.path, true).brief)) {
+    const back = scrollResets(shownBefore, now, screenIs(WIDE), screenIs(MATTER_BESIDE));
+    if (back === 'all') {
+      // Narrower than the frame the page scrolls as one, in the window or in
+      // the room above the status bar.
       window.scrollTo(0, 0);
+      document.body.scrollTop = 0;
+    }
+    for (const owner of document.querySelectorAll('[data-scroll]')) {
+      if (back === 'all' || back.includes(owner.getAttribute('data-scroll'))) {
+        owner.scrollTop = 0;
+      }
     }
     shownBefore = now;
     void rerender();

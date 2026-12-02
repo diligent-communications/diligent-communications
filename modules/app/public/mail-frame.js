@@ -7,7 +7,8 @@
 // Gmail sent it, base64url, with its character set. It decodes it, takes out
 // every element that could run, load or move anything, and shows the rest.
 // Then it tells the page its height, how many pictures the mail has and how
-// many things the frame's rules held back. Everything it says carries the
+// many things the frame's rules held back. Escape tells the page only which
+// intent was pressed. Everything the frame says carries the
 // one-time value the page put in this frame's address, so the page hears this
 // frame and no document the frame could be moved to.
 
@@ -143,6 +144,15 @@ function cleanMail(doc) {
     // The height again as pictures arrive, or fail.
     if (typeof ResizeObserver === 'function') {
       new ResizeObserver(report).observe(document.body);
+    }
+  });
+
+  // Tab and link activation keep their browser behavior inside the frame.
+  // Escape is an intent only. The parent decides whether Mail handles it.
+  document.addEventListener('keydown', function (event) {
+    if (shown && event.key === 'Escape' && !event.defaultPrevented && !event.repeat &&
+        !event.ctrlKey && !event.metaKey && !event.altKey) {
+      window.parent.postMessage({ from: FROM, nonce: NONCE, kind: 'escape' }, '*');
     }
   });
 

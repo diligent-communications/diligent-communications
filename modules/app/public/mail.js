@@ -864,6 +864,9 @@ export function frameReport(data) {
   if (data.kind === 'ready') {
     return { kind: 'ready', nonce: data.nonce };
   }
+  if (data.kind === 'escape') {
+    return { kind: 'escape', nonce: data.nonce };
+  }
   if (data.kind === 'shown') {
     return { kind: 'shown', nonce: data.nonce, height: Math.min(whole(data.height), 20_000), pictures: whole(data.pictures), blocked: whole(data.blocked) };
   }

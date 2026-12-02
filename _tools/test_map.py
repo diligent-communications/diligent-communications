@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-FOLDERS = ("_tools", "contracts", "map", "modules", "guides")
+FOLDERS = ("_tools", "contracts", "map", "modules", "guides", "packages")
 LANE_CONTRACT = """---
 build_step: 1
 status: draft
