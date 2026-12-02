@@ -1246,16 +1246,48 @@ test('export payload: exact files and hashes, a working browser global, server m
   assert.equal(typeof sandbox.window.DilliGrid.create, 'function');
   assert.equal(sandbox.window.DilliGrid.version, built.version);
   assert.ok(sandbox.window.DilliGrid.css.includes('data-dilli-grid'));
+  const quotedString = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g;
+  const withoutComments = source => source.replace(
+    /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\/\*[\s\S]*?\*\/|(?<!\\)\/\/[^\n]*/g,
+    token => token.startsWith('/') ? ' ' : token);
+  const withoutStrings = source => source.replace(quotedString, token => ' '.repeat(token.length));
   for (const name of ['grid-contract.js', 'grid-fields.js']) {
-    const imports = [...built.files[name].matchAll(/\b(?:from\s+|import\s*(?:\(\s*)?)['"]([^'"]+)['"]/g)].map(m => m[1]);
+    const source = withoutComments(built.files[name]);
+    const code = withoutStrings(source);
+    // Only named static imports are used. Account for every import keyword,
+    // including those followed by a comment or a dynamic expression.
+    const imports = [...code.matchAll(/\bimport\b/g)].map(({ index }) =>
+      /^import\s+\{[\w\s,]+\}\s+from\s+(['"])([^'"\\]+)\1\s*;/.exec(source.slice(index))?.[2]);
     assert.deepEqual(imports, name === 'grid-contract.js' ? ['./grid-fields.js'] : [], name + ' imports only package modules');
+    assert.doesNotMatch(code, /\brequire\b|\bexport\s*[*{]/, name + ' uses named imports and local export declarations');
   }
-  // Prepared SQL uses literal table names or concatenates fixed table bindings.
-  const source = built.files['grid-contract.js'].replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '');
+  // SQL uses quoted fragments and fixed bindings. Refuse computed statements
+  // rather than leaving their table targets out of the comparison.
+  const source = withoutComments(built.files['grid-contract.js']);
+  const code = withoutStrings(source);
+  assert.doesNotMatch(code, /\x60/, 'server SQL uses quoted strings instead of templates');
+  for (const { index } of code.matchAll(/\bprepare\b/g)) {
+    assert.match(source.slice(index), /^prepare\s*\(\s*['"](?:SELECT|INSERT|UPDATE|DELETE)\b/i,
+      'server SQL starts with a quoted statement');
+  }
   const tableBindings = new Map([...source.matchAll(/\b(\w+) = ['"](\w+)['"]/g)].map(([, name, value]) => [name, value]));
-  const tableUses = [...source.matchAll(/\b(?:CREATE TABLE|UPDATE ON|DELETE ON|FROM|JOIN|INTO|UPDATE|REFERENCES)\s+(?:['"]\s*\+\s*(\w+)|["`\[]?(\w+))/gi)]
-    .map(([, binding, table]) => table ?? tableBindings.get(binding) ?? binding);
-  assert.deepEqual([...new Set(tableUses)].sort(), ['dilli_grid_documents', 'dilli_grid_mutations', 'sqlite_master'],
+  const tableUses = new Set();
+  for (const literal of source.matchAll(quotedString)) {
+    const clauses = /(?<![\w.])(?:CREATE\s+(?:UNIQUE\s+)?INDEX|CREATE\s+TABLE|UPDATE\s+ON|DELETE\s+ON|FROM|JOIN|INTO|UPDATE|REFERENCES)\b/gi;
+    for (const { 0: clause, index } of literal[0].matchAll(clauses)) {
+      let target = source.slice(literal.index + index + clause.length);
+      if (/INDEX$/i.test(clause)) {
+        const indexName = /^\s+\w+\s+ON\b/i.exec(target);
+        assert.ok(indexName, 'server SQL index must name a fixed target');
+        target = target.slice(indexName[0].length);
+      }
+      const match = /^\s+(?:['"]\s*\+\s*(\w+)(?=\s*[+)])|(\w+)(?![\w.]))/.exec(target);
+      const table = match?.[2] ?? tableBindings.get(match?.[1]);
+      assert.ok(table, `server SQL table target must be a literal or fixed binding after ${clause}`);
+      tableUses.add(table);
+    }
+  }
+  assert.deepEqual([...tableUses].sort(), ['dilli_grid_documents', 'dilli_grid_mutations', 'sqlite_master'],
     'server SQL uses only the package metadata tables and the SQLite catalog');
   for (const name of ['dilli-grid.browser.js', 'dilli-grid.css', 'tabulator.min.js', 'tabulator.min.css']) {
     assert.equal(readFileSync(new URL('../dist/' + name, import.meta.url), 'utf8'), built.files[name]);
