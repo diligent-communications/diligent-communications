@@ -1382,6 +1382,23 @@ const PROBES: readonly Probe[] = [
     result: 'changed',
     changes: false,
   },
+  // Capture devices are access's own rows: pairing one, a finish with a code
+  // that is not one, listing, changing and removing touch nothing of a sort.
+  { operation: 'capture_pair_start', input: () => ({ name: 'A made-up phone', kind: 'phone' }), result: 'pair_this', changes: false },
+  { operation: 'capture_pair_finish', input: () => ({ code: 'not a code' }), result: 'refused', changes: false },
+  { operation: 'capture_list', result: 'listed', changes: false },
+  {
+    operation: 'capture_set',
+    input: async (it) => ({ device: ((await run(it.setup.door, you, 'capture_list')).devices as { id: string }[])[0]!.id, on: false }),
+    result: 'changed',
+    changes: false,
+  },
+  {
+    operation: 'capture_remove',
+    input: async (it) => ({ device: ((await run(it.setup.door, you, 'capture_list')).devices as { id: string }[])[0]!.id }),
+    result: 'removed',
+    changes: false,
+  },
   { operation: 'activity_list', result: 'listed', changes: false },
   { operation: 'settings_get', result: 'settings', changes: false },
   { operation: 'settings_set', input: () => ({ handover_level: 'reference' }), result: 'changed', changes: false },

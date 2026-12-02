@@ -33,11 +33,12 @@ function json(status: number, answer: Answer, headers: Record<string, string> = 
   });
 }
 
-// The token a request presents, or null when it presents none. A request
-// that carries an `Authorization` header at all presents a token and is judged
-// by that header alone: `Bearer` in any case, then one token. A header that
-// cannot be read that way presents a token no install made, so the request is
-// never judged by a session cookie it also carries.
+// The token a request presents, an agent's or a capture device's, or null
+// when it presents none. A request that carries an `Authorization` header at
+// all presents a token and is judged by that header alone: `Bearer` in any
+// case, then one token. A header that cannot be read that way presents a
+// token no install made, so the request is never judged by a session cookie
+// it also carries.
 const NO_SUCH_TOKEN = '';
 
 function bearer(request: Request): string | null {
@@ -157,7 +158,9 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, readerF
 
   if (isAgentConnection) {
     // The agent connection accepts agent sign-ins only, and a request without
-    // one is refused before the protocol handler reads it.
+    // one is refused before the protocol handler reads it. A capture device's
+    // token is no sign-in here: what access noted of it is dropped, so a
+    // request here is never the device's first call.
     const { caller, seen } = await access.identify({ session: null, token: bearer(request) });
     if (caller.kind !== 'agent') {
       return json(401, refusal('not_signed_in', 'The agent connection needs an agent sign-in on every request.'), {
@@ -206,8 +209,8 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, readerF
   if (input === undefined) {
     return json(400, refusal('invalid_input', `The input must be JSON, sent as application/json. ${TOO_LARGE}`));
   }
-  const { caller, seen } = await access.identify({ session: sessionCookie(request), token: bearer(request) });
-  const ran = await door.run(caller, name, input, seen);
+  const { caller, seen, standing } = await access.identify({ session: sessionCookie(request), token: bearer(request) });
+  const ran = await door.run(caller, name, input, seen, standing);
   return json(200, ran.answer, ran.session === undefined ? {} : { 'set-cookie': cookieHeader(ran.session, url) });
 }
 

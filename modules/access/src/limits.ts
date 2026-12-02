@@ -24,9 +24,14 @@ export const SESSION_IDLE_DAYS = 90;
 // length is its only limit on guessing, so it has no lock.
 export const SETUP_CODE_MIN = 32;
 
-// A session and an agent token are this many random bytes.
+// A session, an agent token, a capture device's token and a pairing code are
+// each this many random bytes.
 export const SIGN_IN_BYTES = 32;
 
 // How often "last used" is written again for a caller that keeps calling.
 export const SESSION_SEEN_EVERY_HOURS = 24;
 export const AGENT_SEEN_EVERY_SECONDS = 60;
+export const DEVICE_SEEN_EVERY_SECONDS = 60;
+
+// A pairing code is good for this many minutes. The owner's number.
+export const PAIRING_MINUTES = 10;

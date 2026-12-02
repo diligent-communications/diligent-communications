@@ -18,7 +18,7 @@ None of these shapes is stored with a version number yet. Each heading names the
 
 ### Level
 
-`who.ts`. `read`, `prepare` or `you`. Each level includes the ones before it. An agent holds `read` or `prepare`, never `you`.
+`who.ts`. `read`, `prepare` or `you`. Each level includes the ones before it. An agent holds `read` or `prepare`, never `you`. A [device](#caller) holds none: it is a kind of caller, not a fourth level.
 
 ### Who did it
 
@@ -31,8 +31,21 @@ None of these shapes is stored with a version number yet. Each heading names the
 - `nobody`: a caller with no sign-in.
 - `you`: the person, with the ID of the session row. The ID is not the session.
 - `agent`: an agent's `id`, `name`, `level`, and whether it is `on`.
+- `device`: a capture device, which is anything that brings texts or calls in with a sign-in of its own, such as the phone app. Its `id`, whether it is `on`, and its [doors](#doors). It has no level, and what it does is recorded as `device:<id>`.
 
-A caller kind `device` is named in the [target map](../map/target.md#the-parts) and is added here in piece three.
+A caller is a device when its request to an operation's address presents a capture device's token. [access](../modules/access/CONTEXT.md) says how a device is paired and how its token is read, and the [door](../modules/operations/CONTEXT.md), in its step 3, what a device may call: only an [operation](#operation) that carries the device mark. What is read of a device here is as it was when the request was identified. The door ties what it lands to the device as it is then, with the device's [standing](#standing).
+
+Code that reads a caller names the kind it means. A caller that is not an agent is not thereby the person: it may be a device, or nobody.
+
+On the agent connection a device's sign-in is no sign-in: step 4 of the [host](../modules/host/CONTEXT.md) contract refuses every request there that has no agent sign-in. Google's return reads no token at all: step 8 of that contract.
+
+### Doors
+
+`who.ts`. The four switches of a capture device, each on or off: `texts`, `calls`, `contacts_in` and `people_out`. The first three are for what it may bring in: texts, calls, and contacts it suggests. `OPEN_DOORS` lists them, and the person switches each with [access](../modules/access/CONTEXT.md)'s `capture_set`. `people_out` is reserved: it is off, a set of doors with it on is not one, and no operation reads through it, because in these pieces a device reads nothing. Its type is the one value `false`, so code that would switch it on does not compile. A device's doors travel with its [caller](#caller). An [operation](#operation) that is open to a device says which door a device's call comes through, and the [door](../modules/operations/CONTEXT.md) answers `door_off`, in that operation's own words, for a device whose door is off. No operation is behind a door yet.
+
+### Capture device
+
+`capture-device.ts`. A capture device as [access](../modules/access/CONTEXT.md) lists it: `id`; `name`, 1 to 60 characters on one line; `kind`, `phone` for the phone app or `feeder` for a small program such as one for a call service; `on` (true or false); its [doors](#doors); `made_at`; and `last_seen_at`, which is empty until the device's first call with its token. It has no field for the token or for the pairing code. `doorsWhenMade` gives the doors a device is made with: a phone with `texts`, `calls` and `contacts_in` on, a feeder with `calls` only. The name's upper limit was chosen while building and is a proposal, one constant in `capture-device.ts`.
 
 ### Agent
 
@@ -101,20 +114,20 @@ The limits here, with how many fields there may be, were chosen while building a
 
 ### Source message
 
-`source-message.ts`. One mail, text or call that came in, as Diligent keeps it. It has no field for a subject, a sender or a body.
+`source-message.ts`. One mail, text or call that came in, as Diligent keeps it. A text or a call is the same row as a mail: IDs and times only. It has no field for a subject, a sender or a body, whatever its kind.
 
 - `id`, Diligent's own ID for the message. A [link](#link)'s `message` end is this ID.
-- `kind`: `mail`, `text` or `call`. `account`: this install's ID for the account or phone, never a mail address. `provider_id`: the provider's own ID for the message, and `thread`, its ID for the thread, or empty.
-- `happened_at` and `noticed_at`, both UTC times, and `hints`, at most 50 label IDs from the mail client.
+- `kind`: `mail`, `text` or `call`. `account`: this install's ID for the mailbox of a mail, or for the [line](#line) of a text or a call, never a mail address or a phone number. `provider_id`: the provider's own ID for the message, and `thread`, its ID for the thread, or empty.
+- `happened_at` and `noticed_at`, both UTC times, and `hints`, at most 50 marks its source gave it: label IDs from the mail client for a mail, and for a text or a call what the capture device said of it. `CAPTURE_HINTS` lists those words: `in` and `out` for which way it went, `sms`, `mms` and `rcs` for how a text travelled, and `missed` and `voicemail` for a call. A text or a call carries no hint but these, so its row has no free place for words. A mail's hints are checked as before. Which of the words go together, and on which kind, is said by the slice that brings a text or a call in.
 - `reachable`: `yes`, `gone` or `not_reachable`.
 - `outcome`: empty while the message waits to be sorted, then `no_action`, `linked` or `held`. `reason` is one line of at most 200 characters: needed for `held`, allowed for `no_action`, empty otherwise.
 - `outcome_by`, `outcome_at` and `run`: who recorded the outcome, when, and in which [sort run](#sort-run). All three are empty exactly while the outcome is.
 
-A provider's ID, a thread's and a label's are letters, digits and the marks `_ . : @ + = -`, with no space, so none of them can hold a sentence. The limits here were chosen while building and are proposals. Each is one constant in `source-message.ts`.
+A provider's ID, a thread's and a hint are letters, digits and the marks `_ . : @ + = -`, with no space, so none of them can hold a sentence. The limits here were chosen while building and are proposals. Each is one constant in `source-message.ts`.
 
 ### Handover level
 
-`source-message.ts`. How much of a message is handed to an agent that sorts: `full`, the words, or `reference`, only the message's IDs.
+`source-message.ts`. How much of a mail is handed to an agent that sorts: `full`, the words, or `reference`, only the message's IDs. The level applies to mail only. A text or a call has no outside place to be read from, so it is always handed whole: `handoverOf` gives the level for one message, which is the setting for a mail and `full` for a text or a call. Handing a text or a call over is built by the text slice.
 
 ### Reading
 
@@ -123,6 +136,23 @@ A provider's ID, a thread's and a label's are letters, digits and the marks `_ .
 - `read`, with `words`: the `sender`, the `subject` and the `body`. The words go to the caller that asked for the read. What the program keeps of a mail is [rule 2](../map/target.md#rules-every-part-keeps).
 - `gone`: the provider no longer has the message.
 - `needs_sign_in`, `not_reachable`, `refused_address`, or `rate_limited` with `wait_seconds`, the wait the provider asked for, or empty when it named none. Each means the message could not be read now, which is never the same as gone.
+
+The source of a text or a call is the install's own [kept words](#kept-words). The reader of them is built by the text slice.
+
+### Kept words
+
+`kept-words.ts`. The words of one text, or of one call's transcript, as Diligent keeps them.
+
+- `message`: the ID of the [source message](#source-message) they belong to.
+- `with`, who the text or call was with, and `sender`, who sent it: each one line, as the phone gave it, or empty. `direction`: `in` or `out`.
+- `words`: the text of a text, or the transcript of a call, which is empty for a call that has none. `attachments`: how many pictures or files came with it, as a count. `words_by`: what made a transcript, one line, empty for a text.
+- `remove_after`: the UTC time after which none of it may be returned.
+
+Once whole, the words are kept in this shape and in no other. A source message, a [line](#line) and an activity line have no field of it, and it has no field for audio or a picture. The parts of a long transcript wait apart until the last one arrives: a staged part is never kept past the earlier of seven days and its call's `remove_after`, and a transcript's staged parts are removed when it is completed or replaced. What an agent writes while sorting is not this shape: the [target map](../map/target.md#what-is-stored-and-for-how-long) says what stays of that.
+
+The shape sets no length for the words: the slice that brings texts in sets one with its inputs. Storing them and answering no read with them after `remove_after` are built by the text slice, removing them by the clean-out slice, and staging a transcript's parts by the call slice.
+
+A call's words can arrive after the call was sorted. A call sorted as needing no action before its words arrived goes back to wait when they arrive. A call already linked to a matter stays linked, and the matter shows the new words. Both are built by the call slice.
 
 ### Sort run
 
@@ -140,6 +170,19 @@ A provider's ID, a thread's and a label's are letters, digits and the marks `_ .
 
 `account.ts`. A mailbox the install is connected to, as [connections](../modules/connections/CONTEXT.md) lists it: `id`, this install's own ID for it, never a mail address; `label`, the person's name for it, 1 to 60 characters; `address`, the mailbox's mail address as Google last gave it, at most 254 characters, which is shown and never identifies the account; `state`, `connected`, `needs-sign-in` or `disconnected`; `state_at`, the UTC time the state last changed; and `can_change`, whether its last sign-in let Diligent organise its mail as well as read it. It has no field for a sign-in, a Google set-up or the provider's own ID for the account. The label's limit was chosen while building and is a proposal, one constant in `account.ts`.
 
+### Line
+
+`line.ts`. What a text or a call arrives on, as it is shown: `id`, this install's own ID for it, which is the `account` of each of its texts and calls; `label`, the person's name for it, 1 to 60 characters on one line; and `number`, the line's number as the phone reported it, at most 40 characters, or empty when it reported none. The number is shown and never identifies the line. A line's ID is minted by the install, and its form alone does not prove whose line it is: the slice that takes texts in checks a line against the ones the install made. The two limits were chosen while building and are proposals, each one constant in `line.ts`.
+
+### Line freshness
+
+`line.ts`. How fresh a line is, as two facts kept apart, in the shape step 7 of the [sorting](../modules/sorting/CONTEXT.md) contract gives a mailbox's last mail check and last try.
+
+- `last_check_in`: the line's last complete check-in, one that said nothing was left to send: `at` and `by`.
+- `last_try`: its last check-in of any kind: `at`, `by`, `result`, the name of what it found, and `complete`.
+
+Each is empty until there has been one. Check-ins, and where a line's freshness is shown, are built by the capture status slice.
+
 ### Activity line
 
 `activity.ts`. `at` (a UTC time), `who` (who did it), `operation`, `on` (a kind and an ID such as `agent:4f2a`, or nothing) and `result` (the result's name). It has no field that could hold message content or a secret.
@@ -153,9 +196,11 @@ A provider's ID, a thread's and a label's are letters, digits and the marks `_ .
 `operation.ts`. One entry in the operations list:
 
 - `name`, in lowercase and underscores, the `part` that owns it, and its `meaning`.
-- `level`: `read`, `prepare`, `you`, or `none`. `none` means it needs no session, and it is the person's: an agent sign-in is answered `not_allowed`.
+- `level`: `read`, `prepare`, `you`, or `none`. `none` means it needs no session: its part's contract says what the call itself must prove. It is never an agent's: an agent sign-in is answered `not_allowed`.
 - `changes`: true when the caller asks it to change something. A read is false.
 - `bookkeeping`: true for a read that may make the install write bookkeeping of its own when it is called. It is said of a read only. The caller still asks for no change: no line is recorded for the call and no answer of it is kept. Which bookkeeping, and why, is in the contract of the part that owns the operation.
+- `device`: true when a capture [device](#caller) may call it. A device may call an operation that says so and no other, whatever the other's level, one at `none` included. It is said only of an operation at the level `you`, so such an operation is open to a device or the person, and an agent, whose level never reaches `you`, is answered `not_allowed`. The [door](../modules/operations/CONTEXT.md) checks the mark, in its step 3. No operation in the list carries it yet.
+- `door`: said with the mark and never without it. It is the [door](#doors) a device's call comes through, `texts`, `calls` or `contacts_in`, or `none` for an operation that comes through no door, such as a check-in. It is on the operation's entry, not in what its work hands back, so that it cannot be left out by one path of the work and is known before the work runs and when a kept answer is given again. A marked operation that says nothing of its door is not an operation: `isOperation` refuses it, the `Operation` type does not compile without it, and the door of operations does not open with it in its list. An operation that comes through a door lists `door_off` among its results, with its own words for it, and no other operation lists that result. Only the door answers it: a [work](#work) that hands it back is an error.
 - `request_id`: true when it takes a request ID and its answer is kept. Only an operation that changes something may.
 - `input`: each input's kind (`text`, `choice`, `yes_no` or `count`), its limits, whether it is required, and whether it is `secret`. A secret is a sign-in the person types. A text may be declared many-lined (`lines: 'many'`).
 - `results`: its own named results, each with its meaning.
@@ -166,6 +211,15 @@ A provider's ID, a thread's and a label's are letters, digits and the marks `_ .
 
 ### Work
 
-`operation.ts`. The door gives a work the `caller`, the checked `input`, the time as `now`, and `run`, a name for this one run of the operation: the door gives the same name when it runs the work again after a clash, and to no other call. A work called with no `run` is a run of its own. What a part's work hands the door for one call: the `answer`; `on`, what was changed; `writes`, the database changes that must land together; `as`, who the call is recorded under when the call itself proved the person or the install acted by itself; and `session`, a session to begin or end on the calling device, which travels beside the answer and is never in it.
+`operation.ts`. The door gives a work the `caller`, the checked `input`, the time as `now`, and `run`, a name for this one run of the operation: the door gives the same name when it runs the work again after a clash, and to no other call. A work called with no `run` is a run of its own. What a part's work hands the door for one call: the `answer`; `on`, what was changed; `writes`, the database changes that must land together; `as`, who the call is recorded under when the call itself proved the person, proved a capture device by its pairing code, or the install acted by itself; and `session`, a session to begin or end on the calling device, which travels beside the answer and is never in it.
+
+### Standing
+
+`operation.ts`. A capture device's standing, which [access](../modules/access/CONTEXT.md) hands the [door](../modules/operations/CONTEXT.md) beside a `device` [caller](#caller) and beside no other.
+
+- `holds`, given a door or none, makes a [write](#work) that changes nothing and makes a whole landing clash unless, as the landing lands, the device is still there, is on, and the token the request came with is still its token, and the door given, if one is, is still on. The door gives it the door the [operation](#operation) says it comes through.
+- `again` reads the caller as a new request with the same token would be identified now: the device as it is, or nobody when the token is no longer a sign-in.
+
+Step 7 of the door's contract says how it uses both: a device is handed a protected result only out of a landing that begins with this check.
 
 A write is one SQL statement and its values. Only [store](../modules/store/CONTEXT.md) runs one.
