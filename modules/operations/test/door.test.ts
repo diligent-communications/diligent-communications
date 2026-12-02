@@ -637,6 +637,40 @@ test('a kept answer is given again to a device only out of a landing that checks
   assert.equal(overtaken.landed.length, 1);
 });
 
+test('an interrupted kept device replay leaves no writes when its landing clashes and refreshing standing fails', async () => {
+  const request = { request_id: 'request-0001' };
+  const first = standIn();
+  await openDoor({ store: first, operations: [...operationList, probe], work: workFor({ probe_add: probeWork }) })
+    .run(device, 'probe_add', request, [], standingAs());
+  const kept = first.landed[0]!.find((write) => write.sql.startsWith('INSERT INTO operations_requests'))!;
+
+  const committed = standIn();
+  const attempted: Write[][] = [];
+  const store: Store = {
+    ...committed,
+    async rows<Row>(sql: string) {
+      assert.match(sql, /SELECT fingerprint, answer FROM operations_requests/);
+      return [{ fingerprint: kept.values[1], answer: kept.values[2] }] as Row[];
+    },
+    async land(writes) {
+      attempted.push([...writes]);
+      return writes.some((write) => write.sql === CHECK) ? 'clash' : committed.land(writes);
+    },
+  };
+  const seen: Write = { sql: 'UPDATE device seen', values: [] };
+  const lost = new Error('standing could not be refreshed');
+  const door = openDoor({
+    store, operations: [...operationList, probe],
+    work: workFor({ probe_add: async () => assert.fail('a retained reply does not run the work') }),
+  });
+  await assert.rejects(door.run(device, 'probe_add', request, [seen], {
+    holds: standingAs().holds,
+    async again() { throw lost; },
+  }), (error) => error === lost);
+  assert.deepEqual(committed.landed, []);
+  assert.deepEqual(attempted, [[{ sql: CHECK, values: ['texts'] }, seen]]);
+});
+
 test('a marked operation whose work hands back nothing to write still gives a device its result only out of a landing that checks its standing, for the door it comes through or for none', async () => {
   const store = standIn();
   const door = openDoor({ store, operations: [...operationList, ...probes], work: workFor(probesWork) });
