@@ -24,21 +24,29 @@ export function isProviderId(value: unknown, max: number = SOURCE_LIMITS.provide
   return typeof value === 'string' && value.length >= 1 && value.length <= max && PROVIDER_ID.test(value);
 }
 
+// What a capture device says of a text or a call, kept as its hints: which
+// way it went, how a text travelled, and a call that was missed or went to
+// voicemail.
+export const CAPTURE_HINTS = ['in', 'out', 'sms', 'mms', 'rcs', 'missed', 'voicemail'] as const;
+export type CaptureHint = (typeof CAPTURE_HINTS)[number];
+
 // One mail, text or call that came in, as Diligent keeps it: IDs, two times,
-// label IDs, whether it can still be found, and its current outcome. It has no
-// field for a subject, a sender or a body.
+// hints, whether it can still be found, and its current outcome. It has no
+// field for a subject, a sender or a body, whatever its kind.
 export type SourceMessage = {
   // Diligent's own ID for the message. A link's `message` end is this ID.
   id: string;
   kind: SourceKind;
-  // This install's ID for the account or phone. It is not a mail address.
+  // This install's ID for the mailbox of a mail, or for the line of a text
+  // or a call. It is not a mail address or a phone number.
   account: string;
   // The provider's own ID for the message, and for its thread if it has one.
   provider_id: string;
   thread: string | null;
   happened_at: string;
   noticed_at: string;
-  // Label IDs from the mail client.
+  // What its source marked it with: label IDs from the mail client for a
+  // mail, and words from `CAPTURE_HINTS` for a text or a call.
   hints: string[];
   reachable: Reachable;
   // Null while the message waits to be sorted.
@@ -104,13 +112,20 @@ export function isSourceMessage(value: unknown): value is SourceMessage {
   return oneOf(OUTCOMES, value.outcome) && reason && isWho(value.outcome_by) && isUtcTime(value.outcome_at) && isId(value.run);
 }
 
-// How much of a message `sort_next` hands an agent. `full` passes the words.
+// How much of a mail `sort_next` hands an agent. `full` passes the words.
 // `reference` passes only the message's IDs.
 export const HANDOVER_LEVELS = ['full', 'reference'] as const;
 export type HandoverLevel = (typeof HANDOVER_LEVELS)[number];
 
 export function isHandoverLevel(value: unknown): value is HandoverLevel {
   return oneOf(HANDOVER_LEVELS, value);
+}
+
+// The level one message is handed over at, under the setting `level`. The
+// setting is for mail only. A text or a call has no outside place to be read
+// from, so it is handed whole whatever the setting.
+export function handoverOf(kind: SourceKind, level: HandoverLevel): HandoverLevel {
+  return kind === 'mail' ? level : 'full';
 }
 
 // The words of one message, as a read returns them. They go to the caller

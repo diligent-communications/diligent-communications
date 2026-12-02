@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { isActivityEntry } from '../activity.ts';
 import { isAgent } from '../agent.ts';
-import { isAgentLevel, isCaller, isLevel, isWho, levelOf, levelReaches, whoOf } from '../who.ts';
-import type { Caller } from '../who.ts';
+import { DOORS, LEVELS, isAgentLevel, isCaller, isDoors, isLevel, isWho, levelOf, levelReaches, whoOf } from '../who.ts';
+import type { Caller, Doors } from '../who.ts';
 
 test('each level includes the ones before it, and an agent level stops at prepare', () => {
   assert.equal(levelReaches('you', 'read'), true);
@@ -57,6 +57,45 @@ test('a caller is nobody, the person with a session ID, or an agent with a level
     { kind: 'device', id: '9' },
   ]) {
     assert.equal(isCaller(value), false);
+  }
+});
+
+const doors: Doors = { texts: true, calls: false, contacts_in: true, people_out: false };
+
+test('a device is a third kind of caller, recorded as device:<id>, and it is not a fourth level', () => {
+  const device: Caller = { kind: 'device', id: '9c41', on: true, doors };
+  assert.equal(isCaller(device), true);
+  assert.equal(isCaller({ ...device, on: false }), true);
+  assert.equal(whoOf(device), 'device:9c41');
+  assert.equal(isWho(whoOf(device)), true);
+  // A device holds no level, and there are still three.
+  assert.equal(levelOf(device), null);
+  assert.deepEqual([...LEVELS], ['read', 'prepare', 'you']);
+  assert.equal(isLevel('device'), false);
+  assert.equal(isAgentLevel('device'), false);
+
+  for (const value of [
+    { ...device, level: 'you' },
+    { ...device, level: 'read' },
+    { ...device, session: 'ab12' },
+    { ...device, id: 'Not An ID' },
+    { ...device, on: 'yes' },
+    { ...device, doors: undefined },
+    { ...device, doors: { ...doors, texts: 'on' } },
+    { kind: 'device', id: '9c41', on: true },
+    { kind: 'device', id: '9c41', doors },
+  ]) {
+    assert.equal(isCaller(value), false, JSON.stringify(value));
+  }
+});
+
+test('a capture device has exactly four doors, each a switch', () => {
+  assert.deepEqual([...DOORS], ['texts', 'calls', 'contacts_in', 'people_out']);
+  assert.equal(isDoors(doors), true);
+  assert.equal(isDoors({ texts: false, calls: false, contacts_in: false, people_out: false }), true);
+  const { people_out: _out, ...three } = doors;
+  for (const value of [three, { ...doors, voicemail: true }, { ...doors, calls: 1 }, { ...doors, people_out: null }, [], null]) {
+    assert.equal(isDoors(value), false, JSON.stringify(value));
   }
 });
 

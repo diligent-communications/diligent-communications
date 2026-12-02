@@ -96,7 +96,7 @@ Gmail draft writes and their database records have separate outcomes. A serial r
 
 ## Still to come in piece one (draft)
 
-Draft. The operations of the parts that are not built yet join the list with their parts. The [target map](../../map/target.md#operations) is the plan.
+Draft. The operations of the parts that are not built yet join the list with their parts. The [target map](../../map/target.md#operations) is the plan. The steps above say nothing of a `device` [caller](../../contracts/CONTEXT.md#caller), and no caller is one yet: the door's rule for a device, and for the mark an [operation](../../contracts/CONTEXT.md#operation) carries for one, is built by the capture devices slice.
 
 ### Open
 

@@ -60,6 +60,10 @@ export type Operation = {
   // when it is called. The caller still asks for no change: no line is
   // recorded for the call and no answer of it is kept.
   bookkeeping?: true;
+  // True when a capture device may call it. A device may call an operation
+  // that says so and no other. It is said only of an operation at the level
+  // `you`, so it is open to a device or the person, and no agent reaches it.
+  device?: true;
   // True when it takes a request ID and its answer is kept, so a repeat is safe.
   request_id: boolean;
   input: Readonly<Record<string, InputField>>;
@@ -101,6 +105,11 @@ export function isOperation(value: unknown): value is Operation {
   }
   // Bookkeeping is said of a read only. A change is a change already.
   if (value.bookkeeping !== undefined && (value.bookkeeping !== true || value.changes)) {
+    return false;
+  }
+  // Open to a device is said as true or not at all, and only of an operation
+  // at the person's level.
+  if (value.device !== undefined && (value.device !== true || value.level !== 'you')) {
     return false;
   }
   if (!isRecord(value.input) || !isRecord(value.results)) {

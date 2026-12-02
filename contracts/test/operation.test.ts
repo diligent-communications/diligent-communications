@@ -45,6 +45,24 @@ test('an operation description is complete, and only a change takes a request ID
   assert.equal(isOperation({ ...sample, bookkeeping: true }), false);
 });
 
+test('open to a device is a mark an operation carries, said as true or not at all, and only at the level you', () => {
+  // An operation says nothing of devices unless it carries the mark.
+  assert.equal(sample.device, undefined);
+  assert.equal(isOperation({ ...sample, device: true }), true);
+  assert.equal(isOperation({ ...sample, device: false }), false);
+  assert.equal(isOperation({ ...sample, device: 'phone' }), false);
+  // A read may carry it too, bookkeeping or not.
+  const read = { ...sample, changes: false, request_id: false };
+  assert.equal(isOperation({ ...read, device: true }), true);
+  assert.equal(isOperation({ ...read, device: true, bookkeeping: true }), true);
+  // It is never said of an operation an agent's level reaches, nor of one
+  // that needs no session.
+  for (const level of ['read', 'prepare', 'none']) {
+    assert.equal(isOperation({ ...sample, level }), true, level);
+    assert.equal(isOperation({ ...sample, level, device: true }), false, level);
+  }
+});
+
 test('an input is accepted only when it is exactly what the operation takes', () => {
   const good = { request_id: 'request-0001', name: 'one' };
   assert.deepEqual(checkInput(sample, good), { ok: true, input: good });

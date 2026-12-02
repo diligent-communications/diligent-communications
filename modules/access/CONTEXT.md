@@ -108,7 +108,7 @@ The lock stops new sign-ins only: a device that is already signed in keeps worki
 
 ## Still to come in piece one (draft)
 
-Draft. `device_list` and `device_remove`, and the first-run walk around these operations, are not written. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan for them. A caller kind `device` is defined in piece three.
+Draft. `device_list` and `device_remove`, and the first-run walk around these operations, are not written. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan for them. The `device` [caller](../../contracts/CONTEXT.md#caller) has its shape, and `identify` returns none yet: a capture device's sign-in and its pairing are built by the capture devices slice.
 
 ### Open
 
