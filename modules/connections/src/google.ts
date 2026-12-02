@@ -450,7 +450,9 @@ export function gmailAddress(request: GmailCall): URL | null {
     // That is a most, not a promise: Gmail's token for a next page is asked
     // for too, and a page that carries one is not the whole of the search.
     query.set('maxResults', '2');
-    query.set('fields', 'messages(id,threadId),nextPageToken');
+    // The estimate is asked for so an empty answer can be told from an object
+    // that merely has no list. The page shows no sample of an empty answer.
+    query.set('fields', 'messages(id,threadId),nextPageToken,resultSizeEstimate');
   } else if (request.call === 'draft_create' || request.call === 'draft_update' || request.call === 'draft_get') {
     if (request.call !== 'draft_create' && !MESSAGE_ID.test(request.id)) return null;
     if (request.call !== 'draft_get' && (
@@ -749,10 +751,14 @@ function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): Ma
   if (request.call === 'sent_find') {
     // Gmail's list page shows a successful response as
     // `{ "messages": [ { object (Message) } ], "nextPageToken": string, "resultSizeEstimate": integer }`,
-    // and `messages` as "List of messages." A whole empty result is that list
-    // with `messages` an array, `[]` included, and no `nextPageToken`. An
-    // object with no `messages` array, an empty object, and an object with an
-    // `error` member are not that list. A `nextPageToken`, an empty string
+    // `messages` as "List of messages.", and `resultSizeEstimate` as
+    // "Estimated total number of results.", an integer. The page shows no
+    // sample of an empty answer. A whole empty result is `resultSizeEstimate`
+    // the number 0, no `nextPageToken`, and either no `messages` member or
+    // `messages: []`. A result that lists messages is read from that list,
+    // whatever the estimate says. An object with no estimate, an estimate
+    // above 0 and no messages, an empty object, and an object with an `error`
+    // member are not that result. A `nextPageToken`, an empty string
     // included, is a continuation, so the result is not whole. A list that is
     // `null` or anything but a list, a token that is not text, and an entry
     // without valid string `id` and `threadId` fields do not read either.
@@ -760,8 +766,21 @@ function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): Ma
     const token = fields.nextPageToken;
     const continued = token !== undefined;
     if (continued && typeof token !== 'string') return null;
-    const raw = continued && fields.messages === undefined ? [] : fields.messages;
+    const raw = fields.messages;
+    // No list. A continuation is a page with more to come. Estimate 0 and no
+    // continuation is the whole empty result. Anything else is no evidence.
+    if (raw === undefined) {
+      if (continued) return { kind: 'sent_found', messages: [], more: true };
+      if (fields.resultSizeEstimate === 0) return { kind: 'sent_found', messages: [], more: false };
+      return null;
+    }
     if (!Array.isArray(raw)) return null;
+    // An empty list is the whole empty result only with that same estimate,
+    // and only when nothing says a further page exists.
+    if (raw.length === 0 && !continued) {
+      if (fields.resultSizeEstimate === 0) return { kind: 'sent_found', messages: [], more: false };
+      return null;
+    }
     const messages = raw.map(sentEntryOf);
     return messages.every((message) => message !== null) ? { kind: 'sent_found', messages, more: continued } : null;
   }

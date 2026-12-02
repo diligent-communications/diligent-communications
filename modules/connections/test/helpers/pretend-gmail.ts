@@ -737,7 +737,14 @@ export function pretendGmail(
       const listed = box.messages.filter((message) => !message.deleted && search(message) && labelled.every((label) => message.labels.includes(label))).sort((a, b) => b.at - a.at || (a.id < b.id ? tie : -tie));
       const page = listed.slice(start, start + max);
       const next = start + max < listed.length ? { nextPageToken: `pretend-page-${start + max}` } : {};
-      return { messages: page.map((message) => ({ id: message.id, threadId: message.thread })), ...next, resultSizeEstimate: listed.length };
+      const messages = page.map((message) => ({ id: message.id, threadId: message.thread }));
+      // An empty search whose mask asks for the estimate is left as that
+      // estimate alone. A partial answer omits an empty list and a token it
+      // does not have, which is the shape a Sent search is read against.
+      if (messages.length === 0 && listed.length === 0 && (url.searchParams.get('fields') ?? '').includes('resultSizeEstimate')) {
+        return { resultSizeEstimate: 0 };
+      }
+      return { messages, ...next, resultSizeEstimate: listed.length };
     }
     if (path === 'history') {
       const from = Number(url.searchParams.get('startHistoryId') ?? 'x');

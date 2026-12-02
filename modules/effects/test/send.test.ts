@@ -1267,6 +1267,8 @@ test('a search of Sent is evidence only when it is whole: a page with more to co
     ['a list that is not a list', page({})],
     ['an object with an error member', { status: 200, body: { error: { code: 200, message: 'SENDPROVIDERMARK' }, messages: [] } }],
     ['an empty object', page()],
+    ['an estimate above 0 and no list', { status: 200, body: { resultSizeEstimate: 3 } }],
+    ['an empty list with no estimate', page([])],
     ['an array', { status: 200, body: [] }],
     ['a string', { status: 200, body: 'none' }],
     ['a token that is not text', page([], 7)],
@@ -1315,19 +1317,54 @@ test('a search of Sent is evidence only when it is whole: a page with more to co
     assert.equal((await it.run(you, 'send_status', refused.where)).result, 'withdrawn', about);
     drafts += 3;
   }
+  // A whole empty result is estimate 0, no continuation, and either no list or
+  // an empty one. It closes on every path that uses the search. An estimate
+  // above 0 with no list, and an empty list with no estimate, are above.
+  const empty: [string, GmailBehaviour][] = [
+    ['an estimate of 0 and no list', { status: 200, body: { resultSizeEstimate: 0 } }],
+    ['an estimate of 0 and an empty list', { status: 200, body: { resultSizeEstimate: 0, messages: [] } }],
+  ];
+  for (const [about, search] of empty) {
+    const refused = await drafted();
+    it.gmailBehaves((request) => (isSearch(request) ? search : isSend(request) ? refusal(400) : 'answer'));
+    assert.equal((await it.run(you, 'mail_send', refused.send)).result, 'not_sent', `a refusal, ${about}`);
+    assert.deepEqual(await states(refused), ['not_sent'], about);
+    const gone = await drafted();
+    it.gmailBehaves((request) => {
+      if (isSend(request)) gone.box.drafts.delete(gone.draft);
+      return isSearch(request) ? search : 'answer';
+    });
+    assert.equal((await it.run(you, 'mail_send', gone.send)).result, 'draft_gone', `a 404, ${about}`);
+    assert.deepEqual(await states(gone), ['open'], about);
+    assert.equal((await it.run(you, 'send_status', gone.where)).result, 'draft_gone', `a check, ${about}`);
+    assert.deepEqual(await states(gone), ['open'], about);
+    assert.equal((await it.run(you, 'send_withdraw', gone.where)).result, 'draft_gone', `a 404 withdrawal, ${about}`);
+    assert.deepEqual((await rows(gone)).map((row) => [row.state, row.deleted_at]), [['open', null]], about);
+    const open = await drafted();
+    it.gmailBehaves((request) => (isSend(request) ? { status: 503 } : 'answer'));
+    assert.equal((await it.run(you, 'mail_send', open.send)).result, 'outcome_unknown');
+    it.gmailBehaves((request) => (isSearch(request) ? search : 'answer'));
+    assert.equal((await it.run(you, 'send_withdraw', open.where)).result, 'withdrawn', `a withdrawal, ${about}`);
+    assert.deepEqual((await rows(open)).map((row) => [row.state, row.deleted_at !== null]), [['withdrawn', true]], about);
+    it.gmailBehaves((request) => (isSearch(request) ? search : 'answer'));
+    assert.equal((await it.run(you, 'send_status', refused.where)).result, 'not_sent', `a closed claim, ${about}`);
+    assert.deepEqual(await states(refused), ['not_sent'], about);
+    drafts += 3;
+  }
   assert.equal(sends(from), drafts, 'one send request for each draft');
 
-  // A whole result is evidence. None found is the list page's response with
-  // `messages` an empty array and no token. An empty object is not that response.
-  for (const none of [page([])]) {
-    const one = await drafted();
-    it.gmailBehaves((request) => (isSearch(request) ? none : isSend(request) ? refusal(400) : 'answer'));
-    assert.equal((await it.run(you, 'mail_send', one.send)).result, 'not_sent');
-    // And exactly one, with no more to come, is sent, over the refusal.
-    it.gmailBehaves((request) => (isSearch(request) ? page(here) : 'answer'));
-    const found = await it.run(you, 'send_status', one.where);
-    assert.deepEqual([found.result, found.message, found.thread], ['sent', 'm-on-this-page', 't-on-this-page']);
-  }
+  // Exactly one, with no more to come, is sent, over the refusal. The estimate
+  // does not outrank a list of messages.
+  const one = await drafted();
+  it.gmailBehaves((request) => (isSearch(request) ? { status: 200, body: { resultSizeEstimate: 0 } } : isSend(request) ? refusal(400) : 'answer'));
+  assert.equal((await it.run(you, 'mail_send', one.send)).result, 'not_sent');
+  it.gmailBehaves((request) => (isSearch(request) ? page(here) : 'answer'));
+  const found = await it.run(you, 'send_status', one.where);
+  assert.deepEqual([found.result, found.message, found.thread], ['sent', 'm-on-this-page', 't-on-this-page']);
+  const again = await drafted();
+  it.gmailBehaves((request) => (isSearch(request) ? { status: 200, body: { messages: here, resultSizeEstimate: 3 } } : isSend(request) ? refusal(400) : 'answer'));
+  const over = await it.run(you, 'mail_send', again.send);
+  assert.deepEqual([over.result, over.message, over.thread], ['sent', 'm-on-this-page', 't-on-this-page']);
 });
 
 test('a 404 to the send proves only that the draft is gone: Sent is searched, and the answer is sent or draft gone, which stays open', async (t) => {
