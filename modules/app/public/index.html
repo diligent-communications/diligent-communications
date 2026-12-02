@@ -99,6 +99,10 @@
         <p class="state-line" data-mail-state role="status" hidden></p>
         <div class="mail-layout" data-mail-layout hidden>
           <nav class="mail-places" aria-label="Tabs, folders and labels">
+            <button type="button" class="button button-main mail-write-compose" data-mail-write-compose aria-keyshortcuts="c">
+              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 11-.5 3 3-.5 7.5-7.5-2.5-2.5L3 11Zm6.5-6 2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+              <span class="mail-write-compose-label">Compose</span>
+            </button>
             <details id="mail-places" class="mail-places-box" data-mail-places-box open>
               <summary class="mail-places-summary">Tabs, folders and labels</summary>
               <ul class="mail-place-list" data-mail-places></ul>
@@ -127,8 +131,14 @@
             </a>
             <p class="state-line" data-mail-reading-state role="status" hidden></p>
             <div data-mail-thread></div>
+            <div class="mail-write-actions" data-mail-write-actions></div>
+            <div data-mail-write-inline></div>
           </article>
         </div>
+        <button type="button" class="button button-main mail-write-compose-phone" data-mail-write-compose data-mail-write-compose-phone aria-label="Compose" aria-keyshortcuts="c">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 11-.5 3 3-.5 7.5-7.5-2.5-2.5L3 11Zm6.5-6 2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+        </button>
+        <div data-mail-write-dock></div>
       </section>
 
       <section data-view="matter" aria-label="A matter" hidden>

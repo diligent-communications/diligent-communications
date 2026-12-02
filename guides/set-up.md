@@ -87,6 +87,12 @@ A lane is a tag on each matter, such as Work or Home. In the walk's step "Your l
 
 Ask your agent to sort, or set a schedule for it in your agent's own tool. Diligent never starts or wakes an agent. The top of the Brief says how fresh the sorting is, how many messages wait to be sorted, and how many are held, and the walk's "What is set up" says the same in one line.
 
+## Write mail
+
+In Mail, choose Compose or open a conversation and choose Reply, Reply all or Forward. Use commas between addresses in To and Cc. The editor saves a draft after three quiet seconds and on Close. The editor's bar says when Gmail saved it or what got in the way.
+
+Open Drafts to keep writing. A draft made outside Diligent opens to read and can be copied into a Diligent draft. If Gmail's draft ID is unavailable, the row opens the conversation for reading. Discard asks before deleting an unsent draft for good. Sending comes in the next stage.
+
 ## Read the trial tallies
 
 In the Cloudflare dashboard, open the trial Worker and choose **Observability → Events**. Select the trial's time range and filter the custom field `event` to **trial_tallies**. Read or export `trigger`, `kind` and the `gmail` rows. Sum each row's count by call, transport, status and outcome. Compare the direct and bundle-envelope Gmail totals to the Gmail host totals in **Metrics**. Read inner parts and the OAuth calls separately. Check for nonzero `overflow` and missing invocations before treating the counts as complete.

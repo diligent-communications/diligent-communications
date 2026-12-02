@@ -5,6 +5,7 @@
 // as text.
 
 import { FRAME_PAGES, FRAME_SANDBOX, MAIL_KEEP_MS, bodiesAhead, rowFromThread, changeLine, changeTurns, changedRow, deviceBackend, followChanges, frameReport, isPlaceKey, joinThread, labelChoices, leavesPlace, mailActions, mailCache, mailCost, mailRowWords, mailWhen, oppositeChange, orderPutBack, pacer, placeInput, placeIsStale, placeList, placeName, rowsItChanged, stampThread, threadReadAt, tooOld, warmOrder, wipeDevice } from './mail.js';
+import { mailWriter } from './mail-write.js';
 
 export const OPERATION_PATH = '/api/';
 
@@ -3499,6 +3500,50 @@ export const MAIL_EXPIRE_MS = 15 * 60_000;
 // and after it is let go.
 const NO_CACHE = mailCache(null);
 
+const writer = mailWriter({ el, icon, call, notice: showNotice, scope: writeMailScope, readParent: writeMailParent,
+  readOnly: writeMailReadOnly, updated: writeMailUpdated });
+
+function writeMailScope() {
+  const box = mailboxShown();
+  if (box === null) return null;
+  const fence = mailFence();
+  const valid = () => cacheHolds(fence);
+  return { account: box.id, address: box.address, canChange: box.can_change !== false, cache: cacheOf(fence), valid,
+    visible: () => valid() && box.id === mail.account && mailShown() };
+}
+
+async function writeMailParent(thread, id) {
+  const fence = mailFence();
+  const answer = await mailRead('thread_get', { account: fence.account, thread, open: id }, fence);
+  return answer?.result === 'thread' ? answer.messages.find((message) => message.id === id) : null;
+}
+
+function mailReadOnlyNodes(tag = 'p') {
+  return [el(tag, { class: 'mail-read-only', 'data-mail-read-only': '', text: 'Sign in to Google again to let Diligent change this mailbox.' }),
+    el('a', { class: 'button button-main', href: '#/accounts', 'data-mail-sign-in-again': '', text: 'Sign in to Google again' })];
+}
+
+function writeMailReadOnly(account) {
+  mail.accounts = mail.accounts.map((one) => one.id === account ? { ...one, can_change: false } : one);
+  const notice = document.querySelector('[data-mail-state]');
+  notice.replaceChildren(...mailReadOnlyNodes('span'));
+  notice.hidden = false;
+}
+
+function writeMailUpdated(area, previous = null) {
+  if (previous !== null) {
+    if (area.account === mail.account) mail.rows.delete(previous);
+    void area.cache.remove('row', area.account, previous);
+  }
+  if (area.visible() && mail.place === 'drafts') void refreshMail(mailFence(), true);
+}
+
+function openMailDraft(event, row) {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || typeof row.draft !== 'string') return;
+  event.preventDefault();
+  void writer.openDraft(row.draft, event.currentTarget);
+}
+
 // The other tabs of this browser, told when this one signs out or
 // disconnects a mailbox, so that they too let go of its mail.
 let mailChannel = null;
@@ -3555,6 +3600,7 @@ function mailCacheNow() {
 
 // The parts of the screen Mail draws, emptied.
 function clearMailScreen() {
+  writer.forget();
   for (const selector of ['[data-mail-places]', '[data-mail-thread]', '[data-mail-rows]', '[data-mail-box]', '[data-mail-actions]']) {
     document.querySelector(selector).replaceChildren();
   }
@@ -3780,6 +3826,7 @@ function cacheOf(fence) {
 
 // Leaving Mail ends its view: nothing asked for it is drawn or kept after.
 function mailLeft() {
+  writer.leave();
   mail.view += 1;
   mail.pictures = new Set();
 }
@@ -3815,7 +3862,7 @@ async function mailRead(operation, input, fence) {
   if (endedAnswer(answer) || !holds(fence)) {
     return null;
   }
-  mail.pace.spend(mailCost(operation, answer));
+  mail.pace.spend(mailCost(operation, answer, input));
   if (answer.result === 'rate_limited') {
     mail.pace.hold(answer.wait_seconds ?? 60);
   } else if (Number.isInteger(answer.wait_seconds)) {
@@ -3896,6 +3943,7 @@ async function renderMail(path, params) {
   const key = search === '' && isPlaceKey(params.get('place')) ? params.get('place') : 'primary';
   const pickedIn = search === '' ? key : `search:${search}`;
   const thread = path.startsWith('/mail/thread/') ? path.slice('/mail/thread/'.length) : null;
+  writer.leave(thread, params.get('account') ?? mail.account);
   layoutMailHeader();
   if (mail.pickedIn !== pickedIn || (params.has('account') && params.get('account') !== mail.account)) {
     mail.picked.clear();
@@ -3907,6 +3955,7 @@ async function renderMail(path, params) {
     drawMailActions();
   }
   if (mail.thread !== thread) {
+    writer.threadActions(null);
     mail.thread = null;
     mail.shown = null;
     mail.frames = new Map();
@@ -4524,7 +4573,8 @@ function mailRow(row, now, canChange, open) {
     mailRowButton(starred ? 'unstar' : 'star', starred ? 'Unstar' : 'Star', words.thread, disabled, String(starred)),
     el(
       'a',
-      { class: 'mail-row-link', href: mailHref(mailWhere(), words.thread), 'data-mail-row-thread': words.thread, 'aria-current': open ? 'page' : null, 'aria-label': `${words.unread ? 'Unread: ' : ''}${words.who}${words.count}, ${words.subject}` },
+      { class: 'mail-row-link', href: mailHref(mailWhere(), words.thread), 'data-mail-row-thread': words.thread, 'aria-current': open ? 'page' : null, 'aria-label': `${words.unread ? 'Unread: ' : ''}${words.who}${words.count}, ${words.subject}${mail.place === 'drafts' && row.draft === undefined ? ', read only' : ''}`,
+        onclick: mail.place === 'drafts' ? (event) => openMailDraft(event, row) : null },
       el('span', { class: `mail-who${words.draft ? ' mail-draft' : ''}` },
         el('span', { class: 'mail-sender', text: words.who }),
         words.count === '' ? null : el('span', { class: 'mail-count', text: words.count }),
@@ -4532,6 +4582,7 @@ function mailRow(row, now, canChange, open) {
       el('span', { class: 'mail-summary' },
         words.labels.length === 0 ? null : el('span', { class: 'mail-labels' }, ...words.labels.map((name) => el('span', { class: 'mail-label', text: name }))),
         el('span', { class: 'mail-subject-words', text: words.subject }),
+        mail.place === 'drafts' && row.draft === undefined ? el('span', { class: 'mail-write-unmatched', text: 'Read only · Draft ID unavailable' }) : null,
         el('span', { class: 'mail-snippet', text: words.snippet }),
       ),
       el('time', { class: 'mail-when', datetime: words.at || null, text: words.when }),
@@ -4845,6 +4896,7 @@ function drawThread(answer) {
   const box = document.querySelector('[data-mail-thread]');
   // Read from Gmail a day ago, in whole or in part: not shown, and nothing of it held.
   if (tooOld(threadReadAt(answer), Date.now())) {
+    writer.threadActions(null);
     mail.shown = null;
     mail.frames = new Map();
     box.replaceChildren();
@@ -4885,6 +4937,7 @@ function drawThread(answer) {
       return el('section', { class: 'mail-message', 'data-message': message.id }, ...parts);
     }),
   );
+  writer.threadActions(mail.place === 'drafts' ? null : answer);
   awaitTooOld();
 }
 
@@ -5114,10 +5167,7 @@ function actionNodes(threads) {
   const view = mail.view;
   const box = mailboxShown();
   if (box !== null && box.can_change === false) {
-    return [
-      el('p', { class: 'mail-read-only', 'data-mail-read-only': '', text: 'Sign in to Google again to let Diligent change this mailbox.' }),
-      el('a', { class: 'button button-main', href: '#/accounts', 'data-mail-sign-in-again': '', text: 'Sign in to Google again' }),
-    ];
+    return mailReadOnlyNodes();
   }
   const rows = threads.map(rowFor).filter((row) => row !== null);
   const busy = mail.changing !== null;
@@ -5441,6 +5491,10 @@ function mailKey(event) {
     return;
   }
   const key = event.key;
+  if (key === 'Escape' && writer.escape()) {
+    event.preventDefault?.();
+    return;
+  }
   if (key === 'Escape' && screenIs(NARROW) && document.querySelector('[data-mail-places-box]').open) {
     setMailPlacesOpen(false);
     document.querySelector('[data-mail-places-toggle]').focus();
@@ -5467,6 +5521,15 @@ function mailKey(event) {
   }
   // A key held down repeats: only its first press picks or changes anything.
   if (event.repeat === true) {
+    return;
+  }
+  if (['c', 'r', 'a', 'f'].includes(key)) {
+    const selector = { c: screenIs(NARROW) ? '[data-mail-write-compose-phone]' : '[data-mail-write-compose]', r: '[data-mail-write-reply="reply"]', a: '[data-mail-write-reply="reply_all"]', f: '[data-mail-write-reply="forward"]' }[key];
+    const control = document.querySelector(selector);
+    if (control !== null) {
+      control.click();
+      event.preventDefault?.();
+    }
     return;
   }
   if (key === 'x') {
@@ -5684,6 +5747,9 @@ if (typeof document !== 'undefined') {
   const mailRows = document.querySelector('[data-mail-rows]');
   mailRows.addEventListener('keydown', mailRowKey);
   bindMailSelection(mailRows);
+  for (const compose of document.querySelectorAll('[data-mail-write-compose]')) {
+    compose.addEventListener('click', () => void writer.begin('new', null, null, compose));
+  }
   document.querySelector('[data-mail-places-toggle]').addEventListener('click', () => {
     setMailPlacesOpen(!document.querySelector('[data-mail-places-box]').open);
   });

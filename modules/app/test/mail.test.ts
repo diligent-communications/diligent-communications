@@ -106,7 +106,7 @@ test('the bounds: at most 3,000 rows, 100 places and 60 conversations, and 15 MB
   let now = 0;
   const backend = mail.memoryBackend();
   const cache = mail.mailCache(backend, () => now);
-  assert.deepEqual(mail.MAIL_BOUNDS, { place: 100, row: 3_000, thread: 60, threadBytes: 15_000_000 });
+  assert.deepEqual(mail.MAIL_BOUNDS, { place: 100, row: 3_000, thread: 60, threadBytes: 15_000_000, draft: 20 });
   for (let index = 0; index < 62; index += 1) {
     now += 1;
     await cache.put('thread', 'a1', `t${index}`, { messages: [] });
@@ -135,6 +135,13 @@ test('the bounds: at most 3,000 rows, 100 places and 60 conversations, and 15 MB
   const rows = (await backend.all()).filter((record) => record.kind === 'row');
   assert.equal(rows.length, 3_000);
   assert.equal(rows.some((record) => record.key.startsWith('p0r')), false, 'the first page went');
+  for (let index = 0; index < 21; index += 1) {
+    now += 1;
+    await cache.put('draft', 'a1', `draft${index}`, { text: 'Unsaved text' });
+  }
+  const drafts = (await backend.all()).filter((record) => record.kind === 'draft');
+  assert.equal(drafts.length, 20);
+  assert.equal(await cache.get('draft', 'a1', 'draft0'), null);
 });
 
 test('a mailbox disconnected loses what this device kept of it, and nothing of it is written after, even a write on its way; signing out deletes the store itself', async () => {
