@@ -109,6 +109,7 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'sources.mail_labels',
     'sources.mail_list',
     'sources.source_open',
+    'sources.text_add',
     'sources.thread_get',
     'store.activity_list',
     'store.settings_get',
@@ -178,6 +179,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
     mail_check: ['you', false, 'checked unknown_account'],
     line_list: ['read', false, 'listed'],
     line_set: ['you', true, 'changed unknown_line'],
+    text_add: ['you', true, 'added already_have dated_ahead door_off id_in_use limit_reached too_old unknown_line'],
     // A read that may mark a message gone: no request ID and no kept answer.
     source_open: ['read', false, 'gone not_reachable open_this reference_level unknown_message'],
     // The Mail tab's reads: no request ID, no kept answer, no line. The two
@@ -343,9 +345,9 @@ function standingAs(again: Caller = device): Standing {
   return { holds: (door) => ({ sql: CHECK, values: [door ?? null] }), again: async () => again };
 }
 
-test('a device may call only an operation that carries the device mark: every operation in the list refuses it, whatever its level, and nothing runs', async () => {
-  // No operation in the list is open to a device in this slice.
-  assert.deepEqual(operationList.filter((operation) => operation.device !== undefined).map((operation) => operation.name), []);
+test('a device may call only an operation that carries the device mark: unmarked operations refuse it, whatever their level, and nothing runs', async () => {
+  assert.deepEqual(operationList.filter((operation) => operation.device === true).map((operation) => [operation.name, operation.door]), [['text_add', 'texts']]);
+  const closed = operationList.filter((operation) => !operation.device);
   // Every work fails the test if it runs.
   const never: Record<string, Work> = {};
   for (const operation of operationList) {
@@ -378,14 +380,13 @@ test('a device may call only an operation that carries the device mark: every op
     assert.equal(ran.session, undefined, name);
   }
   store.landed.length = 0;
-  // The whole list, each operation once.
-  for (const operation of operationList) {
+  for (const operation of closed) {
     assert.equal((await door.run(device, operation.name, {})).answer.result, 'not_allowed', operation.name);
   }
   // A refused change is a refused change by a caller with a sign-in: one line
   // each, under the device's name. A refused read leaves none. Nothing else
   // was written: no change and no kept answer.
-  const changes = operationList.filter((operation) => operation.changes);
+  const changes = closed.filter((operation) => operation.changes);
   assert.ok(changes.length > 20 && changes.length < operationList.length);
   assert.deepEqual(
     store.landed,
@@ -928,12 +929,12 @@ test('a change whose writes clash twice answers unavailable and still leaves its
 });
 
 test('a result an operation names as not kept leaves its line and no kept answer, so the same request ID runs afresh; no other result is named', async () => {
-  // Three operations name unkept results, and nothing else does.
+  // Text intake and the three draft and send operations name unkept results.
   const draftUnkept = ['draft_busy', 'needs_wider_permission', 'unknown_account', 'disconnected', 'needs_sign_in', 'setup_refused', 'unreadable'];
   const sendUnkept = [...draftUnkept, 'not_reachable', 'refused_address'];
   assert.deepEqual(
     operationList.filter((operation) => operation.not_kept !== undefined).map((operation) => [operation.name, operation.not_kept]),
-    [['draft_save', draftUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept]],
+    [['text_add', ['unknown_line', 'dated_ahead', 'limit_reached']], ['draft_save', draftUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept]],
   );
   const store = standIn();
   const at = new Date('2026-01-02T03:04:05.006Z');

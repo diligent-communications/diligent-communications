@@ -10,8 +10,8 @@ import { SORTED_FIELDS, sortedMatter } from '../../brief/src/brief.ts';
 import type { SortedField } from '../../brief/src/brief.ts';
 import { linkWrite, newLinkId, personLinksOfMatter, stillPersonLinks } from '../../links/src/links.ts';
 import { newPersonId, peopleByIds, personWrite } from '../../people/src/people.ts';
-import { countsByAccount, goneWrites, heldMessages, messageById, outcomeWrites, releaseWrites, stillWaiting, stillWaitingThese, waitingMessages } from '../../sources/src/sources.ts';
-import type { Given } from '../../sources/src/sources.ts';
+import { countsByAccount, goneWrites, heldMessages, messageById, outcomeWrites, releaseWrites, stillReturnableTexts, stillWaiting, stillWaitingThese, textHandovers, waitingMessages } from '../../sources/src/sources.ts';
+import type { Given, TextHandover } from '../../sources/src/sources.ts';
 import { mailCheckStates } from '../../sources/src/mail-check.ts';
 import { settingsOf } from '../../store/src/settings.ts';
 import { stillTrue } from '../../store/src/store.ts';
@@ -345,10 +345,12 @@ function receiptWords(receipt: Receipt): string {
   return `The sort run ${ended}. It is ${receipt.complete ? 'complete' : 'partial'}. Messages handed to it: ${sum('offered')}. Of those, left waiting: ${sum('left_waiting')}. Waiting and never handed to it: ${sum('not_offered')}.`;
 }
 
-// What `sort_next` hands over for one message: its IDs, and at the `full`
-// level its words. A message is offered to a run when `sort_next` names it:
-// handed over, or found gone, or left because it could not be read.
-type Handed = Pick<SourceMessage, 'id' | 'kind' | 'account' | 'provider_id' | 'thread' | 'happened_at' | 'hints'> & { words?: MessageWords };
+// What `sort_next` hands over for one message: its IDs, with a text's own
+// fields or a full mail's words. An offer can also record gone or unread.
+type Handed = Pick<SourceMessage, 'id' | 'kind' | 'account' | 'provider_id' | 'thread' | 'happened_at' | 'hints'> & {
+  words?: MessageWords;
+  text?: TextHandover;
+};
 
 function idsOf(message: SourceMessage): Handed {
   const { id, kind, account, provider_id, thread, happened_at, hints } = message;
@@ -547,7 +549,8 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       }
       const { handover_level: level } = await settingsOf(store);
       const unread = JSON.parse(run.unread) as string[];
-      const waiting = await waitingMessages(store, BATCH, unread);
+      const offered = await store.rows<{ message: string }>('SELECT message FROM sorting_offers WHERE run = ? AND outcome IS NULL', run.id);
+      const waiting = await waitingMessages(store, BATCH, unread, offered.map(({ message }) => message));
       if (waiting.length === 0) {
         const about = unread.length === 0 ? '' : ` Accounts that could not be read, whose messages stay waiting: ${unread.join(', ')}.`;
         return {
@@ -559,21 +562,22 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       const handed: Handed[] = [];
       const gone: SourceMessage[] = [];
       const left: { message: SourceMessage; why: UnreadResult }[] = [];
-      if (level === 'reference') {
-        // Only the IDs are handed over, and nothing is read: no request goes
-        // to the mail provider because an agent asked.
-        handed.push(...waiting.map(idsOf));
-      } else {
-        const readings = await Promise.all(waiting.map(read));
-        for (const [index, message] of waiting.entries()) {
-          const reading = readings[index]!;
-          if (reading.result === 'read') {
-            handed.push({ ...idsOf(message), words: reading.words });
-          } else if (reading.result === 'gone') {
-            gone.push(message);
-          } else {
-            left.push({ message, why: reading.result });
-          }
+      const texts = await textHandovers(store, waiting.filter(({ kind }) => kind === 'text').map(({ id }) => id));
+      const readings = await Promise.all(waiting.map((message) => level === 'full' && message.kind !== 'text' ? read(message) : undefined));
+      for (const [index, message] of waiting.entries()) {
+        const reading = readings[index];
+        if (message.kind === 'text') {
+          const text = texts.get(message.id);
+          if (text === undefined) gone.push(message);
+          else handed.push({ ...idsOf(message), text });
+        } else if (reading === undefined) {
+          handed.push(idsOf(message));
+        } else if (reading.result === 'read') {
+          handed.push({ ...idsOf(message), words: reading.words });
+        } else if (reading.result === 'gone') {
+          gone.push(message);
+        } else {
+          left.push({ message, why: reading.result });
         }
       }
 
@@ -602,6 +606,14 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
         });
       }
       if (gone.length > 0) {
+        const goneTexts = gone.filter(({ kind }) => kind === 'text').map(({ id }) => id);
+        if (goneTexts.length > 0) {
+          // A first offer may have landed since this pass read the run's
+          // offers. Keep it for a late record and retry without that text.
+          writes.push(stillTrue(`SELECT 1 WHERE NOT EXISTS (
+            SELECT 1 FROM sorting_offers WHERE run = ? AND outcome IS NULL AND message IN (SELECT value FROM json_each(?))
+          )`, [run.id, JSON.stringify(goneTexts)]));
+        }
         writes.push(
           // A message that vanished before it was sorted: Diligent records it
           // as no action, and the run counts it as gone.
@@ -617,10 +629,11 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       writes.push(changed(run, now, waiting, { use: true, unread: JSON.stringify(nowUnread) }));
 
       const also = [gone.length === 0 ? '' : ` Gone, and recorded as no action: ${gone.length}.`, left.length === 0 ? '' : ` Could not be read, and still waiting: ${left.length}.`].join('');
+      const origin = texts.size === 0 ? '' : " A text's words, and who it says it is with, are as they were reported when the text was brought in.";
       return {
         answer: {
           result: 'messages',
-          description: `Messages to sort, oldest first, at the handover level ${level}: ${handed.length}.${also}`,
+          description: `Messages to sort, oldest first: ${handed.length}. The mail handover level is ${level}.${also}${origin}`,
           run: run.id,
           handover_level: level,
           messages: handed,
@@ -628,6 +641,7 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
           left: left.map(({ message, why }) => ({ message: message.id, account: message.account, why })),
         },
         writes,
+        ...(texts.size === 0 ? {} : { finalCheck: stillReturnableTexts([...texts.keys()]) }),
       };
     },
 

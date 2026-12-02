@@ -17,7 +17,7 @@ import type { Answer } from '../../../contracts/operation.ts';
 import type { Reader } from '../../../contracts/source-message.ts';
 import { OPERATION_PATH, RETURN_PATH, SESSION_COOKIE, THIS_PC } from './addresses.ts';
 import { BODY_LIMIT, readBody } from './body.ts';
-import { PART_TABLES, partsWork } from './parts.ts';
+import { PART_TABLES, partsKeptChecks, partsWork } from './parts.ts';
 import { trialTallies } from './trial-tallies.ts';
 
 // The session cookie outlives the session's own idle limit, which access
@@ -141,7 +141,7 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, readerF
   const store = await openStore(env.DB, PART_TABLES);
   const access = openAccess({ store, setupCode: env.SETUP_CODE });
   const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google, returnTo: `${url.origin}${RETURN_PATH}` });
-  const door = openDoor({ store, work: partsWork(store, access, readerFor(connections), connections, seeSentMessageId) });
+  const door = openDoor({ store, work: partsWork(store, access, readerFor(connections), connections, seeSentMessageId), keptChecks: partsKeptChecks(store) });
 
   if (isReturn) {
     // The return carries no session: the session cookie is never sent with a

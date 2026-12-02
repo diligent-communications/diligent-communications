@@ -1,3 +1,4 @@
+import type { KeptWords } from '../../../contracts/kept-words.ts';
 import type { Write } from '../../../contracts/operation.ts';
 import { isReason, isSourceMessage } from '../../../contracts/source-message.ts';
 import type { MessageOutcome, Reachable, Reader, SourceMessage } from '../../../contracts/source-message.ts';
@@ -148,19 +149,51 @@ export async function messageById(store: Store, id: string): Promise<SourceMessa
 // The most accounts one query leaves out. A query takes at most 100 values.
 export const ACCOUNTS_AT_MOST = 50;
 
+const DATABASE_NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+const LIVE_TEXT = `m.kind = 'text' AND m.reachable <> 'gone' AND w.remove_after > ${DATABASE_NOW}`;
+const HAS_TEXT = `EXISTS (SELECT 1 FROM sources_words AS w WHERE w.message = m.id AND ${LIVE_TEXT})`;
+
 // The messages waiting to be sorted, oldest first, at most `limit` of them,
-// leaving out the accounts named. One query.
-export async function waitingMessages(store: Store, limit: number, except: readonly string[] = []): Promise<SourceMessage[]> {
+// leaving out the accounts named and expired or missing texts the run has
+// already been offered. One query, with the exclusions applied before LIMIT.
+export async function waitingMessages(store: Store, limit: number, except: readonly string[] = [], offered: readonly string[] = []): Promise<SourceMessage[]> {
   if (except.length > ACCOUNTS_AT_MOST) {
     throw new RangeError(`At most ${ACCOUNTS_AT_MOST} accounts can be left out.`);
   }
   const leftOut = except.length === 0 ? '' : ` AND account NOT IN (${except.map(() => '?').join(', ')})`;
+  const skipped = offered.length === 0 ? '' : ` AND (kind <> 'text' OR id NOT IN (SELECT value FROM json_each(?)) OR ${HAS_TEXT})`;
   const rows = await store.rows<Row>(
-    `SELECT ${COLUMNS} FROM sources_messages WHERE outcome IS NULL${leftOut} ORDER BY happened_at, id LIMIT ?`,
+    `SELECT ${COLUMNS} FROM sources_messages AS m WHERE outcome IS NULL${leftOut}${skipped} ORDER BY happened_at, id LIMIT ?`,
     ...except,
+    ...(offered.length === 0 ? [] : [JSON.stringify(offered)]),
     limit,
   );
   return rows.map(messageOf);
+}
+
+export type TextHandover = Pick<KeptWords, 'with' | 'sender' | 'direction' | 'words' | 'attachments'>;
+
+// One query for the batch. Its answer contains only the fields that can be
+// handed over, and the caller guards their release in the final statement.
+export async function textHandovers(store: Store, ids: readonly string[]): Promise<Map<string, TextHandover>> {
+  if (ids.length === 0) return new Map();
+  const rows = await store.rows<TextHandover & { message: string }>(
+    `SELECT w.message, w."with", w.sender, w.direction, w.words, w.attachments
+     FROM sources_messages AS m JOIN sources_words AS w ON w.message = m.id
+     WHERE m.id IN (SELECT value FROM json_each(?)) AND ${LIVE_TEXT}`,
+    JSON.stringify(ids),
+  );
+  return new Map(rows.map(({ message, ...text }) => [message, text]));
+}
+
+// The release check reads the database clock once for the whole hand-over.
+// Callers put it last so an answer cannot land at or after a text's cutoff.
+export function stillReturnableTexts(ids: readonly string[]): Write {
+  return stillTrue(
+    `SELECT 1 WHERE (SELECT COUNT(*) FROM sources_messages AS m JOIN sources_words AS w ON w.message = m.id
+      WHERE m.id IN (SELECT value FROM json_each(?)) AND ${LIVE_TEXT}) = ?`,
+    [JSON.stringify(ids), ids.length],
+  );
 }
 
 export type AccountCounts = { account: string; waiting: number; held: number };
@@ -296,7 +329,11 @@ export async function reachableOf(store: Store, ids: readonly string[]): Promise
   if (ids.length === 0) {
     return new Map();
   }
-  const rows = await store.rows<{ id: string; reachable: Reachable }>('SELECT id, reachable FROM sources_messages WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(ids));
+  const rows = await store.rows<{ id: string; reachable: Reachable }>(
+    `SELECT id, CASE WHEN kind = 'text' THEN CASE WHEN ${HAS_TEXT} THEN 'yes' ELSE 'gone' END ELSE reachable END AS reachable
+     FROM sources_messages AS m WHERE id IN (SELECT value FROM json_each(?))`,
+    JSON.stringify(ids),
+  );
   return new Map(rows.map((row) => [row.id, row.reachable]));
 }
 

@@ -18,12 +18,17 @@ import { captureLines } from '../../sources/src/lines.ts';
 import { sourcesWork } from '../../sources/src/operations.ts';
 import type { CallReader } from '../../sources/src/reader.ts';
 import { sourcesTables } from '../../sources/src/sources.ts';
+import { textIntake } from '../../sources/src/text-add.ts';
 import { storeTables, storeWork } from '../../store/src/activity.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
-import type { Work } from '../../../contracts/operation.ts';
+import type { KeptAnswerCheck, Work } from '../../../contracts/operation.ts';
 import type { Reader } from '../../../contracts/source-message.ts';
 
 export const PART_TABLES: readonly Tables[] = [storeTables, operationsTables, accessTables, briefTables, linksTables, peopleTables, sourcesTables, sortingTables, connectionsTables, effectsTables];
+
+export function partsKeptChecks(store: Store): Readonly<Record<string, KeptAnswerCheck>> {
+  return { text_add: textIntake(store).keptCheck };
+}
 
 // The work of every listed operation, with access's own as given. `reader`
 // is what reads one message's words at its source, for sorting: one reader,

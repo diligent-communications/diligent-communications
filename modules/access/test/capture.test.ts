@@ -673,19 +673,19 @@ test("a switched-off device's token is refused on its next call, on every operat
   assert.deepEqual(await withToken(fresh, 'whoami'), NOT_OPEN('whoami'));
 });
 
-test('a device can call nothing in the operations list: on the operation address its token is refused every operation, and nothing is changed', async () => {
+test('a device can call only marked operations: on the operation address its token is refused every unmarked operation, and nothing is changed', async () => {
   const { device, token } = await paired();
   const others = await listed();
   const agents = (await person.call('agent_list')).agents;
   const settings = await person.call('settings_get');
   const before = await lineCount();
-  // The whole list, each operation by its own address.
-  for (const operation of operationList) {
+  const closed = operationList.filter((operation) => !operation.device);
+  for (const operation of closed) {
     assert.deepEqual(await withToken(token, operation.name), NOT_OPEN(operation.name), operation.name);
   }
   assert.deepEqual(
     await added(before),
-    operationList.filter((operation) => operation.changes).map((operation) => [`device:${device.id}`, operation.name, null, 'not_allowed']),
+    closed.filter((operation) => operation.changes).map((operation) => [`device:${device.id}`, operation.name, null, 'not_allowed']),
   );
   // The calls a device must never reach, each with an input its operation
   // would take, so that it is the rule that refuses and not the input check.
@@ -993,9 +993,8 @@ test('a device may call the operations that are marked for it, each through the 
     }
   }
 
-  // The marked operations are the only ones: with the same token, through
-  // the same door, every operation in the list is refused.
-  for (const operation of operationList) {
+  // The same token is refused at every unmarked operation in the list.
+  for (const operation of operationList.filter((operation) => !operation.device)) {
     assert.equal((await here.call(token, operation.name)).result, 'not_allowed', operation.name);
   }
 

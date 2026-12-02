@@ -46,8 +46,6 @@ export const textSteps = [
   ) STRICT`,
 ] as const;
 
-// S3a serves this definition and its work only in the test door. S3b adds it
-// to the running catalog when sorting and Source can handle texts.
 export const textAddOperation = {
   name: 'text_add',
   part: 'sources',

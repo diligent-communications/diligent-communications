@@ -117,6 +117,8 @@ Draft. Nothing more is planned for the command line in piece one. The [target ma
 
 ### Open
 
+- Use `text_add` on the command line with made-up texts. Shell history can keep the words and other arguments.
+
 - Counted as characters divided by four, this contract with its references and working files is about 10,000 tokens, above the 8,000-token guide for one read, because it reads the host contract whole.
 - On Windows the session file and the bridge's file are protected by the PC account's own folder, not by a rule on the file. That the profile folder is the account's alone is Windows' own default, which the bridge does not check and no test shows.
 - Any program that can run commands as that PC account can read the bridge's file and act as each agent it keeps, at that agent's level, as it can act through the signed-in command line at the person's ([rule 6](../../map/target.md#rules-every-part-keeps)).
