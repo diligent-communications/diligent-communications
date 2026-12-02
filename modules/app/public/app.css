@@ -2233,8 +2233,10 @@ main > section[data-view="start"] {
 
 /* A narrow screen: each matter is a two-line row, the matter on the first
    line, how long it has waited, who it is with, its lane and where it came
-   from on the second, and its one action on the right. A tap anywhere on the
-   row opens the matter. */
+   from on the second, and Done at the right end, in a quiet box so it reads
+   as the row's button. Its cell has no padding above or below, so the 44 px
+   button makes the row no taller than its two lines. A tap anywhere else on
+   the row opens the matter. */
 @media (max-width: 600px) {
   .row-next {
     display: none;
@@ -2244,9 +2246,20 @@ main > section[data-view="start"] {
     display: block;
   }
 
-  .cell-next {
+  .cell-next,
+  .cell-done {
     justify-content: flex-end;
     width: 100%;
+  }
+
+  .cell-done .button-plain {
+    border-color: var(--borderColor-muted);
+    color: var(--fgColor-default);
+  }
+
+  [data-grid-host] .tabulator-row .tabulator-cell.dg-col-done {
+    padding-top: 0;
+    padding-bottom: 0;
   }
 
   .brief-tools .filter {

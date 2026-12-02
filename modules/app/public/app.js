@@ -282,8 +282,8 @@ export function columnTitle(name) {
 export const NO_CHOICE = 'No value';
 
 // The controls of one row, the same on every row: the main action when the
-// matter has one, then Done and Source. A narrow row shows only the main
-// action; Done and Source are on the matter's page.
+// matter has one, then Done and Source. A narrow row shows only Done, at its
+// right end; the main action and Source are on the matter's page.
 export function rowControls(words) {
   const page = `#/matter/${words.id}`;
   return {
@@ -591,16 +591,33 @@ function say(target, answer) {
   target.hidden = words === '';
 }
 
-const notice = { timer: 0 };
+// `about` is the matter whose Done the notice on the screen offers to undo.
+const notice = { timer: 0, about: null };
+
+// After a press on Done is taken, every press on any Done is dropped for
+// this many milliseconds, on every screen. When a row leaves, the row below
+// moves up under the thumb, so the second tap of a double tap would mark
+// another matter done; nothing is compared to tell it from a press the
+// person means. `donePressed` is when the last press was taken.
+export const DOUBLE_PRESS = 400;
+let donePressed = 0;
+
+// Whether the notice on the screen offers to undo this matter's Done.
+function noticeUndoes(matter) {
+  const box = document.querySelector('[data-notice]');
+  return notice.about === matter && !box.hidden && !box.querySelector('[data-notice-undo]').hidden;
+}
 
 // A short notice at the foot of the screen, with an Undo when one is given.
-function showNotice(text, undo) {
+// `about` names the matter a Done's notice is for.
+function showNotice(text, undo, about = null) {
   const box = document.querySelector('[data-notice]');
   const button = box.querySelector('[data-notice-undo]');
   const words = box.querySelector('[data-notice-text]');
   words.textContent = text;
   // Clearing the screen hides the line; a notice shows it again.
   words.hidden = false;
+  notice.about = undo === undefined ? null : about;
   button.hidden = undo === undefined;
   button.onclick = undo === undefined ? null : () => {
     box.hidden = true;
@@ -685,6 +702,7 @@ function forgetSession() {
     }
   }
   takeDownGrid(false);
+  Object.assign(grid, { fit: null, remake: false, fits: 0, gave: [], touched: null, menus: {} });
   document.querySelector('[data-filter]').value = '';
   document.getElementById('search-words').value = '';
   for (const count of document.querySelectorAll('[data-nav-count]')) {
@@ -752,7 +770,19 @@ function readRoute() {
   return { path: path || '/', params: new URLSearchParams(query) };
 }
 
+// One press on Done sends one change. No press on any Done is taken within
+// DOUBLE_PRESS of the last one taken, which is what stops a double tap.
+// Nothing else is held: a later press on a matter whose change has not been
+// drawn yet, or has not answered, sends a change of its own, with its own
+// request ID, which the install answers `already_so` when the first one
+// was made. That answer never takes away a notice that offers to undo the
+// matter's Done.
 async function markDone(matter) {
+  const now = Date.now();
+  if (now - donePressed < DOUBLE_PRESS) {
+    return;
+  }
+  donePressed = now;
   const session = drawn.session;
   const answer = await change('matter_set_state', { matter: matter.id, to: 'done' });
   if (endedAnswer(answer)) {
@@ -770,7 +800,11 @@ async function markDone(matter) {
   if (session !== drawn.session) {
     return;
   }
-  showNotice(`Done: ${matter.title}.`, undoFor(matter, answer, { to: 'done' }));
+  const undo = undoFor(matter, answer, { to: 'done' });
+  if (undo === undefined && noticeUndoes(matter.id)) {
+    return;
+  }
+  showNotice(`Done: ${matter.title}.`, undo, matter.id);
 }
 
 // What Undo asks for to put a matter back as it was before a change: open,
@@ -972,6 +1006,17 @@ export function filterLine(shown, total) {
   return shown === total ? '' : `Showing ${shown} of ${total}`;
 }
 
+// What that line adds on a phone when a column the person chose gave way:
+// the columns, by title. They stay chosen, and are shown where they fit.
+export function fitLine(gave) {
+  return gave.length === 0 ? '' : `Not shown at this width: ${gave.join(', ')}`;
+}
+
+// The line beside the filter: the count, then the columns that gave way.
+export function toolsLine(shown, total, gave) {
+  return [filterLine(shown, total), fitLine(gave)].filter((part) => part !== '').join(' · ');
+}
+
 // The grid's columns, as the component takes them. Each says what it shows,
 // in the component's Columns menu. A column whose words are free text, and
 // the controls, do not sort.
@@ -1036,14 +1081,123 @@ export const WIDE_PINS = { matter: 'left', done: 'right', source: 'right' };
 export const WIDE_ROOM = 1199;
 
 // How the grid opens on each kind of screen. Wide: every column. Narrow: the
-// matter, whose cell holds both lines, and its one action beside it, with
-// the rest hidden; `width` is the room the grid has.
-export const NEXT_WIDTH = 112;
+// matter, whose cell holds both lines, and Done at its right end, with the
+// rest hidden; `width` is the room the grid has.
+export const DONE_WIDTH = 104;
 export function defaultView(mode, width, columns = GRID_COLUMNS) {
   if (mode === 'narrow') {
-    return { columns: [{ key: 'matter', width: Math.max(160, Math.floor(width) - NEXT_WIDTH - 2) }, { key: 'next', width: NEXT_WIDTH }], sort: [], group: '' };
+    return fitNarrow(PHONE_FIRST, width, columns);
   }
   return { columns: columns.map((column) => ({ key: column.key, width: column.width, ...(Object.hasOwn(WIDE_PINS, column.key) ? { pin: WIDE_PINS[column.key] } : {}) })), sort: [], group: '' };
+}
+
+// A phone's layout as it is kept, before the person changes anything: the
+// matter, and nothing of Done.
+export const PHONE_FIRST = { columns: [{ key: 'matter' }], sort: [], group: '' };
+
+// On a phone the matter's column is never narrower than this, and every
+// other column but Done is this wide, or its own width where that is less.
+// The component draws no column narrower than its own least.
+export const MATTER_LEAST = 128;
+export const PHONE_WIDTH = 88;
+const COLUMN_LEAST = 80;
+
+// The grid's columns as a phone's grid is given them. The matter and Done
+// are always shown, so the Columns menu cannot hide them, and every other
+// column has a phone's width.
+export function phoneColumns(columns) {
+  return columns.map((column) => (column.key === 'matter' || column.key === 'done' ? { ...column, required: true } : { ...column, width: Math.min(column.width, PHONE_WIDTH) }));
+}
+
+// A phone's layout is which columns are chosen, and their order. The screen
+// sets every width and no pin, whatever a layout says of either. This is the
+// layout the grid is given, fitted to the room it has now, with the keys of
+// the columns that gave way:
+// - Done is the row's last column, at its own width, and the matter is always
+//   shown. Neither is taken from the layout: what it says of Done is let go.
+// - Every other chosen column has its phone's width, from `columns`.
+// - The matter takes what they leave, less two pixels, since a room is read
+//   to a whole pixel, and never less than MATTER_LEAST.
+// - While that would leave the matter less, the last of the other chosen
+//   columns gives way: it is hidden in what the grid is given, and its key is
+//   in `gave`. So the row is never wider than a room of 234 px or more.
+// - A layout kept before Done was in the row, the matter and its main action
+//   and nothing else, becomes the matter and Done.
+// - Every column of the grid is in it: one the layout does not name follows
+//   those it names, not chosen, and Done is after them all. The component
+//   then has no column to add after Done, so in its order, which the move
+//   buttons of its Columns menu work on, Done is last: a move never passes
+//   Done, and always passes the next column the menu shows.
+export function narrowFit(layout, room, columns = GRID_COLUMNS) {
+  const widthOf = (key) => Math.max(COLUMN_LEAST, columns.find((one) => one.key === key)?.width ?? FIELD_WIDTH);
+  const own = ownColumns(layout).map((column) => ({ key: column.key, chosen: column.hidden !== true || column.key === 'matter' }));
+  if (!own.some((column) => column.key === 'matter')) {
+    own.unshift({ key: 'matter', chosen: true });
+  }
+  for (const column of columns) {
+    if (column.key !== 'done' && !own.some((one) => one.key === column.key)) {
+      own.push({ key: column.key, chosen: false });
+    }
+  }
+  const others = () => own.filter((column) => column.chosen && column.key !== 'matter');
+  const left = () => Math.floor(room) - 2 - DONE_WIDTH - others().reduce((sum, column) => sum + widthOf(column.key), 0);
+  const gave = [];
+  while (left() < MATTER_LEAST && others().length > 0) {
+    const last = others().at(-1);
+    last.chosen = false;
+    gave.unshift(last.key);
+  }
+  const fitted = own.map((column) => (column.key === 'matter' ? { key: 'matter', width: Math.max(MATTER_LEAST, left()) } : column.chosen ? { key: column.key } : { key: column.key, hidden: true }));
+  return { layout: { ...layout, columns: [...fitted, { key: 'done', width: DONE_WIDTH }] }, gave };
+}
+
+export function fitNarrow(layout, room, columns = GRID_COLUMNS) {
+  return narrowFit(layout, room, columns).layout;
+}
+
+// A narrow layout's columns without Done. In one kept before Done was in the
+// row, the matter and its main action and nothing else, the main action is
+// hidden. Such a layout holds Done hidden, as the component wrote it, or no
+// Done and a width for the matter; one kept since holds neither.
+function ownColumns(layout) {
+  const shown = (column) => column.hidden !== true;
+  const done = layout.columns.find((column) => column.key === 'done');
+  const matter = layout.columns.find((column) => column.key === 'matter');
+  const own = layout.columns.filter((column) => column.key !== 'done');
+  const before = done === undefined ? matter?.width !== undefined : !shown(done);
+  return before && own.filter(shown).map((column) => column.key).join() === 'matter,next' ? own.map((column) => (column.key === 'next' ? { ...column, hidden: true } : column)) : own;
+}
+
+// What is kept of a phone's layout: which columns are chosen, and their
+// order. Nothing of Done, and no width and no pin for any column, so nothing
+// the fit made, and nothing a control of the Columns menu set that a phone
+// does not offer, is ever kept. `layout` is the layout as the grid holds it
+// and `gave` the columns that gave way when it was made. A column that gave
+// way is hidden in the grid's layout and still chosen, unless it is
+// `unchose`, the one the person has just un-chosen.
+export function phoneKept(layout, gave = [], unchose = null) {
+  const hidden = (column) => column.hidden === true && column.key !== 'matter' && !(gave.includes(column.key) && column.key !== unchose);
+  return { ...layout, columns: ownColumns(layout).map((column) => (hidden(column) ? { key: column.key, hidden: true } : { key: column.key })) };
+}
+
+// What a layout has the grid draw: its columns that are not hidden, in the
+// order the component draws them, a column pinned left first and one pinned
+// right last, each with its width and its pin. The fit compares this, to
+// tell whether the grid holds the layout it should.
+function shownShape(layout, columns) {
+  const widthOf = (column) => Math.max(COLUMN_LEAST, column.width ?? columns.find((one) => one.key === column.key)?.width ?? FIELD_WIDTH);
+  const shown = layout.columns.filter((column) => column.hidden !== true);
+  const drawn = [...shown.filter((column) => column.pin === 'left'), ...shown.filter((column) => column.pin !== 'left' && column.pin !== 'right'), ...shown.filter((column) => column.pin === 'right')];
+  return JSON.stringify(drawn.map((column) => [column.key, widthOf(column), column.pin ?? '']));
+}
+
+// Whether Done is the last column of a layout in the component's own order,
+// which puts a column pinned left first and one pinned right last, hidden
+// ones counted. The move buttons of the Columns menu work on that order.
+function doneLast(layout) {
+  const edge = (column) => (column.pin === 'left' ? 0 : column.pin === 'right' ? 2 : 1);
+  const order = layout.columns.map((column, at) => ({ column, at })).sort((a, b) => edge(a.column) - edge(b.column) || a.at - b.at);
+  return order.at(-1)?.column.key === 'done';
 }
 
 // What is kept of a layout on this device: which columns, their order,
@@ -1117,12 +1271,15 @@ export function isChosen(mode, device, chosen, first, columns, groups) {
 // The one place a layout is kept: this browser's own storage, one layout for
 // a wide screen and one for a narrow one. A layout that cannot be read or
 // kept is the grid's own first layout. Nothing but keptLayout's answer is
-// written.
+// written. A narrow layout is kept as the person's own choices (phoneKept)
+// and handed to the grid fitted to `room`, the room the grid has (narrowFit).
 const LAYOUT_KEY = 'diligent-brief-layout-';
 
-function layoutStore(mode, columns = GRID_COLUMNS, groups = GRID_GROUPS) {
+function layoutStore(mode, columns = GRID_COLUMNS, groups = GRID_GROUPS, room = 0) {
+  const narrow = mode === 'narrow';
   const store = {
-    load() {
+    // The layout as it is kept, or null.
+    read() {
       try {
         const raw = window.localStorage.getItem(LAYOUT_KEY + mode);
         return raw === null ? null : keptLayout(JSON.parse(raw), columns, groups);
@@ -1130,9 +1287,18 @@ function layoutStore(mode, columns = GRID_COLUMNS, groups = GRID_GROUPS) {
         return null;
       }
     },
+    // A narrow layout fitted to the room, with the columns that gave way.
+    fit() {
+      return narrowFit(store.read() ?? PHONE_FIRST, room, columns);
+    },
+    // What the grid is handed: the kept layout, a narrow one fitted.
+    load() {
+      const kept = store.read();
+      return kept === null || !narrow ? kept : narrowFit(kept, room, columns).layout;
+    },
     keep(layout) {
       try {
-        const kept = keptLayout(layout, columns, groups);
+        const kept = keptLayout(layout === null || !narrow ? layout : phoneKept(layout), columns, groups);
         if (kept === null) {
           window.localStorage.removeItem(LAYOUT_KEY + mode);
         } else {
@@ -1142,8 +1308,39 @@ function layoutStore(mode, columns = GRID_COLUMNS, groups = GRID_GROUPS) {
         // The layout is not kept on this device. The grid still works.
       }
     },
+    // The grid's own layout changed: a sort, a grouping, a column shown,
+    // hidden, moved, resized or pinned. Null is its first layout, which the
+    // component hands when nothing differs from it, as after Restore
+    // standard layout: then nothing is kept, and nothing is carried over.
+    // On a narrow screen the fit is applied to the change at once: when
+    // what the grid draws now is not the kept layout fitted, the grid is
+    // made again with that. So a column chosen that does not fit never
+    // leaves the row too wide, and a width or a pin set there, which a
+    // phone's layout does not hold, is not left on the grid. Nor is an order
+    // with a column after Done, which the menu's move buttons would then
+    // move past Done and not past a column the menu shows.
     save(layout) {
-      store.keep(layout);
+      if (!narrow) {
+        store.keep(layout);
+        followLayout();
+        return;
+      }
+      const gave = store.fit().gave;
+      const touched = grid.touched;
+      grid.touched = null;
+      store.keep(layout === null ? null : phoneKept(layout, gave, touched?.chosen === false ? touched.key : null));
+      const fit = store.fit();
+      grid.gave = fit.gave;
+      const held = layout ?? defaultView('narrow', room, columns);
+      if ((shownShape(fit.layout, columns) !== shownShape(held, columns) || !doneLast(held)) && grid.fits < FIT_LIMIT) {
+        grid.fits += 1;
+        grid.remake = true;
+        // The Brief is drawn again in this same turn, on no timer: the
+        // component draws its own layout as soon as this returns, and the
+        // grid is taken down and made again before the browser shows that.
+        void drawBrief();
+        return;
+      }
       followLayout();
     },
   };
@@ -1162,7 +1359,116 @@ const WIDE = '(min-width: 1000px)';
 // The grid while it works: `broken` once it could not start or draw, after
 // which the Brief is the plain list until the page is loaded again. `queue`
 // keeps one start or draw at a time, and `draws` counts the Brief's draws.
-const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), draws: 0 };
+// `room` is the room the grid was made for; `fit` is a room it is to be made
+// for again, or null; `remake` says it is to be made again because its
+// columns changed; `fits` counts the times running it was made again for
+// either; `gave` holds the keys of the columns that gave way in it; `touched`
+// is the column whose box in the Columns menu the person has just ticked or
+// unticked on a phone, with which; and `menus` says which of the component's
+// menus is open, for the next grid.
+const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), draws: 0, room: 0, fit: null, remake: false, fits: 0, gave: [], touched: null, menus: {} };
+
+// The titles of the columns that gave way, for the line beside the filter.
+function gaveTitles() {
+  const titles = new Map(gridColumns(view.fields).map((column) => [column.key, column.title]));
+  return grid.gave.map((key) => titles.get(key) ?? key);
+}
+
+// The room the grid has: the width inside the box of the kinds.
+function gridRoom() {
+  return document.querySelector('[data-kinds]').clientWidth || document.documentElement.clientWidth || 0;
+}
+
+// How many times running the grid may be made again only to fit, with
+// nothing between them that the person or the window did. It is there only
+// to stop a loop: a browser whose room changed each time the grid was made
+// would otherwise have it made for ever. One is enough for any one change,
+// since a row's height does not change with its width, so the room a grid
+// has with its rows drawn is the same whatever room it was made for. The
+// count starts again at each thing done from outside: the window resized or
+// turned, a tap, a key, a press or a change of any control however it was
+// made (a screen reader sends no tap and no key), and any other draw of the
+// Brief. So every change in the Columns menu, and every width
+// the window settles at gets its fitted grid, however many there are.
+export const FIT_LIMIT = 3;
+
+function fitsStartAgain() {
+  grid.fits = 0;
+}
+
+// On a narrow screen the row follows its room, which the browser tells of
+// each time it changes: the rows drawn give the page its scrollbar, which
+// takes its width from the room; the phone is turned; the window is resized.
+// The room is read only while rows are drawn in it and it is on the screen.
+// With no rows the page may have lost its scrollbar for a moment, as while
+// the grid is made again, and that room is not the one the rows will have.
+// When it is not the room the grid was made for, the Brief is drawn again,
+// and the grid is made for the room as it was read here.
+function fitGridToRoom() {
+  const kinds = document.querySelector('[data-kinds]');
+  const room = kinds.clientWidth;
+  if (grid.instance === null || grid.mode !== 'narrow' || !(room > 0) || kinds.querySelector('.tabulator-row') === null) {
+    return;
+  }
+  if (room === grid.room || room === grid.fit || grid.fits >= FIT_LIMIT) {
+    return;
+  }
+  grid.fits += 1;
+  grid.fit = room;
+  void drawBrief();
+}
+
+// What a phone's Columns menu says of the two things it does not offer.
+export const PHONE_MENU_NOTE = 'On a phone the screen sets the widths and pins.';
+
+// A phone's Columns menu offers what a phone's layout holds: which columns
+// are chosen, and their order. The component draws a row for every column,
+// each marked with its key, with a list to pin it and a field for its width,
+// and draws its controls again when they change. Each time, told of it by
+// the browser, this makes the menu a phone's:
+// - Done is the row's own control, always last at its own width, so its row
+//   is taken out, and the column before it cannot be moved past it.
+// - The list of pins and the field for a width are taken out of every row,
+//   and one line says the screen sets them. Were either left in, what it set
+//   would not be kept, and the grid would be made again without it (save).
+// - A column that gave way is still chosen, so its box is ticked, and the
+//   person can untick it.
+function trimColumnsMenu() {
+  const bar = document.querySelector('[data-view="brief"] [data-grid-toolbar]');
+  if (!screenIs(NARROW)) {
+    return;
+  }
+  bar.querySelector('[data-grid-col="done"]')?.remove();
+  const rows = bar.querySelectorAll('[data-grid-col]');
+  for (const row of rows) {
+    row.querySelector('select')?.remove();
+    row.querySelector('input[type="number"]')?.remove();
+    const box = row.querySelector('input[type="checkbox"]');
+    if (box !== null && grid.gave.includes(row.getAttribute('data-grid-col')) && box.checked !== true) {
+      box.checked = true;
+    }
+  }
+  const right = rows[rows.length - 1]?.querySelectorAll('.dg-mini')[1];
+  if (right !== undefined && right.disabled !== true) {
+    right.disabled = true;
+  }
+  const panel = rows[0]?.closest('.dg-menu-panel') ?? null;
+  if (panel !== null && panel.querySelector('[data-phone-note]') === null) {
+    panel.prepend(el('p', { class: 'dg-binding', 'data-phone-note': '', text: PHONE_MENU_NOTE }));
+  }
+}
+
+// A box of the Columns menu ticked or unticked on a phone: which column, and
+// which of the two. The component then hands its layout to be kept, where a
+// column that gave way is hidden whether or not it is chosen: this is how
+// the one just un-chosen is told from the others (phoneKept).
+function columnTouched(event) {
+  const box = event.target;
+  const row = box?.closest?.('[data-grid-col]') ?? null;
+  if (screenIs(NARROW) && row !== null && box.getAttribute('type') === 'checkbox') {
+    grid.touched = { key: row.getAttribute('data-grid-col'), chosen: box.checked === true };
+  }
+}
 
 // How long the grid has to mount or to draw, in milliseconds. One that has
 // not answered by then is taken down, and the Brief is the plain list.
@@ -1286,16 +1592,33 @@ async function drawGridNow(byKind, fence) {
   const mode = screenIs(NARROW) ? 'narrow' : 'wide';
   // The person's fields are columns: when they change, the grid is made again
   // with them, as it is when the screen crosses to the other layout.
-  const columns = gridColumns(view.fields);
+  const columns = mode === 'narrow' ? phoneColumns(gridColumns(view.fields)) : gridColumns(view.fields);
   const groups = gridGroups(view.fields);
   const shape = JSON.stringify([columns.map((column) => [column.key, column.title]), groups.map((group) => [group.key, group.label])]);
-  if (grid.instance !== null && (grid.mode !== mode || grid.shape !== shape)) {
+  // A narrow grid is made again to fit: for the room `fitGridToRoom` read
+  // with its rows drawn, or because its columns changed and it no longer
+  // holds the fitted layout. Any other draw keeps the grid it has, and a
+  // first grid is made for the room as it is now, before any row is drawn.
+  const fit = grid.fit;
+  const remake = grid.remake;
+  grid.fit = null;
+  grid.remake = false;
+  if (fit === null && !remake) {
+    fitsStartAgain();
+  }
+  const fitting = mode === 'narrow' && grid.instance !== null && grid.mode === mode && grid.shape === shape && ((fit !== null && fit !== grid.room) || remake);
+  const room = mode !== 'narrow' ? gridRoom() : fit !== null ? fit : fitting ? grid.room : gridRoom();
+  // Making the grid again empties the page for a moment, which takes it back
+  // to its top: where it was scrolled to is kept, and put back.
+  const scrolled = fitting ? { body: document.body.scrollTop, page: window.scrollY } : null;
+  if (grid.instance !== null && (grid.mode !== mode || grid.shape !== shape || fitting)) {
     takeDownGrid(false);
   }
   if (grid.instance === null) {
-    const room = document.querySelector('[data-kinds]').clientWidth || document.documentElement.clientWidth;
     let made;
     let mounted = false;
+    const store = layoutStore(mode, columns, groups, room);
+    grid.gave = mode === 'narrow' ? store.fit().gave : [];
     try {
       made = window.DilliGrid.create(document, {
         table: 'brief',
@@ -1305,7 +1628,11 @@ async function drawGridNow(byKind, fence) {
         columns,
         groups,
         defaultView: defaultView(mode, room, columns),
-        savedLayout: layoutStore(mode, columns, groups),
+        savedLayout: store,
+        // Which of its menus is open is the component's to write. Handing
+        // each grid the same record leaves the Columns menu open when the
+        // grid is made again after a change made in it.
+        menuOpen: grid.menus,
         rowNoun: 'matters',
         maxHeight: 'none',
       });
@@ -1324,6 +1651,8 @@ async function drawGridNow(byKind, fence) {
     grid.instance = made;
     grid.mode = mode;
     grid.shape = shape;
+    grid.room = room;
+    trimColumnsMenu();
   }
   // A newer draw is queued: it draws its own rows into this grid.
   if (!current()) {
@@ -1342,8 +1671,14 @@ async function drawGridNow(byKind, fence) {
   }
   if (!drawnHere) {
     takeDownGrid(true);
+    return false;
   }
-  return drawnHere && current();
+  trimColumnsMenu();
+  if (scrolled !== null) {
+    document.body.scrollTop = scrolled.body;
+    window.scrollTo(0, scrolled.page);
+  }
+  return current();
 }
 
 // The Brief drawn without the grid, when the grid could not start: each
@@ -1362,12 +1697,14 @@ function fallbackList(rows) {
 
 // The layout this device has for `mode`, with what it is made from: the grid's
 // columns and groups, the person's fields among them, and its first layout.
+// A phone's layout is the one kept, the person's own choices, with nothing
+// the fit to a room made.
 function layoutNow(mode) {
-  const columns = gridColumns(view.fields);
+  const columns = mode === 'narrow' ? phoneColumns(gridColumns(view.fields)) : gridColumns(view.fields);
   const groups = gridGroups(view.fields);
-  const room = document.querySelector('[data-kinds]').clientWidth || document.documentElement.clientWidth;
-  const store = layoutStore(mode, columns, groups);
-  return { store, device: store.load(), first: defaultView(mode, room, columns), columns, groups };
+  const room = gridRoom();
+  const store = layoutStore(mode, columns, groups, room);
+  return { store, device: store.read(), first: mode === 'narrow' ? PHONE_FIRST : defaultView(mode, room, columns), columns, groups };
 }
 
 // The strip of saved views above the grid: Standard, the grid's first
@@ -1684,7 +2021,7 @@ async function drawBrief() {
   const showing = KIND_ORDER.reduce((sum, kind) => sum + shown[kind].length, 0);
   tools.hidden = total === 0;
   kinds.hidden = showing === 0;
-  document.querySelector('[data-filter-count]').textContent = filterLine(showing, total);
+  document.querySelector('[data-filter-count]').textContent = toolsLine(showing, total, gaveTitles());
   if (total === 0) {
     state.textContent = emptyLine(view.waiting);
   } else if (showing === 0) {
@@ -1707,6 +2044,8 @@ async function drawBrief() {
   if (mine !== grid.draws || view.brief === null) {
     return;
   }
+  // The grid may have been made again, and other columns given way.
+  document.querySelector('[data-filter-count]').textContent = toolsLine(showing, total, gridDrawn ? gaveTitles() : []);
   for (const kind of KIND_ORDER) {
     document.querySelector(`[data-kind-section="${kind}"] [data-fallback]`).replaceChildren(...(gridDrawn ? [] : fallbackList(shown[kind])));
   }
@@ -5925,6 +6264,25 @@ if (typeof document !== 'undefined') {
     });
     window.matchMedia(WIDE).addEventListener('change', () => void rerender());
   }
+  // The browser tells of each change of the room the grid has, and a narrow
+  // grid is fitted to it.
+  if (typeof window.ResizeObserver === 'function') {
+    new window.ResizeObserver(fitGridToRoom).observe(document.querySelector('[data-kinds]'));
+  }
+  // The count of fits running starts again at each thing done from outside.
+  window.addEventListener('resize', fitsStartAgain);
+  document.addEventListener('pointerdown', fitsStartAgain, true);
+  document.addEventListener('keydown', fitsStartAgain, true);
+  document.addEventListener('click', fitsStartAgain, true);
+  document.addEventListener('change', fitsStartAgain, true);
+  // The browser tells of each time the component draws its controls again,
+  // and a phone's Columns menu is trimmed of Done's row.
+  if (typeof window.MutationObserver === 'function') {
+    new window.MutationObserver(trimColumnsMenu).observe(document.querySelector('[data-view="brief"] [data-grid-toolbar]'), { childList: true, subtree: true });
+  }
+  // A box of a phone's Columns menu ticked or unticked is heard here first,
+  // before the component hears it and hands its layout to be kept.
+  document.querySelector('[data-view="brief"] [data-grid-toolbar]').addEventListener('change', columnTouched, true);
   let shownBefore = readRoute();
   window.addEventListener('hashchange', () => {
     // Opening a matter beside the grid, or closing it, keeps the Brief where it was.
