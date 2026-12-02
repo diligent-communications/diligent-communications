@@ -338,8 +338,10 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     const close = button(cancelling ? 'Keep checking' : 'Cancel', () => dialog.close(), { autofocus: true });
     const accept = button(cancelling ? 'Cancel this send' : 'Withdraw', async () => {
       close.disabled = accept.disabled = true;
-      if (entry.read) await entry.read;
-      if (!allowed()) return dialog.close();
+      if (cancelling && entry.read) {
+        await entry.read;
+        if (!allowed()) return dialog.close();
+      }
       entry.busy = true;
       draw();
       if (cancelling) await cancelSend(entry);
