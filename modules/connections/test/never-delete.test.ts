@@ -30,6 +30,7 @@ const DRAFT_KINDS: { [K in DraftCall['call']]: Extract<DraftCall, { call: K }> }
   reply_parent: { call: 'reply_parent', id: 'm-1' },
   draft_delete: { call: 'draft_delete', id: 'r-1' },
   draft_send: { call: 'draft_send', id: 'r-1' },
+  sent_header: { call: 'sent_header', id: 'm-1', expected: '<CA+pretend_1=@mail.gmail.com>' },
   sent_find: { call: 'sent_find', message_id: '<0f8fad5b-d9cb-469f-a165-70867728950e@diligent.invalid>' },
 };
 
@@ -144,11 +145,19 @@ test('the one send request names a draft Gmail holds by its ID, and carries no m
     }
     assert.equal(body !== null && /"(?:message|raw)"/.test(body), kind === 'draft_create' || kind === 'draft_update', kind);
   }
-  // The Sent search reads: a GET for Diligent's own Message-ID, in Sent only.
+  // The Sent search reads: a GET for a claim's Message-ID, in Sent only.
   const find = gmailAddress(DRAFT_KINDS.sent_find)!;
   assert.equal(methodOf(DRAFT_KINDS.sent_find), 'GET');
   assert.equal(find.pathname, '/gmail/v1/users/me/messages');
   assert.equal(find.searchParams.get('q'), 'rfc822msgid:<0f8fad5b-d9cb-469f-a165-70867728950e@diligent.invalid>');
+  const gmailId = '<CA+pretend_1=@mail.gmail.com>';
+  const gmailFind = gmailAddress({ call: 'sent_find', message_id: gmailId })!;
+  assert.equal(gmailFind.searchParams.get('q'), `rfc822msgid:${gmailId}`);
+  assert.match(gmailFind.search, /CA%2Bpretend_1%3D%40mail\.gmail\.com/);
+  const header = gmailAddress(DRAFT_KINDS.sent_header)!;
+  assert.equal(methodOf(DRAFT_KINDS.sent_header), 'GET');
+  assert.equal(header.searchParams.get('format'), 'metadata');
+  assert.deepEqual(header.searchParams.getAll('metadataHeaders'), ['Message-ID']);
   assert.deepEqual(find.searchParams.getAll('labelIds'), ['SENT']);
   assert.equal(find.searchParams.get('includeSpamTrash'), 'true');
   // Two are asked for, so more than one match is told from exactly one.
@@ -197,11 +206,14 @@ test('one send call exists in app code; a send with a message, messages.send, an
   // The body of the one send is built in one place, from the draft's ID alone.
   const built = readFileSync(client, 'utf8');
   assert.equal(built.split("if (request.call === 'draft_send') return JSON.stringify({ id: request.id });").length - 1, 1);
-  // Three operations are about sending: the owner's send, the read of what
-  // came of it, and the owner's withdrawal, which deletes a draft and sends
-  // nothing. All are at the owner's level.
+  // Check is at Read. The send, withdrawal and cancellation are at You.
   const sending = operationList.filter((operation) => /send/.test(operation.name)).map((operation) => [operation.name, operation.part, operation.level, operation.changes]);
-  assert.deepEqual(sending, [['mail_send', 'effects', 'you', true], ['send_status', 'effects', 'you', false], ['send_withdraw', 'effects', 'you', true]]);
+  assert.deepEqual(sending, [
+    ['mail_send', 'effects', 'you', true],
+    ['send_status', 'effects', 'read', false],
+    ['send_withdraw', 'effects', 'you', true],
+    ['send_cancel', 'effects', 'you', true],
+  ]);
 });
 
 test('the pretend Gmail sends a draft by its ID alone, and is never asked for another kind of send', async () => {

@@ -4,6 +4,7 @@ import { after, before, test } from 'node:test';
 import MailComposer from 'nodemailer/lib/mail-composer';
 import { GMAIL_READ } from '../../connections/src/connections.ts';
 import { DRAFT_RAW_LIMIT, googleSignIn } from '../../connections/src/google.ts';
+import { NATIVE_DRAFT_SHAPES, addNativeDraft } from '../../connections/test/helpers/pretend-gmail.ts';
 import { mailSetUp, newSub, nobody, sorter, you } from '../../sources/test/helpers/mail-install.ts';
 import type { MailSetup } from '../../sources/test/helpers/mail-install.ts';
 import { wholeDatabase } from '../../sources/test/helpers/pretend-mailbox.ts';
@@ -42,34 +43,56 @@ test('owner creates, reads and replaces a draft by its live version; a repeat ma
   assert.deepEqual(await it.run(you, 'draft_save', first), saved);
   assert.equal((await it.run(you, 'draft_save', { ...first, text: 'Different text' })).result, 'request_id_reused');
   const draft = String(saved.draft);
+  const draftHeader = () => box.drafts.get(draft)!.payload.headers.find(({ name }) => name.toLowerCase() === 'message-id')!.value;
+  const firstId = draftHeader();
+  assert.match(firstId, /^<CA\+pretend_\d+=@mail\.gmail\.com>$/);
   const read = await it.run(you, 'draft_get', { account, draft });
   assert.deepEqual({ ...read, description: undefined }, {
-    result: 'draft', description: undefined, draft, version: saved.version, thread: saved.thread, to: recipient, cc, bcc: '', subject, text: body, own: true,
+    result: 'draft', description: undefined, draft, version: saved.version, thread: saved.thread, to: recipient, cc, bcc: '', subject, text: body, can_send: true, can_edit: true,
   });
   const change = { ...input, account, draft, version: saved.version, text: 'Replacement' };
   const replaced = await it.run(you, 'draft_save', change);
   assert.equal(replaced.result, 'saved');
   assert.equal(replaced.draft, draft);
   assert.notEqual(replaced.version, saved.version);
+  assert.match(draftHeader(), /^<CA\+pretend_\d+=@mail\.gmail\.com>$/);
+  assert.notEqual(draftHeader(), firstId);
   assert.equal((await it.run(you, 'draft_save', change)).result, 'draft_changed');
   assert.equal((await it.run(you, 'draft_get', { account, draft })).text, 'Replacement');
   assert.equal(box.drafts.size, 1);
   assert.deepEqual(calls(from), [
-    ['POST', 'drafts', null], ['GET', `drafts/${draft}`, 'full'], ['GET', `drafts/${draft}`, 'metadata'],
-    ['PUT', `drafts/${draft}`, null], ['GET', `drafts/${draft}`, 'metadata'], ['GET', `drafts/${draft}`, 'full'],
+    ['POST', 'drafts', null], ['GET', `drafts/${draft}`, 'full'], ['GET', `drafts/${draft}`, 'full'],
+    ['PUT', `drafts/${draft}`, null], ['GET', `drafts/${draft}`, 'full'], ['GET', `drafts/${draft}`, 'full'],
   ]);
 });
 
-test('a draft read distinguishes the Message-ID form used by Diligent', async () => {
+test('a draft read reports sendability separately from editability', async () => {
   const { account, box } = await mailbox();
   const saved = await it.run(you, 'draft_save', { ...input, account });
   const draft = String(saved.draft);
-  assert.equal((await it.run(you, 'draft_get', { account, draft })).own, true);
   const header = box.drafts.get(draft)!.payload.headers.find(({ name }) => name.toLowerCase() === 'message-id')!;
+  header.value = '<Native+abc=_-9.2@mail.gmail.com>';
+  assert.equal((await it.run(you, 'draft_get', { account, draft })).can_send, true);
   header.value = '<other@example.test>';
   const other = await it.run(you, 'draft_get', { account, draft });
-  assert.equal(other.own, false);
+  assert.deepEqual([other.can_send, other.can_edit], [false, true]);
   assert.doesNotMatch(JSON.stringify(other), /other@example/);
+});
+
+test('native draft content is read only and a direct save never replaces it', async (t) => {
+  const { account, box } = await mailbox();
+  for (const shape of NATIVE_DRAFT_SHAPES) await t.test(shape, async () => {
+    const { id: draft, version } = addNativeDraft(box, shape);
+    const before = structuredClone(box.drafts.get(draft)!.payload);
+    const from = it.gmail.calls.length;
+    const read = await it.run(you, 'draft_get', { account, draft });
+    assert.deepEqual([read.result, read.can_send, read.can_edit], ['draft', true, false]);
+    const refused = await it.run(you, 'draft_save', { ...input, account, draft, version });
+    assert.equal(refused.result, 'draft_read_only');
+    assert.deepEqual(calls(from), [['GET', `drafts/${draft}`, 'full'], ['GET', `drafts/${draft}`, 'full']]);
+    assert.deepEqual(box.drafts.get(draft)?.payload, before);
+    assert.deepEqual(await it.store.rows('SELECT state FROM effects_send_claims WHERE account = ? AND draft = ?', account, draft), []);
+  });
 });
 
 test('parentless replacement preserves the live reply headers and uses the supplied subject', async () => {
@@ -84,7 +107,7 @@ test('parentless replacement preserves the live reply headers and uses the suppl
   const before = it.gmail.calls.length;
   const same = await it.run(you, 'draft_save', replacement);
   assert.equal(same.joined, true);
-  assert.deepEqual(calls(before), [['GET', `drafts/${draft}`, 'metadata'], ['PUT', `drafts/${draft}`, null]]);
+  assert.deepEqual(calls(before), [['GET', `drafts/${draft}`, 'full'], ['PUT', `drafts/${draft}`, null]]);
   assert.equal((await it.run(you, 'draft_get', { account, draft })).subject, 'Re: Porch');
   const edited = await it.run(you, 'draft_save', { ...replacement, version: same.version, subject: 'A different subject' });
   assert.equal(edited.result, 'saved');
@@ -122,7 +145,7 @@ test('a parentless replacement holds through the build and releases on a kept re
   assert.equal(refused.result, 'refused');
   assert.deepEqual(await it.store.rows('SELECT state FROM effects_send_claims WHERE account = ? AND draft = ?', account, draft), []);
   assert.deepEqual(await it.run(you, 'draft_save', contents), refused);
-  assert.deepEqual(calls(from), [['GET', `drafts/${draft}`, 'metadata']]);
+  assert.deepEqual(calls(from), [['GET', `drafts/${draft}`, 'full']]);
 });
 
 test('a parentless replacement releases its hold on invalid addresses or size', async () => {
@@ -243,14 +266,18 @@ test('address, header, input pairs, Bcc and size refusals ask Google nothing', a
   assert.equal((await it.run(you, 'draft_get', { account, draft: empty.draft })).text, '');
 });
 
-test('an agent, an unsigned caller and a read-only mailbox never reach Google for drafts', async () => {
+test('draft changes are refused to an agent, and neither a read-only mailbox nor an unsigned caller reaches Google for drafts', async () => {
   const { account } = await mailbox(`openid email ${GMAIL_READ}`);
   const from = it.sent();
   for (const [operation, fields] of [['draft_save', input], ['draft_get', { draft: 'r-9' }], ['draft_discard', { draft: 'r-9' }]] as const) {
-    assert.equal((await it.run(sorter, operation, { account, ...fields })).result, 'not_allowed');
+    assert.equal((await it.run(sorter, operation, { account, ...fields })).result, operation === 'draft_get' ? 'needs_wider_permission' : 'not_allowed');
     assert.equal((await it.run(nobody, operation, { account, ...fields })).result, 'not_signed_in');
     assert.equal((await it.run(you, operation, { account, ...fields })).result, 'needs_wider_permission');
   }
+  assert.equal((await it.run(you, 'settings_set', { handover_level: 'reference' })).result, 'changed');
+  assert.equal((await it.run(sorter, 'draft_get', { account, draft: 'r-9' })).result, 'reference_level');
+  assert.equal((await it.run(you, 'draft_get', { account, draft: 'r-9' })).result, 'needs_wider_permission');
+  assert.equal((await it.run(you, 'settings_set', { handover_level: 'full' })).result, 'changed');
   assert.equal(it.sent(), from);
 });
 
@@ -285,7 +312,7 @@ test('a disconnect during the draft version read prevents the replacement', asyn
   try {
     const refused = await it.run(you, 'draft_save', { ...input, account, draft: saved.draft, version: saved.version });
     assert.equal(refused.result, 'not_reachable');
-    assert.deepEqual(calls(from), [['GET', `drafts/${String(saved.draft)}`, 'metadata']]);
+    assert.deepEqual(calls(from), [['GET', `drafts/${String(saved.draft)}`, 'full']]);
     assert.equal(box.drafts.get(String(saved.draft))?.message.id, saved.version);
   } finally { it.gmailBehaves(() => 'answer'); }
 });

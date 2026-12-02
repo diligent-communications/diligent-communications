@@ -185,11 +185,94 @@ test('a kept refusal cannot show failure or a copy before the claim read, and se
   assert.equal(screen.spot.find('data-mail-send-copy'), undefined);
 });
 
+test('cancel appears after repeats stop, asks once, keeps busy available and clears the marker on success', async () => {
+  const send = Promise.withResolvers<Reply>();
+  let attempts = 0;
+  let cancels = 0;
+  const screen = makeScreen(async (operation, input) => {
+    if (operation === 'mail_send') return ++attempts === 1 ? send.promise : { result: 'unavailable' };
+    if (operation === 'send_cancel') return { result: ++cancels === 1 ? 'draft_busy' : 'cancelled' };
+    return input.draft ? { result: 'no_send' } : { result: 'listed', claims: [] };
+  });
+  const control = 'data-mail-send-cancel';
+  const reply = { kind: 'reply', parent: { thread: 'thread-1', message: 'message-1' }, originalSubject: 'Paint sample', version: 'version-1', thread: 'thread-1' };
+  await screen.visit();
+  await screen.cache.put('draft-context', screen.account, 'r-1', reply);
+  screen.tap();
+  assert.equal(screen.spot.find(control), undefined, 'Undo is not cancellation on the server');
+  screen.tick();
+  await when(() => attempts === 1, 'first send reached');
+  assert.equal(screen.spot.find(control), undefined, 'the first call is still pending');
+  send.resolve({ result: 'unavailable' });
+  for (const delay of [15_000, 20_000, 30_000]) {
+    await when(() => screen.scheduled() === delay, `replay scheduled for ${delay}`);
+    assert.equal(screen.spot.find(control), undefined, 'a replay is still scheduled');
+    screen.tick();
+  }
+  await when(() => Boolean(screen.spot.find(control)), 'cancel offered after the last status found no claim');
+  assert.equal(attempts, 5);
+  assert.equal(cancels, 0, 'cancel is never automatic');
+  const actions = screen.spot.children[0]?.children.find((part) => part.attrs.class === 'mail-send-check-actions');
+  assert.deepEqual(actions?.children.map((part) => part.attrs.text), ['Check', 'Cancel this send']);
+  await screen.spot.find(control)!.click();
+  assert.match(screen.dialogs.words, /Cancel this send\?.*Paint sample.*To kim@example\.test/);
+  assert.equal(cancels, 0, 'opening the dialog does not cancel');
+  await screen.dialogs.find('data-mail-send-confirm-cancel')!.click();
+  assert.equal(cancels, 1);
+  assert.match(screen.spot.words, /Diligent is still checking this send/);
+  assert.ok(screen.spot.find(control));
+  assert.deepEqual(await screen.cache.entries('send', screen.account), ['r-1']);
+  await screen.spot.find(control)!.click();
+  await screen.dialogs.children.at(-1)!.find('data-mail-send-confirm-cancel')!.click();
+  assert.equal(cancels, 2);
+  const ids = screen.requests.filter((request) => request.operation === 'send_cancel').map((request) => request.input.request_id);
+  assert.notEqual(ids[0], ids[1], 'a fresh confirmation after busy uses a new ID');
+  assert.match(screen.spot.words, /Nothing was sent\. Diligent will not send this draft again/);
+  assert.equal(screen.spot.find(control), undefined);
+  assert.equal(screen.spot.find('data-mail-send-check'), undefined);
+  assert.equal(screen.sender.available(screen.account, 'r-1'), false);
+  assert.deepEqual(await screen.cache.entries('send', screen.account), []);
+  assert.deepEqual((await screen.cache.get('draft-context', screen.account, 'r-1'))?.data, reply, 'the original reply context is available after a reload');
+  const copy = screen.spot.find('data-mail-send-copy');
+  assert.ok(copy, 'the owner can make a new draft after cancellation');
+  await copy.click();
+  assert.equal(screen.copies.length, 1);
+});
+
+test('manual cancel after reload checks a claim that won and keeps the ID of a lost cancel answer', async () => {
+  let status = { result: 'no_send', in_drafts: false };
+  let cancels = 0;
+  const screen = makeScreen(async (operation, input) => {
+    if (operation === 'send_cancel') {
+      if (++cancels === 1) return { result: 'unavailable' };
+      status = { result: 'outcome_unknown', in_drafts: true };
+      return { result: 'outcome_unknown' };
+    }
+    return input.draft ? status : { result: 'listed', claims: [] };
+  });
+  await screen.cache.put('send', screen.account, 'r-1', { name: { subject: 'Paint sample', to: 'kim@example.test', cc: '' } });
+  await screen.visit();
+  await screen.spot.find('data-mail-send-cancel')!.click();
+  await screen.dialogs.children.at(-1)!.find('data-mail-send-confirm-cancel')!.click();
+  assert.match(screen.spot.words, /could not confirm the cancellation/);
+  assert.deepEqual(await screen.cache.entries('send', screen.account), ['r-1']);
+  await screen.spot.find('data-mail-send-cancel')!.click();
+  await screen.dialogs.children.at(-1)!.find('data-mail-send-confirm-cancel')!.click();
+  const ids = screen.requests.filter((request) => request.operation === 'send_cancel').map((request) => request.input.request_id);
+  assert.equal(ids[0], ids[1]);
+  assert.equal(cancels, 2);
+  assert.match(screen.spot.words, /The draft is still in Drafts/);
+  assert.ok(screen.spot.find('data-mail-send-check'));
+  assert.ok(screen.spot.find('data-mail-send-withdraw'));
+  assert.equal(screen.spot.find('data-mail-send-cancel'), undefined);
+  assert.equal(screen.requests.some((request) => request.operation === 'mail_send'), false);
+});
+
 test('the owner sees a checked outcome and only the actions supported by that claim', async () => {
   const cases = [
     ['sent', 'sent', /Gmail took the mail/, false, false],
     ['outcome_unknown', 'outcome_unknown', /could not tell whether this mail went/, true, false],
-    ['draft_gone', 'draft_gone', /no longer in Drafts and was not found in Sent/, true, false],
+    ['draft_gone', 'draft_gone', /no longer in Drafts and was not found in Sent.*start a new draft/, true, false],
     ['not_sent', 'not_sent', /Gmail refused to send/, false, true],
     ['withdrawn', 'withdrawn', /Gmail deleted the draft/, false, true],
     ['draft_busy', 'no_send', /saving, discarding or sending this draft.*No send of that draft is recorded/, false, false],
@@ -197,7 +280,7 @@ test('the owner sees a checked outcome and only the actions supported by that cl
     ['gone', 'no_send', /Gmail no longer has this draft/, false, false],
     ['no_recipient', 'no_send', /Add at least one address/, false, false],
     ['has_bcc', 'no_send', /has a Bcc address/, false, false],
-    ['not_own_draft', 'no_send', /only drafts it wrote/, false, false],
+    ['not_own_draft', 'no_send', /Gmail-form Message-ID/, false, false],
     ['not_reachable', 'no_send', /Gmail could not be reached/, false, false],
     ['needs_sign_in', 'no_send', /Sign in to Google again/, false, false],
     ['needs_wider_permission', 'no_send', /let Diligent change this mailbox/, false, false],

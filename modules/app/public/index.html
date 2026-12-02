@@ -1521,7 +1521,13 @@
     <div id="views-sheet" class="sheet sheet-form" popover="manual" aria-label="Save this layout as a view"></div>
     <div id="fields-sheet" class="sheet sheet-form" popover="manual" aria-label="Your fields"></div>
 
-    <aside class="mail-send-notices" data-mail-send-notices aria-label="Mail sending" hidden></aside>
+    <div class="mail-send-notices">
+      <aside data-mail-send-notices aria-label="Mail sending" hidden></aside>
+      <aside class="mail-send-row" data-mail-write-drop aria-label="Compose send notice" hidden>
+        <span role="status" data-mail-write-drop-text></span>
+        <button type="button" class="button button-quiet" data-mail-write-drop-dismiss>Dismiss</button>
+      </aside>
+    </div>
     <div class="notice" data-notice role="status" aria-live="polite" hidden>
       <span data-notice-text></span>
       <button type="button" class="notice-action" data-notice-undo hidden>Undo</button>

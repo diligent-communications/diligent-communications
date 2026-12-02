@@ -91,7 +91,13 @@ const REFUSED: Outcome = {
 
 // The work behind the five capture operations. Every write goes through the
 // door, with the call's record.
-export function captureWork(store: Store): Record<string, Work> {
+export type CaptureLines = {
+  make(device: string, label: string): { id: string; write: Write };
+  find(device: string): Promise<string | undefined>;
+  holds(device: string, line: string): Write;
+};
+
+export function captureWork(store: Store, lines: CaptureLines): Record<string, Work> {
   async function deviceRow(id: unknown): Promise<DeviceRow | undefined> {
     return (await store.rows<DeviceRow>(`SELECT ${DEVICE_COLUMNS} FROM access_devices WHERE id = ?`, String(id)))[0];
   }
@@ -123,11 +129,14 @@ export function captureWork(store: Store): Record<string, Work> {
         if (row.is_on !== 1) {
           return { answer: { result: 'device_off', description: `The capture device "${row.name}" is switched off, and a device that is off is not paired.` } };
         }
+        const existing = await lines.find(row.id);
+        const line = existing === undefined ? lines.make(row.id, row.name) : { id: existing, write: lines.holds(row.id, existing) };
         return {
           answer: {
             result: 'pair_this',
             description: `A new pairing code was made for the capture device "${row.name}". It is in this answer only the first time, and can be used until ${expires_at}. The token the device has goes on working until this code is used.`,
             device: deviceOf(row),
+            line: line.id,
             code,
             expires_at,
           },
@@ -136,6 +145,7 @@ export function captureWork(store: Store): Record<string, Work> {
             // No code is made for a device that was switched off or removed
             // since it was read.
             stillTrue('SELECT 1 FROM access_devices WHERE id = ? AND is_on = 1', [row.id]),
+            line.write,
             runOut,
             // A device has one pending code. An earlier one stops here.
             { sql: 'DELETE FROM access_pairings WHERE device = ?', values: [row.id] },
@@ -155,11 +165,13 @@ export function captureWork(store: Store): Record<string, Work> {
       }
       const kind = input.kind as CaptureKind;
       const device: CaptureDevice = { id: newId(), name, kind, on: true, doors: doorsWhenMade(kind), made_at: now.toISOString(), last_seen_at: null };
+      const line = lines.make(device.id, name);
       return {
         answer: {
           result: 'pair_this',
           description: `The capture device "${name}" was made, a ${kind} with ${doorsInWords(device)}. Its pairing code is in this answer only the first time, and can be used until ${expires_at}.`,
           device,
+          line: line.id,
           code,
           expires_at,
         },
@@ -171,6 +183,7 @@ export function captureWork(store: Store): Record<string, Work> {
             values: [device.id, name, kind, device.doors.texts ? 1 : 0, device.doors.calls ? 1 : 0, device.doors.contacts_in ? 1 : 0, device.made_at],
           },
           { sql: 'INSERT INTO access_pairings (device, fingerprint, expires_at) VALUES (?, ?, ?)', values: [device.id, await fingerprint(code), expires_at] },
+          line.write,
         ],
       };
     },
@@ -200,12 +213,17 @@ export function captureWork(store: Store): Record<string, Work> {
       if (pairing === undefined || pairing.expires_at <= now.toISOString() || pairing.run_out === 1 || pairing.is_on !== 1) {
         return REFUSED;
       }
+      const line = await lines.find(pairing.device);
+      if (line === undefined) {
+        return REFUSED;
+      }
       const token = newSignIn(DEVICE_PREFIX);
       return {
         answer: {
           result: 'paired',
           description: "The pairing code was right. The capture device's token is in this answer and in no other.",
           device: pairing.device,
+          line,
           token,
         },
         on: `device:${pairing.device}`,
@@ -223,6 +241,7 @@ export function captureWork(store: Store): Record<string, Work> {
             `SELECT 1 FROM access_pairings JOIN access_devices ON access_devices.id = access_pairings.device WHERE access_pairings.fingerprint = ? AND access_devices.is_on = 1 AND access_pairings.expires_at > ${DATABASE_NOW}`,
             [kept],
           ),
+          lines.holds(pairing.device, line),
           // The device has one token. The one it had, if it had one, stops in
           // the landing that gives it this one.
           { sql: 'UPDATE access_devices SET fingerprint = ? WHERE id = ?', values: [await fingerprint(token), pairing.device] },

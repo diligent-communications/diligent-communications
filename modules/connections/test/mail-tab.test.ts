@@ -3,7 +3,7 @@
 // it itself, so nothing is sent.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BATCH_ADDRESS, UNCLEAR, answersInBundle, boundaryOf, gmailAddress, googleSignIn } from '../src/google.ts';
+import { BATCH_ADDRESS, GMAIL_BODY_LIMIT, UNCLEAR, answersInBundle, boundaryOf, gmailAddress, googleSignIn } from '../src/google.ts';
 import type { MailCall, Send } from '../src/google.ts';
 import { readingOf } from '../src/mail-words.ts';
 
@@ -25,6 +25,79 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
 function base64url(text: string): string {
   return Buffer.from(text, 'utf8').toString('base64url');
 }
+
+function draftJson(headers: unknown[]): string {
+  return JSON.stringify({
+    id: 'r-1', message: { id: 'version', threadId: 'thread', payload: { mimeType: 'text/plain',
+      headers, body: { data: base64url('A draft body') },
+    } },
+  });
+}
+
+test('a full draft can be read with only the presence of Bcc', async () => {
+  const read = async (headers: unknown[], bcc?: 'presence') => {
+    const bytes = Buffer.from(draftJson(headers));
+    // Split names, values and JSON escapes across chunks.
+    let offset = 0;
+    const stream = new ReadableStream<Uint8Array>({ pull(controller) {
+      if (offset === bytes.length) return controller.close();
+      const next = Math.min(offset + (offset < 512 ? 1 : 16384), bytes.length);
+      controller.enqueue(bytes.subarray(offset, next));
+      offset = next;
+    } });
+    const client = googleSignIn(async () => new Response(stream));
+    return client.mail('pretend', { call: 'draft_get', id: 'r-1', format: 'full', bcc });
+  };
+  const to = { name: 'To', value: 'recipient@example.test' };
+  const usual = { name: 'Bcc', value: 'hidden@example.test' };
+  const owner = await read([to, usual]);
+  assert.equal(owner.kind, 'draft_words');
+  assert.equal(owner.words.bcc, usual.value);
+  const projected = { ...owner, words: { ...owner.words, bcc: '' } };
+  assert.equal(projected.has_bcc, true);
+  const long = { value: '"\\é' + 'a'.repeat(GMAIL_BODY_LIMIT) + '@example.test', name: 'bCc' };
+  assert.deepEqual(await read([to, long]), { kind: 'too_large' });
+  assert.deepEqual(await read([to, long], 'presence'), projected);
+  assert.deepEqual(await read([to, usual], 'presence'), projected);
+  assert.deepEqual(await read([to, { name: 'BCC', value: long.value }], 'presence'), projected);
+  assert.deepEqual(await read([to, { value: '\t\r\n\u00a0', name: 'Bcc' }], 'presence'), { ...projected, has_bcc: false });
+  assert.deepEqual(await read([to], 'presence'), { ...projected, has_bcc: false });
+  assert.deepEqual(await read([{ name: 'To', value: long.value }, usual], 'presence'), { kind: 'too_large' });
+});
+
+test('agent draft reads apply both byte limits and cancel an oversized response', async () => {
+  async function atSize(name: string, size: number) {
+    const overhead = Buffer.byteLength(draftJson([{ name, value: '' }]));
+    const bytes = Buffer.from(draftJson([{ name, value: 'a'.repeat(size - overhead) }]));
+    let offset = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (offset === bytes.length) return controller.close();
+        const next = Math.min(offset + 16384, bytes.length);
+        controller.enqueue(bytes.subarray(offset, next));
+        offset = next;
+      },
+      cancel() { cancelled = true; },
+    }, { highWaterMark: 0 });
+    const client = googleSignIn(async () => new Response(body));
+    const answer = await client.mail('pretend', { call: 'draft_get', id: 'r-1', format: 'full', bcc: 'presence' });
+    return { answer, cancelled };
+  }
+
+  const upstreamLimit = 2 * GMAIL_BODY_LIMIT;
+  const upstream = await atSize('Bcc', upstreamLimit);
+  assert.equal(upstream.answer.kind, 'draft_words');
+  assert.equal(upstream.answer.has_bcc, true);
+  assert.equal(upstream.answer.words.bcc, '');
+  assert.equal(upstream.cancelled, false);
+  assert.deepEqual(await atSize('Bcc', upstreamLimit + 1), { answer: { kind: 'too_large' }, cancelled: true });
+
+  const projected = await atSize('To', GMAIL_BODY_LIMIT);
+  assert.equal(projected.answer.kind, 'draft_words');
+  assert.equal(projected.cancelled, false);
+  assert.deepEqual(await atSize('To', GMAIL_BODY_LIMIT + 1), { answer: { kind: 'too_large' }, cancelled: true });
+});
 
 test("each of the Mail tab's requests is on the mailbox's own address, asks only for the fields it reads, and always says whether Spam and Trash are in", () => {
   const page = gmailAddress({ call: 'threads', labels: ['INBOX'], q: 'category:primary', spam_trash: false, page: null, size: 25 })!;

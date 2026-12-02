@@ -1,9 +1,9 @@
 import type { Write } from '../../../contracts/operation.ts';
 
 // The numbered steps that make and upgrade one part's tables. Each part keeps
-// its own steps in its own folder. A step is one SQL statement, and a step
-// that has shipped is never edited: a change is a new step.
-export type Tables = { part: string; steps: readonly string[] };
+// its own steps in its own folder. A step can group statements for a table
+// rebuild. A shipped step is never edited: a change is a new step.
+export type Tables = { part: string; steps: readonly (string | readonly string[])[] };
 
 export type Value = string | number | null;
 
@@ -99,7 +99,7 @@ async function upgrade(db: D1Database, tables: readonly Tables[], now: Date): Pr
   try {
     await db.batch(
       missing.flatMap(({ part, step, sql }) => [
-        db.prepare(sql),
+        ...(typeof sql === 'string' ? [sql] : sql).map((statement) => db.prepare(statement)),
         db.prepare('INSERT INTO store_upgrades (part, step, applied_at) VALUES (?, ?, ?)').bind(part, step, now.toISOString()),
       ]),
     );

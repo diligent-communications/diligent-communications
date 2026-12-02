@@ -100,7 +100,12 @@ export function picturesPage(text: string): string {
 
 type NewMessage = { id: string; thread?: string; labels?: string[]; at: number; says?: string; words?: PretendWords; body?: BodyShape; snippet?: boolean; date?: string | null; headers?: readonly Header[] };
 
-type PretendDraft = { raw: string; message: PretendMessage; payload: { mimeType: string; headers: Header[]; parts: unknown[] } };
+// `raw` is the submitted MIME for tests of the builder. Draft reads use the
+// stored payload, with the replacement Message-ID.
+type DraftPayload = { mimeType: string; headers: Header[]; parts: unknown[]; body?: { size: number; data?: string } };
+type PretendDraft = { raw: string; message: PretendMessage; payload: DraftPayload };
+
+export const NATIVE_DRAFT_SHAPES = ['attachment', 'formatted', 'plain-only', 'extra-part'] as const;
 
 // A change the history records besides an added message: a message deleted
 // for good, or labels added to or removed from one, each in a record of its own.
@@ -112,6 +117,7 @@ export type PretendMailbox = {
   // Every draft this mailbox sent, in order: the draft's ID and the ID of the
   // message Gmail made in Sent for it.
   sent: { draft: string; message: string }[];
+  replaceSentMessageId: boolean;
   // Every deletion and change of labels, in the order they were made.
   changes: PretendChange[];
   // The mailbox's current history ID.
@@ -160,7 +166,7 @@ const SYSTEM_LABELS = ['INBOX', 'SPAM', 'TRASH', 'UNREAD', 'STARRED', 'IMPORTANT
 // done until the promise settles, whether or not its caller has given up by
 // then, so a send can be held and applied when the test says, before or
 // after a delete of the same draft.
-export type GmailBehaviour = 'answer' | 'no_answer' | 'late' | { status: number; headers?: Record<string, string>; body?: unknown };
+export type GmailBehaviour = 'answer' | 'no_answer' | 'late' | { status: number; headers?: Record<string, string>; body?: unknown; sendBeforeAnswer?: true };
 
 export type SeenRequest = { method: string; url: string; authorization: string | null; redirect: string };
 
@@ -252,6 +258,27 @@ function textPart(partId: string, type: string, charset: string, data: string, s
   return { partId, mimeType: type, filename: '', headers: [{ name: 'Content-Type', value: `${type}; charset="${charset}"` }], body: { size, data } };
 }
 
+export function addNativeDraft(box: PretendMailbox, shape: (typeof NATIVE_DRAFT_SHAPES)[number]) {
+  const id = `r-native-${shape}`;
+  const subject = `Native draft ${shape}`;
+  const text = 'A draft written in Gmail.';
+  const html = shape === 'formatted' ? `<strong>${text}</strong>` : `<div style="white-space: pre-wrap">${text}</div>`;
+  const from = 'native@example.test';
+  const messageId = { name: 'Message-ID', value: `<CA+native-${shape}=@mail.gmail.com>` };
+  const headers = [{ name: 'From', value: from }, { name: 'To', value: 'recipient@example.test' }, { name: 'Subject', value: subject }, messageId];
+  const part = (partId: string, type: string, value: string) => textPart(partId, type, 'UTF-8', base64url(value), new TextEncoder().encode(value).length);
+  const alternative = { mimeType: 'multipart/alternative', body: { size: 0 }, parts: [part('1', 'text/plain', text), part('2', 'text/html', html)] };
+  const payload: DraftPayload = shape === 'plain-only'
+    ? { mimeType: 'text/plain', headers: [...headers, { name: 'Content-Type', value: 'text/plain; charset=UTF-8' }], parts: [], body: { size: text.length, data: base64url(text) } }
+    : shape === 'attachment'
+      ? { mimeType: 'multipart/mixed', headers, body: { size: 0 }, parts: [alternative,
+        { mimeType: 'application/pdf', filename: 'example.pdf', body: { size: 123, attachmentId: 'fixture-file' } }] }
+      : { ...alternative, headers, parts: shape === 'extra-part' ? [...alternative.parts, part('3', 'text/calendar', 'BEGIN:VCALENDAR')] : alternative.parts };
+  const message = box.add({ id: `native-${shape}`, labels: ['DRAFT'], at: Date.now(), words: { sender: from, subject, body: text }, headers: [messageId] });
+  box.drafts.set(id, { raw: '', message, payload });
+  return { id, subject, version: message.id };
+}
+
 function draftMime(raw: string): { payload: PretendDraft['payload']; text: string } | null {
   try {
     const mime = new TextDecoder().decode(Uint8Array.from(atob(raw.replaceAll('-', '+').replaceAll('_', '/')), (byte) => byte.charCodeAt(0)));
@@ -268,7 +295,7 @@ function draftMime(raw: string): { payload: PretendDraft['payload']; text: strin
     const parts = mime.slice(split + 4).split(`--${boundary}`);
     if (parts.length !== 4 || parts[0] !== '' || parts[3]?.trim() !== '--') return null;
     let text = '';
-    const payload = { mimeType: 'multipart/alternative', headers, parts: ['plain', 'html'].map((type, index) => {
+    const payload = { mimeType: 'multipart/alternative', headers, body: { size: 0 }, parts: ['plain', 'html'].map((type, index) => {
       const part = parts[index + 1]!;
       const prefix = `\r\nContent-Type: text/${type}; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n`;
       if (!part.toLowerCase().startsWith(prefix.toLowerCase()) || !part.endsWith('\r\n')) throw new Error('Invalid draft part.');
@@ -357,6 +384,7 @@ function newMailbox(): PretendMailbox {
     messages: [],
     drafts: new Map(),
     sent: [],
+    replaceSentMessageId: false,
     changes: [],
     changed: [],
     history: 1000,
@@ -877,6 +905,8 @@ export function pretendGmail(
     const { payload, text } = mime;
     const header = (name: string) => payload.headers.find((header) => header.name.toLowerCase() === name)?.value ?? '';
     const version = `draft-message-${++nextVersion}`;
+    const messageId = { name: 'Message-ID', value: `<CA+pretend_${nextVersion}=@mail.gmail.com>` };
+    payload.headers = [...payload.headers.filter(({ name }) => name.toLowerCase() !== 'message-id'), messageId];
     const subject = header('subject');
     const parent = box.messages.find((message) => !message.deleted && message.thread === request.message?.threadId &&
       message.headers.some(({ name, value }) => name.toLowerCase() === 'message-id' && value === header('in-reply-to')));
@@ -886,7 +916,7 @@ export function pretendGmail(
     if (old !== undefined) box.remove(old.message.id);
     // The draft's own copy carries its Message-ID header, as any message does.
     const message = box.add({ id: version, thread: joined ? parent.thread : `thread-${version}`, labels: ['DRAFT'], at: Date.now(),
-      says: text, words: { sender: header('from'), subject, body: text }, headers: [{ name: 'Message-ID', value: header('message-id') }] });
+      says: text, words: { sender: header('from'), subject, body: text }, headers: [messageId] });
     box.drafts.set(id, { raw, message, payload });
     return { id, message: { id: version, threadId: message.thread, labelIds: message.labels } };
   }
@@ -915,8 +945,11 @@ export function pretendGmail(
     box.remove(draft.message.id);
     box.drafts.delete(id);
     const made = `sent-message-${++nextVersion}`;
+    const headers = box.replaceSentMessageId
+      ? [...draft.message.headers.filter(({ name }) => name.toLowerCase() !== 'message-id'), { name: 'Message-ID', value: `<CA+sent_${nextVersion}=@mail.gmail.com>` }]
+      : draft.message.headers;
     const message = box.add({ id: made, thread: draft.message.thread, labels: ['SENT'], at: Date.now(), says: draft.message.says,
-      ...(draft.message.words === null ? {} : { words: draft.message.words }), headers: draft.message.headers });
+      ...(draft.message.words === null ? {} : { words: draft.message.words }), headers });
     box.sent.push({ draft: id, message: made });
     return { id: made, threadId: message.thread, labelIds: message.labels };
   }
@@ -930,6 +963,14 @@ export function pretendGmail(
       return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
     }
     if (typeof behaviour === 'object') {
+      if (behaviour.sendBeforeAnswer) {
+        const account = accountOf(seen.authorization);
+        if (account === null || seen.method !== 'POST' || url.pathname !== `${MAILBOX_PATH}drafts/send`) {
+          throw new Error('Only an authorized draft send can be applied before a forced answer.');
+        }
+        const applied = sentDraft(account, sent);
+        if (applied instanceof Response) throw new Error('The forced send had no draft to apply.');
+      }
       return new Response(behaviour.body === undefined ? null : JSON.stringify(behaviour.body), { status: behaviour.status, headers: { 'content-type': 'application/json', ...behaviour.headers } });
     }
     const account = accountOf(seen.authorization);

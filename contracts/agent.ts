@@ -2,7 +2,7 @@ import { hasFields, isRecord, isText, isUtcTime } from './record-fields.ts';
 import { isAgentLevel, isId } from './who.ts';
 import type { AgentLevel } from './who.ts';
 
-// An agent's sign-in, as `agent_list` shows it. It never holds the token.
+// An agent's sign-in, as `agent_list` shows it to the person. It never holds the token.
 export type Agent = {
   id: string;
   name: string;

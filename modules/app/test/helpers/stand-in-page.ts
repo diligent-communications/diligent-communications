@@ -231,6 +231,13 @@ export class PageNode {
     }
   }
 
+  prepend(...items: (PageNode | string)[]): void {
+    const after = this.children;
+    this.children = [];
+    this.append(...items);
+    this.children.push(...after.filter((child) => !items.includes(child)));
+  }
+
   replaceChildren(...items: (PageNode | string)[]): void {
     for (const child of this.children) {
       if (typeof child !== 'string') {
@@ -319,6 +326,20 @@ export class PageNode {
 
   querySelector(selector: string): PageNode | null {
     return this.querySelectorAll(selector)[0] ?? null;
+  }
+
+  // The nearest node, this one or one above it, that one of the selectors
+  // names: each a tag, classes and attributes written together, with commas
+  // between them.
+  closest(selectors: string): PageNode | null {
+    const any = selectors.split(',').map((one) => compoundOf(one.trim()));
+    for (let node: PageNode | null = this; node !== null; node = node.parent) {
+      const here = node;
+      if (any.some((compound) => here.#matches(compound))) {
+        return here;
+      }
+    }
+    return null;
   }
 
   // What a test does to a node: every listener for the event is called, as a

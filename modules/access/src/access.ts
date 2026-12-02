@@ -4,6 +4,7 @@ import type { AgentLevel, Caller } from '../../../contracts/who.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 import { captureSteps, captureWork, deviceOfToken } from './capture.ts';
+import type { CaptureLines } from './capture.ts';
 import {
   AGENT_SEEN_EVERY_SECONDS,
   LOCK_MINUTES,
@@ -38,6 +39,7 @@ export type Access = {
   // door checks it in the landing of that device's call.
   identify(credentials: Credentials, now?: Date): Promise<{ caller: Caller; seen: Write[]; standing?: Standing }>;
   work: Readonly<Record<string, Work>>;
+  capture(lines: CaptureLines): Readonly<Record<string, Work>>;
 };
 
 type AgentRow = { id: string; name: string; level: AgentLevel; is_on: number; made_at: string; last_used_at: string | null };
@@ -286,10 +288,15 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
       };
     },
 
-    async agent_list() {
+    async agent_list({ caller }) {
       const rows = await store.rows<AgentRow>(`SELECT ${AGENT_COLUMNS} FROM access_agents ORDER BY made_at, id`);
+      const agents = rows.map(agentOf);
       return {
-        answer: { result: 'listed', description: rows.length === 1 ? "This install has 1 agent sign-in." : `This install has ${rows.length} agent sign-ins.`, agents: rows.map(agentOf) },
+        answer: {
+          result: 'listed',
+          description: agents.length === 1 ? "This install has 1 agent sign-in." : `This install has ${agents.length} agent sign-ins.`,
+          agents: caller.kind === 'you' ? agents : agents.map(({ name: _name, ...metadata }) => metadata),
+        },
       };
     },
 
@@ -327,11 +334,11 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
       };
     },
 
-    ...captureWork(store),
   };
 
   return {
     work,
+    capture: (lines) => captureWork(store, lines),
     async identify(credentials, now = new Date()) {
       const { token, session } = credentials;
       if (token !== null) {

@@ -28,7 +28,7 @@ It never calls a model. What the program stores of a mail, and what it does not,
 
 ### Process
 
-1. A part keeps its table definitions in its own folder as numbered steps, one SQL statement each. `openStore` applies every step that is not yet applied, in order, in one batch with a record of each, so they land together or none does: one query reads which steps are applied, and one more applies all that are missing, however many, so a blank database takes two. When that batch fails because another opening applied the same steps first, the steps are read again, a third query, and the open carries on when every one is there. Otherwise the open fails and nothing of its batch is kept, so the next opening applies the steps: no install is left part set up. A request whose open fails is answered `unavailable` by the [host](../host/CONTEXT.md), and the schedule's run does nothing. A shipped step is never edited. A change is a new step.
+1. A part keeps its table definitions in its own folder as numbered steps, with statements grouped under one step when a table needs to be rebuilt. `openStore` applies every step that is not yet applied, in order, in one batch with a record of each, so they land together or none does: one query reads which steps are applied, and one more applies all that are missing, however many, so a blank database takes two. When that batch fails because another opening applied the same steps first, the steps are read again, a third query, and the open carries on when every one is there. Otherwise the open fails and nothing of its batch is kept, so the next opening applies the steps: no install is left part set up. A request whose open fails is answered `unavailable` by the [host](../host/CONTEXT.md), and the schedule's run does nothing. A shipped step is never edited. A change is a new step.
 2. A part reads its own rows with `rows` and hands its writes to the door, which lands them with `land`.
 3. `land` lands every write of one call together or none of them. `clash` means a rule of the tables refused one, so nothing was written. Any other failure is an error.
 4. `stillTrue` makes a write that changes nothing and makes the whole landing clash unless a query still finds a row. A part adds one when its writes rest on something it read earlier, so a change made in between is never written over.
@@ -44,7 +44,7 @@ Operations, from the [operations table](../../map/target.md#operations):
 
 | Operation | Input | Level | Named results |
 | --- | --- | --- | --- |
-| `activity_list` | `limit`, 1 to 200, 50 unless given | You | `listed`, with `entries`, newest first |
+| `activity_list` | `limit`, 1 to 200, 50 unless given | Read | `listed`, with `entries`, newest first. For an agent, password and session operations are excluded before the limit is applied |
 | `settings_get` | none | Read | `settings`, with `settings` |
 | `settings_set` | `request_id`, and one of `handover_level`, `mail_look_back_days`, `mail_check_minutes`, `lanes` or `mail_signature` | You | `changed` and `already_so`, each with `settings` excluding the signature |
 
