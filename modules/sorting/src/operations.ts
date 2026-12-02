@@ -80,7 +80,7 @@ export const sortingOperations: readonly Operation[] = [
   {
     name: 'sort_next',
     part: 'sorting',
-    meaning: `The oldest messages that still have no outcome, at most ${BATCH}, for the sort run named. At the handover level full each comes with its words. At reference each comes with its IDs only. A message handed over before and not yet recorded is handed over again.`,
+    meaning: `The oldest messages that still have no outcome, at most ${BATCH}, for the sort run named. Mail comes with its words at full and its IDs at reference. A text comes whole at either level while its words are available. A text already handed over can still be recorded once its words expire.`,
     level: 'prepare',
     changes: false,
     bookkeeping: true,
