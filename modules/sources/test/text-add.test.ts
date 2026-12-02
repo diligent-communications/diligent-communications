@@ -766,8 +766,8 @@ test('a store at the starting main upgrades with its data, and concurrent legacy
   const legacy = await startInstall();
   try {
     const database = (await legacy.database()) as unknown as D1Database;
-    // The starting main shipped all the steps before these three tables.
-    const prior = PART_TABLES.map((tables) => tables === sourcesTables ? { ...tables, steps: tables.steps.slice(0, -3) } : tables);
+    // Main before S3 shipped exactly the first 18 Sources steps.
+    const prior = PART_TABLES.map((tables) => tables === sourcesTables ? { ...tables, steps: tables.steps.slice(0, 18) } : tables);
     const old = await openStore(database, prior);
     const device = 'legacydevice';
     const code = `dlp_${'a'.repeat(43)}`;

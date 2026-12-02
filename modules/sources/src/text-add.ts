@@ -8,7 +8,7 @@ import { isId } from '../../../contracts/who.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
 
-const YEAR = 365;
+export const TEXT_KEEP_DAYS = 365;
 const MINUTES_AHEAD = 5;
 const TEXTS_PER_DAY = 1_000;
 const BYTES_PER_DAY = 3_000_000;
@@ -21,9 +21,9 @@ function time(from: string, modifier = ''): string {
 }
 
 const NOW = time("'now'");
-const oldest = (from: string) => time(from, `, '-${YEAR} days'`);
+const oldest = (from: string) => time(from, `, '-${TEXT_KEEP_DAYS} days'`);
 const newest = (from: string) => time(from, `, '+${MINUTES_AHEAD} minutes'`);
-const expiry = (from: string) => time(from, `, '+${YEAR} days'`);
+const expiry = (from: string) => time(from, `, '+${TEXT_KEEP_DAYS} days'`);
 
 export const textSteps = [
   `CREATE TABLE sources_words (

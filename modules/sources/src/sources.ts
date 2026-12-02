@@ -6,6 +6,7 @@ import { isId, isWho } from '../../../contracts/who.ts';
 import type { Who } from '../../../contracts/who.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
+import { captureHealthSteps } from './capture-health.ts';
 import { linesStep } from './lines.ts';
 import { textSteps } from './text-add.ts';
 
@@ -99,6 +100,7 @@ export const sourcesTables: Tables = {
     "ALTER TABLE sources_mail_checks ADD COLUMN look_page_skipped TEXT NOT NULL DEFAULT '[]' CHECK (length(look_page_skipped) <= 120000 AND instr(look_page_skipped, ' ') = 0)",
     linesStep,
     ...textSteps,
+    ...captureHealthSteps,
   ],
 };
 
