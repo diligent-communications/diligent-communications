@@ -1,6 +1,6 @@
 import { isRecord } from './record-fields.ts';
-import { isLevel } from './who.ts';
-import type { Caller, Level, Who } from './who.ts';
+import { OPEN_DOORS, isLevel } from './who.ts';
+import type { Caller, Level, OpenDoor, Who } from './who.ts';
 
 // What an operation answers: the name of the result, a plain description that
 // names what it is about, and the fields that result carries.
@@ -25,7 +25,7 @@ export function isAnswer(value: unknown): value is Answer {
 export const ANY_OPERATION_RESULTS = {
   not_signed_in: 'The caller has no sign-in that this install knows.',
   not_allowed: "The caller's sign-in does not reach the level this operation needs.",
-  switched_off: "The caller's agent sign-in is switched off.",
+  switched_off: "The caller's sign-in is switched off.",
   invalid_input: 'The input is not what this operation takes.',
   request_id_reused: 'This request ID was already used with a different input.',
   changed_since: 'Someone changed this first.',
@@ -43,13 +43,26 @@ export type InputField =
   | { kind: 'yes_no'; meaning: string; required: boolean }
   | { kind: 'count'; meaning: string; required: boolean; min: number; max: number };
 
-// The level an operation needs. `none` means it needs no session, and it is
-// the person's: an agent sign-in is answered `not_allowed`.
+// The level an operation needs. `none` means it needs no session: the call
+// itself proves what it must. It is never an agent's: an agent sign-in is
+// answered `not_allowed`.
 export type OperationLevel = Level | 'none';
+
+// The door a capture device's call to a marked operation comes through, or
+// `none` for one that comes through no door, such as a check-in. It is said
+// with the mark, never left out: an operation marked for a device that says
+// nothing of its door is not an operation.
+export type OperationDoor = OpenDoor | 'none';
+
+// The result a marked operation that comes through a door answers a device
+// whose door is off. The operation lists it, with its own words for it.
+export const DOOR_OFF = 'door_off';
 
 // One entry in the operations list. The screen's buttons, the commands and the
 // agent tools are all made from this.
-export type Operation = {
+export type Operation = OperationFields & ({ device?: undefined; door?: undefined } | { device: true; door: OperationDoor });
+
+type OperationFields = {
   name: string;
   part: string;
   meaning: string;
@@ -60,6 +73,11 @@ export type Operation = {
   // when it is called. The caller still asks for no change: no line is
   // recorded for the call and no answer of it is kept.
   bookkeeping?: true;
+  // `device`: true when a capture device may call it. A device may call an
+  // operation that says so and no other, whatever the other's level. It is
+  // said only of an operation at the level `you`, so it is open to a device
+  // or the person, and no agent reaches it. `door` goes with the mark, as
+  // the type below the fields says: which door a device's call comes through.
   // True when it takes a request ID and its answer is kept, so a repeat is safe.
   request_id: boolean;
   input: Readonly<Record<string, InputField>>;
@@ -103,7 +121,25 @@ export function isOperation(value: unknown): value is Operation {
   if (value.bookkeeping !== undefined && (value.bookkeeping !== true || value.changes)) {
     return false;
   }
+  // Open to a device is said as true or not at all, and only of an operation
+  // at the person's level.
+  if (value.device !== undefined && (value.device !== true || value.level !== 'you')) {
+    return false;
+  }
+  // A marked operation says which door it comes through, or that it comes
+  // through none. One that is not marked says nothing of a door.
+  if ((value.device === true) !== (value.door !== undefined)) {
+    return false;
+  }
+  if (value.door !== undefined && value.door !== 'none' && !OPEN_DOORS.some((door) => door === value.door)) {
+    return false;
+  }
   if (!isRecord(value.input) || !isRecord(value.results)) {
+    return false;
+  }
+  // One that comes through a door has its own words for that door being off,
+  // and only such a one lists that result.
+  if (Object.hasOwn(value.results, DOOR_OFF) !== (value.door !== undefined && value.door !== 'none')) {
     return false;
   }
   const inputs = Object.entries(value.input);
@@ -233,12 +269,28 @@ export type Outcome = {
   on?: string;
   writes?: readonly Write[];
   // Who this call is recorded under, when it is not the caller as identified:
-  // `you` when the call itself proved the person, `diligent` when the install
+  // `you` when the call itself proved the person, `device:<id>` when it
+  // proved a capture device by its pairing code, `diligent` when the install
   // acted by itself.
   as?: Who;
   // A session to begin or end on the calling device. It travels beside the
   // answer and is never part of it.
   session?: { begin: string } | { end: true };
+};
+
+// A capture device's standing, as access hands it to the door beside the
+// caller. What was read of a device when it was identified may be old by the
+// time a result is handed to it, so the door asks again, in a landing, each
+// time it is about to hand one over.
+export type Standing = {
+  // A write that changes nothing and makes the whole landing clash unless,
+  // as the landing lands, the device is still there, is on, and the token the
+  // request came with is still its token, and the door named, if one is, is
+  // still on.
+  holds(door?: OpenDoor): Write;
+  // The caller as a new request with the same token would be identified now:
+  // the device as it is, or nobody when the token is no longer a sign-in.
+  again(): Promise<Caller>;
 };
 
 // `run` names one run of an operation through the door. The door makes a new

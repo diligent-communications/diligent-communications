@@ -4,6 +4,7 @@ import type { Link } from '../../../contracts/link.ts';
 import type { HistoryLine, Matter } from '../../../contracts/matter.ts';
 import { startBriefInstall } from '../../brief/test/helpers/brief-install.ts';
 import type { BriefInstall } from '../../brief/test/helpers/brief-install.ts';
+import { linkHistory } from '../src/links.ts';
 
 let it: BriefInstall;
 
@@ -178,4 +179,34 @@ test('a person on a matter is shown by name through person_get, the same from ev
   assert.deepEqual(await it.reader.call('person_get', { person: person!.person }), got);
   assert.deepEqual(await it.preparer.call('person_get', { person: person!.person }), got);
   assert.equal((await it.onScreen.call('person_get', { person: 'nosuchperson' })).result, 'unknown_person');
+});
+
+test("a matter's history reads only the name `you` as the person: a person link anyone else made, an agent, a capture device or the install, was proposed", () => {
+  const at = '2026-11-20T12:00:00.000Z';
+  const link: Link = {
+    id: 'l1',
+    kind: 'person',
+    matter: 'm1',
+    message: null,
+    person: 'p1',
+    state: 'proposed',
+    made_by: 'you',
+    made_at: at,
+    accepted_by: null,
+    accepted_at: null,
+    removed_by: null,
+    removed_at: null,
+    quote: null,
+    sender: null,
+    sent_at: null,
+  };
+  assert.deepEqual(linkHistory([link]), [{ at, who: 'you', what: 'A person was added to this matter.' }]);
+  for (const by of ['agent:4f2a', 'device:9c41', 'diligent'] as const) {
+    assert.deepEqual(linkHistory([{ ...link, made_by: by }]), [{ at, who: by, what: 'A person was proposed for this matter.' }], by);
+  }
+  // A message link reads the same whoever made it.
+  for (const by of ['you', 'agent:4f2a', 'device:9c41', 'diligent'] as const) {
+    const message: Link = { ...link, kind: 'message', message: 's1', person: null, state: 'active', made_by: by, quote: 'A made-up quote.', sender: 'A made-up sender', sent_at: at };
+    assert.equal(linkHistory([message])[0]!.what, 'A message from A made-up sender was linked to this matter.');
+  }
 });

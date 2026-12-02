@@ -83,6 +83,44 @@ test('after every kind of sign-in has been made and used, none is in the databas
     answers.push((await post(running, 'whoami', {}, { authorization: `Bearer ${token}` })).answer);
   }
 
+  // Two capture devices, one paired from the screen and one at the command
+  // line: a repeat of each start, a wrong code, a code tried a second time,
+  // each device paired again with a second code, and each token used.
+  const pairings: Record<string, string> = {};
+  for (const [label, way] of [['Screen', onScreen], ['Terminal', atCommandLine]] as const) {
+    const startRequest = { request_id: madeUp('request'), name: `Paired from the ${label}`, kind: label === 'Screen' ? 'phone' : 'feeder' };
+    const started = await way.call('capture_pair_start', startRequest);
+    assert.equal(started.result, 'pair_this');
+    await way.call('capture_pair_start', startRequest);
+    const code = String(started.code);
+    answers.push((await post(running, 'capture_pair_finish', { code: `${code}x` })).answer);
+    // A finish whose answer was lost. From the screen's side the device
+    // finishes it itself, with no sign-in. At the command line the person
+    // does, and the way keeps that answer.
+    const lost = label === 'Screen' ? (await post(running, 'capture_pair_finish', { code })).answer : await way.call('capture_pair_finish', { code });
+    if (label === 'Screen') {
+      answers.push(lost);
+    }
+    // The code is used once, so the person starts pairing again for that
+    // device, and the second code gives the token the device keeps.
+    const second = (await post(running, 'capture_pair_finish', { code })).answer;
+    answers.push(second);
+    const againRequest = { request_id: madeUp('request'), device: (started.device as { id: string }).id };
+    const again = await way.call('capture_pair_start', againRequest);
+    await way.call('capture_pair_start', againRequest);
+    assert.equal(again.result, 'pair_this');
+    const kept = (await post(running, 'capture_pair_finish', { code: String(again.code) })).answer;
+    answers.push(kept);
+    assert.deepEqual([lost.result, second.result, kept.result], ['paired', 'refused', 'paired']);
+    answers.push((await post(running, 'whoami', {}, { authorization: `Bearer ${String(lost.token)}` })).answer);
+    answers.push((await post(running, 'sign_out', {}, { authorization: `Bearer ${String(kept.token)}` })).answer);
+    await way.call('capture_list');
+    pairings[`code${label}`] = code;
+    pairings[`againCode${label}`] = String(again.code);
+    pairings[`lostDeviceToken${label}`] = String(lost.token);
+    pairings[`deviceToken${label}`] = String(kept.token);
+  }
+
   // The password changed while signed in, then reset with a new set-up code.
   await onScreen.call('password_set', { current: guess, password: secondPassword });
   assert.equal((await onScreen.call('password_set', { current: firstPassword, password: secondPassword })).result, 'set');
@@ -116,6 +154,7 @@ test('after every kind of sign-in has been made and used, none is in the databas
     terminalSession,
     screenToken,
     terminalToken,
+    ...pairings,
   };
   for (const [name, secret] of Object.entries(secrets)) {
     assert.ok(secret.length >= 32, `${name} was made`);
@@ -125,6 +164,8 @@ test('after every kind of sign-in has been made and used, none is in the databas
   const { text, tables } = await wholeDatabase(running);
   assert.deepEqual(tables.sort(), [
     'access_agents',
+    'access_devices',
+    'access_pairings',
     'access_password',
     'access_sessions',
     'access_setup_codes',
@@ -154,31 +195,42 @@ test('after every kind of sign-in has been made and used, none is in the databas
   // The guard table never holds a row.
   assert.ok(text.includes('{"table":"store_guard","rows":[]}'));
   // The search would find plain text: these are there.
-  for (const present of ['made-on-screen', 'made-at-command-line', 'scrypt$N=32768,r=8,p=3$', screenRequest.request_id, '"result":"created"']) {
+  for (const present of ['made-on-screen', 'made-at-command-line', 'scrypt$N=32768,r=8,p=3$', screenRequest.request_id, '"result":"created"', 'Paired from the Screen', 'Paired from the Terminal', '"result":"pair_this"']) {
     assert.ok(text.includes(present), `${present} is in the database`);
   }
   for (const [name, secret] of Object.entries(secrets)) {
     assert.equal(text.includes(secret), false, `the ${name} is in the database`);
   }
 
-  // Every result. A session or a password is in none. A token is in exactly
-  // one: the answer that first showed it.
+  // Every result. A session or a password is in none. An agent's token, a
+  // pairing code and a capture device's token are each in exactly one: the
+  // answer that first showed it.
   const shown = (secret: string): number => answers.filter((answer) => JSON.stringify(answer).includes(secret)).length;
   for (const [name, secret] of Object.entries(secrets)) {
-    const expected = name === 'screenToken' || name === 'terminalToken' ? 1 : 0;
+    const expected = name === 'screenToken' || name === 'terminalToken' || Object.hasOwn(pairings, name) ? 1 : 0;
     assert.equal(shown(secret), expected, `the ${name} is in ${shown(secret)} answers`);
   }
-  assert.equal(answers.filter((answer) => 'token' in answer).length, 2);
+  // Two agents' tokens, and two tokens for each of the two devices.
+  assert.equal(answers.filter((answer) => 'token' in answer).length, 6);
+  // A first code and a second for each of the two devices.
+  assert.equal(answers.filter((answer) => 'code' in answer).length, 4);
 
   // Every record, as the person reads it.
   for (const [name, secret] of Object.entries(secrets)) {
     assert.equal(JSON.stringify(record).includes(secret), false, `the ${name} is in the activity record`);
   }
 
-  // The command line printed its new token once and no other sign-in, and it
-  // kept its session and never the password.
+  // The command line printed its new token once, and the pairing code and the
+  // capture device's token it was answered with once each, and no other
+  // sign-in, and it kept its session and never the password.
   const printed = terminal.printed.join('\n') + terminal.said.join('\n');
   assert.equal(printed.split(terminalToken).length - 1, 1);
+  for (const name of ['codeTerminal', 'againCodeTerminal', 'lostDeviceTokenTerminal']) {
+    assert.equal(printed.split(pairings[name]!).length - 1, 1, `the command line printed the ${name} once`);
+  }
+  for (const name of ['codeScreen', 'againCodeScreen', 'lostDeviceTokenScreen', 'deviceTokenScreen', 'deviceTokenTerminal']) {
+    assert.equal(printed.includes(pairings[name]!), false, `the command line printed the ${name}`);
+  }
   for (const name of ['firstPassword', 'terminalSession', 'firstCode']) {
     assert.equal(printed.includes(secrets[name]!), false, `the command line printed the ${name}`);
   }
