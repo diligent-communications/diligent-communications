@@ -657,10 +657,31 @@ test('moving ownership on both passes exhausts the retries, and loss after commi
   assert.deepEqual((await textActivity(phone.id)).map(({ result }) => result), ['unavailable', 'added']);
 });
 
+test('closing the texts door on both passes leaves only an unavailable refusal', async () => {
+  const phone = await pair();
+  const fields = input(phone.line);
+  const door = await here({
+    async beforeLand(writes) {
+      if (insertsText(writes)) await person.call('capture_set', { device: phone.id, texts: false });
+    },
+    async afterLand(result) {
+      if (result === 'clash') await person.call('capture_set', { device: phone.id, texts: true });
+    },
+  });
+  assert.equal((await add(door, phone, fields)).result, 'unavailable');
+  assert.equal(door.workRuns(), 2);
+  assert.deepEqual(await workRows(phone, fields), { text: [], words: [], days: [], receipt: [] });
+  assert.deepEqual(await textActivity(phone.id), [{ result: 'unavailable', on_what: null }]);
+});
+
 test('field and wire checks never echo unknown names or words, and stored words may fill the compact body', async (context) => {
   const phone = await pair();
   const door = await here();
-  const legal = input(phone.line, { words: '界'.repeat(20_000), with: '界'.repeat(500), sender: '界'.repeat(500), provider_id: 'x'.repeat(196), thread: 'x'.repeat(200) });
+  const legal = input(phone.line, {
+    request_id: 'a'.repeat(100), via: 'mms', direction: 'out', attachments: 999,
+    words: '界'.repeat(20_000), with: '界'.repeat(500), sender: '界'.repeat(500),
+    provider_id: 'x'.repeat(196), thread: 'x'.repeat(200),
+  });
   function request(fields: Record<string, unknown>) {
     return new Request(`${install.origin}/api/text_add`, { method: 'POST', body: JSON.stringify(fields) });
   }
