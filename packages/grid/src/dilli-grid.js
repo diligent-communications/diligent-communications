@@ -7,7 +7,7 @@
 // rows carry. Without host settings it is exactly the original Brief grid
 // (/grid/brief-main, current/waiting, task/contact scopes, contact grouping).
 export function createDilliGrid(doc, o) {
-  var VERSION = 'dilli-grid/2.5.18', PROTOCOL = 2, PAGE_CAP = 51, CONFLICT = '__conflict__';
+  var VERSION = 'dilli-grid/2.6.0', PROTOCOL = 2, PAGE_CAP = 51, CONFLICT = '__conflict__';
   var win = doc.defaultView;
   var COLORS = ['gray', 'red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink', 'brown'];
   // ---- host settings (all optional; absent = the original Brief grid) -----
@@ -17,10 +17,11 @@ export function createDilliGrid(doc, o) {
   // No metadata request is ever made, so callers that the metadata endpoint does not admit
   // still get the grid; saved views and custom fields are not offered.
   var PRESENT = !legacy && o.presentation === true;
-  // savedLayout (optional, presentation only): { load(), save(layoutOrNull) } keeps the
-  // transient layout in host-owned storage (for example account-scoped localStorage).
-  // The package never chooses the store; a missing or unreadable save is the default layout.
-  var LOCAL = PRESENT && o.savedLayout && typeof o.savedLayout.load === 'function' && typeof o.savedLayout.save === 'function' ? o.savedLayout : null;
+  // Existing stored layouts are read without writing them back. An update callback may keep
+  // a draft in host memory. The older visit adapter has an explicit saveView and a memory-only save.
+  var LOCAL = PRESENT && o.savedLayout && typeof o.savedLayout.load === 'function' ? o.savedLayout : null;
+  var updateDraft = LOCAL && (typeof LOCAL.update === 'function' ? LOCAL.update
+    : typeof LOCAL.saveView === 'function' && typeof LOCAL.changed === 'function' && typeof LOCAL.save === 'function' ? LOCAL.save : null);
   var TABLE = o.table || 'brief-main', PATH = o.path || '/grid/' + TABLE;
   var SECTIONS = o.sections || [{ name: 'current', placeholder: 'No current tasks match.' }, { name: 'waiting', placeholder: 'Nothing waiting.', titles: { done: 'Status' } }];
   // A tree group is the row hierarchy itself; other groups bucket rows by row.sort[key].
@@ -32,6 +33,11 @@ export function createDilliGrid(doc, o) {
   var TYPES = o.fieldTypes || (legacy || o.people ? ['text', 'number', 'date', 'choice', 'contact'] : ['text', 'number', 'date', 'choice']);
   var DEFAULT_GROUP = o.defaultView && typeof o.defaultView.group === 'string' ? o.defaultView.group : legacy ? 'contact' : '';
   var TREE = o.treeColumn || (legacy ? 'contact' : o.columns[0].key);
+  // Existing Brief adapters predate the sizing options. Their identity and two secondary text
+  // columns opt in by their existing keys until the host declares a flexible column explicitly.
+  var briefSizing = PRESENT && TABLE === 'brief' && !o.columns.some(function (c) { return c.flexible; });
+  var autoSizing = briefSizing || o.columns.some(function (c) { return c.flexible; });
+  var resizedWidths = new Set(), sizingPending = false, sharedScrollLeft = 0, scrollFrame = null, scrollLeader = null;
   var REQUIRED = legacy ? ['task', 'contact'] : o.columns.filter(function (c) { return c.required || c.key === TREE; }).map(function (c) { return c.key; });
   var UNSORTABLE = legacy ? ['done'] : o.columns.filter(function (c) { return c.sortable === false; }).map(function (c) { return c.key; });
   // Filter counts: legacy Brief counts task leaves; other hosts count every leaf row.
@@ -42,7 +48,7 @@ export function createDilliGrid(doc, o) {
   var catalog = null, views = null, values = new Map(), groups = new Map();
   var layout = null, layoutFrom = '', dirty = false, ready = false, failed = false, readOnly = false, marked = false, viewNarrowed = false;
   // Each mount has its own lifetime; destroy ends it, so a late asset load or metadata read is ignored.
-  var lifetime = 0, ownerScope = null, resumeTimer = null, resumePending = false, resumeInFlight = false, resumePromise = null, resumeBlocked = false, resumeLast = '', viewTransition = false, viewTail = Promise.resolve(), actionTail = Promise.resolve();
+  var lifetime = 0, ownerScope = null, resumeBlocked = false, viewTransition = false, viewTail = Promise.resolve(), actionTail = Promise.resolve();
   var stateEpoch = 0;
   var tables = {}, entries = {}, deferred = null, selected = null, dataState = { kind: 'loaded' };
   var saves = new Map(), queues = new Map(), status = { stage: 'not-loaded', code: '', requestId: '', text: '' };
@@ -251,8 +257,15 @@ export function createDilliGrid(doc, o) {
       if (!SHEET || ['grid_view_column_forbidden', 'grid_unsupported_saved_filter', 'grid_unsupported_saved_header_filter'].indexOf(error.code) < 0) throw error;
       layout = defaultLayout(); viewNarrowed = true;
     }
+    var defaults = defaultLayout();
+    resizedWidths.clear();
+    layout.columns.forEach(function (c) {
+      var standard = defaults.columns.find(function (item) { return item.key === c.key; });
+      var m = meta(c.key);
+      if (c.width && c.width !== (standard && standard.width || m && m.width)) resizedWidths.add(c.key);
+    });
     layoutFrom = viewNarrowed ? '' : id || '';
-    dirty = !same(layout, v && !viewNarrowed ? complete(v) : defaultLayout()); resumeLast = JSON.stringify(layout);
+    dirty = !same(layout, v && !viewNarrowed ? complete(v) : defaultLayout());
   }
   function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
   // A stored layout that no longer validates (removed column, unsupported filter) is the default.
@@ -262,44 +275,21 @@ export function createDilliGrid(doc, o) {
     if (!stored || typeof stored !== 'object' || !Array.isArray(stored.columns)) return defaultLayout();
     try { return complete(stored); } catch (error) { return defaultLayout(); }
   }
-  function saveLocal() {
-    if (!LOCAL || !ready) return;
-    try { LOCAL.save(dirty ? JSON.parse(JSON.stringify(layout)) : null); } catch (error) { /* host storage owns its own failure notice */ }
+  function getLayout() { return ready && layout ? JSON.parse(JSON.stringify(layout)) : null; }
+  function resetLocal() {
+    layout = defaultLayout(); resizedWidths.clear(); markDirty(); rebuild();
   }
-  function resetLocal() { layout = defaultLayout(); markDirty(); rebuild(); }
   function markDirty() {
     stateEpoch++;
-    var v = activeView(); dirty = !same(layout, v && !viewNarrowed ? complete(v) : defaultLayout()); paintControls(); saveLocal();
-    if (!legacy || !ready || !ownerScope || resumeBlocked) return;
-    if (viewTransition) { resumePending = true; sayResume('saving', 'Saving view…'); return; }
-    if (!resumeInFlight && JSON.stringify(layout) === resumeLast) {
-      if (resumePending) { if (resumeTimer) win.clearTimeout(resumeTimer); resumeTimer = null; resumePending = false; sayResume('saved', 'View remembered.'); }
-      return;
+    var v = activeView();
+    dirty = !same(layout, v && !viewNarrowed ? complete(v) : defaultLayout());
+    if (updateDraft && ready) {
+      try { updateDraft.call(LOCAL, dirty ? getLayout() : null); } catch (error) { /* the host owns draft handling */ }
     }
-    resumePending = true; sayResume('saving', 'Saving view…'); if (resumeTimer) win.clearTimeout(resumeTimer);
-    resumeTimer = win.setTimeout(function () { resumeTimer = null; flushResume(); }, 250);
+    paintControls();
   }
-  function flushResume() {
-    if (resumeTimer) { win.clearTimeout(resumeTimer); resumeTimer = null; }
-    if (resumeInFlight) return resumePromise.then(function (ok) { return ok ? flushResume() : false; });
-    if (!legacy || !ready || !ownerScope || resumeBlocked || !resumePending) return Promise.resolve(!resumeBlocked);
-    var snapshot = JSON.parse(JSON.stringify(layout)), serialized = JSON.stringify(snapshot), selectedView = layoutFrom || null;
-    resumePending = false;
-    if (serialized === resumeLast) { sayResume('saved', 'View remembered.'); return Promise.resolve(true); }
-    resumeInFlight = true;
-    var life = lifetime;
-    resumePromise = command('view.resume', views.revision, { selected: selectedView, layout: snapshot }).then(function (result) {
-      if (life !== lifetime) return false;
-      resumeInFlight = false;
-      if (!result || !result.ok) { resumeBlocked = true; return false; }
-      resumeLast = serialized;
-      if (JSON.stringify(layout) !== serialized) resumePending = true;
-      if (resumePending) return flushResume();
-      sayResume('saved', 'View remembered.', { requestId: result.requestId });
-      return true;
-    });
-    return resumePromise;
-  }
+  // Retained for hosts that wait for layout work before closing the grid.
+  function flushResume() { return Promise.resolve(!resumeBlocked && !viewTransition); }
 
   // Frozen columns must touch an edge: pinned-left first, pinned-right last.
   function ordered() {
@@ -459,7 +449,7 @@ export function createDilliGrid(doc, o) {
         var latest = display(catalog.definitions[save.def], (values.get(refKey(save.ref)) || { values: {} }).values[save.def] ?? null) || 'blank';
         say('conflict', 'This field changed elsewhere (latest: ' + latest + '). Your entry is kept.', { code: r.code, requestId: save.requestId, actions: [
           { label: 'Use latest', run: function () { if (!currentConflict()) return; saves.delete(key); paintCell(key); showRemainingConflict(); } },
-          { label: 'Reapply mine', run: function () {
+          { label: 'Keep draft', run: function () {
             var apply = function (ok) { if (ok && currentConflict()) enqueue(save.ref, catalog.definitions[save.def], save.value); };
             if (refresh) refresh.then(apply); else apply(true);
           } }] });
@@ -501,10 +491,10 @@ export function createDilliGrid(doc, o) {
         } }] });
     });
   }
-  function busy() { var any = resumeInFlight || resumePending; saves.forEach(function (s) { if (s.state === 'saving') any = true; }); return any; }
+  function busy() { var any = false; saves.forEach(function (s) { if (s.state === 'saving') any = true; }); return any; }
 
   function rawCommand(operation, baseRevision, payload) {
-    var life = lifetime, report = legacy && operation === 'view.resume' ? sayResume : say;
+    var life = lifetime, report = say;
     if (legacy && operation.indexOf('view.') === 0) {
       if (!ownerScope) return Promise.resolve({ ok: false, code: 'grid_owner_scope_required' });
       payload = Object.assign({}, payload, { expectedOwnerScope: ownerScope });
@@ -537,15 +527,15 @@ export function createDilliGrid(doc, o) {
       if (r.code === 'grid_owner_scope_changed' && legacy) { if (o.onOwnerChange) o.onOwnerChange(); return r; }
       if (r.status === 409 && operation.indexOf('view.') === 0 && legacy) {
         resumeBlocked = true;
-        sayResume('conflict', 'View changed elsewhere. Reload or reapply your layout.', { code: r.code, actions: [
-          { label: 'Reload', run: function () { resumeBlocked = false; resumePending = false; dirty = false; reload(); } },
-          { label: 'Reapply mine', run: function () {
+        sayResume('conflict', 'View changed elsewhere. Reload or keep your draft.', { code: r.code, actions: [
+          { label: 'Reload', run: function () { resumeBlocked = false; dirty = false; reload(); } },
+          { label: 'Keep draft', run: function () {
             var expected = layoutFrom || null;
             load().then(function () {
               if (life !== lifetime) return;
               var current = activeView(), selected = current ? current.id : null;
               if (selected !== expected) { report('conflict', 'The selected view changed. Reload before continuing.', { code: 'grid_view_changed' }); return; }
-              resumeBlocked = false; resumePending = true; flushResume();
+              resumeBlocked = false; sayResume('draft', '');
             }, function () { if (life === lifetime) report('stale', 'Could not verify the latest view. Try again.', { code: 'grid_unavailable' }); });
           } }
         ] }); return r;
@@ -556,18 +546,8 @@ export function createDilliGrid(doc, o) {
     }
     function uncertain() {
       if (life !== lifetime) return { ok: false, code: 'grid_destroyed' };
-      var actions = [{ label: 'Reload', run: function () { resumeBlocked = false; resumePending = false; dirty = false; reload(); } }];
-      if (legacy && operation === 'view.resume') actions.unshift({ label: 'Retry', run: function () {
-        if (life !== lifetime) return;
-        report('saving', 'Checking the same save…', { requestId: body.requestId });
-        attempt(0).then(finish, uncertain).then(function (result) {
-          if (life !== lifetime || !result || !result.ok) return;
-          resumeBlocked = false; resumeLast = JSON.stringify(body.payload.layout);
-          resumePending = JSON.stringify(layout) !== resumeLast;
-          if (resumePending) flushResume(); else sayResume('saved', 'View remembered.', { requestId: body.requestId });
-        });
-      } });
-      report('uncertain', 'View save not confirmed. Retry the same request or reload.', { code: 'grid_save_unconfirmed', requestId: body.requestId, actions: actions });
+      var actions = [{ label: 'Reload', run: function () { resumeBlocked = false; dirty = false; reload(); } }];
+      report('uncertain', 'Save not confirmed. Reload to check the result.', { code: 'grid_save_unconfirmed', requestId: body.requestId, actions: actions });
       return { ok: false, uncertain: true };
     }
     return attempt(0).then(finish, uncertain);
@@ -579,7 +559,7 @@ export function createDilliGrid(doc, o) {
     var result = viewTail.then(run); viewTail = result.then(function () {}, function () {}); return result;
   }
 
-  // A view switch or template save is serialized after the outgoing resume.
+  // Legacy view changes run in order, against the latest acknowledged view revision.
   // If the owner edits while it is in flight, keep the draft for explicit resolution.
   function viewAction(work, onSuccess) {
     if (!legacy) return work().then(function (r) { if (r && r.ok) onSuccess(); return r; });
@@ -592,18 +572,18 @@ export function createDilliGrid(doc, o) {
         return work().then(function (r) {
           if (life !== lifetime) return;
           viewTransition = false;
-          if (!r || !r.ok) { if (resumePending && !resumeBlocked) flushResume(); return r; }
+          if (!r || !r.ok) return r;
           if (JSON.stringify(layout) !== before) {
             var selected = activeView(); layoutFrom = selected ? selected.id : '';
             dirty = !same(layout, selected ? complete(selected) : defaultLayout());
-            if (resumeTimer) win.clearTimeout(resumeTimer); resumeTimer = null; resumePending = false; resumeBlocked = true; resumeLast = '';
-            sayResume('conflict', 'Layout changed during view selection. Reload or reapply your layout.', { actions: [
+            resumeBlocked = true;
+            sayResume('conflict', 'Layout changed during view selection. Reload or keep your draft.', { actions: [
               { label: 'Reload', run: function () { resumeBlocked = false; dirty = false; reload(); } },
-              { label: 'Reapply mine', run: function () { resumeBlocked = false; resumePending = true; flushResume(); } }
+              { label: 'Keep draft', run: function () { resumeBlocked = false; sayResume('draft', ''); } }
             ] });
             rebuild(); return r;
           }
-          resumePending = false; onSuccess(); return r;
+          onSuccess(); return r;
         }, function (error) { viewTransition = false; throw error; });
       });
     });
@@ -1048,6 +1028,67 @@ export function createDilliGrid(doc, o) {
       if (life === lifetime) say('saved', 'The pasted block was undone.');
     }).catch(function (error) { if (life === lifetime) say('rejected', 'Undo was not confirmed; check this sheet.', { code: error.code || 'grid_undo_failed' }); });
   }
+  function widthSpec(c, small) {
+    var m = meta(c.key), width = c.width || (m && m.width) || 150;
+    var min = m && m.minWidth || 80;
+    if (SHEET && small && c.key === TREE) return { width: Math.min(width, 116), min: 80 };
+    var flexible = !small && !!(m && (m.flexible || briefSizing && c.key === TREE));
+    if (flexible) {
+      var floor = Number.isFinite(m.flexMinWidth) && m.flexMinWidth > 0 ? Math.ceil(m.flexMinWidth) : briefSizing ? 200 : min;
+      min = Math.max(min, floor);
+    }
+    var rank = !small && m ? m.growPriority || (briefSizing && (c.key === 'person' ? 1 : c.key === 'owes' ? 2 : 0)) : 0;
+    return { width: width, min: min, flexible: flexible, rank: rank, fixed: resizedWidths.has(c.key) };
+  }
+  function fittedWidths(room, measured) {
+    var columns = ordered().filter(function (c) { return !c.hidden && readable(c.key); }).map(function (c) {
+      var spec = widthSpec(c, false), width = spec.width;
+      if (typeof width === 'string') {
+        var unit = parseFloat(width);
+        width = /%$/.test(width) ? Math.floor(room * unit / 100) : unit;
+        if (!Number.isFinite(width)) { width = measured.get(c.key) || spec.min; spec.fixed = true; }
+      }
+      spec.width = Math.max(spec.min, Math.round(width));
+      spec.key = c.key;
+      return spec;
+    });
+    var flexible = columns.filter(function (c) { return c.flexible; });
+    if (!flexible.length) return new Map();
+    var remainder = room - (SHEET ? 44 : 0) - columns.reduce(function (sum, c) { return sum + c.width; }, 0);
+    var secondary = columns.filter(function (c) { return c.rank > 0 && !c.flexible && !c.fixed; }).sort(function (a, b) { return a.rank - b.rank; });
+    if (remainder < 0) {
+      // Give up ordinary and secondary widths before the flexible column. Keep user widths and the flex floor.
+      var ordinary = columns.filter(function (c) { return !c.flexible && !c.fixed && c.rank <= 0; });
+      ordinary.concat(secondary.slice().reverse(), flexible.filter(function (c) { return !c.fixed; })).forEach(function (c) {
+        var amount = Math.min(c.width - c.min, -remainder);
+        c.width -= amount; remainder += amount;
+      });
+    } else {
+      var primary = flexible.filter(function (c) { return !c.fixed; });
+      primary.concat(secondary).forEach(function (c) {
+        var amount = Math.min(remainder, Math.ceil(c.width / 2));
+        c.width += amount; remainder -= amount;
+      });
+      var last = primary[0] || secondary[0];
+      if (last) last.width += remainder;
+    }
+    return new Map(columns.map(function (c) { return [c.key, c.width]; }));
+  }
+  function sizeTable(table) {
+    if (!autoSizing || narrow && narrow.matches || !table._dgBuilt || !table.element) return;
+    var holder = table.element.querySelector('.tabulator-tableholder');
+    var room = holder && holder.clientWidth;
+    if (!room || typingInGrid()) { if (room) sizingPending = true; return; }
+    var columns = table.getColumns();
+    var measured = new Map(columns.filter(function (column) { return column.getWidth; }).map(function (column) {
+      return [columnKey(column), column.getWidth()];
+    }));
+    var widths = fittedWidths(room, measured);
+    columns.forEach(function (column) {
+      var width = widths.get(columnKey(column));
+      if (width && column.getWidth && column.setWidth && column.getWidth() !== width) column.setWidth(width);
+    });
+  }
   function columnDefs(name) {
     var small = narrow && narrow.matches;
     var titles = (section(name) || {}).titles || {};
@@ -1056,8 +1097,8 @@ export function createDilliGrid(doc, o) {
       // A section may retitle a column (Brief Waiting: Done reports Status).
       var text = m ? (titles[c.key] || m.title) : def.label + (def.archived ? ' (archived)' : '');
       var bound = bindingOf(c.key);
-      // Host columns may omit minWidth; without one Tabulator computes NaN widths.
-      var base = { title: esc(text), field: c.key, visible: !c.hidden, width: SHEET && small && c.key === TREE ? Math.min(c.width || (m ? m.width : 150), 116) : c.width || (m ? m.width : 150), minWidth: SHEET && small && c.key === TREE ? 80 : m && m.minWidth || 80,
+      var size = widthSpec(c, small);
+      var base = { title: esc(text), field: c.key, visible: !c.hidden, width: size.width, minWidth: size.min,
         frozen: SHEET ? (small ? c.key === TREE : c.key === TREE || !!c.pin) : !small && !!c.pin, headerSort: UNSORTABLE.indexOf(c.key) < 0, sorter: sorter(c.key),
         headerTooltip: def && def.description ? def.description : bound ? text + ' — ' + bindingLine(bound) : text,
         resizable: true, cssClass: 'dg-col-' + c.key.replace(/[^a-z0-9-]/gi, '-') + (m && NUMERIC.indexOf(m.type) >= 0 ? ' dg-num' : '') };
@@ -1131,7 +1172,7 @@ export function createDilliGrid(doc, o) {
     });
     ['cellEdited', 'cellEditCancelled'].forEach(function (ev) { table.on(ev, function () { if (currentTable() && deferred) win.setTimeout(function () { if (currentTable()) flush(); }, 0); }); });
     table.on('columnMoved', function () { if (currentTable()) readColumns(table); });
-    table.on('columnResized', function () { if (currentTable()) readColumns(table); });
+    table.on('columnResized', function (column) { if (currentTable()) readColumns(table, column); });
     table.on('dataSorted', function (sorters) {
       if (!currentTable() || table._dgApplying) return;
       layout.sort = sorters.slice(0, SHEET ? 3 : 1).map(function (s) { return { key: s.field.indexOf('_b_') === 0 ? s.field.slice(3) : s.field, dir: s.dir }; }); markDirty();
@@ -1151,13 +1192,19 @@ export function createDilliGrid(doc, o) {
       win.setTimeout(function () { if (currentTable() && !deferred) restoreFocus(); }, 0);
     });
     table._dgName = name;
-    table._dgShape = JSON.stringify([layout.columns, catalog.revision, !!(narrow && narrow.matches), readOnly]);
+    table._dgShape = columnShape();
     table._dgBuilt = false;
-    table._dgReady = new Promise(function (resolve) { table.on('tableBuilt', function () { table._dgBuilt = true; resolve(); }); });
+    table._dgReady = new Promise(function (resolve) { table.on('tableBuilt', function () {
+      table._dgBuilt = true;
+      if (currentTable()) connectScroller(table);
+      resolve();
+    }); });
     if (!legacy && win.ResizeObserver) {
       var visibilityLife = lifetime;
       table._dgVisibilityObserver = new win.ResizeObserver(function () {
-        if (visibilityLife !== lifetime || !ready || tables[name] !== table || table._dgEnded || !table._dgBuilt || !table._dgNeedsVisibleRedraw) return;
+        if (visibilityLife !== lifetime || !ready || tables[name] !== table || table._dgEnded || !table._dgBuilt) return;
+        sizeTable(table); queueScrollUpdate();
+        if (!table._dgNeedsVisibleRedraw) return;
         var box = table.element && table.element.getBoundingClientRect();
         if (!table.element.isConnected || !box || !box.width || !box.height || table._dgVisibilityFrame) return;
         table._dgVisibilityFrame = win.requestAnimationFrame(function () {
@@ -1241,18 +1288,123 @@ export function createDilliGrid(doc, o) {
       if (again && again.isConnected !== false) again.focus();
     }, 0);
   }
-  function readColumns(table) {
+  function columnKey(column) {
+    var field = column.getField();
+    return field && field.indexOf('_b_') === 0 ? field.slice(3) : field;
+  }
+  function readColumns(table, resized) {
     if (table._dgApplying) return;
-    var order = table.getColumns().map(function (c) { return { key: c.getField().indexOf('_b_') === 0 ? c.getField().slice(3) : c.getField(), width: Math.round(c.getWidth()) }; });
-    var byKey = {}; layout.columns.forEach(function (c) { byKey[c.key] = c; });
-    layout.columns = order.filter(function (c) { return byKey[c.key]; }).map(function (c) {
-      var prev = byKey[c.key], next = Object.assign({}, prev);
-      if (Math.abs((prev.width || 0) - c.width) > 1) next.width = Math.max(40, Math.min(1200, c.width));
-      return clean(next);
+    if (resized) {
+      var key = columnKey(resized);
+      if (!layout.columns.some(function (c) { return c.key === key; })) return;
+      var width = Math.max(40, Math.min(1200, Math.round(resized.getWidth())));
+      resizedWidths.add(key);
+      layout.columns = layout.columns.map(function (c) {
+        return c.key === key ? clean(Object.assign({}, c, { width: width })) : c;
+      });
+    } else {
+      var byKey = new Map(layout.columns.map(function (c) { return [c.key, c]; }));
+      var order = table.getColumns().map(columnKey).filter(function (key) { return byKey.has(key); });
+      layout.columns = order.map(function (key) { var c = byKey.get(key); byKey.delete(key); return c; }).concat(Array.from(byKey.values()));
+    }
+    // The originating table already has this change. Rebuild siblings, including changes from the last one.
+    table._dgShape = columnShape();
+    markDirty(); rebuild();
+  }
+  function columnShape() { return JSON.stringify([layout.columns, catalog.revision, !!(narrow && narrow.matches), readOnly]); }
+
+  function connectScroller(table) {
+    var holder = table.element.querySelector('.tabulator-tableholder');
+    if (!holder || !holder.getBoundingClientRect) return;
+    var onScroll = function () {
+      if (SECTIONS.length > 1 && !table._dgApplying) {
+        if (holder === scrollLeader) sharedScrollLeft = holder.scrollLeft;
+        else if (holder.contains(doc.activeElement) && holder.scrollLeft !== table._dgSyncedLeft) moveSharedScroll(holder.scrollLeft);
+      }
+      queueScrollUpdate();
+    };
+    var onWheel = function (e) {
+      if (holder === scrollLeader || (!e.shiftKey && Math.abs(e.deltaX) <= Math.abs(e.deltaY))) return;
+      var delta = (e.deltaX || e.deltaY) * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? holder.clientWidth : 1);
+      if (moveSharedScroll(sharedScrollLeft + delta)) e.preventDefault();
+    };
+    var touch = null;
+    var onTouchStart = function (e) {
+      var point = e.touches.length === 1 && e.touches[0];
+      touch = point && { x: point.clientX, y: point.clientY, left: holder.scrollLeft, active: false };
+    };
+    var onTouchMove = function (e) {
+      if (!touch || e.touches.length !== 1 || !holder.classList.contains('dg-scroll-follower')) return;
+      var point = e.touches[0], x = touch.x - point.clientX, y = touch.y - point.clientY;
+      if (!touch.active && Math.abs(y) > Math.abs(x) && Math.abs(y) > 8) { touch = null; return; }
+      if (!touch.active && Math.abs(x) <= 8) return;
+      touch.active = true;
+      if (moveSharedScroll(touch.left + x) && e.cancelable) e.preventDefault();
+    };
+    holder.addEventListener('scroll', onScroll, { passive: true });
+    holder.addEventListener('wheel', onWheel, { passive: false });
+    holder.addEventListener('touchstart', onTouchStart, { passive: true });
+    holder.addEventListener('touchmove', onTouchMove, { passive: false });
+    table._dgEndScroller = function () {
+      holder.removeEventListener('scroll', onScroll);
+      holder.removeEventListener('wheel', onWheel);
+      holder.removeEventListener('touchstart', onTouchStart);
+      holder.removeEventListener('touchmove', onTouchMove);
+    };
+    table._dgScroller = holder;
+    queueScrollUpdate();
+  }
+  function moveSharedScroll(left) {
+    if (!scrollLeader || SECTIONS.length < 2) return false;
+    var before = scrollLeader.scrollLeft;
+    scrollLeader.scrollLeft = left;
+    sharedScrollLeft = scrollLeader.scrollLeft;
+    queueScrollUpdate();
+    return sharedScrollLeft !== before;
+  }
+  function queueScrollUpdate() {
+    if (scrollFrame !== null || !win.requestAnimationFrame) return;
+    scrollFrame = win.requestAnimationFrame(function () {
+      scrollFrame = null;
+      if (!ready) return;
+      var visible = SECTIONS.map(function (s) { return tables[s.name]; }).filter(function (table) {
+        var holder = table && table._dgScroller;
+        return holder && holder.clientWidth && holder.getClientRects().length;
+      });
+      var nextLeader = visible.length ? visible[visible.length - 1]._dgScroller : null;
+      if (nextLeader && nextLeader === scrollLeader) sharedScrollLeft = nextLeader.scrollLeft;
+      scrollLeader = nextLeader;
+      visible.forEach(function (table) {
+        var holder = table._dgScroller;
+        holder.classList.toggle('dg-scroll-follower', holder !== scrollLeader);
+        if (SECTIONS.length > 1) {
+          var position = Math.min(sharedScrollLeft, Math.max(0, holder.scrollWidth - holder.clientWidth));
+          table._dgSyncedLeft = position;
+          if (holder.scrollLeft !== position) holder.scrollLeft = position;
+        }
+        showWholeChips(holder);
+      });
     });
-    // Other tables follow a change made in an earlier one (Brief: Current -> Waiting).
-    var first = tables[SECTIONS[0].name], last = tables[SECTIONS[SECTIONS.length - 1].name];
-    markDirty(); if (SECTIONS.length > 1 && first && last && table !== last) rebuild();
+  }
+  function showWholeChips(holder) {
+    var chips = holder.querySelectorAll('.dg-chip,.lane');
+    if (!chips.length) return;
+    var bounds = holder.getBoundingClientRect(), start = bounds.left, end = start + holder.clientWidth;
+    var overflow = holder.scrollWidth > holder.clientWidth;
+    if (overflow) {
+      var row = holder.querySelector('.tabulator-row:not(.tabulator-group)');
+      if (row) {
+        Array.prototype.forEach.call(row.querySelectorAll('.tabulator-frozen-left'), function (c) { start = Math.max(start, c.getBoundingClientRect().right); });
+        Array.prototype.forEach.call(row.querySelectorAll('.tabulator-frozen-right'), function (c) { end = Math.min(end, c.getBoundingClientRect().left); });
+      }
+    }
+    Array.prototype.forEach.call(chips, function (chip) {
+      var cell = chip.closest('.tabulator-cell');
+      var box = chip.getBoundingClientRect();
+      var covered = overflow && cell && !cell.classList.contains('tabulator-frozen') &&
+        ((box.left < start && box.right > start) || (box.left < end && box.right > end));
+      chip.classList.toggle('dg-covered-chip', !!covered);
+    });
   }
 
   function apply(table, list) {
@@ -1269,7 +1421,7 @@ export function createDilliGrid(doc, o) {
       if (!live()) return false;
       table._dgApplying = true;
       // Columns are rebuilt only when their inputs change, not on every refresh.
-      var shape = JSON.stringify([layout.columns, catalog.revision, !!(narrow && narrow.matches), readOnly]);
+      var shape = columnShape();
       if (table._dgShape !== shape) { table.setColumns(columnDefs(table._dgName)); table._dgShape = shape; }
       markHeaders(table);
       var g = layout.group;
@@ -1294,6 +1446,7 @@ export function createDilliGrid(doc, o) {
       if (!live()) return;
       var now = table.element.querySelector('.tabulator-tableholder');
       if (kept && now && now.isConnected && tables[table._dgName] === table) { now.scrollTop = kept.top; now.scrollLeft = kept.left; }
+      sizeTable(table); queueScrollUpdate();
     });
   }
   function paintCell() { if (!ready) return; rebuild(); }
@@ -1371,6 +1524,8 @@ export function createDilliGrid(doc, o) {
     if (bar._dgShape === shape && bar.childNodes.length) return;
     bar._dgShape = shape;
     var active = doc.activeElement, focusKey = active && bar.contains(active) ? active.getAttribute('aria-label') || active.textContent : null;
+    var opened = bar.querySelector('details.dg-menu[open] .dg-menu-panel');
+    var menuScroll = opened ? opened.scrollTop : 0;
     var selection = SHEET && active && typeof active.selectionStart === 'number' ? { start: active.selectionStart, end: active.selectionEnd } : null;
     bar.replaceChildren();
     if (legacy) bar.append(resumeNote);
@@ -1424,90 +1579,132 @@ export function createDilliGrid(doc, o) {
     var c = counts[SECTIONS[0].name]; if (layout.filters.length || SHEET && ((layout.headerFilters || []).length || layout.search)) { var n = el('span', 'Showing ' + c.shown + ' of ' + c.total + ' ' + ROW_NOUN + (dataState.kind === 'partial' ? ' loaded' : ''), 'tracker-muted'); n.setAttribute('data-grid-count', ''); bar.append(n);
       var all = el('button', 'Show all', 'tracker-clear'); all.type = 'button'; all.addEventListener('click', function () { layout.filters = []; if (SHEET) { layout.headerFilters = []; layout.search = ''; } markDirty(); rebuild(); }); bar.append(all); }
     bar.append(fieldsMenu()); if (!PRESENT) bar.append(viewMenu()); if (reset) bar.append(reset);
+    updateMenus(menuScroll);
     if (focusKey) { var again = Array.prototype.find.call(bar.querySelectorAll('button,input,select,summary,textarea'), function (x) { return (x.getAttribute('aria-label') || x.textContent) === focusKey; }); if (again) { again.focus(); if (selection && again.setSelectionRange) again.setSelectionRange(selection.start, selection.end); } }
   }
-  // An open menu stays inside the window (for example at 200% zoom). An anchored menu whose button
-  // sits right of centre shifts left; its height ends 12px above the bottom edge, less any host
-  // bottom bar the host declares as --dg-menu-bottom-inset. When too little room is left below the
-  // button, the button scrolls up first. Narrow screens keep the fixed sheet, with the same inset.
-  // Brief keeps its own menu layout.
+  var menuSheet = null, menuRule = null;
   function fitMenu(panel) {
-    panel.style.left = ''; panel.style.maxHeight = '';
-    if (legacy) return;
-    var style = win.getComputedStyle(panel), view = doc.documentElement;
-    var bottom = view.clientHeight - 12 - (parseFloat(style.getPropertyValue('--dg-menu-bottom-inset')) || 0);
-    if (style.position === 'fixed') { panel.style.maxHeight = Math.max(120, bottom - 12) + 'px'; return; }
-    if (style.position !== 'absolute') return;
-    var over = panel.getBoundingClientRect().right - (view.clientWidth - 12);
-    if (over > 0) panel.style.left = -over + 'px';
-    var fit = function () { var h = Math.max(120, bottom - panel.getBoundingClientRect().top) + 'px'; if (panel.style.maxHeight === h) return false; panel.style.maxHeight = h; return true; };
-    fit();
-    if (bottom - panel.getBoundingClientRect().top < 200) panel.parentNode.scrollIntoView({ block: 'start' });
-    // A shorter menu can shorten the page and pull the scroll back; measure again until it settles.
-    for (var i = 0; i < 3 && fit(); i++);
+    if (!win.CSSStyleSheet || !doc.adoptedStyleSheets || !panel.isConnected) return;
+    if (!menuSheet) {
+      try {
+        menuSheet = new win.CSSStyleSheet();
+        menuSheet.insertRule('.dg-toolbar details[open] > .dg-menu-panel {}');
+        menuRule = menuSheet.cssRules[0];
+      } catch (error) { menuSheet = null; return; }
+    }
+    if (doc.adoptedStyleSheets.indexOf(menuSheet) < 0) doc.adoptedStyleSheets = doc.adoptedStyleSheets.concat(menuSheet);
+    var anchor = panel.parentNode.querySelector('summary').getBoundingClientRect(), view = doc.documentElement;
+    var style = win.getComputedStyle(panel), inset = parseFloat(style.getPropertyValue('--dg-menu-bottom-inset'));
+    var footer = doc.querySelector('.status-bar:not([hidden])');
+    var bottom = view.clientHeight - 8 - (Number.isFinite(inset) ? inset : footer ? Math.max(0, view.clientHeight - footer.getBoundingClientRect().top) : 0);
+    var below = Math.max(0, bottom - anchor.bottom - 4), above = Math.max(0, anchor.top - 12);
+    var desired = Math.min(panel.scrollHeight + 2, 520, bottom - 8);
+    var flip = below < desired && above > below;
+    var height = Math.max(0, Math.min(desired, flip ? above : below));
+    var width = Math.min(panel.offsetWidth, view.clientWidth - 16);
+    var left = Math.max(8, Math.min(anchor.left, view.clientWidth - width - 8));
+    var top = flip ? Math.min(bottom - height, anchor.top - height - 4) : Math.min(bottom - height, anchor.bottom + 4);
+    if (narrow && narrow.matches) { left = 8; top = 8; height = Math.max(0, bottom - top); }
+    menuRule.style.setProperty('--dg-menu-left', Math.round(left) + 'px');
+    menuRule.style.setProperty('--dg-menu-top', Math.max(8, Math.round(top)) + 'px');
+    menuRule.style.setProperty('--dg-menu-height', Math.floor(height) + 'px');
+  }
+  function updateMenus(scroll) {
+    if (scroll && scroll.type === 'scroll' && own.toolbar.contains(scroll.target)) return;
+    Array.prototype.forEach.call(own.toolbar.querySelectorAll('details.dg-menu'), function (d) {
+      var panel = d.querySelector('.dg-menu-panel');
+      if (!panel || !panel.isConnected) return;
+      if (d.open) {
+        if (panel.showPopover && !panel.matches(':popover-open')) panel.showPopover();
+        fitMenu(panel);
+        if (typeof scroll === 'number') panel.scrollTop = scroll;
+      } else if (panel.hidePopover && panel.matches(':popover-open')) panel.hidePopover();
+    });
   }
   function menu(label, attr) {
     var d = el('details', null, 'tracker-columns dg-menu'); d.setAttribute(attr, '');
     var s = el('summary', label); d.append(s);
-    var panel = el('div', null, 'tracker-columns-menu dg-menu-panel'); d.append(panel);
+    var panel = el('div', null, 'tracker-columns-menu dg-menu-panel');
+    if (panel.showPopover) panel.setAttribute('popover', 'manual');
+    d.append(panel);
     o.menuOpen = o.menuOpen || {};
     if (o.menuOpen[attr]) d.open = true;
-    // Read intent on the summary click itself; a later toggle event could belong to a replaced menu.
+    // Read intent on the summary click itself; a later toggle can belong to a replaced menu.
     s.addEventListener('click', function () {
       var opening = !d.open;
-      // One menu at a time: opening one closes the other.
       Object.keys(o.menuOpen).forEach(function (k) { o.menuOpen[k] = false; });
       Array.prototype.forEach.call(own.toolbar.querySelectorAll('details.dg-menu[open]'), function (x) { if (x !== d) x.open = false; });
       o.menuOpen[attr] = opening;
     });
-    d.addEventListener('toggle', function () { if (d.open) fitMenu(panel); });
+    d.addEventListener('toggle', updateMenus);
     return { root: d, panel: panel };
   }
   function fieldsMenu() {
     var menuBox = menu('Columns', 'data-grid-columns');
     var list = ordered().filter(function (c) { return readable(c.key); });
+    var dragKey = null, management = el('div', null, 'dg-field-management');
+    menuBox.panel.classList.add('dg-columns-panel');
     list.forEach(function (c, i) {
       var m = meta(c.key), def = definition(c.key);
       var name = m ? m.title : def.label;
       var row = el('div', null, 'dg-col-row'); row.setAttribute('data-grid-col', c.key);
+      var grip = el('button', null, 'dg-col-grip'); grip.type = 'button'; grip.draggable = true;
+      grip.setAttribute('aria-label', 'Move ' + name);
+      grip.title = 'Drag to move. Use the arrow keys to reorder.';
+      grip.addEventListener('keydown', function (e) {
+        var by = e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : 0;
+        if (by && list[i + by]) { e.preventDefault(); moveColumn(c.key, list[i + by].key); }
+      });
+      grip.addEventListener('dragstart', function (e) { dragKey = c.key; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', c.key); });
+      grip.addEventListener('dragend', function () {
+        dragKey = null;
+        Array.prototype.forEach.call(menuBox.panel.querySelectorAll('.dg-col-drop'), function (item) { item.classList.remove('dg-col-drop'); });
+      });
+      row.addEventListener('dragover', function (e) {
+        if (!dragKey || dragKey === c.key) return;
+        e.preventDefault(); e.dataTransfer.dropEffect = 'move'; row.classList.add('dg-col-drop');
+      });
+      row.addEventListener('dragleave', function (e) { if (!row.contains(e.relatedTarget)) row.classList.remove('dg-col-drop'); });
+      row.addEventListener('drop', function (e) {
+        if (!dragKey || dragKey === c.key) return;
+        e.preventDefault(); moveColumn(dragKey, c.key);
+      });
       var show = el('input'); show.type = 'checkbox'; show.checked = !c.hidden; show.disabled = REQUIRED.indexOf(c.key) >= 0;
       show.setAttribute('aria-label', 'Show ' + name);
       show.addEventListener('change', function () { setCol(c.key, { hidden: !show.checked }); });
       var label = el('span', name, 'dg-col-name');
-      var left = el('button', '◀', 'dg-mini'); left.type = 'button'; left.setAttribute('aria-label', 'Move ' + name + ' left'); left.disabled = i === 0;
-      var right = el('button', '▶', 'dg-mini'); right.type = 'button'; right.setAttribute('aria-label', 'Move ' + name + ' right'); right.disabled = i === list.length - 1;
-      left.addEventListener('click', function () { shift(c.key, -1); }); right.addEventListener('click', function () { shift(c.key, 1); });
-      var pin = el('select'); pin.setAttribute('aria-label', 'Pin ' + name);
-      pin.append(optionEl('', 'Not pinned', c.pin || ''), optionEl('left', 'Pin left', c.pin || ''), optionEl('right', 'Pin right', c.pin || ''));
-      pin.addEventListener('change', function () { setCol(c.key, { pin: pin.value || undefined }); });
-      var width = el('input'); width.type = 'number'; width.min = '40'; width.max = '1200'; width.step = '10'; width.value = String(c.width || (m ? m.width : 150));
-      width.setAttribute('aria-label', name + ' width in pixels');
-      width.addEventListener('change', function () { var w = Math.round(Number(width.value)); if (w >= 40 && w <= 1200) setCol(c.key, { width: w }); });
-      row.append(show, label, left, right, pin, width);
+      var bound = bindingOf(c.key);
+      label.title = bound ? bound.summary + (bound.detail ? '\n' + bound.detail : '') : name;
+      var pin = el('button', null, 'dg-col-pin'); pin.type = 'button';
+      var nextPin = !c.pin ? 'left' : c.pin === 'left' ? 'right' : '';
+      var pinLabel = c.pin ? 'Pinned ' + c.pin : 'Not pinned';
+      pin.setAttribute('aria-label', 'Pin ' + name);
+      pin.setAttribute('aria-pressed', String(!!c.pin));
+      pin.setAttribute('data-pin', c.pin || '');
+      pin.setAttribute('aria-description', pinLabel + '. ' + (nextPin ? 'Activate to pin ' + nextPin : 'Activate to unpin'));
+      pin.title = pinLabel + ' · ' + (nextPin ? 'Pin ' + nextPin : 'Unpin');
+      pin.addEventListener('click', function () { setCol(c.key, { pin: nextPin }); });
+      row.append(grip, show, label, pin);
       if (def && !def.system) {
         var rename = el('button', 'Rename', 'dg-mini'); rename.type = 'button';
         rename.addEventListener('click', function () {
           var input = el('input'); input.value = def.label; input.maxLength = 100; input.setAttribute('aria-label', 'New name for ' + def.label);
           var ok = el('button', 'Save', 'dg-mini'); ok.type = 'button';
           ok.addEventListener('click', function () { command('definition.update', catalog.revision, { id: def.id, patch: { label: input.value } }).then(rebuild); });
-          row.append(input, ok); input.focus();
+          actions.append(input, ok); input.focus();
         });
         var archive = el('button', def.archived ? 'Restore' : 'Archive', 'dg-mini'); archive.type = 'button';
         archive.title = 'Archiving keeps every saved value and its history';
         archive.addEventListener('click', function () { command('definition.archive', catalog.revision, { id: def.id, archived: !def.archived }).then(rebuild); });
-        row.append(rename, archive);
+        var actions = el('div'); actions.append(el('span', name), rename, archive); management.append(actions);
       }
-      // What this column maps to; the detail expands on hover/long-press.
-      var bound = bindingOf(c.key);
-      if (bound) { var line = el('span', bindingLine(bound), 'dg-binding'); line.setAttribute('data-grid-binding', bound.mode); if (bound.detail) line.title = bound.detail; row.append(line); }
-      // A host column that cannot say what it maps to is shown as unverified, never as a normal column.
-      else if (!legacy) { var gap = el('span', 'Binding not described \u00b7 this column is not verified', 'dg-binding dg-binding-missing'); gap.setAttribute('data-grid-binding', 'missing'); row.append(gap); }
       menuBox.panel.append(row);
     });
-    menuBox.panel.append(showExistingForm()); if (!PRESENT) menuBox.panel.append(addFieldForm());
+    if (management.childNodes.length) menuBox.panel.append(management);
+    if (!PRESENT) { menuBox.panel.append(showExistingForm(), addFieldForm()); }
     var reset = el('button', 'Restore standard layout', 'tracker-clear'); reset.type = 'button';
     reset.title = 'Layout only; no saved values change';
-    reset.addEventListener('click', function () { layout = defaultLayout(); markDirty(); rebuild(); });
+    reset.addEventListener('click', resetLocal);
     menuBox.panel.append(reset);
     return menuBox.root;
   }
@@ -1515,13 +1712,14 @@ export function createDilliGrid(doc, o) {
     layout.columns = layout.columns.map(function (c) { return c.key === key ? clean(Object.assign({}, c, change)) : c; });
     markDirty(); rebuild();
   }
-  function shift(key, by) {
-    var list = ordered(), i = list.findIndex(function (c) { return c.key === key; }), j = i + by;
-    if (j < 0 || j >= list.length) return;
-    var moved = list[i]; list[i] = list[j]; list[j] = moved;
-    // Moving across a pinned edge adopts the neighbour's pin so pins stay contiguous.
-    if ((list[i].pin || '') !== (moved.pin || '')) list[j] = clean(Object.assign({}, moved, { pin: list[i].pin }));
+  function moveColumn(key, target) {
+    var list = ordered(), i = list.findIndex(function (c) { return c.key === key; }), j = list.findIndex(function (c) { return c.key === target; });
+    if (i < 0 || j < 0 || i === j) return;
+    var pin = list[j].pin, moved = list.splice(i, 1)[0];
+    list.splice(j, 0, clean(Object.assign({}, moved, { pin: pin })));
     layout.columns = list; markDirty(); rebuild();
+    var back = Array.prototype.find.call(own.toolbar.querySelectorAll('.dg-col-row'), function (item) { return item.getAttribute('data-grid-col') === key; });
+    if (back) back.querySelector('.dg-col-grip').focus();
   }
   // Add column, choice 1: show a hidden field from this table's allowlisted
   // registry. This changes the view only; no property or SQL field is created.
@@ -1764,6 +1962,7 @@ export function createDilliGrid(doc, o) {
       if (!PRESENT) win.addEventListener('focus', reload);
       if (!legacy) { resizeLeaving = false; viewWidth = doc.documentElement.clientWidth; win.addEventListener('resize', onResize); win.addEventListener('pagehide', onPageLeaving); win.addEventListener('pageshow', onPageShown); doc.addEventListener('focusout', onFocusOutForResize, true); }
       doc.addEventListener('pointerdown', closeMenus, true); doc.addEventListener('keydown', escapeMenus);
+      doc.addEventListener('scroll', updateMenus, true);
       doc.addEventListener('focusin', onFocusIn, true); doc.addEventListener('pointerdown', onPointerDown, true);
       if (narrow && narrow.addEventListener) narrow.addEventListener('change', onNarrow);
       return SHEET && SECTIONS.some(function (s) { return entries[s.name] && entries[s.name].length; }) ? rebuild().then(function () { return true; }) : true;
@@ -1826,7 +2025,7 @@ export function createDilliGrid(doc, o) {
     Object.keys(tables).forEach(function (k) {
       var t = tables[k];
       if (!t || t._dgEnded || !t._dgBuilt || !t.element || t.element.isConnected === false || (t.columnManager && !t.columnManager.element)) return;
-      try { t.redraw(); }
+      try { t.redraw(); sizeTable(t); queueScrollUpdate(); }
       catch (error) {
         // A resize can overlap Tabulator's delayed build or internal teardown. Never hide a live
         // render/apply error or an unrelated redraw failure.
@@ -1838,6 +2037,7 @@ export function createDilliGrid(doc, o) {
   }
   function onResize() {
     if (!ready || resizeLeaving) return;
+    updateMenus();
     var w = doc.documentElement.clientWidth;
     if (w === viewWidth) return;
     viewWidth = w;
@@ -1863,27 +2063,34 @@ export function createDilliGrid(doc, o) {
   // Enter still reach Tabulator (cell-editor navigation).
   function keepTextKeys(e) { if ((TEXT_KEYS.indexOf(e.key) >= 0 || (e.key && e.key.length === 1)) && textEntryIn(e.target, e.currentTarget)) e.stopPropagation(); }
   function onFocusOutForResize() {
-    if (resizeLeaving || (!resizePending && !narrowPending)) return;
+    if (resizeLeaving || (!resizePending && !narrowPending && !sizingPending)) return;
     var life = lifetime;
     if (resizeTimer) win.clearTimeout(resizeTimer);
     resizeTimer = win.setTimeout(function () {
       resizeTimer = null;
       if (life !== lifetime || !ready || resizeLeaving || typingInGrid()) return;
-      if (narrowPending) { narrowPending = false; resizePending = false; rebuild(); } else if (resizePending) redrawForWidth();
+      if (narrowPending) { narrowPending = false; resizePending = false; sizingPending = false; rebuild(); }
+      else if (resizePending || sizingPending) { sizingPending = false; redrawForWidth(); }
     }, 0);
   }
   function destroy() {
     lifetime++;
     ready = false; resizeLeaving = true;
-    if (resumeTimer) win.clearTimeout(resumeTimer); resumeTimer = null; resumePending = false; resumeInFlight = false; resumePromise = null; viewTransition = false; ownerScope = null;
+    viewTransition = false; resumeBlocked = false; ownerScope = null;
     if (resizeTimer) win.clearTimeout(resizeTimer); resizeTimer = null;
     win.removeEventListener('resize', onResize); win.removeEventListener('pagehide', onPageLeaving); win.removeEventListener('pageshow', onPageShown); doc.removeEventListener('focusout', onFocusOutForResize, true); resizePending = false; narrowPending = false;
     if (narrow && narrow.removeEventListener) narrow.removeEventListener('change', onNarrow);
     doc.removeEventListener('pointerdown', closeMenus, true); doc.removeEventListener('keydown', escapeMenus);
+    doc.removeEventListener('scroll', updateMenus, true);
+    if (menuSheet) {
+      doc.adoptedStyleSheets = doc.adoptedStyleSheets.filter(function (sheet) { return sheet !== menuSheet; });
+      menuSheet = null; menuRule = null;
+    }
     doc.removeEventListener('focusin', onFocusIn, true); doc.removeEventListener('pointerdown', onPointerDown, true); lastFocus = null;
     Object.keys(tables).forEach(function (k) {
       var t = tables[k]; if (!t) return;
       t._dgEnded = true;
+      if (t._dgEndScroller) t._dgEndScroller();
       if (t._dgVisibilityObserver) { t._dgVisibilityObserver.disconnect(); t._dgVisibilityObserver = null; }
       if (t._dgVisibilityFrame) { win.cancelAnimationFrame(t._dgVisibilityFrame); t._dgVisibilityFrame = null; }
       if (t._dgKeyHolder) { t._dgKeyHolder.removeEventListener('keydown', keepTextKeys); t._dgKeyHolder = null; }
@@ -1895,6 +2102,8 @@ export function createDilliGrid(doc, o) {
       if (host._dgHeaderKeys) { host.removeEventListener('keydown', headerKey); host._dgHeaderKeys = false; }
     });
     Object.keys(tables).forEach(function (k) { try { tables[k] && tables[k].destroy(); } catch (e) {} });
+    if (scrollFrame !== null) win.cancelAnimationFrame(scrollFrame);
+    scrollFrame = null; scrollLeader = null; sharedScrollLeft = 0; sizingPending = false;
     tables = {}; deferred = null; lastPaste = null; pendingPaste = null;
     markPage(false);
     win.removeEventListener('focus', reload);
@@ -1943,7 +2152,7 @@ export function createDilliGrid(doc, o) {
     if (!ready) return Promise.resolve(false);
     return rebuild().then(function (result) { return life === lifetime && ready && result !== false; });
   }
-  return { mount: mount, render: render, destroy: destroy, flush: flushResume, hasUnconfirmedView: function () { return resumePending || resumeInFlight || resumeBlocked || viewTransition; }, active: function () { return ready; }, failed: function () { return failed; },
+  return { mount: mount, render: render, destroy: destroy, getLayout: getLayout, flush: flushResume, hasUnconfirmedView: function () { return resumeBlocked || viewTransition; }, active: function () { return ready; }, failed: function () { return failed; },
     diagnostics: function () { return { version: VERSION, table: TABLE, mode: PRESENT ? 'presentation' : 'metadata', dataState: dataState.kind, stage: status.stage, code: status.code, requestId: status.requestId, resizeInternalHolds: resizeInternalHolds,
       schema: PRESENT ? null : catalog && catalog.schemaVersion, catalogRevision: catalog && catalog.revision, viewsRevision: views && views.revision, pending: busy() }; } };
 }
