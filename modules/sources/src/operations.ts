@@ -7,6 +7,7 @@ import { goneMarkWrite, messageById } from './sources.ts';
 import type { Entry, EntryResult } from './mail-check.ts';
 import { mailChangeOperations, mailChangeWork } from './mail-change.ts';
 import { mailReadOperations, mailReadWork } from './mail-read.ts';
+import { lineOperations, lineWork } from './lines.ts';
 
 // The operations sources offers in this slice, as the operations list shows them.
 export const sourcesOperations: readonly Operation[] = [
@@ -54,6 +55,7 @@ export const sourcesOperations: readonly Operation[] = [
   },
   ...mailReadOperations,
   ...mailChangeOperations,
+  ...lineOperations,
 ];
 
 // What each entry's result means, in words that name what was found.
@@ -135,5 +137,6 @@ export function sourcesWork(store: Store, connections: Connections): Readonly<Re
 
     ...mailReadWork(store, connections),
     ...mailChangeWork(connections),
+    ...lineWork(store),
   };
 }

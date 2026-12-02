@@ -101,6 +101,8 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'sorting.sort_start',
     'sorting.sort_status',
     'sorting.sort_stop',
+    'sources.line_list',
+    'sources.line_set',
     'sources.mail_change',
     'sources.mail_changes',
     'sources.mail_check',
@@ -174,6 +176,8 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // Each entry of its answer has its own result: see the sources contract.
     // No request ID: each account's check lands by itself, so no answer is kept.
     mail_check: ['you', false, 'checked unknown_account'],
+    line_list: ['read', false, 'listed'],
+    line_set: ['you', true, 'changed unknown_line'],
     // A read that may mark a message gone: no request ID and no kept answer.
     source_open: ['read', false, 'gone not_reachable open_this reference_level unknown_message'],
     // The Mail tab's reads: no request ID, no kept answer, no line. The two
@@ -554,7 +558,6 @@ test("a device's landing that clashes on its standing lands nothing of the work,
 
 test('a kept answer is given again to a device only out of a landing that checks its standing, on the first pass and on the second; when the check clashes the device is read again and answered as a new call, never with the kept answer', async () => {
   const at = new Date('2026-01-02T03:04:05.006Z');
-  const line = (result: string): Write => activityWrite({ at: at.toISOString(), who: 'device:9c41', operation: 'probe_add', on: null, result });
   const KEPT = { result: 'added', description: 'The kept answer of an earlier call.', value: PROTECTED };
   // A store that already holds a kept answer for every request ID asked of
   // it, under whatever fingerprint the door then looks for, and in which the
@@ -592,18 +595,19 @@ test('a kept answer is given again to a device only out of a landing that checks
 
   // Removed or paired again, switched off, its door closed: a new call's
   // answer each time, with nothing of the kept answer in it.
-  const cases: [string, Caller, unknown, Write[][]][] = [
-    ['removed', { kind: 'nobody' }, { answer: { result: 'not_signed_in', description: `${ANY_OPERATION_RESULTS.not_signed_in} \`probe_add\` needs a sign-in.` } }, []],
-    ['switched off', { ...device, on: false }, { answer: { result: 'switched_off', description: "The caller's sign-in is switched off. This capture device is switched off." } }, [[line('switched_off')]]],
-    ['its door closed', { ...device, doors: { ...doors, texts: false } }, { answer: { result: 'door_off', description: DOOR_OFF_WORDS } }, [[line('door_off')]]],
+  const cases: [string, Caller, unknown][] = [
+    ['removed', { kind: 'nobody' }, { answer: { result: 'not_signed_in', description: `${ANY_OPERATION_RESULTS.not_signed_in} \`probe_add\` needs a sign-in.` } }],
+    ['switched off', { ...device, on: false }, { answer: { result: 'switched_off', description: "The caller's sign-in is switched off. This capture device is switched off." } }],
+    ['its door closed', { ...device, doors: { ...doors, texts: false } }, { answer: { result: 'door_off', description: DOOR_OFF_WORDS } }],
   ];
-  for (const [name, now, expected, recorded] of cases) {
+  const seen: Write = { sql: 'UPDATE device seen', values: [] };
+  for (const [name, now, expected] of cases) {
     const store = holding(() => true);
-    const answered = await open(store).run(device, 'probe_add', request, [], standingAs(now));
+    const answered = await open(store).run(device, 'probe_add', request, [seen], standingAs(now));
     assert.deepEqual(answered, expected, name);
     assert.equal(JSON.stringify(answered).includes(PROTECTED), false, name);
-    // The one landing before the refusal was the check, which clashed.
-    assert.deepEqual(store.landed.slice(1), recorded, name);
+    // The pending note was in the clashing batch. No fallback batch writes it.
+    assert.deepEqual(store.landed, [[{ sql: CHECK, values: ['texts'] }, seen]], name);
   }
   // On the second pass: the first pass found no kept answer and ran the
   // work, its landing clashed because another call with the same request ID
@@ -623,6 +627,87 @@ test('a kept answer is given again to a device only out of a landing that checks
   const answered = await open(late).run(device, 'probe_add', request, [], leaving);
   assert.equal(answered.answer.result, 'not_signed_in');
   assert.equal(JSON.stringify(answered).includes(PROTECTED), false);
+
+  // The competing request can leave a kept reply and standing can go away
+  // before the waiting call is allowed to make its second pass.
+  const overtaken = holding(() => true, 1);
+  const closed = { ...device, doors: { ...doors, texts: false } };
+  assert.equal((await open(overtaken).run(device, 'probe_add', request, [seen], standingAs(closed))).answer.result, 'door_off');
+  assert.equal(overtaken.asked, 2);
+  assert.equal(overtaken.landed.length, 1);
+});
+
+test('a failed device receipt lookup leaves pending last-seen unwritten', async () => {
+  const request = { request_id: 'request-0001' };
+  const seen: Write = { sql: 'UPDATE device seen', values: [] };
+  const closed: Caller = { ...device, doors: { ...doors, texts: false } };
+  const scenarios = [
+    { name: 'before an allowed call', caller: device, refreshed: device, failAt: 1 },
+    { name: 'before an admission refusal', caller: closed, refreshed: closed, failAt: 1 },
+    { name: 'after a fresh landing clashes', caller: device, refreshed: device, failAt: 2 },
+    { name: 'after a fresh clash and closed door', caller: device, refreshed: closed, failAt: 2 },
+    { name: 'after the final fresh clash', caller: device, refreshed: device, failAt: 3 },
+  ];
+  for (const { name, caller, refreshed, failAt } of scenarios) {
+    const committed = standIn();
+    const failed = new Error('receipt lookup failed');
+    let lookups = 0;
+    let work = 0;
+    const store: Store = {
+      ...committed,
+      async rows<Row>(sql: string, ...values: (string | number | null)[]): Promise<Row[]> {
+        assert.match(sql, /SELECT fingerprint, answer FROM operations_requests/);
+        assert.deepEqual(values, ['device:9c41/request-0001']);
+        if (++lookups === failAt) throw failed;
+        return [];
+      },
+      async land(writes) {
+        return writes.some((write) => write.sql === CHECK) ? 'clash' : committed.land(writes);
+      },
+    };
+    const door = openDoor({
+      store, operations: [...operationList, probe],
+      work: workFor({ probe_add: async (call) => { work += 1; return probeWork(call); } }),
+    });
+    await assert.rejects(door.run(caller, 'probe_add', request, [seen], standingAs(refreshed)), (error) => error === failed, name);
+    assert.equal(lookups, failAt, name);
+    assert.equal(work, failAt - 1, name);
+    assert.deepEqual(committed.landed, [], name);
+  }
+});
+
+test('an interrupted kept device replay leaves no writes when its landing clashes and refreshing standing fails', async () => {
+  const request = { request_id: 'request-0001' };
+  const first = standIn();
+  await openDoor({ store: first, operations: [...operationList, probe], work: workFor({ probe_add: probeWork }) })
+    .run(device, 'probe_add', request, [], standingAs());
+  const kept = first.landed[0]!.find((write) => write.sql.startsWith('INSERT INTO operations_requests'))!;
+
+  const committed = standIn();
+  const attempted: Write[][] = [];
+  const store: Store = {
+    ...committed,
+    async rows<Row>(sql: string) {
+      assert.match(sql, /SELECT fingerprint, answer FROM operations_requests/);
+      return [{ fingerprint: kept.values[1], answer: kept.values[2] }] as Row[];
+    },
+    async land(writes) {
+      attempted.push([...writes]);
+      return writes.some((write) => write.sql === CHECK) ? 'clash' : committed.land(writes);
+    },
+  };
+  const seen: Write = { sql: 'UPDATE device seen', values: [] };
+  const lost = new Error('standing could not be refreshed');
+  const door = openDoor({
+    store, operations: [...operationList, probe],
+    work: workFor({ probe_add: async () => assert.fail('a retained reply does not run the work') }),
+  });
+  await assert.rejects(door.run(device, 'probe_add', request, [seen], {
+    holds: standingAs().holds,
+    async again() { throw lost; },
+  }), (error) => error === lost);
+  assert.deepEqual(committed.landed, []);
+  assert.deepEqual(attempted, [[{ sql: CHECK, values: ['texts'] }, seen]]);
 });
 
 test('a marked operation whose work hands back nothing to write still gives a device its result only out of a landing that checks its standing, for the door it comes through or for none', async () => {

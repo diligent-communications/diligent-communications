@@ -1,5 +1,5 @@
 import { ANY_OPERATION_RESULTS, DOOR_OFF, REQUEST_ID_FIELD, checkInput } from '../../../contracts/operation.ts';
-import type { Answer, AnyOperationResult, Operation, Outcome, Standing, Work, Write } from '../../../contracts/operation.ts';
+import type { Answer, AnyOperationResult, KeptAnswerCheck, Operation, Outcome, Standing, Work, Write } from '../../../contracts/operation.ts';
 import { OPEN_DOORS, levelOf, levelReaches, whoOf } from '../../../contracts/who.ts';
 import type { Caller, OpenDoor, Who } from '../../../contracts/who.ts';
 import { activityWrite, activityWrites } from '../../store/src/activity.ts';
@@ -22,7 +22,8 @@ export type Ran = { answer: Answer; session?: Outcome['session'] };
 export type Door = {
   // `seen` are access's own writes that note the caller was seen. They land
   // with the call's first landing, or by themselves when the call makes none,
-  // whatever it answers: an unknown name, a refusal and a failure included.
+  // including an unknown name, an ordinary refusal or a failure. A device
+  // request keeps its note separate while checking for a kept answer.
   // `standing` is a capture device's, as access gave it with the caller: the
   // door lands nothing of a device's call without checking it in the landing.
   run(caller: Caller, name: string, input: unknown, seen?: readonly Write[], standing?: Standing): Promise<Ran>;
@@ -46,8 +47,14 @@ export function refusal(result: AnyOperationResult, about?: string): Answer {
 // `operations` is the list the door serves. The running program gives none,
 // so it serves the operations list and nothing else. A test may give its own,
 // to put an operation of its own beside the list's.
-export function openDoor(options: { store: Store; work: Readonly<Record<string, Work>>; now?: () => Date; operations?: readonly Operation[] }): Door {
-  const { store, work } = options;
+export function openDoor(options: {
+  store: Store;
+  work: Readonly<Record<string, Work>>;
+  now?: () => Date;
+  operations?: readonly Operation[];
+  keptChecks?: Readonly<Record<string, KeptAnswerCheck>>;
+}): Door {
+  const { store, work, keptChecks } = options;
   const now = options.now ?? (() => new Date());
   const operations = new Map((options.operations ?? operationList).map((operation) => [operation.name, operation]));
   for (const name of operations.keys()) {
@@ -58,6 +65,12 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
   for (const name of Object.keys(work)) {
     if (!operations.has(name)) {
       throw new Error(`The work ${name} is not in the operations list.`);
+    }
+  }
+  for (const name of Object.keys(keptChecks ?? {})) {
+    const operation = operations.get(name);
+    if (operation?.device !== true || !operation.request_id) {
+      throw new Error(`The kept-answer check for ${name} needs a listed device operation with a request ID.`);
     }
   }
   // The device mark opens an operation to a device or the person, and to no
@@ -103,25 +116,34 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
   // with the first landing that starts, and comes back for the next if that
   // one does not land, so it lands once, even while the request's calls run
   // at the same time. `after` lands it by itself when no landing of a call
-  // has, so no answer, failure or early return of a call can leave it out.
-  type Landing = (writes: readonly Write[]) => Promise<'landed' | 'clash'>;
-  function noting(seen: readonly Write[]): { land: Landing; after(): Promise<void> } {
+  // has. A possible device replay takes its note out of this fallback.
+  type Landing = (writes: readonly Write[], finalCheck?: Write) => Promise<'landed' | 'clash'>;
+  function noting(seen: readonly Write[]): { land: Landing; after(): Promise<void>; takeSeen(): readonly Write[]; returnSeen(writes: readonly Write[]): void } {
     let unseen = seen;
-    const land: Landing = async (writes) => {
+    const takeSeen = () => {
       const taken = unseen;
       unseen = [];
+      return taken;
+    };
+    const returnSeen = (writes: readonly Write[]) => {
+      unseen = [...writes, ...unseen];
+    };
+    const land: Landing = async (writes, finalCheck) => {
+      const taken = takeSeen();
       let landed: 'landed' | 'clash' = 'clash';
       try {
-        landed = await store.land([...writes, ...taken]);
+        landed = await store.land([...writes, ...taken, ...(finalCheck === undefined ? [] : [finalCheck])]);
         return landed;
       } finally {
         if (landed !== 'landed') {
-          unseen = [...taken, ...unseen];
+          returnSeen(taken);
         }
       }
     };
     return {
       land,
+      takeSeen,
+      returnSeen,
       async after() {
         if (unseen.length > 0) {
           await land([]);
@@ -130,11 +152,11 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
     };
   }
 
-  // Runs one call with the request's landings, and lands the note of the
-  // caller being seen after it if the call did not.
+  // Runs one call with the request's landings and finishes any note still
+  // pending at the request level.
   async function within(notes: ReturnType<typeof noting>, caller: Caller, name: string, input: unknown, standing: Standing | undefined): Promise<Ran> {
     try {
-      return await attempt(notes.land, caller, name, input, standing);
+      return await attempt(notes, caller, name, input, standing);
     } finally {
       await notes.after();
     }
@@ -209,8 +231,8 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
     return levelReaches(level, operation.level) ? null : { answer: refusal('not_allowed', `\`${name}\` needs the level ${operation.level}.`), recorded: true };
   }
 
-  // One call, every landing of it through `land`.
-  async function attempt(land: Landing, caller: Caller, name: string, input: unknown, standing: Standing | undefined): Promise<Ran> {
+  async function attempt(notes: ReturnType<typeof noting>, caller: Caller, name: string, input: unknown, standing: Standing | undefined): Promise<Ran> {
+    const { land, takeSeen, returnSeen } = notes;
     const operation = operations.get(name);
     if (operation === undefined) {
       return { answer: refusal('invalid_input', 'There is no operation with that name.') };
@@ -218,21 +240,63 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
     const at = now();
     const who = whoOf(caller);
     const turned = turnedAway(operation, caller);
-    if (turned !== null) {
-      return turned.recorded ? refuse(land, operation, who, at, turned.answer) : { answer: turned.answer };
+    const refuseAdmission = (turned: NonNullable<ReturnType<typeof turnedAway>>, named: Who | null) =>
+      turned.recorded ? refuse(land, operation, named, at, turned.answer) : { answer: turned.answer };
+    // Only an identified device making a request for a marked operation can
+    // already have a protected reply of its own. The admission refusal still
+    // wins. Matching the request tells the door whether to record it.
+    if (turned !== null && (caller.kind !== 'device' || operation.device !== true || !operation.request_id)) {
+      return refuseAdmission(turned, who);
     }
     // A device's call lands only with its standing checked in the landing,
     // so a device let in with nothing to check it by is let no further.
-    if (caller.kind === 'device' && standing === undefined) {
+    if (turned === null && caller.kind === 'device' && standing === undefined) {
       throw new Error('A capture device was let in with no standing to check its landing by.');
     }
 
     const check = checkInput(operation, input);
     if (!check.ok) {
-      return refuse(land, operation, who, at, refusal('invalid_input', `For \`${name}\`, ${check.about}.`));
+      return turned === null
+        ? refuse(land, operation, who, at, refusal('invalid_input', `For \`${name}\`, ${check.about}.`))
+        : refuseAdmission(turned, who);
     }
     const requestId = operation.request_id ? String(check.input[REQUEST_ID_FIELD]) : null;
-    const fingerprint = requestId === null ? null : await fingerprintOf(name, who, check.input);
+    // A slash cannot occur in a caller-supplied request ID. The person and
+    // agents keep their existing keys, including those already in the store.
+    const requestKey = requestId !== null && caller.kind === 'device' ? `device:${caller.id}/${requestId}` : requestId;
+    // The fallback may write seen only after a lookup establishes that a
+    // device request has no matching reply. Once matched, the replay owns
+    // the note across all retries, including a failed lookup or refresh.
+    let replay: { seen: readonly Write[]; matched: boolean } | undefined;
+    const stageReplay = () => {
+      if (caller.kind === 'device' && requestKey !== null) {
+        replay ??= { seen: takeSeen(), matched: false };
+      }
+    };
+    stageReplay();
+    const fingerprint = requestKey === null ? null : await fingerprintOf(name, who, check.input);
+    const readKept = async () => {
+      if (requestKey === null) {
+        return undefined;
+      }
+      stageReplay();
+      const [kept] = await store.rows<{ fingerprint: string; answer: string }>(
+        'SELECT fingerprint, answer FROM operations_requests WHERE request_id = ?',
+        requestKey,
+      );
+      if (replay?.matched === false) {
+        if (kept?.fingerprint === fingerprint) {
+          replay.matched = true;
+        } else {
+          returnSeen(replay.seen);
+          replay = undefined;
+        }
+      }
+      return kept;
+    };
+    if (turned !== null) {
+      return (await readKept())?.fingerprint === fingerprint ? { answer: turned.answer } : refuseAdmission(turned, who);
+    }
     // This run's own name, made here and nowhere kept. The work is handed the
     // same one when it is run again below, and no other call ever has it.
     const run = crypto.randomUUID();
@@ -255,32 +319,44 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
       if (reader.kind !== 'device') {
         return null;
       }
+      // A clash can mean another call kept this request's reply. Keep seen
+      // out of the fallback until standing and the next lookup resolve it.
+      stageReplay();
       reader = await standing!.again();
       const fresh = turnedAway(operation, reader);
       if (fresh === null) {
         return null;
       }
-      return fresh.recorded ? refuse(land, operation, whoOf(reader), at, fresh.answer) : { answer: fresh.answer };
+      // A concurrent add may have kept this exact reply before the device
+      // lost standing, even if the first pass did not find it.
+      if (replay?.matched || (await readKept())?.fingerprint === fingerprint) {
+        return { answer: fresh.answer };
+      }
+      return refuseAdmission(fresh, whoOf(reader));
     };
     // A clash means another request landed first. The second pass then finds
     // what that request left, such as its kept answer.
     for (let pass = 0; pass < 2; pass += 1) {
-      if (requestId !== null && fingerprint !== null) {
-        const kept = await store.rows<{ fingerprint: string; answer: string }>(
-          'SELECT fingerprint, answer FROM operations_requests WHERE request_id = ?',
-          requestId,
-        );
-        if (kept[0] !== undefined) {
-          if (kept[0].fingerprint !== fingerprint) {
+      if (requestKey !== null && fingerprint !== null) {
+        const kept = await readKept();
+        if (kept !== undefined) {
+          if (kept.fingerprint !== fingerprint) {
             return refuse(land, operation, who, at, refusal('request_id_reused'));
           }
           // The repeat: the same answer. The change is not made again and no
-          // line is written for it. That the caller was seen is still noted,
-          // after it, as after any call. A device is given it only when its
-          // standing holds now, on this pass or the next: the kept answer was
-          // right for the device as it was when it was kept.
-          if (reader.kind !== 'device' || (await land(standingNow())) === 'landed') {
-            return { answer: JSON.parse(kept[0].answer) as Answer };
+          // line is written for it. A permitted repeat still notes that
+          // the caller was seen. A device gets its reply only while its
+          // standing and any part-specific guard hold.
+          if (reader.kind !== 'device') {
+            return { answer: JSON.parse(kept.answer) as Answer };
+          }
+          const checked = await keptChecks?.[name]?.({ caller: reader, input: check.input, now: at, run });
+          const guard = checked === undefined ? [] : [checked.guard];
+          const checks = [...standingNow(), ...guard];
+          const denied = checked?.refusal;
+          const answer = denied ?? (JSON.parse(kept.answer) as Answer);
+          if ((await store.land(denied === undefined ? [...checks, ...replay!.seen] : checks)) === 'landed') {
+            return { answer };
           }
           const turned = await readAgain();
           if (turned !== null) {
@@ -308,21 +384,21 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
       // A result the operation says is not kept leaves its line and no kept
       // answer, as `unavailable` leaves none, so the same request ID sent
       // again runs afresh.
-      if (requestId !== null && fingerprint !== null && !(operation.not_kept ?? []).includes(answer.result)) {
+      if (requestKey !== null && fingerprint !== null && !(operation.not_kept ?? []).includes(answer.result)) {
         const kept: Answer = { ...answer };
         for (const field of operation.shown_once ?? []) {
           delete kept[field];
         }
         writes.push({
           sql: 'INSERT INTO operations_requests (request_id, fingerprint, answer, kept_at) VALUES (?, ?, ?, ?)',
-          values: [requestId, fingerprint, JSON.stringify(kept), at.toISOString()],
+          values: [requestKey, fingerprint, JSON.stringify(kept), at.toISOString()],
         });
       }
       // The check is the landing's first write, so nothing of the work lands
       // without it: not a row of the work, the line of the accepted call or
       // its kept answer. A device's result with nothing to write still goes
       // through a landing, which is then the check alone.
-      if ((await land([...standingNow(), ...writes])) === 'landed') {
+      if ((await land([...standingNow(), ...writes], outcome.finalCheck)) === 'landed') {
         return outcome.session === undefined ? { answer } : { answer, session: outcome.session };
       }
       const turned = await readAgain();
@@ -330,9 +406,13 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
         return turned;
       }
     }
-    // Two clashes in a row: nothing of the call landed. It is a refused
-    // attempt like any other, so it leaves its line.
-    return refuse(land, operation, who, at, refusal('unavailable'));
+    // Two clashes in a row. Resolve any staged note before recording an
+    // ordinary refusal, since the final clash can also leave a kept reply.
+    if (replay?.matched === false) {
+      await readKept();
+    }
+    const unavailable = refusal('unavailable');
+    return replay?.matched ? { answer: unavailable } : refuse(land, operation, who, at, unavailable);
   }
 
   return door;

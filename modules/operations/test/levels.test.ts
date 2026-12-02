@@ -19,6 +19,7 @@ test('the catalog matches the closed lists of operations at you and none', () =>
       'field_add',
       'field_change',
       'held_release',
+      'line_set',
       'link_accept_person',
       'link_move_message',
       'link_remove_person',

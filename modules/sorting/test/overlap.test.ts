@@ -1382,11 +1382,17 @@ const PROBES: readonly Probe[] = [
     result: 'changed',
     changes: false,
   },
-  // Capture devices are access's own rows: pairing one, a finish with a code
-  // that is not one, listing, changing and removing touch nothing of a sort.
+  // The capture device and its line are independent of a sort.
   { operation: 'capture_pair_start', input: () => ({ name: 'A made-up phone', kind: 'phone' }), result: 'pair_this', changes: false },
   { operation: 'capture_pair_finish', input: () => ({ code: 'not a code' }), result: 'refused', changes: false },
   { operation: 'capture_list', result: 'listed', changes: false },
+  { operation: 'line_list', caller: reader, result: 'listed', changes: false },
+  {
+    operation: 'line_set',
+    input: async (it) => ({ line: ((await run(it.setup.door, reader, 'line_list')).lines as { id: string }[])[0]!.id, label: 'Renamed line' }),
+    result: 'changed',
+    changes: false,
+  },
   {
     operation: 'capture_set',
     input: async (it) => ({ device: ((await run(it.setup.door, you, 'capture_list')).devices as { id: string }[])[0]!.id, on: false }),
