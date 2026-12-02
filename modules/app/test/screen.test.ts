@@ -114,7 +114,7 @@ test('every operation for the screen has a caller, and each form takes inputs it
   const reachedByReturn = new Set(['account_connect_finish']);
   const withoutScreenEntry = new Set([
     // Draft operations are used by the editor planned for a later slice.
-    'draft_get', 'draft_save', 'draft_discard', 'mail_send', 'send_status', 'send_withdraw',
+    'draft_get', 'draft_save', 'draft_discard', 'mail_send', 'send_status', 'send_withdraw', 'send_cancel',
   ]);
   for (const operation of operationList) {
     const mine = forms.filter((form) => form.operation === operation.name);

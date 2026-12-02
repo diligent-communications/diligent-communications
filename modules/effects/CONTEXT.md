@@ -2,7 +2,7 @@
 build_step: 2
 status: draft
 consumes: ["../connections/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#work"]
-produces: ["Owner operations to create, replace, read and discard unsent Gmail drafts", "The owner's send of one draft, once, and the read of what came of it"]
+produces: ["Owner operations to create, replace, read and discard unsent Gmail drafts", "The owner's send of one draft, once, the read of what came of it and the cancel of an unanswered send"]
 ---
 # effects — Drafts and what leaves after a tap
 
@@ -84,7 +84,7 @@ That replacement made four Google requests including renewal and eleven D1 queri
 ### Process
 
 8. **One way to send.** `mail_send` asks Gmail to send one draft Gmail already holds, named by its ID, as it is. No message is built at send time, and no other operation, schedule, queue, retry or start-up step asks for a send. `send_status` reads what came of a send and never sends. `send_withdraw` is the owner's withdrawal of a draft whose send has no known outcome. All three are at You, so the door answers a signed-in agent `not_allowed` on the screen's request code, the command line and the agent connection. The command line is the owner's own way in and stays signed in on the owner's PC, by the owner's decision, so there a command is the tap. That has a limit, said plainly: any program able to run commands as the owner on that PC, an agent included, can act as the owner through it, and that includes sending a draft and withdrawing one ([rule 6](../../map/target.md#rules-every-part-keeps)). An agent's own sign-in cannot. A mailbox signed in with `gmail.readonly` is answered `needs_wider_permission` before any request to Google, the sign-in renewal included.
-9. **A draft is sent at most once, ever.** effects' one table, `effects_send_claims`, has one row for a mailbox and a draft, which is its key. The row is first a hold, the fence of step 10, and then a claim. A claim is `open`, `sent`, `not_sent` or `withdrawn`, and no state of it allows another send request for that draft, by the same request or by any other, with a kept answer or without one. After a refusal or a withdrawal the owner sends a new draft: a new draft ID, a new Message-ID and a new row. A claim holds the mailbox's ID, the draft's ID, the request ID that opened it, which is a record and decides nothing, the draft's version, the draft's Gmail-form Message-ID (an older claim keeps its Diligent-form ID), a state, for `not_sent` a reason from a fixed list, the time it was claimed, the time a withdrawal was started, the time Gmail confirmed a withdrawal's delete, the time it closed, and for `sent` Gmail's IDs of the message and its conversation. A hold has a kind, its holder's token and a time, and nothing of a claim. The table itself refuses any other text in each column, so it has nowhere to put an address, a subject or a word of a mail. An install made before this slice gains the table the next time its database is opened, and one that already has the table gains the column that records a withdrawal as started. No row of any other table changes. The Message-ID upgrade runs once on opening, copying all rows including holds, with every field intact. It swaps the table and records the step in one D1 batch transaction, so a failure leaves the previous table and upgrade record as they were.
+9. **A draft is sent at most once, ever.** effects' one table, `effects_send_claims`, has one row for a mailbox and a draft, which is its key. The row is first a hold, the fence of step 10, and then a claim. A claim is `open`, `sent`, `not_sent` or `withdrawn`, and no state of it allows another send request for that draft, by the same request or by any other, with a kept answer or without one. After a refusal or a withdrawal the owner sends a new draft: a new draft ID, a new Message-ID and a new row. A claim holds the mailbox's ID, the draft's ID, the request ID that opened it, which is a record and decides nothing, the draft's version, the draft's Gmail-form Message-ID (an older claim keeps its Diligent-form ID), a state, for `not_sent` a reason from a fixed list, the time it was claimed, the time a withdrawal was started, the time Gmail confirmed a withdrawal's delete, the time it closed, and for `sent` Gmail's IDs of the message and its conversation. A hold has a kind, its holder's token and a time, and nothing of a claim. The table itself refuses any other text in each column, so it has nowhere to put an address, a subject or a word of a mail. An install made before this slice gains the table the next time its database is opened, and one that already has the table gains the column that records a withdrawal as started. No row of any other table changes. The Message-ID upgrade follows the six existing effects steps, including the table rebuild for cancellation. It copies all rows with every field intact, including holds and cancellations whose Message-ID is NULL. Step 7 swaps the table and records the step in one D1 batch transaction, so a failure leaves the previous table and upgrade record as they were.
 10. **The fence.** A save of an existing draft, a discard and a send each first take the draft's row as `held`, in one statement, with a token made new for that one run of the operation. A hold belongs to a run, never to a request ID. A draft with no row is held. A held row refuses every other run with `draft_busy`, a repeat of the same request ID included, until the hold is let go or lapses. Only the run that holds a hold says it is still its own, or lets it go. A row that is a claim is never held again. A save and a discard say the hold is still their own in one statement just before they ask Gmail, and let it go when Gmail answers. When Gmail gives no usable answer to their write, the hold is kept, because the write may still be on its way. So Diligent issues no save and no discard for a draft whose claim is open, and a send reads the draft while its own hold refuses every other save and discard of Diligent's, save for one that got no usable answer or stalled past the lapse ([Open](#open-1)).
 
     A hold may be taken over once it is 60 seconds old, for a program that stopped while holding. That is the one place a clock is read. It applies to the state `held` only, never to a claim, and it cannot cause a send: a hold has no send behind it, and a holder that lost its hold takes nothing when it tries to turn it into a claim, or to say it is still its own.
@@ -176,9 +176,10 @@ That replacement made four Google requests including renewal and eleven D1 queri
 
 | Operation | Input | Level | Named results |
 | --- | --- | --- | --- |
-| `mail_send` | `request_id`, `account`, `draft`, `version` | You | `sent` (`message`, `thread`), `not_sent` (`reason`), `withdrawn`, `outcome_unknown`, `draft_gone`, `draft_busy`, `draft_changed`, `gone`, `no_recipient`, `has_bcc`, `not_own_draft`, `needs_wider_permission`, and mailbox failures |
-| `send_status` | `account`; `draft` or none | You | With a draft: `sent`, `not_sent`, `withdrawn`, `outcome_unknown`, `draft_gone`, `no_send`, `needs_wider_permission`, and mailbox failures. With none: `listed` |
-| `send_withdraw` | `request_id`, `account`, `draft` | You | `withdrawn`, `sent`, `not_sent`, `outcome_unknown`, `draft_gone`, `no_send`, `needs_wider_permission`, and mailbox failures |
+| `mail_send` | `request_id`, `account`, `draft`, `version` | You | `sent` (`message`, `thread`), `not_sent` (`reason`), `withdrawn`, `cancelled`, `outcome_unknown`, `draft_gone`, `draft_busy`, `draft_changed`, `gone`, `no_recipient`, `has_bcc`, `not_own_draft`, `needs_wider_permission`, and mailbox failures |
+| `send_status` | `account`; `draft` or none | You | With a draft: `sent`, `not_sent`, `withdrawn`, `cancelled`, `outcome_unknown`, `draft_gone`, `no_send`, `needs_wider_permission`, and mailbox failures. With none: `listed` |
+| `send_withdraw` | `request_id`, `account`, `draft` | You | `withdrawn`, `sent`, `not_sent`, `cancelled`, `outcome_unknown`, `draft_gone`, `no_send`, `needs_wider_permission`, and mailbox failures |
+| `send_cancel` | `request_id`, `account`, `draft` | You | `cancelled`, `draft_busy`, `outcome_unknown`, `sent`, `not_sent`, `withdrawn` |
 
 What each result says, in the words the owner is given:
 
@@ -189,7 +190,8 @@ What each result says, in the words the owner is given:
 | `draft_gone` | "Diligent could not tell whether Gmail sent this mail. It is no longer in Drafts and was not found in Sent. It has not been sent again." |
 | `not_sent` | "Gmail refused to send this draft. It was not sent, and Diligent will not send this draft again." |
 | `withdrawn` | "Gmail deleted the draft, and it was not in Sent." |
-| `draft_busy` | "Diligent is saving, discarding or sending this draft right now." It is not kept as the request's answer |
+| `cancelled` | "Nothing was sent. Diligent will not send this draft again." |
+| `draft_busy` | "Diligent is saving, discarding or sending this draft right now." It is kept only for `send_cancel` |
 | `draft_changed`, `gone`, `no_recipient`, `has_bcc` | What was found, and "Gmail was not asked to send." |
 | `not_own_draft` | "This draft does not carry a Gmail-form Message-ID. Gmail was not asked to send." |
 | `no_send` | "No send of that draft is recorded." |
@@ -214,9 +216,28 @@ Gmail facts these rules rest on, read on 2026-12-01. The request shapes are quot
 | A withdrawal deletes the draft for good | “Immediately and permanently deletes the specified draft. Does not simply trash it.” [Delete draft](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/delete) |
 | A call can end part way | “When the client disconnects or the response is complete, tasks associated with that request may be canceled.” [Worker limits](https://developers.cloudflare.com/workers/platform/limits/) |
 
+### Cancel an unanswered send
+
+`send_cancel` is a change at You. It takes `request_id`, `account` and `draft`. It uses the same door as step 8 and makes no request to Gmail. `cancelled` means that no claim was ever written for this draft and Diligent closed its row against any send. `not_sent` is reserved for the evidence in step 12.
+
+| Earlier send and cancel, in order | Row and draft | Earlier send's caller | Cancel's caller |
+| --- | --- | --- | --- |
+| Cancel lands before the send takes its hold at step 11.4, including when the send has not started | A `cancelled` row is left with a NULL Message-ID. The draft is left as it is and cannot be sent by Diligent | `cancelled` when the earlier run meets the row at step 11.2 or 11.4, before the read at step 11.5 | `cancelled`. Nothing was sent |
+| The send lets go of its hold on a refusal at step 11.5 before the cancel lands | Same as when there was no hold | The refusal from step 11.5 | `cancelled`. Nothing was sent |
+| The send holds the draft inside its 60 seconds when the cancel reads it or while the cancel's write tries to land | The hold stays. The draft and row continue by step 11 | Its answer from step 11 | `draft_busy` while the hold is still live. The owner can try again |
+| The hold has lapsed and cancel takes the row before the claim at step 11.6 | `cancelled`, using the lapse predicate in step 10. The draft is left as it is and cannot be sent by Diligent | `cancelled` when the old holder next meets the row. Its claim changes nothing | `cancelled`. Nothing was sent |
+| The claim at step 11.6 lands first, including when the hold has lapsed or Gmail has not yet been asked | The open claim keeps the Gmail-form Message-ID it read at step 11.5. The draft continues by steps 11–14 | Its answer from steps 11–12 | `outcome_unknown` from the row, with no Gmail request. Check and Withdraw are available |
+| The claim closed as `sent`, `not_sent` or `withdrawn` before the cancel reads it | The row and draft stay as steps 12 and 14 left them | Its answer from steps 11–14 | The recorded outcome and its fields |
+| Another cancel already closed the row | The `cancelled` row stays | Any later run answers from the row at step 11 | `cancelled` |
+| The same cancel request ID is repeated, including while its first answer is landing | The door keeps one answer and only that landing can change the row | As in the row above that gave the first kept answer | The first kept answer, `draft_busy` included |
+
+A closure is guarded by the same no-row or lapsed-hold condition when it lands. If a live hold or a claim wins meanwhile, the door reads again under its usual clash rule. The cancellation, its answer and its activity line land together, so a repeat that loses the receipt cannot close a row behind an earlier answer. The row keeps the mailbox and draft IDs, the cancellation's request ID and the closing time. Its claim fields, including Message-ID, are NULL. It is never held again.
+
+Check answers `cancelled` from the row alone. On a claim, the cancel answers from the record as in step 11.2, and Check can still ask Gmail for the evidence in step 13. Steps 11 and 15 apply to a cancelled draft: `mail_send` answers `cancelled`, `draft_save` answers `send_closed`, and `draft_discard` and `draft_get` work as on a closed claim whose draft remains in Gmail.
+
 ### Outputs
 
-- The owner's send of one draft, once, and the read of what came of it
+- The owner's send of one draft, once, the read of what came of it and the cancel of an unanswered send
 
 ### Check
 
