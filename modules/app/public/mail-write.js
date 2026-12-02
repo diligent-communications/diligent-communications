@@ -217,7 +217,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     } else if (answer.result === 'send_closed' || answer.result === 'send_open') {
       draft.attempt = null;
       draft.block = answer.result;
-      draft.status = 'Checking send status…';
+      draft.status = 'Not saved · See send status';
       void remember(draft);
       sender.inspect(draft.area, draft.id, { ...draft.values });
       if (draft.closing) dismiss(draft);
@@ -389,7 +389,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     host(slot).replaceChildren(draft.editor);
     draft.releasePanel = bindMailPanel({ editor: draft.editor, bar, expand, handles, docked, area });
     if (draft.id !== null && ['send_closed', 'send_open'].includes(draft.block)) {
-      draft.status = 'Checking send status…';
+      draft.status = 'Not saved · See send status';
       sender.inspect(area, draft.id, { ...draft.values });
     } else if (options.checkSend) sender.checkOpenedDraft(area, draft.id, { ...draft.values });
     drawStatus(draft);

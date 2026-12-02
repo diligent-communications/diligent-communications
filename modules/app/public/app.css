@@ -3231,7 +3231,7 @@ body:has([data-mail-layout][hidden]) .mail-write-compose-phone { display: none; 
 
 .mail-send-notices {
   position: fixed;
-  z-index: 6;
+  z-index: 9;
   inset: auto auto calc(var(--status-room) + var(--base-size-8) + env(safe-area-inset-bottom)) var(--base-size-16);
   box-sizing: border-box;
   max-width: min(38rem, calc(100vw - 2 * var(--base-size-16)));
