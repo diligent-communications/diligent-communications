@@ -197,7 +197,7 @@ test("the real entry's reader is the Gmail reader, fixed in code: no setting, va
   // the real entry cannot tell the Gmail reader from none while no mailbox is
   // connected, so this is read from the code.
   const count = (text: string, pattern: RegExp) => Array.from(text.matchAll(pattern)).length;
-  assert.equal(count(worker, /const door = openDoor\(\{ store, work: partsWork\(store, access, readerFor\(connections\), connections\) \}\);/g), 1);
+  assert.equal(count(worker, /const door = openDoor\(\{ store, work: partsWork\(store, access, readerFor\(connections\), connections, seeSentMessageId\) \}\);/g), 1);
   assert.equal(count(worker, /partsWork\(/g), 1, 'partsWork is called once');
   // The program's parameter, answer's parameter, the pass-through and the call.
   assert.equal(count(worker, /\breaderFor\b/g), 4);
