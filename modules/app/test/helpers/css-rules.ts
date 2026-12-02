@@ -1,12 +1,34 @@
 import assert from 'node:assert/strict';
 
+export type CssRule = { media: string; selectors: string[]; declarations: Map<string, string> };
+
+// The selectors of a rule's head, split at the commas between them and never
+// at a comma inside brackets, as in `:is(a, b)`.
+function selectorsOf(head: string): string[] {
+  const selectors: string[] = [];
+  let depth = 0;
+  let from = 0;
+  for (let at = 0; at < head.length; at += 1) {
+    depth += head[at] === '(' ? 1 : head[at] === ')' ? -1 : 0;
+    if (head[at] === ',' && depth === 0) {
+      selectors.push(head.slice(from, at));
+      from = at + 1;
+    }
+  }
+  selectors.push(head.slice(from));
+  return selectors.map((one) => one.trim().replace(/\s+/g, ' '));
+}
+
 // The rules of a stylesheet, each with the media query it sits in ('' for
-// none) and its declarations. Only plain rules, @media blocks and @supports
-// blocks are read; a rule in an @supports block has the condition after its
-// media query. A block or a comment left open fails at once, never reading
-// past the end.
-export function cssRules(text: string): { media: string; selectors: string[]; declarations: Map<string, string> }[] {
-  const rules: { media: string; selectors: string[]; declarations: Map<string, string> }[] = [];
+// none) and its declarations. Plain rules, @media blocks and @supports blocks
+// are read; a rule in an @supports block has the condition after its media
+// query. A registered name (`@property`) and a named place to try
+// (`@position-try`) are read as rules whose one selector is their whole head.
+// Any other at-rule fails, and so does a block or a comment left open, at
+// once, never reading past the end. This reads what is declared. It does not
+// work out which declaration wins, and it lays nothing out.
+export function cssRules(text: string): CssRule[] {
+  const rules: CssRule[] = [];
   const walk = (body: string, media: string): void => {
     let at = 0;
     while (true) {
@@ -30,7 +52,8 @@ export function cssRules(text: string): { media: string; selectors: string[]; de
       } else if (head.startsWith('@supports')) {
         walk(inner, `${media} ${head}`.trim());
       } else {
-        assert.ok(!head.startsWith('@'), `the stylesheet has only plain rules, @media and @supports blocks: ${head}`);
+        const named = head.startsWith('@property ') || head.startsWith('@position-try ');
+        assert.ok(named || !head.startsWith('@'), `the stylesheet has only plain rules, @media, @supports, @property and @position-try blocks: ${head}`);
         const declarations = new Map(
           inner
             .split(';')
@@ -38,7 +61,7 @@ export function cssRules(text: string): { media: string; selectors: string[]; de
             .filter((parts) => parts.length >= 2)
             .map(([property, ...value]) => [property!.trim(), value.join(':').trim()]),
         );
-        rules.push({ media, selectors: head.split(',').map((one) => one.trim().replace(/\s+/g, ' ')), declarations });
+        rules.push({ media, selectors: named ? [head.replace(/\s+/g, ' ')] : selectorsOf(head), declarations });
       }
       at = end;
     }
@@ -49,4 +72,46 @@ export function cssRules(text: string): { media: string; selectors: string[]; de
   }
   walk(plain, '');
   return rules;
+}
+
+// A length the stylesheet declares, worked out in CSS pixels: its named
+// values are followed to their ends as `:root` declares them, first with no
+// media query and then in each of `medias` in turn, and the sum is done. It
+// knows rem (16 px), px, the window's height and width, a percentage of
+// `percentOf`, and calc, min, max and clamp; a phone's safe area is 0. This is
+// the stylesheet's own arithmetic, not a browser's layout.
+export function cssPx(rules: CssRule[], medias: string[], value: string, window: { width: number; height: number }, percentOf = 0): number {
+  const named = new Map<string, string>();
+  for (const media of ['', ...medias]) {
+    for (const rule of rules.filter((one) => one.media === media && one.selectors.includes(':root'))) {
+      for (const [name, declared] of rule.declarations) {
+        if (name.startsWith('--')) {
+          named.set(name, declared);
+        }
+      }
+    }
+  }
+  let text = value;
+  for (let turns = 0; /var\(/.test(text); turns += 1) {
+    assert.ok(turns < 20, `a named value of the stylesheet goes round in a circle: ${value}`);
+    text = text.replace(/var\(\s*(--[\w-]+)\s*\)/g, (_, name: string) => {
+      assert.ok(named.has(name), `the stylesheet names ${name}`);
+      return `(${named.get(name)!})`;
+    });
+  }
+  const sum = text
+    .replace(/env\([^)]*\)/g, '0px')
+    .replace(/(\d*\.?\d+)(rem|px|dvh|vh|vw|%)/g, (_, number: string, unit: string) => {
+      const each = unit === 'rem' ? 16 : unit === 'px' ? 1 : unit === 'vw' ? window.width / 100 : unit === '%' ? percentOf / 100 : window.height / 100;
+      return `(${number}*${each})`;
+    })
+    .replace(/\bcalc\(/g, '(')
+    .replace(/\bmin\(/g, 'Math.min(')
+    .replace(/\bmax\(/g, 'Math.max(')
+    .replace(/\bclamp\(/g, 'clamp(');
+  assert.match(sum, /^[\d\s.+\-*/(),a-zA-Z]*$/, `a length this helper can work out: ${value}`);
+  const clamp = (least: number, wanted: number, most: number): number => Math.max(least, Math.min(wanted, most));
+  const px = new Function('clamp', `return ${sum};`)(clamp) as unknown;
+  assert.ok(typeof px === 'number' && Number.isFinite(px), `a length this helper can work out: ${value}`);
+  return Math.round(px * 1000) / 1000;
 }

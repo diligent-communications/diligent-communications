@@ -2263,6 +2263,17 @@ test("the status bar is shown with every view, on a wide screen and on a phone: 
           assert.deepEqual(page.document.querySelectorAll('[data-status-item]').map((item) => item.getAttribute('data-status-item')), [`mail:${work.id}`, `mail:${home.id}`, 'sorting'], `${hash} keeps the mailboxes and sorting`);
           assert.equal(q(page, '[data-mail-status]').hidden, hash !== '#/mail', `${hash}: Mail's own line is shown with Mail only`);
         }
+        // Back at the walk's first step with the session still good, the bar
+        // keeps the mailboxes and sorting it showed: this session has
+        // answered that someone is signed in. The step still asks nothing.
+        const sent = page.requests.length;
+        page.go('#/start?signin=1');
+        await page.until(() => !q(page, '[data-step="signin"]').hidden, "the walk's first step, signed in");
+        await page.idle();
+        assert.equal(page.requests.length, sent, 'the first step asked the install nothing');
+        assert.equal(bar.hidden, false, 'the bar is shown with the first step');
+        assert.deepEqual(page.document.querySelectorAll('[data-status-item]').map((item) => item.getAttribute('data-status-item')), [`mail:${work.id}`, `mail:${home.id}`, 'sorting'], 'the first step keeps the mailboxes and sorting');
+        assert.equal(q(page, '[data-freshness]').textContent.includes('Not signed in'), false, 'and does not say that no one is signed in');
       });
     }
     // With no session, at the walk's first step, the bar is there too. It
@@ -2483,6 +2494,53 @@ test('"more" is anchored to the one button that opened it, and the walk lists it
   await withPage('#/start?signin=1', { wide: true }, async (page) => {
     await page.until(() => !q(page, '[data-step="signin"]').hidden, 'the first step');
     assert.equal(q(page, '[data-walk-nav]').hidden, true, 'no steps are offered before the password');
+  });
+});
+
+test('on a wide screen a key that scrolls, pressed with focus on nothing, puts focus on the region that scrolls on the view shown, so the key scrolls it: no other key does, nor a key with focus on a control, nor any key on a phone', async () => {
+  const owner = (page: StandInPage, view: string, name: string): PageNode => q(page, `[data-view="${view}"] [data-scroll="${name}"]`);
+  await withPage('#/', { wide: true }, async (page) => {
+    await page.until(() => q(page, '[data-kinds]').hidden === false, 'the Brief drawn');
+    await page.idle();
+    assert.equal(page.document.activeElement, null, 'focus starts on nothing');
+    const body = q(page, 'body');
+    // A letter, and a key that scrolls held with Control, are not for this.
+    await page.document.fire('keydown', { key: 'a' });
+    await page.document.fire('keydown', { key: 'End', ctrlKey: true });
+    assert.equal(page.document.activeElement, null);
+    // Page Down on the Brief: its rows.
+    await page.document.fire('keydown', { key: 'PageDown' });
+    assert.equal(page.document.activeElement, owner(page, 'brief', 'rows'));
+    // With focus on a control the key is the control's own.
+    const filter = q(page, '[data-filter]');
+    filter.focus();
+    await page.document.fire('keydown', { key: ' ', target: filter });
+    assert.equal(page.document.activeElement, filter);
+    // Each other view: its one page that scrolls, whichever of the keys is pressed.
+    for (const [hash, view, key] of [['#/settings', 'settings', 'PageDown'], ['#/search', 'search', ' '], ['#/held', 'held', 'End'], ['#/accounts', 'accounts', 'ArrowDown'], ['#/start', 'start', 'Home']] as const) {
+      page.go(hash);
+      await page.until(() => !q(page, `[data-view="${view}"]`).hidden, `${view} shown`);
+      await page.idle();
+      // What had focus on the view before is hidden with it. A browser puts
+      // focus back on the page's body then, which the stand-in is told here.
+      body.focus();
+      await page.document.fire('keydown', { key });
+      assert.equal(page.document.activeElement, owner(page, view, 'page'), `${key} on ${view}`);
+    }
+    // Mail with no conversation open: its list.
+    page.go('#/mail');
+    await page.until(() => !q(page, '[data-view="mail"]').hidden, 'Mail shown');
+    await page.idle();
+    body.focus();
+    await page.document.fire('keydown', { key: 'PageUp' });
+    assert.equal(page.document.activeElement, owner(page, 'mail', 'list'));
+  });
+  // On a phone the page itself scrolls, and focus is left where it is.
+  await withPage('#/settings', { wide: false }, async (page) => {
+    await page.until(() => !q(page, '[data-view="settings"]').hidden, 'Settings shown on a phone');
+    await page.idle();
+    await page.document.fire('keydown', { key: 'PageDown' });
+    assert.equal(page.document.activeElement, null);
   });
 });
 

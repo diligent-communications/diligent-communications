@@ -501,10 +501,16 @@ async function send(operation, input) {
   } catch {
     answer = NO_ANSWER;
   }
-  // Whether the install is answering, as far as the last request knows.
-  drawn.silent = answer === NO_ANSWER;
   if (session !== drawn.session) {
     return SESSION_ENDED;
+  }
+  // How many requests of this session the install answered, and how many it
+  // did not: a draw compares them before and after, to know whether its own
+  // requests were answered.
+  if (answer === NO_ANSWER) {
+    drawn.unanswered += 1;
+  } else {
+    drawn.heard += 1;
   }
   if (answer?.result === 'not_signed_in') {
     signInFirst();
@@ -639,7 +645,7 @@ const view = { waiting: false, lanes: [], picked: [], walkAgent: null, agents: n
 // put on the screen only while its number is still the latest: an answer that
 // comes back after another row was selected, another view was opened, or the
 // person signed out, is let go.
-const drawn = { latest: 0, session: 0, answered: -1, view: null, silent: false };
+const drawn = { latest: 0, session: 0, answered: -1, view: null, heard: 0, unanswered: 0 };
 
 function latest(token) {
   return token === drawn.latest;
@@ -5736,6 +5742,22 @@ export function scrollResets(before, now, wide) {
   return 'all';
 }
 
+// The keys that scroll a page, and the region they scroll on a view in the
+// frame when focus is on nothing, by the name the page marks it with: the
+// Brief's rows, Mail's conversation when one is open and its list otherwise,
+// and the one body of every other view.
+const SCROLL_KEYS = ['PageDown', 'PageUp', 'Home', 'End', 'ArrowDown', 'ArrowUp', ' '];
+
+export function scrollOwnerFor(views, reading) {
+  if (views.brief) {
+    return 'rows';
+  }
+  if (views.mail) {
+    return reading ? 'reading' : 'list';
+  }
+  return 'page';
+}
+
 // The navigation entry an address belongs to.
 function navFor(path, params) {
   if (path === '/' || path.startsWith('/matter/')) {
@@ -5752,6 +5774,7 @@ async function rerender() {
   drawn.latest += 1;
   const token = drawn.latest;
   const session = drawn.session;
+  const asked = { heard: drawn.heard, unanswered: drawn.unanswered };
   const { path, params } = readRoute();
   const wide = screenIs(WIDE);
   const views = viewsFor(path, wide);
@@ -5843,15 +5866,17 @@ async function rerender() {
   // The status bar's items. The Brief asks for them with its rows. Every
   // other view asks once it is drawn, with two exceptions. The walk's first
   // step asks the install nothing: there the bar says that no one is signed
-  // in, unless this session has already answered that someone is. And a view
-  // the install did not answer does not ask it twice more: the bar keeps what
-  // it said, as it does when the Brief cannot be loaded.
+  // in, unless this session has already answered that someone is, when it
+  // keeps the mailboxes and sorting it showed. And a view the install did not
+  // answer does not ask it twice more: while this draw was under way a
+  // request went unanswered and none was answered, so the bar keeps what it
+  // said, as it does when the Brief cannot be loaded.
   if (!views.brief && latest(token) && session === drawn.session) {
     if (views.start && walkStep(path, params) === 'signin') {
       if (drawn.answered !== session) {
         drawSignedOut();
       }
-    } else if (!drawn.silent) {
+    } else if (!(drawn.unanswered > asked.unanswered && drawn.heard === asked.heard)) {
       await renderFreshness(token);
     }
   }
@@ -5937,6 +5962,17 @@ if (typeof document !== 'undefined') {
   window.addEventListener('pageshow', (event) => { if (event.persisted && mailShown()) writer.enter(mail.place); });
   // Gmail's own letters, when focus is not in a field.
   document.addEventListener('keydown', (event) => mailKey(event));
+  // In the frame the page itself does not scroll, so a key that scrolls,
+  // pressed while focus is on nothing, would do nothing. Focus goes to the
+  // region that scrolls on this view first, and the same key then scrolls it.
+  document.addEventListener('keydown', (event) => {
+    const nowhere = document.activeElement === null || document.activeElement === document.body;
+    if (!nowhere || !SCROLL_KEYS.includes(event.key) || event.ctrlKey || event.altKey || event.metaKey || !screenIs(WIDE)) {
+      return;
+    }
+    const owner = scrollOwnerFor(viewsFor(readRoute().path, true), !document.querySelector('[data-mail-reading]').hidden);
+    document.querySelector(`[data-view="${drawn.view}"] [data-scroll="${owner}"]`)?.focus({ preventScroll: true });
+  });
   // The window coming back first lets go of what turned a day old, then asks
   // Gmail what changed, for the view on screen, while Mail is shown.
   const comeBack = () => {
