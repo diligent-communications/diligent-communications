@@ -167,7 +167,7 @@ Operation names use lowercase and underscores (`sort_next`) so one name works as
 
 ## Operations
 
-Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **You** (everything). Prepare is the most an agent can hold. A caller at Read changes nothing by its own choice. A read may still cause Diligent's own sorting bookkeeping to be written, as rule 4 says. A **—** marks an operation that has no level: its row, or its part's rules, say who may call it. Until a piece writes that part's contract, this table is the list of operations.
+Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **You** (everything). Prepare is the most an agent can hold. A caller at Read changes nothing by its own choice. A read may still trigger Diligent's own bookkeeping by closing a quiet sort run, marking a message gone through `source_open`, closing a send claim on evidence through `send_status`, or marking a mailbox `needs-sign-in` when Google rejects its sign-in. A **—** marks an operation that has no level: its row, or its part's rules, say who may call it. Until a piece writes that part's contract, this table is the list of operations.
 
 | Part | Operation | Meaning | Level | Named results |
 | --- | --- | --- | --- | --- |
@@ -308,6 +308,6 @@ As designed, Diligent reads Gmail through that REST interface. `sort_next` can h
 
 Both levels are part of the seam.
 
-In `reference`, no request to Google is ever made because an agent asked. An operation that would open a Google mailbox answers an agent `reference_level` before opening it, including before a sign-in renewal. The person can open the mailbox at either handover level. The Brief, the outcomes, the receipts and the screen are the same either way. The cost of `reference` is set-up: each agent also needs Google's connection for each mailbox, and Google's free tier allows 5,000 such requests a day per project.
+In `reference`, no request to Google is ever made because an agent asked. When an agent's call would ask Google, Diligent answers `reference_level` before making any request, including a sign-in renewal, and `sort_next` uses the ID-only handover described above. The person can open the mailbox at either handover level. The Brief, the outcomes, the receipts and the screen are the same either way. The cost of `reference` is set-up: each agent also needs Google's connection for each mailbox, and Google's free tier allows 5,000 such requests a day per project.
 
 Whether this program counts as a tool driven by an agent under that addendum is a legal reading that is still open, before other people use it with their mail. That reading is [issue 18](https://github.com/diligent-communications/diligent-communications/issues/18).
