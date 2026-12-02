@@ -3343,7 +3343,7 @@ function agentRow(agent) {
       const saveState = didSave ? '' : answer === NO_ANSWER ? 'The install did not confirm the save.' : 'Changes were not saved.';
       said.textContent = [answer.result, answer.description, saveState, ADVICE[answer.result]].filter(Boolean).join(' ');
       if (answer.result === 'act_granted' && typeof answer.token === 'string') {
-        said.append(' Keep this new token now. The previous token has stopped working. ', el('code', { text: answer.token }));
+        said.append(' ', el('code', { text: answer.token }));
       }
     },
   });

@@ -140,6 +140,8 @@ test('only an explicit grant rotates the token, a repeat omits it, and lowering 
   assert.equal(((await acting.call('whoami')).agent as Agent).level, 'read');
   assert.equal((await acting.call('sort_start')).result, 'not_allowed');
   assert.equal((await address(token)).answer.result, 'not_signed_in');
+  assert.deepEqual(await person.call('agent_set', request), keptGrant);
+  assert.equal(((await acting.call('whoami')).agent as Agent).level, 'read');
 
   const lines = (await activity()).filter((line) => line.on === `agent:${agent.id}` && line.operation === 'agent_set');
   assert.deepEqual(lines.map(({ who, result }) => [who, result]), [

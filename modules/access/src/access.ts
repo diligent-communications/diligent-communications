@@ -354,10 +354,13 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
       if (input.on !== undefined) {
         writes.push({ sql: 'UPDATE access_agents SET is_on = ? WHERE id = ?', values: [agent.on ? 1 : 0, agent.id] });
       }
+      const state = `The agent "${agent.name}" is now at the level ${agent.level} and switched ${agent.on ? 'on' : 'off'}.`;
       return {
         answer: {
           result: granted ? 'act_granted' : removed ? 'act_removed' : 'changed',
-          description: `The agent "${agent.name}" is now at the level ${agent.level} and switched ${agent.on ? 'on' : 'off'}.`,
+          description: granted
+            ? `${state} The previous token stopped working. The new token is shown once. If it was lost, lower the level and grant Act again.`
+            : state,
           agent,
           ...(token === undefined ? {} : { token }),
         },
