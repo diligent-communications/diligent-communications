@@ -155,7 +155,7 @@ test('the one send request names a draft Gmail holds by its ID, and carries no m
   assert.equal(find.searchParams.get('maxResults'), '2');
   // Two is a most, so the token for a next page is asked for too: a page that
   // carries one is not the whole search.
-  assert.equal(find.searchParams.get('fields'), 'messages(id,threadId),nextPageToken');
+  assert.equal(find.searchParams.get('fields'), 'messages(id,threadId),nextPageToken,resultSizeEstimate');
   for (const id of ['<someone@example.test>', '0f8fad5b-d9cb-469f-a165-70867728950e@diligent.invalid', '<0f8fad5b-d9cb-469f-a165-70867728950e@diligent.invalid> is:unread', '<x@diligent.invalid>']) {
     assert.equal(gmailAddress({ call: 'sent_find', message_id: id }), null, id);
   }
