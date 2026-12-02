@@ -81,6 +81,7 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'effects.draft_get',
     'effects.draft_save',
     'effects.mail_send',
+    'effects.send_cancel',
     'effects.send_status',
     'effects.send_withdraw',
     'links.link_accept_person',
@@ -178,9 +179,10 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // request ID. What came of a send is a read that may write the claim's
     // outcome: no request ID, no kept answer, no line. A withdrawal is the
     // person's too, and a change.
-    mail_send: ['you', true, draftResults('draft_busy', 'draft_changed', 'draft_gone', 'has_bcc', 'no_recipient', 'not_own_draft', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn')],
-    send_status: ['you', false, draftResults('draft_gone', 'listed', 'no_send', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
-    send_withdraw: ['you', true, draftResults('draft_gone', 'no_send', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
+    mail_send: ['you', true, draftResults('cancelled', 'draft_busy', 'draft_changed', 'draft_gone', 'has_bcc', 'no_recipient', 'not_own_draft', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn')],
+    send_status: ['you', false, draftResults('cancelled', 'draft_gone', 'listed', 'no_send', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
+    send_withdraw: ['you', true, draftResults('cancelled', 'draft_gone', 'no_send', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
+    send_cancel: ['you', true, 'cancelled draft_busy not_sent outcome_unknown sent withdrawn'],
     // Neither takes a request ID: start's answer carries the one-time value,
     // and finish is Google's return.
     account_connect_start: ['you', false, 'no_google_setup no_key open_this'],
