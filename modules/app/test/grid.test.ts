@@ -50,7 +50,8 @@ type GridScript = {
   defaultView(mode: string, width: number, columns?: Column[]): View;
   fitNarrow(layout: View, room: number, columns?: Column[]): View;
   narrowFit(layout: View, room: number, columns?: Column[]): { layout: View; gave: string[] };
-  phoneKept(layout: View, gave?: string[], before?: View | null): View;
+  phoneKept(layout: View, gave?: string[], unchose?: string | null): View;
+  PHONE_MENU_NOTE: string;
   phoneColumns(columns: Column[]): Column[];
   PHONE_FIRST: View;
   MATTER_LEAST: number;
@@ -228,15 +229,16 @@ test('a narrow row: the matter on the first line; its wait, who it is with, the 
   assert.match(css, /\.cell-next,\s+\.cell-done \{\s+justify-content: flex-end;\s+width: 100%;\s+\}\s+\.cell-done \.button-plain \{\s+border-color: var\(--borderColor-muted\);/);
 });
 
-test('a narrow row is never wider than its grid: the matter takes what the other columns shown leave, the last of them gives way while the matter would have less than its least, Done is always last at its own width, and a layout kept before Done was in the row becomes the matter and Done', () => {
+test('a narrow row is never wider than its grid: the screen sets every width, the matter takes what the other chosen columns leave, the last of them gives way while the matter would have less than its least, Done is always last at its own width, and a layout kept before Done was in the row becomes the matter and Done', () => {
   const phone = script.phoneColumns(script.GRID_COLUMNS);
   const shown = (view: View): View['columns'] => view.columns.filter((column) => column.hidden !== true);
-  // A column with no width of its own has its column's, and none is drawn narrower than 80 px.
+  // A column the grid is given with no width has its column's, as the
+  // component reads it, and none is drawn narrower than 80 px.
   const widthOf = (column: View['columns'][number]): number => Math.max(80, column.width ?? phone.find((one) => one.key === column.key)!.width);
   const across = (view: View): number => shown(view).reduce((sum, column) => sum + widthOf(column), 0);
 
   // The grid's columns on a phone: the matter and Done cannot be hidden, and
-  // every other column starts at a phone's width. A wide screen's are as they were.
+  // every other column has a phone's width. A wide screen's are as they were.
   assert.deepEqual(phone.filter((column) => column.required === true).map((column) => column.key), ['matter', 'done']);
   assert.deepEqual(phone.filter((column) => column.required !== true).map((column) => [column.key, column.width]), [['person', 88], ['from', 88], ['wait', 80], ['lane', 88], ['timing', 88], ['owes', 88], ['next', 88], ['source', 84]]);
   assert.equal(script.GRID_COLUMNS.find((column) => column.key === 'person')!.width, 136);
@@ -250,21 +252,24 @@ test('a narrow row is never wider than its grid: the matter takes what the other
   // A room a whole pixel is read for can be a fraction narrower: two pixels spare.
   assert.equal(script.fitNarrow(script.PHONE_FIRST, 340.6, phone).columns[0]!.width, 340 - 104 - 2);
 
-  // Person shown, kept at 136 px, with 341 px of room: the matter would have
-  // 99 px, so Person gives way, and the row is not wider than its grid.
-  const person = { columns: [{ key: 'matter' }, { key: 'person', width: 136 }], sort: [{ key: 'wait', dir: 'desc' }], group: 'lane' };
-  const tight = script.narrowFit(person, 341, phone);
+  // Person chosen: it is 88 px on a phone, and fits beside the matter and
+  // Done on a phone 360 px wide. In 311 px, that phone with a scrollbar that
+  // takes room, the matter would have 117 px, so Person gives way.
+  const person = { columns: [{ key: 'matter' }, { key: 'person' }], sort: [{ key: 'wait', dir: 'desc' }], group: 'lane' };
+  assert.deepEqual([356, 341, 326, 311].map((room) => [script.narrowFit(person, room, phone).gave.length, shown(script.narrowFit(person, room, phone).layout)[0]!.width]), [[0, 162], [0, 147], [0, 132], [1, 205]]);
+  assert.deepEqual(script.narrowFit(person, 341, phone).layout.columns, [{ key: 'matter', width: 147 }, { key: 'person' }, { key: 'done', width: 104 }]);
+  const tight = script.narrowFit(person, 311, phone);
   assert.deepEqual(tight.gave, ['person']);
-  assert.deepEqual(tight.layout.columns, [{ key: 'matter', width: 235 }, { key: 'person', width: 136, hidden: true }, { key: 'done', width: 104 }]);
+  assert.deepEqual(tight.layout.columns, [{ key: 'matter', width: 205 }, { key: 'person', hidden: true }, { key: 'done', width: 104 }]);
   assert.deepEqual([tight.layout.sort, tight.layout.group], [person.sort, person.group], 'its sort and grouping are kept');
-  assert.equal(person.columns.length, 2, 'the kept layout itself is not changed');
-  // Where it fits, it is shown, and the matter takes the rest.
-  const roomy = script.narrowFit(person, 480, phone);
-  assert.deepEqual([roomy.gave, roomy.layout.columns], [[], [{ key: 'matter', width: 480 - 2 - 104 - 136 }, { key: 'person', width: 136 }, { key: 'done', width: 104 }]]);
-  // A column first shown on a phone is 88 px wide, and fits beside the
-  // matter and Done on a phone 360 px wide, with or without the matter at its least.
-  const first = { columns: [{ key: 'matter' }, { key: 'person' }], sort: [], group: '' };
-  assert.deepEqual([356, 341, 326, 311].map((room) => [script.narrowFit(first, room, phone).gave.length, shown(script.narrowFit(first, room, phone).layout)[0]!.width]), [[0, 162], [0, 147], [0, 132], [1, 205]]);
+  assert.deepEqual(person.columns, [{ key: 'matter' }, { key: 'person' }], 'the kept layout itself is not changed');
+
+  // Whatever a layout says of a width or a pin, a phone takes neither: here
+  // Person at 136 px and pinned right, and the matter pinned left, as kept
+  // before the screen set them, in 341 px of room. Person is 88 px and
+  // before Done, with no pin on any column.
+  const said = script.narrowFit({ columns: [{ key: 'matter', width: 999, pin: 'left' }, { key: 'person', width: 136, pin: 'right' }], sort: [], group: '' }, 341, phone);
+  assert.deepEqual([said.gave, said.layout.columns], [[], [{ key: 'matter', width: 147 }, { key: 'person' }, { key: 'done', width: 104 }]]);
 
   // More columns than fit: they give way from the last, in the person's order.
   const many = { columns: [{ key: 'matter' }, { key: 'person' }, { key: 'lane' }, { key: 'owes', hidden: true }, { key: 'wait' }], sort: [], group: '' };
@@ -273,7 +278,7 @@ test('a narrow row is never wider than its grid: the matter takes what the other
   assert.deepEqual(script.narrowFit(many, 356, phone).gave, ['lane', 'wait']);
   assert.deepEqual(script.narrowFit(many, 311, phone).gave, ['person', 'lane', 'wait']);
   // No room from 234 px up leaves any of these layouts wider than the room.
-  for (const layout of [script.PHONE_FIRST, person, first, many]) {
+  for (const layout of [script.PHONE_FIRST, person, many]) {
     for (let room = 234; room <= 600; room += 1) {
       const fitted = script.narrowFit(layout, room, phone).layout;
       assert.ok(across(fitted) <= room - 2 && shown(fitted)[0]!.width! >= 128, `${JSON.stringify(layout.columns)} in ${room} px`);
@@ -284,64 +289,72 @@ test('a narrow row is never wider than its grid: the matter takes what the other
   assert.deepEqual(script.narrowFit({ columns: [{ key: 'wait' }, { key: 'matter' }], sort: [], group: '' }, 356, phone).layout.columns, [{ key: 'wait' }, { key: 'matter', width: 356 - 2 - 104 - 80 }, { key: 'done', width: 104 }]);
   // Whatever a layout says of Done or of the matter, Done is last, at its own
   // width, and both are shown.
-  const said = script.narrowFit({ columns: [{ key: 'done', width: 60, hidden: true }, { key: 'lane', hidden: true }, { key: 'matter', width: 999, hidden: true }], sort: [], group: '' }, 356, phone).layout;
-  assert.deepEqual(said.columns, [{ key: 'lane', hidden: true }, { key: 'matter', width: 250 }, { key: 'done', width: 104 }]);
+  const both = script.narrowFit({ columns: [{ key: 'done', width: 60, hidden: true, pin: 'left' }, { key: 'lane', hidden: true }, { key: 'matter', width: 999, hidden: true }], sort: [], group: '' }, 356, phone).layout;
+  assert.deepEqual(both.columns, [{ key: 'lane', hidden: true }, { key: 'matter', width: 250 }, { key: 'done', width: 104 }]);
   assert.deepEqual(script.narrowFit({ columns: [{ key: 'lane' }], sort: [], group: '' }, 356, phone).layout.columns, [{ key: 'matter', width: 162 }, { key: 'lane' }, { key: 'done', width: 104 }]);
   // Fitting what was fitted changes nothing.
-  assert.deepEqual(script.narrowFit(tight.layout, 341, phone).layout, tight.layout);
+  assert.deepEqual(script.narrowFit(tight.layout, 311, phone).layout, tight.layout);
 
   // Kept before Done was in the row: the matter and its main action, with
   // Done hidden as the component wrote it, or not listed at all.
   const before = { columns: [{ key: 'matter', width: 242 }, { key: 'next', width: 112 }, { key: 'person', hidden: true }, { key: 'done', width: 80, hidden: true }, { key: 'source', hidden: true }], sort: [{ key: 'lane', dir: 'asc' }], group: 'owes' };
   const moved = script.fitNarrow(before, 356, phone);
   assert.deepEqual(shown(moved), [{ key: 'matter', width: 250 }, { key: 'done', width: 104 }]);
-  assert.deepEqual(moved.columns.find((column) => column.key === 'next'), { key: 'next', width: 112, hidden: true });
+  assert.deepEqual(moved.columns.find((column) => column.key === 'next'), { key: 'next', hidden: true });
   assert.deepEqual([moved.sort, moved.group], [before.sort, before.group]);
   assert.deepEqual(shown(script.fitNarrow({ columns: [{ key: 'matter', width: 242 }, { key: 'next', width: 112 }], sort: [], group: '' }, 356, phone)), [{ key: 'matter', width: 250 }, { key: 'done', width: 104 }]);
-  // Kept since: the main action shown beside the matter was chosen, and stays.
+  // Kept since: the main action chosen beside the matter stays.
   assert.deepEqual(shown(script.fitNarrow({ columns: [{ key: 'matter' }, { key: 'next' }], sort: [], group: '' }, 356, phone)).map((column) => column.key), ['matter', 'next', 'done']);
   assert.deepEqual(shown(script.fitNarrow({ columns: [{ key: 'matter', width: 162 }, { key: 'next' }, { key: 'done', width: 104 }], sort: [], group: '' }, 356, phone)).map((column) => column.key), ['matter', 'next', 'done']);
 });
 
-test("what is kept of a phone's layout is the person's own choices: no Done, no width for the matter, and a column that gave way still shown as the person had it", () => {
+test("what is kept of a phone's layout is which columns are chosen and their order: nothing of Done, no width and no pin, and a column that gave way still chosen unless it is the one just un-chosen", () => {
   const phone = script.phoneColumns(script.GRID_COLUMNS);
-  const person = { columns: [{ key: 'matter' }, { key: 'person', width: 136 }], sort: [{ key: 'wait', dir: 'desc' }], group: 'lane' };
-  const tight = script.narrowFit(person, 341, phone);
+  const person = { columns: [{ key: 'matter' }, { key: 'person' }], sort: [{ key: 'wait', dir: 'desc' }], group: 'lane' };
+  const tight = script.narrowFit(person, 311, phone);
   // The grid holds the fitted layout, Person hidden in it. What is kept of it
   // is what was kept before: the fit wrote nothing.
-  assert.deepEqual(script.phoneKept(tight.layout, tight.gave, person), person);
-  // The component hands null for its first layout, which lists no Person: it
-  // is kept all the same.
-  assert.deepEqual(script.phoneKept(script.defaultView('narrow', 341, phone), tight.gave, person).columns, person.columns);
-  // A sort made while Person is not shown keeps Person.
-  assert.deepEqual(script.phoneKept({ ...tight.layout, sort: [{ key: 'matter', dir: 'asc' }] }, tight.gave, person), { ...person, sort: [{ key: 'matter', dir: 'asc' }] });
-  // Ticked again by the person, it is kept as the grid holds it, shown.
-  assert.deepEqual(script.phoneKept({ ...tight.layout, columns: [{ key: 'matter', width: 235 }, { key: 'person', width: 90 }, { key: 'done', width: 104 }] }, tight.gave, person).columns, [{ key: 'matter' }, { key: 'person', width: 90 }]);
-  // A column the person hid stays hidden, and one that did not give way is as the grid holds it.
-  assert.deepEqual(script.phoneKept({ columns: [{ key: 'matter', width: 250 }, { key: 'lane', width: 90, hidden: true }, { key: 'wait', width: 84 }, { key: 'done', width: 104 }], sort: [], group: '' }).columns, [{ key: 'matter' }, { key: 'lane', width: 90, hidden: true }, { key: 'wait', width: 84 }]);
-  // Nothing of Done, wherever the grid has it and at whatever width, and no
-  // width for the matter, is ever kept.
-  const edited = script.phoneKept({ columns: [{ key: 'done', width: 60 }, { key: 'matter', width: 999, pin: 'left' }], sort: [], group: '' });
-  assert.deepEqual(edited.columns, [{ key: 'matter' }]);
-  assert.equal(JSON.stringify(script.keptLayout(edited, phone)).includes('done'), false);
+  assert.deepEqual(script.phoneKept(tight.layout, tight.gave), person);
+  // A sort made while Person is not shown keeps Person chosen.
+  assert.deepEqual(script.phoneKept({ ...tight.layout, sort: [{ key: 'matter', dir: 'asc' }] }, tight.gave), { ...person, sort: [{ key: 'matter', dir: 'asc' }] });
+  // Un-chosen by the person just now, it is kept hidden: the grid's layout
+  // says the same of it either way, so the screen is told which it was.
+  assert.deepEqual(script.phoneKept(tight.layout, tight.gave, 'person').columns, [{ key: 'matter' }, { key: 'person', hidden: true }]);
+  // Another column un-chosen leaves the one that gave way chosen.
+  assert.deepEqual(script.phoneKept(tight.layout, tight.gave, 'lane').columns, [{ key: 'matter' }, { key: 'person' }]);
+  // A column the person hid stays hidden, and their order is the grid's.
+  assert.deepEqual(script.phoneKept({ columns: [{ key: 'wait', width: 84 }, { key: 'matter', width: 250 }, { key: 'lane', width: 90, hidden: true }, { key: 'done', width: 104 }], sort: [], group: '' }).columns, [{ key: 'wait' }, { key: 'matter' }, { key: 'lane', hidden: true }]);
+  // The grid's layout after a width typed and a pin picked for Person, and
+  // Done moved first and resized: none of it is kept.
+  const edited = script.phoneKept({ columns: [{ key: 'done', width: 60, pin: 'left' }, { key: 'matter', width: 147, pin: 'left' }, { key: 'person', width: 136, pin: 'right' }, { key: 'lane', width: 60, hidden: true }], sort: [], group: '' });
+  assert.deepEqual(edited.columns, [{ key: 'matter' }, { key: 'person' }, { key: 'lane', hidden: true }]);
+  const written = JSON.stringify(script.keptLayout(edited, phone));
+  assert.deepEqual(['done', 'width', 'pin'].filter((word) => written.includes(word)), []);
+  // The matter is always chosen.
+  assert.deepEqual(script.phoneKept({ columns: [{ key: 'matter', hidden: true }], sort: [], group: '' }).columns, [{ key: 'matter' }]);
 
-  // The line beside the filter names the columns that gave way.
+  // The line beside the filter names the columns that gave way, and the
+  // Columns menu says in one line what a phone's does not offer.
   assert.equal(script.fitLine([]), '');
   assert.equal(script.fitLine(['Person', 'Lane']), 'Not shown at this width: Person, Lane');
   assert.equal(script.toolsLine(11, 11, []), '');
   assert.equal(script.toolsLine(3, 11, []), 'Showing 3 of 11');
   assert.equal(script.toolsLine(3, 11, ['Person']), 'Showing 3 of 11 · Not shown at this width: Person');
   assert.equal(script.toolsLine(11, 11, ['Person']), 'Not shown at this width: Person');
+  assert.equal(script.PHONE_MENU_NOTE, 'On a phone the screen sets the widths and pins.');
 
   // The running screen keeps a phone's layout through phoneKept, hands the
   // grid the kept one fitted, and asks the browser to tell it of each change
-  // of the room the grid has and of the component's controls. What it then
+  // of the room the grid has, of the component's controls, and of each box
+  // of the Columns menu, before the component hears of that. What it then
   // does is in `brief-page.test.ts`.
   const store = source.slice(source.indexOf('function layoutStore('), source.indexOf('function screenIs('));
   assert.ok(store.includes('const kept = keptLayout(layout === null || !narrow ? layout : phoneKept(layout), columns, groups);'), 'every narrow layout written is the kept form');
   assert.ok(store.includes('return kept === null || !narrow ? kept : narrowFit(kept, room, columns).layout;'), 'a kept narrow layout is handed fitted');
+  assert.ok(store.includes("store.keep(layout === null ? null : phoneKept(layout, gave, touched?.chosen === false ? touched.key : null));"), 'the first layout is kept as nothing, with nothing carried over');
   assert.ok(source.includes("new window.ResizeObserver(fitGridToRoom).observe(document.querySelector('[data-kinds]'));"), 'the room the grid has is watched');
   assert.ok(source.includes("new window.MutationObserver(trimColumnsMenu).observe(document.querySelector('[data-view=\"brief\"] [data-grid-toolbar]'), { childList: true, subtree: true });"), "the component's controls are watched");
+  assert.ok(source.includes("document.querySelector('[data-view=\"brief\"] [data-grid-toolbar]').addEventListener('change', columnTouched, true);"), 'a box of the Columns menu is heard before the component hears it');
 });
 
 test("the grid's columns and groups, and how it opens on a wide screen", () => {

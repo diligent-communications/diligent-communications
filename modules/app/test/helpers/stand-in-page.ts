@@ -231,6 +231,13 @@ export class PageNode {
     }
   }
 
+  prepend(...items: (PageNode | string)[]): void {
+    const after = this.children;
+    this.children = [];
+    this.append(...items);
+    this.children.push(...after.filter((child) => !items.includes(child)));
+  }
+
   replaceChildren(...items: (PageNode | string)[]): void {
     for (const child of this.children) {
       if (typeof child !== 'string') {
