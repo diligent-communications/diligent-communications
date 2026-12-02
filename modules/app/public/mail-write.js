@@ -530,7 +530,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       const values = { to: addresses(answer.to).join(', '), cc: addresses(answer.cc).join(', '), subject: answer.subject, text: answer.text };
       let options = { id, version: answer.version, thread: answer.thread, values, origin,
         readOnly: !answer.own, status: answer.own ? 'Saved' : 'Read-only',
-        note: answer.own ? '' : 'This draft was written outside Diligent.' };
+        note: answer.own ? '' : 'This draft does not carry a Gmail-form Message-ID.' };
       if (answer.own && context && context.data.version === answer.version) options = { ...options, ...savedReply(context.data) };
       if (reload) {
         await area.cache.remove('draft', area.account, id);

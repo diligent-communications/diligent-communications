@@ -21,7 +21,7 @@ test('trial tallies allow only fixed values and bound a summary', () => {
   tally.google('full', 'direct', 'ok', 200, marked as never, 0);
   tally.google('full', 'direct', 'ok', 200, 6, marked as never);
   assert.deepEqual(tally.line(), {
-    event: 'trial_tallies', trigger: 'request', kind: 'other', bundle_band: 0, notice_band: 0, returned_band: 0, gmail: [], overflow: 0,
+    event: 'trial_tallies', trigger: 'request', kind: 'other', bundle_band: 0, notice_band: 0, returned_band: 0, gmail: [], sent_message_id_agree: 0, sent_message_id_differ: 0, overflow: 0,
   });
   for (let code = 400; code < 550; code += 1) tally.google('full', 'direct', 'other_4xx', code, 0, 0);
   assert.equal(tally.line().gmail.length, 128);
@@ -95,8 +95,8 @@ test('trial tallies emit a summary on the two ways in, including failures, witho
     }
     const messages = (JSON.parse(logged) as { level: string; message: string }[])
       .filter((line) => line.level === 'log').map((line) => line.message.replace(/\s+/g, ' '));
-    const header = /^\{ event: 'trial_tallies', trigger: '(request|schedule)', kind: '([a-z_]+)', bundle_band: [0-4], notice_band: [0-4], returned_band: [0-4], gmail: \[([\s\S]*)\], overflow: \d+ \}$/;
-    const row = /\[ '(profile|list|history|notice|threads|thread|body|batch|full|draft_create|draft_get|draft_send|draft_delete|sent_find)', '(direct|bundle_envelope|bundle_part)', '(ok|gone)', (200|204|404), \d+ \]/g;
+    const header = /^\{ event: 'trial_tallies', trigger: '(request|schedule)', kind: '([a-z_]+)', bundle_band: [0-4], notice_band: [0-4], returned_band: [0-4], gmail: \[([\s\S]*)\], sent_message_id_agree: \d+, sent_message_id_differ: \d+, overflow: \d+ \}$/;
+    const row = /\[ '(profile|list|history|notice|threads|thread|body|batch|full|draft_create|draft_get|draft_send|draft_delete|sent_header|sent_find)', '(direct|bundle_envelope|bundle_part)', '(ok|gone)', (200|204|404), \d+ \]/g;
     const kinds = messages.map((message) => {
       const matched = header.exec(message);
       assert.ok(matched, message);
@@ -113,7 +113,7 @@ test('trial tallies emit a summary on the two ways in, including failures, witho
     // The send is counted under the client's own call names: the read of the
     // draft and the one send; a check's read; a withdrawal's delete and its search of Sent.
     const lineOf = (kind: string) => messages.find((message) => message.includes(`kind: '${kind}'`))!;
-    assert.match(lineOf('mail_send'), /gmail: \[ \[ 'draft_get', 'direct', 'ok', 200, 1 \], \[ 'draft_send', 'direct', 'ok', 200, 1 \] \]/);
+    assert.match(lineOf('mail_send'), /gmail: \[ \[ 'draft_get', 'direct', 'ok', 200, 1 \], \[ 'draft_send', 'direct', 'ok', 200, 1 \], \[ 'sent_header', 'direct', 'ok', 200, 1 \] \], sent_message_id_agree: 1, sent_message_id_differ: 0/);
     assert.match(lineOf('send_status'), /gmail: \[ \[ 'draft_get', 'direct', 'ok', 200, 1 \] \]/);
     assert.match(lineOf('send_withdraw'), /gmail: \[ \[ 'draft_delete', 'direct', 'ok', 204, 1 \], \[ 'sent_find', 'direct', 'ok', 200, 1 \] \]/);
   } finally {

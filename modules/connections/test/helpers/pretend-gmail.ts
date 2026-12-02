@@ -100,6 +100,8 @@ export function picturesPage(text: string): string {
 
 type NewMessage = { id: string; thread?: string; labels?: string[]; at: number; says?: string; words?: PretendWords; body?: BodyShape; snippet?: boolean; date?: string | null; headers?: readonly Header[] };
 
+// `raw` is the submitted MIME for tests of the builder. Draft reads use the
+// stored payload, with the replacement Message-ID.
 type PretendDraft = { raw: string; message: PretendMessage; payload: { mimeType: string; headers: Header[]; parts: unknown[] } };
 
 // A change the history records besides an added message: a message deleted
@@ -112,6 +114,7 @@ export type PretendMailbox = {
   // Every draft this mailbox sent, in order: the draft's ID and the ID of the
   // message Gmail made in Sent for it.
   sent: { draft: string; message: string }[];
+  replaceSentMessageId: boolean;
   // Every deletion and change of labels, in the order they were made.
   changes: PretendChange[];
   // The mailbox's current history ID.
@@ -160,7 +163,7 @@ const SYSTEM_LABELS = ['INBOX', 'SPAM', 'TRASH', 'UNREAD', 'STARRED', 'IMPORTANT
 // done until the promise settles, whether or not its caller has given up by
 // then, so a send can be held and applied when the test says, before or
 // after a delete of the same draft.
-export type GmailBehaviour = 'answer' | 'no_answer' | 'late' | { status: number; headers?: Record<string, string>; body?: unknown };
+export type GmailBehaviour = 'answer' | 'no_answer' | 'late' | { status: number; headers?: Record<string, string>; body?: unknown; sendBeforeAnswer?: true };
 
 export type SeenRequest = { method: string; url: string; authorization: string | null; redirect: string };
 
@@ -357,6 +360,7 @@ function newMailbox(): PretendMailbox {
     messages: [],
     drafts: new Map(),
     sent: [],
+    replaceSentMessageId: false,
     changes: [],
     changed: [],
     history: 1000,
@@ -877,6 +881,8 @@ export function pretendGmail(
     const { payload, text } = mime;
     const header = (name: string) => payload.headers.find((header) => header.name.toLowerCase() === name)?.value ?? '';
     const version = `draft-message-${++nextVersion}`;
+    const messageId = { name: 'Message-ID', value: `<CA+pretend_${nextVersion}=@mail.gmail.com>` };
+    payload.headers = [...payload.headers.filter(({ name }) => name.toLowerCase() !== 'message-id'), messageId];
     const subject = header('subject');
     const parent = box.messages.find((message) => !message.deleted && message.thread === request.message?.threadId &&
       message.headers.some(({ name, value }) => name.toLowerCase() === 'message-id' && value === header('in-reply-to')));
@@ -886,7 +892,7 @@ export function pretendGmail(
     if (old !== undefined) box.remove(old.message.id);
     // The draft's own copy carries its Message-ID header, as any message does.
     const message = box.add({ id: version, thread: joined ? parent.thread : `thread-${version}`, labels: ['DRAFT'], at: Date.now(),
-      says: text, words: { sender: header('from'), subject, body: text }, headers: [{ name: 'Message-ID', value: header('message-id') }] });
+      says: text, words: { sender: header('from'), subject, body: text }, headers: [messageId] });
     box.drafts.set(id, { raw, message, payload });
     return { id, message: { id: version, threadId: message.thread, labelIds: message.labels } };
   }
@@ -915,8 +921,11 @@ export function pretendGmail(
     box.remove(draft.message.id);
     box.drafts.delete(id);
     const made = `sent-message-${++nextVersion}`;
+    const headers = box.replaceSentMessageId
+      ? [...draft.message.headers.filter(({ name }) => name.toLowerCase() !== 'message-id'), { name: 'Message-ID', value: `<CA+sent_${nextVersion}=@mail.gmail.com>` }]
+      : draft.message.headers;
     const message = box.add({ id: made, thread: draft.message.thread, labels: ['SENT'], at: Date.now(), says: draft.message.says,
-      ...(draft.message.words === null ? {} : { words: draft.message.words }), headers: draft.message.headers });
+      ...(draft.message.words === null ? {} : { words: draft.message.words }), headers });
     box.sent.push({ draft: id, message: made });
     return { id: made, threadId: message.thread, labelIds: message.labels };
   }
@@ -930,6 +939,14 @@ export function pretendGmail(
       return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
     }
     if (typeof behaviour === 'object') {
+      if (behaviour.sendBeforeAnswer) {
+        const account = accountOf(seen.authorization);
+        if (account === null || seen.method !== 'POST' || url.pathname !== `${MAILBOX_PATH}drafts/send`) {
+          throw new Error('Only an authorized draft send can be applied before a forced answer.');
+        }
+        const applied = sentDraft(account, sent);
+        if (applied instanceof Response) throw new Error('The forced send had no draft to apply.');
+      }
       return new Response(behaviour.body === undefined ? null : JSON.stringify(behaviour.body), { status: behaviour.status, headers: { 'content-type': 'application/json', ...behaviour.headers } });
     }
     const account = accountOf(seen.authorization);

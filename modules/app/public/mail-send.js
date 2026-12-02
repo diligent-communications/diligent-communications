@@ -24,7 +24,7 @@ const BEFORE_CLAIM = {
   gone: 'Gmail no longer has this draft.',
   no_recipient: 'Add at least one address in To or Cc.',
   has_bcc: 'This draft has a Bcc address.',
-  not_own_draft: 'Diligent can send only drafts it wrote.',
+  not_own_draft: 'This draft does not carry a Gmail-form Message-ID.',
   unknown_account: 'This mailbox could not be found.',
   disconnected: 'This mailbox is disconnected.',
   needs_sign_in: 'Sign in to Google again.',

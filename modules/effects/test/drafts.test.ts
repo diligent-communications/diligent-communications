@@ -42,6 +42,9 @@ test('owner creates, reads and replaces a draft by its live version; a repeat ma
   assert.deepEqual(await it.run(you, 'draft_save', first), saved);
   assert.equal((await it.run(you, 'draft_save', { ...first, text: 'Different text' })).result, 'request_id_reused');
   const draft = String(saved.draft);
+  const draftHeader = () => box.drafts.get(draft)!.payload.headers.find(({ name }) => name.toLowerCase() === 'message-id')!.value;
+  const firstId = draftHeader();
+  assert.match(firstId, /^<CA\+pretend_\d+=@mail\.gmail\.com>$/);
   const read = await it.run(you, 'draft_get', { account, draft });
   assert.deepEqual({ ...read, description: undefined }, {
     result: 'draft', description: undefined, draft, version: saved.version, thread: saved.thread, to: recipient, cc, bcc: '', subject, text: body, own: true,
@@ -51,6 +54,8 @@ test('owner creates, reads and replaces a draft by its live version; a repeat ma
   assert.equal(replaced.result, 'saved');
   assert.equal(replaced.draft, draft);
   assert.notEqual(replaced.version, saved.version);
+  assert.match(draftHeader(), /^<CA\+pretend_\d+=@mail\.gmail\.com>$/);
+  assert.notEqual(draftHeader(), firstId);
   assert.equal((await it.run(you, 'draft_save', change)).result, 'draft_changed');
   assert.equal((await it.run(you, 'draft_get', { account, draft })).text, 'Replacement');
   assert.equal(box.drafts.size, 1);
@@ -60,12 +65,13 @@ test('owner creates, reads and replaces a draft by its live version; a repeat ma
   ]);
 });
 
-test('a draft read distinguishes the Message-ID form used by Diligent', async () => {
+test('a draft read reports own for a Gmail-form Message-ID', async () => {
   const { account, box } = await mailbox();
   const saved = await it.run(you, 'draft_save', { ...input, account });
   const draft = String(saved.draft);
-  assert.equal((await it.run(you, 'draft_get', { account, draft })).own, true);
   const header = box.drafts.get(draft)!.payload.headers.find(({ name }) => name.toLowerCase() === 'message-id')!;
+  header.value = '<Native+abc=_-9.2@mail.gmail.com>';
+  assert.equal((await it.run(you, 'draft_get', { account, draft })).own, true);
   header.value = '<other@example.test>';
   const other = await it.run(you, 'draft_get', { account, draft });
   assert.equal(other.own, false);

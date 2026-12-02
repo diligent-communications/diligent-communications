@@ -197,7 +197,7 @@ test('the owner sees a checked outcome and only the actions supported by that cl
     ['gone', 'no_send', /Gmail no longer has this draft/, false, false],
     ['no_recipient', 'no_send', /Add at least one address/, false, false],
     ['has_bcc', 'no_send', /has a Bcc address/, false, false],
-    ['not_own_draft', 'no_send', /only drafts it wrote/, false, false],
+    ['not_own_draft', 'no_send', /Gmail-form Message-ID/, false, false],
     ['not_reachable', 'no_send', /Gmail could not be reached/, false, false],
     ['needs_sign_in', 'no_send', /Sign in to Google again/, false, false],
     ['needs_wider_permission', 'no_send', /let Diligent change this mailbox/, false, false],

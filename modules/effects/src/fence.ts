@@ -11,6 +11,7 @@
 // the state `held` only, never to a claim, and it cannot cause a send: a hold
 // has no send behind it, and a holder that lost its hold cannot turn it into
 // a claim.
+import { GMAIL_MESSAGE_ID_LOCAL, GMAIL_MESSAGE_ID_SUFFIX } from '../../connections/src/google.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 
 export const HOLD_LAPSE_MS = 60_000;
@@ -27,14 +28,20 @@ export type HoldKind = (typeof HOLD_KINDS)[number];
 // refuses anything else, so it has nowhere to put a word of a mail. A held
 // row has a kind, its holder's token and a time, and nothing of a claim. A
 // claim has the request ID that opened it, the draft's version and the
-// draft's Message-ID, which is always of the form Diligent writes. `withdrawing_at`
+// draft's Message-ID. `withdrawing_at`
 // is when a withdrawal was started. It stays on the row after the claim
 // closes; it is not itself a confirmed delete. `deleted_at` is when Gmail
 // confirmed the owner's withdrawal of the draft.
-export const effectsTables: Tables = {
-  part: 'effects',
-  steps: [
-    `CREATE TABLE effects_send_claims (
+const LEGACY_MESSAGE_ID_CHECK = "length(message_id) = 55 AND message_id GLOB '<*@diligent.invalid>' AND substr(message_id, 2, 36) NOT GLOB '*[^0-9a-f-]*'";
+const localLength = `length(message_id) - ${GMAIL_MESSAGE_ID_SUFFIX.length + 1}`;
+const GMAIL_MESSAGE_ID_CHECK = `
+        instr(message_id, char(0)) = 0 AND ${localLength} > 0 AND substr(message_id, 1, 1) = '<'
+        AND substr(message_id, -${GMAIL_MESSAGE_ID_SUFFIX.length}) = '${GMAIL_MESSAGE_ID_SUFFIX}'
+        AND substr(message_id, 2, ${localLength}) NOT GLOB '*[^${GMAIL_MESSAGE_ID_LOCAL}]*'`;
+const WITHDRAWING = time('withdrawing_at');
+
+function claimTable(name: string, messageIdCheck: string, extraColumns = ''): string {
+  return `CREATE TABLE ${name} (
       account TEXT NOT NULL CHECK (length(account) = 16 AND account NOT GLOB '*[^0-9a-f]*'),
       draft TEXT NOT NULL CHECK (length(draft) BETWEEN 1 AND 200 AND draft ${ID_FORM}),
       state TEXT NOT NULL CHECK (state IN ('held', 'open', 'sent', 'not_sent', 'withdrawn')),
@@ -43,13 +50,13 @@ export const effectsTables: Tables = {
       ${time('held_at')},
       request_id TEXT CHECK (request_id IS NULL OR (length(request_id) BETWEEN 8 AND 100 AND request_id NOT GLOB '*[^A-Za-z0-9._:-]*')),
       version TEXT CHECK (version IS NULL OR (length(version) BETWEEN 1 AND 200 AND version ${ID_FORM})),
-      message_id TEXT CHECK (message_id IS NULL OR (length(message_id) = 55 AND message_id GLOB '<*@diligent.invalid>' AND substr(message_id, 2, 36) NOT GLOB '*[^0-9a-f-]*')),
+      message_id TEXT CHECK (message_id IS NULL OR (${messageIdCheck})),
       reason TEXT CHECK (reason IS NULL OR reason IN (${REASONS.map((reason) => `'${reason}'`).join(', ')})),
       ${time('claimed_at')},
       ${time('deleted_at')},
       ${time('closed_at')},
       sent_message TEXT CHECK (sent_message IS NULL OR (length(sent_message) BETWEEN 1 AND 200 AND sent_message ${ID_FORM})),
-      sent_thread TEXT CHECK (sent_thread IS NULL OR (length(sent_thread) BETWEEN 1 AND 200 AND sent_thread ${ID_FORM})),
+      sent_thread TEXT CHECK (sent_thread IS NULL OR (length(sent_thread) BETWEEN 1 AND 200 AND sent_thread ${ID_FORM})),${extraColumns}
       PRIMARY KEY (account, draft),
       CHECK ((state = 'held') = (kind IS NOT NULL AND holder IS NOT NULL AND held_at IS NOT NULL)),
       CHECK (state <> 'held' OR (request_id IS NULL AND version IS NULL AND message_id IS NULL AND claimed_at IS NULL AND deleted_at IS NULL AND closed_at IS NULL AND reason IS NULL AND sent_message IS NULL AND sent_thread IS NULL)),
@@ -57,11 +64,25 @@ export const effectsTables: Tables = {
       CHECK ((state IN ('sent', 'not_sent', 'withdrawn')) = (closed_at IS NOT NULL)),
       CHECK ((state = 'not_sent') = (reason IS NOT NULL)),
       CHECK (state = 'sent' OR (sent_message IS NULL AND sent_thread IS NULL))
-    ) STRICT`,
+    ) STRICT`;
+}
+
+export const effectsTables: Tables = {
+  part: 'effects',
+  steps: [
+    claimTable('effects_send_claims', LEGACY_MESSAGE_ID_CHECK),
     // A later step. An install that already has the table gains the column and
     // keeps the rows it already has. It is a time or nothing, and the table
     // still has nowhere to put a word.
-    "ALTER TABLE effects_send_claims ADD COLUMN withdrawing_at TEXT CHECK (withdrawing_at IS NULL OR length(withdrawing_at) = 24)",
+    `ALTER TABLE effects_send_claims ADD COLUMN ${WITHDRAWING}`,
+    // Only the Message-ID constraint changes. The copy, table swap and
+    // upgrade record all land in the store's one D1 batch transaction.
+    [
+      claimTable('effects_send_claims_next', `(${LEGACY_MESSAGE_ID_CHECK}) OR (${GMAIL_MESSAGE_ID_CHECK})`, `\n      ${WITHDRAWING},`),
+      'INSERT INTO effects_send_claims_next SELECT * FROM effects_send_claims',
+      'DROP TABLE effects_send_claims',
+      'ALTER TABLE effects_send_claims_next RENAME TO effects_send_claims',
+    ],
   ],
 };
 
