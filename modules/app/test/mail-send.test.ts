@@ -291,7 +291,7 @@ function holdGmail(id: string, holdRead: boolean) {
 }
 
 function uncertain(screen: ReturnType<typeof makeScreen>, id: string) {
-  assert.match(screen.spot.words, /could not tell whether this mail went/);
+  assert.match(screen.spot.words, /could not tell whether this mail went|Diligent is still trying this send/);
   assert.doesNotMatch(screen.spot.words, /No send of that draft is recorded|Open draft|Make a new draft/);
   assert.ok(screen.spot.find('data-mail-send-check'));
   assert.equal(screen.sender.available(screen.account, id), false);
@@ -383,7 +383,8 @@ test('bounded replays keep Check and the marker through a stopped run’s held r
     for (const delay of [15_000, 20_000, 30_000]) {
       await when(() => screen.scheduled() === delay, `next replay at ${delay}`);
       uncertain(screen, id);
-      assert.match(screen.spot.words, /Diligent is still finding out/);
+      assert.match(screen.spot.words, /Diligent is still trying this send/);
+      assert.doesNotMatch(screen.spot.words, /will not be sent again by itself/);
       assert.deepEqual(await screen.cache.entries('send', account), [id]);
       assert.equal(gmail.sends(), 0);
       if (delay === 30_000) await install.database.prepare(
@@ -425,7 +426,7 @@ test('when the install is unreachable, replays end and the marker and Check surv
       uncertain(screen, id);
       screen.tick();
     }
-    await when(() => screen.spot.words.includes('could not tell') && !screen.spot.words.includes('still finding out'), 'replays exhausted');
+    await when(() => screen.spot.words.includes('will not be sent again by itself') && !screen.spot.words.includes('still trying'), 'replays exhausted');
     const calls = screen.requests.filter(({ operation }) => operation === 'mail_send');
     assert.equal(calls.length, 5);
     assert.ok(calls.every(({ input }) => input.request_id === calls[0]!.input.request_id));
@@ -442,6 +443,118 @@ test('when the install is unreachable, replays end and the marker and Check surv
     }
     assert.equal(gmail.sends(), 0);
   } finally { gmail.close(); }
+});
+
+test('a delayed replay stops on either clock running late or back, and keeps Check and the marker', async () => {
+  for (const [wall, mono] of [[16_001, 15_000], [15_000, 16_001], [13_999, 15_000], [15_000, 13_999], [7_200_000, 7_200_000]] as const) {
+    const screen = makeScreen(async (operation, input) => operation === 'mail_send' ? { result: 'unavailable' }
+      : input.draft ? { result: 'no_send' } : { result: 'listed', claims: [] });
+    await screen.visit();
+    screen.tap();
+    screen.tick();
+    await when(() => screen.scheduled() === 15_000, 'the next replay is scheduled');
+    assert.match(screen.spot.words, /Diligent is still trying this send/);
+    assert.doesNotMatch(screen.spot.words, /will not be sent again by itself/);
+    screen.tick(wall, mono);
+    await when(() => screen.spot.words.includes('because this device was away'), 'the late replay stopped');
+    assert.match(screen.spot.words, /will not be sent again by itself/);
+    uncertain(screen, 'r-1');
+    assert.deepEqual(await screen.cache.entries('send', screen.account), ['r-1']);
+    assert.equal(screen.scheduled(), null);
+    await screen.spot.find('data-mail-send-check')!.click();
+    await when(() => screen.spot.words.includes('An earlier request may still finish'), 'Check explains why no claim settles nothing');
+    assert.match(screen.spot.words, /because this device was away/);
+    assert.equal(screen.requests.filter(({ operation }) => operation === 'mail_send').length, 2);
+  }
+});
+
+test('an unanswered first request cannot trigger an immediate replay past the bounded window', async () => {
+  const first = Promise.withResolvers<Reply>();
+  const screen = makeScreen(async (operation) => operation === 'mail_send' ? first.promise : { result: 'listed', claims: [] });
+  await screen.visit();
+  screen.tap();
+  screen.tick();
+  await when(() => screen.requests.some(({ operation }) => operation === 'mail_send'), 'first request started');
+  screen.tick(90_000, 90_000);
+  first.resolve({ result: 'unavailable' });
+  await when(() => screen.spot.words.includes('because the send window ended'), 'the window ended');
+  uncertain(screen, 'r-1');
+  assert.equal(screen.scheduled(), null);
+  assert.equal(screen.requests.filter(({ operation }) => operation === 'mail_send').length, 1);
+});
+
+test('suspension, signing out and disconnecting clear a pending replay timer', async () => {
+  for (const action of ['suspend', 'forget', 'disconnect']) {
+    const screen = makeScreen(async (operation, input) => operation === 'mail_send' ? { result: 'unavailable' }
+      : input.draft ? { result: 'no_send' } : { result: 'listed', claims: [] });
+    await screen.visit();
+    screen.tap();
+    screen.tick();
+    await when(() => screen.scheduled() === 15_000, 'a pending replay');
+    if (action === 'suspend') screen.suspend();
+    if (action === 'forget') screen.sender.forget();
+    if (action === 'disconnect') screen.sender.disconnect(screen.account);
+    assert.equal(screen.scheduled(), null, action);
+    screen.tick(15_000);
+    await Promise.resolve();
+    assert.equal(screen.requests.filter(({ operation }) => operation === 'mail_send').length, 2, action);
+  }
+});
+
+test('a passing Gmail refusal during replay keeps the unanswered tap uncertain', async () => {
+  for (const result of ['rate_limited', 'domain_policy']) {
+    let sends = 0;
+    const screen = makeScreen(async (operation, input) => operation === 'mail_send' ? { result: ++sends === 1 ? 'unavailable' : result }
+      : input.draft ? { result: 'no_send' } : { result: 'listed', claims: [] });
+    await screen.visit();
+    screen.tap();
+    screen.tick();
+    await when(() => screen.scheduled() === 15_000, 'the earlier tap stays eligible for recovery');
+    uncertain(screen, 'r-1');
+    assert.match(screen.spot.words, /Diligent is still trying this send/);
+    assert.deepEqual(await screen.cache.entries('send', screen.account), ['r-1']);
+    screen.suspend();
+  }
+});
+
+test('no claim after the retry window and the hold lapse cannot rule out a slow original run', async () => {
+  const { account, id, version } = await preparedDraft();
+  const gmail = holdGmail(id, true);
+  let original: Promise<Reply> | undefined;
+  try {
+    const screen = makeScreen(async (operation, input) => {
+      if (operation === 'mail_send' && !original) {
+        original = install.run(you, operation, input);
+        await gmail.atRead.promise;
+        return { result: 'unavailable' };
+      }
+      return install.run(you, operation, input);
+    }, undefined, account);
+    await screen.visit();
+    screen.tap(id, version);
+    screen.tick();
+    await when(() => screen.scheduled() === 15_000, 'the first replay found the hold busy');
+    screen.tick(90_000, 90_000);
+    await when(() => screen.spot.words.includes('because this device was away'), 'the delayed replay stopped');
+    await install.database.prepare(
+      'UPDATE effects_send_claims SET held_at = ? WHERE account = ? AND draft = ? AND state = ?',
+    ).bind(new Date(Date.now() - 90_000).toISOString(), account, id, 'held').run();
+    await screen.spot.find('data-mail-send-check')!.click();
+    await when(() => screen.spot.words.includes('An earlier request may still finish'), 'no_send after the hold lapse still gives no assurance');
+    uncertain(screen, id);
+    assert.deepEqual(await screen.cache.entries('send', account), [id]);
+    assert.equal(gmail.sends(), 0);
+    gmail.releaseRead.resolve();
+    await gmail.atSend.promise;
+    assert.equal(gmail.sends(), 1);
+    gmail.releaseSend.resolve();
+    assert.equal((await original!).result, 'sent');
+    await screen.spot.find('data-mail-send-check')!.click();
+    await when(() => screen.spot.words.includes('Gmail took the mail'), 'Check sees the original completed');
+    assert.equal(screen.requests.filter(({ operation }) => operation === 'mail_send').length, 2);
+    assert.equal(gmail.sends(), 1);
+    assert.equal(screen.scheduled(), null);
+  } finally { gmail.close(); await original; }
 });
 
 test('the pretend Gmail holds one send across a page reload, and Check sees that Gmail took it', async () => {

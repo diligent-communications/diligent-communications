@@ -4,9 +4,14 @@ const UNDO_MS = 10_000;
 const LATE_MS = 1_000;
 // Cumulative delays put the last replay beyond a sixty-second server hold.
 const REPLAY_DELAYS = [0, 15_000, 20_000, 30_000];
+const REPLAY_WINDOW_MS = 90_000;
 const CLOCK = { wall: () => Date.now(), mono: () => performance.now(), set: (run, ms) => setTimeout(run, ms), clear: (timer) => clearTimeout(timer) };
 
 const UNKNOWN = 'Diligent could not tell whether this mail went. It will not be sent again by itself.';
+const TRYING = 'Diligent is still trying this send.';
+const AWAY = 'Diligent stopped trying because this device was away.';
+const WINDOW_ENDED = 'Diligent stopped trying because the send window ended.';
+const NO_CLAIM_YET = 'There is no send claim yet. An earlier request may still finish.';
 const NO_SEND = 'No send of that draft is recorded.';
 const CLAIM_WORDS = {
   sent: 'Gmail took the mail. That does not say it arrived.',
@@ -36,8 +41,8 @@ const BEFORE_CLAIM = {
 };
 const SIGN_IN = new Set(['disconnected', 'needs_sign_in', 'needs_wider_permission']);
 const REOPEN = new Set(['draft_busy', 'draft_changed', 'no_recipient', 'has_bcc', 'not_own_draft', 'not_reachable', 'rate_limited']);
-// Only refusals kept by the door can settle an earlier unanswered request.
-const KEPT_REFUSALS = new Set(['draft_changed', 'gone', 'no_recipient', 'has_bcc', 'not_own_draft', 'rate_limited', 'domain_policy']);
+// Only kept refusals fixed by this draft can settle an unanswered request.
+const DRAFT_REFUSALS = new Set(['draft_changed', 'gone', 'no_recipient', 'has_bcc', 'not_own_draft']);
 const CANCELED = 'The send was canceled. Nothing was sent.';
 const KEY = (account, id) => `${account}:${id}`;
 const replyContext = ({ kind, parent, originalSubject, thread }) => ({ kind, parent, originalSubject, thread });
@@ -56,6 +61,39 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
   let page = 0;
   const records = new Map();
   const button = (text, click, attr = {}) => el('button', { type: 'button', class: 'button button-quiet', onclick: click, ...attr, text });
+  const now = () => ({ wall: clock.wall(), mono: clock.mono() });
+  const elapsed = (since) => [clock.wall() - since.wall, clock.mono() - since.mono];
+  const onSchedule = (since, delay) => elapsed(since).every((ms) => Math.abs(ms - delay) <= LATE_MS);
+
+  function replayWindow(ticket, delay) {
+    const [wall, mono] = elapsed(ticket);
+    if (Math.min(wall, mono) < 0 || Math.abs(wall - mono) > LATE_MS) return AWAY;
+    return Math.max(wall, mono) + delay > REPLAY_WINDOW_MS ? WINDOW_ENDED : '';
+  }
+
+  function stopReplays(entry) {
+    entry.replaying = false;
+    entry.cancelReplay?.();
+  }
+
+  function waitForReplay(entry, delay) {
+    return new Promise((resolve) => {
+      const timer = clock.set(() => {
+        entry.cancelReplay = null;
+        resolve(true);
+      }, delay);
+      entry.cancelReplay = () => {
+        clock.clear(timer);
+        entry.cancelReplay = null;
+        resolve(false);
+      };
+    });
+  }
+
+  function uncertain(entry, detail = '') {
+    entry.line = entry.replaying ? TRYING : UNKNOWN;
+    entry.detail = [entry.replayStopped, detail].filter(Boolean).join(' ');
+  }
 
   function draw() {
     const spot = host();
@@ -117,7 +155,7 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     const ticket = {
       area: draft.area, id: draft.id, context: replyContext(draft), words: { ...draft.values }, restore,
       input: { account: draft.area.account, draft: draft.id, version: draft.version, request_id: crypto.randomUUID() },
-      wall: clock.wall(), mono: clock.mono(), page,
+      ...now(), page,
     };
     cancellation = '';
     wait = ticket;
@@ -149,8 +187,7 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     if (wait !== ticket) return;
     wait = null;
     if (!ticket.area.valid()) return draw();
-    const onTime = () => [clock.wall() - ticket.wall, clock.mono() - ticket.mono]
-      .every((elapsed) => elapsed >= UNDO_MS - LATE_MS && elapsed <= UNDO_MS + LATE_MS);
+    const onTime = () => onSchedule(ticket, UNDO_MS);
     const entry = find(ticket.area, ticket.id, ticket.words, ticket.context);
     const late = () => {
       Object.assign(entry, { line: 'The send wait ended late. Nothing was sent.', detail: 'The draft is still in Drafts.',
@@ -162,7 +199,7 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     const { subject, to, cc } = ticket.words;
     Object.assign(entry, { busy: true, blocked: true, dismissed: false, quiet: false, locallyCancelled: false, check: false, withdraw: false, reopen: false, copy: false, signIn: false,
       line: 'Sending…', detail: '', words: ticket.words, name: { subject, to, cc }, raw: null,
-      localAttempt: true, recovering: false, replaying: false, claimKnown: false });
+      localAttempt: true, recovering: false, replaying: false, replayStopped: '', claimKnown: false });
     const current = () => live(entry) && ticket.page === page;
     draw();
     // Finish the device write before the network call. A reload can Check,
@@ -174,17 +211,31 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
       return late();
     }
     for (const [attempt, delay] of [0, ...REPLAY_DELAYS].entries()) {
-      if (delay > 0) await new Promise((resolve) => clock.set(resolve, delay));
       if (!current() || entry.claimKnown) break;
+      if (attempt > 0) {
+        const scheduled = now();
+        let reason = replayWindow(ticket, delay);
+        if (!reason && delay > 0) {
+          if (!await waitForReplay(entry, delay) || !current() || entry.claimKnown) break;
+          reason = onSchedule(scheduled, delay) ? replayWindow(ticket, 0) : AWAY;
+        }
+        if (reason) {
+          stopReplays(entry);
+          entry.replayStopped = reason;
+          uncertain(entry);
+          return draw();
+        }
+      }
       const answer = await call('mail_send', ticket.input);
       if (!current() || entry.claimKnown) break;
       entry.raw = answer;
       if (answer.result === 'unavailable') entry.recovering = true;
-      const retry = entry.recovering && !KEPT_REFUSALS.has(answer.result) &&
+      const retry = entry.recovering && !DRAFT_REFUSALS.has(answer.result) &&
         !Object.hasOwn(CLAIM_WORDS, answer.result) && !['outcome_unknown', 'draft_gone'].includes(answer.result);
       entry.replaying = retry && attempt < REPLAY_DELAYS.length;
       if (entry.recovering) {
-        Object.assign(entry, { busy: false, check: true, line: UNKNOWN, detail: entry.replaying ? 'Diligent is still finding out.' : '' });
+        Object.assign(entry, { busy: false, check: true });
+        uncertain(entry);
         draw();
       }
       // Replay immediately after silence. Subsequent reads and retries leave
@@ -208,7 +259,7 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     if (Object.hasOwn(CLAIM_WORDS, result)) {
       entry.claimKnown = true;
       entry.settled = true;
-      entry.replaying = false;
+      stopReplays(entry);
       entry.line = CLAIM_WORDS[result];
       entry.check = entry.withdraw = false;
       // The copy affordance is derived from this read of the row only.
@@ -222,9 +273,15 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     } else if (result === 'no_send') {
       const preClaim = entry.raw?.result;
       const gone = entry.gone && !entry.recovering && (!entry.localAttempt || entry.raw !== null);
-      const known = gone || (Object.hasOwn(BEFORE_CLAIM, preClaim) && (!entry.recovering || KEPT_REFUSALS.has(preClaim)));
-      entry.line = known ? BEFORE_CLAIM[gone ? 'gone' : preClaim] : UNKNOWN;
-      entry.detail = known ? NO_SEND : entry.replaying ? 'Diligent is still finding out.' : '';
+      const known = gone || (Object.hasOwn(BEFORE_CLAIM, preClaim) && (!entry.recovering || DRAFT_REFUSALS.has(preClaim)));
+      if (known) {
+        entry.line = BEFORE_CLAIM[gone ? 'gone' : preClaim];
+        entry.detail = NO_SEND;
+      } else {
+        // A held row also answers no_send. Its age only permits takeover;
+        // the holder can still claim it, and a pre-hold run may yet arrive.
+        uncertain(entry, entry.replaying ? '' : NO_CLAIM_YET);
+      }
       entry.signIn = known && SIGN_IN.has(preClaim);
       entry.reopen = known && !entry.gone && REOPEN.has(preClaim);
       entry.blocked = !entry.reopen;
@@ -234,12 +291,11 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     } else {
       if (['outcome_unknown', 'draft_gone'].includes(result)) {
         entry.claimKnown = true;
-        entry.replaying = false;
+        stopReplays(entry);
       }
       entry.withdraw = entry.claimKnown && !entry.settled;
-      entry.line = UNKNOWN;
-      entry.detail = result === 'draft_gone' ? 'The draft is no longer in Drafts and was not found in Sent.'
-        : answer.in_drafts ? 'The draft is still in Drafts.' : entry.replaying ? 'Diligent is still finding out.' : BEFORE_CLAIM[result] ?? '';
+      uncertain(entry, result === 'draft_gone' ? 'The draft is no longer in Drafts and was not found in Sent.'
+        : answer.in_drafts ? 'The draft is still in Drafts.' : entry.replaying ? '' : BEFORE_CLAIM[result]);
     }
     draw();
   }
@@ -348,7 +404,11 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
       ids.add(claim.draft);
       const entry = await restoreMarker(area, claim.draft);
       if (view !== showing || !area.visible()) return;
-      if (!entry.busy && !entry.settled) Object.assign(entry, { claimKnown: true, replaying: false, blocked: true, quiet: false, dismissed: false, line: UNKNOWN, detail: '', check: true, withdraw: true, copy: false, reopen: false });
+      if (!entry.busy && !entry.settled) {
+        stopReplays(entry);
+        Object.assign(entry, { claimKnown: true, blocked: true, quiet: false, dismissed: false, check: true, withdraw: true, copy: false, reopen: false });
+        uncertain(entry);
+      }
     }
     draw();
     for (const id of retained) {
@@ -357,18 +417,26 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     }
   }
 
+  function clearRecords(account) {
+    for (const [key, entry] of records) {
+      if (account !== undefined && entry.area.account !== account) continue;
+      stopReplays(entry);
+      records.delete(key);
+    }
+  }
+
   return {
     available, offerUndo, start, visit, inspect, checkOpenedDraft, checkGone, cancelWait,
     disconnect(account) {
       cancelWait(account);
-      for (const [key, entry] of records) if (entry.area.account === account) records.delete(key);
+      clearRecords(account);
       draw();
     },
-    suspend() { page += 1; records.clear(); showing = null; confirmation?.close(); stopWaiting(); },
+    suspend() { page += 1; clearRecords(); showing = null; confirmation?.close(); stopWaiting(); },
     leave() { showing = null; confirmation?.close(); draw(); },
     forget() {
       if (wait !== null) cancellation = CANCELED;
-      records.clear(); confirmation?.close(); showing = null; stopWaiting();
+      clearRecords(); confirmation?.close(); showing = null; stopWaiting();
     },
   };
 }
