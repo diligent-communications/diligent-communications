@@ -19,7 +19,7 @@
     <!-- The navigation: a quiet column down the left on a wide screen, a bar at the top otherwise. Each view has its icon. -->
     <header class="bar">
       <a class="home" href="#/"><span class="home-mark" aria-hidden="true">D</span>Diligent</a>
-      <nav class="nav" aria-label="Views">
+      <nav class="nav" data-scroll="nav" aria-label="Views">
         <a class="nav-link" href="#/" data-nav="brief"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span class="nav-name">The Brief</span><span class="nav-short">Brief</span> <span class="count" data-nav-count="brief"></span></a>
         <a class="nav-link" href="#/?show=waiting" data-nav="waiting"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.75V8l2.25 1.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="nav-name">Waiting</span> <span class="count" data-nav-count="waiting"></span></a>
         <a class="nav-link" href="#/mail" data-nav="mail"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 9.5h3l1 1.5h3l1-1.5h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.5 9.5 4 3.5h8l1.5 6v3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="nav-name">Mail</span></a>
@@ -38,50 +38,61 @@
           <header class="view-head">
             <h1 id="brief-title" data-brief-title>The Brief</h1>
           </header>
-          <p class="state-line" data-brief-state role="status" hidden></p>
-          <button type="button" class="button" data-retry hidden>Try again</button>
-          <!-- The saved views, then the controls for views and for the person's own fields. Shown with any Brief, an empty one too. -->
-          <div class="views-bar" data-views-bar hidden>
-            <div class="view-strip dg-tabs" data-views role="group" aria-label="Saved views"></div>
-            <button type="button" class="button button-quiet" data-views-open aria-haspopup="dialog" hidden>Save view</button>
-            <button type="button" class="button button-quiet" data-fields-open aria-haspopup="dialog">Add field</button>
+          <!-- The saved views, then one row of tools: the filter and the grid's own controls, and at its end the controls for views and for the person's own fields. The views and those two controls are shown with any Brief, an empty one too. -->
+          <div class="brief-bars">
+            <div class="views-bar" data-views-bar hidden>
+              <div class="view-strip dg-tabs" data-views role="group" aria-label="Saved views"></div>
+            </div>
+            <div class="brief-tools" data-brief-tools hidden>
+              <label class="filter">
+                <span class="filter-label">Filter these matters</span>
+                <input type="search" data-filter maxlength="200" autocomplete="off" spellcheck="false">
+              </label>
+              <span class="filter-count" data-filter-count role="status"></span>
+              <!-- The grid component's own controls: grouping, columns and its layout. -->
+              <div class="grid-tools" data-grid-toolbar></div>
+            </div>
+            <div class="brief-actions" data-brief-actions hidden>
+              <button type="button" class="button" data-views-open aria-haspopup="dialog" hidden>Save view</button>
+              <button type="button" class="button" data-fields-open aria-haspopup="dialog">Add field</button>
+            </div>
           </div>
-          <div class="brief-tools" data-brief-tools hidden>
-            <label class="filter">
-              <span class="filter-label">Filter these matters</span>
-              <input type="search" data-filter maxlength="200" autocomplete="off" spellcheck="false">
-            </label>
-            <span class="filter-count" data-filter-count role="status"></span>
-            <!-- The grid component's own controls: grouping, columns and its layout. -->
-            <div class="grid-tools" data-grid-toolbar></div>
-          </div>
-          <!-- One grid for each kind, in this order whatever the sort. -->
-          <div class="kinds" data-kinds hidden>
-            <section class="kind" data-kind-section="money" aria-labelledby="kind-money" hidden>
-              <h2 class="kind-title" id="kind-money"><span>Money</span> <span class="count" data-kind-count></span></h2>
-              <div data-grid-host="money"></div>
-              <ul class="fallback" data-fallback></ul>
-            </section>
-            <section class="kind" data-kind-section="do" aria-labelledby="kind-do" hidden>
-              <h2 class="kind-title" id="kind-do"><span>Do</span> <span class="count" data-kind-count></span></h2>
-              <div data-grid-host="do"></div>
-              <ul class="fallback" data-fallback></ul>
-            </section>
-            <section class="kind" data-kind-section="reply" aria-labelledby="kind-reply" hidden>
-              <h2 class="kind-title" id="kind-reply"><span>Reply</span> <span class="count" data-kind-count></span></h2>
-              <div data-grid-host="reply"></div>
-              <ul class="fallback" data-fallback></ul>
-            </section>
+          <!-- The rows, and in their place the one line that says there are none. On a wide screen this is what scrolls. -->
+          <div class="brief-rows" data-scroll="rows">
+            <p class="state-line" data-brief-state role="status" hidden></p>
+            <button type="button" class="button" data-retry hidden>Try again</button>
+            <!-- One grid for each kind, in this order whatever the sort. -->
+            <div class="kinds" data-kinds hidden>
+              <section class="kind" data-kind-section="money" aria-labelledby="kind-money" hidden>
+                <h2 class="kind-title" id="kind-money"><span>Money</span> <span class="count" data-kind-count></span></h2>
+                <div data-grid-host="money"></div>
+                <ul class="fallback" data-fallback></ul>
+              </section>
+              <section class="kind" data-kind-section="do" aria-labelledby="kind-do" hidden>
+                <h2 class="kind-title" id="kind-do"><span>Do</span> <span class="count" data-kind-count></span></h2>
+                <div data-grid-host="do"></div>
+                <ul class="fallback" data-fallback></ul>
+              </section>
+              <section class="kind" data-kind-section="reply" aria-labelledby="kind-reply" hidden>
+                <h2 class="kind-title" id="kind-reply"><span>Reply</span> <span class="count" data-kind-count></span></h2>
+                <div data-grid-host="reply"></div>
+                <ul class="fallback" data-fallback></ul>
+              </section>
+            </div>
           </div>
         </div>
-        <!-- A matter's details, beside the grid on a wide screen. -->
+        <!-- A matter's details, beside the grid on a wide screen, where it scrolls alone under its own header. -->
         <aside class="panel" data-panel aria-label="The matter" hidden>
-          <a class="back" href="#/" data-panel-close>
-            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            Close
-          </a>
-          <p class="state-line" data-panel-state role="status" hidden></p>
-          <article data-panel-matter></article>
+          <div class="panel-head">
+            <a class="back" href="#/" data-panel-close>
+              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Close
+            </a>
+          </div>
+          <div class="panel-body" data-scroll="panel">
+            <p class="state-line" data-panel-state role="status" hidden></p>
+            <article data-panel-matter></article>
+          </div>
         </aside>
       </section>
 
@@ -98,7 +109,7 @@
         </header>
         <p class="state-line" data-mail-state role="status" hidden></p>
         <div class="mail-layout" data-mail-layout hidden>
-          <nav class="mail-places" aria-label="Tabs, folders and labels">
+          <nav class="mail-places" data-scroll="places" aria-label="Tabs, folders and labels">
             <button type="button" class="button button-main mail-write-compose" data-mail-write-compose aria-keyshortcuts="c">
               <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 11-.5 3 3-.5 7.5-7.5-2.5-2.5L3 11Zm6.5-6 2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
               <span class="mail-write-compose-label">Compose</span>
@@ -108,7 +119,7 @@
               <ul class="mail-place-list" data-mail-places></ul>
             </details>
           </nav>
-          <div class="mail-list" data-mail-list>
+          <div class="mail-list" data-mail-list data-scroll="list">
             <div data-mail-list-search>
               <form class="mail-search" role="search" data-mail-search data-operation="mail_list">
                 <input type="hidden" name="account" data-mail-account required>
@@ -124,7 +135,7 @@
             <p class="mail-empty" data-mail-empty hidden></p>
             <button type="button" class="button button-quiet" data-mail-more hidden>Show more</button>
           </div>
-          <article class="mail-reading" data-mail-reading aria-label="The conversation" hidden>
+          <article class="mail-reading" data-mail-reading data-scroll="reading" aria-label="The conversation" hidden>
             <a class="back" href="#/mail" data-mail-back>
               <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
               Close
@@ -152,15 +163,17 @@
 
       <section data-view="search" aria-label="Search" hidden>
         <header class="view-head"><h1>Search</h1></header>
-        <form class="search" role="search" data-search data-operation="matter_search">
-          <label for="search-words">Find matters, done and dismissed ones too</label>
-          <div class="search-row">
-            <input id="search-words" name="words" type="search" maxlength="200" autocomplete="off" required>
-            <button type="submit" class="button button-main">Search</button>
-          </div>
-        </form>
-        <p class="state-line" data-search-state role="status" hidden></p>
-        <ul class="found" data-found></ul>
+        <div class="view-body" data-scroll="page">
+          <form class="search" role="search" data-search data-operation="matter_search">
+            <label for="search-words">Find matters, done and dismissed ones too</label>
+            <div class="search-row">
+              <input id="search-words" name="words" type="search" maxlength="200" autocomplete="off" required>
+              <button type="submit" class="button button-main">Search</button>
+            </div>
+          </form>
+          <p class="state-line" data-search-state role="status" hidden></p>
+          <ul class="found" data-found></ul>
+        </div>
       </section>
 
       <section data-view="held" aria-label="Held messages" hidden>
@@ -171,9 +184,11 @@
           </a>
           <h1>Held</h1>
         </header>
-        <p class="muted">Messages an agent could not place. Each has its reason. Sending one back lets it be sorted again.</p>
-        <p class="state-line" data-held-state role="status" hidden></p>
-        <ul class="held-list" data-held></ul>
+        <div class="view-body" data-scroll="page">
+          <p class="muted">Messages an agent could not place. Each has its reason. Sending one back lets it be sorted again.</p>
+          <p class="state-line" data-held-state role="status" hidden></p>
+          <ul class="held-list" data-held></ul>
+        </div>
       </section>
 
       <section data-view="accounts" aria-label="Mailboxes" hidden>
@@ -186,90 +201,92 @@
           <a class="button button-quiet head-link" href="#/start" data-start-link>Set-up steps</a>
           <button type="button" class="button" data-check-now hidden>Check now</button>
         </header>
-        <p class="state-line" data-accounts-returned role="status" hidden></p>
+        <div class="view-body" data-scroll="page">
+          <p class="state-line" data-accounts-returned role="status" hidden></p>
 
-        <!-- The notice comes before every control that opens Google's page. -->
-        <section class="google-notice" data-google-notice aria-labelledby="before-google">
-          <h2 class="settings-group-title" id="before-google">Before you go to Google</h2>
-          <div class="settings-row">
-            <div class="settings-label">
-              <h3 class="settings-title">Your Google set-up</h3>
-              <p class="settings-description" data-says="own">The Google set-up is your own. You made it in your own Google account, and its two values stay locked away in this install, with the mailbox they are for.</p>
+          <!-- The notice comes before every control that opens Google's page. -->
+          <section class="google-notice" data-google-notice aria-labelledby="before-google">
+            <h2 class="settings-group-title" id="before-google">Before you go to Google</h2>
+            <div class="settings-row">
+              <div class="settings-label">
+                <h3 class="settings-title">Your Google set-up</h3>
+                <p class="settings-description" data-says="own">The Google set-up is your own. You made it in your own Google account, and its two values stay locked away in this install, with the mailbox they are for.</p>
+              </div>
             </div>
-          </div>
-          <div class="settings-row">
-            <div class="settings-label">
-              <h3 class="settings-title">Google permissions</h3>
-              <p class="settings-description" data-says="asks">Diligent asks Google which account this is and its address, and to read and organise its mail: archive, label, mark read or unread, star, move to Trash and mark as spam. Diligent can also save unsent drafts. Google's page says this permission can also compose and send mail. Diligent sends a draft only when the owner asks it to, and never permanently deletes sent or received mail. The owner's Discard permanently deletes only the owner's unsent draft.</p>
+            <div class="settings-row">
+              <div class="settings-label">
+                <h3 class="settings-title">Google permissions</h3>
+                <p class="settings-description" data-says="asks">Diligent asks Google which account this is and its address, and to read and organise its mail: archive, label, mark read or unread, star, move to Trash and mark as spam. Diligent can also save unsent drafts. Google's page says this permission can also compose and send mail. Diligent sends a draft only when the owner asks it to, and never permanently deletes sent or received mail. The owner's Discard permanently deletes only the owner's unsent draft.</p>
+              </div>
             </div>
-          </div>
-          <div class="settings-row">
-            <div class="settings-label">
-              <h3 class="settings-title">What Diligent keeps</h3>
-              <p class="settings-description" data-says="keeps">Diligent keeps no copy of a mail. It keeps a summary, a short quote and a link back to the mail.</p>
+            <div class="settings-row">
+              <div class="settings-label">
+                <h3 class="settings-title">What Diligent keeps</h3>
+                <p class="settings-description" data-says="keeps">Diligent keeps no copy of a mail. It keeps a summary, a short quote and a link back to the mail.</p>
+              </div>
             </div>
-          </div>
-          <div class="settings-row">
-            <div class="settings-label">
-              <h3 class="settings-title">What agents can see</h3>
-              <p class="settings-description" data-says="agent">An agent you have made may be handed a mail's words when the handover level is full. At reference it is handed only the mail's IDs. The handover level is in Settings, under Sorting.</p>
+            <div class="settings-row">
+              <div class="settings-label">
+                <h3 class="settings-title">What agents can see</h3>
+                <p class="settings-description" data-says="agent">An agent you have made may be handed a mail's words when the handover level is full. At reference it is handed only the mail's IDs. The handover level is in Settings, under Sorting.</p>
+              </div>
             </div>
-          </div>
-          <div class="settings-row">
-            <div class="settings-label">
-              <h3 class="settings-title">Disconnecting a mailbox</h3>
-              <p class="settings-description" data-says="disconnect">To disconnect, use Disconnect on the mailbox in Mailboxes. That erases Diligent's sign-in for it; the set-up stays locked away with it. To take back Google's permission as well, remove Diligent from the third-party connections in your Google account.</p>
+            <div class="settings-row">
+              <div class="settings-label">
+                <h3 class="settings-title">Disconnecting a mailbox</h3>
+                <p class="settings-description" data-says="disconnect">To disconnect, use Disconnect on the mailbox in Mailboxes. That erases Diligent's sign-in for it; the set-up stays locked away with it. To take back Google's permission as well, remove Diligent from the third-party connections in your Google account.</p>
+              </div>
             </div>
-          </div>
-        </section>
+          </section>
 
-        <h2 class="settings-group-title">Your mailboxes</h2>
-        <p class="state-line" data-accounts-state role="status" hidden></p>
-        <ul class="account-list" data-accounts></ul>
+          <h2 class="settings-group-title">Your mailboxes</h2>
+          <p class="state-line" data-accounts-state role="status" hidden></p>
+          <ul class="account-list" data-accounts></ul>
 
-        <section aria-labelledby="connect-mailbox">
-          <h2 class="settings-group-title" id="connect-mailbox">Connect a Gmail mailbox</h2>
-          <form data-connect data-operation="account_connect_start">
-            <div class="settings-row">
-              <div class="settings-label">
-                <h3 class="settings-title">Return address</h3>
-                <p class="settings-description">Use this exact address in your Google set-up.</p>
+          <section aria-labelledby="connect-mailbox">
+            <h2 class="settings-group-title" id="connect-mailbox">Connect a Gmail mailbox</h2>
+            <form data-connect data-operation="account_connect_start">
+              <div class="settings-row">
+                <div class="settings-label">
+                  <h3 class="settings-title">Return address</h3>
+                  <p class="settings-description">Use this exact address in your Google set-up.</p>
+                </div>
+                <div class="settings-control">
+                  <code data-return-address></code>
+                </div>
               </div>
-              <div class="settings-control">
-                <code data-return-address></code>
+              <div class="settings-row">
+                <div class="settings-label">
+                  <label class="settings-title" for="connect-label">Mailbox name</label>
+                  <p class="settings-description" id="connect-label-help">Use a name that identifies this mailbox in Diligent.</p>
+                </div>
+                <div class="settings-control">
+                  <input id="connect-label" aria-describedby="connect-label-help" name="label" type="text" autocomplete="off" maxlength="60" required>
+                </div>
               </div>
-            </div>
-            <div class="settings-row">
-              <div class="settings-label">
-                <label class="settings-title" for="connect-label">Mailbox name</label>
-                <p class="settings-description" id="connect-label-help">Use a name that identifies this mailbox in Diligent.</p>
+              <div class="settings-row">
+                <div class="settings-label">
+                  <label class="settings-title" for="connect-client_id">Client ID</label>
+                  <p class="settings-description" id="connect-client_id-help">Use the client ID from this mailbox’s Google set-up.</p>
+                </div>
+                <div class="settings-control">
+                  <input id="connect-client_id" aria-describedby="connect-client_id-help" name="client_id" type="text" autocomplete="off" spellcheck="false" maxlength="200" required>
+                </div>
               </div>
-              <div class="settings-control">
-                <input id="connect-label" aria-describedby="connect-label-help" name="label" type="text" autocomplete="off" maxlength="60" required>
+              <div class="settings-row">
+                <div class="settings-label">
+                  <label class="settings-title" for="connect-client_secret">Client secret</label>
+                  <p class="settings-description" id="connect-client_secret-help">Use the client secret from the same Google set-up.</p>
+                </div>
+                <div class="settings-control">
+                  <input id="connect-client_secret" aria-describedby="connect-client_secret-help" name="client_secret" type="password" autocomplete="off" maxlength="200" required>
+                </div>
               </div>
-            </div>
-            <div class="settings-row">
-              <div class="settings-label">
-                <label class="settings-title" for="connect-client_id">Client ID</label>
-                <p class="settings-description" id="connect-client_id-help">Use the client ID from this mailbox’s Google set-up.</p>
-              </div>
-              <div class="settings-control">
-                <input id="connect-client_id" aria-describedby="connect-client_id-help" name="client_id" type="text" autocomplete="off" spellcheck="false" maxlength="200" required>
-              </div>
-            </div>
-            <div class="settings-row">
-              <div class="settings-label">
-                <label class="settings-title" for="connect-client_secret">Client secret</label>
-                <p class="settings-description" id="connect-client_secret-help">Use the client secret from the same Google set-up.</p>
-              </div>
-              <div class="settings-control">
-                <input id="connect-client_secret" aria-describedby="connect-client_secret-help" name="client_secret" type="password" autocomplete="off" maxlength="200" required>
-              </div>
-            </div>
-            <div class="settings-actions"><button type="submit" class="button button-main">Continue to Google</button></div>
-            <output></output>
-          </form>
-        </section>
+              <div class="settings-actions"><button type="submit" class="button button-main">Continue to Google</button></div>
+              <output></output>
+            </form>
+          </section>
+        </div>
       </section>
 
       <section data-view="settings" aria-label="Settings" hidden>
@@ -279,7 +296,7 @@
         </header>
         <p class="state-line" data-settings-state role="status" hidden></p>
 
-        <div class="settings-layout">
+        <div class="settings-layout" data-scroll="page">
           <!-- The parts of Settings, each a button that brings its part into view. -->
           <nav class="settings-parts" aria-label="Parts of Settings" data-settings-parts>
             <button type="button" class="part-link" data-goto="set-up">The password</button>
@@ -1213,7 +1230,7 @@
       <section data-view="start" class="walk" aria-labelledby="start-title" hidden>
         <header class="view-head"><h1 id="start-title">Set up Diligent</h1></header>
 
-        <div class="walk-layout">
+        <div class="walk-layout" data-scroll="page">
           <!-- The steps, each a link to its page. Not shown before the password, which is the only step that cannot wait. -->
           <nav class="walk-nav" aria-label="Set-up steps" data-walk-nav hidden>
             <ol>
@@ -1492,13 +1509,10 @@
       </div>
     </dialog>
 
-    <!-- How fresh the Brief is, along the foot of the window while the Brief is shown: one short item for each mailbox and one for sorting. Each says its whole line on hover, and opens it in full on a tap. -->
-    <footer class="status-bar" data-status-bar hidden>
+    <!-- The status bar, along the foot of the window on every view. How fresh the Brief is: one short item for each mailbox and one for sorting. Each says its whole line on hover, and opens it in full on a tap. With Mail, at its end, how fresh the Mail tab's list is: from this device, or read from Gmail, and when. -->
+    <footer class="status-bar" data-status-bar>
       <div class="status-items" data-freshness role="status" aria-label="How fresh the Brief is"></div>
-    </footer>
-    <!-- How fresh the Mail tab's list is: from this device, or read from Gmail, and when. -->
-    <footer class="status-bar mail-status" data-mail-status hidden>
-      <div class="status-items"><span class="status-item mail-status-item" data-mail-status-text role="status"></span></div>
+      <div class="status-items mail-status" data-mail-status hidden><span class="status-item mail-status-item" data-mail-status-text role="status"></span></div>
     </footer>
     <div id="status-detail" class="status-detail" popover aria-label="How fresh the Brief is, in full">
       <div data-status-detail></div>

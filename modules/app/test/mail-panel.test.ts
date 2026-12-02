@@ -52,7 +52,7 @@ test('pointer and keyboard changes are remembered, and full size restores the fl
   const owner = { count: 0, focus() { this.count += 1; } };
   const win = new Part();
   const window = Object.assign(win, { innerWidth: 1100, innerHeight: 760, matchMedia: () => ({ matches: true }) });
-  const doc = { activeElement: owner, querySelector: (selector: string) => ({ '[data-mail-layout]': layout, '[data-mail-list]': list, '[data-mail-status]': footer })[selector] };
+  const doc = { activeElement: owner, querySelector: (selector: string) => ({ '[data-mail-layout]': layout, '[data-mail-list]': list, '[data-status-bar]': footer })[selector] };
   const unset = ['window', 'document'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
   Object.defineProperty(globalThis, 'window', { configurable: true, value: window });
   Object.defineProperty(globalThis, 'document', { configurable: true, value: doc });

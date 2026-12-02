@@ -501,6 +501,8 @@ async function send(operation, input) {
   } catch {
     answer = NO_ANSWER;
   }
+  // Whether the install is answering, as far as the last request knows.
+  drawn.silent = answer === NO_ANSWER;
   if (session !== drawn.session) {
     return SESSION_ENDED;
   }
@@ -637,7 +639,7 @@ const view = { waiting: false, lanes: [], picked: [], walkAgent: null, agents: n
 // put on the screen only while its number is still the latest: an answer that
 // comes back after another row was selected, another view was opened, or the
 // person signed out, is let go.
-const drawn = { latest: 0, session: 0, answered: -1 };
+const drawn = { latest: 0, session: 0, answered: -1, view: null, silent: false };
 
 function latest(token) {
   return token === drawn.latest;
@@ -696,10 +698,11 @@ function forgetSession() {
   for (const selector of ['[data-freshness]', '[data-filter-count]', '[data-panel-matter]', '[data-matter]', '[data-held]', '[data-found]', '[data-accounts]', '[data-views]', '[data-steps]', '[data-start-lanes]', '[data-start-keep]', '[data-start-serve]', '[data-agents]']) {
     document.querySelector(selector).replaceChildren();
   }
-  // The status bar and the detail over it, the agents' rows and what each
-  // setting is now.
+  // The status bar's items are gone, and the detail over it is closed: the
+  // bar stays, as on every view, and says only that no one is signed in. The
+  // agents' rows and what each setting is now go too.
   closeStatus();
-  document.querySelector('[data-status-bar]').hidden = true;
+  drawSignedOut();
   agentsBusy.clear();
   agentsShown.clear();
   for (const now of document.querySelectorAll('[data-setting-now]')) {
@@ -711,7 +714,7 @@ function forgetSession() {
   for (const selector of ['[data-panel-matter]', '[data-matter]']) {
     document.querySelector(selector).setAttribute('data-shows', '');
   }
-  for (const selector of ['[data-kinds]', '[data-brief-tools]', '[data-views-bar]', '[data-panel]', '[data-brief-state]', '[data-retry]', '[data-notice]']) {
+  for (const selector of ['[data-kinds]', '[data-brief-tools]', '[data-views-bar]', '[data-brief-actions]', '[data-panel]', '[data-brief-state]', '[data-retry]', '[data-notice]']) {
     document.querySelector(selector).hidden = true;
   }
   // What every form showed, in Settings and on Mailboxes: a new agent's
@@ -1376,6 +1379,8 @@ function layoutNow(mode) {
 // on a wider screen only; a narrow one only chooses.
 function drawViews() {
   document.querySelector('[data-views-bar]').hidden = false;
+  // Save view and Add field are shown with the strip, with any Brief.
+  document.querySelector('[data-brief-actions]').hidden = false;
   const strip = document.querySelector('[data-views]');
   const narrow = screenIs(NARROW);
   document.querySelector('[data-views-open]').hidden = narrow || view.views === null;
@@ -1649,6 +1654,7 @@ async function renderBrief(token) {
     document.querySelector('[data-kinds]').hidden = true;
     document.querySelector('[data-brief-tools]').hidden = true;
     document.querySelector('[data-views-bar]').hidden = true;
+    document.querySelector('[data-brief-actions]').hidden = true;
     return;
   }
   view.lanes = answer.lanes;
@@ -1703,9 +1709,18 @@ async function drawBrief() {
     first = first && shown[kind].length === 0;
     section.querySelector('[data-kind-count]').textContent = String(shown[kind].length);
   }
+  // The grid draws its rows again by taking them out and putting them back,
+  // which for a moment leaves their region with nothing to scroll. Where the
+  // region was scrolled to is put back once they are drawn, so a matter
+  // opened or closed beside the grid leaves the rows where they were.
+  const region = document.querySelector('[data-scroll="rows"]');
+  const scrolled = region.scrollTop;
   const gridDrawn = await drawGrid(Object.fromEntries(KIND_ORDER.map((kind) => [kind, shown[kind].map(gridRow)])));
   if (mine !== grid.draws || view.brief === null) {
     return;
+  }
+  if (region.scrollTop !== scrolled) {
+    region.scrollTop = scrolled;
   }
   for (const kind of KIND_ORDER) {
     document.querySelector(`[data-kind-section="${kind}"] [data-fallback]`).replaceChildren(...(gridDrawn ? [] : fallbackList(shown[kind])));
@@ -1733,9 +1748,17 @@ async function renderFreshness(token) {
   const mailboxes = listed.result === 'listed' ? listed.accounts : null;
   view.labels = new Map((mailboxes ?? []).map((mailbox) => [mailbox.id, mailbox.label]));
   const items = statusItems(status, mailboxes, view.agents, view.labels);
+  // The bar is on every view, and each view asks again. Items that say what
+  // they said are left as they are, with any detail open over them: the bar
+  // is a status region, and one drawn again is read out again.
+  const said = JSON.stringify(items);
+  if (said === statusShown.said) {
+    return;
+  }
   // A detail still open shows the item it was opened for, drawn again.
   const open = items.find((item) => item.key === statusShown.key);
   closeStatus();
+  statusShown.said = said;
   box.replaceChildren(
     ...items.map((item) => {
       const dot = el('span', { class: 'status-dot', 'aria-hidden': 'true' });
@@ -1759,8 +1782,21 @@ async function renderFreshness(token) {
   }
 }
 
-// The item whose lines the detail over the status bar shows, if it is open.
-const statusShown = { key: null };
+// The item whose lines the detail over the status bar shows, if it is open,
+// and what the bar's items say now, so they are drawn again only when that
+// changes.
+const statusShown = { key: null, said: null };
+
+// What the bar says where no one is signed in: at the walk's first step, and
+// when a session ends. It asks the install nothing.
+const SIGNED_OUT_STATUS = 'Not signed in';
+
+function drawSignedOut() {
+  statusShown.said = null;
+  document.querySelector('[data-freshness]').replaceChildren(
+    el('span', { class: 'status-item', 'data-signed-out': '' }, el('span', { class: 'status-dot', 'aria-hidden': 'true' }), el('span', { text: SIGNED_OUT_STATUS })),
+  );
+}
 
 // One line of an item in full, as the detail over the status bar shows it.
 function freshnessRow(line) {
@@ -3375,9 +3411,14 @@ export function bridgeCommands(origin, name) {
   return { keep: `node modules/cli/src/bin.ts --install ${origin} mcp --token`, serve: `node modules/cli/src/bin.ts mcp --agent ${named}` };
 }
 
-async function renderStart(path, params, token) {
+// The step of the walk an address shows.
+function walkStep(path, params) {
   const asked = path === '/start' ? (params.get('signin') === '1' ? 'signin' : 'overview') : path.slice('/start/'.length);
-  const step = WALK_STEPS.includes(asked) ? asked : 'overview';
+  return WALK_STEPS.includes(asked) ? asked : 'overview';
+}
+
+async function renderStart(path, params, token) {
+  const step = walkStep(path, params);
   for (const section of document.querySelectorAll('[data-view="start"] [data-step]')) {
     section.hidden = section.getAttribute('data-step') !== step;
   }
@@ -5671,6 +5712,30 @@ export function viewsFor(path, wide) {
   };
 }
 
+// What goes back to its top when the address changes: 'all', or the names of
+// the regions, as the page marks them with data-scroll, that do. Opening a
+// matter beside the grid, or closing it, keeps the Brief where it was, and
+// the other matter's details start at their top. In Mail on a wide screen
+// the places stay, the list goes back when the mailbox, the place or the
+// search changes, and the conversation when another one opens. On a narrower
+// screen the Brief and Mail keep the page where it was, as they did. Every
+// other change starts at the top.
+export function scrollResets(before, now, wide) {
+  const from = viewsFor(before.path, wide);
+  const to = viewsFor(now.path, wide);
+  const same = (name) => before.params.get(name) === now.params.get(name);
+  if (from.brief && to.brief && same('show')) {
+    return before.path === now.path ? [] : ['panel'];
+  }
+  if (from.mail && to.mail) {
+    if (!wide) {
+      return [];
+    }
+    return [...(same('account') && same('place') && same('search') ? [] : ['list']), ...(before.path === now.path ? [] : ['reading'])];
+  }
+  return 'all';
+}
+
 // The navigation entry an address belongs to.
 function navFor(path, params) {
   if (path === '/' || path.startsWith('/matter/')) {
@@ -5697,14 +5762,15 @@ async function rerender() {
   for (const [name, shown] of Object.entries(views)) {
     document.querySelector(`[data-view="${name}"]`).hidden = !shown;
   }
-  // The status bar is the Brief's: it is shown with the Brief, beside a
-  // matter open on it too, and with no other view.
-  document.querySelector('[data-status-bar]').hidden = !views.brief;
-  if (!views.brief) {
+  // The status bar is on every view. A detail open over it closes when the
+  // view changes.
+  const shown = Object.keys(views).find((name) => views[name]);
+  if (shown !== drawn.view) {
+    drawn.view = shown;
     closeStatus();
   }
-  // The Mail tab has its own bar, with how fresh its list is. Leaving Mail
-  // ends its view.
+  // With Mail the bar also says how fresh Mail's list is. Leaving Mail ends
+  // its view.
   document.querySelector('[data-mail-status]').hidden = !views.mail;
   if (!views.mail) {
     mailLeft();
@@ -5773,6 +5839,21 @@ async function rerender() {
     state.textContent = params.get('signin') === '1' ? 'Sign in to see the Brief.' : '';
     state.hidden = state.textContent === '';
     await renderSettings(token);
+  }
+  // The status bar's items. The Brief asks for them with its rows. Every
+  // other view asks once it is drawn, with two exceptions. The walk's first
+  // step asks the install nothing: there the bar says that no one is signed
+  // in, unless this session has already answered that someone is. And a view
+  // the install did not answer does not ask it twice more: the bar keeps what
+  // it said, as it does when the Brief cannot be loaded.
+  if (!views.brief && latest(token) && session === drawn.session) {
+    if (views.start && walkStep(path, params) === 'signin') {
+      if (drawn.answered !== session) {
+        drawSignedOut();
+      }
+    } else if (!drawn.silent) {
+      await renderFreshness(token);
+    }
   }
   // Any screen a signed-in person sees, the first-run walk apart: the mail
   // this device keeps is this sign-in's, and what is older than a day goes.
@@ -5918,10 +5999,18 @@ if (typeof document !== 'undefined') {
   }
   let shownBefore = readRoute();
   window.addEventListener('hashchange', () => {
-    // Opening a matter beside the grid, or closing it, keeps the Brief where it was.
     const now = readRoute();
-    if (!(screenIs(WIDE) && viewsFor(shownBefore.path, true).brief && viewsFor(now.path, true).brief)) {
+    const back = scrollResets(shownBefore, now, screenIs(WIDE));
+    if (back === 'all') {
+      // Narrower than the frame the page scrolls as one, in the window or in
+      // the room above the status bar.
       window.scrollTo(0, 0);
+      document.body.scrollTop = 0;
+    }
+    for (const owner of document.querySelectorAll('[data-scroll]')) {
+      if (back === 'all' || back.includes(owner.getAttribute('data-scroll'))) {
+        owner.scrollTop = 0;
+      }
     }
     shownBefore = now;
     void rerender();

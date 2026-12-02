@@ -109,6 +109,31 @@
   }
 }
 
+/*
+ * The shell's own sizes: the frame of bars around the working areas, as a
+ * developer tool's. They are not Primer's, so they stand beside the block
+ * above, which is left as it was copied. The grid's rows, a mail row and the
+ * reading pane keep the sizes of the working text.
+ */
+:root {
+  /* Navigation, tabs, menus, the title of a setting and the words of a dialog: 13 px. */
+  --shell-text-size: 0.8125rem;
+  /* A heading inside a menu: 11 px. */
+  --shell-text-size-small: 0.6875rem;
+  /* The header strip of a view, the sidebar's brand row and the header of the panel beside the Brief: 36 px. */
+  --shell-strip-size: 2.25rem;
+  /* A row of tabs: 32 px. */
+  --shell-tab-size: 2rem;
+  /* The header strip as it is drawn: a thumb's here, and the shell's with a mouse (below). */
+  --view-head-size: calc(var(--base-size-44) + var(--base-size-4));
+}
+
+@media (min-width: 601px) and (pointer: fine) {
+  :root {
+    --view-head-size: var(--shell-strip-size);
+  }
+}
+
 body {
   margin: 0;
   background: var(--bgColor-default);
@@ -179,7 +204,7 @@ pre {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--base-size-4) var(--base-size-12);
-  min-height: calc(var(--base-size-44) + var(--base-size-4));
+  min-height: var(--view-head-size);
   margin: 0 calc(var(--base-size-16) * -1) var(--base-size-8);
   padding: var(--base-size-4) var(--base-size-16);
   border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
@@ -218,7 +243,7 @@ pre {
   align-items: center;
   gap: var(--base-size-8);
   color: var(--fgColor-default);
-  font-size: var(--base-text-size-sm);
+  font-size: var(--shell-text-size);
   font-weight: var(--base-text-weight-semibold);
   line-height: var(--base-size-44);
   text-decoration: none;
@@ -250,7 +275,7 @@ pre {
   min-height: var(--base-size-44);
   padding: 0 var(--base-size-8);
   color: var(--fgColor-muted);
-  font-size: var(--base-text-size-sm);
+  font-size: var(--shell-text-size);
   text-decoration: none;
   white-space: nowrap;
 }
@@ -333,9 +358,9 @@ pre {
   .bar {
     flex-direction: column;
     align-items: stretch;
-    gap: var(--base-size-2);
+    gap: 0;
     height: 100vh;
-    padding: var(--base-size-8);
+    padding: 0;
     box-sizing: border-box;
     border-bottom: 0;
     border-right: var(--borderWidth-thin) solid var(--borderColor-default);
@@ -346,23 +371,28 @@ pre {
     height: var(--page-room);
   }
 
+  /* The brand row is as tall as a view's header strip, so their two rules meet. */
   .home {
-    padding: 0 var(--base-size-8);
-    line-height: var(--base-size-32);
-    margin-bottom: var(--base-size-8);
+    flex: none;
+    min-height: var(--view-head-size);
+    padding: 0 var(--base-size-16);
+    border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
+    line-height: var(--base-text-lineHeight-tight);
   }
 
+  /* The list of views scrolls alone when the window is too short for it. */
   .nav {
     flex: 1;
     flex-direction: column;
     gap: var(--base-size-2);
     margin-left: 0;
+    padding: var(--base-size-8);
   }
 
   .nav-link {
+    gap: var(--base-size-8);
     padding: 0 var(--base-size-8);
     border-radius: var(--borderRadius-medium);
-    font-size: var(--base-text-size-sm);
   }
 
   .nav-link:hover {
@@ -513,6 +543,11 @@ pre {
     width: var(--control-small-size);
     padding: 0;
   }
+
+  /* The header strip holds its one line with no room above or below it. */
+  .view-head {
+    padding-block: 0;
+  }
 }
 
 :focus-visible {
@@ -534,12 +569,13 @@ pre {
   font-variant-numeric: tabular-nums;
 }
 
-/* How fresh the Brief is: a slim bar along the foot of the window, as an
-   editor's status bar, while the Brief is shown. One short item for each
+/* The status bar: a slim bar along the foot of the window on every view, as
+   an editor's status bar. How fresh the Brief is: one short item for each
    mailbox and one for sorting; one that needs attention takes the attention
    colour. Each item names its whole line on hover and opens it in full on a
-   tap. The bar sits under the page: the page keeps room for it at its foot,
-   so it never covers a row or a control. To a thumb each item is 44 px tall. */
+   tap. With Mail, how fresh its list is stands at the bar's end. The bar sits
+   under the page: the page keeps room for it at its foot, so it never covers
+   a row or a control. To a thumb each item is 44 px tall. */
 
 .status-bar {
   position: fixed;
@@ -589,6 +625,12 @@ body:has(> .status-bar:not([hidden])) > .notice {
   gap: var(--base-size-2);
   min-width: 0;
   overflow-x: auto;
+}
+
+/* Mail's own line stands at the end of the bar, after the mailboxes and sorting. */
+.mail-status {
+  flex: none;
+  margin-left: auto;
 }
 
 .status-item {
@@ -707,6 +749,7 @@ body:has(> .status-bar:not([hidden])) > .notice {
 
   .status-detail {
     margin-bottom: calc(var(--base-size-24) + var(--base-size-6));
+    font-size: var(--shell-text-size);
   }
 
   .fresh-link,
@@ -716,10 +759,20 @@ body:has(> .status-bar:not([hidden])) > .notice {
   }
 }
 
-/* On a phone a mailbox's item names it alone; its short word is on a tap. */
+/* On a phone a mailbox's item names it alone; its short word is on a tap. The
+   bar has room for one thing there: with Mail it says how fresh Mail's list
+   is, and the mailboxes and sorting when Mail has nothing to say. */
 @media (max-width: 600px) {
   [data-status-item^="mail:"] .status-short {
     display: none;
+  }
+
+  .status-bar:has(> .mail-status:not([hidden]) > .mail-status-item:not(:empty)) > [data-freshness] {
+    display: none;
+  }
+
+  .mail-status {
+    margin-left: 0;
   }
 }
 
@@ -786,6 +839,7 @@ body:has(> .status-bar:not([hidden])) > .notice {
   background: transparent;
   color: var(--fgColor-muted);
   font: inherit;
+  font-size: var(--shell-text-size);
   text-align: left;
   cursor: pointer;
 }
@@ -820,6 +874,11 @@ body:has(> .status-bar:not([hidden])) > .notice {
   margin: 0;
   font-size: var(--base-text-size-sm);
   font-weight: var(--base-text-weight-semibold);
+}
+
+/* The title of a setting is shell text; a group's heading keeps the size above. */
+.settings-title {
+  font-size: var(--shell-text-size);
 }
 
 .settings-form-title {
@@ -962,6 +1021,12 @@ details.setup-again > form {
   :root {
     --settings-control-size: var(--control-small-size);
   }
+
+  .settings-control input,
+  .settings-control select,
+  .settings-control textarea {
+    font-size: var(--shell-text-size);
+  }
 }
 
 @media (max-width: 600px) {
@@ -1006,7 +1071,7 @@ details.setup-again > form {
 
 .agent-name {
   margin: 0;
-  font-size: var(--base-text-size-sm);
+  font-size: var(--shell-text-size);
   font-weight: var(--base-text-weight-semibold);
 }
 
@@ -1076,6 +1141,7 @@ details.setup-again > form {
   background: var(--bgColor-default);
   color: var(--fgColor-default);
   box-shadow: var(--shadow-floating-large);
+  font-size: var(--shell-text-size);
 }
 
 .agent-dialog::backdrop {
@@ -1131,6 +1197,7 @@ details.setup-again > form {
   padding: 0 var(--base-size-8);
   border-radius: var(--borderRadius-medium);
   color: var(--fgColor-muted);
+  font-size: var(--shell-text-size);
   text-decoration: none;
   white-space: nowrap;
 }
@@ -1418,7 +1485,7 @@ details.setup-again > summary {
       padding: var(--base-size-4);
       border-radius: var(--borderRadius-large);
       box-shadow: var(--shadow-floating-small);
-      font-size: var(--base-text-size-sm);
+      font-size: var(--shell-text-size);
     }
 
     #more::backdrop {
@@ -1427,21 +1494,16 @@ details.setup-again > summary {
 
     #more .sheet-title {
       margin: var(--base-size-4) var(--base-size-8);
-      font-size: var(--base-text-size-xs);
+      font-size: var(--shell-text-size-small);
+      font-weight: var(--base-text-weight-semibold);
     }
 
     #more .sheet-item {
-      min-height: var(--base-size-32);
       padding: 0 var(--base-size-8);
     }
 
     #more .sheet-pick {
       padding: var(--base-size-4) var(--base-size-8);
-    }
-
-    #more .sheet-pick input {
-      min-height: var(--control-small-size);
-      font-size: var(--base-text-size-xs);
     }
 
     #more .sheet-cancel {
@@ -1581,7 +1643,7 @@ details.setup-again > summary {
   min-height: var(--base-size-44);
   margin-top: var(--base-size-4);
   color: var(--fgColor-muted);
-  font-size: var(--base-text-size-sm);
+  font-size: var(--shell-text-size);
   text-decoration: none;
 }
 
@@ -1891,6 +1953,68 @@ output pre {
   word-break: break-word;
 }
 
+/* With a mouse on a screen wider than a phone's every control is one height,
+   Primer's small control, and the words of a sheet are shell text. A thumb
+   keeps 44 px. These come after the rules they make smaller. */
+@media (min-width: 601px) and (pointer: fine) {
+  .sheet-item,
+  .sheet-pick input,
+  .sheet-field input,
+  .sheet-field select,
+  .sheet-row input {
+    min-height: var(--control-small-size);
+  }
+
+  .sheet-pick input,
+  .sheet-field input,
+  .sheet-field select,
+  .sheet-row input {
+    padding-block: 0;
+    padding-inline: var(--base-size-8);
+  }
+
+  .sheet-field textarea {
+    padding: var(--base-size-4) var(--base-size-8);
+  }
+
+  .sheet-form,
+  .sheet-form .sheet-field,
+  .sheet-pick label,
+  .sheet-target,
+  .sheet-said,
+  .sheet-row-name {
+    font-size: var(--shell-text-size);
+  }
+
+  .notice-action {
+    min-width: 0;
+    min-height: var(--control-small-size);
+  }
+
+  .back {
+    min-height: var(--control-small-size);
+  }
+
+  /* A field of a matter edited in place, which keeps the size of the words
+     it edits, and the Search view's box. */
+  .field-edit input,
+  .field-edit select,
+  .search input {
+    min-height: var(--control-small-size);
+    padding-block: 0;
+    padding-inline: var(--base-size-8);
+  }
+
+  .search input {
+    font-size: var(--shell-text-size);
+  }
+
+  .field-edit textarea {
+    min-height: var(--control-small-size);
+    padding: var(--base-size-4) var(--base-size-8);
+  }
+}
+
 /* The Brief as a grid. The grid component's stylesheets load first; these
    rules give it this program's look, from the same tokens. Its own variables
    are set here. Light and dark follow the system setting, as the tokens do. */
@@ -1935,15 +2059,40 @@ main > section[data-view="start"] {
   align-items: start;
 }
 
-/* The saved views, as the grid component's own tabs, with Save view and
-   Add field beside them, on a row of their own above the filter. */
-.views-bar {
-  display: flex;
-  margin: var(--base-size-12) 0 0;
-  flex-wrap: wrap;
+/* Above the rows: the saved views, as the grid component's own tabs, then
+   one row of tools. On a phone Add field stands beside the tabs and the
+   tools take the row under them. Wider, Save view and Add field end the row
+   of tools, where they stay whatever the rows under them do. */
+.brief-bars {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "views actions"
+    "tools tools";
   align-items: center;
-  gap: var(--base-size-8);
+  column-gap: var(--base-size-8);
+  margin: var(--base-size-12) 0 0;
+}
+
+.views-bar {
+  grid-area: views;
+  display: flex;
   min-width: 0;
+}
+
+.brief-actions {
+  grid-area: actions;
+  display: flex;
+  gap: var(--base-size-8);
+}
+
+/* On a phone Add field keeps its quiet look beside the tabs. */
+@media (max-width: 600px) {
+  .brief-actions .button {
+    border-color: transparent;
+    background: transparent;
+    color: var(--fgColor-accent);
+  }
 }
 
 .views-bar .view-strip {
@@ -1955,11 +2104,13 @@ main > section[data-view="start"] {
   box-sizing: border-box;
   min-width: var(--base-size-44);
   min-height: var(--base-size-44);
+  font-size: var(--shell-text-size);
   overflow-wrap: anywhere;
 }
 
 /* The filter, its count, and the grid's own controls, on one row. */
 .brief-tools {
+  grid-area: tools;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1971,7 +2122,7 @@ main > section[data-view="start"] {
   display: inline-flex;
   align-items: center;
   gap: var(--base-size-8);
-  font-size: var(--base-text-size-sm);
+  font-size: var(--shell-text-size);
   color: var(--fgColor-muted);
 }
 
@@ -1979,7 +2130,7 @@ main > section[data-view="start"] {
   box-sizing: border-box;
   width: calc(var(--base-size-32) * 7);
   max-width: 100%;
-  min-height: var(--control-medium-size);
+  min-height: var(--base-size-44);
   padding: 0 var(--base-size-8);
   border: var(--borderWidth-thin) solid var(--borderColor-default);
   border-radius: var(--borderRadius-medium);
@@ -1990,7 +2141,8 @@ main > section[data-view="start"] {
 
 .filter-count {
   color: var(--fgColor-muted);
-  font-size: var(--base-text-size-sm);
+  font-size: var(--base-text-size-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .filter-count:empty {
@@ -1999,6 +2151,42 @@ main > section[data-view="start"] {
 
 .grid-tools {
   margin-left: auto;
+}
+
+@media (min-width: 601px) {
+  .brief-bars {
+    grid-template-areas:
+      "views views"
+      "tools actions";
+    align-items: start;
+    gap: var(--base-size-8);
+    margin: var(--base-size-8) 0;
+  }
+
+  .brief-tools {
+    margin: 0;
+  }
+
+  /* The filter's label stays on one line, and its box gives way first when
+     the row is short of room, beside an open matter. */
+  .brief-tools .filter {
+    min-width: 0;
+  }
+
+  .brief-tools .filter-label {
+    white-space: nowrap;
+  }
+
+  .brief-tools .filter input {
+    min-width: 0;
+  }
+
+  /* The grid's own controls follow the filter, on its line. The component
+     leaves room under its toolbar, which would set them above the filter. */
+  .grid-tools,
+  :root[data-dilli-grid="on"] .brief-tools > [data-grid-toolbar] {
+    margin: 0;
+  }
 }
 
 /* The grid's own controls: Group, Columns, Reset layout and those in the
@@ -2077,25 +2265,48 @@ main > section[data-view="start"] {
     min-height: 0;
   }
 
-  .view-strip .dg-tab,
+  /* One height for every control: the filter beside them, Group, Columns,
+     Reset layout and each control of the Columns menu. A select and a field
+     are shell text, and a button is the size of every other button. */
+  .filter input,
   [data-grid-toolbar] .dg-toolbar select,
   [data-grid-toolbar] .dg-mini,
   [data-grid-toolbar] .dg-tab,
   [data-grid-toolbar] .tracker-clear,
-  [data-grid-toolbar] .dg-menu > summary {
+  [data-grid-toolbar] .dg-menu > summary,
+  [data-grid-toolbar] .dg-col-row select,
+  [data-grid-toolbar] .dg-col-row input[type="number"] {
     min-width: 0;
-    min-height: var(--control-medium-size);
+    min-height: var(--control-small-size);
+    padding-block: 0;
+  }
+
+  .filter input,
+  [data-grid-toolbar] .dg-toolbar select,
+  [data-grid-toolbar] .dg-col-row select,
+  [data-grid-toolbar] .dg-col-row input[type="number"] {
+    height: var(--control-small-size);
+    font-size: var(--shell-text-size);
+  }
+
+  [data-grid-toolbar] .dg-mini,
+  [data-grid-toolbar] .tracker-clear,
+  [data-grid-toolbar] .dg-menu > summary {
+    padding-inline: var(--base-size-8);
+    font-size: var(--base-text-size-xs);
+    font-weight: var(--base-text-weight-medium);
+  }
+
+  /* A saved view's tab is as tall as a row of tabs. */
+  .view-strip .dg-tab {
+    min-width: 0;
+    min-height: var(--shell-tab-size);
+    padding-block: 0;
   }
 
   :root[data-dilli-grid="on"] [data-grid-toolbar] .dg-menu-panel input[type="checkbox"] {
     width: var(--base-size-16);
     height: var(--base-size-16);
-  }
-
-  [data-grid-toolbar] .dg-col-row select,
-  [data-grid-toolbar] .dg-col-row input[type="number"] {
-    min-width: 0;
-    min-height: 0;
   }
 }
 
@@ -2225,7 +2436,7 @@ main > section[data-view="start"] {
    table. A thumb keeps 44 px. */
 @media (min-width: 601px) and (pointer: fine) {
   .cell .button {
-    min-height: var(--control-medium-size);
+    min-height: var(--control-small-size);
     min-width: 0;
     padding: 0 var(--base-size-8);
   }
@@ -2291,29 +2502,121 @@ main > section[data-view="start"] {
   white-space: normal;
 }
 
-/* A matter's details beside the grid, on a wide screen. */
+/* ------------------------------------------------------------------------
+   The frame. From 1000 px the window is a fixed frame, as a developer tool's
+   is: the navigation column, the header strip of each view and the status
+   bar never move, the page itself never scrolls, and each region scrolls
+   alone in exactly the room left. One element owns the scroll of a region,
+   and the page marks it data-scroll. Narrower, the page scrolls as one in
+   the room above the status bar. */
 @media (min-width: 1000px) {
+  html {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  /* Clipped, not hidden: what is hidden can still be scrolled by a script or
+     by focus moving into something that runs past the edge, and the frame
+     would slide with it. What is clipped cannot be scrolled at all. */
+  body,
+  body:has(> .status-bar:not([hidden])) {
+    grid-template-rows: minmax(0, 1fr);
+    height: var(--page-room);
+    min-height: 0;
+    overflow: clip;
+  }
+
+  main {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 0;
+    overflow: clip;
+  }
+
+  /* A view fills the room: its header strip, then what scrolls. */
+  main > section,
+  main > section:not(.brief):not(.mail) {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    max-width: none;
+    margin: 0;
+  }
+
+  .view-head {
+    flex: none;
+    margin: 0;
+  }
+
+  main > section > .state-line {
+    flex: none;
+    margin-inline: var(--base-size-16);
+  }
+
+  [data-scroll] {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  /* A view of rows and prose keeps its column, which starts at the header
+     strip's own edge. */
+  [data-scroll="page"] {
+    box-sizing: border-box;
+    padding: var(--base-size-8) max(var(--base-size-16), calc(100% - var(--breakpoint-medium) - var(--base-size-16))) var(--base-size-32) var(--base-size-16);
+  }
+
+  /* The Brief: its bars stay, its rows scroll, and a matter's details scroll
+     beside them under a header as tall as the strip. */
+  .brief {
+    grid-template-rows: minmax(0, 1fr);
+    gap: 0;
+    align-items: stretch;
+  }
+
   .brief:has(> .panel:not([hidden])) {
     grid-template-columns: minmax(0, 1fr) calc(var(--base-size-32) * 12);
   }
 
+  .brief-main,
   .panel {
-    position: sticky;
-    top: 0;
-    max-height: 100vh;
-    overflow: auto;
-    box-sizing: border-box;
-    padding: 0 var(--base-size-4) var(--base-size-32) var(--base-size-16);
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .brief-bars {
+    flex: none;
+    margin: 0;
+    padding: var(--base-size-8) var(--base-size-16);
+  }
+
+  .brief-rows {
+    padding: 0 var(--base-size-16) var(--base-size-32);
+  }
+
+  .panel {
     border-left: var(--borderWidth-thin) solid var(--borderColor-default);
   }
 
-  /* The status bar keeps its height free at the foot of the matter beside the grid. */
-  body:has(> .status-bar:not([hidden])) .panel {
-    max-height: var(--page-room);
+  .panel-head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    min-height: var(--view-head-size);
+    padding: 0 var(--base-size-16);
+    border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
   }
 
-  main {
-    padding-top: 0;
+  .panel-head .back {
+    margin: 0;
+  }
+
+  .panel-body {
+    padding: 0 var(--base-size-16) var(--base-size-32);
   }
 }
 
@@ -2339,10 +2642,13 @@ main > section[data-view="start"] {
   display: none;
 }
 
+.mail-box {
+  font-size: var(--shell-text-size);
+}
+
 .mail-box select {
   min-height: var(--control-small-size);
   font: inherit;
-  font-size: var(--base-text-size-sm);
 }
 
 .mail-layout {
@@ -2378,7 +2684,7 @@ main > section[data-view="start"] {
   padding: 0 var(--base-size-8);
   border-radius: var(--borderRadius-medium);
   color: var(--fgColor-default);
-  font-size: var(--base-text-size-sm);
+  font-size: var(--shell-text-size);
   text-decoration: none;
 }
 
@@ -2935,9 +3241,16 @@ main > section[data-view="start"] {
   margin: var(--base-size-8) 0 0;
 }
 
+/* In the frame Mail is three panes side by side, each scrolling alone: the
+   places, the list, and the conversation. */
 @media (min-width: 1000px) {
   .mail-layout {
+    flex: 1 1 auto;
     grid-template-columns: calc(var(--base-size-32) * 6) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: 0;
+    align-items: stretch;
+    min-height: 0;
   }
 
   .mail-layout:has(> .mail-reading:not([hidden])) {
@@ -2949,17 +3262,16 @@ main > section[data-view="start"] {
   }
 
   .mail-places {
-    position: sticky;
-    top: 0;
+    padding: var(--base-size-8);
+    border-right: var(--borderWidth-thin) solid var(--borderColor-default);
+  }
+
+  .mail-list {
+    padding: var(--base-size-8) var(--base-size-12) var(--base-size-32);
   }
 
   .mail-reading {
-    position: sticky;
-    top: 0;
-    max-height: var(--page-room);
-    overflow: auto;
-    box-sizing: border-box;
-    padding: 0 var(--base-size-4) var(--base-size-32) var(--base-size-16);
+    padding: 0 var(--base-size-16) var(--base-size-32);
     border-left: var(--borderWidth-thin) solid var(--borderColor-default);
   }
 }
@@ -2976,7 +3288,7 @@ main > section[data-view="start"] {
 @media (min-width: 601px) and (hover: hover) and (pointer: fine) {
   .mail-place,
   .mail-places-summary {
-    min-height: var(--control-medium-size);
+    min-height: var(--control-small-size);
   }
 }
 
@@ -3379,12 +3691,12 @@ body:has([data-mail-layout][hidden]) .mail-write-compose-phone { display: none; 
 
 @media (min-width: 601px) and (hover: hover) and (pointer: fine) {
   .mail-pick {
-    min-width: var(--control-medium-size);
-    min-height: var(--control-medium-size);
+    min-width: var(--control-small-size);
+    min-height: var(--control-small-size);
     margin: calc(var(--base-size-4) * -1) 0;
   }
 
   .mail-actions .button {
-    min-height: var(--control-medium-size);
+    min-height: var(--control-small-size);
   }
 }

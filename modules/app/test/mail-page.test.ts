@@ -139,8 +139,8 @@ test("Mail shows a mailbox's tabs, folders and labels with their counts, and the
     assert.equal(q(page, '[data-mail-place-title]').textContent, 'Primary');
     assert.ok(subjects(page).includes('Your timber order is confirmed'), 'a conversation of the Primary tab');
     assert.equal(q(page, '[data-view="mail"]').hidden, false);
-    assert.equal(q(page, '[data-mail-status]').hidden, false, "the Mail tab's own status bar");
-    assert.equal(q(page, '[data-status-bar]').hidden, true, "the Brief's is not shown");
+    assert.equal(q(page, '[data-mail-status]').hidden, false, "Mail's own line in the status bar");
+    assert.equal(q(page, '[data-status-bar]').hidden, false, 'the bar is shown with Mail, as with every view');
     // What the device keeps: rows, the place, the labels, the mailbox's change number and address, in IndexedDB.
     assert.ok(kept(idb, 'row').length > 0);
     assert.ok(kept(idb, 'place').some((record) => record.key === 'primary'));

@@ -333,6 +333,13 @@ test('the plain list keeps Waiting behind a matter opened from Waiting, and a fi
     assert.equal(q(page, '[data-brief-state]').hidden, false);
     assert.equal(q(page, '[data-kinds]').hidden, true);
     assert.equal(q(page, '[data-filter-count]').textContent, 'Showing 0 of 2');
+    // The line is where the rows were, and what is above it stays: the
+    // views, the filter being typed in, and Save view and Add field.
+    assert.ok(page.document.querySelector('[data-scroll="rows"] [data-brief-state]') !== null, 'the line is in the place of the rows');
+    for (const above of ['[data-views-bar]', '[data-brief-tools]', '[data-brief-actions]']) {
+      assert.equal(q(page, above).hidden, false, `${above} stays`);
+      assert.equal(page.document.querySelector(`[data-scroll="rows"] ${above}`), null, `${above} is not in what scrolls`);
+    }
 
     filter.value = 'refund';
     await filter.fire('input');
@@ -2195,7 +2202,7 @@ test('when every mailbox is disconnected the Brief says no mailbox is connected,
   }
 });
 
-test("the status bar is shown with the Brief only, on a wide screen and on a phone: an item for each mailbox and one for sorting, each saying its lines on hover, and a tap opens them in full in place of another's", async () => {
+test("the status bar is shown with every view, on a wide screen and on a phone: an item for each mailbox and one for sorting, each saying its lines on hover, and a tap opens them in full in place of another's", async () => {
   const mail = await mailBrief();
   try {
     const [work, home] = [mail.accounts.find((one) => one.label === 'Work')!, mail.accounts.find((one) => one.label === 'Home')!];
@@ -2223,19 +2230,50 @@ test("the status bar is shown with the Brief only, on a wide screen and on a pho
         assert.deepEqual([items[1]!.getAttribute('aria-expanded'), items[2]!.getAttribute('aria-expanded')], ['true', 'false']);
         assert.match(box.textContent, /^Home: mail last checked /);
         assert.equal(box.querySelectorAll('.fresh').length, 1);
-        // Another view has no bar, and the detail is closed and empty.
+        // Another view keeps the bar and its items, and the detail is closed
+        // and empty. The view asks how fresh things are, and items that say
+        // what they said are not drawn again: the bar is a status region.
+        const drawn = q(page, '[data-freshness]').replaced;
+        const asked = (): number => page.requests.filter((request) => request.operation === 'sort_status').length;
+        const before = asked();
         page.go('#/settings');
-        await page.until(() => bar.hidden, 'the bar hidden away from the Brief');
-        assert.equal(detail.popoverOpen, false, 'the detail is closed');
+        await page.until(() => detail.popoverOpen === false, 'the detail closed away from the Brief');
         assert.equal(box.children.length, 0, 'the detail holds nothing');
         await page.until(() => page.document.querySelector('[data-agent]') !== null, 'Settings drawn');
-        const drawn = q(page, '[data-freshness]').replaced;
-        page.go('#/');
-        await page.until(() => q(page, '[data-freshness]').replaced > drawn, 'the bar drawn again with the Brief');
-        assert.equal(bar.hidden, false);
+        await page.until(() => asked() > before, 'Settings asked how fresh things are');
         await page.idle();
+        assert.equal(bar.hidden, false, 'the bar is shown with Settings');
+        assert.deepEqual(page.document.querySelectorAll('[data-status-item]').map((item) => item.getAttribute('data-status-item')), [`mail:${work.id}`, `mail:${home.id}`, 'sorting']);
+        assert.equal(q(page, '[data-freshness]').replaced, drawn, 'items that say the same are left as they are');
+        page.go('#/');
+        await page.until(() => q(page, '[data-kinds]').hidden === false, 'the Brief drawn again');
+        await page.idle();
+        assert.equal(bar.hidden, false);
+        assert.equal(page.document.querySelectorAll('[data-status-item]').length, 3);
+        // Every view has the bar, with the mailboxes and sorting: each asks
+        // how fresh things are when it is drawn. Mail adds its own line, and
+        // only Mail.
+        const matter = q(page, '.fallback-row a').getAttribute('href')!;
+        for (const hash of [matter, '#/?show=waiting', '#/mail', '#/search', '#/held', '#/accounts', '#/settings', '#/start', '#/start/mailbox', '#/start/agent', '#/start/lanes']) {
+          const asks = asked();
+          page.go(hash);
+          await page.until(() => asked() > asks, `${hash} asked how fresh things are`);
+          await page.idle();
+          assert.equal(bar.hidden, false, `the bar is shown with ${hash}`);
+          assert.deepEqual(page.document.querySelectorAll('[data-status-item]').map((item) => item.getAttribute('data-status-item')), [`mail:${work.id}`, `mail:${home.id}`, 'sorting'], `${hash} keeps the mailboxes and sorting`);
+          assert.equal(q(page, '[data-mail-status]').hidden, hash !== '#/mail', `${hash}: Mail's own line is shown with Mail only`);
+        }
       });
     }
+    // With no session, at the walk's first step, the bar is there too. It
+    // says that no one is signed in, and the step has asked the install nothing.
+    await withPage('#/start?signin=1', { wide: true, on: { install: mail.install, onScreen: { cookies: new Map<string, string>() } } as unknown as OnPage }, async (page) => {
+      await page.until(() => q(page, '[data-freshness]').textContent === 'Not signed in', 'the bar says that no one is signed in');
+      assert.equal(q(page, '[data-status-bar]').hidden, false);
+      assert.equal(page.document.querySelectorAll('[data-status-item]').length, 0);
+      await page.idle();
+      assert.deepEqual(page.requests, [], 'the first step asked the install nothing');
+    });
   } finally {
     await mail.close();
   }
@@ -2494,7 +2532,8 @@ test('signing out takes everything of the session off the screen: the counts, th
       assert.equal(page.document.querySelectorAll('.fallback-row').length, 0, `${when}: no row of the plain list`);
       assert.equal(panel.children.length, 0, `${when}: the details are empty`);
       assert.equal(q(page, '[data-matter]').children.length, 0, `${when}: the matter's page is empty`);
-      assert.equal(q(page, '[data-freshness]').children.length, 0, `${when}: no item in the status bar`);
+      assert.equal(page.document.querySelectorAll('[data-status-item]').length, 0, `${when}: no item of the session in the status bar`);
+      assert.equal(q(page, '[data-freshness]').textContent, 'Not signed in', `${when}: the bar says only that no one is signed in`);
       assert.equal(q(page, '[id="status-detail"]').popoverOpen, false, `${when}: the detail over the status bar is closed`);
       assert.equal(q(page, '[data-status-detail]').children.length, 0, `${when}: and holds no line`);
       assert.equal(q(page, '[data-kinds]').hidden, true, `${when}: the kinds are hidden`);
