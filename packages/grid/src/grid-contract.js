@@ -3,8 +3,7 @@
 // It holds no Brief, contact, customer, project or financial knowledge. A
 // host supplies a table spec (defineGridTable), an entity validator, an
 // optional alias resolver and a storage adapter with fixed prepared SQL.
-// Brief keeps its original app_settings storage (grid-store.js); new hosts
-// use gridDocumentStorage over dilli_grid_documents / dilli_grid_mutations.
+// Hosts can use gridDocumentStorage with the package's metadata tables.
 //
 // Every accepted command writes the document compare-and-swap, guards on the
 // documents it depends on and one immutable receipt in a single atomic

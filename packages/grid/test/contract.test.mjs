@@ -1247,10 +1247,16 @@ test('export payload: exact files and hashes, a working browser global, server m
   assert.equal(sandbox.window.DilliGrid.version, built.version);
   assert.ok(sandbox.window.DilliGrid.css.includes('data-dilli-grid'));
   for (const name of ['grid-contract.js', 'grid-fields.js']) {
-    const imports = [...built.files[name].matchAll(/from '([^']+)'/g)].map(m => m[1]);
-    assert.ok(imports.every(path => path === './grid-fields.js'), name + ' imports only the shared payload: ' + imports);
+    const imports = [...built.files[name].matchAll(/\b(?:from\s+|import\s*(?:\(\s*)?)['"]([^'"]+)['"]/g)].map(m => m[1]);
+    assert.deepEqual(imports, name === 'grid-contract.js' ? ['./grid-fields.js'] : [], name + ' imports only package modules');
   }
-  assert.ok(!/contact-merge\.js|(FROM|INTO|UPDATE) (app_settings|brief_grid_mutations|people)\b/.test(built.files['grid-contract.js']), 'no Brief storage or contact internals in the shared server module');
+  // Prepared SQL uses literal table names or concatenates fixed table bindings.
+  const source = built.files['grid-contract.js'].replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '');
+  const tableBindings = new Map([...source.matchAll(/\b(\w+) = ['"](\w+)['"]/g)].map(([, name, value]) => [name, value]));
+  const tableUses = [...source.matchAll(/\b(?:CREATE TABLE|UPDATE ON|DELETE ON|FROM|JOIN|INTO|UPDATE|REFERENCES)\s+(?:['"]\s*\+\s*(\w+)|["`\[]?(\w+))/gi)]
+    .map(([, binding, table]) => table ?? tableBindings.get(binding) ?? binding);
+  assert.deepEqual([...new Set(tableUses)].sort(), ['dilli_grid_documents', 'dilli_grid_mutations', 'sqlite_master'],
+    'server SQL uses only the package metadata tables and the SQLite catalog');
   for (const name of ['dilli-grid.browser.js', 'dilli-grid.css', 'tabulator.min.js', 'tabulator.min.css']) {
     assert.equal(readFileSync(new URL('../dist/' + name, import.meta.url), 'utf8'), built.files[name]);
   }
