@@ -44,7 +44,8 @@ export type Screen = Way & {
 
 // The screen: the page's own request code, plus what a browser adds by itself
 // to a request from the install's own page: its origin and its cookies.
-export function screen(install: Reachable): Screen {
+// A test can give the same request an agent sign-in as a bearer.
+export function screen(install: Reachable, token?: string): Screen {
   const cookies = new Map<string, string>();
   const setCookies: string[] = [];
   return {
@@ -59,6 +60,7 @@ export function screen(install: Reachable): Screen {
           ...(init.headers as Record<string, string>),
           origin: install.origin,
           'sec-fetch-site': 'same-origin',
+          ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
           ...(cookies.size === 0 ? {} : { cookie: Array.from(cookies, ([name, value]) => `${name}=${value}`).join('; ') }),
         },
       });

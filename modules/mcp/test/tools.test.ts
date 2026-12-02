@@ -74,11 +74,13 @@ test('a tool takes exactly the inputs its operation takes, with the same limits'
 });
 
 test("a tool says when its operation is the person's, so an agent knows the answer before it asks", () => {
-  for (const name of ['sign_in', 'password_set', 'sign_out', 'agent_create', 'agent_list', 'agent_set', 'activity_list']) {
+  for (const name of ['sign_in', 'password_set', 'sign_out', 'agent_create', 'agent_set']) {
     const tool = toolList().find((candidate) => candidate.name === name)!;
     assert.ok(tool.description.includes('not_allowed'), name);
   }
-  assert.ok(toolList().find((tool) => tool.name === 'whoami')!.description.includes('Needs the level read.'));
+  for (const name of ['whoami', 'agent_list', 'activity_list']) {
+    assert.ok(toolList().find((tool) => tool.name === name)!.description.includes('Needs the level read.'), name);
+  }
 });
 
 test('the tools a request calls are read as plain JSON: one request, or each request in an array', () => {

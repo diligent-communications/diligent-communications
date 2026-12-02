@@ -6,11 +6,11 @@
 // rules are the sources contract's, slice "reading mail for the Mail tab".
 import type { Answer, Operation, Outcome, Work } from '../../../contracts/operation.ts';
 import type { Caller } from '../../../contracts/who.ts';
+import { REFERENCE_LEVEL_DESCRIPTION, referenceRefusal } from '../../connections/src/connections.ts';
 import type { Connections, Mailbox } from '../../connections/src/connections.ts';
 import { BATCH_PARTS, LABEL_ID, PAGE_TOKEN_LIMIT, QUERY_LIMIT, THREAD_PAGE_SIZE } from '../../connections/src/google.ts';
 import type { LabelSeen, ListedThread, MailAnswer, MailCall, ThreadMessage } from '../../connections/src/google.ts';
 import type { AttachmentSeen } from '../../connections/src/mail-words.ts';
-import { settingsOf } from '../../store/src/settings.ts';
 import type { Store } from '../../store/src/store.ts';
 
 // The bounds of one call (proposals made while building).
@@ -78,8 +78,7 @@ export const COMMON_RESULTS = {
   refused_address: 'Gmail answered with an address elsewhere, which was not followed.',
   rate_limited: 'Gmail asked for a wait before more requests. wait_seconds is the wait, when Gmail gave one.',
   domain_policy: "The administrator of the mailbox's organisation does not let this app reach Gmail.",
-  reference_level:
-    "At this install's handover level, reference, Diligent asks Google nothing for an agent: the agent reads the mail through Google's own connection.",
+  reference_level: REFERENCE_LEVEL_DESCRIPTION,
 } as const;
 
 export const mailReadOperations: readonly Operation[] = [
@@ -202,19 +201,10 @@ function failedBy(answer: MailAnswer, account: string): Outcome {
   return failed('not_reachable', account);
 }
 
-// The handover level decides only what an agent is given: at `reference`
-// nothing an agent asks makes a request to Google, the renewal of the sign-in
-// included, so this is decided before the mailbox is opened.
-async function atReference(store: Store, caller: Caller): Promise<boolean> {
-  return caller.kind === 'agent' && (await settingsOf(store)).handover_level === 'reference';
-}
-
-function referenceLevel(account: string): Outcome {
-  return says('reference_level', `At this install's handover level, reference, Diligent asks Google nothing for an agent: the mail of the mailbox ${account} is read through Google's own connection.`);
-}
-
 // The mailbox, open for this call, or the answer that says why it is not.
-async function opened(connections: Connections, account: string): Promise<{ mailbox: Mailbox } | { outcome: Outcome }> {
+async function opened(store: Store, connections: Connections, caller: Caller, account: string): Promise<{ mailbox: Mailbox } | { outcome: Outcome }> {
+  const refused = await referenceRefusal(store, caller, account);
+  if (refused) return { outcome: refused };
   const open = await connections.openMailbox(account);
   return open.kind === 'ready' ? { mailbox: open.mailbox } : { outcome: failed(open.kind, account) };
 }
@@ -355,10 +345,7 @@ export function mailReadWork(store: Store, connections: Connections): Readonly<R
       if (offset === null) {
         return invalid('page must be the number next gave.');
       }
-      if (await atReference(store, caller)) {
-        return referenceLevel(id);
-      }
-      const open = await opened(connections, id);
+      const open = await opened(store, connections, caller, id);
       if ('outcome' in open) {
         return open.outcome;
       }
@@ -409,10 +396,7 @@ export function mailReadWork(store: Store, connections: Connections): Readonly<R
       if (since !== null && !HISTORY_ID.test(since)) {
         return invalid('since must be the digits of a change number.');
       }
-      if (await atReference(store, caller)) {
-        return referenceLevel(id);
-      }
-      const open = await opened(connections, id);
+      const open = await opened(store, connections, caller, id);
       if ('outcome' in open) {
         return open.outcome;
       }
@@ -466,10 +450,7 @@ export function mailReadWork(store: Store, connections: Connections): Readonly<R
       if (known === null) {
         return invalid(`known must be up to ${MAIL_READ_LIMITS.known} pairs of a conversation's ID and its change number, thread:number, separated by commas.`);
       }
-      if (await atReference(store, caller)) {
-        return referenceLevel(id);
-      }
-      const open = await opened(connections, id);
+      const open = await opened(store, connections, caller, id);
       if ('outcome' in open) {
         return open.outcome;
       }
@@ -546,10 +527,7 @@ export function mailReadWork(store: Store, connections: Connections): Readonly<R
       if (input.open !== undefined && asked === null) {
         return invalid(`open must be up to ${MAIL_READ_LIMITS.open} message IDs separated by commas.`);
       }
-      if (await atReference(store, caller)) {
-        return referenceLevel(id);
-      }
-      const open = await opened(connections, id);
+      const open = await opened(store, connections, caller, id);
       if ('outcome' in open) {
         return open.outcome;
       }

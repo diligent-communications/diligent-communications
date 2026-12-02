@@ -44,7 +44,7 @@ Operations, from the [operations table](../../map/target.md#operations):
 
 | Operation | Input | Level | Named results |
 | --- | --- | --- | --- |
-| `activity_list` | `limit`, 1 to 200, 50 unless given | You | `listed`, with `entries`, newest first |
+| `activity_list` | `limit`, 1 to 200, 50 unless given | Read | `listed`, with `entries`, newest first. For an agent, password and session operations are excluded before the limit is applied |
 | `settings_get` | none | Read | `settings`, with `settings` |
 | `settings_set` | `request_id`, and one of `handover_level`, `mail_look_back_days`, `mail_check_minutes`, `lanes` or `mail_signature` | You | `changed` and `already_so`, each with `settings` excluding the signature |
 
