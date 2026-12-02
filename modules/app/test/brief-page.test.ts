@@ -3218,7 +3218,7 @@ test("the status bar is shown with the Brief only, on a wide screen and on a pho
   }
 });
 
-test("Settings says what each setting is now and gives each agent a row; Save sends both choices once and its answer after signing out writes nothing", async () => {
+test("Settings says what each setting is now and gives each agent a row; Save sends edited fields once and a late answer after sign-out writes nothing", async () => {
   const mail = await mailBrief();
   try {
     assert.equal((await mail.onScreen.call('settings_set', { lanes: 'work, home-jobs', request_id: madeUp('lanes') })).result, 'changed');
@@ -3325,10 +3325,13 @@ test('Settings reads Act for you, shows the replacement token on grant and sends
     await save.fire('click');
     await page.until(() => said.textContent.startsWith('act_granted'), 'the grant answer');
     assert.match(row.querySelector('.agent-meta')!.textContent, /^Act for you ·/);
-    const token = said.querySelector('code')!.textContent;
+    const token = q(page, '[data-agent-token]').textContent;
     assert.match(token, /^dla_/);
+    assert.equal(said.textContent.includes(token), false);
     assert.equal((await screen(it.install, String(created.token)).call('whoami')).result, 'not_signed_in');
     assert.equal((await screen(it.install, token).call('whoami')).result, 'agent');
+    await q(page, '[data-agent-done]').fire('click');
+    assert.equal(q(page, '[data-agent-token]').textContent, '');
 
     // Another signed-in session takes Act away while this row still shows it.
     assert.equal((await it.onScreen.call('agent_set', { agent: id, level: 'prepare' })).result, 'act_removed');
@@ -3338,6 +3341,90 @@ test('Settings reads Act for you, shows the replacement token on grant and sends
     assert.match(row.querySelector('.agent-meta')!.textContent, /^Prepare ·/);
     assert.equal(said.textContent.includes(token), false);
     assert.equal((await screen(it.install, token).call('whoami')).result, 'switched_off');
+  });
+});
+
+test('replacement tokens follow the signed-in page across views and clear on dismissal or sign-out', async (t) => {
+  const own = await startBriefInstall();
+  t.after(() => own.close());
+  const make = async (name: string) => {
+    const created = await own.onScreen.call('agent_create', { name, level: 'prepare' });
+    assert.equal(created.result, 'created');
+    return (created.agent as { id: string }).id;
+  };
+  const first = await make('off-view grant');
+  const second = await make('grant by ID');
+  const third = await make('waiting grant');
+  await withPage('#/settings', { wide: true, on: own }, async (page) => {
+    const selector = (id: string) => `[data-agent="${id}"]`;
+    await page.until(() => page.document.querySelector(selector(first)) !== null, 'the saved agent rows');
+    const original = q(page, selector(first));
+    const dialog = q(page, '[data-agent-dialog]');
+    const token = q(page, '[data-agent-token]');
+    const title = q(page, '[data-agent-dialog-title]');
+    const held: ReturnType<StandInPage['hold']>[] = [];
+    const holdGrant = (id: string) => {
+      const one = page.hold('agent_set', 10_000, (input) => input.agent === id);
+      held.push(one);
+      return one;
+    };
+    const grantOnRow = async (id: string) => {
+      const row = q(page, selector(id));
+      const level = row.querySelector('select')!;
+      level.value = 'act';
+      await level.fire('change');
+      await row.querySelector('[data-agent-save]')!.fire('click');
+    };
+    const byId = q(page, 'form[data-operation="agent_set"]');
+    try {
+      const firstGrant = holdGrant(first);
+      await grantOnRow(first);
+      await firstGrant.reached;
+      const secondGrant = holdGrant(second);
+      byId.querySelector('[name="agent"]')!.value = second;
+      byId.querySelector('[name="level"]')!.value = 'act';
+      await byId.fire('submit');
+      await secondGrant.reached;
+      const thirdGrant = holdGrant(third);
+      await grantOnRow(third);
+      await thirdGrant.reached;
+      page.go('#/held');
+      await page.until(() => !q(page, '[data-view="held"]').hidden, 'the other view is open');
+      firstGrant.release();
+      await page.until(() => dialog.open && token.textContent !== '', 'the off-view grant opens the handoff');
+      assert.equal(title.textContent, 'Act granted for off-view grant');
+      const firstToken = token.textContent;
+
+      secondGrant.release();
+      await page.until(() => byId.querySelector('output')!.textContent.includes('act_granted'), 'the change by ID answered');
+      thirdGrant.release();
+      await page.idle();
+      page.go('#/settings');
+      await page.until(() => q(page, selector(first)) !== original, 'Settings redraws under the handoff');
+      assert.equal(token.textContent, firstToken);
+      assert.equal(q(page, selector(first)).textContent.includes(firstToken), false);
+      assert.match(q(page, selector(third)).querySelector('.agent-meta')!.textContent, /^Act for you ·/, 'the third grant landed');
+
+      await q(page, '[data-agent-done]').fire('click');
+      assert.equal(dialog.open, true);
+      assert.equal(title.textContent, 'Act granted for grant by ID');
+      const secondToken = token.textContent;
+      assert.match(secondToken, /^dla_/);
+      assert.notEqual(secondToken, firstToken);
+      assert.equal(page.document.textContent.includes(firstToken), false);
+      assert.equal(byId.querySelector('output')!.textContent.includes(secondToken), false);
+
+      const signOut = q(page, 'form[data-operation="sign_out"]');
+      await signOut.fire('submit');
+      await page.until(() => signOut.querySelector('output')!.textContent.includes('signed_out'), 'the session ends with a handoff queued');
+      assert.equal(dialog.open, false);
+      assert.equal(token.textContent, '');
+      await dialog.fire('close');
+      assert.equal(dialog.open, false, 'the queued handoff was discarded');
+      assert.equal(page.document.textContent.includes(secondToken), false);
+    } finally {
+      held.forEach(({ release }) => release());
+    }
   });
 });
 
