@@ -295,6 +295,12 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
       if (!Object.hasOwn(operation.results, answer.result) && !Object.hasOwn(ANY_OPERATION_RESULTS, answer.result)) {
         throw new Error(`${name} answered ${answer.result}, which is not one of its named results.`);
       }
+      // `door_off` is this door's answer alone: it refuses a device whose
+      // door is off, with a line and no kept answer. A work that hands it
+      // back is an error, so no answer of that name is ever kept.
+      if (answer.result === DOOR_OFF) {
+        throw new Error(`The work of ${name} answered ${DOOR_OFF}, which only the door answers.`);
+      }
       const writes: Write[] = [
         ...(outcome.writes ?? []),
         ...record(operation, outcome.as ?? who, at, answer.result, outcome.on),

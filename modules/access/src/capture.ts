@@ -81,6 +81,10 @@ export async function deviceOfToken(store: Store, token: string, now: Date): Pro
   };
 }
 
+// The database's own clock, as a statement runs, written as a UTC time is
+// written everywhere else here, so it can be compared with a stored time.
+const DATABASE_NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+
 const REFUSED: Outcome = {
   answer: { result: 'refused', description: 'That is not a pairing code of this install that can still be used.' },
 };
@@ -183,13 +187,17 @@ export function captureWork(store: Store): Record<string, Work> {
       }
       const kept = await fingerprint(code);
       const pairing = (
-        await store.rows<{ device: string; expires_at: string; is_on: number }>(
-          'SELECT access_pairings.device, access_pairings.expires_at, access_devices.is_on FROM access_pairings JOIN access_devices ON access_devices.id = access_pairings.device WHERE access_pairings.fingerprint = ?',
+        await store.rows<{ device: string; expires_at: string; is_on: number; run_out: number }>(
+          `SELECT access_pairings.device, access_pairings.expires_at, access_devices.is_on, access_pairings.expires_at <= ${DATABASE_NOW} AS run_out FROM access_pairings JOIN access_devices ON access_devices.id = access_pairings.device WHERE access_pairings.fingerprint = ?`,
           kept,
         )
       )[0];
+      // A code that has run out is refused: by the time this finish arrived,
+      // and by the database's own clock as this is read, which is the clock
+      // the landing below is held to. So a finish run again after its landing
+      // found the code run out is refused here, in the words of a wrong code.
       // A device that is switched off is not paired.
-      if (pairing === undefined || pairing.expires_at <= now.toISOString() || pairing.is_on !== 1) {
+      if (pairing === undefined || pairing.expires_at <= now.toISOString() || pairing.run_out === 1 || pairing.is_on !== 1) {
         return REFUSED;
       }
       const token = newSignIn(DEVICE_PREFIX);
@@ -206,9 +214,15 @@ export function captureWork(store: Store): Record<string, Work> {
         ...(caller.kind === 'you' ? {} : { as: `device:${pairing.device}` as const }),
         writes: [
           // Nothing is written if, while this was being done, the code was
-          // used by another finish or ended, or its device was switched off
-          // or removed.
-          stillTrue('SELECT 1 FROM access_pairings JOIN access_devices ON access_devices.id = access_pairings.device WHERE access_pairings.fingerprint = ? AND access_devices.is_on = 1', [kept]),
+          // used by another finish or ended, its device was switched off or
+          // removed, or the code ran out. That last is judged by the
+          // landing's own clock, the database's as this lands, and not by
+          // when the finish arrived: a finish in flight when the ten minutes
+          // end gives no token.
+          stillTrue(
+            `SELECT 1 FROM access_pairings JOIN access_devices ON access_devices.id = access_pairings.device WHERE access_pairings.fingerprint = ? AND access_devices.is_on = 1 AND access_pairings.expires_at > ${DATABASE_NOW}`,
+            [kept],
+          ),
           // The device has one token. The one it had, if it had one, stops in
           // the landing that gives it this one.
           { sql: 'UPDATE access_devices SET fingerprint = ? WHERE id = ?', values: [await fingerprint(token), pairing.device] },

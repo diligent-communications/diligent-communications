@@ -697,6 +697,41 @@ test('an operation marked for a device says which door it comes through, or that
   // And the list's own test, above, holds every operation in the list to it.
 });
 
+test("door_off is the door's answer alone: a work that hands it back is an error, and nothing of it is returned, recorded or kept", async () => {
+  const store = standIn();
+  let ran = 0;
+  const door = openDoor({
+    store,
+    operations: [...operationList, ...probes],
+    work: workFor({
+      ...probesWork,
+      // A work that answers for its door itself, with a row to write.
+      probe_add: async () => {
+        ran += 1;
+        return { answer: { result: 'door_off', description: "A work's own words for its door." }, on: 'probe:1', writes: [{ sql: 'INSERT probe', values: [] }] };
+      },
+      probe_ask: async () => ({ answer: { result: 'door_off', description: "A work's own words for its door." } }),
+    }),
+  });
+  const wrong = (name: string): RegExp => new RegExp(`The work of ${name} answered door_off, which only the door answers`);
+  // From a device in good standing, and from the person: the same error.
+  await assert.rejects(door.run(device, 'probe_add', { request_id: 'request-0001' }, [], standingAs()), wrong('probe_add'));
+  await assert.rejects(door.run(you, 'probe_add', { request_id: 'request-0002' }), wrong('probe_add'));
+  await assert.rejects(door.run(device, 'probe_ask', {}, [], standingAs()), wrong('probe_ask'));
+  assert.equal(ran, 2);
+  // Nothing landed: no row of the work, no line, and no kept answer, so no
+  // answer named `door_off` is ever kept under a request ID.
+  assert.deepEqual(store.landed, []);
+  // The door's own refusal is the only `door_off` there is: a line, in the
+  // operation's words, and nothing kept. The work does not run for it.
+  const closed: Caller = { ...device, doors: { ...doors, texts: false } };
+  assert.deepEqual(await door.run(closed, 'probe_add', { request_id: 'request-0003' }, [], standingAs(closed)), { answer: { result: 'door_off', description: DOOR_OFF_WORDS } });
+  assert.equal(ran, 2);
+  const landed: Write[][] = store.landed;
+  assert.equal(landed.length, 1);
+  assert.equal(landed[0]!.some((write) => write.sql.startsWith('INSERT INTO operations_requests')), false);
+});
+
 test('a device that is switched off is refused every operation, a marked one included, and a refused change leaves its line', async () => {
   const store = standIn();
   const at = new Date('2026-01-02T03:04:05.006Z');

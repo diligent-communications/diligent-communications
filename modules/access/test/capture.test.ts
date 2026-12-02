@@ -438,10 +438,24 @@ test('a code that has run out is refused: a stored time moved past its ten minut
   // A code that ran out and was never used is removed by the next start, so
   // the started pairings do not grow without end.
   const other = await start();
+  // A start for the first device, made while the other's code is still good:
+  // its answer is kept, for the repeat below.
+  const repeated = { request_id: madeUp('request'), device: device.id };
+  assert.equal((await asPerson('capture_pair_start', repeated)).result, 'pair_this');
   await moveTo('2020-01-01T00:00:00.000Z', other.device.id);
-  assert.equal((await rows<{ device: string }>('SELECT device FROM access_pairings')).some((row) => row.device === other.device.id), true);
+  const stillThere = async (): Promise<boolean> => (await rows<{ device: string }>('SELECT device FROM access_pairings')).some((row) => row.device === other.device.id);
+  assert.equal(await stillThere(), true);
+  // A start that is refused, and a repeat answered from its kept answer, make
+  // no code and remove none. The row stays, and it still cannot pair.
+  assert.equal((await asPerson('capture_pair_start', { name: other.device.name, kind: 'phone' })).result, 'name_taken');
+  assert.equal((await asPerson('capture_pair_start', { device: 'nosuchdevice' })).result, 'unknown_device');
+  const again = await asPerson('capture_pair_start', repeated);
+  assert.deepEqual([again.result, 'code' in again], ['pair_this', false]);
+  assert.equal(await stillThere(), true);
+  assert.equal((await asNobody('capture_pair_finish', { code: other.code })).result, 'refused');
+  // The next start that makes a code removes it.
   await start();
-  assert.equal((await rows<{ device: string }>('SELECT device FROM access_pairings')).some((row) => row.device === other.device.id), false);
+  assert.equal(await stillThere(), false);
   assert.equal((await asNobody('capture_pair_finish', { code: other.code })).result, 'refused');
 });
 
@@ -1302,5 +1316,68 @@ test('two finishes of one code at the same moment make one token, and a finish t
     const answer = await starting;
     assert.deepEqual([answer.result, 'code' in answer], ['device_off', false]);
     assert.deepEqual(await rows(`SELECT device FROM access_pairings WHERE device = '${device.id}'`), []);
+  }
+});
+
+test("a finish that was in flight when its code ran out gives no token: the landing that gives the token checks the ten minutes by its own clock, whenever the finish arrived, and the finish is refused in the words of a wrong code", async () => {
+  const refused = { result: 'refused', description: 'That is not a pairing code of this install that can still be used.' };
+  const database = await install.database();
+  const runOut = (device: CaptureDevice) => database.prepare('UPDATE access_pairings SET expires_at = ? WHERE device = ?').bind(new Date(Date.now() - 1000).toISOString(), device.id).run();
+  const tokenOf = async (device: CaptureDevice): Promise<string | null> => (await rows<{ fingerprint: string | null }>(`SELECT fingerprint FROM access_devices WHERE id = '${device.id}'`))[0]!.fingerprint;
+  const pairedCount = (device: CaptureDevice): number => answers.filter((answer) => answer.result === 'paired' && answer.device === device.id).length;
+
+  // A held finish whose code does not run out lands and pairs: the wait
+  // itself refuses nothing.
+  {
+    const { device, code } = await start();
+    const { here, reached, release } = await openHeld();
+    const finishing = here.call(null, 'capture_pair_finish', { code });
+    await Promise.race([reached, finishing]);
+    release();
+    const answer = await finishing;
+    assert.deepEqual([answer.result, answer.device], ['paired', device.id]);
+    assert.deepEqual(await withToken(String(answer.token), 'whoami'), NOT_OPEN('whoami'));
+  }
+
+  // The finish arrives while the code is good, reads it as good, and waits
+  // at its landing. The ten minutes end while it waits. `arrived` is how long
+  // ago the finish arrived by the door's clock: just now, and an hour ago. In
+  // the second the code has still not run out by the time the finish
+  // arrived, however often that is asked, so only a clock read as the
+  // landing lands, and again when the work is run again, can refuse it.
+  for (const arrived of [0, 60]) {
+    const { device, code } = await start();
+    const { here, reached, release } = await openHeld();
+    here.clock.now = new Date(Date.now() - arrived * 60_000);
+    const finishing = here.call(null, 'capture_pair_finish', { code });
+    await Promise.race([reached, finishing]);
+    assert.equal(await tokenOf(device), null);
+    await runOut(device);
+    release();
+    assert.deepEqual(await finishing, refused, `arrived ${arrived} minutes ago`);
+    // No token was given, and the code, still in its row, pairs nothing.
+    assert.equal(await tokenOf(device), null, `arrived ${arrived} minutes ago`);
+    assert.equal(pairedCount(device), 0);
+    assert.equal((await rows(`SELECT device FROM access_pairings WHERE device = '${device.id}'`)).length, 1);
+    assert.deepEqual(await asNobody('capture_pair_finish', { code }), refused);
+    assert.deepEqual(await here.call(null, 'capture_pair_finish', { code }), refused);
+  }
+
+  // The same for a device that already has a token: the code that ran out in
+  // flight does not replace it.
+  {
+    const { device, token } = await paired();
+    const again = await asPerson('capture_pair_start', { device: device.id });
+    const had = await tokenOf(device);
+    const { here, reached, release } = await openHeld();
+    here.clock.now = new Date(Date.now() - 60 * 60_000);
+    const finishing = here.call(null, 'capture_pair_finish', { code: String(again.code) });
+    await Promise.race([reached, finishing]);
+    await runOut(device);
+    release();
+    assert.deepEqual(await finishing, refused);
+    assert.equal(await tokenOf(device), had);
+    assert.equal(pairedCount(device), 1);
+    assert.deepEqual(await withToken(token, 'whoami'), NOT_OPEN('whoami'));
   }
 });
