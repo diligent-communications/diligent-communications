@@ -5021,8 +5021,9 @@ function drawPlaces() {
   const list = document.querySelector('[data-mail-places]');
   const active = document.activeElement;
   const focused = active?.closest('[data-mail-places]') === list ? active.getAttribute('data-mail-place') : null;
-  const key = `${screenIs(WIDE) ? 'wide' : 'narrow'}:${mail.pickedIn}`;
-  if (screenIs(WIDE)) {
+  const wide = screenIs(WIDE);
+  const key = `${wide ? 'wide' : 'narrow'}:${mail.pickedIn}`;
+  if (wide) {
     setMailPlacesOpen(true);
   } else if (placesDrawnFor !== key) {
     setMailPlacesOpen(false);
@@ -5060,8 +5061,8 @@ function drawPlaces() {
       ? links.find((link) => link.getAttribute('data-mail-place') === focused)
         ?? links.find((link) => link.getAttribute('aria-current') === 'page') ?? links[0]
       : document.querySelector('[data-mail-places-toggle]');
-    target?.focus({ preventScroll: true });
-    if (target && screenIs(WIDE)) revealInScrollport(list.closest('[data-scroll="places"]'), target);
+    target?.focus({ preventScroll: wide });
+    if (target && wide) revealInScrollport(list.closest('[data-scroll="places"]'), target);
   }
 }
 

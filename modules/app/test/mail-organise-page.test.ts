@@ -789,6 +789,59 @@ test('the list refresh after Close restores a focused bulk Archive button or fal
   }
 });
 
+test('a narrow refresh reveals the offscreen Primary fallback when a deep place is removed', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: false }, async ({ page, idb }) => {
+    await ready(page);
+    const extra = Array.from({ length: 40 }, (_, index) => ({
+      id: `fixture-${index}`, name: `Fixture label ${index}`, kind: 'label', shown: true, unread: 0,
+    }));
+    const gone = extra.at(-1)!;
+    const labels = kept(idb, 'labels').find((record) => record.key === 'labels')!;
+    labels.data.labels = [...labels.data.labels, ...extra];
+    page.go(q(page, '.mail-row-link').getAttribute('href')!);
+    await page.until(() => q(page, '[data-mail-thread]').textContent !== '', 'conversation open');
+    await page.idle();
+
+    const close = q(page, '[data-mail-back]');
+    kept(idb, 'place').find((record) => record.key === 'primary')!.data.mark = '1';
+    page.rewrite('mail_labels', (answer) => ({ ...answer, labels: [...answer.labels, ...extra.slice(0, -1)] }));
+    const pending = page.hold('mail_list', 10_000);
+    try {
+      page.go(close.getAttribute('href')!);
+      await pending.reached;
+      await q(page, '[data-mail-places-toggle]').fire('click');
+      const selector = `[data-mail-place="label:${gone.id}"]`;
+      q(page, selector).focus();
+      // The stand-in has no browser layout. Model the narrow page scrolled
+      // to the deep label, and its native scroll when Primary receives focus.
+      const scroll = Object.assign(q(page, 'body'), { scrollTop: 1800 });
+      const primaryTop = () => 180 - scroll.scrollTop;
+      assert.ok(primaryTop() < 0, 'Primary is above the viewport');
+      const document = page.document as PageNode & { createElement(tag: string): PageNode };
+      const create = document.createElement.bind(document);
+      document.createElement = (tag) => {
+        const node = create(tag);
+        if (tag === 'a') {
+          const focus = node.focus.bind(node);
+          node.focus = ({ preventScroll }: { preventScroll?: boolean } = {}) => {
+            if (node.getAttribute('data-mail-place') === 'primary' && !preventScroll) scroll.scrollTop = 0;
+            focus();
+          };
+        }
+        return node;
+      };
+      pending.release();
+      await page.until(() => page.document.querySelector(selector) === null, 'the label is removed');
+      await page.idle();
+      assert.equal(page.document.activeElement, q(page, '[data-mail-place="primary"]'));
+      assert.ok(primaryTop() >= 0 && primaryTop() < 700, 'the focused fallback is in the viewport');
+    } finally {
+      pending.release();
+    }
+  });
+});
+
 test('a held list from a previous place cannot replace the current rows or footer', async () => {
   const it = await setUp();
   await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page }) => {
