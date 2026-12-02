@@ -361,7 +361,7 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
       el('h2', { id: title, text: cancelling ? 'Cancel this send?' : 'Withdraw this draft?' }),
       el('p', { class: 'mail-send-detail', text: draftName(entry.name) }),
       el('div', { class: 'mail-write-confirm-row' }, el('p', { text: cancelling
-        ? 'If Diligent can cancel the send, this draft will stay in Drafts and cannot be sent again.'
+        ? 'If Diligent can cancel the send, this draft cannot be sent again.'
         : 'If the send is still open, Gmail will delete this unsent draft for good.' }), close, accept));
     confirmation = dialog;
     dialog.addEventListener('cancel', (event) => { if (accept.disabled) event.preventDefault(); });
