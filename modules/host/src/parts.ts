@@ -37,6 +37,7 @@ export function partsWork(
   access: Access,
   reader: Reader | CallReader,
   connections: Connections = openConnections({ store, key: null, google: noGoogleYet, returnTo: null }),
+  seeSentMessageId?: (agrees: boolean) => void,
 ): Readonly<Record<string, Work>> {
   const passOf = typeof reader === 'function' ? () => reader : () => reader.pass();
   const sorting = Object.fromEntries(
@@ -52,6 +53,6 @@ export function partsWork(
     ...connections.work,
     ...sourcesWork(store, connections),
     ...draftsWork(store, connections),
-    ...sendWork(store, connections),
+    ...sendWork(store, connections, seeSentMessageId),
   };
 }

@@ -14,7 +14,7 @@ import { RETURN_PATH } from '../../../host/src/addresses.ts';
 import { program } from '../../../host/src/worker.ts';
 import { gmailReader } from '../../../sources/src/reader.ts';
 import { HOME, MAILS, WORK, bodyOf, senderOf, subjectOf } from '../../../sources/test/helpers/pretend-mails.ts';
-import { WORDS, pretendGmail } from './pretend-gmail.ts';
+import { NATIVE_DRAFT_SHAPES, WORDS, addNativeDraft, pretendGmail } from './pretend-gmail.ts';
 import type { PretendMailbox } from './pretend-gmail.ts';
 import { PRETEND_ACCOUNTS, PRETEND_PAGE, pretendGoogle, pretendPage } from './pretend-google.ts';
 
@@ -47,6 +47,8 @@ function fill(): void {
   boxes[HOME]!.add({ id: 'ph-draft-0001', at: now - 1 * hour, labels: ['DRAFT'], says: 'A note not yet sent.' });
   // One message of each shape the body's rule names, in a mailbox of its own.
   const shapes = gmail.mailbox(PRETEND_ACCOUNTS.shapes);
+  const drafts = gmail.mailbox(PRETEND_ACCOUNTS.drafts);
+  for (const shape of NATIVE_DRAFT_SHAPES) addNativeDraft(drafts, shape);
   const sender = `Ines Varga <ines@${WORDS.sender}>`;
   for (const [index, [id, body, text]] of ([
     ['ps-both', 'both', `The lime delivery is on Tuesday. ${WORDS.body}`],

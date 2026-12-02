@@ -3259,6 +3259,7 @@ body:has([data-mail-layout][hidden]) .mail-write-compose-phone { display: none; 
 .mail-send-line, .mail-send-detail { margin: 0; }
 .mail-send-detail { color: var(--fgColor-muted); font-size: var(--base-text-size-xs); }
 .mail-send-description { min-width: 0; }
+.mail-send-check-actions { display: flex; align-items: center; gap: var(--base-size-8); }
 
 @media (min-width: 601px) {
   .mail-write-editor[data-mail-write-positioned] {

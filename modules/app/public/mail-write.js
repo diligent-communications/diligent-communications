@@ -23,6 +23,7 @@ const WHY = {
   too_long: 'Use up to 100 addresses and 40,000 bytes of text.',
   refused: 'Gmail refused the draft.',
   draft_changed: 'This draft changed elsewhere.',
+  draft_read_only: 'Diligent cannot save over this draft without losing its original content.',
   gone: 'Gmail no longer has this draft or its original message.',
   needs_sign_in: 'Sign in to Google again.',
   disconnected: 'This mailbox is disconnected.',
@@ -309,6 +310,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
   }
 
   function edited(draft, name, value) {
+    if (draft.readOnly) return;
     if (value === draft.values[name]) return;
     draft.values[name] = value;
     if ((name === 'to' || name === 'cc') && hasRecipient(draft)) draft.recipientHint.textContent = '';
@@ -659,15 +661,16 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
         return;
       }
       const values = { to: addresses(answer.to).join(', '), cc: addresses(answer.cc).join(', '), subject: answer.subject, text: answer.text };
+      const editable = answer.can_edit === true;
       let options = { id, version: answer.version, thread: answer.thread, values, origin,
-        readOnly: !answer.own, status: answer.own ? 'Saved' : 'Read-only',
-        note: answer.own ? '' : 'This draft was written outside Diligent.' };
-      if (answer.own && context && context.data.version === answer.version) options = { ...options, ...savedReply(context.data) };
+        readOnly: !editable, status: editable ? 'Saved' : 'Read-only',
+        note: editable ? '' : 'Copy the text into a new draft to edit it here.' };
+      if (editable && context && context.data.version === answer.version) options = { ...options, ...savedReply(context.data) };
       if (reload) {
         await area.cache.remove('draft', area.account, id);
         if (token !== opening || !area.visible()) return;
         if (editor) dismiss(editor);
-      } else if (answer.own && kept !== null) {
+      } else if (editable && kept !== null) {
         const conflict = kept.data.version !== answer.version;
         options = { ...options, ...kept.data, dirty: true, origin, thread: answer.thread };
         if (conflict) {

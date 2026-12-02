@@ -33,11 +33,12 @@ function json(status: number, answer: Answer, headers: Record<string, string> = 
   });
 }
 
-// The token a request presents, or null when it presents none. A request
-// that carries an `Authorization` header at all presents a token and is judged
-// by that header alone: `Bearer` in any case, then one token. A header that
-// cannot be read that way presents a token no install made, so the request is
-// never judged by a session cookie it also carries.
+// The token a request presents, an agent's or a capture device's, or null
+// when it presents none. A request that carries an `Authorization` header at
+// all presents a token and is judged by that header alone: `Bearer` in any
+// case, then one token. A header that cannot be read that way presents a
+// token no install made, so the request is never judged by a session cookie
+// it also carries.
 const NO_SUCH_TOKEN = '';
 
 function bearer(request: Request): string | null {
@@ -115,7 +116,7 @@ function returned(result: string): Response {
   });
 }
 
-async function answer(request: Request, env: Env, ctx: ExecutionContext, readerFor: ReaderFor, google: Google, seeOperation: (name: string) => void): Promise<Response> {
+async function answer(request: Request, env: Env, ctx: ExecutionContext, readerFor: ReaderFor, google: Google, seeOperation: (name: string) => void, seeSentMessageId?: (agrees: boolean) => void): Promise<Response> {
   const url = new URL(request.url);
   const isAgentConnection = url.pathname === AGENT_CONNECTION_PATH;
   // Google's return is a page Google's own site sends the browser to, so it
@@ -140,7 +141,7 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, readerF
   const store = await openStore(env.DB, PART_TABLES);
   const access = openAccess({ store, setupCode: env.SETUP_CODE });
   const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google, returnTo: `${url.origin}${RETURN_PATH}` });
-  const door = openDoor({ store, work: partsWork(store, access, readerFor(connections), connections) });
+  const door = openDoor({ store, work: partsWork(store, access, readerFor(connections), connections, seeSentMessageId) });
 
   if (isReturn) {
     // The return carries no session: the session cookie is never sent with a
@@ -157,7 +158,9 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, readerF
 
   if (isAgentConnection) {
     // The agent connection accepts agent sign-ins only, and a request without
-    // one is refused before the protocol handler reads it.
+    // one is refused before the protocol handler reads it. A capture device's
+    // token is no sign-in here: what access noted of it is dropped, so a
+    // request here is never the device's first call.
     const { caller, seen } = await access.identify({ session: null, token: bearer(request) });
     if (caller.kind !== 'agent') {
       return json(401, refusal('not_signed_in', 'The agent connection needs an agent sign-in on every request.'), {
@@ -206,8 +209,8 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, readerF
   if (input === undefined) {
     return json(400, refusal('invalid_input', `The input must be JSON, sent as application/json. ${TOO_LARGE}`));
   }
-  const { caller, seen } = await access.identify({ session: sessionCookie(request), token: bearer(request) });
-  const ran = await door.run(caller, name, input, seen);
+  const { caller, seen, standing } = await access.identify({ session: sessionCookie(request), token: bearer(request) });
+  const ran = await door.run(caller, name, input, seen, standing);
   return json(200, ran.answer, ran.session === undefined ? {} : { 'set-cookie': cookieHeader(ran.session, url) });
 }
 
@@ -232,7 +235,7 @@ export function program(readerFor: ReaderFor, google: Google = noGoogleYet): Exp
       };
       let streaming = false;
       try {
-        const response = await answer(request, env, ctx, readerFor, google.observe?.(tally.google) ?? google, tally.operation);
+        const response = await answer(request, env, ctx, readerFor, google.observe?.(tally.google) ?? google, tally.operation, log ? tally.sentMessageId : undefined);
         // The agent connection can send its headers before its tool finishes.
         if (log && response.body !== null && response.headers.get('content-type')?.includes('text/event-stream')) {
           const { writable, readable } = new TransformStream<Uint8Array, Uint8Array>();

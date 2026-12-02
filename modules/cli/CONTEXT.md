@@ -60,7 +60,7 @@ The command line stays signed in as the person, once per device. The limit that 
 | A redirect is an error and is never followed | "a redirect is an error and is never followed" |
 | A session the install no longer knows is dropped | "a session the install no longer knows" |
 | The session file goes where `DILIGENT_HOME` says | "the program itself runs" |
-| It prints a new agent token once and no other sign-in | [store](../store/CONTEXT.md)'s `test/nothing-secret.test.ts` |
+| It prints a new agent token, a pairing code and a capture device's token once each, in the answer that carries it, and no other sign-in | [store](../store/CONTEXT.md)'s `test/nothing-secret.test.ts` |
 
 ## Slice 5a: the local bridge (complete)
 

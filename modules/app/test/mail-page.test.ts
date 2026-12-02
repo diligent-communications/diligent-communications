@@ -12,6 +12,7 @@ import type { Link } from '../../../contracts/link.ts';
 import type { Matter } from '../../../contracts/matter.ts';
 import { newMatterId, newMatterWrites } from '../../brief/src/brief.ts';
 import { connect } from '../../connections/test/helpers/connect.ts';
+import { NATIVE_DRAFT_SHAPES } from '../../connections/test/helpers/pretend-gmail.ts';
 import { PRETEND_ACCOUNTS, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
@@ -1085,12 +1086,39 @@ test('compose keeps typing on the device, retries a busy save, closes with an up
     await row.fire('click');
     await page.until(() => page.document.querySelector('[data-mail-write-editor] textarea') !== null, 'the draft reopened');
     assert.equal(q(page, '[data-mail-write-editor] textarea').value, 'Updated at close.');
+    assert.equal(q(page, '[data-mail-write-status]').textContent, 'Saved');
+    assert.ok(q(page, '[data-mail-write-editor] .mail-write-wide-send'));
     await q(page, '[data-mail-write-discard]').fire('click');
     assert.match(q(page, 'dialog[open]').textContent, /delete this unsent draft for good/);
     assert.equal(page.requests.some((one) => one.operation === 'draft_discard'), false);
     await q(page, '[data-mail-write-confirm-discard]').fire('click');
     await page.until(() => page.document.querySelector('[data-mail-write-editor]') === null && !subjects(page).includes('A blue hinge'), 'confirmation discards the draft');
     assert.equal(page.requests.some((one) => one.operation === 'mail_send'), false);
+  });
+});
+
+test('native Gmail draft bodies open read only with a copy action and no send or save', async () => {
+  await connect(install, person, { label: 'Native drafts', ...pretendSetup(madeUp('native-drafts')) }, PRETEND_ACCOUNTS.drafts);
+  const native = ((await person.call('account_list')).accounts as { id: string; label: string }[]).find(({ label }) => label === 'Native drafts')!.id;
+  await withMail(mailHash({ account: native, place: 'drafts' }), { wide: true }, async ({ page }) => {
+    for (const shape of NATIVE_DRAFT_SHAPES) {
+      const row = () => page.document.querySelectorAll('.mail-row-link').find((link) => link.textContent.includes(`Native draft ${shape}`));
+      await page.until(() => row() !== undefined, `Drafts shows ${shape}`);
+      const from = page.requests.length;
+      await row()!.fire('click');
+      await page.until(() => page.document.querySelector('[data-mail-write-editor] textarea') !== null, `the ${shape} drawer opens`);
+      assert.equal(q(page, '[data-mail-write-status]').textContent, 'Read-only', shape);
+      assert.match(q(page, '[data-mail-write-editor] .mail-write-controls').textContent, /Make a Diligent draft from this/, shape);
+      assert.equal(page.document.querySelector('[data-mail-write-editor] .mail-write-wide-send'), null, shape);
+      assert.equal(page.document.querySelector('[data-mail-write-editor] .mail-write-phone-send'), null, shape);
+      const field = q(page, '[data-mail-write-editor] textarea');
+      assert.notEqual(field.getAttribute('readonly') ?? field.getAttribute('readOnly'), null, shape);
+      field.value = 'An attempted edit';
+      await field.fire('input');
+      await q(page, '[data-mail-write-editor] [aria-label="Close"]').fire('click');
+      await page.until(() => page.document.querySelector('[data-mail-write-editor]') === null, `the ${shape} drawer closes`);
+      assert.equal(page.requests.slice(from).some(({ operation }) => operation === 'draft_save' || operation === 'mail_send'), false, shape);
+    }
   });
 });
 

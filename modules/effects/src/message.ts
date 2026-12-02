@@ -57,13 +57,75 @@ export function savedReplyHeaders(inReplyTo: string, references: string): Reply 
   return { message: parents.length === 0 ? undefined : parents.join(' '), references: earlier.length === 0 ? undefined : earlier };
 }
 
+const PLAIN = 'text/plain';
+const HTML = 'text/html';
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+function draftHtml(plain: string): string {
+  const escaped = plain.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+  return `<div style="white-space: pre-wrap">${escaped}</div>`;
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function unnamed(part: Record<string, unknown>): boolean {
+  return part.filename === undefined || part.filename === '';
+}
+
+function inlineUtf8(part: unknown, type: string): string | null {
+  if (!record(part) || part.mimeType !== type || !unnamed(part) ||
+      (part.parts !== undefined && (!Array.isArray(part.parts) || part.parts.length !== 0)) ||
+      !Array.isArray(part.headers) || !record(part.body) || part.body.attachmentId !== undefined ||
+      typeof part.body.data !== 'string') return null;
+  const contentType = new RegExp(`^${type};[ \t]*charset[ \t]*=[ \t]*(?:UTF-8|"UTF-8")$`, 'i');
+  let hasType = false;
+  let hasEncoding = false;
+  for (const header of part.headers) {
+    if (!record(header) || typeof header.name !== 'string' || typeof header.value !== 'string') return null;
+    const name = header.name.toLowerCase();
+    if (name === 'content-type' && !hasType && contentType.test(header.value)) hasType = true;
+    else if (name === 'content-transfer-encoding' && !hasEncoding && /^base64$/i.test(header.value)) hasEncoding = true;
+    else return null;
+  }
+  if (!hasType) return null;
+
+  const { data, size } = part.body;
+  const bytes = Buffer.from(data, 'base64url');
+  const encoding = bytes.toString('base64url');
+  const padded = encoding + '='.repeat((4 - encoding.length % 4) % 4);
+  if (size !== bytes.length || (data !== encoding && data !== padded)) return null;
+  try {
+    return utf8.decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+// Recognise only the body we can recreate without loss. Work from Gmail's
+// parsed MIME parts and compare complete decoded text, never a display excerpt.
+export function editableDraftText(payload: Record<string, unknown>): string | null {
+  if (payload.mimeType !== 'multipart/alternative' || !unnamed(payload) ||
+      !Array.isArray(payload.parts) || payload.parts.length !== 2 ||
+      !Array.isArray(payload.headers) || payload.headers.some((header: unknown) =>
+        !record(header) || typeof header.name !== 'string' || /^content-(?!type$)/i.test(header.name))) return null;
+  const { body } = payload;
+  if (body !== undefined && (!record(body) || body.attachmentId !== undefined ||
+      (body.size !== undefined && body.size !== 0) || (body.data !== undefined && body.data !== ''))) return null;
+
+  const plain = inlineUtf8(payload.parts[0], PLAIN);
+  if (plain === null || /\r(?!\n)/.test(plain) || inlineUtf8(payload.parts[1], HTML) !== draftHtml(plain)) return null;
+  const text = plain.replaceAll('\r\n', '\n');
+  return Buffer.byteLength(text) <= DRAFT_LIMITS.text ? text : null;
+}
+
 export async function draftRaw(mail: { from: string; to: readonly string[]; cc: readonly string[]; subject: string; text: string; reply: Reply | null }, now: Date): Promise<string | null> {
   const replyValues = [mail.reply?.message ?? '', ...(mail.reply?.references ?? [])];
   if (![mail.from, mail.subject, ...mail.to, ...mail.cc, ...replyValues].every(isHeaderText)) return null;
   const uuid = crypto.randomUUID();
   const text = mail.text.replaceAll('\n', '\r\n');
-  const escaped = text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
-  const html = `<div style="white-space: pre-wrap">${escaped}</div>`;
+  const html = draftHtml(text);
   // Explicit alternatives keep both parts even when the plain text is empty.
   // Only byte buffers are passed in as body parts, and neither files nor URLs
   // can be used as content. Import the composer alone, with no mail transport.
@@ -82,8 +144,8 @@ export async function draftRaw(mail: { from: string; to: readonly string[]; cc: 
       disableFileAccess: true,
       disableUrlAccess: true,
       alternatives: [
-        { contentType: 'text/plain; charset=UTF-8', contentTransferEncoding: 'base64', content: Buffer.from(text) },
-        { contentType: 'text/html; charset=UTF-8', contentTransferEncoding: 'base64', content: Buffer.from(html) },
+        { contentType: `${PLAIN}; charset=UTF-8`, contentTransferEncoding: 'base64', content: Buffer.from(text) },
+        { contentType: `${HTML}; charset=UTF-8`, contentTransferEncoding: 'base64', content: Buffer.from(html) },
       ],
     });
     return (await message.compile().build()).toString('base64url');
