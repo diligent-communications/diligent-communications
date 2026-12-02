@@ -102,11 +102,20 @@ test('a row read 20 hours ago is not named as held, so it is read again; at most
   now += 1;
 });
 
+test('saved reply context cannot evict unsaved edits', async () => {
+  const backend = mail.memoryBackend();
+  const cache = mail.mailCache(backend);
+  await cache.put('draft', 'a1', 'pending', { text: 'Unsaved words.' });
+  await cache.putMany('draft-context', 'a1', Array.from({ length: 25 }, (_, i) => [`r-${i}`, { version: `v-${i}` }]));
+  assert.equal((await backend.all()).filter((record) => record.kind === 'draft-context').length, 20);
+  assert.deepEqual((await cache.get('draft', 'a1', 'pending'))?.data, { text: 'Unsaved words.' });
+});
+
 test('the bounds: at most 3,000 rows, 100 places and 60 conversations, and 15 MB of conversations, the least recently kept going first', async () => {
   let now = 0;
   const backend = mail.memoryBackend();
   const cache = mail.mailCache(backend, () => now);
-  assert.deepEqual(mail.MAIL_BOUNDS, { place: 100, row: 3_000, thread: 60, threadBytes: 15_000_000, draft: 20, send: 20 });
+  assert.deepEqual(mail.MAIL_BOUNDS, { place: 100, row: 3_000, thread: 60, threadBytes: 15_000_000, draft: 20, 'draft-context': 20, send: 20 });
   for (let index = 0; index < 62; index += 1) {
     now += 1;
     await cache.put('thread', 'a1', `t${index}`, { messages: [] });

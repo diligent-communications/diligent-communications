@@ -163,9 +163,13 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       if (!draft.area.valid()) return;
       const { cache, account } = draft.area;
       if (keep) await cache.put('draft', account, key, data);
-      else if (!removed && draft.id !== null && draft.kind.startsWith('reply') && draft.parent !== null) {
-        await cache.put('draft', account, key, { id: draft.id, version: draft.version, ...savedReply(draft) });
-      } else await cache.remove('draft', account, key);
+      else {
+        await cache.remove('draft', account, key);
+        if (removed) await cache.remove('draft-context', account, key);
+        else if (draft.id !== null && draft.kind.startsWith('reply') && draft.parent !== null) {
+          await cache.put('draft-context', account, key, { version: draft.version, ...savedReply(draft) });
+        }
+      }
       if (old !== key) await cache.remove('draft', account, old);
     });
     return draft.local;
@@ -491,7 +495,8 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     }
     const token = opening = {};
     try {
-      const [answer, kept] = await Promise.all([call('draft_get', { account: area.account, draft: id }), area.cache.get('draft', area.account, id)]);
+      const [answer, kept, context] = await Promise.all([call('draft_get', { account: area.account, draft: id }),
+        area.cache.get('draft', area.account, id), area.cache.get('draft-context', area.account, id)]);
       if (token !== opening || !area.visible() || sender.offerUndo(area.account, id)) return;
       if (answer.result === 'needs_wider_permission') return readOnly(area.account);
       if (answer.result !== 'draft') {
@@ -505,15 +510,15 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       let options = { id, version: answer.version, thread: answer.thread, values, origin,
         readOnly: !answer.own, status: answer.own ? 'Saved' : 'Read-only',
         note: answer.own ? '' : 'This draft was written outside Diligent.' };
+      if (answer.own && context && context.data.version === answer.version) options = { ...options, ...savedReply(context.data) };
       if (reload) {
         await area.cache.remove('draft', area.account, id);
         if (token !== opening || !area.visible()) return;
         if (editor) dismiss(editor);
       } else if (answer.own && kept !== null) {
         const conflict = kept.data.version !== answer.version;
-        if (kept.data.values) options = { ...options, ...kept.data, dirty: true, origin, thread: answer.thread };
-        else if (!conflict) options = { ...options, ...savedReply(kept.data) };
-        if (conflict && kept.data.values) {
+        options = { ...options, ...kept.data, dirty: true, origin, thread: answer.thread };
+        if (conflict) {
           options.block = 'draft_changed';
           options.status = `Not saved · ${WHY.draft_changed}`;
         }

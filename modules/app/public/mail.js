@@ -136,7 +136,7 @@ export function mailRowWords(row, now, labels) {
 // so a day of use never shows a list that has gone. The bounds are proposals.
 export const MAIL_KEEP_MS = 24 * 3_600_000;
 export const MAIL_REREAD_MS = 20 * 3_600_000;
-export const MAIL_BOUNDS = { place: 100, row: 3_000, thread: 60, threadBytes: 15_000_000, draft: 20, send: 20 };
+export const MAIL_BOUNDS = { place: 100, row: 3_000, thread: 60, threadBytes: 15_000_000, draft: 20, 'draft-context': 20, send: 20 };
 export const MAIL_DB = 'diligent-mail';
 
 // The kinds of record kept, each by its mailbox and its own key: a place's
@@ -144,7 +144,7 @@ export const MAIL_DB = 'diligent-mail';
 // (its messages, those read whole with their text and HTML), the labels and
 // their counts, the mailbox's change number, and the conversations opened,
 // newest first.
-const KINDS = new Set(['place', 'row', 'thread', 'labels', 'mark', 'opened', 'draft', 'compose', 'send']);
+const KINDS = new Set(['place', 'row', 'thread', 'labels', 'mark', 'opened', 'draft', 'draft-context', 'compose', 'send']);
 
 function recordId(kind, account, key) {
   return `${kind}\u0000${account}\u0000${key}`;

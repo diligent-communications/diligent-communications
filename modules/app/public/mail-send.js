@@ -217,6 +217,7 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
       entry.copy = result !== 'sent' && entry.words !== null;
       if (result !== 'sent' && entry.words === null) entry.detail = 'The draft text is unavailable.';
       void entry.area.cache.remove('send', account, entry.id);
+      if (result !== 'not_sent') void entry.area.cache.remove('draft-context', account, entry.id);
       updated(entry.area, result === 'sent' || result === 'withdrawn' ? entry.context?.thread ?? null : null);
     } else if (result === 'no_send') {
       const preClaim = entry.raw?.result;
@@ -246,6 +247,9 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
   async function readWords(entry) {
     const answer = await call('draft_get', { account: entry.area.account, draft: entry.id });
     if (live(entry) && answer.result === 'draft') {
+      const saved = entry.context?.parent ? null : await entry.area.cache.get('draft-context', entry.area.account, entry.id);
+      if (!live(entry)) return;
+      if (saved && saved.data.version === answer.version) entry.context = replyContext(saved.data);
       entry.words = { to: answer.to, cc: answer.cc, subject: answer.subject, text: answer.text };
       entry.context = { ...entry.context, thread: answer.thread };
     }
