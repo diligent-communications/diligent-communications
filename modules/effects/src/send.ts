@@ -18,7 +18,7 @@ import type { Operation, Outcome, Work } from '../../../contracts/operation.ts';
 import type { Connections, Mailbox } from '../../connections/src/connections.ts';
 import type { Listed, MailAnswer } from '../../connections/src/google.ts';
 import type { Store } from '../../store/src/store.ts';
-import { holderOf, releaseHold, rowOf, takeHold } from './fence.ts';
+import { cancelFence, holderOf, releaseHold, rowOf, takeHold } from './fence.ts';
 import type { Reason, Row } from './fence.ts';
 
 // The most open claims one listing gives.
@@ -50,6 +50,7 @@ const outcomes = {
   sent: 'Gmail took the mail. That does not say it arrived.',
   not_sent: 'Gmail refused to send this draft. It was not sent, and Diligent will not send this draft again.',
   withdrawn: 'Gmail deleted the draft, and it was not in Sent.',
+  cancelled: 'Nothing was sent. Diligent will not send this draft again.',
   outcome_unknown: `${UNKNOWN} ${NOT_AGAIN}`,
   draft_gone: `${UNKNOWN} It is no longer in Drafts and was not found in Sent. ${NOT_AGAIN}`,
 } as const;
@@ -78,6 +79,15 @@ const withdrawResults = {
   ...outcomes,
   no_send: 'No send of that draft is recorded, so there is nothing to withdraw.',
   ...mailbox,
+} as const;
+
+const cancelResults = {
+  cancelled: outcomes.cancelled,
+  sent: outcomes.sent,
+  not_sent: outcomes.not_sent,
+  withdrawn: outcomes.withdrawn,
+  outcome_unknown: outcomes.outcome_unknown,
+  draft_busy: DRAFT_BUSY,
 } as const;
 
 export const sendOperations: readonly Operation[] = [
@@ -114,6 +124,12 @@ export const sendOperations: readonly Operation[] = [
     results: withdrawResults,
     shown_once: ['wait_seconds'],
   },
+  {
+    name: 'send_cancel', part: 'effects', level: 'you', changes: true, request_id: true,
+    meaning: 'Cancel an unanswered send before it has a claim. If it has a claim, answer from the record. Gmail is never asked.',
+    input: { account, draft },
+    results: cancelResults,
+  },
 ];
 
 type Result = keyof typeof sendResults | keyof typeof statusResults | keyof typeof withdrawResults;
@@ -138,6 +154,7 @@ function fromRow(row: Row, wait?: number | null): Outcome {
     case 'sent': return says('sent', { draft: row.draft, message: row.sent_message, thread: row.sent_thread }, on);
     case 'not_sent': return says('not_sent', { draft: row.draft, reason: row.reason ?? 'refused', ...(wait === undefined ? {} : { wait_seconds: wait }) }, on);
     case 'withdrawn': return says('withdrawn', { draft: row.draft }, on);
+    case 'cancelled': return says('cancelled', { draft: row.draft }, on);
     default: return says('outcome_unknown', { draft: row.draft }, on);
   }
 }
@@ -344,7 +361,7 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
       if (!MAIL_ID.test(draftId)) return invalid('draft', 'must be a draft ID');
       const row = await rowOf(store, accountId, draftId);
       if (row === undefined || row.state === 'held') return says('no_send', { draft: draftId });
-      if (row.state === 'sent') return fromRow(row);
+      if (row.state === 'sent' || row.state === 'cancelled') return fromRow(row);
       const opened = await connections.openMailbox(accountId, 'change');
       // A claim that has closed says what it said when Gmail cannot be asked.
       if (opened.kind !== 'ready') return row.state === 'open' ? says(opened.kind) : fromRow(row);
@@ -391,6 +408,17 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
       // proves only that the draft is gone.
       const after = await afterGone(box, row, reply.kind === 'draft_deleted');
       return 'failed' in after ? says('outcome_unknown', { draft: draftId }, on) : after;
+    },
+
+    async send_cancel({ input }) {
+      const accountId = String(input.account);
+      const draftId = String(input.draft);
+      if (!ACCOUNT_ID.test(accountId)) return invalid('account', 'must be a mailbox ID');
+      if (!MAIL_ID.test(draftId)) return invalid('draft', 'must be a draft ID');
+      const { row, writes } = await cancelFence(store, accountId, draftId, String(input.request_id));
+      const on = onAccount(accountId);
+      if (writes.length > 0) return { ...says('cancelled', { draft: draftId }, on), writes };
+      return row?.state === 'held' ? says('draft_busy', { draft: draftId }, on) : fromRow(row!);
     },
   };
 }

@@ -197,11 +197,14 @@ test('one send call exists in app code; a send with a message, messages.send, an
   // The body of the one send is built in one place, from the draft's ID alone.
   const built = readFileSync(client, 'utf8');
   assert.equal(built.split("if (request.call === 'draft_send') return JSON.stringify({ id: request.id });").length - 1, 1);
-  // Three operations are about sending: the owner's send, the read of what
-  // came of it, and the owner's withdrawal, which deletes a draft and sends
-  // nothing. All are at the owner's level.
+  // The send, Check, Withdraw and Cancel are all at the owner's level.
   const sending = operationList.filter((operation) => /send/.test(operation.name)).map((operation) => [operation.name, operation.part, operation.level, operation.changes]);
-  assert.deepEqual(sending, [['mail_send', 'effects', 'you', true], ['send_status', 'effects', 'you', false], ['send_withdraw', 'effects', 'you', true]]);
+  assert.deepEqual(sending, [
+    ['mail_send', 'effects', 'you', true],
+    ['send_status', 'effects', 'you', false],
+    ['send_withdraw', 'effects', 'you', true],
+    ['send_cancel', 'effects', 'you', true],
+  ]);
 });
 
 test('the pretend Gmail sends a draft by its ID alone, and is never asked for another kind of send', async () => {

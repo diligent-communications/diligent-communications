@@ -183,6 +183,23 @@ function stoppingAt(matches: (write: Write) => boolean, lands: boolean, on: Mail
 const isHold = (write: Write) => write.sql.startsWith('INSERT INTO effects_send_claims');
 const isClaim = (write: Write) => write.sql.startsWith("UPDATE effects_send_claims SET state = 'open'");
 const isSentOutcome = (write: Write) => write.sql.startsWith("UPDATE effects_send_claims SET state = 'sent'");
+const isCancellation = (write: Write) => write.sql.includes("VALUES (?, ?, 'cancelled', ?, ?)");
+
+function gateLanding(t: After, on: MailSetup, matches: (writes: readonly Write[]) => boolean) {
+  const arrived = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  let seen = false;
+  t.after(() => released.resolve());
+  const store: Store = { ...on.store, async land(writes) {
+    if (!seen && matches(writes)) {
+      seen = true;
+      arrived.resolve();
+      await released.promise;
+    }
+    return on.store.land(writes);
+  } };
+  return { run: on.runOn(store), arrived: arrived.promise, release: () => released.resolve() };
+}
 // A store whose first landing of the door's record clashes, so the door runs
 // the work once more, as its contract says.
 function clashing(on: MailSetup = it): Store {
@@ -194,6 +211,196 @@ function clashing(on: MailSetup = it): Store {
 function losingTheAnswer(on: MailSetup = it): Store {
   return { rows: on.store.rows, landOne: on.store.landOne, land: async () => { throw new Error('The program stopped here.'); } };
 }
+
+test('cancel before the hold fences both an earlier send in renewal and later requests', async (t) => {
+  const one = await drafted({}, slow);
+  const from = slow.gmail.calls.length;
+  const arrived = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  let held = false;
+  slow.tokenBehaves(async () => {
+    if (!held) {
+      held = true;
+      arrived.resolve();
+      await released.promise;
+    }
+    return 'answer' as const;
+  });
+  t.after(() => { released.resolve(); slow.tokenBehaves(() => 'answer'); });
+  const sending = slow.run(you, 'mail_send', one.send);
+  await reached(arrived.promise, sending, 'send in renewal');
+  assert.deepEqual(await states(one), []);
+  const request = { ...one.where, request_id: 'cancel-before-hold' };
+  const asked = slow.sent();
+  assert.equal((await slow.run(sorter, 'send_cancel', request)).result, 'not_allowed');
+  assert.equal((await slow.run(nobody, 'send_cancel', request)).result, 'not_signed_in');
+  assert.deepEqual(await states(one), []);
+  const cancelled = await slow.run(you, 'send_cancel', request);
+  assert.equal(cancelled.result, 'cancelled');
+  assert.deepEqual(await slow.run(you, 'send_status', one.where), cancelled);
+  assert.equal(slow.sent(), asked, 'cancel and status ask neither Google nor Gmail');
+  assert.deepEqual((await rows(one)).map((row) => [row.state, row.request_id, row.message_id, row.claimed_at, row.deleted_at]),
+    [['cancelled', request.request_id, null, null, null]]);
+  released.resolve();
+  assert.deepEqual(await sending, cancelled, 'the earlier send meets the closed row at its hold');
+  assert.deepEqual(await slow.run(you, 'mail_send', one.send), cancelled);
+  assert.deepEqual(await slow.run(you, 'send_cancel', request), cancelled);
+  assert.deepEqual(await slow.run(you, 'send_cancel', one.where), cancelled);
+  assert.deepEqual(await slow.run(you, 'send_withdraw', one.where), cancelled);
+  assert.equal(one.box.drafts.has(one.draft), true);
+  assert.equal((await slow.run(you, 'draft_save', { ...mail, ...one.send })).result, 'send_closed');
+  assert.equal((await slow.run(you, 'draft_get', one.where)).result, 'draft');
+  const discard = { ...one.where, request_id: 'discard-closed-cancel' };
+  assert.equal((await slow.run(you, 'draft_discard', discard)).result, 'discarded');
+  assert.equal((await slow.run(you, 'draft_discard', discard)).result, 'discarded');
+  assert.equal(one.box.drafts.has(one.draft), false);
+  assert.deepEqual(await states(one), ['cancelled']);
+  assert.equal(sends(from, slow), 0, 'no send reached Gmail after cancellation');
+});
+
+test('cancel after a held pre-claim refusal records cancellation without a send', async (t) => {
+  const one = await drafted({}, slow);
+  const from = slow.gmail.calls.length;
+  const gate = holdAtGmail(t, (request) => isDraftRead(request, 'metadata'), slow);
+  const sending = slow.run(you, 'mail_send', { ...one.send, version: 'different-version' });
+  await reached(gate.arrived, sending, 'draft read');
+  gate.release();
+  assert.equal((await sending).result, 'draft_changed');
+  assert.deepEqual(await states(one), []);
+  assert.equal((await slow.run(you, 'send_cancel', one.where)).result, 'cancelled');
+  assert.equal(one.box.drafts.has(one.draft), true);
+  assert.equal(sends(from, slow), 0);
+});
+
+test('cancel keeps a live hold and a repeat keeps busy after the send finishes', async (t) => {
+  const one = await drafted({}, slow);
+  const from = slow.gmail.calls.length;
+  const gate = holdAtGmail(t, (request) => isDraftRead(request, 'metadata'), slow);
+  const sending = slow.run(you, 'mail_send', one.send);
+  await reached(gate.arrived, sending, 'draft read');
+  const held = await rows(one);
+  const request = { ...one.where, request_id: 'cancel-live-hold' };
+  const asked = slow.sent();
+  const busy = await slow.run(you, 'send_cancel', request);
+  assert.equal(busy.result, 'draft_busy', 'cancel respects the live holder');
+  assert.deepEqual(await rows(one), held);
+  assert.equal(slow.sent(), asked);
+  assert.equal(sends(from, slow), 0);
+  gate.release();
+  const sent = await sending;
+  assert.equal(sent.result, 'sent');
+  assert.deepEqual(await slow.run(you, 'send_cancel', request), busy, 'same ID keeps the busy answer');
+  assert.deepEqual(await slow.run(you, 'send_cancel', one.where), sent);
+  assert.equal(one.box.drafts.has(one.draft), false);
+  assert.equal(sends(from, slow), 1);
+});
+
+test('cancel wins a lapsed hold and the released holder cannot turn it into a claim', async (t) => {
+  const one = await drafted({}, slow);
+  const from = slow.gmail.calls.length;
+  const gate = holdAtGmail(t, (request) => isDraftRead(request, 'metadata'), slow);
+  const sending = slow.run(you, 'mail_send', one.send);
+  await reached(gate.arrived, sending, 'draft read');
+  await pass(slow, HOLD_LAPSE_MS);
+  const cancelled = await slow.run(you, 'send_cancel', one.where);
+  assert.equal(cancelled.result, 'cancelled', 'cancel can take the lapsed hold');
+  gate.release();
+  assert.deepEqual(await sending, cancelled, 'late holder has no claim or send');
+  assert.deepEqual((await rows(one)).map((row) => [row.state, row.kind, row.holder, row.held_at]), [['cancelled', null, null, null]]);
+  assert.equal(one.box.drafts.has(one.draft), true);
+  assert.equal(sends(from, slow), 0, 'no send reached Gmail after cancellation');
+});
+
+test('cancel loses to a live hold acquired after its read and before its landing', async (t) => {
+  const one = await drafted({}, slow);
+  const from = slow.gmail.calls.length;
+  const fence = gateLanding(t, slow, (writes) => writes.some(isCancellation));
+  const cancelling = fence.run(you, 'send_cancel', one.where);
+  await reached(fence.arrived, cancelling, 'cancellation landing');
+  const gate = holdAtGmail(t, (request) => isDraftRead(request, 'metadata'), slow);
+  const sending = slow.run(you, 'mail_send', one.send);
+  await reached(gate.arrived, sending, 'draft read inside the new hold');
+  fence.release();
+  assert.equal((await cancelling).result, 'draft_busy', 'cancel cannot take the new live hold');
+  assert.deepEqual(await states(one), ['held']);
+  gate.release();
+  assert.equal((await sending).result, 'sent');
+  assert.equal(sends(from, slow), 1);
+});
+
+test('cancel loses to a claim written after its read and before its landing', async (t) => {
+  const one = await drafted({}, slow);
+  const from = slow.gmail.calls.length;
+  const gates = gatesAt(t, slow, { draft: (request) => isDraftRead(request, 'metadata'), send: isSend });
+  const sending = slow.run(you, 'mail_send', one.send);
+  await reached(gates.draft.arrived, sending, 'draft read');
+  await pass(slow, HOLD_LAPSE_MS);
+  const fence = gateLanding(t, slow, (writes) => writes.some(isCancellation));
+  const cancelling = fence.run(you, 'send_cancel', one.where);
+  await reached(fence.arrived, cancelling, 'cancellation landing');
+  gates.draft.release();
+  await reached(gates.send.arrived, sending, 'one send at Gmail');
+  const open = await rows(one);
+  assert.deepEqual(open.map((row) => row.state), ['open']);
+  const asked = slow.sent();
+  fence.release();
+  await assert.doesNotReject(async () => {
+    assert.equal((await cancelling).result, 'outcome_unknown');
+  }, 'cancel re-reads the claim that landed first');
+  assert.equal((await slow.run(you, 'send_cancel', one.where)).result, 'outcome_unknown');
+  assert.deepEqual(await rows(one), open, 'cancel leaves the claim as it was');
+  assert.equal(slow.sent(), asked);
+  gates.send.release();
+  assert.equal((await sending).result, 'sent');
+  assert.equal(sends(from, slow), 1);
+});
+
+test('cancel reports each closed claim without renewing, searching or deleting', async (t) => {
+  for (const outcome of ['sent', 'not_sent', 'withdrawn'] as const) {
+    const one = await drafted();
+    const from = it.gmail.calls.length;
+    const gate = holdAtGmail(t, isSend, it, outcome === 'not_sent' ? refusal(400) : 'answer');
+    const sending = it.run(you, 'mail_send', one.send);
+    await reached(gate.arrived, sending, 'one send at Gmail');
+    if (outcome === 'withdrawn') assert.equal((await it.run(you, 'send_withdraw', one.where)).result, 'withdrawn');
+    gate.release();
+    const answer = await sending;
+    assert.equal(answer.result, outcome);
+    const row = await rows(one);
+    const asked = it.sent();
+    assert.deepEqual(await it.run(you, 'send_cancel', one.where), answer);
+    assert.deepEqual(await rows(one), row);
+    assert.equal(it.sent(), asked, `cancel of ${outcome} made no request`);
+    assert.equal(one.box.drafts.has(one.draft), outcome === 'not_sent');
+    assert.equal(sends(from), 1);
+    it.gmailBehaves(() => 'answer');
+  }
+});
+
+test('overlapping cancels with the same ID cannot close a row after busy was kept', async (t) => {
+  const one = await drafted({}, slow);
+  const from = slow.gmail.calls.length;
+  const draft = holdAtGmail(t, (request) => isDraftRead(request, 'metadata'), slow);
+  const sending = slow.run(you, 'mail_send', one.send);
+  await reached(draft.arrived, sending, 'draft read');
+  const request = { ...one.where, request_id: 'cancel-overlapping-repeat' };
+  const first = gateLanding(t, slow, (writes) => writes.some((write) => write.sql.startsWith('INSERT INTO operations_requests')));
+  const busy = first.run(you, 'send_cancel', request);
+  await reached(first.arrived, busy, 'busy answer landing');
+  await pass(slow, HOLD_LAPSE_MS);
+  const repeat = gateLanding(t, slow, (writes) => writes.some(isCancellation));
+  const cancelling = repeat.run(you, 'send_cancel', request);
+  await reached(repeat.arrived, cancelling, 'same-ID cancel landing');
+  first.release();
+  const kept = await busy;
+  assert.equal(kept.result, 'draft_busy');
+  repeat.release();
+  assert.deepEqual(await cancelling, kept);
+  assert.deepEqual(await states(one), ['held'], 'a lost receipt rolls back its cancellation');
+  draft.release();
+  assert.equal((await sending).result, 'sent');
+  assert.equal(sends(from, slow), 1);
+});
 
 test('the owner sends a draft: one request with the draft ID alone, the row holds IDs, and a repeat asks Google nothing', async () => {
   const one = await drafted();
@@ -1938,18 +2145,18 @@ test('a later check closes as withdrawn a claim the refusal closed after the del
 });
 
 test("Gmail's own word that it took the mail stands over anything written meanwhile", async (t) => {
-  const one = await drafted();
-  const from = it.gmail.calls.length;
+  const one = await drafted({}, slow);
+  const from = slow.gmail.calls.length;
   sendBehaves(t, async (): Promise<GmailBehaviour> => {
-    await it.database.prepare("UPDATE effects_send_claims SET state = 'withdrawn', closed_at = ? WHERE account = ? AND draft = ?").bind(new Date().toISOString(), one.account, one.draft).run();
+    await slow.database.prepare("UPDATE effects_send_claims SET state = 'withdrawn', closed_at = ? WHERE account = ? AND draft = ?").bind(new Date().toISOString(), one.account, one.draft).run();
     return 'answer';
-  });
-  const answer = await it.run(you, 'mail_send', one.send);
+  }, slow);
+  const answer = await slow.run(you, 'mail_send', one.send);
   assert.equal(answer.result, 'sent');
   assert.deepEqual((await rows(one)).map((row) => [row.state, row.reason, row.sent_message]), [['sent', null, one.box.sent[0]!.message]]);
   // And nothing stands over sent: a withdrawal of it answers sent and deletes nothing.
-  assert.equal((await it.run(you, 'send_withdraw', one.where)).result, 'sent');
-  assert.equal(sends(from), 1);
+  assert.equal((await slow.run(you, 'send_withdraw', one.where)).result, 'sent');
+  assert.equal(sends(from, slow), 1);
 
   // A withdrawal that read the claim as open, while Gmail's 200 lands and the
   // mail cannot be found in Sent by its Message-ID, does not write over sent.
@@ -2237,11 +2444,34 @@ test('the withdrawal column is added to a table that already has rows, and those
   const own = '<0f8fad5b-d9cb-469f-a165-70867728950e@diligent.invalid>';
   await openStore(older.database as unknown as D1Database, [{ part: 'effects', steps: [effectsTables.steps[0]!] }]);
   await older.database.prepare('INSERT INTO effects_send_claims (account, draft, state, request_id, version, message_id, claimed_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind('0123456789abcdef', 'r-kept', 'open', 'request-0001', 'v-kept', own, now).run();
-  await openStore(older.database as unknown as D1Database, [effectsTables]);
+  await openStore(older.database as unknown as D1Database, [{ ...effectsTables, steps: effectsTables.steps.slice(0, 2) }]);
   const kept = (await older.database.prepare('SELECT draft, state, withdrawing_at FROM effects_send_claims').all<{ draft: string; state: string; withdrawing_at: string | null }>()).results;
   assert.deepEqual(kept, [{ draft: 'r-kept', state: 'open', withdrawing_at: null }]);
   const steps = (await older.database.prepare("SELECT step FROM store_upgrades WHERE part = 'effects' ORDER BY step").all<{ step: number }>()).results;
   assert.deepEqual(steps, [{ step: 1 }, { step: 2 }]);
+});
+
+test('the cancel upgrade preserves every earlier state and its fields', async (t) => {
+  const older = await mailSetUp({ tables: PART_TABLES.map((part) => part.part === 'effects' ? { ...part, steps: part.steps.slice(0, 2) } : part) });
+  t.after(() => older.close());
+  const account = '0123456789abcdef';
+  const at = '2026-11-30T00:00:00.000Z';
+  const message = '<0f8fad5b-d9cb-469f-a165-70867728950e@diligent.invalid>';
+  await older.database.prepare("INSERT INTO effects_send_claims (account, draft, state, kind, holder, held_at) VALUES (?, 'held-draft', 'held', 'send', ?, ?)")
+    .bind(account, '0123456789abcdef0123456789abcdef', at).run();
+  for (const state of ['open', 'sent', 'not_sent', 'withdrawn']) {
+    await older.database.prepare(`INSERT INTO effects_send_claims (account, draft, state, request_id, version, message_id, reason, claimed_at, closed_at, sent_message, sent_thread, withdrawing_at, deleted_at)
+      VALUES (?, ?, ?, 'before-cancel', 'v-kept', ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(account, `${state}-draft`, state, message, state === 'not_sent' ? 'refused' : null, at,
+        state === 'open' ? null : at, state === 'sent' ? 'm-kept' : null, state === 'sent' ? 't-kept' : null,
+        state === 'withdrawn' ? at : null, state === 'withdrawn' ? at : null).run();
+  }
+  const read = () => older.store.rows('SELECT * FROM effects_send_claims ORDER BY draft');
+  const before = await read();
+  const upgraded = await openStore(older.database as unknown as D1Database, [effectsTables]);
+  assert.deepEqual(await read(), before);
+  assert.equal((await older.runOn(upgraded)(you, 'send_cancel', { account, draft: 'new-draft' })).result, 'cancelled');
+  assert.deepEqual(await upgraded.rows("SELECT state FROM effects_send_claims WHERE draft = 'new-draft'"), [{ state: 'cancelled' }]);
 });
 
 test('an install made before this slice gains the table when its database is next opened, and then sends', async (t) => {
