@@ -10,7 +10,7 @@
   },
   "scripts": {
     "pretest": "node -e \"if (require('node:fs').globSync('{modules/*,contracts}/test/**/*.test.ts').length === 0) { console.error('No test files were found, so nothing was tested.'); process.exit(1) }\"",
-    "test": "node --test \"modules/*/test/**/*.test.ts\" \"contracts/test/**/*.test.ts\"",
+    "test": "node --test \"modules/*/test/**/*.test.ts\" \"contracts/test/**/*.test.ts\" \"packages/grid/test/*.test.mjs\"",
     "typecheck": "tsc",
     "diligent": "node modules/cli/src/bin.ts"
   },

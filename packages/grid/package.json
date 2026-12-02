@@ -1,0 +1,33 @@
+{
+  "name": "shared-grid",
+  "version": "2.5.18",
+  "type": "module",
+  "description": "Host-neutral sheet and grid contract",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {},
+  "exports": {
+    ".": "./src/index.js",
+    "./grid": "./src/dilli-grid.js",
+    "./styles": "./src/dilli-grid-styles.js",
+    "./fields": "./src/grid-fields.js",
+    "./contract": "./src/grid-contract.js",
+    "./tabulator-assets": "./src/tabulator-assets.generated.js",
+    "./browser": "./dist/dilli-grid.browser.js",
+    "./grid.css": "./dist/dilli-grid.css",
+    "./theme.css": "./dist/grid-theme.css",
+    "./tabulator.min.js": "./dist/tabulator.min.js",
+    "./tabulator.min.css": "./dist/tabulator.min.css"
+  },
+  "files": [
+    "src",
+    "dist",
+    "LICENSE",
+    "LICENSE-tabulator",
+    "README.md"
+  ],
+  "private": true,
+  "license": "Apache-2.0"
+}
