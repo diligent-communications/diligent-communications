@@ -980,13 +980,15 @@ test('compose keeps typing on the device, retries a busy save, closes with an up
     await edit('text', 'Updated at close.');
     await q(page, '[data-mail-write-editor] [aria-label="Close"]').fire('click');
     await page.until(() => page.document.querySelector('[data-mail-write-editor]') === null, 'close saves and dismisses');
+    const rowIn = (place: 'drafts' | 'all') => page.document.querySelectorAll('.mail-row-link').find((link) =>
+      link.textContent.includes('A blue hinge') && link.getAttribute('href')?.endsWith(`&place=${place}`));
     page.go(mailHash({ place: 'drafts' }));
-    await page.until(() => subjects(page).includes('A blue hinge'), 'the Drafts row');
+    await page.until(() => rowIn('drafts') !== undefined, 'the Drafts row');
     page.go(mailHash({ place: 'all' }));
-    await page.until(() => q(page, '[data-mail-place-title]').textContent === 'All Mail' && subjects(page).includes('A blue hinge') && status(page).startsWith('Up to date'), 'the shared conversation row from All Mail');
+    await page.until(() => rowIn('all') !== undefined && status(page).startsWith('Up to date'), 'the shared conversation row from All Mail');
     page.go(mailHash({ place: 'drafts' }));
-    await page.until(() => q(page, '[data-mail-place-title]').textContent === 'Drafts' && subjects(page).includes('A blue hinge'), 'the cached Drafts row');
-    const row = page.document.querySelectorAll('.mail-row-link').find((link) => link.textContent.includes('A blue hinge'))!;
+    await page.until(() => rowIn('drafts') !== undefined, 'the cached Drafts row');
+    const row = rowIn('drafts')!;
     assert.doesNotMatch(row.getAttribute('aria-label') ?? '', /read only/);
     await row.fire('click');
     await page.until(() => page.document.querySelector('[data-mail-write-editor] textarea') !== null, 'the draft reopened');
@@ -1020,6 +1022,69 @@ test('Reply all puts the signature above a plain quote and uses Reply-To; the ed
     assert.equal(save.thread, 'pt-work-timber');
     assert.equal(typeof save.message, 'string');
     assert.equal(Object.hasOwn(save, 'bcc'), false);
+    assert.equal(page.requests.some((one) => one.operation === 'mail_send'), false);
+  });
+});
+
+test('Send focuses To for missing or malformed recipients and accepts a saved Cc-only address', async () => {
+  const saved = await person.call('draft_save', { account, kind: 'new', to: '', subject: 'Recipient check', text: 'The saved words.', request_id: crypto.randomUUID() });
+  assert.equal(saved.result, 'saved');
+  await withMail(mailHash({ place: 'drafts' }), { wide: true }, async ({ page }) => {
+    const row = () => page.document.querySelectorAll('.mail-row-link').find((link) => /Recipient check/.test(link.textContent) && !link.getAttribute('aria-label')?.endsWith('read only'));
+    await page.until(() => row() !== undefined, 'the saved Drafts row');
+    await row()!.fire('click');
+    await page.until(() => page.document.querySelector('.mail-write-wide-send') !== null, 'the editor');
+    const editor = q(page, '[data-mail-write-editor]');
+    const send = q(page, '.mail-write-wide-send') as PageNode & { disabled: boolean };
+    const to = q(page, 'input[name="to"]');
+    const cc = q(page, 'input[name="cc"]');
+    const hint = q(page, '[data-mail-write-recipient]');
+    await page.until(() => !send.disabled, 'the editor finished checking the saved draft');
+
+    for (const value of ['', 'not an address']) {
+      if (value !== cc.value) {
+        cc.value = value;
+        await cc.fire('input');
+      }
+      cc.focus();
+      assert.equal(send.disabled, false, 'Send can explain which field needs an address');
+      await send.fire('click');
+      assert.equal(page.document.querySelector('[data-mail-write-editor]'), editor);
+      assert.equal(page.document.activeElement, to);
+      assert.equal(hint.textContent, 'Add at least one address in To or Cc.');
+      assert.equal(page.document.querySelector('[data-mail-send-undo]'), null);
+    }
+
+    cc.value = 'kim@example.test';
+    await cc.fire('input');
+    assert.equal(hint.textContent, '');
+    assert.equal(send.disabled, true, 'Send waits for the valid address to be saved');
+    await page.until(() => !send.disabled, 'the Cc-only address was saved');
+    await send.fire('click');
+    await q(page, '[data-mail-send-undo]').fire('click');
+    assert.equal(q(page, 'input[name="cc"]').value, 'kim@example.test');
+    assert.equal(page.requests.some((one) => one.operation === 'mail_send'), false);
+  });
+});
+
+test('the Send tap checks that a recipient is still in the editor after the latest save', async () => {
+  const saved = await person.call('draft_save', { account, kind: 'new', to: 'kim@example.test', subject: 'Recipient removed', text: 'The saved words.', request_id: crypto.randomUUID() });
+  assert.equal(saved.result, 'saved');
+  await withMail(mailHash({ place: 'drafts' }), { wide: false }, async ({ page }) => {
+    const row = () => page.document.querySelectorAll('.mail-row-link').find((link) => /Recipient removed/.test(link.textContent) && !link.getAttribute('aria-label')?.endsWith('read only'));
+    const send = () => page.document.querySelector('.mail-write-phone-send') as (PageNode & { disabled: boolean }) | null;
+    await page.until(() => row() !== undefined, 'the saved Drafts row');
+    await row()!.fire('click');
+    await page.until(() => send()?.disabled === false, 'Send ready on a saved recipient');
+    const to = q(page, 'input[name="to"]');
+    // Change the visible input before a redraw can change Send's state.
+    to.value = '';
+    assert.equal(send()?.disabled, false);
+    await send()!.fire('click');
+    assert.equal(q(page, 'input[name="to"]'), to);
+    assert.equal(page.document.activeElement, to);
+    assert.equal(q(page, '[data-mail-write-recipient]').textContent, 'Add at least one address in To or Cc.');
+    assert.equal(page.document.querySelector('[data-mail-send-undo]'), null);
     assert.equal(page.requests.some((one) => one.operation === 'mail_send'), false);
   });
 });

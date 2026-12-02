@@ -3,6 +3,7 @@ import { bindMailPanel } from './mail-panel.js';
 import { mailSender } from './mail-send.js';
 const SAVE_AFTER = 3_000;
 const FIELDS = ['to', 'cc', 'subject', 'text'];
+const RECIPIENT_NEEDED = 'Add at least one address in To or Cc.';
 const ACTIONS = {
   reply: ['Reply', 'r', 'M6 3 2 7l4 4M2 7h7a4 4 0 0 1 4 4v2'],
   reply_all: ['Reply all', 'a', 'M5 3 1 7l4 4M8 3 4 7l4 4M4 7h6a4 4 0 0 1 4 4v2'],
@@ -35,6 +36,11 @@ function addresses(line = '') {
   return (line.match(/(?:"(?:[^"\\]|\\.)*"|<[^<>]*>|[^,"<])+/g) ?? [])
     .map((part) => (/<([^<>]+)>\s*$/.exec(part)?.[1] ?? part).trim())
     .filter(Boolean);
+}
+
+function hasRecipient(draft) {
+  // Every address the install accepts has an @. It still validates the full address.
+  return draft.to.value.includes('@') || draft.cc.value.includes('@');
 }
 
 export function replyByline(message) {
@@ -109,6 +115,17 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
   }
 
   function sendDraft(draft) {
+    if (!isOpen(draft) || draft.readOnly) return;
+    if (!hasRecipient(draft)) {
+      draft.recipientHint.textContent = RECIPIENT_NEEDED;
+      draft.to.focus();
+      return;
+    }
+    // Autofill can change a field before its input event reaches the editor.
+    for (const name of ['to', 'cc']) {
+      const value = draft[name].value;
+      if (value !== draft.values[name]) edited(draft, name, value);
+    }
     if (!maySend(draft)) return;
     const snapshot = { id: draft.id, version: draft.version, ...savedReply(draft),
       values: { ...draft.values }, note: draft.note, origin: draft.origin, status: 'Saved' };
@@ -140,7 +157,9 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     draft.state.textContent = draft.status;
     draft.discard.hidden = draft.id === null;
     draft.discard.disabled = draft.pending !== null;
-    for (const control of draft.sendButtons) control.disabled = !maySend(draft);
+    const canPromptForRecipient = (draft.block === null || draft.block === 'invalid_input') &&
+      sender.available(draft.area.account, draft.id) && !hasRecipient(draft);
+    for (const control of draft.sendButtons) control.disabled = !maySend(draft) && !canPromptForRecipient;
     if (draft.externalCopy !== null) draft.externalCopy.disabled = !sender.available(draft.area.account, draft.id);
     draft.recover.replaceChildren(...[
       draft.block === 'draft_changed' ? button('Load draft from Gmail', () => void openDraft(draft.id, draft.origin, true)) : null,
@@ -182,6 +201,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
 
   function edited(draft, name, value) {
     draft.values[name] = value;
+    if ((name === 'to' || name === 'cc') && hasRecipient(draft)) draft.recipientHint.textContent = '';
     draft.dirty = true;
     draft.revision += 1;
     if (!['draft_changed', 'send_closed', 'send_open'].includes(draft.block)) {
@@ -402,7 +422,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     }, { class: 'button button-quiet mail-write-icon mail-write-minimise', title: 'Minimise', 'aria-label': 'Minimise', 'aria-expanded': 'true' }, icon('minimise', 'M3 10h10'));
     const expand = button('', null, { class: 'button button-quiet mail-write-icon mail-write-expand', title: 'Open full size in Mail', 'aria-label': 'Open full size in Mail', 'aria-pressed': 'false' }, icon('expand', 'M3 7V3h4m2 10h4V9M3 3l4 4m2 2 4 4'));
     draft.discard = button('Discard', () => confirmDiscard(draft), { 'data-mail-write-discard': '' });
-    const fields = FIELDS.map((name) => {
+    const [to, cc, subject, text] = FIELDS.map((name) => {
       const body = name === 'text';
       const label = { to: 'To', cc: 'Cc', subject: 'Subject', text: 'Message' }[name];
       const field = el(body ? 'textarea' : 'input', {
@@ -416,6 +436,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       draft[name] = field;
       return body ? field : el('label', { class: 'mail-write-field' }, el('span', { text: label }), field);
     });
+    draft.recipientHint = el('p', { class: 'mail-write-state', role: 'status', 'data-mail-write-recipient': '' });
     draft.stage = el('p', { class: 'mail-write-state', role: 'status', 'data-mail-write-stage': '' });
     draft.externalCopy = draft.readOnly ? button('Make a Diligent draft from this', () => void copyDraft(draft), { class: 'button button-main' }) : null;
     const docked = slot === 'dock';
@@ -429,7 +450,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     draft.editorNote = el('p', { class: 'mail-write-note', text: draft.note, hidden: !draft.note });
     draft.editor = el('section', { class: `mail-write-editor mail-write-${slot}`, 'data-mail-write-editor': '', 'aria-labelledby': titleId, onfocusin: () => frontOf(draft) },
       bar,
-      el('div', { class: 'mail-write-body' }, ...fields,
+      el('div', { class: 'mail-write-body' }, to, cc, draft.recipientHint, subject, text,
         draft.editorNote,
         draft.recover, draft.stage,
         el('div', { class: 'mail-write-controls' }, draft.externalCopy ?? makeSend('mail-write-wide-send'), draft.discard)), ...handles.map(([, handle]) => handle),
