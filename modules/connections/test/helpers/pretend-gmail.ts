@@ -938,6 +938,11 @@ export function pretendGmail(
       box.remove(draft.message.id);
       box.drafts.delete(id);
       acted.push({ request: seen, status: 204 });
+      // The delete is done. An answer that comes too late is the same as any
+      // other late answer: nothing is heard of it inside the wait.
+      if (behaviour === 'late') {
+        return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
+      }
       return new Response(null, { status: 204 });
     }
     const draftWrite = seen.method !== 'GET' && /\/drafts(?:\/|$)/.test(url.pathname);

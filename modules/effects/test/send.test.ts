@@ -1783,7 +1783,7 @@ test('two withdrawals of one open claim send two deletes and one confirmation, a
   assert.equal(sends(from, slow), 1);
 });
 
-test('a withdrawal whose answer is lost is not issued again: the repeat answers from the row and deletes nothing', async () => {
+test('a withdrawal whose own answer is lost after the row has closed is not issued again: the repeat answers from the row and deletes nothing', async () => {
   const one = await drafted();
   const from = it.gmail.calls.length;
   it.gmailBehaves((request) => (isSend(request) ? 'no_answer' : 'answer'));
@@ -1798,6 +1798,70 @@ test('a withdrawal whose answer is lost is not issued again: the repeat answers 
   assert.equal(it.gmail.calls.length, asked, 'the repeat deletes nothing');
   assert.equal(it.gmail.calls.slice(from).filter((call) => call.method === 'DELETE').length, 1);
   assert.equal(sends(from), 1);
+});
+
+test('a delete the pretend Gmail applies and then gives no usable answer leaves no confirmation: the draft is gone, a refused claim stays not sent, and an open claim is not withdrawn', async (t) => {
+  const record = async (one: Drafted) => (await one.on.store.rows<{ state: string; deleted_at: string | null; withdrawing_at: string | null }>(
+    'SELECT state, deleted_at, withdrawing_at FROM effects_send_claims WHERE account = ? AND draft = ?', one.account, one.draft,
+  ))[0]!;
+  const deletes = (on: MailSetup, since: number) => on.gmail.calls.slice(since).filter((request) => request.method === 'DELETE').length;
+  t.after(() => { it.gmailBehaves(() => 'answer'); slow.gmailBehaves(() => 'answer'); });
+
+  // The delete is applied while the claim is open, and its answer is lost.
+  // Before that answer comes back, the send's refusal has closed the claim.
+  // Withdraw was already past the row, so it answers that Gmail gave no
+  // usable answer. The mark is not a confirmation.
+  const refused = await drafted({}, slow);
+  let from = slow.gmail.calls.length;
+  let releaseSend = (): void => undefined;
+  const sendReleased = new Promise<void>((resolve) => { releaseSend = resolve; });
+  let sendArrived = (): void => undefined;
+  const sendHit = new Promise<void>((resolve) => { sendArrived = resolve; });
+  let sendHeld = false;
+  slow.gmailBehaves(async (request): Promise<GmailBehaviour> => {
+    if (!sendHeld && isSend(request)) {
+      sendHeld = true;
+      sendArrived();
+      await sendReleased;
+      return refusal(400);
+    }
+    if (request.method === 'DELETE') return 'late';
+    return 'answer';
+  });
+  const sending = slow.run(you, 'mail_send', refused.send);
+  await reached(sendHit, sending, 'the send');
+  const withdrawing = slow.run(you, 'send_withdraw', refused.where);
+  await until(() => !refused.box.drafts.has(refused.draft), 'the delete was applied');
+  releaseSend();
+  const closed = await sending;
+  assert.deepEqual([closed.result, closed.reason], ['not_sent', 'refused']);
+  const refusedRow = await record(refused);
+  assert.deepEqual([refusedRow.state, refusedRow.deleted_at], ['not_sent', null]);
+  assert.notEqual(refusedRow.withdrawing_at, null);
+  const lostRefusal = await withdrawing;
+  assert.equal(lostRefusal.result, 'not_reachable');
+  assert.equal((await slow.run(you, 'send_status', refused.where)).result, 'not_sent');
+  assert.equal((await record(refused)).state, 'not_sent');
+  assert.equal(sends(from, slow), 1);
+  assert.equal(deletes(slow, from), 1);
+
+  // The claim is still open. The same lost answer does not make it withdrawn.
+  const open = await drafted();
+  from = it.gmail.calls.length;
+  it.gmailBehaves((request) => (isSend(request) ? 'no_answer' : 'answer'));
+  assert.equal((await it.run(you, 'mail_send', open.send)).result, 'outcome_unknown');
+  assert.equal(open.box.drafts.has(open.draft), true);
+  it.gmailBehaves((request) => (request.method === 'DELETE' ? 'late' : 'answer'));
+  const lostOpen = await it.run(you, 'send_withdraw', open.where);
+  assert.equal(lostOpen.result, 'not_reachable');
+  assert.equal(open.box.drafts.has(open.draft), false, 'the pretend Gmail applied the delete');
+  const openRow = await record(open);
+  assert.deepEqual([openRow.state, openRow.deleted_at], ['open', null]);
+  assert.notEqual(openRow.withdrawing_at, null);
+  assert.equal((await it.run(you, 'send_status', open.where)).result, 'draft_gone');
+  assert.deepEqual([(await record(open)).state, (await record(open)).deleted_at], ['open', null]);
+  assert.equal(sends(from), 1);
+  assert.equal(deletes(it, from), 1);
 });
 
 test('a later check closes as withdrawn a claim the refusal closed after the delete was confirmed', async (t) => {
