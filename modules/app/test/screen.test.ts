@@ -407,7 +407,7 @@ test('only Google\'s own permission page, or a page of this install, is opened',
 });
 
 test('the client secret is typed into a hidden field, cleared once sent, and kept nowhere', async () => {
-  const field = /<input name="client_secret"[^>]*>/.exec(page)?.[0] ?? '';
+  const field = /<input\b[^>]*\bname="client_secret"[^>]*>/.exec(page)?.[0] ?? '';
   assert.match(field, /type="password"/);
   assert.match(field, /autocomplete="off"/);
   const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
@@ -704,7 +704,10 @@ test('each setting says what it is now in words, and that it could not be loaded
   }
   // Each setting the page shows beside its control is one these words name,
   // and each sits in the form that changes that setting.
-  const shown = Array.from(page.matchAll(/<form class="row" data-operation="settings_set"[^>]*>([\s\S]*?)<\/form>/g), ([, body]) => [/data-setting-now="([a-z_]+)"/.exec(body!)?.[1], /<(?:input|select) [^>]*name="([a-z_]+)"/.exec(body!)?.[1]]);
+  const shown = Array.from(page.matchAll(/<form\b[^>]*\bdata-operation="settings_set"[^>]*>([\s\S]*?)<\/form>/g), ([, body]) => [
+    /data-setting-now="([a-z_]+)"/.exec(body!)?.[1],
+    /<(?:input|select)\b[^>]*\bname="([a-z_]+)"/.exec(body!)?.[1],
+  ]);
   assert.deepEqual(shown.filter(([now]) => now !== undefined), Object.keys(words!).map((name) => [name, name]));
 });
 
@@ -1158,5 +1161,5 @@ test('a field marked to be trimmed, the lanes, is sent without spaces at either 
   assert.deepEqual(script.inputOf([{ name: 'lanes', value: '   ', kind: 'text', sendsEmpty: true, trims: true }]), { lanes: '' });
   assert.deepEqual(script.inputOf([{ name: 'title', value: ' kept ', kind: 'text' }]), { title: ' kept ' });
   // Both lanes fields are marked so, in the walk and in Settings.
-  assert.equal(Array.from(page.matchAll(/<input name="lanes"[^>]*>/g)).filter(([field]) => field!.includes('data-trim')).length, 2);
+  assert.equal(Array.from(page.matchAll(/<input\b[^>]*\bname="lanes"[^>]*>/g)).filter(([field]) => field!.includes('data-trim')).length, 2);
 });
