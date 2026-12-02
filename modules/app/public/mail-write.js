@@ -4,6 +4,14 @@ import { mailSender } from './mail-send.js';
 const SAVE_AFTER = 3_000;
 const FIELDS = ['to', 'cc', 'subject', 'text'];
 const RECIPIENT_NEEDED = 'Add at least one address in To or Cc.';
+const SEND_AGAIN = 'The draft changed. Press Send again.';
+const DROP_NOTICE_KEY = 'diligent-compose-send-notice';
+const NOT_SENT = 'Mail was not sent by this press.';
+const DROP_NOTICES = {
+  retry: `${NOT_SENT} Press Send again.`,
+  stopped: NOT_SENT,
+  conversation: `${NOT_SENT} This reply will start a new conversation. Press Send again.`,
+};
 const ACTIONS = {
   reply: ['Reply', 'r', 'M6 3 2 7l4 4M2 7h7a4 4 0 0 1 4 4v2'],
   reply_all: ['Reply all', 'a', 'M5 3 1 7l4 4M8 3 4 7l4 4M4 7h6a4 4 0 0 1 4 4v2'],
@@ -90,6 +98,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
   let front = null;
   let opening = null;
   let restoring = null;
+  let sendPress = null;
 
   const host = (name) => document.querySelector(`[data-mail-write-${name}]`);
   const button = (text, onclick, attrs = {}, drawing = null) => el('button', {
@@ -98,7 +107,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
 
   const sender = mailSender({ el, call, updated, host: () => document.querySelector('[data-mail-send-notices]'),
     reopen: (id) => void openDraft(id, null), copy: (entry, values) => void copyFromSend(entry, values),
-    changed: () => { for (const draft of editors.values()) drawStatus(draft); } });
+    changed: drawEditors });
   const isOpen = (draft) => editors.get(draft.slot) === draft;
   const savedReply = (draft) => ({ kind: draft.kind, parent: draft.parent, originalSubject: draft.originalSubject, thread: draft.thread });
   const replyKey = (kind, thread, message) => `compose:${kind}:${thread}:${message}`;
@@ -110,24 +119,119 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     }
   }
 
-  function maySend(draft) {
-    return isOpen(draft) && !draft.readOnly && !draft.dirty && draft.pending === null && draft.block === null &&
-      draft.id !== null && draft.version !== null && sender.available(draft.area.account, draft.id);
+  function drawEditors() {
+    for (const draft of editors.values()) drawStatus(draft);
+  }
+
+  function showDropNotice(kind) {
+    const box = host('drop');
+    box.hidden = kind === null;
+    host('drop-text').textContent = kind === null ? '' : DROP_NOTICES[kind];
+    // A reload may keep the notice of a completed cancellation. It keeps no
+    // draft, words, Send press or information that could resume the send.
+    try {
+      const storage = window.sessionStorage;
+      if (kind === null) storage?.removeItem(DROP_NOTICE_KEY);
+      else storage?.setItem(DROP_NOTICE_KEY, kind);
+    } catch {
+      // The notice still stays on this page when tab storage is unavailable.
+    }
+  }
+
+  function initDropNotice() {
+    host('drop-dismiss').addEventListener('click', () => showDropNotice(null));
+    try {
+      const kind = window.sessionStorage?.getItem(DROP_NOTICE_KEY);
+      if (Object.hasOwn(DROP_NOTICES, kind)) showDropNotice(kind);
+    } catch {
+      // Tab storage is optional.
+    }
+  }
+
+  function dropPress(draft = sendPress?.draft, why = 'retry') {
+    if (sendPress === null || sendPress.draft !== draft) return;
+    sendPress = null;
+    if (why === 'changed') showSendHint(draft, SEND_AGAIN);
+    else showDropNotice(why);
+    drawEditors();
+  }
+
+  function showSendHint(draft, words) {
+    for (const hint of draft.sendHints) hint.textContent = words;
+  }
+
+  function canSend(draft) {
+    return isOpen(draft) && draft.area.visible() && !draft.readOnly && !draft.closing && !draft.confirming &&
+      draft.area.sendHere(draft.slot === 'inline' ? draft.parent?.thread : null) &&
+      draft.block === null && sender.available(draft.area.account, draft.id);
   }
 
   function sendDraft(draft) {
-    if (!isOpen(draft) || draft.readOnly) return;
+    if (!isOpen(draft) || draft.readOnly || sendPress !== null) return;
+    showDropNotice(null);
     if (!hasRecipient(draft)) {
       draft.recipientHint.textContent = RECIPIENT_NEEDED;
       draft.to.focus();
       return;
     }
     // Autofill can change a field before its input event reaches the editor.
-    for (const name of ['to', 'cc']) {
+    for (const name of FIELDS) {
       const value = draft[name].value;
       if (value !== draft.values[name]) edited(draft, name, value);
     }
-    if (!maySend(draft)) return;
+    if (!canSend(draft)) return;
+    showSendHint(draft, '');
+    if (!draft.dirty && draft.pending === null && draft.id !== null && draft.version !== null) {
+      startUndo(draft);
+      return;
+    }
+    if (!draft.dirty && draft.pending === null) return;
+    const replyThread = !draft.copyReply && draft.kind.startsWith('reply') ? draft.thread ?? draft.parent?.thread : undefined;
+    sendPress = { draft, revision: draft.revision, values: { ...draft.values }, reply: pressReply(draft), replyThread };
+    drawEditors();
+    void save(draft);
+  }
+
+  // The original parent is part of the press. Gmail assigns the saved thread
+  // and version when it answers, including for a draft that has no ID yet.
+  function pressReply(draft) {
+    return [draft.kind, draft.parent?.thread, draft.parent?.message, draft.originalSubject, draft.copyReply];
+  }
+
+  function finishPress(draft, attempt, answer) {
+    const press = sendPress;
+    if (press?.draft !== draft) return;
+    if (press.replyThread !== undefined && answer.thread !== press.replyThread) {
+      dropPress(draft, 'conversation');
+      return;
+    }
+    if (!canSend(draft)) {
+      dropPress(draft);
+      return;
+    }
+    if (press.revision !== draft.revision || !pressReply(draft).every((part, index) => part === press.reply[index]) ||
+      !FIELDS.every((name) => draft[name].value === press.values[name] && draft.values[name] === press.values[name])) {
+      dropPress(draft, 'changed');
+      return;
+    }
+    if (draft.pending !== null) return true;
+    // A save already on its way at the press may be for an older revision.
+    // The follow-up save must answer before this press can start Undo.
+    if (draft.dirty) {
+      void save(draft);
+      return true;
+    }
+    const matches = attempt.revision === press.revision && FIELDS.every((name) => attempt.input[name] === press.values[name]) &&
+      draft.id === answer.draft && draft.version === answer.version && draft.thread === answer.thread;
+    if (matches) {
+      sendPress = null;
+      startUndo(draft);
+      return true;
+    }
+    dropPress(draft, 'changed');
+  }
+
+  function startUndo(draft) {
     const snapshot = { id: draft.id, version: draft.version, ...savedReply(draft),
       values: { ...draft.values }, note: draft.note, origin: draft.origin, status: 'Saved' };
     const restore = () => {
@@ -155,12 +259,17 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
   function drawStatus(draft) {
     if (!isOpen(draft)) return;
     draft.title.textContent = draft.values.subject.trim() || 'New mail';
-    draft.state.textContent = draft.status;
+    const queued = sendPress?.draft === draft;
+    draft.state.textContent = queued ? 'Saving, then sending…' : draft.status;
     draft.discard.hidden = draft.id === null;
     draft.discard.disabled = draft.pending !== null;
     const canPromptForRecipient = (draft.block === null || draft.block === 'invalid_input') &&
       sender.available(draft.area.account, draft.id) && !hasRecipient(draft);
-    for (const control of draft.sendButtons) control.disabled = !maySend(draft) && !canPromptForRecipient;
+    for (const control of draft.sendButtons) {
+      control.disabled = sendPress !== null || (!canSend(draft) && !canPromptForRecipient);
+      control.setAttribute('aria-busy', String(queued));
+      control.textContent = queued ? 'Saving…' : 'Send';
+    }
     if (draft.externalCopy !== null) draft.externalCopy.disabled = !sender.available(draft.area.account, draft.id);
     draft.recover.replaceChildren(...[
       draft.block === 'draft_changed' ? button('Load draft from Gmail', () => void openDraft(draft.id, draft.origin, true)) : null,
@@ -202,6 +311,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
 
   function edited(draft, name, value) {
     if (draft.readOnly) return;
+    if (value === draft.values[name]) return;
     draft.values[name] = value;
     if ((name === 'to' || name === 'cc') && hasRecipient(draft)) draft.recipientHint.textContent = '';
     draft.dirty = true;
@@ -211,13 +321,14 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       draft.status = 'Saving…';
       later(draft);
     }
+    if (sendPress?.draft === draft && value !== sendPress.values[name]) dropPress(draft, 'changed');
     drawStatus(draft);
     void remember(draft);
   }
 
   function save(draft) {
     clearTimeout(draft.timer);
-    if (!draft.area.valid() || draft.readOnly || draft.confirming) return;
+    if (lostSaveScope(draft) || draft.readOnly || draft.confirming) return;
     if (draft.pending !== null) return draft.pending;
     if (!draft.dirty) {
       if (draft.closing) dismiss(draft);
@@ -238,14 +349,22 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     draft.editorNote.hidden = false;
   }
 
+  function lostSaveScope(draft) {
+    if (draft.area.valid()) return false;
+    draft.pending = null;
+    dropPress(draft);
+    return true;
+  }
+
   async function saveAttempt(draft, attempt) {
     draft.block = null;
     draft.status = 'Saving…';
     await remember(draft);
-    if (!draft.area.valid()) return;
+    if (lostSaveScope(draft)) return;
     const answer = await call('draft_save', attempt.input);
     draft.pending = null;
-    if (!draft.area.valid()) return;
+    if (lostSaveScope(draft)) return;
+    if (answer.result !== 'saved') dropPress(draft, answer.result === 'draft_busy' ? 'retry' : 'stopped');
     if (answer.result === 'needs_wider_permission') {
       dismiss(draft);
       if (draft.area.visible()) readOnly(draft.area.account);
@@ -265,8 +384,12 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       draft.dirty = attempt.revision !== draft.revision || editSubject;
       draft.status = draft.dirty ? 'Saving…' : 'Saved';
       await remember(draft);
-      if (!draft.area.valid()) return;
+      if (lostSaveScope(draft)) return;
       updated(draft.area, changed ? oldThread : null);
+      if (sendPress?.draft === draft) {
+        if (draft.copyReply && draft.parent?.thread !== answer.thread) dropPress(draft, 'changed');
+        else if (finishPress(draft, attempt, answer)) return;
+      }
       if (draft.dirty) {
         if (draft.closing || editSubject) return save(draft);
         later(draft);
@@ -307,6 +430,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
   function dismiss(draft) {
     clearTimeout(draft.timer);
     if (!isOpen(draft)) return;
+    dropPress(draft);
     editors.delete(draft.slot);
     draft.releasePanel?.();
     draft.dialog?.close();
@@ -317,6 +441,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
 
   function close(draft = front) {
     if (draft === null) return;
+    dropPress(draft);
     if (draft.readOnly || !draft.dirty || draft.block !== null) dismiss(draft);
     else {
       draft.closing = true;
@@ -326,7 +451,10 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
 
   function leave(thread = null, account = null) {
     opening = null;
-    if (account === null) sender.leave();
+    if (account === null) {
+      dropPress();
+      sender.leave();
+    }
     for (const draft of editors.values()) {
       if (draft.area.account !== account || (draft.slot === 'inline' && draft.parent?.thread !== thread)) park(draft);
     }
@@ -352,6 +480,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
 
   function confirmDiscard(draft) {
     if (draft.confirming || draft.pending !== null || draft.id === null) return;
+    dropPress(draft);
     clearTimeout(draft.timer);
     draft.confirming = true;
     const finish = () => {
@@ -439,11 +568,13 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       return body ? field : el('label', { class: 'mail-write-field' }, el('span', { text: label }), field);
     });
     draft.recipientHint = el('p', { class: 'mail-write-state', role: 'status', 'data-mail-write-recipient': '' });
+    draft.sendHints = ['phone', 'wide'].map((layout) => el('p', { class: 'mail-write-state mail-write-send-hint', role: 'status', 'data-mail-write-send-hint': layout }));
+    const [phoneSendHint, wideSendHint] = draft.sendHints;
     draft.stage = el('p', { class: 'mail-write-state', role: 'status', 'data-mail-write-stage': '' });
     draft.externalCopy = draft.readOnly ? button('Make a Diligent draft from this', () => void copyDraft(draft), { class: 'button button-main' }) : null;
     const docked = slot === 'dock';
     const bar = el('header', { class: 'mail-write-bar', tabindex: docked ? '0' : null, 'aria-label': docked ? 'Move compose panel with arrow keys' : null }, draft.title, draft.state,
-      draft.readOnly ? null : makeSend('mail-write-phone-send'), docked ? minimise : null, expand, closeButton);
+      draft.readOnly ? null : makeSend('mail-write-phone-send'), phoneSendHint, docked ? minimise : null, expand, closeButton);
     const handles = docked ? ['n', 'e', 's', 'w', 'nw', 'ne', 'sw', 'se'].map((edge) => [edge, el(edge === 'se' ? 'button' : 'span', {
       type: edge === 'se' ? 'button' : null, class: `mail-write-grip mail-write-grip-${edge}`,
       'aria-label': edge === 'se' ? 'Resize compose panel with arrow keys' : null,
@@ -455,7 +586,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       el('div', { class: 'mail-write-body' }, to, cc, draft.recipientHint, subject, text,
         draft.editorNote,
         draft.recover, draft.stage,
-        el('div', { class: 'mail-write-controls' }, draft.externalCopy ?? makeSend('mail-write-wide-send'), draft.discard)), ...handles.map(([, handle]) => handle),
+        el('div', { class: 'mail-write-controls' }, draft.externalCopy ?? makeSend('mail-write-wide-send'), draft.discard, wideSendHint)), ...handles.map(([, handle]) => handle),
     );
     editors.set(slot, draft);
     frontOf(draft);
@@ -595,7 +726,12 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
   }
 
   return {
-    begin, openDraft, threadActions, leave, forget,
+    begin, openDraft, threadActions, leave, forget, initDropNotice,
+    invalidate(account) {
+      for (const draft of editors.values()) {
+        if (draft.area.account === account) dismiss(draft);
+      }
+    },
     enter(place, thread = null) {
       const area = scope();
       if (area === null) return;
@@ -608,10 +744,17 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     },
     disconnect(account) {
       if (restoring?.account === account) restoring = null;
+      if (sendPress?.draft.area.account === account) dropPress();
       sender.disconnect(account);
     },
-    cancelWait: sender.cancelWait,
-    suspend: sender.suspend,
+    cancelWait(account) {
+      if (account === undefined || sendPress?.draft.area.account === account) dropPress();
+      sender.cancelWait(account);
+    },
+    suspend() {
+      dropPress();
+      sender.suspend();
+    },
     escape() {
       if (front === null) return false;
       close();

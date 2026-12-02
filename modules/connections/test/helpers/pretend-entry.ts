@@ -67,6 +67,18 @@ export default {
   async fetch(request, env, ctx): Promise<Response> {
     fill();
     const url = new URL(request.url);
+    if (url.pathname === '/__test/gmail-send-count' && request.method === 'GET') {
+      return Response.json(gmail.requests.filter(({ method, url }) => method === 'POST' && new URL(url).pathname.endsWith('/drafts/send')).length);
+    }
+    if (url.pathname === '/__test/seed-separate-reply' && request.method === 'POST') {
+      const thread = 'pt-reply-subject-spacing';
+      // Removing the reply prefix and its spacing makes the outgoing Subject
+      // differ from this parent's leading spaces, so it opens a new thread.
+      gmail.mailbox(PRETEND_ACCOUNTS.work).add({ id: 'pw-reply-subject-spacing', thread, at: Date.now(), labels: [],
+        says: 'The shelf is ready.', words: { sender: 'Kim <kim@example.test>', subject: '  Shelf note', body: 'The shelf is ready.' },
+        headers: [{ name: 'Message-ID', value: '<shelf-note@example.test>' }] });
+      return Response.json({ thread });
+    }
     if (url.pathname === PRETEND_PAGE && request.method === 'GET') {
       return pretendPage(url, RETURN_PATH);
     }
