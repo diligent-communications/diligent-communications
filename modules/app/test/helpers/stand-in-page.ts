@@ -149,12 +149,20 @@ export class PageNode {
     return this.attributes.has('open');
   }
 
+  set open(open: boolean) {
+    if (open) {
+      this.attributes.set('open', '');
+    } else {
+      this.attributes.delete('open');
+    }
+  }
+
   showModal(): void {
-    this.attributes.set('open', '');
+    this.open = true;
   }
 
   close(): void {
-    this.attributes.delete('open');
+    this.open = false;
   }
 
   get classList(): { add(name: string): void; contains(name: string): boolean } {
