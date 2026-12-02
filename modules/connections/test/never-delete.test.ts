@@ -4,16 +4,33 @@
 // requires the permission `https://mail.google.com/`, and that
 // `gmail.modify` "does not allow immediate, permanent deletion of threads and
 // messages". No request goes to one of those calls and no bundle can delete.
+//
+// Diligent can send in one way only: a draft Gmail already holds, named by its
+// ID, with nothing else in the request. No request sends a message built at
+// send time, none uploads one, and no code holds a mail transport.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { GMAIL_MODIFY, GMAIL_READ, SCOPES } from '../src/connections.ts';
+import { operationList } from '../../operations/src/list.ts';
 import { BATCH_ADDRESS, bodyOf, gmailAddress, methodOf } from '../src/google.ts';
 import type { DraftCall, MailCall } from '../src/google.ts';
 import { pretendGmail } from './helpers/pretend-gmail.ts';
 
 const ANYTHING = 'https://mail.google.com/';
+
+// One draft request of each kind there is, typed so that a kind added later
+// is tested here too.
+const DRAFT_KINDS: { [K in DraftCall['call']]: Extract<DraftCall, { call: K }> } = {
+  draft_create: { call: 'draft_create', raw: 'YWJj', thread: null },
+  draft_update: { call: 'draft_update', id: 'r-1', raw: 'YWJj', thread: null },
+  draft_get: { call: 'draft_get', id: 'r-1', format: 'full' },
+  reply_parent: { call: 'reply_parent', id: 'm-1' },
+  draft_delete: { call: 'draft_delete', id: 'r-1' },
+  draft_send: { call: 'draft_send', id: 'r-1' },
+  sent_find: { call: 'sent_find', message_id: '<0f8fad5b-d9cb-469f-a165-70867728950e@diligent.invalid>' },
+};
 
 // One request of each kind there is. The record's type makes leaving a kind
 // out an error, so a kind added later is tested here.
@@ -57,13 +74,7 @@ test('mail reads and organising use GET or POST; only a draft ID can be the targ
   }
   // Bundles are a POST to Gmail's bundle address, which carries the parts above.
   assert.equal(new URL(BATCH_ADDRESS).pathname, '/batch');
-  const draftCalls: { [K in DraftCall['call']]: Extract<DraftCall, { call: K }> } = {
-    draft_create: { call: 'draft_create', raw: 'YWJj', thread: null },
-    draft_update: { call: 'draft_update', id: 'r-1', raw: 'YWJj', thread: null },
-    draft_get: { call: 'draft_get', id: 'r-1', format: 'full' },
-    reply_parent: { call: 'reply_parent', id: 'm-1' },
-    draft_delete: { call: 'draft_delete', id: 'r-1' },
-  };
+  const draftCalls = DRAFT_KINDS;
   for (const request of Object.values(draftCalls)) {
     assert.equal(methodOf(request) === 'DELETE', request.call === 'draft_delete');
   }
@@ -111,17 +122,102 @@ test('no code deletes sent or received mail or adds a second DELETE method', () 
   }
 });
 
-test('no Gmail send call or send operation exists in app code', () => {
+test('the one send request names a draft Gmail holds by its ID, and carries no message', () => {
+  const send = DRAFT_KINDS.draft_send;
+  assert.equal(methodOf(send), 'POST');
+  const address = gmailAddress(send)!;
+  // Gmail's metadata address for the call, never its upload address.
+  assert.equal(`${address.origin}${address.pathname}`, 'https://gmail.googleapis.com/gmail/v1/users/me/drafts/send');
+  assert.deepEqual([...address.searchParams.keys()], ['fields']);
+  // The body is the draft's ID and nothing else: no `message`, no `raw`.
+  assert.equal(bodyOf(send), '{"id":"r-1"}');
+  for (const id of ['', '.', '../messages/m-1', 'r-1?other', '/threads/t1', 'r 1']) {
+    assert.equal(gmailAddress({ call: 'draft_send', id }), null, id);
+  }
+  // No other request of any kind goes to an address that sends, and none but
+  // a save carries a message.
+  for (const [kind, request] of [...Object.entries(EVERY_KIND), ...Object.entries(DRAFT_KINDS)] as [string, MailCall | DraftCall][]) {
+    const body = bodyOf(request);
+    if (kind !== 'draft_send') {
+      assert.equal(/send|upload|import|insert/i.test(gmailAddress(request)!.pathname), false, kind);
+    }
+    assert.equal(body !== null && /"(?:message|raw)"/.test(body), kind === 'draft_create' || kind === 'draft_update', kind);
+  }
+  // The Sent search reads: a GET for Diligent's own Message-ID, in Sent only.
+  const find = gmailAddress(DRAFT_KINDS.sent_find)!;
+  assert.equal(methodOf(DRAFT_KINDS.sent_find), 'GET');
+  assert.equal(find.pathname, '/gmail/v1/users/me/messages');
+  assert.equal(find.searchParams.get('q'), 'rfc822msgid:<0f8fad5b-d9cb-469f-a165-70867728950e@diligent.invalid>');
+  assert.deepEqual(find.searchParams.getAll('labelIds'), ['SENT']);
+  assert.equal(find.searchParams.get('includeSpamTrash'), 'true');
+  // Two are asked for, so more than one match is told from exactly one.
+  assert.equal(find.searchParams.get('maxResults'), '2');
+  // Two is a most, so the token for a next page is asked for too: a page that
+  // carries one is not the whole search.
+  assert.equal(find.searchParams.get('fields'), 'messages(id,threadId),nextPageToken');
+  for (const id of ['<someone@example.test>', '0f8fad5b-d9cb-469f-a165-70867728950e@diligent.invalid', '<0f8fad5b-d9cb-469f-a165-70867728950e@diligent.invalid> is:unread', '<x@diligent.invalid>']) {
+    assert.equal(gmailAddress({ call: 'sent_find', message_id: id }), null, id);
+  }
+});
+
+test('one send call exists in app code; a send with a message, messages.send, an upload and any mail transport do not', () => {
   const modules = join(import.meta.dirname, '..', '..');
+  const client = join(modules, 'connections', 'src', 'google.ts');
+  const sender = join(modules, 'effects', 'src', 'send.ts');
+  let files = 0;
+  let asked = 0;
   for (const entry of readdirSync(modules, { withFileTypes: true }).filter((entry) => entry.isDirectory())) {
     const root = join(modules, entry.name, entry.name === 'app' ? 'public' : 'src');
-    let files: string[];
-    try { files = sourceFiles(root); } catch { continue; }
-    for (const file of files) {
+    let found: string[];
+    try { found = sourceFiles(root); } catch { continue; }
+    for (const file of found) {
+      files += 1;
       const code = readFileSync(file, 'utf8').split(/\r?\n/).filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join('\n');
-      assert.doesNotMatch(code, /\b(?:drafts|messages)(?:\.send\b|\/send\b)|\b(?:draft_send|mail_send|send_status)\b/, file);
+      // The address that sends is written once, in the client.
+      assert.equal(code.split('drafts/send').length - 1, file === client ? 1 : 0, `${file}: the address that sends a draft`);
+      // The request that sends is asked for in one place, in effects. The
+      // client names it besides: once as its type, and where it reads it.
+      const asks = code.split(".ask({ call: 'draft_send'").length - 1;
+      asked += asks;
+      assert.equal(asks, file === sender ? 1 : 0, `${file}: asks Gmail to send`);
+      assert.equal(code.split("call: 'draft_send'").length - 1, file === sender || file === client ? 1 : 0, `${file}: makes a send request`);
+      assert.equal(/\bdraft_send\b/.test(code), file === client || file === sender, `${file}: names the send request`);
+      // No send of a message built at send time, no upload, no import.
+      assert.doesNotMatch(code, /messages\s*[./]\s*send\b|\/upload\/|messages\s*[./]\s*(?:import|insert)\b|uploadType/, file);
+      // No mail transport: the one mail package is used for its composer alone.
+      for (const [, from, dynamic] of code.matchAll(/from\s+['"]([^'"]*nodemailer[^'"]*)['"]|import\(\s*['"]([^'"]*nodemailer[^'"]*)['"]/g)) {
+        assert.equal(from ?? dynamic, 'nodemailer/lib/mail-composer', `${file}: imports ${from ?? dynamic}`);
+      }
+      assert.doesNotMatch(code, /createTransport|sendMail\b|\bsmtps?\b|node:net|node:tls|cloudflare:sockets/i, file);
     }
   }
+  assert.ok(files > 20, `${files} files`);
+  assert.equal(asked, 1);
+  // The body of the one send is built in one place, from the draft's ID alone.
+  const built = readFileSync(client, 'utf8');
+  assert.equal(built.split("if (request.call === 'draft_send') return JSON.stringify({ id: request.id });").length - 1, 1);
+  // Three operations are about sending: the owner's send, the read of what
+  // came of it, and the owner's withdrawal, which deletes a draft and sends
+  // nothing. All are at the owner's level.
+  const sending = operationList.filter((operation) => /send/.test(operation.name)).map((operation) => [operation.name, operation.part, operation.level, operation.changes]);
+  assert.deepEqual(sending, [['mail_send', 'effects', 'you', true], ['send_status', 'effects', 'you', false], ['send_withdraw', 'effects', 'you', true]]);
+});
+
+test('the pretend Gmail sends a draft by its ID alone, and is never asked for another kind of send', async () => {
+  const gmail = pretendGmail();
+  const headers = { authorization: 'Bearer pretend-short.1.x.y', 'content-type': 'application/json' };
+  const at = (path: string) => `https://gmail.googleapis.com/gmail/v1/users/me/${path}`;
+  for (const body of ['{"id":"r-1","message":{"raw":"YWJj"}}', '{"message":{"raw":"YWJj"}}', '{}', 'not json']) {
+    await assert.rejects(gmail.send(new Request(at('drafts/send'), { method: 'POST', headers, body })), /more than a draft ID in the body/);
+  }
+  for (const path of ['messages/send', 'messages/import', 'messages']) {
+    await assert.rejects(gmail.send(new Request(at(path), { method: 'POST', headers, body: '{"raw":"YWJj"}' })), /sends only a draft Gmail holds/);
+  }
+  await assert.rejects(gmail.send(new Request('https://gmail.googleapis.com/upload/gmail/v1/users/me/drafts/send', { method: 'POST', headers, body: '{"id":"r-1"}' })), /sends only a draft Gmail holds/);
+  // A draft it does not have is answered 404, and nothing is sent.
+  const missing = await gmail.send(new Request(at('drafts/send'), { method: 'POST', headers, body: '{"id":"r-1"}' }));
+  assert.equal(missing.status, 404);
+  assert.deepEqual(gmail.mailbox('1').sent, []);
 });
 
 test('the pretend Gmail refuses permanent deletion of messages or threads and deletion in any bundle', async () => {

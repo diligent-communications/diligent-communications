@@ -170,6 +170,9 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
     }
     const requestId = operation.request_id ? String(check.input[REQUEST_ID_FIELD]) : null;
     const fingerprint = requestId === null ? null : await fingerprintOf(name, who, check.input);
+    // This run's own name, made here and nowhere kept. The work is handed the
+    // same one when it is run again below, and no other call ever has it.
+    const run = crypto.randomUUID();
 
     // A clash means another request landed first. The second pass then finds
     // what that request left, such as its kept answer.
@@ -190,7 +193,7 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
         }
       }
 
-      const outcome = await work[name]!({ caller, input: check.input, now: at });
+      const outcome = await work[name]!({ caller, input: check.input, now: at, run });
       const { answer } = outcome;
       if (!Object.hasOwn(operation.results, answer.result) && !Object.hasOwn(ANY_OPERATION_RESULTS, answer.result)) {
         throw new Error(`${name} answered ${answer.result}, which is not one of its named results.`);
@@ -199,7 +202,10 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
         ...(outcome.writes ?? []),
         ...record(operation, outcome.as ?? who, at, answer.result, outcome.on),
       ];
-      if (requestId !== null && fingerprint !== null) {
+      // A result the operation says is not kept leaves its line and no kept
+      // answer, as `unavailable` leaves none, so the same request ID sent
+      // again runs afresh.
+      if (requestId !== null && fingerprint !== null && !(operation.not_kept ?? []).includes(answer.result)) {
         const kept: Answer = { ...answer };
         for (const field of operation.shown_once ?? []) {
           delete kept[field];

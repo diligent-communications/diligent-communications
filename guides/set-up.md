@@ -38,7 +38,7 @@ At the command line, the same is:
 node modules/cli/src/bin.ts --install <address> password_set --code
 ```
 
-It asks for the code and the new password without showing them. On another device, `sign_in` at the command line signs in with the password. If the password is ever forgotten, put a new code in the install's secret and set the password again.
+It asks for the code and the new password without showing them. On another device, `sign_in` at the command line signs in with the password. The command line then stays signed in on that PC. That has a limit you should know: any program able to run commands as you on that PC, an agent included, can act as you through it, and that includes sending a draft. If the password is ever forgotten, put a new code in the install's secret and set the password again.
 
 ## 3. A Google set-up for each mailbox: the walk's second step
 
@@ -53,7 +53,7 @@ Diligent reads and organises Gmail through a Google set-up of your own, made in 
 
 A mailbox of a Google Workspace organisation may also need its administrator to allow the set-up.
 
-Nothing in the console names the permission Diligent asks for. Google's page asks for the account, its address and `gmail.modify` to read, organise and draft mail. Google says the scope can also compose and send mail. Diligent sends nothing and never permanently deletes sent or received mail. The owner's Discard permanently deletes only the owner's unsent draft. A Personal mode set-up has no test users to add and no 7-day limit on its sign-ins, and only the Google account that made it can allow it.
+Nothing in the console names the permission Diligent asks for. Google's page asks for the account, its address and `gmail.modify` to read, organise and draft mail. Google says the scope can also compose and send mail. Diligent sends a draft only when the owner asks it to, and never permanently deletes sent or received mail. The owner's Discard permanently deletes only the owner's unsent draft. A Personal mode set-up has no test users to add and no 7-day limit on its sign-ins, and only the Google account that made it can allow it.
 
 **A mailbox connected before Diligent could organise mail** was allowed to read only. It still reads. To archive, label, star, move to Trash or mark as spam in it, sign it in again: on Mailboxes, choose Sign in again beside it, and allow on Google's page, leaving the Gmail permission ticked. Until then, those changes say the mailbox needs a wider permission. The same set-up serves; the console needs nothing new, as far as Google's pages say (see below).
 

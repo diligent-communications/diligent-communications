@@ -112,7 +112,8 @@ test('every operation other than the draft editor operations is called from the 
   // to the return address, which the screen shows the person to give Google.
   assert.equal(script.RETURN_PATH, RETURN_PATH);
   const reachedByReturn = new Set(['account_connect_finish']);
-  const draftEditor = new Set(['draft_get', 'draft_save', 'draft_discard']);
+  // The editor and its Send come with the screen's own pull request.
+  const draftEditor = new Set(['draft_get', 'draft_save', 'draft_discard', 'mail_send', 'send_status', 'send_withdraw']);
   for (const operation of operationList) {
     const mine = forms.filter((form) => form.operation === operation.name);
     const reached = mine.length >= 1 || called.has(operation.name) || reachedByReturn.has(operation.name);
@@ -169,7 +170,7 @@ test('the notice comes before every control that opens Google\'s page, and says 
   assert.deepEqual(Object.keys(says), ['own', 'asks', 'keeps', 'agent', 'disconnect']);
   assert.match(says.own!, /Google set-up is your own/);
   assert.match(says.asks!, /which account this is and its address, and to read and organise its mail: archive, label, mark read or unread, star, move to Trash and mark as spam\./);
-  assert.match(says.asks!, /can also compose and send mail\. Diligent sends nothing and never permanently deletes sent or received mail\. The owner's Discard permanently deletes only the owner's unsent draft\./);
+  assert.match(says.asks!, /can also compose and send mail\. Diligent sends a draft only when the owner asks it to, and never permanently deletes sent or received mail\. The owner's Discard permanently deletes only the owner's unsent draft\./);
   assert.match(says.keeps!, /no copy of a mail.*a summary, a short quote and a link/);
   assert.match(says.agent!, /handed a mail's words when the handover level is full/);
   assert.match(says.disconnect!, /Disconnect/);

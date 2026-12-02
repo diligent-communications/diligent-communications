@@ -311,7 +311,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       return {
         answer: {
           result: 'open_this',
-          description: `Open this address in a browser. It is Google's own permission page. It asks which Google account this is and its address, and to read and organise its mail: archive, labels, read or unread, star, Trash and spam. Diligent can also save unsent drafts. Google's page says this permission can also compose and send mail. Diligent sends nothing and never permanently deletes sent or received mail. The owner's Discard permanently deletes only the owner's unsent draft. It works once, for ${ONE_TIME_MINUTES} minutes.`,
+          description: `Open this address in a browser. It is Google's own permission page. It asks which Google account this is and its address, and to read and organise its mail: archive, labels, read or unread, star, Trash and spam. Diligent can also save unsent drafts. Google's page says this permission can also compose and send mail. Diligent sends a draft only when the owner asks it to, and never permanently deletes sent or received mail. The owner's Discard permanently deletes only the owner's unsent draft. It works once, for ${ONE_TIME_MINUTES} minutes.`,
           address,
         },
         ...(row === undefined ? {} : { on: `account:${row.id}` }),

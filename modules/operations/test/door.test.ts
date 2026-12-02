@@ -80,6 +80,9 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'effects.draft_discard',
     'effects.draft_get',
     'effects.draft_save',
+    'effects.mail_send',
+    'effects.send_status',
+    'effects.send_withdraw',
     'links.link_accept_person',
     'links.link_remove_person',
     'people.person_get',
@@ -168,9 +171,16 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // Organising mail: the person's alone, a change with a request ID and a
     // kept answer. No agent reaches it, so no reference_level.
     mail_change: ['you', true, mailRead('changed', 'needs_wider_permission').split(' ').filter((name) => name !== 'reference_level').join(' ')],
-    draft_save: ['you', true, draftResults('draft_changed', 'refused', 'saved', 'too_long')],
+    draft_save: ['you', true, draftResults('draft_busy', 'draft_changed', 'refused', 'saved', 'send_closed', 'send_open', 'too_long')],
     draft_get: ['you', false, draftResults('draft', 'too_long')],
-    draft_discard: ['you', true, draftResults('discarded')],
+    draft_discard: ['you', true, draftResults('discarded', 'draft_busy', 'send_open')],
+    // The one operation that makes mail leave: the person's alone, with a
+    // request ID. What came of a send is a read that may write the claim's
+    // outcome: no request ID, no kept answer, no line. A withdrawal is the
+    // person's too, and a change.
+    mail_send: ['you', true, draftResults('draft_busy', 'draft_changed', 'draft_gone', 'has_bcc', 'no_recipient', 'not_own_draft', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn')],
+    send_status: ['you', false, draftResults('draft_gone', 'listed', 'no_send', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
+    send_withdraw: ['you', true, draftResults('draft_gone', 'no_send', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
     // Neither takes a request ID: start's answer carries the one-time value,
     // and finish is Google's return.
     account_connect_start: ['you', false, 'no_google_setup no_key open_this'],
@@ -183,7 +193,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
   const next = operationList.find((operation) => operation.name === 'sort_next')!;
   assert.deepEqual([next.changes, next.request_id], [false, false]);
   // The reads that say they may cause bookkeeping to be written are sorting's
-  // four, source_open, and draft_get.
+  // four, source_open, draft_get and send_status.
   assert.deepEqual(
     operationList.filter((operation) => operation.bookkeeping === true).map((operation) => [operation.part, operation.name, operation.changes]),
     [
@@ -193,6 +203,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
       ['sorting', 'held_list', false],
       ['sources', 'source_open', false],
       ['effects', 'draft_get', false],
+      ['effects', 'send_status', false],
     ],
   );
   // The three sign-in operations, and the two that connect a mailbox, take no
@@ -207,17 +218,17 @@ test("the door's contract names every read that may write bookkeeping, as the op
   const marked = operationList.filter((operation) => operation.bookkeeping === true);
   const sorting = marked.filter((operation) => operation.part === 'sorting');
   const others = marked.filter((operation) => operation.part !== 'sorting');
-  assert.deepEqual(others.map((operation) => operation.name), ['source_open', 'draft_get']);
+  assert.deepEqual(others.map((operation) => operation.name), ['source_open', 'draft_get', 'send_status']);
   const words = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
   // The sentence that says which reads they are, and its count, from the list.
   assert.ok(
-    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [sources](../sources/CONTEXT.md)' \`source_open\`, which may mark a message gone, and [effects](../effects/CONTEXT.md)' \`draft_get\`, which can find a rejected Google sign-in`),
+    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [sources](../sources/CONTEXT.md)' \`source_open\`, which may mark a message gone, and [effects](../effects/CONTEXT.md)' \`draft_get\`, which can find a rejected Google sign-in, and \`send_status\`, which writes what Gmail shows came of a send`),
     'the sentence on reads that write bookkeeping',
   );
   // And the check row that names them.
-  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`source_open\` and \`draft_get\` |`), 'the check row');
+  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`source_open\`, \`draft_get\` and \`send_status\` |`), 'the check row');
   // No other count of them is left behind.
-  assert.equal(/The (four|five) that say so are|are sorting's four \|/.test(contract), false);
+  assert.equal(/The (four|five|six) that say so are|are sorting's four \|/.test(contract), false);
 });
 
 test('the door opens only when every listed operation has its work and no work is unlisted', () => {
@@ -322,6 +333,66 @@ test('a change whose writes clash twice answers unavailable and still leaves its
   assert.equal(quiet.landed.length, 2);
 });
 
+test('a result an operation names as not kept leaves its line and no kept answer, so the same request ID runs afresh; no other result is named', async () => {
+  // Three operations name unkept results, and nothing else does.
+  const draftUnkept = ['draft_busy', 'needs_wider_permission', 'unknown_account', 'disconnected', 'needs_sign_in', 'setup_refused', 'unreadable'];
+  const sendUnkept = [...draftUnkept, 'not_reachable', 'refused_address'];
+  assert.deepEqual(
+    operationList.filter((operation) => operation.not_kept !== undefined).map((operation) => [operation.name, operation.not_kept]),
+    [['draft_save', draftUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept]],
+  );
+  const store = standIn();
+  const at = new Date('2026-01-02T03:04:05.006Z');
+  let runs = 0;
+  const door = openDoor({
+    store,
+    now: () => at,
+    work: workFor({
+      mail_send: async () => {
+        runs += 1;
+        return { answer: runs === 1 ? { result: 'draft_busy', description: 'A stand-in answer.' } : { result: 'sent', description: 'A stand-in answer.' }, on: 'account:0123456789abcdef' };
+      },
+    }),
+  });
+  const input = { request_id: 'request-0001', account: '0123456789abcdef', draft: 'r-1', version: 'v-1' };
+  assert.equal((await door.run(you, 'mail_send', input)).answer.result, 'draft_busy');
+  // One landing: the line, and no kept answer.
+  assert.equal(store.landed.length, 1);
+  assert.deepEqual(store.landed[0]!.map((write) => write.sql.startsWith('INSERT INTO activity ')), [true]);
+  assert.deepEqual(store.landed[0]![0]!.values, [at.toISOString(), 'you', 'mail_send', 'account:0123456789abcdef', 'draft_busy']);
+  // The same request ID again is not answered from memory: the work runs, and this answer is kept.
+  assert.equal((await door.run(you, 'mail_send', input)).answer.result, 'sent');
+  assert.equal(runs, 2);
+  assert.equal(store.landed[1]!.filter((write) => write.sql.startsWith('INSERT INTO operations_requests')).length, 1);
+});
+
+test('the door names each run: its own second pass after a clash carries the same name, and every other call has another', async () => {
+  const names: (string | undefined)[] = [];
+  const plain = standIn();
+  let clashes = 1;
+  const once: Store & { landed: Write[][] } = { ...plain, land: async (writes) => (clashes-- > 0 && writes.some((write) => write.sql === 'UPDATE things') ? 'clash' : plain.land(writes)) };
+  const door = openDoor({
+    store: once,
+    work: workFor({
+      agent_set: async ({ run }) => {
+        names.push(run);
+        return { answer: { result: 'changed', description: 'A stand-in answer.' }, writes: [{ sql: 'UPDATE things', values: [] }] };
+      },
+    }),
+  });
+  const input = { request_id: 'request-0001', agent: 'abc', on: true };
+  assert.equal((await door.run(you, 'agent_set', input)).answer.result, 'changed');
+  // The clash made the door run the work twice, as one run.
+  assert.equal(names.length, 2);
+  assert.match(names[0]!, /^[0-9a-f-]{36}$/);
+  assert.equal(names[1], names[0]);
+  // Another call, and a batch's calls, are each a run of their own, the same request ID or not.
+  await door.run(you, 'agent_set', { ...input, request_id: 'request-0002' });
+  const call = door.calls(you);
+  await Promise.all([call('agent_set', { ...input, request_id: 'request-0003' }), call('agent_set', { ...input, request_id: 'request-0003' })]);
+  assert.equal(new Set(names).size, names.length - 1, 'every run has a name of its own');
+});
+
 test('the door writes the record in the same landing as the change, and none for a read', async () => {
   const store = standIn();
   const at = new Date('2026-01-02T03:04:05.006Z');
@@ -381,7 +452,7 @@ test('a switched-off agent is refused several calls in one landing: one line for
   await assert.rejects(door.refuseSwitchedOff({ kind: 'nobody' }, ['agent_set']));
 });
 
-test("outside the door, a landing is made in four places: access counts a password try, sorting closes a quiet run, connections marks a sign-in Google rejected, and a mail check claims an account and lands each account's check", async () => {
+test("outside the door, a landing is made in five places: access counts a password try, sorting closes a quiet run, connections marks a sign-in Google rejected, a mail check claims an account and lands each account's check, and effects holds a draft, claims it for a send and writes what came of it", async () => {
   // A part hands its writes to the door, which lands them with the record of
   // the call. What a part lands by itself stands when the call then fails, so
   // each place that does it is named here, and in step 7 of the contract.
@@ -412,12 +483,22 @@ test("outside the door, a landing is made in four places: access counts a passwo
   // In connections, the mark of a rejected sign-in, then a store that counts
   // its queries and hands each landing on, unchanged. In the mail check, the
   // same counting store first, then its own: the claim, letting a claim go
-  // (twice), and the landing of one account's check.
+  // (twice), and the landing of one account's check. In effects, the fence:
+  // taking a hold, saying it is still one's own, and letting it go. Then the
+  // send: a close as sent, a close as not sent or withdrawn, the claim, and
+  // the mark that Gmail confirmed a withdrawal's delete.
   assert.deepEqual(found, [
     'access/src/access.ts: landOne',
     'connections/src/connections.ts: landOne',
     'connections/src/connections.ts: land',
     'connections/src/connections.ts: landOne',
+    'effects/src/fence.ts: landOne',
+    'effects/src/fence.ts: landOne',
+    'effects/src/fence.ts: landOne',
+    'effects/src/send.ts: landOne',
+    'effects/src/send.ts: landOne',
+    'effects/src/send.ts: landOne',
+    'effects/src/send.ts: landOne',
     'sorting/src/sorting.ts: land',
     'sources/src/mail-check.ts: land',
     'sources/src/mail-check.ts: landOne',

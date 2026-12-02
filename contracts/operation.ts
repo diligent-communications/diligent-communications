@@ -67,6 +67,10 @@ export type Operation = {
   results: Readonly<Record<string, string>>;
   // Answer fields shown once: left out of the kept answer and of a repeat.
   shown_once?: readonly string[];
+  // Named results the door does not keep an answer of, as it keeps none of
+  // `unavailable`: each says nothing was done and to ask again, so the same
+  // request ID later runs afresh. The call still leaves its line.
+  not_kept?: readonly string[];
 };
 
 export const REQUEST_ID_FIELD = 'request_id';
@@ -111,7 +115,13 @@ export function isOperation(value: unknown): value is Operation {
     return false;
   }
   const once = value.shown_once;
-  return once === undefined || (Array.isArray(once) && once.every((field) => isName(field)));
+  if (!(once === undefined || (Array.isArray(once) && once.every((field) => isName(field))))) {
+    return false;
+  }
+  // Only an operation that keeps answers can name one it does not keep, and
+  // only among its own named results.
+  const unkept = value.not_kept;
+  return unkept === undefined || (value.request_id && Array.isArray(unkept) && unkept.length > 0 && unkept.every((name) => results.some(([result]) => result === name)));
 }
 
 function isInputField(value: unknown): value is InputField {
@@ -231,7 +241,12 @@ export type Outcome = {
   session?: { begin: string } | { end: true };
 };
 
-export type Call = { caller: Caller; input: Record<string, unknown>; now: Date };
+// `run` names one run of an operation through the door. The door makes a new
+// one for each call it is given, and hands the same one to the work when it
+// runs that work again after a clash. A repeat of a call, with the same
+// request ID or another, is another run. A work called with none is a run of
+// its own.
+export type Call = { caller: Caller; input: Record<string, unknown>; now: Date; run?: string };
 
 // The work behind one operation. It belongs to the part that owns the operation.
 export type Work = (call: Call) => Promise<Outcome>;

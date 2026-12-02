@@ -124,11 +124,17 @@ export type MailCall =
   | { call: 'untrash'; id: string };
 
 // Draft requests go alone. The batch seam keeps the existing mailbox calls.
+// `draft_send` is the one request that makes mail leave: it names a draft
+// Gmail already holds by its ID, and its body is that ID and nothing else.
+// `sent_find` looks in Sent for a mail carrying one Message-ID of the form
+// Diligent writes.
 export type DraftCall = { call: 'reply_parent'; id: string }
   | { call: 'draft_create'; raw: string; thread: string | null }
   | { call: 'draft_update'; id: string; raw: string; thread: string | null }
-  | { call: 'draft_get'; id: string; format: 'minimal' | 'full' }
-  | { call: 'draft_delete'; id: string };
+  | { call: 'draft_get'; id: string; format: 'minimal' | 'metadata' | 'full' }
+  | { call: 'draft_delete'; id: string }
+  | { call: 'draft_send'; id: string }
+  | { call: 'sent_find'; message_id: string };
 type GmailCall = MailCall | DraftCall;
 
 // The most labels one change adds or removes: Gmail's page on `modify` says
@@ -138,7 +144,7 @@ export const CHANGE_LABELS = 100;
 export function methodOf(request: GmailCall) {
   if (request.call === 'draft_delete') return 'DELETE';
   if (request.call === 'draft_update') return 'PUT';
-  return request.call === 'modify' || request.call === 'trash' || request.call === 'untrash' || request.call === 'draft_create' ? 'POST' : 'GET';
+  return request.call === 'modify' || request.call === 'trash' || request.call === 'untrash' || request.call === 'draft_create' || request.call === 'draft_send' ? 'POST' : 'GET';
 }
 
 // The body of a request, as JSON, or null for one with none.
@@ -146,8 +152,15 @@ export function bodyOf(request: GmailCall): string | null {
   if (request.call === 'draft_create' || request.call === 'draft_update') {
     return JSON.stringify({ message: { raw: request.raw, ...(request.thread === null ? {} : { threadId: request.thread }) } });
   }
+  // The draft's ID alone: a send carries no mail of its own.
+  if (request.call === 'draft_send') return JSON.stringify({ id: request.id });
   return request.call === 'modify' ? JSON.stringify({ addLabelIds: request.add, removeLabelIds: request.remove }) : null;
 }
+
+// A Message-ID as Diligent writes one on a draft it builds: a random UUID at
+// a name that is no host. Only this form is kept or searched for, so no word
+// of a mail can ride in one.
+export const OWN_MESSAGE_ID = /^<[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}@diligent\.invalid>$/;
 
 type DraftIdentity = { id: string; version: string; thread: string | null };
 type DraftWords = { to: string; cc: string; bcc: string; subject: string; text: string };
@@ -199,8 +212,27 @@ export type MailAnswer =
   | { kind: 'reply_parent'; thread: string; message_id: string; references: string; subject: string }
   | ({ kind: 'draft_saved' | 'draft_version' } & DraftIdentity)
   | ({ kind: 'draft_words'; words: DraftWords } & DraftIdentity)
+  // A draft by its headers: whether its To, Cc and Bcc hold anything, never
+  // what they hold, and its Message-ID when that is of the form Diligent
+  // writes. The form is all that is known of it: nothing binds it to a draft.
+  | ({ kind: 'draft_headers'; has_to: boolean; has_cc: boolean; has_bcc: boolean; message_id: string | null } & DraftIdentity)
   | { kind: 'draft_refused' }
   | { kind: 'draft_deleted' }
+  // What a send came to. `draft_sent` is a 200 that reads as the message:
+  // Gmail took the mail. A refusal is one of the statuses Gmail's page on
+  // errors lists, 400, 401, 403 or 429, with a body that reads as its error
+  // naming that status: `rate_limited`, `domain_policy`, or `send_refused`
+  // for one with no narrower name. A 404 that reads so is `gone`: the draft
+  // is not there. `send_unknown` is everything else: no answer in the wait, a
+  // redirect, a 5xx, any other status, a body that does not read. Whether
+  // Gmail sent the mail is then not known, and nothing here sends again.
+  | { kind: 'draft_sent'; id: string; thread: string | null }
+  | { kind: 'send_refused' }
+  | { kind: 'send_unknown' }
+  // The mails in Sent that carry the Message-ID asked for, as far as this
+  // one page of the search gives them, and whether Gmail said there is more
+  // to come. Only a page with no more to come says how many there are.
+  | { kind: 'sent_found'; messages: Listed[]; more: boolean }
   | { kind: 'profile'; history_id: string }
   | { kind: 'list'; messages: Listed[]; next: string | null }
   | { kind: 'history'; messages: Added[]; changes: Changed[]; records: (string | null)[]; next: string | null; history_id: string }
@@ -265,7 +297,7 @@ const RATE_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'dai
 export const GOOGLE_CALLS = [
   'profile', 'list', 'history', 'notice', 'message', 'full', 'headers', 'threads', 'estimate', 'thread', 'body',
   'labels', 'label', 'changes', 'modify', 'trash', 'untrash', 'reply_parent', 'draft_create', 'draft_update',
-  'draft_get', 'draft_delete', 'batch', 'renewal', 'exchange',
+  'draft_get', 'draft_delete', 'draft_send', 'sent_find', 'batch', 'renewal', 'exchange',
 ] as const satisfies readonly (GmailCall['call'] | 'batch' | 'renewal' | 'exchange')[];
 export const GOOGLE_TRANSPORTS = ['direct', 'bundle_envelope', 'bundle_part'] as const;
 export const GOOGLE_OUTCOMES = ['ok', 'gone', 'expired_history', 'refused_page', 'quota_user', 'quota_other', 'policy', 'auth', 'other_4xx', '5xx', 'no_answer'] as const;
@@ -278,27 +310,34 @@ type SeeReply = (status: number, fields: Record<string, unknown> | null, size: n
 function tallyReply(tally: GoogleTally | undefined, call: CallKind, transport: Transport, request?: GmailCall, parts = 0): SeeReply | undefined {
   if (tally === undefined) return undefined;
   return (status, fields, size) => {
-    let outcome: GoogleOutcome = 'no_answer';
-    if (status >= 200 && status < 300) {
-      outcome = 'ok';
-    } else if (status >= 400 && status < 500) {
-      const reasons = reasonsOf(fields);
-      if (reasons.includes('userRateLimitExceeded')) outcome = 'quota_user';
-      else if (status === 429 || reasons.some((reason) => RATE_REASONS.has(reason))) outcome = 'quota_other';
-      else if (status === 403 && reasons.includes('domainPolicy')) outcome = 'policy';
-      else if (status === 401 || reasons.includes('insufficientPermissions') || reasons.includes('authError') ||
-               ((call === 'exchange' || call === 'renewal') && (fields?.error === 'invalid_grant' || fields?.error === 'invalid_client'))) outcome = 'auth';
-      else {
-        const kind = request === undefined ? null : mailAnswerOf(request, {
-          kind: 'answer', status, fields, retry_after: null, over: false, text: null, type: '',
-        }).kind;
-        outcome = kind === 'gone' ? 'gone' : kind === 'too_old' ? 'expired_history' :
-          kind === 'page_refused' ? 'refused_page' : 'other_4xx';
+    // Counting is watched from the side. Whatever fails in here, the request
+    // it watched is answered exactly as it would have been: this matters most
+    // for a send, whose outcome must be written whatever a count does.
+    try {
+      let outcome: GoogleOutcome = 'no_answer';
+      if (status >= 200 && status < 300) {
+        outcome = 'ok';
+      } else if (status >= 400 && status < 500) {
+        const reasons = reasonsOf(fields);
+        if (reasons.includes('userRateLimitExceeded')) outcome = 'quota_user';
+        else if (status === 429 || reasons.some((reason) => RATE_REASONS.has(reason))) outcome = 'quota_other';
+        else if (status === 403 && reasons.includes('domainPolicy')) outcome = 'policy';
+        else if (status === 401 || reasons.includes('insufficientPermissions') || reasons.includes('authError') ||
+                 ((call === 'exchange' || call === 'renewal') && (fields?.error === 'invalid_grant' || fields?.error === 'invalid_client'))) outcome = 'auth';
+        else {
+          const kind = request === undefined ? null : mailAnswerOf(request, {
+            kind: 'answer', status, fields, retry_after: null, over: false, text: null, type: '',
+          }).kind;
+          outcome = kind === 'gone' ? 'gone' : kind === 'too_old' ? 'expired_history' :
+            kind === 'page_refused' ? 'refused_page' : 'other_4xx';
+        }
+      } else if (status >= 500 && status < 600) {
+        outcome = '5xx';
       }
-    } else if (status >= 500 && status < 600) {
-      outcome = '5xx';
+      tally(call, transport, outcome, status, size, parts);
+    } catch {
+      // Nothing is counted for this reply, and nothing else changes.
     }
-    tally(call, transport, outcome, status, size, parts);
   };
 }
 
@@ -393,6 +432,25 @@ export function gmailAddress(request: GmailCall): URL | null {
   } else if (request.call === 'draft_delete') {
     if (!MESSAGE_ID.test(request.id)) return null;
     path = `drafts/${encodeURIComponent(request.id)}`;
+  } else if (request.call === 'draft_send') {
+    // The metadata address, never the upload one: nothing is uploaded.
+    if (!MESSAGE_ID.test(request.id)) return null;
+    path = 'drafts/send';
+    query.set('fields', 'id,threadId');
+  } else if (request.call === 'sent_find') {
+    if (!OWN_MESSAGE_ID.test(request.message_id)) return null;
+    path = 'messages';
+    // The label keeps the draft's own copy, which carries the same
+    // Message-ID, from counting as sent. A sent mail moved to Trash is still
+    // a sent mail, so Trash is included.
+    query.set('q', `rfc822msgid:${request.message_id}`);
+    query.append('labelIds', 'SENT');
+    query.set('includeSpamTrash', 'true');
+    // Two are asked for, so that more than one match can be told from one.
+    // That is a most, not a promise: Gmail's token for a next page is asked
+    // for too, and a page that carries one is not the whole of the search.
+    query.set('maxResults', '2');
+    query.set('fields', 'messages(id,threadId),nextPageToken');
   } else if (request.call === 'draft_create' || request.call === 'draft_update' || request.call === 'draft_get') {
     if (request.call !== 'draft_create' && !MESSAGE_ID.test(request.id)) return null;
     if (request.call !== 'draft_get' && (
@@ -401,8 +459,8 @@ export function gmailAddress(request: GmailCall): URL | null {
     )) return null;
     path = request.call === 'draft_create' ? 'drafts' : `drafts/${encodeURIComponent(request.id)}`;
     if (request.call === 'draft_get') query.set('format', request.format);
-    const full = request.call === 'draft_get' && request.format === 'full';
-    query.set('fields', full ? 'id,message(id,threadId,payload)' : 'id,message(id,threadId)');
+    const format = request.call === 'draft_get' ? request.format : 'minimal';
+    query.set('fields', format === 'full' ? 'id,message(id,threadId,payload)' : format === 'metadata' ? 'id,message(id,threadId,payload/headers)' : 'id,message(id,threadId)');
   } else if (request.call === 'labels') {
     path = 'labels';
     query.set('fields', 'labels(id,name,type,labelListVisibility)');
@@ -646,6 +704,15 @@ function listedOf(value: unknown): Listed | null {
   return { id: value.id, thread: isProviderId(value.threadId) ? value.threadId : null };
 }
 
+// One entry of a Sent search, used as send evidence: Gmail's list page
+// documents each message entry with string `id` and `threadId` fields, so
+// both must be strings of Gmail's ID form, or the search does not read.
+function sentEntryOf(value: unknown): Listed | null {
+  if (!isFields(value) || typeof value.id !== 'string' || !MESSAGE_ID.test(value.id)) return null;
+  if (typeof value.threadId !== 'string' || !MESSAGE_ID.test(value.threadId)) return null;
+  return { id: value.id, thread: value.threadId };
+}
+
 function nextOf(value: unknown): string | null | undefined {
   if (value === undefined) {
     return null;
@@ -666,11 +733,29 @@ function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): Ma
     if (request.format === 'minimal') return { kind: 'draft_version', ...identity };
     if (!isFields(message.payload)) return null;
     const { headers } = message.payload;
+    if (request.format === 'metadata') {
+      if (!Array.isArray(headers)) return null;
+      // Of the headers, only these four facts are handed on. No address and
+      // no other header value leaves the client.
+      const own = headerOf(headers, 'message-id').trim();
+      return { kind: 'draft_headers', ...identity, has_to: anyHeader(headers, 'to'), has_cc: anyHeader(headers, 'cc'), has_bcc: anyHeader(headers, 'bcc'), message_id: OWN_MESSAGE_ID.test(own) ? own : null };
+    }
     const { text } = readingOf(message.payload);
     return { kind: 'draft_words', ...identity, words: {
       to: headerOf(headers, 'to'), cc: headerOf(headers, 'cc'), bcc: headerOf(headers, 'bcc'),
       subject: subjectText(headerOf(headers, 'subject')), text,
     } };
+  }
+  if (request.call === 'sent_find') {
+    // None found reads as no list at all, or an empty one. A list that is
+    // `null` or anything but a list, a token that is not text, and an entry
+    // without valid string `id` and `threadId` fields are neither a mail found
+    // nor none: the answer does not read.
+    const raw = fields.messages === undefined ? [] : fields.messages;
+    const token = fields.nextPageToken;
+    if (!Array.isArray(raw) || (token !== undefined && typeof token !== 'string')) return null;
+    const messages = raw.map(sentEntryOf);
+    return messages.every((message) => message !== null) ? { kind: 'sent_found', messages, more: token !== undefined } : null;
   }
   if (request.call === 'reply_parent') {
     if (fields.id !== request.id || typeof fields.threadId !== 'string' || !MESSAGE_ID.test(fields.threadId) || !isFields(fields.payload)) return null;
@@ -866,6 +951,47 @@ function dateHeaderOf(payload: unknown): number | null {
   return Number.isFinite(at) && at >= 0 && at <= Date.now() ? at : null;
 }
 
+// Whether any header of one name holds anything: a draft made elsewhere may
+// carry a name more than once, in any case.
+function anyHeader(headers: readonly unknown[], name: string): boolean {
+  return headers.some((header) => isFields(header) && typeof header.name === 'string' && header.name.toLowerCase() === name && typeof header.value === 'string' && header.value.trim() !== '');
+}
+
+// The statuses Gmail's page on errors lists as a request it did not carry
+// out, apart from 404, which says the draft is not there.
+const SEND_REFUSALS = new Set([400, 401, 403, 429]);
+
+// What Gmail's answer to a send means. Only a 200 that reads as the message
+// says Gmail took the mail. Only a listed status whose body reads as Gmail's
+// own error, naming that same status, says Gmail refused this request or did
+// not find the draft. Anything else leaves the outcome unknown: it is never
+// read as not sent.
+function sendAnswerOf(asked: Asked): MailAnswer {
+  if (asked.kind !== 'answer') {
+    return { kind: 'send_unknown' };
+  }
+  const { status, fields } = asked;
+  if (status === 200) {
+    const id = fields?.id;
+    if (asked.over || typeof id !== 'string' || !MESSAGE_ID.test(id)) {
+      return { kind: 'send_unknown' };
+    }
+    return { kind: 'draft_sent', id, thread: typeof fields?.threadId === 'string' && MESSAGE_ID.test(fields.threadId) ? fields.threadId : null };
+  }
+  const error = fields?.error;
+  if ((!SEND_REFUSALS.has(status) && status !== 404) || !isFields(error) || error.code !== status) {
+    return { kind: 'send_unknown' };
+  }
+  const reasons = reasonsOf(fields);
+  if (status === 429 || (status === 403 && reasons.some((reason) => RATE_REASONS.has(reason)))) {
+    return { kind: 'rate_limited', wait_seconds: asked.retry_after };
+  }
+  if (status === 403 && reasons.includes('domainPolicy')) {
+    return { kind: 'domain_policy' };
+  }
+  return status === 404 ? { kind: 'gone' } : { kind: 'send_refused' };
+}
+
 // The reasons a refusal from Gmail gives, as its page on errors shows them.
 function reasonsOf(fields: Record<string, unknown> | null): string[] {
   const error = fields?.error;
@@ -875,6 +1001,9 @@ function reasonsOf(fields: Record<string, unknown> | null): string[] {
 
 // What Gmail's answer means, from its page on errors and nothing guessed.
 function mailAnswerOf(request: GmailCall, asked: Asked): MailAnswer {
+  if (request.call === 'draft_send') {
+    return sendAnswerOf(asked);
+  }
   if (asked.kind !== 'answer') {
     return { kind: asked.kind };
   }
