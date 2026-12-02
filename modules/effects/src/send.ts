@@ -246,9 +246,8 @@ export function sendWork(store: Store, connections: Connections, seeSentMessageI
     }
     const current = await box.ask({ call: 'draft_get', id: row.draft, format: 'minimal' });
     if (current.kind === 'draft_version') {
-      // Gmail deletes a draft when it sends it, so it has not sent this one
-      // yet. A request may still be on its way, however long ago it was
-      // asked, so nothing closes.
+      // Gmail's draft guide says sending deletes the draft. A request may
+      // still be on its way, however long ago it was asked, so nothing closes.
       return { answer: { draft: row.draft, in_drafts: true, result: 'outcome_unknown', description: STILL_IN_DRAFTS }, on: onAccount(row.account) };
     }
     return current.kind === 'gone' ? afterGone(box, row, false) : { failed: current };
@@ -350,12 +349,12 @@ export function sendWork(store: Store, connections: Connections, seeSentMessageI
         return says('outcome_unknown', { draft: draftId }, on);
       }
       // Gmail's documented refusal. A match in Sent still wins. A whole
-      // empty search needs one more fact: Gmail still holds the draft.
+      // empty search needs Gmail to still hold the version this run claimed.
       const sent = await inSent(box, mine);
       if ('failed' in sent || sent.proof === 'nothing') return says('outcome_unknown', { draft: draftId }, on);
       if (sent.proof === 'one') return closeSent(mine, sent.mail);
       const current = await box.ask({ call: 'draft_get', id: draftId, format: 'minimal' });
-      if (current.kind !== 'draft_version') return says('outcome_unknown', { draft: draftId }, on);
+      if (current.kind !== 'draft_version' || current.version !== version) return says('outcome_unknown', { draft: draftId }, on);
       return closeUnsent(mine, 'not_sent', reason, reply.kind === 'rate_limited' ? reply.wait_seconds : undefined);
     },
 

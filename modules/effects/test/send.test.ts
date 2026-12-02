@@ -1530,6 +1530,28 @@ test('a documented refusal cannot say not sent when Gmail sent with a different 
   }
 });
 
+test('a documented refusal leaves the claim open when Gmail still holds the draft at another version', async (t) => {
+  const one = await drafted();
+  const stored = one.box.drafts.get(one.draft)!;
+  const from = it.gmail.calls.length;
+  sendBehaves(t, () => {
+    stored.message.id = `${one.version}-edited`;
+    return refusal(400);
+  });
+
+  assert.equal((await it.run(you, 'mail_send', one.send)).result, 'outcome_unknown');
+  const [row] = await rows(one);
+  assert.deepEqual([row!.state, row!.reason, row!.closed_at], ['open', null, null]);
+  assert.equal(one.box.sent.length, 0);
+  assert.deepEqual(calls(from), [`GET drafts/${one.draft} metadata`, 'POST drafts/send',
+    `GET messages rfc822msgid:${row!.message_id}`, `GET drafts/${one.draft} minimal`]);
+
+  const checked = await it.run(you, 'send_status', one.where);
+  assert.deepEqual([checked.result, checked.in_drafts], ['outcome_unknown', true]);
+  assert.deepEqual(await states(one), ['open']);
+  assert.equal(sends(from), 1);
+});
+
 test('a changed sent Message-ID leaves an accepted send sent and keeps a lost answer open', async (t) => {
   const accepted = await drafted();
   accepted.box.replaceSentMessageId = true;
