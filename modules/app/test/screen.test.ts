@@ -104,7 +104,7 @@ function calledByScript(source: string): Set<string> {
   return new Set(Array.from(source.matchAll(/\b(?:call|change|mailRead)\('([a-z_]+)'/g), ([, name]) => name!));
 }
 
-test('every operation other than the draft editor operations is called from the screen, and each form takes inputs its operation takes', async () => {
+test('every operation for the screen has a caller, and each form takes inputs its operation takes', async () => {
   const forms = formsOf(page);
   const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
   const called = calledByScript(source);
@@ -112,12 +112,14 @@ test('every operation other than the draft editor operations is called from the 
   // to the return address, which the screen shows the person to give Google.
   assert.equal(script.RETURN_PATH, RETURN_PATH);
   const reachedByReturn = new Set(['account_connect_finish']);
-  // The editor and its Send come with the screen's own pull request.
-  const draftEditor = new Set(['draft_get', 'draft_save', 'draft_discard', 'mail_send', 'send_status', 'send_withdraw']);
+  const withoutScreenEntry = new Set([
+    // Draft operations are used by the editor planned for a later slice.
+    'draft_get', 'draft_save', 'draft_discard', 'mail_send', 'send_status', 'send_withdraw',
+  ]);
   for (const operation of operationList) {
     const mine = forms.filter((form) => form.operation === operation.name);
     const reached = mine.length >= 1 || called.has(operation.name) || reachedByReturn.has(operation.name);
-    assert.equal(reached, !draftEditor.has(operation.name), `${operation.name} screen entry`);
+    assert.equal(reached, !withoutScreenEntry.has(operation.name), `${operation.name} screen entry`);
     for (const form of mine) {
       assert.equal(form.takesRequestId, operation.request_id, `${operation.name} request ID`);
       for (const field of form.fields) {
@@ -907,13 +909,17 @@ test("Mail's targets are 44 px to a thumb: a place, the places' fold, a phone's 
     assert.ok(at >= 0, `a rule for ${selector}`);
     return css.slice(at, css.indexOf('}', at));
   };
-  for (const selector of ['.mail-place', '.mail-places-summary', '.mail-two']) {
+  for (const selector of ['.mail-place', '.mail-places-summary']) {
     assert.ok(ruleOf(selector).includes('min-height: var(--base-size-44);'), `${selector} is 44 px tall`);
   }
   // Smaller only with a mouse on a screen wider than a phone's.
   const mouse = css.indexOf('@media (min-width: 601px) and (hover: hover) and (pointer: fine) {\n  .mail-place,\n  .mail-places-summary {');
   assert.ok(mouse >= 0);
   assert.equal(Array.from(css.matchAll(/\.mail-place,\n\s+\.mail-places-summary \{/g)).length, 1, 'made smaller in that one place');
+  assert.match(css, /@media \(max-width: 600px\) \{\s+\.mail-row \{\s+--mail-row-control: var\(--base-size-44\);/);
+  assert.match(css, /@media \(min-width: 601px\) and \(pointer: coarse\) \{\s+\.mail-row \{\s+--mail-row-control: var\(--base-size-44\);\s+min-height: var\(--base-size-44\);/);
+  assert.match(css, /\.mail-row-button \{[^}]*height: var\(--mail-row-control\);/);
+  assert.ok(ruleOf('.mail-row > .mail-pick').includes('min-height: var(--mail-row-control);'));
   // Its buttons and links are the shared ones, each 44 by 44 px.
   for (const selector of ['.button', '.back']) {
     assert.ok(ruleOf(selector).includes('min-height: var(--base-size-44);'), `${selector} is 44 px tall`);

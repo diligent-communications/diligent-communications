@@ -76,6 +76,10 @@ export function placeList(answer) {
 // When a conversation's newest message came: the time for today, the day and
 // month for this year, and the day, month and year before, in the person's
 // own calendar. Nothing when no time is known.
+let timeToday;
+let dayThisYear;
+let dayPastYear;
+
 export function mailWhen(at, now) {
   if (typeof at !== 'string') {
     return '';
@@ -85,10 +89,15 @@ export function mailWhen(at, now) {
     return '';
   }
   if (when.toDateString() === now.toDateString()) {
-    return when.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    timeToday ??= new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
+    return timeToday.format(when);
   }
-  const sameYear = when.getFullYear() === now.getFullYear();
-  return when.toLocaleDateString(undefined, sameYear ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' });
+  if (when.getFullYear() === now.getFullYear()) {
+    dayThisYear ??= new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' });
+    return dayThisYear.format(when);
+  }
+  dayPastYear ??= new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  return dayPastYear.format(when);
 }
 
 // The names of the person's own labels on a row, by their names in Gmail,
@@ -98,22 +107,23 @@ export function rowLabels(row, labels) {
   return row.labels.filter((id) => names.has(id)).map((id) => names.get(id));
 }
 
-// The words of one row: who wrote, with how many messages; the subject; the
-// snippet; when; the person's labels; whether it is unread; and the matter on
-// the Brief it belongs to, when there is one. Every word is set as text.
-export function mailRowWords(row, now, labels, matters) {
-  const who = row.from.length > 0 ? row.from.join(', ') : '(no sender)';
-  const matter = matters?.get(row.thread) ?? null;
+// The words of one conversation, from its list row and the known label names.
+// Every word is set as text.
+export function mailRowWords(row, now, labels) {
+  const draft = row.labels.includes('DRAFT');
+  const who = draft ? 'Draft' : row.from.length > 0 ? row.from.join(', ') : '(no sender)';
   return {
     thread: row.thread,
-    who: row.count > 1 ? `${who} (${row.count})` : who,
+    who,
+    count: row.count > 1 ? ` (${row.count})` : '',
     subject: row.subject === '' ? '(no subject)' : row.subject,
     snippet: row.snippet,
     when: mailWhen(row.at, now),
     at: row.at ?? '',
     labels: rowLabels(row, labels),
     unread: row.unread,
-    matter: matter === null ? null : { id: matter.matter, title: matter.title },
+    draft,
+    initial: [...(draft ? 'Draft' : row.from[0]?.trim() || '?')][0].toLocaleUpperCase(),
   };
 }
 

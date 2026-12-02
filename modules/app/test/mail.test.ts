@@ -57,7 +57,7 @@ type Mail = {
   warmOrder(current: string, labels: unknown): string[];
   bodiesAhead(rows: { thread: string; unread: boolean; at: string | null }[], opened: string[]): string[];
   placeIsStale(place: { data: { mark: string }; read_at: number } | null, mark: string, now: number): boolean;
-  mailRowWords(row: unknown, now: Date, labels: unknown, matters: Map<string, unknown>): Record<string, unknown>;
+  mailRowWords(row: unknown, now: Date, labels?: unknown): Record<string, unknown>;
   mailWhen(at: unknown, now: Date): string;
   frameReport(data: unknown): unknown;
 };
@@ -413,14 +413,22 @@ test('the places: tabs with Gmail\'s estimate, folders with their counts, the pe
   assert.equal(mail.placeName('label:Label_1', answer.labels), 'Billing');
 });
 
-test("a row's words: who, with how many messages, the subject, the snippet, when, the person's labels by name, unread, and the matter it belongs to", () => {
+test("a row's words: who, with how many messages, the subject, the snippet, when, the person's labels by name, unread, and drafts", () => {
   const now = new Date(2026, 10, 30, 15, 0);
   const row = { thread: 't1', history_id: '5', from: ['Hollis Brandt', 'Ines'], subject: '', snippet: 'The steps', at: new Date(2026, 10, 30, 9, 5).toISOString(), count: 3, labels: ['INBOX', 'Label_1', 'UNREAD'], unread: true };
-  const words = mail.mailRowWords(row, now, [{ id: 'Label_1', name: 'Billing', kind: 'label' }, { id: 'INBOX', name: 'INBOX', kind: 'folder' }], new Map([['t1', { thread: 't1', matter: 'm1', title: 'Porch steps' }]]));
-  assert.equal(words.who, 'Hollis Brandt, Ines (3)');
+  const words = mail.mailRowWords(row, now, [{ id: 'Label_1', name: 'Billing', kind: 'label' }, { id: 'INBOX', name: 'INBOX', kind: 'folder' }]);
+  assert.equal(words.who, 'Hollis Brandt, Ines');
+  assert.equal(words.count, ' (3)');
   assert.equal(words.subject, '(no subject)');
   assert.deepEqual(words.labels, ['Billing']);
-  assert.deepEqual(words.matter, { id: 'm1', title: 'Porch steps' });
+  assert.equal(words.draft, false);
+  assert.equal(words.initial, 'H');
+  const draft = mail.mailRowWords({ ...row, count: 1, labels: ['DRAFT'], unread: false }, now);
+  assert.equal(draft.who, 'Draft');
+  assert.equal(draft.count, '');
+  assert.equal(draft.draft, true);
+  assert.equal(draft.initial, 'D');
+  assert.deepEqual(draft.labels, []);
   assert.equal(words.unread, true);
   assert.match(String(words.when), /09|9/);
   assert.equal(mail.mailWhen(null, now), '');

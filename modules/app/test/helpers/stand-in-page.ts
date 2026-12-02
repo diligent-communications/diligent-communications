@@ -4,7 +4,8 @@
 // listeners, a form's controls and their values when the page loaded, a
 // form's reset, whether a popover or dialog is open, and a node's `data-` attributes, and it
 // answers the few forms of selector the script uses. It has
-// no layout, no focus and no real events. A selector it does not know makes it
+// no layout or real events. Focus records which attached node was focused.
+// A selector it does not know makes it
 // fail, so it never answers "no such node" for a question it cannot read.
 // It does not apply the browser's own checks on a form, such as refusing to
 // send one whose required field is empty, so what an empty required field
@@ -70,6 +71,7 @@ export class PageNode {
   // by replacing the children of its box, so this counts its drawings.
   replaced = 0;
   #value: string | undefined;
+  #focused: PageNode | null = null;
 
   constructor(tag: string) {
     this.tag = tag.toLowerCase();
@@ -256,7 +258,23 @@ export class PageNode {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
   }
 
-  focus(): void {}
+  get activeElement(): PageNode | null {
+    let node = this.#focused;
+    while (node?.parent) {
+      node = node.parent;
+    }
+    return node === this ? this.#focused : null;
+  }
+
+  focus(): void {
+    let root: PageNode = this;
+    while (root.parent) {
+      root = root.parent;
+    }
+    if (root.tag === '#document') {
+      root.#focused = this;
+    }
+  }
 
   scrollIntoView(): void {}
 

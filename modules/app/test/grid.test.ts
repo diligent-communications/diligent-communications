@@ -60,8 +60,6 @@ type GridScript = {
   viewLayout(kept: Record<string, unknown>): Record<string, unknown>;
   chosenLayout(mode: string, device: unknown, chosen: unknown, first: View, columns: Column[], groups: { key: string; label: string; empty: string }[]): Record<string, unknown>;
   isChosen(mode: string, device: unknown, chosen: unknown, first: View, columns: Column[], groups: { key: string; label: string; empty: string }[]): boolean;
-  MAIL_COLUMNS: Column[];
-  mailView(mode: string, width: number): View;
 };
 
 const publicFolder = path.join(import.meta.dirname, '..', 'public');
@@ -217,18 +215,6 @@ test('a narrow row: the matter on the first line; its wait, who it is with, the 
   // next action on a wide screen and the narrow line on a narrow one.
   assert.match(css, /@media \(max-width: 600px\) \{\s+\.row-next \{\s+display: none;\s+\}\s+\.row-narrow \{\s+display: block;/);
   assert.match(css, /\.row-narrow \{\s+display: none;\s+\}/);
-});
-
-test("Mail's list opens with every column in the room it has, the subject taking what the others leave; on a phone, one cell", () => {
-  const widths = (view: View) => view.columns.map((column) => column.width ?? 0);
-  assert.deepEqual(
-    script.mailView('wide', 1012).columns.map((column) => column.key),
-    script.MAIL_COLUMNS.map((column) => column.key),
-  );
-  assert.equal(widths(script.mailView('wide', 1012)).reduce((sum, width) => sum + width, 0), 1010);
-  assert.equal(script.mailView('wide', 1600).columns.find((column) => column.key === 'subject')!.width, 1600 - 2 - 616);
-  assert.equal(script.mailView('wide', 500).columns.find((column) => column.key === 'subject')!.width, 240);
-  assert.deepEqual(script.mailView('narrow', 390).columns, [{ key: 'subject', width: 388 }]);
 });
 
 test("the grid's columns and groups, and how it opens on a wide screen", () => {
