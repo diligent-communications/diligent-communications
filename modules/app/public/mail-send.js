@@ -114,8 +114,11 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     for (const entry of records.values()) {
       if ((entry.area.account !== account && !(entry.busy && entry.line === 'Sending…')) || entry.dismissed || entry.quiet) continue;
       const controls = [];
-      if (entry.check) controls.push(button('Check', () => void check(entry), { disabled: entry.busy, 'data-mail-send-check': '' }));
-      if (mayCancel(entry)) controls.push(button('Cancel this send', () => confirm(entry, 'cancel'), { disabled: entry.busy, 'data-mail-send-cancel': '' }));
+      if (entry.check) {
+        const checkButton = button('Check', () => void check(entry), { disabled: entry.busy, 'data-mail-send-check': '' });
+        controls.push(mayCancel(entry) ? el('div', { class: 'mail-send-check-actions' }, checkButton,
+          button('Cancel this send', () => confirm(entry, 'cancel'), { disabled: entry.busy, 'data-mail-send-cancel': '' })) : checkButton);
+      }
       if (entry.withdraw) controls.push(button('Withdraw', () => confirm(entry, 'withdraw'), { disabled: entry.busy, 'data-mail-send-withdraw': '' }));
       if (entry.reopen) controls.push(button('Open draft', () => reopen(entry.id), { disabled: entry.busy }));
       if (entry.copy) controls.push(button('Make a new draft from this', () => { if (entry.copy && !entry.busy) copy(entry, entry.words); }, { disabled: entry.busy, 'data-mail-send-copy': '' }));

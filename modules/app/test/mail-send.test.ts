@@ -210,7 +210,8 @@ test('cancel appears after repeats stop, asks once, keeps busy available and cle
   await when(() => Boolean(screen.spot.find(control)), 'cancel offered after the last status found no claim');
   assert.equal(attempts, 5);
   assert.equal(cancels, 0, 'cancel is never automatic');
-  assert.ok(screen.spot.find('data-mail-send-check'));
+  const actions = screen.spot.children[0]?.children.find((part) => part.attrs.class === 'mail-send-check-actions');
+  assert.deepEqual(actions?.children.map((part) => part.attrs.text), ['Check', 'Cancel this send']);
   await screen.spot.find(control)!.click();
   assert.match(screen.dialogs.words, /Cancel this send\?.*Paint sample.*To kim@example\.test/);
   assert.equal(cancels, 0, 'opening the dialog does not cancel');
