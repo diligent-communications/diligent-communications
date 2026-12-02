@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { isActivityEntry } from '../activity.ts';
 import { isAgent } from '../agent.ts';
-import { DOORS, LEVELS, isAgentLevel, isCaller, isDoors, isLevel, isWho, levelOf, levelReaches, whoOf } from '../who.ts';
+import { DOORS, LEVELS, OPEN_DOORS, isAgentLevel, isCaller, isDoors, isLevel, isWho, levelOf, levelReaches, whoOf } from '../who.ts';
 import type { Caller, Doors } from '../who.ts';
 
 test('each level includes the ones before it, and an agent level stops at prepare', () => {
@@ -96,6 +96,16 @@ test('a capture device has exactly four doors, each a switch, and the fourth is 
   assert.equal(isDoors({ texts: true, calls: true, contacts_in: true, people_out: false }), true);
   // A device reads nothing, so the one door that would let it is never on.
   assert.equal(isDoors({ ...doors, people_out: true }), false);
+  // The type says so too: the fourth door is the one value it can have, so
+  // code that switched it on would not compile. The three a person can switch
+  // are the others.
+  // @ts-expect-error `people_out` is never true.
+  const open: Doors = { ...doors, people_out: true };
+  assert.equal(isDoors(open), false);
+  const off: false = doors.people_out;
+  assert.equal(off, false);
+  assert.deepEqual([...OPEN_DOORS], ['texts', 'calls', 'contacts_in']);
+  assert.deepEqual(DOORS.filter((door) => !OPEN_DOORS.some((one) => one === door)), ['people_out']);
   assert.equal(isCaller({ kind: 'device', id: '9c41', on: true, doors: { ...doors, people_out: true } }), false);
   const { people_out: _out, ...three } = doors;
   for (const value of [three, { ...doors, voicemail: true }, { ...doors, calls: 1 }, { ...doors, people_out: null }, [], null]) {

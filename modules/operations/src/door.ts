@@ -41,10 +41,13 @@ export function refusal(result: AnyOperationResult, about?: string): Answer {
   return { result, description: about === undefined ? meaning : `${meaning} ${about}` };
 }
 
-export function openDoor(options: { store: Store; work: Readonly<Record<string, Work>>; now?: () => Date }): Door {
+// `operations` is the list the door serves. The running program gives none,
+// so it serves the operations list and nothing else. A test may give its own,
+// to put an operation of its own beside the list's.
+export function openDoor(options: { store: Store; work: Readonly<Record<string, Work>>; now?: () => Date; operations?: readonly Operation[] }): Door {
   const { store, work } = options;
   const now = options.now ?? (() => new Date());
-  const operations = new Map(operationList.map((operation) => [operation.name, operation]));
+  const operations = new Map((options.operations ?? operationList).map((operation) => [operation.name, operation]));
   for (const name of operations.keys()) {
     if (!Object.hasOwn(work, name)) {
       throw new Error(`The operation ${name} is listed but no part does its work.`);
@@ -53,6 +56,13 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
   for (const name of Object.keys(work)) {
     if (!operations.has(name)) {
       throw new Error(`The work ${name} is not in the operations list.`);
+    }
+  }
+  // The device mark opens an operation to a device or the person, and to no
+  // agent, only because a marked operation is at the person's level.
+  for (const operation of operations.values()) {
+    if (operation.device === true && operation.level !== 'you') {
+      throw new Error(`The operation ${operation.name} is marked for a capture device but is not at the person's level.`);
     }
   }
 
@@ -111,8 +121,8 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
     return { answer };
   }
 
-  function switchedOff(name: string): Answer {
-    return refusal('switched_off', `The agent "${name}" is switched off.`);
+  function switchedOff(caller: Caller & { kind: 'agent' | 'device' }): Answer {
+    return refusal('switched_off', caller.kind === 'agent' ? `The agent "${caller.name}" is switched off.` : 'This capture device is switched off.');
   }
 
   const door: Door = {
@@ -130,7 +140,7 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
         throw new Error('Only a switched-off agent is refused this way.');
       }
       const who = whoOf(caller);
-      const answer = switchedOff(caller.name);
+      const answer = switchedOff(caller);
       const at = now().toISOString();
       const lines = names
         .map((name) => operations.get(name))
@@ -147,20 +157,22 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
     if (operation === undefined) {
       return { answer: refusal('invalid_input', 'There is no operation with that name.') };
     }
-    // No rule here is a capture device's yet, so a device is answered as a
-    // caller this install does not know, on every operation, whatever its
-    // level. Nothing runs and nothing is recorded.
-    if (caller.kind === 'device') {
-      return { answer: refusal('not_signed_in', 'This install takes no sign-in from a capture device.') };
-    }
     const at = now();
     const who = whoOf(caller);
     const level = levelOf(caller);
 
-    if (caller.kind === 'agent' && !caller.on) {
-      return refuse(land, operation, who, at, switchedOff(caller.name));
+    if ((caller.kind === 'agent' || caller.kind === 'device') && !caller.on) {
+      return refuse(land, operation, who, at, switchedOff(caller));
     }
-    if (operation.level === 'none') {
+    // A capture device holds no level. It may call an operation that carries
+    // the device mark, and no other, whatever that other's level: one that
+    // needs no session included. A marked operation is at the person's level,
+    // so the checks below open it to the person and to no agent.
+    if (caller.kind === 'device') {
+      if (operation.device !== true) {
+        return refuse(land, operation, who, at, refusal('not_allowed', `\`${name}\` is not open to a capture device.`));
+      }
+    } else if (operation.level === 'none') {
       if (caller.kind === 'agent') {
         return refuse(land, operation, who, at, refusal('not_allowed', `\`${name}\` is the person's.`));
       }

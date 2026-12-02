@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { ANY_OPERATION_RESULTS, isOperation } from '../../../contracts/operation.ts';
-import type { Work, Write } from '../../../contracts/operation.ts';
+import type { Operation, Work, Write } from '../../../contracts/operation.ts';
 import type { Caller } from '../../../contracts/who.ts';
 import { activityWrite } from '../../store/src/activity.ts';
 import type { Store } from '../../store/src/store.ts';
@@ -55,6 +55,11 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'access.agent_create',
     'access.agent_list',
     'access.agent_set',
+    'access.capture_list',
+    'access.capture_pair_finish',
+    'access.capture_pair_start',
+    'access.capture_remove',
+    'access.capture_set',
     'access.password_set',
     'access.sign_in',
     'access.sign_out',
@@ -127,6 +132,14 @@ test('the levels, request IDs and named results are the ones the operations tabl
     agent_create: ['you', true, 'created name_taken'],
     agent_list: ['you', false, 'listed'],
     agent_set: ['you', true, 'changed unknown_agent'],
+    // Pairing a capture device. The start's answer carries the one-time code
+    // once. The finish takes no request ID, so the token it answers with is
+    // in no kept answer.
+    capture_pair_start: ['you', true, 'name_taken pair_this'],
+    capture_pair_finish: ['none', false, 'paired refused'],
+    capture_list: ['you', false, 'listed'],
+    capture_set: ['you', true, 'changed name_taken unknown_device'],
+    capture_remove: ['you', true, 'removed unknown_device'],
     activity_list: ['you', false, 'listed'],
     brief_list: ['read', false, 'brief'],
     matter_get: ['read', false, 'matter unknown_matter'],
@@ -206,11 +219,17 @@ test('the levels, request IDs and named results are the ones the operations tabl
       ['effects', 'send_status', false],
     ],
   );
-  // The three sign-in operations, and the two that connect a mailbox, take no
-  // request ID, so no answer of theirs is kept.
-  for (const name of ['sign_in', 'sign_out', 'password_set', 'account_connect_start', 'account_connect_finish']) {
+  // The three sign-in operations, the two that connect a mailbox, and the
+  // one that hands a capture device its token take no request ID, so no
+  // answer of theirs is kept.
+  for (const name of ['sign_in', 'sign_out', 'password_set', 'account_connect_start', 'account_connect_finish', 'capture_pair_finish']) {
     assert.equal(operationList.find((operation) => operation.name === name)?.request_id, false);
   }
+  // The sign-ins an answer shows once: an agent's token, and a pairing code.
+  assert.deepEqual(
+    operationList.filter((operation) => operation.part === 'access' && operation.shown_once !== undefined).map((operation) => [operation.name, operation.shown_once]),
+    [['agent_create', ['token']], ['capture_pair_start', ['code']]],
+  );
 });
 
 test("the door's contract names every read that may write bookkeeping, as the operations list marks them", async () => {
@@ -256,7 +275,31 @@ test('an unknown operation is refused without running anything', async () => {
   assert.deepEqual(store.landed, []);
 });
 
-test('a device is refused every operation as a caller this install does not know: at no level, at Read and at the level you', async () => {
+// A test-only operation that carries the device mark. No operation in the
+// list carries it yet, so the rule for a marked one is shown with this one,
+// which only a door a test opens serves. Its work reads the caller's doors,
+// as the work behind a marked operation will.
+const probe: Operation = {
+  name: 'probe_add',
+  part: 'probe',
+  meaning: 'A test-only operation that a capture device may call.',
+  level: 'you',
+  changes: true,
+  device: true,
+  request_id: true,
+  input: {},
+  results: { added: 'It was added.', door_off: 'The door this goes through is off.' },
+};
+const probeWork: Work = async ({ caller }) => ({
+  answer: caller.kind === 'device' && !caller.doors.texts ? { result: 'door_off', description: 'The texts door of this device is off.' } : { result: 'added', description: 'A stand-in answer.' },
+  on: 'probe:1',
+});
+const doors = { texts: true, calls: true, contacts_in: true, people_out: false } as const;
+const device: Caller = { kind: 'device', id: '9c41', on: true, doors };
+
+test('a device may call only an operation that carries the device mark: every operation in the list refuses it, whatever its level, and nothing runs', async () => {
+  // No operation in the list is open to a device in this slice.
+  assert.deepEqual(operationList.filter((operation) => operation.device !== undefined).map((operation) => operation.name), []);
   // Every work fails the test if it runs.
   const never: Record<string, Work> = {};
   for (const operation of operationList) {
@@ -265,42 +308,144 @@ test('a device is refused every operation as a caller this install does not know
     };
   }
   const store = standIn();
-  const door = openDoor({ store, work: never });
-  const doors = { texts: true, calls: true, contacts_in: true, people_out: false };
-  const device: Caller = { kind: 'device', id: '9c41', on: true, doors };
-  const levels = new Map(operationList.map((operation) => [operation.name, operation.level]));
-  assert.equal(levels.get('sign_in'), 'none');
-  assert.equal(levels.get('account_connect_finish'), 'none');
-  assert.equal(levels.get('whoami'), 'read');
-  assert.equal(levels.get('agent_list'), 'you');
-  assert.equal(levels.get('agent_set'), 'you');
-  // `sign_in` first: it needs no session, and its work records a right
-  // password as the person, so it is the call a device must never reach.
-  const calls: [string, unknown][] = [
+  const at = new Date('2026-01-02T03:04:05.006Z');
+  const door = openDoor({ store, now: () => at, work: never });
+  const levels = new Set(operationList.map((operation) => operation.level));
+  assert.deepEqual([...levels].sort(), ['none', 'prepare', 'read', 'you']);
+  // `sign_in` needs no session, and its work records a right password as the
+  // person, so it is the call a device must never reach. The inputs here are
+  // ones the operation would take, so the refusal is the rule's and not the
+  // input check's.
+  const taken: [string, unknown][] = [
     ['sign_in', { password: 'a made-up password of some length' }],
-    ['account_connect_finish', {}],
+    ['capture_pair_finish', { code: 'dlp_a-made-up-code' }],
     ['whoami', {}],
     ['agent_list', {}],
+    ['capture_list', {}],
     ['agent_set', { request_id: 'request-0001', agent: 'abc', on: true }],
+    ['capture_remove', { request_id: 'request-0002', device: 'abc' }],
   ];
-  for (const caller of [device, { ...device, on: false }]) {
-    for (const [name, input] of calls) {
-      const ran = await door.run(caller, name, input);
-      assert.equal(ran.answer.result, 'not_signed_in', name);
-      assert.ok(ran.answer.description.startsWith(ANY_OPERATION_RESULTS.not_signed_in), name);
-      assert.equal(ran.session, undefined, name);
-    }
-    // And every other operation in the list, whatever it takes.
-    for (const operation of operationList) {
-      assert.equal((await door.run(caller, operation.name, {})).answer.result, 'not_signed_in', operation.name);
-    }
-    // One request's several calls are refused the same way.
-    const call = door.calls(caller);
-    assert.equal((await call('sign_in', calls[0]![1])).answer.result, 'not_signed_in');
-    assert.equal((await call('agent_set', calls[4]![1])).answer.result, 'not_signed_in');
+  for (const [name, input] of taken) {
+    const ran = await door.run(device, name, input);
+    assert.equal(ran.answer.result, 'not_allowed', name);
+    assert.equal(ran.answer.description, `${ANY_OPERATION_RESULTS.not_allowed} \`${name}\` is not open to a capture device.`);
+    assert.equal(ran.session, undefined, name);
   }
-  // Nothing was written: no change, no kept answer and no line.
-  assert.deepEqual(store.landed, []);
+  store.landed.length = 0;
+  // The whole list, each operation once.
+  for (const operation of operationList) {
+    assert.equal((await door.run(device, operation.name, {})).answer.result, 'not_allowed', operation.name);
+  }
+  // A refused change is a refused change by a caller with a sign-in: one line
+  // each, under the device's name. A refused read leaves none. Nothing else
+  // was written: no change and no kept answer.
+  const changes = operationList.filter((operation) => operation.changes);
+  assert.ok(changes.length > 20 && changes.length < operationList.length);
+  assert.deepEqual(
+    store.landed,
+    changes.map((operation) => [activityWrite({ at: at.toISOString(), who: 'device:9c41', operation: operation.name, on: null, result: 'not_allowed' })]),
+  );
+  // One request's several calls are refused the same way.
+  const call = door.calls(device);
+  assert.equal((await call('sign_in', taken[0]![1])).answer.result, 'not_allowed');
+  assert.equal((await call('whoami', {})).answer.result, 'not_allowed');
+  // A name that is no operation is no operation for a device either.
+  assert.equal((await door.run(device, 'no_such_operation', {})).answer.result, 'invalid_input');
+});
+
+test('an operation that carries the device mark runs for a device and for the person, and for nobody else: an agent at either level is not_allowed and a caller with no sign-in is not_signed_in', async () => {
+  const at = new Date('2026-01-02T03:04:05.006Z');
+  const open = (): { store: ReturnType<typeof standIn>; door: ReturnType<typeof openDoor> } => {
+    const store = standIn();
+    return { store, door: openDoor({ store, now: () => at, operations: [...operationList, probe], work: workFor({ probe_add: probeWork }) }) };
+  };
+  const input = (): Record<string, unknown> => ({ request_id: crypto.randomUUID() });
+  const line = (who: string, result: string, on: string | null): Write => activityWrite({ at: at.toISOString(), who: who as never, operation: 'probe_add', on, result });
+
+  // The device: its work runs, and the change is recorded under the device.
+  const asDevice = open();
+  assert.equal((await asDevice.door.run(device, 'probe_add', input())).answer.result, 'added');
+  assert.equal(asDevice.store.landed.length, 1);
+  assert.deepEqual(asDevice.store.landed[0]![0], line('device:9c41', 'added', 'probe:1'));
+  assert.ok(asDevice.store.landed[0]![1]!.sql.startsWith('INSERT INTO operations_requests'));
+  // The work is handed the device with its doors, as the person set them.
+  assert.equal((await asDevice.door.run({ ...device, doors: { ...doors, texts: false } }, 'probe_add', input())).answer.result, 'door_off');
+
+  // The person.
+  const asPerson = open();
+  assert.equal((await asPerson.door.run(you, 'probe_add', input())).answer.result, 'added');
+  assert.deepEqual(asPerson.store.landed[0]![0], line('you', 'added', 'probe:1'));
+
+  // An agent, at Read and at Prepare: not allowed, and the refusal recorded.
+  for (const level of ['read', 'prepare'] as const) {
+    const asAgent = open();
+    const ran = await asAgent.door.run({ kind: 'agent', id: '4f2a', name: 'sorter', level, on: true }, 'probe_add', input());
+    assert.equal(ran.answer.result, 'not_allowed', level);
+    assert.deepEqual(asAgent.store.landed, [[line('agent:4f2a', 'not_allowed', null)]], level);
+  }
+
+  // A caller with no sign-in: nothing runs and nothing is recorded.
+  const asNobody = open();
+  assert.equal((await asNobody.door.run({ kind: 'nobody' }, 'probe_add', input())).answer.result, 'not_signed_in');
+  assert.deepEqual(asNobody.store.landed, []);
+
+  // The same request ID from a device and from the person is not the same
+  // call: who asked is part of what a request ID is kept with.
+  const said: string[] = [];
+  const kept = standIn();
+  const remembering: Store & { landed: Write[][] } = {
+    ...kept,
+    async rows<Row>(sql: string) {
+      const found = kept.landed.flat().find((write) => write.sql.startsWith('INSERT INTO operations_requests'));
+      return (sql.includes('operations_requests') && found !== undefined ? [{ fingerprint: found.values[1], answer: found.values[2] }] : []) as Row[];
+    },
+  };
+  const shared = openDoor({
+    store: remembering,
+    operations: [...operationList, probe],
+    work: workFor({
+      probe_add: async (call) => {
+        said.push(call.caller.kind);
+        return probeWork(call);
+      },
+    }),
+  });
+  const same = { request_id: 'request-0001' };
+  assert.equal((await shared.run(device, 'probe_add', same)).answer.result, 'added');
+  assert.equal((await shared.run(device, 'probe_add', same)).answer.result, 'added');
+  assert.equal((await shared.run(you, 'probe_add', same)).answer.result, 'request_id_reused');
+  assert.deepEqual(said, ['device']);
+});
+
+test('a device that is switched off is refused every operation, a marked one included, and a refused change leaves its line', async () => {
+  const store = standIn();
+  const at = new Date('2026-01-02T03:04:05.006Z');
+  const never: Record<string, Work> = {};
+  for (const operation of [...operationList, probe]) {
+    never[operation.name] = async () => {
+      throw new Error(`${operation.name} ran for a switched-off device.`);
+    };
+  }
+  const door = openDoor({ store, now: () => at, operations: [...operationList, probe], work: never });
+  const off: Caller = { ...device, on: false };
+  for (const operation of [...operationList, probe]) {
+    const ran = await door.run(off, operation.name, {});
+    assert.deepEqual(ran, { answer: { result: 'switched_off', description: "The caller's sign-in is switched off. This capture device is switched off." } }, operation.name);
+  }
+  const changes = [...operationList, probe].filter((operation) => operation.changes);
+  assert.deepEqual(
+    store.landed,
+    changes.map((operation) => [activityWrite({ at: at.toISOString(), who: 'device:9c41', operation: operation.name, on: null, result: 'switched_off' })]),
+  );
+});
+
+test("the door opens only when an operation that carries the device mark is at the person's level", () => {
+  for (const level of ['read', 'prepare', 'none'] as const) {
+    assert.throws(
+      () => openDoor({ store: standIn(), operations: [...operationList, { ...probe, level }], work: workFor({ probe_add: probeWork }) }),
+      /probe_add is marked for a capture device but is not at the person's level/,
+    );
+  }
 });
 
 test('a refusal says what was found and never repeats what was sent', async () => {
@@ -473,7 +618,7 @@ test('a switched-off agent is refused several calls in one landing: one line for
   const seen = [{ sql: 'UPDATE seen', values: [] }];
 
   const answer = await door.refuseSwitchedOff(off, ['agent_set', 'whoami', 'no_such_operation', 'sign_out', 'agent_set'], seen);
-  assert.deepEqual(answer, { result: 'switched_off', description: 'The caller\'s agent sign-in is switched off. The agent "sleeper" is switched off.' });
+  assert.deepEqual(answer, { result: 'switched_off', description: 'The caller\'s sign-in is switched off. The agent "sleeper" is switched off.' });
   // One landing, holding the three lines and the note that the agent was seen.
   assert.equal(store.landed.length, 1);
   const [lines, noted] = store.landed[0]!;

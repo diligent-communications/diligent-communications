@@ -1,8 +1,8 @@
 ---
 build_step: 1
 status: draft
-consumes: ["../store/CONTEXT.md", "../../contracts/CONTEXT.md#agent", "../../contracts/CONTEXT.md#caller", "../../contracts/CONTEXT.md#level", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#work"]
-produces: ["The caller of a request", "The person's sign-in and the agent sign-ins"]
+consumes: ["../store/CONTEXT.md", "../../contracts/CONTEXT.md#agent", "../../contracts/CONTEXT.md#caller", "../../contracts/CONTEXT.md#capture-device", "../../contracts/CONTEXT.md#doors", "../../contracts/CONTEXT.md#level", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#work"]
+produces: ["The caller of a request", "The person's sign-in and the agent sign-ins", "The capture devices and their sign-ins"]
 ---
 # access — Who is calling
 
@@ -10,7 +10,7 @@ One job: say who is calling, and at what level.
 
 ## What it owns
 
-Sign-ins to this install, and the list of agents.
+Sign-ins to this install, the list of agents, and the list of capture devices.
 
 ## What it never does
 
@@ -30,7 +30,7 @@ It never holds a Google sign-in.
 
 ### Process
 
-1. `identify` takes what a request presents, a session or an agent token, and returns the [caller](../../contracts/CONTEXT.md#caller). A request that presents a token is that agent or nobody. It never falls back to a session. What counts as presenting a token is in step 5 of the [host](../host/CONTEXT.md) contract.
+1. `identify` takes what a request presents, a session or a token, and returns the [caller](../../contracts/CONTEXT.md#caller). A request that presents a token is the agent or the capture device whose token it is, or nobody. It never falls back to a session. What counts as presenting a token is in step 5 of the [host](../host/CONTEXT.md) contract, and a capture device's token is in the [capture devices slice](#texts-and-calls-slice-2-capture-devices-in-review) below.
 2. The door runs the work of the operations below. Each answer is one of the named results.
 
 Operations, from the [operations table](../../map/target.md#operations). Secret inputs are marked (s).
@@ -40,7 +40,7 @@ Operations, from the [operations table](../../map/target.md#operations). Secret 
 | `password_set` | `password` (s), and `code` (s) or `current` (s) | — | `set`, `wrong_code`, `not_allowed`, `wrong_password`, `locked_out` |
 | `sign_in` | `password` (s) | — | `signed_in`, `wrong_password`, `locked_out` with `until` |
 | `sign_out` | none | You | `signed_out` |
-| `whoami` | none | Read | `you` with `level` and `signin`, the ID of this device's sign-in as activity lines name it (never the secret), `agent` with the agent's `id`, `name` and `level` |
+| `whoami` | none | Read | `you` with `level` and `signin`, the ID of this device's sign-in as activity lines name it (never the secret), `agent` with the agent's `id`, `name` and `level`. It answers the person and an agent, and nobody else as either: a capture device is refused it by the [door](../operations/CONTEXT.md), since it is not marked for a device, and its work refuses any caller that is neither |
 | `agent_create` | `request_id`, `name`, `level` | You | `created` with `agent` and, the first time only, `token`; `name_taken` |
 | `agent_list` | none | You | `listed` with `agents` |
 | `agent_set` | `request_id`, `agent`, and `level` or `on` or both | You | `changed` with `agent`, `unknown_agent` |
@@ -69,9 +69,9 @@ The lock stops new sign-ins only: a device that is already signed in keeps worki
 
 **Sessions.** The password is typed once per device. A session ends at `sign_out` on that device, at a password change or reset as above, or by itself after 90 days without use (a proposal). Using it starts the 90 days again.
 
-**Callers with no session.** `sign_in` and `password_set` are the only operations of this part a caller with no sign-in may call. Beside them there is one more, [connections](../connections/CONTEXT.md)' `account_connect_finish`, which is Google's return and works only with the one-time value its start made. For such a caller `password_set` sets a password only with an unused set-up code. With any other code, or with none, it is answered as the paragraphs above say, never `not_signed_in`. Both operations are the person's: an agent sign-in is answered `not_allowed`. Beside them, [host](../host/CONTEXT.md) serves the screen's own files to anyone. Every other operation answers `not_signed_in`.
+**Callers with no session.** A caller with no sign-in may call four operations and no other. Three are this part's: `sign_in`, `password_set`, and `capture_pair_finish`, which gives a capture device its token for a pairing code the person's own `capture_pair_start` made, as the capture devices slice below says. The fourth is [connections](../connections/CONTEXT.md)' `account_connect_finish`, which is Google's return and works only with the one-time value its start made. For such a caller `password_set` sets a password only with an unused set-up code. With any other code, or with none, it is answered as the paragraphs above say, never `not_signed_in`. To all four an agent sign-in is answered `not_allowed`. Beside them, [host](../host/CONTEXT.md) serves the screen's own files to anyone. Every other operation answers `not_signed_in`.
 
-**How each sign-in is kept.** The password is kept as a slow hash: scrypt from the runtime's built-in `node:crypto`, with N=32768, r=8, p=3, a 16-byte random salt and a 32-byte result. That is one of the settings OWASP lists for scrypt, and it needs about 32 MB of memory. The settings are stored with the hash, so the cost can change later. A password is 16 to 1,024 characters (16 is a proposal). A session and an agent token are each 32 random bytes from the runtime's own generator, kept as a SHA-256 fingerprint, which is enough for a value that long.
+**How each sign-in is kept.** A capture device's token and its pairing code are in step 8 of the capture devices slice below. The password is kept as a slow hash: scrypt from the runtime's built-in `node:crypto`, with N=32768, r=8, p=3, a 16-byte random salt and a 32-byte result. That is one of the settings OWASP lists for scrypt, and it needs about 32 MB of memory. The settings are stored with the hash, so the cost can change later. A password is 16 to 1,024 characters (16 is a proposal). A session and an agent token are each 32 random bytes from the runtime's own generator, kept as a SHA-256 fingerprint, which is enough for a value that long.
 
 ### Outputs
 
@@ -101,14 +101,87 @@ The lock stops new sign-ins only: a device that is already signed in keeps worki
 | `whoami` gives the person the ID of this device's sign-in, as activity lines name it: one for each sign-in, never the secret, a new one after signing in again | "whoami gives the person the ID of this device's sign-in" |
 | `sign_out` ends that device's session and no other | "sign_out ends the session on that device" |
 | A session ends by itself when unused | "a session ends by itself" |
-| A caller with no sign-in may call `sign_in`, `password_set` and `account_connect_finish` only | "a caller with no sign-in" |
+| A caller with no sign-in may call `sign_in`, `password_set`, `account_connect_finish` and `capture_pair_finish` only | "a caller with no sign-in" |
 | An agent's level stops at Prepare, and a Read agent is refused a change | "a Read agent", "no agent, at either level" |
 | A switched-off agent is refused on its very next call, on every operation and on the agent connection, and switching it off erases nothing | "a switched-off agent is refused everything" |
 | A lost token is replaced by making a new agent: no operation shows a token again | "an agent is listed" and [operations](../operations/CONTEXT.md)' repeat test |
 
+## Texts and calls slice 2: capture devices (in review)
+
+A capture device is anything that brings texts or calls in with a sign-in of its own: the phone app, or a feeder, a small program such as one for a call service the person already has. This slice pairs one, lists them, switches one off and removes one. No text or call is taken in yet, and no operation in the list is open to a device yet.
+
+### Inputs
+
+- Working: `src/capture.ts`, `src/access.ts`, `src/secrets.ts`, `src/limits.ts`, `src/operations.ts`
+- Reference: [store](../store/CONTEXT.md)
+- Reference: [Caller](../../contracts/CONTEXT.md#caller)
+- Reference: [Capture device](../../contracts/CONTEXT.md#capture-device)
+- Reference: [Doors](../../contracts/CONTEXT.md#doors)
+- Reference: [Operation](../../contracts/CONTEXT.md#operation)
+- Reference: [Work](../../contracts/CONTEXT.md#work)
+
+### Process
+
+Operations. Secret inputs are marked (s).
+
+| Operation | Input | Level | Named results |
+| --- | --- | --- | --- |
+| `capture_pair_start` | `request_id`, `name` (1 to 60 characters), `kind`: `phone` or `feeder` | You | `pair_this` with `device`, `expires_at` and, the first time only, `code`; `name_taken` |
+| `capture_pair_finish` | `code` (s) | — | `paired` with `device`, the device's ID, and `token`; `refused` |
+| `capture_list` | none | You | `listed` with `devices` |
+| `capture_set` | `request_id`, `device`, and any of `on`, `name`, `texts`, `calls`, `contacts_in` | You | `changed` with `device`, `unknown_device`, `name_taken` |
+| `capture_remove` | `request_id`, `device` | You | `removed`, `unknown_device` |
+
+The four at the level You are the person's on all three ways in, as any operation at that level is. `capture_pair_finish` needs no session, and takes no request ID.
+
+1. **Starting.** `capture_pair_start` makes a [capture device](../../contracts/CONTEXT.md#capture-device), switched on, and one pairing code for it. A phone is made with the doors `texts`, `calls` and `contacts_in` on, a feeder with `calls` only. A name is one device's, whatever its case. The code is good for ten minutes, the owner's number, and `expires_at` is when they end. The code is in the first answer only: the kept answer and a repeat leave it out.
+2. **Finishing.** `capture_pair_finish` gives the caller that presents a good code the device's token, in that answer and in no other. A code is good while it is one this install made, its ten minutes have not ended, and its device has not yet called with a token. Anything else answers `refused`, in one description, so an answer never says whether a code was once good. A wrong code is not locked, as a wrong set-up code is not: its length is its limit on guessing.
+3. **A lost answer.** The token is shown once, so an answer that never arrived cannot be asked for again. Instead, until the device's first call with its token, the same code inside its ten minutes may be finished again. That makes a new token and stops the earlier one: a device has one token. The device's first call with its token uses the code up. That call is the first request to an operation's address that presents the token the device then has, whatever the call answers, a refusal included. A request with a token an earlier finish stopped uses nothing up, and nor does one on the agent connection, where a device's token is no sign-in. A finish that was reading a good code while the device's first call landed makes no token: it answers `refused`.
+4. **The token.** It does not run out by itself. It ends when the person switches the device off, until it is switched on again, or removes it. `identify` knows it by its mark and returns a `device` [caller](../../contracts/CONTEXT.md#caller) with the device's ID, whether it is on, and its doors as they are then. What a device may call is the [door](../operations/CONTEXT.md)'s rule, step 3 of its contract: only an operation marked for a device, and in this slice none is.
+5. **Managing.** `capture_list` lists the devices, oldest first. `capture_set` switches one off or on, renames it, or switches its doors, and writes only the fields it was given, and only if the device is as it was read. With none of them it answers `invalid_input`. It takes no input for the fourth door, `people_out`, which is [reserved](../../contracts/CONTEXT.md#doors), and the device's row has no column for it. `capture_remove` removes the device and any pairing code of it. A device that is switched off is answered `switched_off` on its next call, on every operation. A removed device's token is no sign-in, so its next call is answered `not_signed_in`, and its name is free again.
+6. **Doors.** A device's doors travel with the caller. The work behind an operation that is open to a device reads them, and answers `door_off` for a call through one that is off. Which door an operation goes through is said by the slice that builds it.
+7. **What is recorded.** Each of the four at the level You leaves its line as any change does. A finish with a good code by a caller with no sign-in is recorded as that device, `device:<id>`, since the code proved it. The person's own finish, from a session, is the person's. A stranger's refused code leaves no line, so a stranger cannot fill the record.
+8. **How each is kept.** A pairing code and a device's token are each 32 random bytes from the runtime's own generator, kept as a SHA-256 fingerprint, each in one column and nowhere else: the code's in the started pairings, the token's on the device's row. Neither is in a kept answer, an activity line or a log line, and `capture_pair_finish` keeps no answer at all. A started pairing is removed when its device first calls or is removed. One that ran out is removed by the next `capture_pair_start`, so the started pairings hold the codes that can still be used and those that ran out since.
+
+### Outputs
+
+- The capture devices and their sign-ins
+
+### Check
+
+`npm test` passes, and each hard rule below has a test in `test/capture.test.ts` that fails when the rule is broken, unless another file is named. After each of its tests, every pairing code and token made so far is searched for in every cell of every table, every answer, the activity record and the install's log.
+
+| Hard rule | Test |
+| --- | --- |
+| The person pairs, lists, changes and removes a device from the screen and the command line with the same answers, a repeat is safe, and each change leaves one line | "the person pairs, lists, changes and removes" |
+| An agent at Read and at Prepare, and a caller with no sign-in, are refused the four that are the person's, and an agent is `not_allowed` on `capture_pair_finish` | "an agent at Read and at Prepare" |
+| A good code pairs its device once, the token is in that answer only, and no answer of the finish is kept | "a good code pairs its device once" |
+| The token does not run out by itself | the same test, and "with the clock moved" |
+| A wrong code is refused however often it is tried, never locks, and leaves no line | "a wrong code is refused" |
+| A code is good until its ten minutes end and not at the moment they do | "with the clock moved", and "a code that has run out is refused" for a stored time moved on a running install |
+| A code that ran out is removed by the next start | "a code that has run out is refused" |
+| Before the device's first call with its token a code makes a new token and stops the earlier one, and after that call it is used up; a stopped token's call, and a request on the agent connection, use nothing up | "a code used twice" |
+| A finish that overlaps the device's first call makes no token | "a second finish that overlaps" |
+| Each code pairs its own device, and one device changes nothing of another | "two devices" |
+| A removed device's token is refused on its next call, and so is its code | "a removed device's token" |
+| A switched-off device's token is refused on its next call, and works again when switched on | "a switched-off device's token" |
+| On the operation address a device's token is refused every operation in the list, with the person's cookie beside it too, and nothing is changed | "a device can call nothing in the operations list" |
+| On the agent connection a device's token is no sign-in | "on the agent connection a device's token is no sign-in" |
+| A device may call an operation marked for it, through the doors the person set, and a door that is off answers `door_off` | "a device may call the one operation that is marked for it", with a test-only operation that only that test's door serves |
+| `whoami` tells nobody but the person that it is the person | the same test |
+| No pairing code or token, and no fingerprint of either outside its own column, is in any table, kept answer, activity line or log line | the search after each test, and [store](../store/CONTEXT.md)'s `test/nothing-secret.test.ts` |
+| A device has exactly its seven fields, none for a secret, and the fourth door is never on | [contracts](../../contracts/CONTEXT.md)' `test/capture-device.test.ts` and `test/who.test.ts` |
+
+### Open
+
+- No limit is set on how many capture devices there may be, as none is set on agents. Only the person can make one. The daily counts of texts and calls a device may bring in belong to the slices that take them in.
+- A device whose pairing was never finished stays, listed with no last-seen time, until the person removes it. Its name is taken until then.
+- There is no screen for these operations yet: the Capture page under Settings comes with the Texts tab.
+- When a device was last seen is written again at most once a minute for a device that keeps calling, as an agent's is.
+
 ## Still to come in piece one (draft)
 
-Draft. `device_list` and `device_remove`, and the first-run walk around these operations, are not written. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan for them. The `device` [caller](../../contracts/CONTEXT.md#caller) has its shape, and `identify` returns none yet: a capture device's sign-in and its pairing are built by the capture devices slice. What that slice must change first, `whoami` here included, is listed under [Caller](../../contracts/CONTEXT.md#caller).
+Draft. `device_list` and `device_remove`, and the first-run walk around these operations, are not written. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan for them. They are about the person's own signed-in browsers and PCs, not about capture devices.
 
 ### Open
 

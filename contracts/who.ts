@@ -44,10 +44,14 @@ export function isWho(value: unknown): value is Who {
 
 // The four doors of a capture device, each a switch. Three are for what it
 // may bring in. `people_out` is reserved: it is off, and no operation reads
-// through it, because a device reads nothing.
+// through it, because a device reads nothing. Its type is the one value it
+// can have, so code that would switch it on does not compile.
 export const DOORS = ['texts', 'calls', 'contacts_in', 'people_out'] as const;
 export type Door = (typeof DOORS)[number];
-export type Doors = Record<Door, boolean>;
+// The doors a person can switch.
+export const OPEN_DOORS = ['texts', 'calls', 'contacts_in'] as const;
+export type OpenDoor = (typeof OPEN_DOORS)[number];
+export type Doors = Record<OpenDoor, boolean> & { people_out: false };
 
 export function isDoors(value: unknown): value is Doors {
   return isRecord(value) && hasFields(value, DOORS) && DOORS.every((door) => typeof value[door] === 'boolean') && value.people_out === false;

@@ -25,7 +25,7 @@ export function isAnswer(value: unknown): value is Answer {
 export const ANY_OPERATION_RESULTS = {
   not_signed_in: 'The caller has no sign-in that this install knows.',
   not_allowed: "The caller's sign-in does not reach the level this operation needs.",
-  switched_off: "The caller's agent sign-in is switched off.",
+  switched_off: "The caller's sign-in is switched off.",
   invalid_input: 'The input is not what this operation takes.',
   request_id_reused: 'This request ID was already used with a different input.',
   changed_since: 'Someone changed this first.',
@@ -43,8 +43,9 @@ export type InputField =
   | { kind: 'yes_no'; meaning: string; required: boolean }
   | { kind: 'count'; meaning: string; required: boolean; min: number; max: number };
 
-// The level an operation needs. `none` means it needs no session, and it is
-// the person's: an agent sign-in is answered `not_allowed`.
+// The level an operation needs. `none` means it needs no session: the call
+// itself proves what it must. It is never an agent's: an agent sign-in is
+// answered `not_allowed`.
 export type OperationLevel = Level | 'none';
 
 // One entry in the operations list. The screen's buttons, the commands and the
@@ -61,8 +62,9 @@ export type Operation = {
   // recorded for the call and no answer of it is kept.
   bookkeeping?: true;
   // True when a capture device may call it. A device may call an operation
-  // that says so and no other. It is said only of an operation at the level
-  // `you`, so it is open to a device or the person, and no agent reaches it.
+  // that says so and no other, whatever the other's level. It is said only of
+  // an operation at the level `you`, so it is open to a device or the person,
+  // and no agent reaches it.
   device?: true;
   // True when it takes a request ID and its answer is kept, so a repeat is safe.
   request_id: boolean;
@@ -242,7 +244,8 @@ export type Outcome = {
   on?: string;
   writes?: readonly Write[];
   // Who this call is recorded under, when it is not the caller as identified:
-  // `you` when the call itself proved the person, `diligent` when the install
+  // `you` when the call itself proved the person, `device:<id>` when it
+  // proved a capture device by its pairing code, `diligent` when the install
   // acted by itself.
   as?: Who;
   // A session to begin or end on the calling device. It travels beside the

@@ -33,21 +33,19 @@ None of these shapes is stored with a version number yet. Each heading names the
 - `agent`: an agent's `id`, `name`, `level`, and whether it is `on`.
 - `device`: a capture device, which is anything that brings texts or calls in with a sign-in of its own, such as the phone app. Its `id`, whether it is `on`, and its [doors](#doors). It has no level, and what it does is recorded as `device:<id>`.
 
-No caller is a device yet. A device's sign-in and the door's rules for it are built by the capture devices slice. Until then the [door](../modules/operations/CONTEXT.md) refuses a device on every operation, as its step 1 says.
+A caller is a device when its request presents a capture device's token. [access](../modules/access/CONTEXT.md) says how a device is paired and how its token is read, and the [door](../modules/operations/CONTEXT.md), in its step 3, what a device may call: only an [operation](#operation) that carries the device mark.
 
-Before a caller can be a device, that slice must change these, each of which is right only while a caller is nobody, the person or an agent:
-
-- How a sign-in is read. A request that carries an `Authorization` header is an agent or nobody: step 1 of the [access](../modules/access/CONTEXT.md) contract and step 5 of the [host](../modules/host/CONTEXT.md) contract, in `modules/access/src/access.ts` and `modules/host/src/worker.ts`.
-- Which operations a caller with no session may call. The access contract lists three, and pairing needs one more.
-- `whoami`, in `modules/access/src/access.ts`. It answers every caller that is not an agent as the person.
-- The wording of a link's `made_by` in a matter's history, in `modules/links/src/links.ts`. It reads every name that does not start with `agent:` as the person, which `device:<id>` does not.
-- The door's refusal itself, in `modules/operations/src/door.ts`.
+Code that reads a caller names the kind it means. A caller that is not an agent is not thereby the person: it may be a device, or nobody.
 
 On the agent connection a device's sign-in is no sign-in: step 4 of the [host](../modules/host/CONTEXT.md) contract refuses every request there that has no agent sign-in.
 
 ### Doors
 
-`who.ts`. The four switches of a capture device, each on or off: `texts`, `calls`, `contacts_in` and `people_out`. The first three are for what it may bring in: texts, calls, and contacts it suggests. `people_out` is reserved: it is off, a set of doors with it on is not one, and no operation reads through it, because in these pieces a device reads nothing. Nothing reads a door yet: each of the first three is checked by the slice that builds the operation behind it.
+`who.ts`. The four switches of a capture device, each on or off: `texts`, `calls`, `contacts_in` and `people_out`. The first three are for what it may bring in: texts, calls, and contacts it suggests. `OPEN_DOORS` lists them, and the person switches each with [access](../modules/access/CONTEXT.md)'s `capture_set`. `people_out` is reserved: it is off, a set of doors with it on is not one, and no operation reads through it, because in these pieces a device reads nothing. Its type is the one value `false`, so code that would switch it on does not compile. A device's doors travel with its [caller](#caller). The work behind an operation that is open to a device reads them, and answers `door_off` for a call through one that is off: each of the first three is checked by the slice that builds the operation behind it, and no operation is behind one yet.
+
+### Capture device
+
+`capture-device.ts`. A capture device as [access](../modules/access/CONTEXT.md) lists it: `id`; `name`, 1 to 60 characters on one line; `kind`, `phone` for the phone app or `feeder` for a small program such as one for a call service; `on` (true or false); its [doors](#doors); `made_at`; and `last_seen_at`, which is empty until the device's first call with its token. It has no field for the token or for the pairing code. `doorsWhenMade` gives the doors a device is made with: a phone with `texts`, `calls` and `contacts_in` on, a feeder with `calls` only. The name's upper limit was chosen while building and is a proposal, one constant in `capture-device.ts`.
 
 ### Agent
 
@@ -198,10 +196,10 @@ Each is empty until there has been one. Check-ins, and where a line's freshness 
 `operation.ts`. One entry in the operations list:
 
 - `name`, in lowercase and underscores, the `part` that owns it, and its `meaning`.
-- `level`: `read`, `prepare`, `you`, or `none`. `none` means it needs no session, and it is the person's: an agent sign-in is answered `not_allowed`.
+- `level`: `read`, `prepare`, `you`, or `none`. `none` means it needs no session: its part's contract says what the call itself must prove. It is never an agent's: an agent sign-in is answered `not_allowed`.
 - `changes`: true when the caller asks it to change something. A read is false.
 - `bookkeeping`: true for a read that may make the install write bookkeeping of its own when it is called. It is said of a read only. The caller still asks for no change: no line is recorded for the call and no answer of it is kept. Which bookkeeping, and why, is in the contract of the part that owns the operation.
-- `device`: true when a capture [device](#caller) may call it. A device may call an operation that says so and no other. It is said only of an operation at the level `you`, so such an operation is open to a device or the person, and an agent, whose level never reaches `you`, is answered `not_allowed`. The door's check of the mark is built by the capture devices slice.
+- `device`: true when a capture [device](#caller) may call it. A device may call an operation that says so and no other, whatever the other's level, one at `none` included. It is said only of an operation at the level `you`, so such an operation is open to a device or the person, and an agent, whose level never reaches `you`, is answered `not_allowed`. The [door](../modules/operations/CONTEXT.md) checks the mark, in its step 3. No operation in the list carries it yet.
 - `request_id`: true when it takes a request ID and its answer is kept. Only an operation that changes something may.
 - `input`: each input's kind (`text`, `choice`, `yes_no` or `count`), its limits, whether it is required, and whether it is `secret`. A secret is a sign-in the person types. A text may be declared many-lined (`lines: 'many'`).
 - `results`: its own named results, each with its meaning.
@@ -212,6 +210,6 @@ Each is empty until there has been one. Check-ins, and where a line's freshness 
 
 ### Work
 
-`operation.ts`. The door gives a work the `caller`, the checked `input`, the time as `now`, and `run`, a name for this one run of the operation: the door gives the same name when it runs the work again after a clash, and to no other call. A work called with no `run` is a run of its own. What a part's work hands the door for one call: the `answer`; `on`, what was changed; `writes`, the database changes that must land together; `as`, who the call is recorded under when the call itself proved the person or the install acted by itself; and `session`, a session to begin or end on the calling device, which travels beside the answer and is never in it.
+`operation.ts`. The door gives a work the `caller`, the checked `input`, the time as `now`, and `run`, a name for this one run of the operation: the door gives the same name when it runs the work again after a clash, and to no other call. A work called with no `run` is a run of its own. What a part's work hands the door for one call: the `answer`; `on`, what was changed; `writes`, the database changes that must land together; `as`, who the call is recorded under when the call itself proved the person, proved a capture device by its pairing code, or the install acted by itself; and `session`, a session to begin or end on the calling device, which travels beside the answer and is never in it.
 
 A write is one SQL statement and its values. Only [store](../modules/store/CONTEXT.md) runs one.

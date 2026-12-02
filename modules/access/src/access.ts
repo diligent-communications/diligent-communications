@@ -3,6 +3,7 @@ import type { Outcome, Work, Write } from '../../../contracts/operation.ts';
 import type { AgentLevel, Caller } from '../../../contracts/who.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
+import { captureSteps, captureWork, deviceOfToken } from './capture.ts';
 import {
   AGENT_SEEN_EVERY_SECONDS,
   LOCK_MINUTES,
@@ -14,7 +15,7 @@ import {
 import { SESSION_PREFIX, TOKEN_PREFIX, fingerprint, hashPassword, newId, newSignIn, passwordMatches, sameSecret } from './secrets.ts';
 
 // Every sign-in is kept only as a hash or a fingerprint. No table here has a
-// column for a password, a set-up code, a session or a token.
+// column for a password, a set-up code, a session, a token or a pairing code.
 export const accessTables: Tables = {
   part: 'access',
   steps: [
@@ -23,6 +24,7 @@ export const accessTables: Tables = {
     'CREATE TABLE access_tries (kind TEXT PRIMARY KEY, wrong INTEGER NOT NULL, locked_until TEXT) STRICT',
     'CREATE TABLE access_sessions (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL UNIQUE, made_at TEXT NOT NULL, used_at TEXT NOT NULL) STRICT',
     'CREATE TABLE access_agents (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, level TEXT NOT NULL, is_on INTEGER NOT NULL, fingerprint TEXT NOT NULL UNIQUE, made_at TEXT NOT NULL, last_used_at TEXT) STRICT',
+    ...captureSteps,
   ],
 };
 
@@ -237,6 +239,12 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
     },
 
     async whoami({ caller }) {
+      // A capture device is never answered here: the door refuses it first,
+      // because `whoami` is not marked for a device. Nor is a caller with no
+      // sign-in. Neither is ever told it is the person.
+      if (caller.kind !== 'agent' && caller.kind !== 'you') {
+        throw new Error('whoami reached access without the person or an agent.');
+      }
       if (caller.kind === 'agent') {
         return {
           answer: {
@@ -249,7 +257,7 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
       // The ID of this device's sign-in, as its activity lines name it: never
       // the secret, which only the cookie holds. The screen keeps the mail it
       // holds on this device under it, so another sign-in never reads it.
-      return { answer: { result: 'you', description: 'The caller is the person, at the level you.', level: 'you', signin: caller.kind === 'you' ? caller.session : null } };
+      return { answer: { result: 'you', description: 'The caller is the person, at the level you.', level: 'you', signin: caller.session } };
     },
 
     async agent_create({ input, now }) {
@@ -316,6 +324,8 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
         ],
       };
     },
+
+    ...captureWork(store),
   };
 
   return {
@@ -323,8 +333,12 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
     async identify(credentials, now = new Date()) {
       const { token, session } = credentials;
       if (token !== null) {
-        // A request that presents a token is that agent or nobody. It never
-        // falls back to a session.
+        // A request that presents a token is the agent or the capture device
+        // whose token it is, or nobody. It never falls back to a session.
+        const device = await deviceOfToken(store, token, now);
+        if (device !== null) {
+          return device;
+        }
         if (!token.startsWith(TOKEN_PREFIX)) {
           return { caller: NOBODY, seen: [] };
         }
