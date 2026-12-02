@@ -747,15 +747,23 @@ function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): Ma
     } };
   }
   if (request.call === 'sent_find') {
-    // None found reads as no list at all, or an empty one. A list that is
+    // Gmail's list page shows a successful response as
+    // `{ "messages": [ { object (Message) } ], "nextPageToken": string, "resultSizeEstimate": integer }`,
+    // and `messages` as "List of messages." A whole empty result is that list
+    // with `messages` an array, `[]` included, and no `nextPageToken`. An
+    // object with no `messages` array, an empty object, and an object with an
+    // `error` member are not that list. A `nextPageToken`, an empty string
+    // included, is a continuation, so the result is not whole. A list that is
     // `null` or anything but a list, a token that is not text, and an entry
-    // without valid string `id` and `threadId` fields are neither a mail found
-    // nor none: the answer does not read.
-    const raw = fields.messages === undefined ? [] : fields.messages;
+    // without valid string `id` and `threadId` fields do not read either.
+    if ('error' in fields) return null;
     const token = fields.nextPageToken;
-    if (!Array.isArray(raw) || (token !== undefined && typeof token !== 'string')) return null;
+    const continued = token !== undefined;
+    if (continued && typeof token !== 'string') return null;
+    const raw = continued && fields.messages === undefined ? [] : fields.messages;
+    if (!Array.isArray(raw)) return null;
     const messages = raw.map(sentEntryOf);
-    return messages.every((message) => message !== null) ? { kind: 'sent_found', messages, more: token !== undefined } : null;
+    return messages.every((message) => message !== null) ? { kind: 'sent_found', messages, more: continued } : null;
   }
   if (request.call === 'reply_parent') {
     if (fields.id !== request.id || typeof fields.threadId !== 'string' || !MESSAGE_ID.test(fields.threadId) || !isFields(fields.payload)) return null;

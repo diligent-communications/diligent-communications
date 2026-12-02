@@ -184,10 +184,14 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
   }
 
   // Closes an open claim, and only an open one, on evidence that it did not
-  // send. A row that is no longer open keeps what it says.
+  // send. A row that is no longer open keeps what it says. A refusal does not
+  // close a claim whose withdrawal has started: that claim stays open for the
+  // withdrawal, or a later check, to settle. `sent` is a different statement
+  // and still stands over an open claim.
   async function closeUnsent(row: Row, to: 'not_sent' | 'withdrawn', reason: Reason | null, wait?: number | null): Promise<Outcome> {
+    const open = to === 'not_sent' ? "state = 'open' AND withdrawing_at IS NULL" : "state = 'open'";
     const shut = await store.landOne<{ draft: string }>({
-      sql: "UPDATE effects_send_claims SET state = ?, reason = ?, closed_at = ? WHERE account = ? AND draft = ? AND state = 'open' RETURNING draft",
+      sql: `UPDATE effects_send_claims SET state = ?, reason = ?, closed_at = ? WHERE account = ? AND draft = ? AND ${open} RETURNING draft`,
       values: [to, reason, new Date().toISOString(), row.account, row.draft],
     });
     return shut.length === 1 ? fromRow({ ...row, state: to, reason }, wait) : asItStands(row.account, row.draft);
@@ -357,7 +361,16 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
       const box = opened.mailbox;
       if (!await box.isStillConnected()) return says('not_reachable');
 
-      // The owner's own act: Gmail is asked to delete that one unsent draft.
+      // The delete goes out only while the claim is still open. One statement
+      // marks the withdrawal as started, in the way the hold becomes the
+      // claim. Nothing is awaited between that statement landing and the
+      // delete. If it changes no row, the claim closed first: answer from the
+      // row and delete nothing.
+      const started = await store.landOne<{ draft: string }>({
+        sql: "UPDATE effects_send_claims SET withdrawing_at = ? WHERE account = ? AND draft = ? AND state = 'open' RETURNING draft",
+        values: [new Date().toISOString(), accountId, draftId],
+      });
+      if (started.length !== 1) return asItStands(accountId, draftId);
       const reply = await box.ask({ call: 'draft_delete', id: draftId });
       if (reply.kind !== 'draft_deleted' && reply.kind !== 'gone') return gmailFailure(reply);
       if (reply.kind === 'draft_deleted') {

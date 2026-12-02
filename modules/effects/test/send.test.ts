@@ -1261,10 +1261,14 @@ test('a refusal with a mail in Sent is sent, and a refusal whose search of Sent 
 test('a search of Sent is evidence only when it is whole: a page with more to come, or a result that does not read, closes nothing on any path', async (t) => {
   const page = (messages?: unknown, token?: unknown): GmailBehaviour => ({ status: 200, body: { ...(messages === undefined ? {} : { messages }), ...(token === undefined ? {} : { nextPageToken: token }) } });
   const here = [{ id: 'm-on-this-page', threadId: 't-on-this-page' }];
-  const partial: [string, GmailBehaviour][] = [['more to come and no list', page(undefined, 'next-page')], ['more to come and one here', page(here, 'next-page')], ['more to come and an empty list', page([], 'next-page')]];
+  const partial: [string, GmailBehaviour][] = [['more to come and no list', page(undefined, 'next-page')], ['more to come and one here', page(here, 'next-page')], ['more to come and an empty list', page([], 'next-page')], ['an empty-string continuation', page([], '')]];
   const unread: [string, GmailBehaviour][] = [
     ['a list that is null', page(null)],
     ['a list that is not a list', page({})],
+    ['an object with an error member', { status: 200, body: { error: { code: 200, message: 'SENDPROVIDERMARK' }, messages: [] } }],
+    ['an empty object', page()],
+    ['an array', { status: 200, body: [] }],
+    ['a string', { status: 200, body: 'none' }],
     ['a token that is not text', page([], 7)],
     ['an entry with a malformed id', page([{ id: 'not an id', threadId: 't-on-this-page' }])],
     ['an entry with a missing threadId', page([{ id: 'm-on-this-page' }])],
@@ -1313,9 +1317,9 @@ test('a search of Sent is evidence only when it is whole: a page with more to co
   }
   assert.equal(sends(from), drafts, 'one send request for each draft');
 
-  // A whole result is evidence. None found reads as no list at all or as an
-  // empty list: Gmail's page does not say which it gives.
-  for (const none of [page(), page([])]) {
+  // A whole result is evidence. None found is the list page's response with
+  // `messages` an empty array and no token. An empty object is not that response.
+  for (const none of [page([])]) {
     const one = await drafted();
     it.gmailBehaves((request) => (isSearch(request) ? none : isSend(request) ? refusal(400) : 'answer'));
     assert.equal((await it.run(you, 'mail_send', one.send)).result, 'not_sent');
@@ -1541,6 +1545,89 @@ test('a withdrawal is for an open claim only, deletes the draft for good, and cl
   assert.deepEqual((await rows(unanswered)).map((one) => [one.state, one.deleted_at]), [['open', null]]);
 });
 
+test('a withdrawal deletes only while the claim is still open: a refusal that closes first is not deleted, and a withdrawal that starts first is not reported as merely not sent', async (t) => {
+  // The reviewer's case. The withdrawal has read the claim as open and is held
+  // in the mailbox renewal. The send's refusal then closes on a whole empty
+  // Sent search. Let go, the withdrawal deletes nothing and the refused draft remains.
+  const refused = await drafted({}, slow);
+  let from = slow.gmail.calls.length;
+  const heldSend = holdAtGmail(t, isSend, slow, refusal(400));
+  const sending = slow.run(you, 'mail_send', refused.send);
+  await reached(heldSend.arrived, sending, 'the send');
+  let releaseRenewal = (): void => undefined;
+  const renewalReleased = new Promise<void>((resolve) => { releaseRenewal = resolve; });
+  let renewalArrived = (): void => undefined;
+  const renewalHit = new Promise<void>((resolve) => { renewalArrived = resolve; });
+  slow.tokenBehaves(async () => {
+    renewalArrived();
+    await renewalReleased;
+    return 'answer' as const;
+  });
+  t.after(() => { releaseRenewal(); slow.tokenBehaves(() => 'answer'); });
+  const withdrawing = slow.run(you, 'send_withdraw', refused.where);
+  await reached(renewalHit, withdrawing, 'the withdrawal');
+  heldSend.release();
+  const closed = await sending;
+  assert.deepEqual([closed.result, closed.reason], ['not_sent', 'refused']);
+  const deletes = () => slow.gmail.calls.filter((request) => request.method === 'DELETE').length;
+  const before = deletes();
+  releaseRenewal();
+  const answer = await withdrawing;
+  assert.deepEqual([answer.result, answer.reason], ['not_sent', 'refused']);
+  assert.equal(deletes(), before, 'no delete request is sent');
+  assert.equal(refused.box.drafts.size, 1, 'the refused draft remains');
+  assert.deepEqual(await states(refused), ['not_sent']);
+  assert.equal(sends(from, slow), 1);
+
+  // The withdrawal's mark lands first, while its delete is held. The refusal
+  // then arrives. It does not close the claim as not sent. When the delete is
+  // let go, the draft is gone and the row and the withdrawal's answer say withdrawn.
+  const one = await drafted({}, slow);
+  from = slow.gmail.calls.length;
+  let releaseSend = (): void => undefined;
+  let releaseDelete = (): void => undefined;
+  const sendReleased = new Promise<void>((resolve) => { releaseSend = resolve; });
+  const deleteReleased = new Promise<void>((resolve) => { releaseDelete = resolve; });
+  let sendArrived = (): void => undefined;
+  let deleteArrived = (): void => undefined;
+  const sendHit = new Promise<void>((resolve) => { sendArrived = resolve; });
+  const deleteHit = new Promise<void>((resolve) => { deleteArrived = resolve; });
+  let sendHeld = false;
+  let deleteHeld = false;
+  slow.gmailBehaves(async (request): Promise<GmailBehaviour> => {
+    if (!sendHeld && isSend(request)) {
+      sendHeld = true;
+      sendArrived();
+      await sendReleased;
+      return refusal(400);
+    }
+    if (!deleteHeld && request.method === 'DELETE') {
+      deleteHeld = true;
+      deleteArrived();
+      await deleteReleased;
+      return 'answer';
+    }
+    return 'answer';
+  });
+  t.after(() => { releaseSend(); releaseDelete(); slow.gmailBehaves(() => 'answer'); });
+  const late = slow.run(you, 'mail_send', one.send);
+  await reached(sendHit, late, 'the send');
+  const withdrawal = slow.run(you, 'send_withdraw', one.where);
+  await reached(deleteHit, withdrawal, 'the withdrawal');
+  assert.equal(one.box.drafts.size, 1, 'the delete is held, so the draft is still there');
+  releaseSend();
+  const refusalAnswer = await late;
+  assert.equal(refusalAnswer.result, 'outcome_unknown');
+  assert.deepEqual(await states(one), ['open']);
+  assert.equal(one.box.drafts.size, 1);
+  releaseDelete();
+  const withdrawn = await withdrawal;
+  assert.equal(withdrawn.result, 'withdrawn');
+  assert.equal(one.box.drafts.size, 0, 'the withdrawal deleted the draft');
+  assert.deepEqual(await states(one), ['withdrawn']);
+  assert.equal(sends(from, slow), 1);
+});
+
 test("Gmail's own word that it took the mail stands over anything written meanwhile", async (t) => {
   const one = await drafted();
   const from = it.gmail.calls.length;
@@ -1597,11 +1684,11 @@ test('an agent, a caller with no sign-in and a mailbox signed in only to read ne
 test('the table has nowhere to put a word of a mail, and every send path leaves rows, kept answers and activity lines of IDs and result names only', async (t) => {
   // The table refuses anything that is not an ID, a state, a fixed kind or reason, or a time.
   const now = new Date().toISOString();
-  const columns = ['account', 'draft', 'state', 'kind', 'holder', 'held_at', 'request_id', 'version', 'message_id', 'reason', 'claimed_at', 'deleted_at', 'closed_at', 'sent_message', 'sent_thread'];
+  const columns = ['account', 'draft', 'state', 'kind', 'holder', 'held_at', 'request_id', 'version', 'message_id', 'reason', 'claimed_at', 'deleted_at', 'closed_at', 'sent_message', 'sent_thread', 'withdrawing_at'];
   const insert = (row: Record<string, unknown>) => it.database.prepare(`INSERT INTO effects_send_claims (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`).bind(...columns.map((column) => row[column] ?? null)).run();
   const own = '<0f8fad5b-d9cb-469f-a165-70867728950e@diligent.invalid>';
-  const hold = { account: '0123456789abcdef', draft: 'r-hold', state: 'held', kind: 'send', holder: '0123456789abcdef0123456789abcdef', held_at: now };
-  const claim = { account: '0123456789abcdef', draft: 'r-claim', state: 'sent', request_id: 'request-0001', version: 'v-1', message_id: own, claimed_at: now, closed_at: now, sent_message: 'm-1', sent_thread: 't-1' };
+  const hold = { account: '0123456789abcdef', draft: 'r-hold', state: 'held', kind: 'send', holder: '0123456789abcdef0123456789abcdef', held_at: now, withdrawing_at: null };
+  const claim = { account: '0123456789abcdef', draft: 'r-claim', state: 'sent', request_id: 'request-0001', version: 'v-1', message_id: own, claimed_at: now, closed_at: now, sent_message: 'm-1', sent_thread: 't-1', withdrawing_at: null };
   const words = 'Dear SENDROWMARK, about the porch';
   for (const [good, name] of [[hold, 'a hold'], [claim, 'a claim']] as const) {
     for (const column of Object.keys(good)) {
@@ -1844,7 +1931,7 @@ test('an install made before this slice gains the table when its database is nex
   assert.equal(saved.result, 'saved');
   const tables = async () => (await older.database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'effects_%'").all<{ name: string }>()).results.map((row) => row.name);
   assert.deepEqual(await tables(), []);
-  // The next request opens the database, which applies the one new step.
+  // The next request opens the database, which applies the effects steps.
   await openStore(older.database as unknown as D1Database, PART_TABLES);
   assert.deepEqual(await tables(), ['effects_send_claims']);
   const sent = await older.run(you, 'mail_send', { account, draft: saved.draft, version: saved.version });
