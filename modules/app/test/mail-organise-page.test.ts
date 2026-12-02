@@ -2,10 +2,8 @@
 // HTML, against a test install with the pretend Google and the pretend Gmail
 // inside it, with a stand-in for the
 // browser's IndexedDB. Each test has an install of its own, since a change
-// changes the pretend mailbox. Also the three items carried from the Mail
-// tab's screen: the status line written by the newest draw only, the open
-// conversation read again when what changed could not be asked, and a
-// mailbox signed in again as another address let go of by a tab already open.
+// changes the pretend mailbox. Includes same-view refresh races, navigation,
+// focus recovery, and the phone header and selection gestures.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
@@ -390,18 +388,170 @@ test('a mailbox signed in only to read says so where its changes would be, with 
   });
 });
 
-test('on a phone each row has its pick box, and the bar of changes stays above the status bar while any is picked', async () => {
+test('on a phone each row has its pick box and selection actions take over the header', async () => {
   const it = await setUp();
   await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: false }, async ({ page }) => {
     await ready(page);
     assert.ok(page.document.querySelectorAll('.mail-row .mail-pick .mail-initial').length >= 3, 'each row has a round initial for its pick box');
+    assert.ok(q(page, '[data-mail-actions]').hidden, 'Pick all starts hidden');
+    assert.ok(q(page, '[data-mail-header-search]').querySelector('[data-mail-search]'));
+    const places = q(page, '[data-mail-places-toggle]');
+    assert.equal(places.getAttribute('aria-expanded'), 'false');
+    await places.fire('click');
+    assert.equal(places.getAttribute('aria-expanded'), 'true');
+    assert.ok(q(page, '[data-mail-place="drafts"]'));
+    await places.fire('click');
     const [first] = picks(page) as [string];
     await pick(page, first);
     assert.equal(q(page, '[data-mail-actions]').getAttribute('data-picked'), 'yes');
+    assert.ok(q(page, '[data-mail-header-actions]').querySelector('[data-mail-actions]'));
+    await q(page, '[aria-label="Stop selecting"]').fire('click');
+    assert.ok(q(page, '[data-mail-actions]').hidden);
   });
 });
 
-// ----- The three items carried from the Mail tab's screen.
+test('a phone long press selects, a selection tap toggles, and moving the touch cancels the press', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: false }, async ({ page }) => {
+    await ready(page);
+    const list = q(page, '[data-mail-rows]');
+    const [first, second] = list.querySelectorAll('.mail-row-link') as [PageNode, PageNode];
+    const touch = (target: PageNode) => ({ target, pointerType: 'touch', pointerId: 1, clientX: 50, clientY: 50 });
+    const click = async (target: PageNode) => {
+      let blocked = false;
+      const event = { type: 'click', target, detail: 1, preventDefault: () => { blocked = true; }, stopImmediatePropagation: () => {} };
+      for (const listener of [...page.document.listeners.get('click') ?? [], ...list.listeners.get('click') ?? []]) {
+        await listener(event);
+        if (blocked) break;
+      }
+      if (!blocked) page.go(target.getAttribute('href')!);
+      return blocked;
+    };
+    await list.fire('pointerdown', touch(first));
+    await list.fire('pointermove', { ...touch(first), clientY: 90 });
+    // A press that turned into a scroll must still have done nothing after
+    // the hold duration, even if the finger has not been lifted yet.
+    await new Promise((resolve) => setTimeout(resolve, 550));
+    assert.ok(q(page, '[data-mail-actions]').hidden);
+    await list.fire('pointercancel', touch(first));
+
+    await list.fire('pointerdown', touch(first));
+    await page.until(() => q(page, '[data-mail-actions]').textContent.includes('1 picked'), 'long press selects one');
+    await list.fire('pointerup', touch(first));
+    assert.equal(await click(first), true, 'the long press does not also tap');
+    assert.ok(q(page, '[data-mail-actions]').textContent.includes('1 picked'));
+    await list.fire('pointerdown', touch(second));
+    await list.fire('pointerup', touch(second));
+    assert.equal(await click(second), true);
+    assert.ok(q(page, '[data-mail-actions]').textContent.includes('2 picked'));
+    assert.equal(await click(first), true);
+    assert.equal(await click(second), true);
+    assert.ok(q(page, '[data-mail-actions]').hidden);
+    assert.equal(await click(second), false, 'a tap opens after the last pick clears');
+    await page.until(() => !q(page, '[data-mail-reading]').hidden, 'the conversation opens');
+  });
+});
+
+test('the newest draw alone writes the rows, order and status for the same search', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { search: 'porch' }), { wide: true }, async ({ page }) => {
+    await page.until(() => status(page).startsWith('Up to date'), 'initial search');
+    await page.idle();
+    const search = (input: Record<string, unknown>) => input.search === 'porch';
+    const answerFor = (thread: string, title: string, notRead: string[]) => ({
+      result: 'listed', order: [thread], next: null, not_read: notRead,
+      rows: [{ thread, history_id: '22', from: ['Test Sender'], subject: title, labels: ['INBOX'], snippet: '', count: 1, at: null, unread: false }],
+    });
+    const previous = page.hold('mail_list', undefined, search);
+    page.rewrite('mail_list', () => answerFor('older', 'Older answer', ['missed']), { when: search, unsent: true });
+    await page.windowEvent('focus', {});
+    try {
+      await previous.reached;
+      page.rewrite('mail_list', () => answerFor('newer', 'Newer answer', []), { when: search, unsent: true });
+      await page.windowEvent('focus', {});
+      await page.until(() => picks(page)[0] === 'newer' && status(page).startsWith('Up to date'), 'the newer refresh commits');
+      const footer = status(page);
+      previous.release();
+      await page.idle();
+      assert.deepEqual(picks(page), ['newer']);
+      assert.equal(q(page, '.mail-subject-words').textContent, 'Newer answer');
+      assert.equal(status(page), footer);
+    } finally {
+      previous.release();
+    }
+  });
+});
+
+test('switching places immediately clears an old action bar and the conversation it could have targeted', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }, 'pt-work-timber'), { wide: true }, async ({ page }) => {
+    await ready(page);
+    const first = picks(page).find((thread) => thread !== 'pt-work-timber')!;
+    await pick(page, first);
+    const oldArchive = q(page, '[data-mail-actions] [data-mail-change="archive"]');
+    const pending = page.hold('mail_list', undefined, (input) => input.search === 'porch');
+    page.go(hashOf(it.account, { search: 'porch' }));
+    try {
+      assert.ok(q(page, '[data-mail-actions]').hidden);
+      assert.ok(q(page, '[data-mail-reading]').hidden);
+      await oldArchive.fire('click');
+      await pending.reached;
+      assert.deepEqual(changes(page), []);
+    } finally {
+      pending.release();
+    }
+  });
+});
+
+test('arrow movement updates the cursor and the archive key changes the focused row', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }, 'pt-work-timber'), { wide: true }, async ({ page }) => {
+    await ready(page);
+    const list = q(page, '[data-mail-rows]');
+    const links = list.querySelectorAll('.mail-row-link');
+    const index = links.findIndex((link, i) => i > 0 && link.getAttribute('data-mail-row-thread') !== 'pt-work-timber');
+    links[index - 1]!.focus();
+    await list.fire('keydown', { key: 'ArrowDown', target: links[index - 1] });
+    const focused = links[index]!;
+    assert.equal(page.document.activeElement, focused);
+    const thread = focused.getAttribute('data-mail-row-thread')!;
+    assert.ok(q(page, `[data-mail-row="${thread}"]`).querySelector('[data-mail-cursor="here"]'));
+    await page.document.fire('keydown', { key: 'e', target: focused });
+    await page.until(() => !picks(page).includes(thread), 'archived focused conversation');
+    await page.idle();
+    assert.deepEqual(changes(page).map((change) => change.threads), [thread]);
+  });
+});
+
+test('after archiving with focus on a row or the selection bar, focus moves to a remaining row or the heading', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page }) => {
+    await ready(page);
+    const original = picks(page);
+    const first = original[0]!;
+    const link = (thread: string) => q(page, `[data-mail-row="${thread}"] .mail-row-link`);
+    const archivePicked = async () => {
+      const button = q(page, '[data-mail-actions] [data-mail-change="archive"]');
+      button.focus();
+      await button.fire('click');
+    };
+    link(first).focus();
+    await page.document.fire('keydown', { key: 'e', target: link(first) });
+    await page.until(() => !picks(page).includes(first), 'first row gone');
+    await page.idle();
+    assert.equal(page.document.activeElement, link(original[1]!));
+    await pick(page, original.at(-1)!);
+    await archivePicked();
+    await page.until(() => !picks(page).includes(original.at(-1)!), 'last row gone');
+    await page.idle();
+    assert.equal(page.document.activeElement, link(original.at(-2)!));
+    await q(page, '[data-mail-pick-all]').fire('change');
+    await archivePicked();
+    await page.until(() => picks(page).length === 0, 'all rows gone');
+    await page.idle();
+    assert.equal(page.document.activeElement, q(page, '[data-mail-place-title]'));
+  });
+});
 
 test('a held list from a previous place cannot replace the current rows or footer', async () => {
   const it = await setUp();

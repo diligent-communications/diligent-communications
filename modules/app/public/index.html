@@ -88,25 +88,34 @@
       <!-- Mail: a mailbox's tabs, folders and labels beside its conversations, read live from Gmail and kept on this device for a day at most. A conversation opens beside the list on a wide screen, and in its place otherwise. -->
       <section data-view="mail" class="mail" aria-labelledby="mail-title" hidden>
         <header class="view-head mail-head">
-          <h1 id="mail-title">Mail</h1>
+          <button type="button" class="button mail-places-toggle" data-mail-places-toggle aria-label="Tabs, folders and labels" aria-expanded="false" aria-controls="mail-places">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </button>
+          <div class="mail-heading"><h1 id="mail-title">Mail</h1><h2 class="mail-heading-place" data-mail-heading-place tabindex="-1"></h2></div>
+          <div class="mail-header-search" data-mail-header-search></div>
           <label class="mail-box" data-mail-box-row hidden><span class="filter-label">Mailbox</span> <select data-mail-box></select></label>
+          <div class="mail-header-actions" data-mail-header-actions></div>
         </header>
         <p class="state-line" data-mail-state role="status" hidden></p>
         <div class="mail-layout" data-mail-layout hidden>
           <nav class="mail-places" aria-label="Tabs, folders and labels">
-            <details class="mail-places-box" data-mail-places-box open>
+            <details id="mail-places" class="mail-places-box" data-mail-places-box open>
               <summary class="mail-places-summary">Tabs, folders and labels</summary>
               <ul class="mail-place-list" data-mail-places></ul>
             </details>
           </nav>
           <div class="mail-list" data-mail-list>
-            <form class="mail-search" role="search" data-mail-search data-operation="mail_list">
-              <input type="hidden" name="account" data-mail-account required>
-              <label class="filter"><span class="filter-label">Search mail, in Gmail's own words</span> <input type="search" name="search" data-mail-words maxlength="500" autocomplete="off" spellcheck="false"></label>
-              <button type="submit" class="button">Search</button>
-            </form>
-            <h2 class="mail-place-title" data-mail-place-title></h2>
-            <div class="mail-actions mail-list-actions" data-mail-actions role="toolbar" aria-label="Organise the conversations picked" hidden></div>
+            <div data-mail-list-search>
+              <form class="mail-search" role="search" data-mail-search data-operation="mail_list">
+                <input type="hidden" name="account" data-mail-account required>
+                <label class="filter"><span class="filter-label">Search mail, in Gmail's own words</span> <input type="search" aria-label="Search mail, in Gmail's own words" name="search" data-mail-words maxlength="500" autocomplete="off" spellcheck="false"></label>
+                <button type="submit" class="button" aria-label="Search"><span class="mail-search-text">Search</span>
+                  <svg class="icon mail-search-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10 10 4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                </button>
+              </form>
+            </div>
+            <h2 class="mail-place-title" data-mail-place-title tabindex="-1"></h2>
+            <div data-mail-list-actions><div class="mail-actions mail-list-actions" data-mail-actions role="toolbar" aria-label="Organise the conversations picked" hidden></div></div>
             <ul class="mail-rows" data-mail-rows role="list" aria-label="Conversations"></ul>
             <p class="mail-empty" data-mail-empty hidden></p>
             <button type="button" class="button button-quiet" data-mail-more hidden>Show more</button>

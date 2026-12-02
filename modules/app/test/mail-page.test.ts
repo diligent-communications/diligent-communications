@@ -8,12 +8,17 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { after, before, test } from 'node:test';
+import type { Link } from '../../../contracts/link.ts';
+import type { Matter } from '../../../contracts/matter.ts';
+import { newMatterId, newMatterWrites } from '../../brief/src/brief.ts';
 import { connect } from '../../connections/test/helpers/connect.ts';
 import { PRETEND_ACCOUNTS, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { screen } from '../../host/test/helpers/ways.ts';
 import type { Screen } from '../../host/test/helpers/ways.ts';
+import { linkWrite, newLinkId } from '../../links/src/links.ts';
+import { newMessageId, noticeWrite } from '../../sources/src/sources.ts';
 import { openPage } from './helpers/stand-in-page.ts';
 import type { PageNode, StandInPage } from './helpers/stand-in-page.ts';
 import { standInIndexedDB } from './helpers/stand-in-indexeddb.ts';
@@ -435,7 +440,7 @@ test('read and unread conversations, named labels, multiple messages and drafts 
     assert.equal(q(page, '[data-view="mail"]').querySelector('[data-grid-host]'), null);
     assert.equal(q(page, '[data-view="mail"]').querySelector('[data-grid-toolbar]'), null);
     assert.ok(page.document.querySelector('[data-view="brief"] [data-grid-host]'), 'the Brief still has its grid');
-    assert.ok(!page.requests.some((request) => request.operation === 'matter_by_thread'), 'rows use list data');
+    assert.match(unread.querySelector('[data-mail-pick]')!.getAttribute('aria-label')!, /Unread:/);
 
     page.go(mailHash({ place: 'drafts' }));
     await page.until(() => subjects(page).includes('Site note'), 'the draft row');
@@ -447,6 +452,42 @@ test('read and unread conversations, named labels, multiple messages and drafts 
     // infer one. Attachment details are checked through the conversation.
     assert.equal(draft.querySelector('.mail-attachments'), null);
     assert.equal((q(page, '[data-mail-places-box]') as unknown as { open: boolean }).open, true);
+  });
+});
+
+test('a linked Brief matter is added to the conversation row after the device copy draws', async () => {
+  const now = new Date();
+  const thread = 'pt-work-fence';
+  const matter: Matter = { id: newMatterId(), version: 1, kind: 'reply', lane: 'jobs', title: 'Fence deposit', next_action: 'Pay it', owed_by: 'you', summary: 'The deposit.', latest_update: 'Asked.', timing: 'This week', state: 'open', snoozed_until: null, main_action: 'reply', notes: '', due: null, set_by_you: [] };
+  const message = { id: newMessageId(), kind: 'mail' as const, account, provider_id: 'pv-fence-link', thread, happened_at: now.toISOString(), noticed_at: now.toISOString(), hints: [], reachable: 'yes' as const, outcome: null, reason: null, outcome_by: null, outcome_at: null, run: null };
+  const link: Link = { id: newLinkId(), kind: 'message', matter: matter.id, message: message.id, person: null, state: 'active', made_by: 'you', made_at: now.toISOString(), accepted_by: null, accepted_at: null, removed_by: null, removed_at: null, quote: 'The deposit.', sender: 'Ines', sent_at: now.toISOString() };
+  await withMail(mailHash({ place: 'all' }), { wide: true }, async ({ page }) => {
+    await page.until(() => status(page).startsWith('Up to date with Gmail'), 'All Mail cached');
+    await page.idle();
+    const database = await install.database();
+    for (const write of [...newMatterWrites(matter, 'you', now), noticeWrite(message), linkWrite(link)]) {
+      await database.prepare(write.sql).bind(...write.values).run();
+    }
+    page.go(mailHash({ place: 'label:Label_billing' }));
+    await page.until(() => q(page, '[data-mail-place-title]').textContent === 'Billing' && status(page).startsWith('Up to date'), 'Billing');
+    await page.idle();
+    const offset = page.requests.length;
+    const held = page.hold('matter_by_thread');
+    page.go(mailHash({ place: 'all' }));
+    try {
+      await held.reached;
+      const row = q(page, `[data-mail-row="${thread}"]`);
+      assert.ok(row.querySelector('.mail-row-link'), 'the conversation opens before the lookup answers');
+      assert.equal(row.querySelector('[data-mail-brief]'), null);
+      held.release();
+      await page.until(() => row.querySelector('[data-mail-brief]') !== null, 'the mark on the same row');
+      const mark = row.querySelector('[data-mail-brief]')!;
+      assert.equal(mark.getAttribute('href'), `#/matter/${matter.id}`);
+      assert.equal(mark.getAttribute('aria-label'), 'On the Brief: Fence deposit');
+      assert.ok(!page.requests.slice(offset).some((request) => request.operation === 'mail_list'), 'the place came from the device');
+    } finally {
+      held.release();
+    }
   });
 });
 

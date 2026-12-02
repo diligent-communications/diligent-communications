@@ -2546,6 +2546,15 @@ main > section[data-view="start"] {
   gap: var(--base-size-8) var(--base-size-16);
 }
 
+.mail-head .mail-places-toggle,
+.mail-heading-place,
+.mail-search-icon,
+.mail-header-search:empty,
+.mail-header-actions:empty,
+.mail-actions .mail-stop-picking {
+  display: none;
+}
+
 .mail-box select {
   min-height: var(--control-small-size);
   font: inherit;
@@ -2662,7 +2671,7 @@ main > section[data-view="start"] {
   --mail-row-end: calc(var(--mail-row-control) * 3);
   position: relative;
   display: grid;
-  grid-template-columns: var(--mail-row-control) var(--mail-row-control) minmax(0, 1fr);
+  grid-template-columns: var(--mail-row-control) var(--mail-row-control) min(calc(var(--base-size-16) * 11 + var(--base-size-8)), 27%) minmax(0, 1fr) auto var(--mail-row-end);
   align-items: center;
   min-height: calc(var(--base-size-20) * 2);
   padding-inline: var(--base-size-4) var(--base-size-8);
@@ -2686,8 +2695,8 @@ main > section[data-view="start"] {
 
 .mail-row-link {
   display: grid;
-  grid-template-columns: min(calc(var(--base-size-16) * 11), 30%) minmax(0, 1fr) var(--mail-row-end);
-  gap: 0 var(--base-size-8);
+  grid-area: 1 / 3 / 2 / -1;
+  grid-template-columns: subgrid;
   align-items: baseline;
   min-width: 0;
   padding-inline-start: var(--base-size-8);
@@ -2741,6 +2750,8 @@ main > section[data-view="start"] {
   align-items: baseline;
   gap: var(--base-size-6);
   min-width: 0;
+  margin-inline: var(--base-size-8);
+  overflow: hidden;
 }
 
 .mail-summary:has(.mail-snippet:not(:empty)) > .mail-subject-words {
@@ -2754,7 +2765,26 @@ main > section[data-view="start"] {
 
 .mail-snippet,
 .mail-when {
+  grid-column: 4;
   color: var(--fgColor-muted);
+}
+
+.mail-brief-mark {
+  grid-area: 1 / 5;
+  z-index: 1;
+}
+
+.mail-brief-mark a {
+  display: grid;
+  place-items: center;
+  width: var(--control-small-size);
+  height: var(--control-small-size);
+  color: var(--fgColor-accent);
+  border-radius: var(--borderRadius-small);
+}
+
+.mail-brief-mark a:hover {
+  background: var(--control-transparent-bgColor-hover);
 }
 
 .mail-when {
@@ -2796,9 +2826,14 @@ main > section[data-view="start"] {
 }
 
 .mail-row > .mail-pick {
+  grid-area: 1 / 1;
   min-width: var(--mail-row-control);
   min-height: var(--mail-row-control);
   margin: 0;
+}
+
+.mail-row > .mail-row-button {
+  grid-area: 1 / 2;
 }
 
 .mail-initial {
@@ -2876,20 +2911,85 @@ main > section[data-view="start"] {
 @media (max-width: 600px) {
   .mail-row {
     --mail-row-control: var(--base-size-44);
-    grid-template-columns: var(--mail-row-control) minmax(0, 1fr) var(--mail-row-control);
+    grid-template-columns: var(--mail-row-control) minmax(0, 1fr) auto auto var(--mail-row-control);
     padding: var(--base-size-8) 0;
   }
 
+  .mail-head {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    gap: var(--base-size-4) var(--base-size-8);
+    padding-block: var(--base-size-4);
+  }
+
+  .mail-head .mail-places-toggle,
+  .mail-heading-place,
+  .mail-search-icon,
+  .mail-actions .mail-stop-picking {
+    display: inline-grid;
+    place-items: center;
+  }
+
+  .mail-head .mail-places-toggle,
+  .mail-header-search button {
+    padding: 0;
+    min-width: var(--base-size-44);
+  }
+
+  .mail-heading-place {
+    display: block;
+    max-width: calc(var(--base-size-44) * 2);
+    margin: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--fgColor-muted);
+    font-size: var(--base-text-size-xs);
+    font-weight: var(--base-text-weight-normal);
+  }
+
+  .mail-box,
+  .mail-header-actions {
+    grid-column: 1 / -1;
+  }
+
+  .mail-header-actions:not(:has(.mail-list-actions:not([hidden]))) {
+    display: none;
+  }
+
+  .mail-header-search .mail-search {
+    margin: 0;
+    flex-wrap: nowrap;
+    align-items: center;
+  }
+
+  .mail-header-search .filter,
+  .mail-header-search input[type="search"] {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .mail-header-search .filter-label,
+  .mail-search-text,
+  .mail-place-title,
+  .mail-places-summary,
+  .mail-places:not(:has(.mail-places-box[open])),
+  .mail-head:has(.mail-list-actions[data-picked="yes"]:not([hidden])) > :not(.mail-header-actions) {
+    display: none;
+  }
+
   .mail-row-link {
-    grid-area: 1 / 2;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-area: 1 / 2 / 2 / -2;
     grid-template-rows: repeat(3, 1lh);
     align-content: center;
     line-height: var(--base-text-lineHeight-snug);
+    touch-action: pan-y pinch-zoom;
+    user-select: none;
+    -webkit-touch-callout: none;
   }
 
   .mail-row > .mail-row-button {
-    grid-area: 1 / 3;
+    grid-area: 1 / 5;
   }
 
   .mail-summary {
@@ -2897,13 +2997,29 @@ main > section[data-view="start"] {
   }
 
   .mail-when {
-    grid-area: 1 / 2;
+    grid-area: 1 / 3;
+  }
+
+  .mail-brief-mark {
+    grid-area: 1 / 3;
+    align-self: start;
+  }
+
+  .mail-brief-mark a {
+    height: var(--base-size-24);
+  }
+
+  .mail-who {
+    grid-area: 1 / 1;
   }
 
   .mail-subject-words,
   .mail-snippet {
     grid-column: 1 / -1;
   }
+
+  .mail-subject-words { grid-row: 2; }
+  .mail-snippet { grid-row: 3; }
 
   .mail-summary:has(.mail-snippet:not(:empty)) > .mail-subject-words {
     max-width: none;
@@ -3154,17 +3270,10 @@ main > section[data-view="start"] {
   color: var(--fgColor-accent);
 }
 
-/* On a phone, while any conversation is picked, the bar of changes stays
-   above the status bar, where a thumb reaches it. */
+/* On a phone the selection actions take over the header. */
 @media (max-width: 600px) {
-  .mail-list-actions[data-picked="yes"] {
-    position: sticky;
-    bottom: calc(var(--status-room) + env(safe-area-inset-bottom));
-    z-index: 2;
-    margin: 0 calc(var(--base-size-16) * -1) var(--base-size-8);
-    padding: var(--base-size-4) var(--base-size-16);
-    border-top: var(--borderWidth-thin) solid var(--borderColor-default);
-    background: var(--bgColor-default);
+  .mail-header-actions .mail-list-actions {
+    margin: 0;
   }
 
   .mail-actions .button {
