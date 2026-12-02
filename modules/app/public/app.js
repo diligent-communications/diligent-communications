@@ -2989,7 +2989,8 @@ function agentRow(agent) {
         levelWord.textContent = saved.level === 'prepare' ? 'Prepare' : 'Read';
       }
       update();
-      said.textContent = [answer.result, answer.description, ADVICE[answer.result]].filter(Boolean).join(' ');
+      const saveState = answer.result === 'changed' ? '' : answer === NO_ANSWER ? 'The install did not confirm the save.' : 'Changes were not saved.';
+      said.textContent = [answer.result, answer.description, saveState, ADVICE[answer.result]].filter(Boolean).join(' ');
     },
   });
   if (pending !== undefined) {
@@ -3036,9 +3037,8 @@ async function setAgent(id, request) {
   agentsShown.get(id)?.finish(answer);
 }
 
-// The token lives only in the open dialog. Clear it on dismissal, leaving
-// Settings or ending the session. An in-flight creation can only be dismissed
-// by leaving Settings or ending the session.
+// The page owns the dialog across views. Only dismissal and session end
+// clear it, and only session end can close it while Create is on its way.
 function closeAgentDialog(restoreFocus = true) {
   const dialog = document.querySelector('[data-agent-dialog]');
   if (!dialog.open) {
@@ -3055,13 +3055,23 @@ function closeAgentDialog(restoreFocus = true) {
   form.hidden = false;
   dialog.close();
   if (restoreFocus) {
-    document.querySelector('[data-agent-new]').focus();
+    const shown = Array.from(document.querySelectorAll('[data-view]')).find((view) => !view.hidden);
+    if (shown?.getAttribute('data-view') === 'settings') {
+      document.querySelector('[data-agent-new]').focus();
+    } else if (shown !== undefined) {
+      const target = shown.querySelector('h1') ?? shown;
+      target.setAttribute('tabindex', '-1');
+      target.focus();
+    }
   }
 }
 
 function wireAgentDialog() {
   const dialog = document.querySelector('[data-agent-dialog]');
   const form = dialog.querySelector('form');
+  const token = dialog.querySelector('[data-agent-token]');
+  const copy = dialog.querySelector('[data-agent-copy]');
+  const done = dialog.querySelector('[data-agent-done]');
   const dismiss = () => {
     if (!busy.has(form)) {
       closeAgentDialog();
@@ -3073,7 +3083,7 @@ function wireAgentDialog() {
     }
   });
   dialog.querySelector('[data-agent-cancel]').addEventListener('click', dismiss);
-  dialog.querySelector('[data-agent-done]').addEventListener('click', dismiss);
+  done.addEventListener('click', dismiss);
   dialog.addEventListener('cancel', (event) => {
     event.preventDefault();
     dismiss();
@@ -3083,7 +3093,7 @@ function wireAgentDialog() {
       return;
     }
     const controls = form.hidden
-      ? [...dialog.querySelector('[data-agent-created]').querySelectorAll('button')]
+      ? [copy, token, done]
       : [...form.elements].filter((control) => ['INPUT', 'SELECT', 'BUTTON'].includes(control.tagName) && !control.disabled);
     const first = controls[0];
     const last = controls.at(-1);
@@ -3092,17 +3102,27 @@ function wireAgentDialog() {
       (event.shiftKey ? last : first).focus();
     }
   });
-  dialog.querySelector('[data-agent-copy]').addEventListener('click', async () => {
-    const token = dialog.querySelector('[data-agent-token]');
+  token.addEventListener('focus', () => {
+    const range = document.createRange();
+    range.selectNodeContents(token);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  copy.addEventListener('click', async () => {
     const text = token.textContent;
-    let message = 'Token copied.';
+    let copied = false;
     try {
       await navigator.clipboard.writeText(text);
+      copied = true;
     } catch {
-      message = 'Could not copy the token. Select it and copy it.';
+      // The token is selectable by keyboard even without clipboard access.
     }
     if (dialog.open && token.textContent === text) {
-      dialog.querySelector('[data-agent-copy-status]').textContent = message;
+      dialog.querySelector('[data-agent-copy-status]').textContent = copied ? 'Token copied.' : 'Could not copy automatically. The token is selected. Press Ctrl+C or Command+C to copy it.';
+      if (!copied) {
+        token.focus();
+      }
     }
   });
 }
@@ -3213,7 +3233,9 @@ async function submit(form) {
     agentDialog.querySelector('[data-agent-token]').textContent = answer.token;
     agentDialog.querySelector('[data-agent-created]').hidden = false;
     agentDialog.querySelector('[data-agent-copy]').focus();
-    void rerender();
+    if (readRoute().path === '/settings') {
+      void rerender();
+    }
     return;
   }
   show(output, answer);
@@ -5368,9 +5390,6 @@ async function rerender() {
   const { path, params } = readRoute();
   const wide = screenIs(WIDE);
   const views = viewsFor(path, wide);
-  if (!views.settings) {
-    closeAgentDialog(false);
-  }
   if (!Object.values(views).some(Boolean)) {
     location.hash = '#/';
     return;
@@ -5464,7 +5483,7 @@ async function rerender() {
 
 if (typeof document !== 'undefined') {
   wireAgentDialog();
-  for (const form of [...document.querySelectorAll('[data-view="settings"] form[data-operation]'), ...document.querySelectorAll('[data-view="start"] form[data-operation]')]) {
+  for (const form of [...document.querySelectorAll('[data-view="settings"] form[data-operation]'), ...document.querySelectorAll('[data-view="start"] form[data-operation]'), document.querySelector('[data-agent-create]')]) {
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       void submit(form);

@@ -159,15 +159,26 @@ test('every operation other than the draft editor operations is called from the 
   }
 });
 
-test('the notice comes before every control that opens Google\'s page, and says the five things', async () => {
+test('five notice rows are visible before the Google controls in Mailboxes and the walk', async () => {
   const view = /<section data-view="accounts"[\s\S]*?\n      <\/section>/.exec(page)?.[0] ?? '';
-  assert.ok(view.length > 0);
-  const notice = view.indexOf('data-google-notice');
-  assert.ok(notice > 0);
-  assert.ok(notice < view.indexOf('data-accounts>'), 'before the list, with its Sign in again');
-  assert.ok(notice < view.indexOf('data-connect'), 'before the connect form');
-  assert.match(view, /<details class="settings-more">\s*<summary[^>]*>[\s\S]*?Google permissions[\s\S]*?<\/summary>\s*<ul>[\s\S]*?data-says="disconnect"[\s\S]*?<\/ul>\s*<\/details>/);
-  const says = Object.fromEntries(Array.from(view.matchAll(/<li data-says="([a-z]+)">([^<]+)<\/li>/g), ([, key, text]) => [key!, text!]));
+  const walk = /<section data-step="mailbox"[\s\S]*?\n            <\/section>/.exec(page)?.[0] ?? '';
+  const noticeIn = (screen: string) => {
+    const notice = /<section class="google-notice" data-google-notice aria-labelledby="[^"]+">([\s\S]*?)<\/section>/.exec(screen);
+    assert.ok(notice, 'the notice is a visible section');
+    assert.doesNotMatch(screen.slice(0, notice.index), /<details\b/, 'the notice has no disclosure ancestor');
+    assert.doesNotMatch(notice[1]!, /<details\b|\shidden\b/, 'none of the notice rows is folded or hidden');
+    assert.equal(Array.from(notice[1]!.matchAll(/class="settings-row"/g)).length, 5);
+    return notice;
+  };
+  const notice = noticeIn(view);
+  const walkNotice = noticeIn(walk);
+  assert.ok(notice.index + notice[0].length < view.indexOf('data-accounts>'), 'before the list, with its Sign in again and Enter Google set-up again');
+  assert.ok(notice.index + notice[0].length < view.indexOf('data-connect'), 'before the connect form');
+  assert.ok(walkNotice.index + walkNotice[0].length < walk.indexOf('https://console.cloud.google.com/'), 'before the walk’s Google link');
+  assert.ok(walkNotice.index + walkNotice[0].length < walk.indexOf('Continue to Mailboxes'), 'before continuing to Mailboxes');
+  const rows = (noticeBody: string) => Object.fromEntries(Array.from(noticeBody.matchAll(/<p class="settings-description" data-says="([a-z]+)">([^<]+)<\/p>/g), ([, key, text]) => [key!, text!]));
+  const says = rows(notice[1]!);
+  assert.deepEqual(rows(walkNotice[1]!), says);
   assert.deepEqual(Object.keys(says), ['own', 'asks', 'keeps', 'agent', 'disconnect']);
   assert.match(says.own!, /Google set-up is your own/);
   assert.match(says.asks!, /which account this is and its address, and to read and organise its mail: archive, label, mark read or unread, star, move to Trash and mark as spam\./);

@@ -1216,8 +1216,8 @@ details.setup-again > form {
 }
 
 /* Mailbox health and the form for entering the Google set-up again. */
-.google-notice li + li {
-  margin-top: var(--base-size-4);
+.google-notice .settings-row {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .account-try {

@@ -528,9 +528,11 @@ async function openNewAgent(page: StandInPage): Promise<PageNode> {
   return q(page, 'form[data-agent-create]');
 }
 
-// Every control of a form in Settings and Mailboxes, buttons left out.
+// Every field of a form in Settings, Mailboxes or the New agent dialog.
 const formControls = (page: StandInPage): PageNode[] =>
-  [...page.document.querySelectorAll('[data-view="settings"] form'), ...page.document.querySelectorAll('[data-view="accounts"] form')].flatMap((form) => form.elements.filter((control) => control.tag !== 'button'));
+  [...page.document.querySelectorAll('[data-view="settings"] form'), ...page.document.querySelectorAll('[data-view="accounts"] form'), q(page, 'form[data-agent-create]')].flatMap((form) =>
+    form.elements.filter((control) => control.tag !== 'button'),
+  );
 
 // What the sheet of "more" does with a tap on one of its choices, as the
 // browser hands it the tap: the sheet's own listener, with the choice as
@@ -1212,7 +1214,7 @@ for (const [way, act, answered] of [
         assert.ok(lanes() !== null, 'the list of lanes is in the page');
         // What every field of Settings and Mailboxes holds when the page loads.
         const atLoad = formControls(page).map((control) => control.value);
-        // A new agent's token is shown in Settings and cleared on leaving.
+        // The token stays with the open dialog while the underlying page moves.
         page.go('#/settings');
         await page.until(() => !q(page, '[data-view="settings"]').hidden, 'Settings opens');
         let agent = await openNewAgent(page);
@@ -1223,8 +1225,10 @@ for (const [way, act, answered] of [
         assert.ok(token.length > 10);
         page.go(`#/matter/${id}`);
         await page.until(() => panel.getAttribute('data-shows') === id, 'the matter again');
-        assert.equal(q(page, '[data-agent-dialog]').open, false);
-        assert.equal(q(page, '[data-agent-token]').textContent, '', 'leaving Settings cleared the token');
+        assert.equal(q(page, '[data-agent-dialog]').open, true);
+        assert.equal(q(page, '[data-agent-token]').textContent, token, 'leaving Settings kept the open token');
+        await q(page, '[data-agent-done]').fire('click');
+        assert.equal(q(page, '[data-agent-token]').textContent, '', 'Done cleared the token');
         await panel.querySelector('button[aria-label="Edit lane"]')!.fire('click');
         // Words typed into every field of Settings and Mailboxes.
         for (const control of formControls(page)) {
@@ -1694,6 +1698,112 @@ test('the New agent dialog only creates on submit and forgets the token when it 
   }
 });
 
+test('an agent creation keeps its request and shows its token across views', async () => {
+  const own = await startBriefInstall();
+  try {
+    await withPage('#/settings', { wide: true, on: own }, async (page) => {
+      const requestIds: string[] = [];
+      const holdCreate = () => page.hold('agent_create', 10_000, (input) => {
+        requestIds.push(String(input.request_id));
+        return true;
+      });
+      const list = async () => (await own.onScreen.call('agent_list')).agents as { name: string }[];
+      const before = (await list()).length;
+      const dialog = q(page, '[data-agent-dialog]');
+      const token = q(page, '[data-agent-token]');
+      const form = await openNewAgent(page);
+      const name = q(page, 'form[data-agent-create] input[name="name"]');
+      const first = holdCreate();
+      name.value = 'across-views';
+      await form.fire('submit');
+      await first.reached;
+      try {
+        const requestId = form.getAttribute('data-request-id');
+        assert.ok(requestId);
+        assert.equal(requestId, requestIds[0]);
+        page.go('#/held');
+        await page.until(() => !q(page, '[data-view="held"]').hidden, 'the Held view behind the dialog');
+        await dialog.fire('cancel');
+        assert.equal(dialog.open, true);
+        assert.equal(form.getAttribute('data-request-id'), requestId);
+        assert.equal(form.querySelector('output')!.textContent, screenScript.WAITING_LINE);
+      } finally {
+        first.release();
+      }
+      await page.until(() => !q(page, '[data-agent-created]').hidden, 'the token on the Held view');
+      assert.equal(dialog.open, true);
+      const firstToken = token.textContent;
+      assert.ok(firstToken.length > 10);
+      assert.equal(token.getAttribute('tabindex'), '0');
+      assert.equal(form.hidden, true);
+      page.go('#/settings');
+      await page.until(() => q(page, '[data-agents]').textContent.includes('across-views'), 'Settings redrawn under the dialog');
+      await page.idle();
+      assert.equal(token.textContent, firstToken);
+      const sent = page.sent();
+      await form.fire('submit');
+      assert.equal(page.sent(), sent, 'the token view cannot submit again');
+      assert.equal((await list()).length, before + 1);
+      await q(page, '[data-agent-done]').fire('click');
+      assert.equal(token.textContent, '');
+      await openNewAgent(page);
+      assert.equal(name.value, '');
+      assert.equal((await list()).length, before + 1, 'Done and New agent send nothing');
+
+      const second = holdCreate();
+      name.value = 'another-request';
+      await form.fire('submit');
+      await second.reached;
+      second.release();
+      await page.until(() => token.textContent !== '', 'the explicitly requested second token');
+      assert.notEqual(token.textContent, firstToken);
+      assert.equal(requestIds.length, 2);
+      assert.notEqual(requestIds[0], requestIds[1]);
+      const agents = await list();
+      assert.equal(agents.length, before + 2);
+      assert.equal(agents.filter((agent) => agent.name === 'across-views').length, 1);
+      assert.equal(agents.filter((agent) => agent.name === 'another-request').length, 1);
+    });
+  } finally {
+    await own.close();
+  }
+});
+
+test('the open New agent dialog reports a refusal and an unanswered request after navigation', async () => {
+  const own = await startBriefInstall();
+  try {
+    await withPage('#/settings', { wide: true, on: own }, async (page) => {
+      const dialog = q(page, '[data-agent-dialog]');
+      const form = await openNewAgent(page);
+      const output = form.querySelector('output')!;
+      form.querySelector('input[name="name"]')!.value = 'refused-agent';
+      page.rewrite('agent_create', () => ({ result: 'name_taken', description: 'That name is already in use.' }), { unsent: true });
+      const refused = page.hold('agent_create', 10_000);
+      await form.fire('submit');
+      await refused.reached;
+      try {
+        page.go('#/held');
+        await page.until(() => !q(page, '[data-view="held"]').hidden, 'the Held view');
+      } finally {
+        refused.release();
+      }
+      await page.until(() => output.textContent.includes('That name is already in use.'), 'the refusal in the dialog');
+      assert.equal(dialog.open, true);
+      assert.equal(form.hidden, false);
+      assert.equal(form.getAttribute('data-request-id'), '');
+      page.rewrite('agent_create', () => { throw new Error('The test install did not answer.'); }, { unsent: true });
+      await form.fire('submit');
+      await page.until(() => output.textContent.includes('The install did not answer.'), 'the missing answer in the same dialog');
+      assert.equal(dialog.open, true);
+      assert.equal(form.hidden, false);
+      assert.ok(form.getAttribute('data-request-id'), 'retry keeps the unanswered request ID');
+      assert.equal(q(page, '[data-agent-token]').textContent, '');
+    });
+  } finally {
+    await own.close();
+  }
+});
+
 test("a form on its way is not sent again until it is answered, however long that takes, so a new agent's token is always shown; and a request that fails frees the form", async () => {
   const own = await startBriefInstall();
   try {
@@ -2117,11 +2227,17 @@ test("Settings says what each setting is now and gives each agent a row; Save se
       const level = row.querySelector('select')!;
       const access = row.querySelector('[role="switch"]')!;
       const button = row.querySelector('[data-agent-save]')!;
+      const said = row.querySelector('.agent-said')!;
       assert.deepEqual([level.value, access.getAttribute('aria-checked')], [sorter.level, String(sorter.on)]);
       assert.equal(button.hidden, true, 'Save is hidden until the row is edited');
       level.value = 'read';
       await level.fire('change');
       assert.equal(button.hidden, false);
+      page.rewrite('agent_set', () => ({ result: 'not_allowed', description: 'The install refused the change.' }), { unsent: true });
+      await button.fire('click');
+      await page.until(() => said.textContent.includes('Changes were not saved.'), 'the row shows the save was refused');
+      assert.equal(level.value, 'read', 'the attempted choice stays available to edit');
+      assert.match(row.querySelector('.agent-meta')!.textContent, /^Prepare ·/);
       level.value = sorter.level;
       await level.fire('change');
       assert.equal(button.hidden, true, 'undoing the edit hides Save again');
@@ -2129,7 +2245,6 @@ test("Settings says what each setting is now and gives each agent a row; Save se
       // Switched off from its row: on its way until answered, and not sent again meanwhile.
       await access.fire('click');
       assert.equal(button.hidden, false);
-      const said = row.querySelector('.agent-said')!;
       const held = page.hold('agent_set');
       await button.fire('click');
       await held.reached;

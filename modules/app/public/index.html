@@ -174,19 +174,36 @@
         <!-- The notice comes before every control that opens Google's page. -->
         <section class="google-notice" data-google-notice aria-labelledby="before-google">
           <h2 class="settings-group-title" id="before-google">Before you go to Google</h2>
-          <details class="settings-more">
-            <summary class="settings-row">
-              <span class="settings-label"><span class="settings-title">Google permissions</span><span class="settings-description">Diligent uses your Google set-up to organise mail and sends a draft when you ask.</span></span>
-              <span class="settings-control">More</span>
-            </summary>
-            <ul>
-              <li data-says="own">The Google set-up is your own. You made it in your own Google account, and its two values stay locked away in this install, with the mailbox they are for.</li>
-              <li data-says="asks">Diligent asks Google which account this is and its address, and to read and organise its mail: archive, label, mark read or unread, star, move to Trash and mark as spam. Diligent can also save unsent drafts. Google's page says this permission can also compose and send mail. Diligent sends a draft only when the owner asks it to, and never permanently deletes sent or received mail. The owner's Discard permanently deletes only the owner's unsent draft.</li>
-              <li data-says="keeps">Diligent keeps no copy of a mail. It keeps a summary, a short quote and a link back to the mail.</li>
-              <li data-says="agent">An agent you have made may be handed a mail's words when the handover level is full. At reference it is handed only the mail's IDs. The handover level is in Settings, under Sorting.</li>
-              <li data-says="disconnect">To disconnect, use Disconnect on the mailbox here. That erases Diligent's sign-in for it; the set-up stays locked away with it. To take back Google's permission as well, remove Diligent from the third-party connections in your Google account.</li>
-            </ul>
-          </details>
+          <div class="settings-row">
+            <div class="settings-label">
+              <h3 class="settings-title">Your Google set-up</h3>
+              <p class="settings-description" data-says="own">The Google set-up is your own. You made it in your own Google account, and its two values stay locked away in this install, with the mailbox they are for.</p>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div class="settings-label">
+              <h3 class="settings-title">Google permissions</h3>
+              <p class="settings-description" data-says="asks">Diligent asks Google which account this is and its address, and to read and organise its mail: archive, label, mark read or unread, star, move to Trash and mark as spam. Diligent can also save unsent drafts. Google's page says this permission can also compose and send mail. Diligent sends a draft only when the owner asks it to, and never permanently deletes sent or received mail. The owner's Discard permanently deletes only the owner's unsent draft.</p>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div class="settings-label">
+              <h3 class="settings-title">What Diligent keeps</h3>
+              <p class="settings-description" data-says="keeps">Diligent keeps no copy of a mail. It keeps a summary, a short quote and a link back to the mail.</p>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div class="settings-label">
+              <h3 class="settings-title">What agents can see</h3>
+              <p class="settings-description" data-says="agent">An agent you have made may be handed a mail's words when the handover level is full. At reference it is handed only the mail's IDs. The handover level is in Settings, under Sorting.</p>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div class="settings-label">
+              <h3 class="settings-title">Disconnecting a mailbox</h3>
+              <p class="settings-description" data-says="disconnect">To disconnect, use Disconnect on the mailbox in Mailboxes. That erases Diligent's sign-in for it; the set-up stays locked away with it. To take back Google's permission as well, remove Diligent from the third-party connections in your Google account.</p>
+            </div>
+          </div>
         </section>
 
         <h2 class="settings-group-title">Your mailboxes</h2>
@@ -381,55 +398,6 @@
               <p class="settings-section-note"><strong>Read</strong> lets an agent read the Brief, and <strong>Prepare</strong> also lets it sort mail.</p>
               <p class="state-line" data-agents-state role="status" hidden></p>
               <div class="agents" data-agents></div>
-
-              <dialog class="agent-dialog" aria-labelledby="agent-dialog-title" data-agent-dialog>
-                <h3 id="agent-dialog-title" data-agent-dialog-title>New agent</h3>
-                <form data-operation="agent_create" data-request-id data-agent-create>
-                  <div class="settings-row">
-                    <div class="settings-label">
-                      <label class="settings-title" for="new-agent-name">Name</label>
-                      <p class="settings-description" id="new-agent-name-help">Identify this agent in Settings and Activity.</p>
-                    </div>
-                    <div class="settings-control">
-                      <input id="new-agent-name" name="name" type="text" autocomplete="off" maxlength="64" aria-describedby="new-agent-name-help" required autofocus>
-                    </div>
-                  </div>
-                  <div class="settings-row">
-                    <div class="settings-label">
-                      <label class="settings-title" for="new-agent-level">Level</label>
-                      <p class="settings-description" id="new-agent-level-help">Read the Brief or also prepare it by sorting mail.</p>
-                    </div>
-                    <div class="settings-control">
-                      <select id="new-agent-level" name="level" aria-describedby="new-agent-level-help" required>
-                        <option value="read">read</option>
-                        <option value="prepare">prepare</option>
-                      </select>
-                    </div>
-                  </div>
-                  <output></output>
-                  <div class="agent-dialog-actions">
-                    <button type="button" class="button" data-agent-cancel>Cancel</button>
-                    <button type="submit" class="button button-main">Create</button>
-                  </div>
-                </form>
-                <div data-agent-created hidden>
-                  <div class="settings-row">
-                    <div class="settings-label">
-                      <p class="settings-title">Agent token</p>
-                      <p class="settings-description" id="new-agent-token-help">Copy this token and give it to the agent. It is not shown again.</p>
-                    </div>
-                    <div class="settings-control">
-                      <button type="button" class="button" aria-describedby="new-agent-token-help" data-agent-copy>Copy</button>
-                    </div>
-                  </div>
-                  <code class="agent-token" data-agent-token></code>
-                  <p class="settings-description">If you lose the token, create a new agent.</p>
-                  <p class="settings-description" role="status" data-agent-copy-status></p>
-                  <div class="agent-dialog-actions">
-                    <button type="button" class="button button-main" data-agent-done>Done</button>
-                  </div>
-                </div>
-              </dialog>
 
               <details class="op">
                 <summary class="settings-row">
@@ -1303,6 +1271,39 @@
 
             <section data-step="mailbox" aria-labelledby="step-mailbox" hidden>
               <h2 class="settings-group-title" id="step-mailbox">Connect a Gmail mailbox <span class="walk-count">Step 2 of 4</span></h2>
+              <section class="google-notice" data-google-notice aria-labelledby="walk-before-google">
+                <h3 class="settings-group-title" id="walk-before-google">Before you go to Google</h3>
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <h4 class="settings-title">Your Google set-up</h4>
+                    <p class="settings-description" data-says="own">The Google set-up is your own. You made it in your own Google account, and its two values stay locked away in this install, with the mailbox they are for.</p>
+                  </div>
+                </div>
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <h4 class="settings-title">Google permissions</h4>
+                    <p class="settings-description" data-says="asks">Diligent asks Google which account this is and its address, and to read and organise its mail: archive, label, mark read or unread, star, move to Trash and mark as spam. Diligent can also save unsent drafts. Google's page says this permission can also compose and send mail. Diligent sends a draft only when the owner asks it to, and never permanently deletes sent or received mail. The owner's Discard permanently deletes only the owner's unsent draft.</p>
+                  </div>
+                </div>
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <h4 class="settings-title">What Diligent keeps</h4>
+                    <p class="settings-description" data-says="keeps">Diligent keeps no copy of a mail. It keeps a summary, a short quote and a link back to the mail.</p>
+                  </div>
+                </div>
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <h4 class="settings-title">What agents can see</h4>
+                    <p class="settings-description" data-says="agent">An agent you have made may be handed a mail's words when the handover level is full. At reference it is handed only the mail's IDs. The handover level is in Settings, under Sorting.</p>
+                  </div>
+                </div>
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <h4 class="settings-title">Disconnecting a mailbox</h4>
+                    <p class="settings-description" data-says="disconnect">To disconnect, use Disconnect on the mailbox in Mailboxes. That erases Diligent's sign-in for it; the set-up stays locked away with it. To take back Google's permission as well, remove Diligent from the third-party connections in your Google account.</p>
+                  </div>
+                </div>
+              </section>
               <div class="settings-row">
                 <div class="settings-label">
                   <h3 class="settings-title">Return address</h3>
@@ -1312,11 +1313,9 @@
                   <code data-start-return></code>
                 </div>
               </div>
-              <details class="settings-more">
-                <summary class="settings-row">
-                  <span class="settings-label"><span class="settings-title">Google set-up</span><span class="settings-description">Make one set-up per mailbox while signed in to that Google account.</span></span>
-                  <span class="settings-control">More</span>
-                </summary>
+              <section class="walk-google-setup" aria-labelledby="walk-google-steps">
+                <h3 class="settings-group-title" id="walk-google-steps">Google set-up</h3>
+                <p class="settings-section-note">Make one set-up per mailbox while signed in to that Google account.</p>
                 <ol class="walk-list">
                   <li>Open Google's <a href="https://console.cloud.google.com/auth/overview/personal" target="_blank" rel="noopener noreferrer">Personal mode page</a>. It makes a project and its sign-in set-up in one step.</li>
                   <li>Choose "Web application" and give it the exact return address shown above.</li>
@@ -1325,7 +1324,7 @@
                   <li>Switch on the Gmail API for the project: in the console's menu, APIs &amp; Services, Library, Gmail API, Enable.</li>
                 </ol>
                 <p class="muted">A mailbox of a Google Workspace organisation may also need its administrator to allow the set-up.</p>
-              </details>
+              </section>
               <div class="settings-row">
                 <div class="settings-label">
                   <h3 class="settings-title">Connect mailbox</h3>
@@ -1426,6 +1425,55 @@
         </div>
       </section>
     </main>
+
+    <dialog class="agent-dialog" aria-labelledby="agent-dialog-title" data-agent-dialog>
+      <h3 id="agent-dialog-title" data-agent-dialog-title>New agent</h3>
+      <form data-operation="agent_create" data-request-id data-agent-create>
+        <div class="settings-row">
+          <div class="settings-label">
+            <label class="settings-title" for="new-agent-name">Name</label>
+            <p class="settings-description" id="new-agent-name-help">Identify this agent in Settings and Activity.</p>
+          </div>
+          <div class="settings-control">
+            <input id="new-agent-name" name="name" type="text" autocomplete="off" maxlength="64" aria-describedby="new-agent-name-help" required autofocus>
+          </div>
+        </div>
+        <div class="settings-row">
+          <div class="settings-label">
+            <label class="settings-title" for="new-agent-level">Level</label>
+            <p class="settings-description" id="new-agent-level-help">Read the Brief or also prepare it by sorting mail.</p>
+          </div>
+          <div class="settings-control">
+            <select id="new-agent-level" name="level" aria-describedby="new-agent-level-help" required>
+              <option value="read">read</option>
+              <option value="prepare">prepare</option>
+            </select>
+          </div>
+        </div>
+        <output></output>
+        <div class="agent-dialog-actions">
+          <button type="button" class="button" data-agent-cancel>Cancel</button>
+          <button type="submit" class="button button-main">Create</button>
+        </div>
+      </form>
+      <div data-agent-created hidden>
+        <div class="settings-row">
+          <div class="settings-label">
+            <p class="settings-title">Agent token</p>
+            <p class="settings-description" id="new-agent-token-help">Copy this token and give it to the agent. It is not shown again.</p>
+          </div>
+          <div class="settings-control">
+            <button type="button" class="button" aria-describedby="new-agent-token-help" data-agent-copy>Copy</button>
+          </div>
+        </div>
+        <code class="agent-token" tabindex="0" data-agent-token></code>
+        <p class="settings-description">If you lose the token, create a new agent.</p>
+        <p class="settings-description" role="status" data-agent-copy-status></p>
+        <div class="agent-dialog-actions">
+          <button type="button" class="button button-main" data-agent-done>Done</button>
+        </div>
+      </div>
+    </dialog>
 
     <!-- How fresh the Brief is, along the foot of the window while the Brief is shown: one short item for each mailbox and one for sorting. Each says its whole line on hover, and opens it in full on a tap. -->
     <footer class="status-bar" data-status-bar hidden>
