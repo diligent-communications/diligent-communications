@@ -637,6 +637,45 @@ test('a kept answer is given again to a device only out of a landing that checks
   assert.equal(overtaken.landed.length, 1);
 });
 
+test('a failed device receipt lookup leaves pending last-seen unwritten', async () => {
+  const request = { request_id: 'request-0001' };
+  const seen: Write = { sql: 'UPDATE device seen', values: [] };
+  const closed: Caller = { ...device, doors: { ...doors, texts: false } };
+  const scenarios = [
+    { name: 'before an allowed call', caller: device, refreshed: device, failAt: 1 },
+    { name: 'before an admission refusal', caller: closed, refreshed: closed, failAt: 1 },
+    { name: 'after a fresh landing clashes', caller: device, refreshed: device, failAt: 2 },
+    { name: 'after a fresh clash and closed door', caller: device, refreshed: closed, failAt: 2 },
+    { name: 'after the final fresh clash', caller: device, refreshed: device, failAt: 3 },
+  ];
+  for (const { name, caller, refreshed, failAt } of scenarios) {
+    const committed = standIn();
+    const failed = new Error('receipt lookup failed');
+    let lookups = 0;
+    let work = 0;
+    const store: Store = {
+      ...committed,
+      async rows<Row>(sql: string, ...values: (string | number | null)[]): Promise<Row[]> {
+        assert.match(sql, /SELECT fingerprint, answer FROM operations_requests/);
+        assert.deepEqual(values, ['device:9c41/request-0001']);
+        if (++lookups === failAt) throw failed;
+        return [];
+      },
+      async land(writes) {
+        return writes.some((write) => write.sql === CHECK) ? 'clash' : committed.land(writes);
+      },
+    };
+    const door = openDoor({
+      store, operations: [...operationList, probe],
+      work: workFor({ probe_add: async (call) => { work += 1; return probeWork(call); } }),
+    });
+    await assert.rejects(door.run(caller, 'probe_add', request, [seen], standingAs(refreshed)), (error) => error === failed, name);
+    assert.equal(lookups, failAt, name);
+    assert.equal(work, failAt - 1, name);
+    assert.deepEqual(committed.landed, [], name);
+  }
+});
+
 test('an interrupted kept device replay leaves no writes when its landing clashes and refreshing standing fails', async () => {
   const request = { request_id: 'request-0001' };
   const first = standIn();
