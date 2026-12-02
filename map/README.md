@@ -26,6 +26,7 @@ flowchart TD
     folder14["modules/sorting"]
     folder15["modules/sources"]
     folder16["modules/store"]
+    folder17["packages"]
     folder1 --> folder11
     folder1 --> folder14
     folder1 --> folder5
@@ -94,3 +95,4 @@ flowchart TD
 | [modules/sorting](../modules/sorting/CONTEXT.md) | 1 (draft) | Draft | One outcome for every source message, and its history, Sort runs and their receipts, The freshness numbers at the top of the Brief, The held list, and a held message sent back | — |
 | [modules/sources](../modules/sources/CONTEXT.md) | 1 (draft) | Draft | The list of source messages, The reader a running install has, Each account's mail check: its bookmark, its last complete check, its last try and its look back under way, `mail_check`, and the schedule's mail check, `source_open`, Whether each message can still be found at its source, Where each message came from, `mail_labels`, `mail_changes`, `mail_list` and `thread_get`, The mail of one account in a list of conversations, `mail_change`, Capture lines, `line_list` and `line_set`, Kept text words and per-device daily text counts | — |
 | [modules/store](../modules/store/CONTEXT.md) | 1 (draft) | Draft | A store a part reads its own rows from and lands its writes through, The activity record and `activity_list`, The install's settings, including the owner's mail signature | — |
+| [packages](../packages/CONTEXT.md) | — | Complete | Shared grid source and browser assets | — |
