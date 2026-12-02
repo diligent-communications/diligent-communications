@@ -65,6 +65,9 @@ export default {
   async fetch(request, env, ctx): Promise<Response> {
     fill();
     const url = new URL(request.url);
+    if (url.pathname === '/__test/gmail-send-count' && request.method === 'GET') {
+      return Response.json(gmail.requests.filter(({ method, url }) => method === 'POST' && new URL(url).pathname.endsWith('/drafts/send')).length);
+    }
     if (url.pathname === PRETEND_PAGE && request.method === 'GET') {
       return pretendPage(url, RETURN_PATH);
     }

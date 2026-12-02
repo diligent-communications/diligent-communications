@@ -118,6 +118,96 @@ const subjects = (page: StandInPage): string[] => page.document.querySelectorAll
 const status = (page: StandInPage): string => q(page, '[data-mail-status-text]').textContent;
 const mailHash = (params: Record<string, string>, thread?: string) => `#/mail${thread === undefined ? '' : `/thread/${thread}`}?${new URLSearchParams({ account, ...params })}`;
 
+// Control the compose and Undo timers together. The page fixture's own waits
+// and the pretend install keep their real clocks.
+function composeClock() {
+  const set = globalThis.setTimeout;
+  const clear = globalThis.clearTimeout;
+  const now = Date.now;
+  const nowMono = performance.now.bind(performance);
+  const mono = Object.getOwnPropertyDescriptor(performance, 'now');
+  const timers = new Map<ReturnType<typeof setTimeout>, { ms: number; run: () => void; wall: number; mono: number }>();
+  globalThis.setTimeout = ((run: () => void, ms: number, ...args: unknown[]) => {
+    if ((ms === 3000 || ms === 10_000) && /mail-(write|send)\.js/.test(new Error().stack ?? '')) {
+      const id = {} as ReturnType<typeof setTimeout>;
+      timers.set(id, { ms, run, wall: Date.now() + ms, mono: performance.now() + ms });
+      return id;
+    }
+    return (set as (...given: unknown[]) => unknown)(run, ms, ...args);
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+    if (!timers.delete(id)) clear(id);
+  }) as typeof clearTimeout;
+  return {
+    count: (ms: number) => [...timers.values()].filter((timer) => timer.ms === ms).length,
+    fire(ms: number) {
+      const next = [...timers].find(([, timer]) => timer.ms === ms);
+      assert.ok(next, `a ${ms} ms timer is scheduled`);
+      const [id, timer] = next;
+      timers.delete(id);
+      if (ms === 10_000) {
+        // Both checks around the device write see the same controlled time.
+        const fromSend = () => (new Error().stack ?? '').includes('mail-send.js');
+        Date.now = () => fromSend() ? timer.wall : now();
+        Object.defineProperty(performance, 'now', { value: () => fromSend() ? timer.mono : nowMono(), configurable: true });
+      }
+      timer.run();
+    },
+    restore() {
+      globalThis.setTimeout = set;
+      globalThis.clearTimeout = clear;
+      Date.now = now;
+      if (mono === undefined) Reflect.deleteProperty(performance, 'now');
+      else Object.defineProperty(performance, 'now', mono);
+    },
+  };
+}
+
+async function gmailSendCount(): Promise<number> {
+  const answer = await install.fetch('/__test/gmail-send-count');
+  assert.ok(answer.ok);
+  const count = await answer.json();
+  assert.equal(typeof count, 'number');
+  return count as number;
+}
+
+const composeStatus = (page: StandInPage) => q(page, '[data-mail-write-status]').textContent;
+const composeSend = (page: StandInPage) => q(page, '.mail-write-wide-send') as PageNode & { disabled: boolean };
+const composeEdit = async (page: StandInPage, name: string, value: string) => {
+  const field = q(page, `[data-mail-write-editor] [name="${name}"]`);
+  field.value = value;
+  await field.fire('input');
+};
+
+async function pressCase(subject: string, sends: number, run: (page: StandInPage, clock: ReturnType<typeof composeClock>, tabs: Opened['tabs']) => Promise<void>, idb?: Opened['idb']) {
+  const before = await gmailSendCount();
+  await withMail(mailHash({ place: 'primary' }), { wide: true, idb }, async ({ page, tabs }) => {
+    await page.until(() => status(page).startsWith('Up to date'), 'Mail is ready');
+    const clock = composeClock();
+    try {
+      await q(page, '[data-mail-write-compose]').fire('click');
+      await page.until(() => page.document.querySelector('[data-mail-write-editor]') !== null, 'Compose is open');
+      await composeEdit(page, 'to', 'arbor@example.test');
+      await composeEdit(page, 'subject', subject);
+      await composeEdit(page, 'text', 'The cabinet is ready.');
+      await run(page, clock, tabs);
+      await page.idle();
+      assert.equal(page.requests.filter(({ operation }) => operation === 'mail_send').length, sends, 'send calls from the screen');
+      assert.equal(await gmailSendCount() - before, sends, 'send requests that reached pretend Gmail');
+    } finally {
+      clock.restore();
+    }
+  });
+}
+
+function expireUndo(page: StandInPage, clock: ReturnType<typeof composeClock>) {
+  assert.equal(clock.count(10_000), 1);
+  assert.ok(q(page, '[data-mail-send-undo]'));
+  assert.equal(page.requests.some(({ operation }) => operation === 'mail_send'), false);
+  clock.fire(10_000);
+  return page.until(() => /Gmail took the mail/.test(q(page, '[data-mail-send-notices]').textContent), 'the checked send outcome');
+}
+
 // The records the stand-in IndexedDB holds, by kind.
 function kept(idb: ReturnType<typeof standInIndexedDB>, kind: string): { key: string; read_at: number; data: unknown }[] {
   return [...(idb.databases.get('diligent-mail')?.values() ?? [])].filter((record) => (record as { kind: string }).kind === kind) as { key: string; read_at: number; data: unknown }[];
@@ -967,7 +1057,7 @@ test('compose keeps typing on the device, retries a busy save, closes with an up
     await page.until(() => /This is literal text/.test(JSON.stringify(kept(idb, 'draft'))), 'locally kept typing');
     assert.equal(page.requests.some((one) => one.operation === 'draft_save'), false, 'three seconds of typing quiet first');
     const send = q(page, '.mail-write-wide-send') as PageNode & { disabled: boolean };
-    assert.equal(send.disabled, true);
+    assert.equal(send.disabled, false);
     await page.until(() => q(page, '[data-mail-write-status]').textContent === 'Saved', 'the retried save');
     const saves = page.requests.filter((one) => one.operation === 'draft_save');
     assert.equal(saves.length, 2);
@@ -1058,8 +1148,8 @@ test('Send focuses To for missing or malformed recipients and accepts a saved Cc
     cc.value = 'kim@example.test';
     await cc.fire('input');
     assert.equal(hint.textContent, '');
-    assert.equal(send.disabled, true, 'Send waits for the valid address to be saved');
-    await page.until(() => !send.disabled, 'the Cc-only address was saved');
+    assert.equal(send.disabled, false, 'Send can be pressed while saving');
+    await page.until(() => q(page, '[data-mail-write-status]').textContent === 'Saved', 'the Cc-only address was saved');
     await send.fire('click');
     await q(page, '[data-mail-send-undo]').fire('click');
     assert.equal(q(page, 'input[name="cc"]').value, 'kim@example.test');
@@ -1089,7 +1179,7 @@ test('the Send tap checks that a recipient is still in the editor after the late
   });
 });
 
-test('a waiting draft stays closed on this page, Undo follows navigation, and a later Send waits for a new save', async () => {
+test('a waiting draft stays closed on this page, Undo follows navigation, and a later Send uses the new save', async () => {
   const saved = await person.call('draft_save', { account, kind: 'new', to: 'kim@example.test', subject: 'Labels for boxes', text: 'The saved words.', request_id: crypto.randomUUID() });
   assert.equal(saved.result, 'saved');
   const id = String(saved.draft);
@@ -1118,15 +1208,208 @@ test('a waiting draft stays closed on this page, Undo follows navigation, and a 
     const text = q(page, '[data-mail-write-editor] textarea');
     text.value = 'An edit after Undo.';
     await text.fire('input');
-    assert.equal(send().disabled, true);
+    assert.equal(send().disabled, false);
     await held.reached;
-    assert.equal(send().disabled, true);
+    assert.equal(send().disabled, false);
     held.release();
-    await page.until(() => !send().disabled, 'the later save was answered');
+    await page.until(() => q(page, '[data-mail-write-status]').textContent === 'Saved', 'the later save was answered');
     await send().fire('click');
     await q(page, '[data-mail-send-undo]').fire('click');
     assert.equal(q(page, '[data-mail-write-editor] textarea').value, 'An edit after Undo.');
     assert.equal(page.requests.some((one) => one.operation === 'mail_send'), false);
+  });
+});
+
+test('a Send press on a saved draft starts just one Undo wait without another save', async () => {
+  await pressCase('Saved shelf note', 1, async (page, clock) => {
+    let version: unknown;
+    page.rewrite('draft_save', (answer) => (version = answer.version, answer));
+    clock.fire(3000);
+    await page.until(() => composeStatus(page) === 'Saved', 'the saved draft');
+    await composeSend(page).fire('click');
+    await expireUndo(page, clock);
+    assert.equal(page.requests.filter(({ operation }) => operation === 'draft_save').length, 1);
+    assert.equal((page.requests.find(({ operation }) => operation === 'mail_send')!.input as Record<string, unknown>).version, version);
+  });
+});
+
+test('a Send press inside the three-second save window saves immediately and two presses start one wait', async () => {
+  await pressCase('Shelf note before debounce', 1, async (page, clock) => {
+    const held = page.hold('draft_save');
+    const send = composeSend(page);
+    try {
+      assert.equal(clock.count(3000), 1);
+      assert.equal(page.requests.some(({ operation }) => operation === 'draft_save'), false);
+      assert.equal(send.disabled, false);
+      await send.fire('click');
+      assert.equal(composeStatus(page), 'Saving, then sending…');
+      assert.equal(send.getAttribute('aria-busy'), 'true');
+      assert.equal(send.disabled, true);
+      assert.equal(clock.count(3000), 0);
+      await send.fire('click');
+      await held.reached;
+      assert.equal(clock.count(10_000), 0);
+    } finally { held.release(); }
+    await page.until(() => clock.count(10_000) === 1, 'Undo starts after saving');
+    await expireUndo(page, clock);
+    assert.equal(page.requests.filter(({ operation }) => operation === 'draft_save').length, 1);
+  });
+});
+
+test('a Send press during an in-flight save waits for the version that contains the pressed fields', async () => {
+  for (const older of [false, true]) {
+    await pressCase(`Shelf note ${older ? 'with a later edit' : 'already saving'}`, 1, async (page, clock) => {
+      const versions: unknown[] = [];
+      page.rewrite('draft_save', (answer) => (versions.push(answer.version), answer), { times: 2 });
+      const first = page.hold('draft_save');
+      let second: ReturnType<StandInPage['hold']> | undefined;
+      try {
+        clock.fire(3000);
+        await first.reached;
+        if (older) await composeEdit(page, 'text', 'The cabinet will be ready on Friday.');
+        await composeSend(page).fire('click');
+        assert.equal(composeStatus(page), 'Saving, then sending…');
+        assert.equal(clock.count(10_000), 0);
+        if (older) {
+          second = page.hold('draft_save', undefined, (input) => input.text === 'The cabinet will be ready on Friday.');
+          first.release();
+          await second.reached;
+          assert.equal(clock.count(3000), 0, 'the follow-up save also starts immediately');
+          assert.equal(clock.count(10_000), 0, 'the earlier save cannot start Undo');
+        }
+      } finally { first.release(); second?.release(); }
+      await page.until(() => clock.count(10_000) === 1, 'Undo for the pressed fields');
+      await expireUndo(page, clock);
+      assert.equal(versions.length, older ? 2 : 1);
+      assert.equal((page.requests.find(({ operation }) => operation === 'mail_send')!.input as Record<string, unknown>).version, versions.at(-1));
+    });
+  }
+});
+
+test('an edit after a Send press drops it even if the owner restores the same words', async () => {
+  await pressCase('Shelf note edited after Send', 0, async (page, clock) => {
+    const held = page.hold('draft_save');
+    try {
+      await composeSend(page).fire('click');
+      await held.reached;
+      await composeEdit(page, 'text', 'Changing my mind.');
+      await composeEdit(page, 'text', 'The cabinet is ready.');
+      assert.equal(q(page, '[data-mail-write-send-hint="wide"]').textContent, 'The draft changed. Press Send again.');
+    } finally { held.release(); }
+    await page.idle();
+    clock.fire(3000);
+    await page.until(() => composeStatus(page) === 'Saved', 'the later edit saved');
+    assert.equal(clock.count(10_000), 0);
+  });
+});
+
+test('the Send press checks the copied fields again even without an input event', async () => {
+  await pressCase('Shelf note changed before the answer', 0, async (page, clock) => {
+    const held = page.hold('draft_save');
+    try {
+      await composeSend(page).fire('click');
+      await held.reached;
+      q(page, '[data-mail-write-editor] textarea').value = 'Different words before the save answered.';
+    } finally { held.release(); }
+    await page.idle();
+    assert.equal(clock.count(10_000), 0, 'the saved version differs from the visible fields');
+    assert.equal(q(page, '[data-mail-write-send-hint="wide"]').textContent, 'The draft changed. Press Send again.');
+  });
+});
+
+test('a refused or busy save drops Send and keeps the ordinary save outcome', async () => {
+  for (const result of ['refused', 'draft_busy']) {
+    await pressCase(`Shelf note with ${result}`, 0, async (page, clock) => {
+      page.rewrite('draft_save', () => ({ result }), { unsent: true });
+      await composeSend(page).fire('click');
+      await page.idle();
+      assert.equal(clock.count(10_000), 0);
+      assert.equal(composeSend(page).getAttribute('aria-busy'), 'false');
+      if (result === 'draft_busy') {
+        clock.fire(3000);
+        await page.until(() => composeStatus(page) === 'Saved', 'the ordinary retry saved');
+        assert.equal(clock.count(10_000), 0, 'a later saved result cannot restore a dropped press');
+      } else assert.equal(composeStatus(page), 'Not saved · Gmail refused the draft.');
+    });
+  }
+});
+
+test('closing, leaving, or suspending Compose drops its pending Send press', async () => {
+  for (const ending of ['close', 'leave', 'suspend']) {
+    await pressCase(`Shelf note before ${ending}`, 0, async (page, clock) => {
+      const held = page.hold('draft_save');
+      try {
+        await composeSend(page).fire('click');
+        await held.reached;
+        if (ending === 'close') await q(page, '[data-mail-write-editor] [aria-label="Close"]').fire('click');
+        else if (ending === 'suspend') await page.windowEvent('pagehide', { persisted: true });
+        else {
+          page.go('#/settings');
+          await page.until(() => q(page, '[data-view="mail"]').hidden, 'Mail left');
+        }
+      } finally { held.release(); }
+      await page.idle();
+      assert.equal(clock.count(10_000), 0);
+    });
+  }
+});
+
+test('a mailbox switch, disconnect or sign-out drops the pending Send press', async () => {
+  await connect(install, person, { label: 'Home', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.home);
+  const home = ((await person.call('account_list')).accounts as { id: string; address: string }[]).find((one) => one.address === 'robin.ashdown@mailbox.example')!.id;
+  try {
+    for (const ending of ['switch', 'disconnect', 'sign-out']) {
+      await pressCase(`Shelf note before ${ending}`, 0, async (page, clock, tabs) => {
+        const held = page.hold('draft_save');
+        try {
+          await composeSend(page).fire('click');
+          await held.reached;
+          if (ending === 'switch') {
+            page.go(`#/mail?${new URLSearchParams({ account: home, place: 'primary' })}`);
+            await page.until(() => q(page, `[data-mail-box] option[value="${home}"]`).getAttribute('selected') !== null, 'the other mailbox is selected');
+          } else if (ending === 'disconnect') {
+            tabs.say({ kind: 'disconnected', account });
+            await page.until(() => page.document.querySelector('[data-mail-write-editor]') === null, 'the mailbox is gone');
+          } else {
+            page.rewrite('sign_out', () => ({ result: 'unavailable' }), { unsent: true });
+            await q(page, 'form[data-operation="sign_out"]').fire('submit');
+            assert.equal(composeSend(page).getAttribute('aria-busy'), 'false', 'sign-out drops the press before it receives an answer');
+          }
+        } finally { held.release(); }
+        await page.idle();
+        assert.equal(clock.count(10_000), 0);
+      });
+    }
+  } finally {
+    assert.equal((await person.call('account_disconnect', { account: home, request_id: crypto.randomUUID() })).result, 'disconnected');
+  }
+});
+
+test('a Send press still waiting for its save cannot survive a reload', async () => {
+  const idb = standInIndexedDB();
+  await pressCase('Shelf note before reload', 0, async (page, clock) => {
+    const held = page.hold('draft_save');
+    try {
+      await composeSend(page).fire('click');
+      await held.reached;
+      assert.equal(kept(idb, 'send').length, 0);
+      assert.equal(JSON.stringify(kept(idb, 'draft')).includes('sendPress'), false);
+      await page.windowEvent('pagehide', { persisted: false });
+    } finally { held.release(); }
+    await page.idle();
+    assert.equal(clock.count(10_000), 0);
+  }, idb);
+  const before = await gmailSendCount();
+  await withMail(mailHash({ place: 'drafts' }), { wide: true, idb }, async ({ page }) => {
+    const row = () => page.document.querySelectorAll('.mail-row-link').find((link) => link.textContent.includes('Shelf note before reload'));
+    await page.until(() => row() !== undefined, 'the draft survives reload');
+    await row()!.fire('click');
+    await page.until(() => page.document.querySelector('[data-mail-write-editor]') !== null, 'the saved draft reopened');
+    assert.equal(composeStatus(page), 'Saved');
+    assert.equal(page.document.querySelector('[data-mail-send-undo]'), null);
+    await page.idle();
+    assert.equal(page.requests.some(({ operation }) => operation === 'mail_send'), false);
+    assert.equal(await gmailSendCount(), before);
   });
 });
 
