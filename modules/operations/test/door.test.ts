@@ -274,6 +274,8 @@ test('a device is refused every operation as a caller this install does not know
   assert.equal(levels.get('whoami'), 'read');
   assert.equal(levels.get('agent_list'), 'you');
   assert.equal(levels.get('agent_set'), 'you');
+  // `sign_in` first: it needs no session, and its work records a right
+  // password as the person, so it is the call a device must never reach.
   const calls: [string, unknown][] = [
     ['sign_in', { password: 'a made-up password of some length' }],
     ['account_connect_finish', {}],

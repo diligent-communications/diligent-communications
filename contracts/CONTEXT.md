@@ -33,7 +33,17 @@ None of these shapes is stored with a version number yet. Each heading names the
 - `agent`: an agent's `id`, `name`, `level`, and whether it is `on`.
 - `device`: a capture device, which is anything that brings texts or calls in with a sign-in of its own, such as the phone app. Its `id`, whether it is `on`, and its [doors](#doors). It has no level, and what it does is recorded as `device:<id>`.
 
-No caller is a device yet. A device's sign-in and the door's rules for it are built by the capture devices slice. Until then the [door](../modules/operations/CONTEXT.md) refuses a device on every operation, as its step 1 says. On the agent connection a device's sign-in is no sign-in: step 4 of the [host](../modules/host/CONTEXT.md) contract refuses every request there that has no agent sign-in.
+No caller is a device yet. A device's sign-in and the door's rules for it are built by the capture devices slice. Until then the [door](../modules/operations/CONTEXT.md) refuses a device on every operation, as its step 1 says.
+
+Before a caller can be a device, that slice must change these, each of which is right only while a caller is nobody, the person or an agent:
+
+- How a sign-in is read. A request that carries an `Authorization` header is an agent or nobody: step 1 of the [access](../modules/access/CONTEXT.md) contract and step 5 of the [host](../modules/host/CONTEXT.md) contract, in `modules/access/src/access.ts` and `modules/host/src/worker.ts`.
+- Which operations a caller with no session may call. The access contract lists three, and pairing needs one more.
+- `whoami`, in `modules/access/src/access.ts`. It answers every caller that is not an agent as the person.
+- The wording of a link's `made_by` in a matter's history, in `modules/links/src/links.ts`. It reads every name that does not start with `agent:` as the person, which `device:<id>` does not.
+- The door's refusal itself, in `modules/operations/src/door.ts`.
+
+On the agent connection a device's sign-in is no sign-in: step 4 of the [host](../modules/host/CONTEXT.md) contract refuses every request there that has no agent sign-in.
 
 ### Doors
 
