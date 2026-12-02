@@ -136,7 +136,7 @@ export function mailRowWords(row, now, labels) {
 // so a day of use never shows a list that has gone. The bounds are proposals.
 export const MAIL_KEEP_MS = 24 * 3_600_000;
 export const MAIL_REREAD_MS = 20 * 3_600_000;
-export const MAIL_BOUNDS = { place: 100, row: 3_000, thread: 60, threadBytes: 15_000_000, draft: 20 };
+export const MAIL_BOUNDS = { place: 100, row: 3_000, thread: 60, threadBytes: 15_000_000, draft: 20, send: 20 };
 export const MAIL_DB = 'diligent-mail';
 
 // The kinds of record kept, each by its mailbox and its own key: a place's
@@ -144,7 +144,7 @@ export const MAIL_DB = 'diligent-mail';
 // (its messages, those read whole with their text and HTML), the labels and
 // their counts, the mailbox's change number, and the conversations opened,
 // newest first.
-const KINDS = new Set(['place', 'row', 'thread', 'labels', 'mark', 'opened', 'draft']);
+const KINDS = new Set(['place', 'row', 'thread', 'labels', 'mark', 'opened', 'draft', 'compose', 'send']);
 
 function recordId(kind, account, key) {
   return `${kind}\u0000${account}\u0000${key}`;
@@ -456,7 +456,7 @@ export function mailCache(backend, now = () => Date.now(), onLost = () => {}) {
       return fallback;
     }
   };
-  const old = (record) => tooOld(record.read_at, now());
+  const old = (record) => record.kind !== 'compose' && tooOld(record.read_at, now());
   const cache = {
     get keeps() {
       return working;
@@ -493,7 +493,7 @@ export function mailCache(backend, now = () => Date.now(), onLost = () => {}) {
       return guard(async () => {
         const size = kind === 'thread' ? JSON.stringify(data).length * 2 : 0;
         await backend.put({ id: recordId(kind, account, key), kind, account, key, read_at, used_at: now(), size, data });
-        if (kind === 'row' || kind === 'thread' || kind === 'place' || kind === 'draft') {
+        if (Object.hasOwn(MAIL_BOUNDS, kind)) {
           await cache.bound(kind);
         }
       }, undefined);
@@ -538,6 +538,9 @@ export function mailCache(backend, now = () => Date.now(), onLost = () => {}) {
       return guard(async () => {
         await backend.remove([recordId(kind, account, key)]);
       }, undefined);
+    },
+    async entries(kind, account) {
+      return guard(async () => (await backend.all()).filter((record) => record.kind === kind && record.account === account && !old(record)).map((record) => record.key), []);
     },
     // Takes away every record of one kind and mailbox: every conversation of
     // a mailbox whose changes could not all be followed.

@@ -3509,7 +3509,7 @@ function writeMailScope() {
   const fence = mailFence();
   const valid = () => cacheHolds(fence);
   return { account: box.id, address: box.address, canChange: box.can_change !== false, cache: cacheOf(fence), valid,
-    visible: () => valid() && box.id === mail.account && mailShown() };
+    thread: () => mail.thread, visible: () => valid() && box.id === mail.account && mailShown() };
 }
 
 async function writeMailParent(thread, id) {
@@ -3599,8 +3599,8 @@ function mailCacheNow() {
 }
 
 // The parts of the screen Mail draws, emptied.
-function clearMailScreen() {
-  writer.forget();
+function clearMailScreen(switching = false) {
+  writer.forget(switching);
   for (const selector of ['[data-mail-places]', '[data-mail-thread]', '[data-mail-rows]', '[data-mail-box]', '[data-mail-actions]']) {
     document.querySelector(selector).replaceChildren();
   }
@@ -4007,11 +4007,12 @@ async function renderMail(path, params) {
     // Another mailbox: nothing of the one before stays on the screen, its
     // rows or its conversation, while this one is read.
     resetMailbox();
-    clearMailScreen();
+    clearMailScreen(true);
   }
   mail.account = account.id;
   const fence = mailListFence(mailFence(account.id));
   mail.place = search === '' ? key : '';
+  writer.enter(mail.place);
   mail.search = search;
   mail.pickedIn = pickedIn;
   state.hidden = true;
@@ -5765,12 +5766,15 @@ if (typeof document !== 'undefined') {
     location.hash = `#/mail?${new URLSearchParams({ account: event.target.value })}`;
   });
   window.addEventListener('message', (event) => heardFromFrame(event));
+  window.addEventListener('pagehide', writer.suspend);
+  window.addEventListener('pageshow', (event) => { if (event.persisted && mailShown()) writer.enter(mail.place); });
   // Gmail's own letters, when focus is not in a field.
   document.addEventListener('keydown', (event) => mailKey(event));
   // The window coming back first lets go of what turned a day old, then asks
   // Gmail what changed, for the view on screen, while Mail is shown.
   const comeBack = () => {
     if (mailShown() && mail.account !== null) {
+      writer.enter(mail.place);
       dropTooOld();
       void refreshMail(mailFence(), true);
     }
