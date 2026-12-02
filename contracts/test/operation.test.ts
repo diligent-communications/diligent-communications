@@ -26,7 +26,8 @@ test('an operation description is complete, and only a change takes a request ID
   assert.equal(isOperation(sample), true);
   assert.equal(isOperation({ ...sample, level: 'none' }), true);
   assert.equal(isOperation({ ...sample, name: 'Sample.Make' }), false);
-  assert.equal(isOperation({ ...sample, level: 'act' }), false);
+  assert.equal(isOperation({ ...sample, level: 'act' }), true);
+  assert.equal(isOperation({ ...sample, level: 'unknown' }), false);
   assert.equal(isOperation({ ...sample, results: {} }), false);
   assert.equal(isOperation({ ...sample, changes: false }), false);
   assert.equal(isOperation({ ...sample, input: { request_id: sample.input.name } }), false);
@@ -59,7 +60,7 @@ test('open to a device is a mark an operation carries, said as true or not at al
   assert.equal(isOperation({ ...read, bookkeeping: true }), true);
   // It is never said of an operation an agent's level reaches, nor of one
   // that needs no session.
-  for (const level of ['read', 'prepare', 'none']) {
+  for (const level of ['read', 'prepare', 'act', 'none']) {
     assert.equal(isOperation({ ...sample, level }), true, level);
     assert.equal(isOperation({ ...marked, level }), false, level);
   }

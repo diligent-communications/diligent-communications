@@ -251,6 +251,31 @@ test('agent_set writes only the fields it was given', async () => {
   ]);
 });
 
+test('a held grant from a session ended by recovery cannot raise the agent or rotate its token', async () => {
+  const setup = await setUp();
+  const person = await firstPassword(setup, madeUp('password'));
+  const created = await setup.door.run(person, 'agent_create', { request_id: madeUp('request'), name: 'held-grant', level: 'prepare' });
+  assert.equal(created.answer.result, 'created');
+  const agent = (created.answer.agent as Agent).id;
+  const token = String(created.answer.token);
+  const input = { request_id: madeUp('request'), agent, level: 'act' };
+  const held = setup.hold();
+  const granting = setup.held.run(person, 'agent_set', input);
+  await held.reached;
+  try {
+    const reset = withNewCode(setup);
+    assert.equal((await reset.door.run(nobody, 'password_set', { code: reset.code, password: madeUp('password') })).answer.result, 'set');
+  } finally {
+    held.release();
+  }
+  const { answer } = await granting;
+  assert.equal(answer.result, 'not_signed_in');
+  assert.equal('token' in answer, false);
+  const identified = await setup.access.identify({ session: null, token });
+  assert.equal(identified.caller.kind === 'agent' && identified.caller.level, 'prepare');
+  assert.equal((await setup.rows("SELECT 1 FROM activity WHERE result = 'act_granted'")).length, 0);
+});
+
 test('a right password that lands late signs in, and does not clear a lock that another try started', async () => {
   const setup = await setUp();
   const password = madeUp('password');
