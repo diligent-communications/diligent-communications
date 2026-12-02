@@ -294,7 +294,7 @@ test("the Brief's tools are one row, with Save view and Add field at its end, an
   // Wider than a phone the tabs take a row and the tools the next, with the two buttons at its end. The bars are outside what scrolls, so they stay when the rows gain or lose a scrollbar.
   const wide = '(min-width: 601px)';
   assert.equal(declared(wide, '.brief-bars', 'grid-template-areas'), '"views views" "tools actions"');
-  assert.equal(declared('', '.brief-bars', 'grid-template-areas'), '"views actions" "tools tools"', 'a phone keeps Add field beside the tabs');
+  assert.equal(declared('', '.brief-bars', 'grid-template-areas'), '"views actions" "tools tools" "count count"', 'a phone keeps Add field beside the tabs, and the count has the row under the tools');
   assert.deepEqual(['.views-bar', '.brief-tools', '.brief-actions'].map((selector) => declared('', selector, 'grid-area')), ['views', 'tools', 'actions']);
   assert.equal(declared(FRAME, '.brief-bars', 'flex'), 'none');
   // One line: the grid's controls sit level with the filter, with no room of the component's under them.
@@ -328,13 +328,16 @@ test('from 1000 px the tools are one row in every state: nothing in the row wrap
   assert.equal(declared(wide, '.brief-tools', 'flex-wrap'), undefined);
 
   // The count has a place of its own, outside the row of tools, so nothing
-  // in the row moves when it says something: on a phone at the end of the
-  // filter's label line, wider at the end of the row of tabs, which leave it
-  // its room. No rule takes it away while it is empty.
+  // in the row moves when it says something: on a phone a line of its own
+  // under the tools, 20 px kept, where a long line may wrap; wider, the end of
+  // the row of tabs, which leave it its room. No rule takes it away while it
+  // is empty.
   assert.match(brief, /<\/div>\s*<span class="filter-count" data-filter-count role="status"><\/span>\s*<div class="brief-actions" data-brief-actions hidden>/);
   assert.equal(/<div class="brief-tools"[\s\S]*?data-filter-count[\s\S]*?<div class="grid-tools"/.test(brief), false, 'the count is not among the tools');
-  assert.deepEqual(['grid-area', 'justify-self', 'align-self'].map((property) => declared('', '.filter-count', property)), ['tools', 'end', 'start']);
-  assert.deepEqual(['grid-area', 'align-self'].map((property) => declared(wide, '.filter-count', property)), ['views', 'center']);
+  assert.equal(declared('', '.brief-bars', 'grid-template-areas'), '"views actions" "tools tools" "count count"');
+  assert.deepEqual(['grid-area', 'justify-self', 'min-height', 'white-space'].map((property) => declared('', '.filter-count', property)), ['count', 'start', 'var(--base-size-20)', undefined]);
+  assert.equal(declared(wide, '.brief-bars', 'grid-template-areas'), '"views views" "tools actions"');
+  assert.deepEqual(['grid-area', 'align-self', 'justify-self', 'white-space'].map((property) => declared(wide, '.filter-count', property)), ['views', 'center', 'end', 'nowrap']);
   assert.equal(declared(wide, '.views-bar .view-strip', 'padding-right'), 'var(--count-room)');
   assert.equal(cssPx(rules, [MOUSE], 'var(--count-room)', mouse), 128);
   assert.equal(rules.some((rule) => rule.selectors.some((selector) => selector.startsWith('.filter-count:empty'))), false);

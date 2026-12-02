@@ -2133,15 +2133,17 @@ main > section[data-view="start"] {
 }
 
 /* Above the rows: the saved views, as the grid component's own tabs, then
-   one row of tools. On a phone Add field stands beside the tabs and the
-   tools take the row under them. Wider, Save view and Add field end the row
-   of tools, where they stay whatever the rows under them do. */
+   one row of tools. On a phone Add field stands beside the tabs, the tools
+   take the row under them, and the line that says how many matters show has
+   the row under those. Wider, Save view and Add field end the row of tools,
+   where they stay whatever the rows under them do. */
 .brief-bars {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas:
     "views actions"
-    "tools tools";
+    "tools tools"
+    "count count";
   align-items: center;
   column-gap: var(--base-size-8);
   margin: var(--base-size-12) 0 0;
@@ -2188,7 +2190,7 @@ main > section[data-view="start"] {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--base-size-8) var(--base-size-12);
-  margin: var(--base-size-12) 0 var(--base-size-8);
+  margin: var(--base-size-12) 0 var(--base-size-4);
 }
 
 .filter {
@@ -2218,19 +2220,18 @@ main > section[data-view="start"] {
   color: transparent;
 }
 
-/* How many matters the filter shows. Its place is kept whether it says
-   anything or not, so nothing moves when it does: on a phone at the end of
-   the line that holds the filter's label, wider at the end of the row of
-   tabs. */
+/* How many matters the filter shows, and on a phone the chosen columns
+   that gave way. Its place is kept whether it says anything or not, so no
+   control moves when it does: on a phone a line of its own under the tools,
+   where a long line may wrap; wider, the end of the row of tabs. */
 .filter-count {
-  grid-area: tools;
-  align-self: start;
-  justify-self: end;
-  margin-top: var(--base-size-12);
+  grid-area: count;
+  justify-self: start;
+  min-height: var(--base-size-20);
+  margin: 0 0 var(--base-size-4);
   color: var(--fgColor-muted);
   font-size: var(--base-text-size-xs);
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
 .grid-tools {
@@ -2255,7 +2256,9 @@ main > section[data-view="start"] {
   .filter-count {
     grid-area: views;
     align-self: center;
-    margin-top: 0;
+    justify-self: end;
+    margin: 0;
+    white-space: nowrap;
   }
 
   .views-bar .view-strip {
@@ -2591,8 +2594,10 @@ main > section[data-view="start"] {
 
 /* A narrow screen: each matter is a two-line row, the matter on the first
    line, how long it has waited, who it is with, its lane and where it came
-   from on the second, and its one action on the right. A tap anywhere on the
-   row opens the matter. */
+   from on the second, and Done at the right end, in a quiet box so it reads
+   as the row's button. Its cell has no padding above or below, so the 44 px
+   button makes the row no taller than its two lines. A tap anywhere else on
+   the row opens the matter. */
 @media (max-width: 600px) {
   .row-next {
     display: none;
@@ -2602,9 +2607,20 @@ main > section[data-view="start"] {
     display: block;
   }
 
-  .cell-next {
+  .cell-next,
+  .cell-done {
     justify-content: flex-end;
     width: 100%;
+  }
+
+  .cell-done .button-plain {
+    border-color: var(--borderColor-muted);
+    color: var(--fgColor-default);
+  }
+
+  [data-grid-host] .tabulator-row .tabulator-cell.dg-col-done {
+    padding-top: 0;
+    padding-bottom: 0;
   }
 
   .brief-tools .filter {
