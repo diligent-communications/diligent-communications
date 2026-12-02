@@ -1144,7 +1144,7 @@ test('the walk asks a signed-out caller nothing: it is sent to a first step that
   // Every step but the password is left for later by a link, and skipping writes nothing.
   const start = /<section data-view="start"[\s\S]*?\r?\n      <\/section>/.exec(page)?.[0] ?? '';
   for (const [step, next] of [['mailbox', '#/start/agent'], ['agent', '#/start/lanes'], ['lanes', '#/start']]) {
-    const section = new RegExp(`<section data-step="${step}"[\\s\\S]*?</section>`).exec(start)?.[0] ?? '';
+    const section = new RegExp(`<section data-step="${step}"[\\s\\S]*?\\r?\\n {12}</section>`).exec(start)?.[0] ?? '';
     assert.ok(section.includes(`href="${next}"`), `${step} can be left for later`);
   }
   // The walk's two session forms are its first step's only forms.

@@ -3116,7 +3116,7 @@ function wireAgentDialog() {
       await navigator.clipboard.writeText(text);
       copied = true;
     } catch {
-      // The token is selectable by keyboard even without clipboard access.
+      // Offer manual copying when the browser refuses clipboard access.
     }
     if (dialog.open && token.textContent === text) {
       dialog.querySelector('[data-agent-copy-status]').textContent = copied ? 'Token copied.' : 'Could not copy automatically. The token is selected. Press Ctrl+C or Command+C to copy it.';
