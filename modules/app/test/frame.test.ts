@@ -14,16 +14,19 @@ import { cssPx, cssRules } from './helpers/css-rules.ts';
 type Route = { path: string; params: URLSearchParams };
 
 type FrameScript = {
-  viewsFor(path: string, wide: boolean): Record<string, boolean>;
-  scrollResets(before: Route, now: Route, wide: boolean): 'all' | string[];
+  viewsFor(path: string, beside: boolean): Record<string, boolean>;
+  scrollResets(before: Route, now: Route, wide: boolean, beside?: boolean): 'all' | string[];
   scrollOwnerFor(views: Record<string, boolean>, reading: boolean): string;
 };
 
 const publicFolder = path.join(import.meta.dirname, '..', 'public');
 const FRAME = '(min-width: 1000px)';
+const MAIL_SPLIT = '(min-width: 1024px)';
+const MATTER_BESIDE = '(min-width: 1152px)';
 const MOUSE = '(min-width: 601px) and (pointer: fine)';
 const MAIL_MOUSE = '(min-width: 601px) and (hover: hover) and (pointer: fine)';
 const SMALL = 'var(--control-small-size)';
+const COLUMNS_PANEL = ':root[data-dilli-grid="on"] [data-grid-toolbar] [data-grid-columns] .dg-menu-panel';
 
 let script: FrameScript;
 let html: string;
@@ -89,7 +92,7 @@ test('one thing owns the scroll in each region of each view, and the page names 
   // with a height of its own, as the matter beside the grid and Mail's
   // conversation were. What opens over the frame is not a region of it: a
   // sheet and a dialog are kept to the frame's room by a height of their own.
-  const over = ['.sheet', '.sheet-form', 'dialog:modal'];
+  const over = ['.sheet', '.sheet-form', 'dialog:modal', COLUMNS_PANEL];
   for (const rule of rules.filter((one) => one.media.includes(FRAME))) {
     const scrolls = ['overflow', 'overflow-y'].some((property) => /auto|scroll/.test(rule.declarations.get(property) ?? ''));
     assert.ok(!scrolls || rule.selectors.every((selector) => selector === '[data-scroll]'), `${rule.selectors.join(', ')} scrolls by itself in the frame`);
@@ -106,14 +109,14 @@ test('one thing owns the scroll in each region of each view, and the page names 
   // Mail: the places, the list and the conversation, each a pane.
   assert.deepEqual(ownersOf(viewMarkup('mail')), ['places', 'list', 'reading']);
   // Every other view the frame shows: one owner, which follows the header strip.
-  for (const name of ['search', 'held', 'accounts', 'settings', 'start']) {
+  for (const name of ['matter', 'search', 'held', 'accounts', 'settings', 'start']) {
     const markup = viewMarkup(name);
     assert.deepEqual(ownersOf(markup), ['page'], `${name} has one owner`);
     assert.ok(markup.indexOf('data-scroll="page"') > markup.indexOf('</header>'), `${name}: the owner comes after the header strip`);
   }
-  // A matter's own page is shown only narrower than the frame, where the page scrolls as one.
-  assert.deepEqual(ownersOf(viewMarkup('matter')), []);
+  // A matter has its own page wherever its panel and the Brief cannot fit.
   assert.equal(script.viewsFor('/matter/m1', true).matter, false);
+  assert.equal(script.viewsFor('/matter/m1', false).matter, true);
   // A view of rows and prose keeps its column, from the header strip's own edge.
   assert.equal(
     declared(FRAME, '[data-scroll="page"]', 'padding'),
@@ -124,7 +127,14 @@ test('one thing owns the scroll in each region of each view, and the page names 
 test("Mail's conversation takes exactly the room left, so one scroll of it reaches Reply: the pane has no height or place of its own", () => {
   const reading = rules.filter((rule) => rule.media === FRAME && rule.selectors.includes('.mail-reading'));
   assert.equal(reading.length, 1);
-  assert.deepEqual([...reading[0]!.declarations.keys()].sort(), ['border-left', 'padding']);
+  assert.deepEqual([...reading[0]!.declarations.keys()], ['padding']);
+  assert.equal(declared(MAIL_SPLIT, '.mail-reading', 'border-left'), 'var(--borderWidth-thin) solid var(--borderColor-default)');
+  const split = '.mail-layout:has(> .mail-reading:not([hidden]))';
+  assert.equal(declared(MAIL_SPLIT, split, 'grid-template-columns'), 'calc(var(--base-size-32) * 6) minmax(var(--mail-pane-least), 1fr) minmax(var(--mail-pane-least), 1.2fr)');
+  assert.equal(cssPx(rules, [], 'var(--mail-pane-least)', { width: 1024, height: 700 }), 320);
+  for (const pane of ['places', 'list']) {
+    assert.equal(declared('(width < 1024px)', `${split} > .mail-${pane}`, 'display'), 'none');
+  }
   assert.match(viewMarkup('mail'), /<article class="mail-reading" data-mail-reading data-scroll="reading"[^>]*>[\s\S]*data-mail-thread[\s\S]*data-mail-write-actions/);
 });
 
@@ -155,9 +165,10 @@ test('what goes back to its top when the address changes: nothing within the Bri
     assert.equal(resets('#/start/mailbox', '#/start/agent', wide), 'all');
   }
   assert.equal(resets('#/', '#/matter/m1', false), 'all', 'narrower, a matter has a page of its own');
+  assert.equal(script.scrollResets(route('#/'), route('#/matter/m1'), true, false), 'all', 'the fixed frame can show a matter page too');
 });
 
-test('with a mouse on a screen wider than 600 px every control is one height, 28 px, and 44 px is only for a thumb', () => {
+test('with a mouse on a screen wider than 600 px the shared single-line controls are 28 px and keep 44 px for touch', () => {
   assert.equal(declared('', ':root', '--control-small-size'), '1.75rem');
   assert.equal(declared('', ':root', '--base-size-44'), '2.75rem');
   // Each control: 44 px on every screen, and Primer's small control only in a
@@ -185,6 +196,7 @@ test('with a mouse on a screen wider than 600 px every control is one height, 28
     ['[data-grid-toolbar] .dg-menu > summary', MOUSE],
     ['[data-grid-toolbar] .dg-col-row select', MOUSE],
     ['[data-grid-toolbar] .dg-col-row input[type="number"]', MOUSE],
+    ['.dg-col-toggle', MOUSE],
     ['.mail-place', MAIL_MOUSE],
     ['.mail-pick', MAIL_MOUSE],
     ['.mail-actions .button', MAIL_MOUSE],
@@ -210,13 +222,23 @@ test('with a mouse on a screen wider than 600 px every control is one height, 28
   assert.deepEqual(medium.map((rule) => rule.selectors.join(', ')), []);
   // A box of the compose panel is as tall as its row, and no taller for its own padding.
   assert.deepEqual(['height', 'padding-block'].map((property) => declared(MAIL_MOUSE, '.mail-write-field input', property)), [SMALL, '0']);
-  // Two things are not that one height with a mouse, and are meant: a saved
-  // view's tab, which is a row of tabs, 32 px, and an item of the status
-  // bar, which is as tall as the bar, 24 px. To a thumb both are 44 px.
+  // The saved-view tab is 32 px and a status item is 24 px with a mouse.
+  // Multiline editors have their own heights.
   assert.equal(declared(MOUSE, '.view-strip .dg-tab', 'min-height'), 'var(--shell-tab-size)');
   assert.equal(declared('', '.view-strip .dg-tab', 'min-height'), 'var(--base-size-44)');
   assert.equal(declared(MOUSE, '.status-item', 'min-height'), 'var(--base-size-24)');
   assert.equal(declared('', '.status-item', 'min-height'), 'var(--base-size-44)');
+  const columnBox = ':root[data-dilli-grid="on"] [data-grid-toolbar] .dg-menu-panel input[type="checkbox"]';
+  assert.equal(declared(MOUSE, columnBox, 'height'), 'var(--base-size-16)');
+  assert.equal(declared('', columnBox, 'height'), 'var(--base-size-44)');
+  const coarse = '(min-width: 601px) and (pointer: coarse)';
+  assert.equal(declared('', '.mail-row', '--mail-row-control'), SMALL);
+  assert.equal(declared(coarse, '.mail-row', '--mail-row-control'), 'var(--base-size-44)');
+  assert.equal(declared(coarse, '.mail-row-quick', 'grid-row'), '2');
+  assert.equal(declared(`${coarse} @container mail-list (max-width: 400px)`, '.mail-summary', 'grid-area'), '2 / 1');
+  for (const selector of ['.mail-row-button', '.mail-brief-mark a']) {
+    assert.equal(declared('', selector, 'height'), 'var(--mail-row-control)');
+  }
   const mouse = { width: 1440, height: 900 };
   assert.deepEqual(
     ['var(--control-small-size)', 'var(--shell-tab-size)', 'var(--base-size-24)', 'var(--base-size-44)'].map((value) => cssPx(rules, [MOUSE], value, mouse)),
@@ -328,43 +350,55 @@ test('from 1000 px the tools are one row in every state: nothing in the row wrap
   assert.equal(declared(wide, '.brief-tools', 'flex-wrap'), undefined);
 
   // The count has a place of its own, outside the row of tools, so nothing
-  // in the row moves when it says something: on a phone a line of its own
-  // under the tools, 20 px kept, where a long line may wrap; wider, the end of
-  // the row of tabs, which leave it its room. No rule takes it away while it
-  // is empty.
+  // in the row moves when it says something: on a phone only a populated
+  // count takes a line under the tools; wider, the tabs keep its room.
   assert.match(brief, /<\/div>\s*<span class="filter-count" data-filter-count role="status"><\/span>\s*<div class="brief-actions" data-brief-actions hidden>/);
   assert.equal(/<div class="brief-tools"[\s\S]*?data-filter-count[\s\S]*?<div class="grid-tools"/.test(brief), false, 'the count is not among the tools');
   assert.equal(declared('', '.brief-bars', 'grid-template-areas'), '"views actions" "tools tools" "count count"');
-  assert.deepEqual(['grid-area', 'justify-self', 'min-height', 'white-space'].map((property) => declared('', '.filter-count', property)), ['count', 'start', 'var(--base-size-20)', undefined]);
+  assert.deepEqual(['grid-area', 'justify-self', 'min-height', 'white-space'].map((property) => declared('', '.filter-count', property)), ['count', 'start', undefined, undefined]);
   assert.equal(declared(wide, '.brief-bars', 'grid-template-areas'), '"views views" "tools actions"');
   assert.deepEqual(['grid-area', 'align-self', 'justify-self', 'white-space'].map((property) => declared(wide, '.filter-count', property)), ['views', 'center', 'end', 'nowrap']);
   assert.equal(declared(wide, '.views-bar .view-strip', 'padding-right'), 'var(--count-room)');
   assert.equal(cssPx(rules, [MOUSE], 'var(--count-room)', mouse), 128);
-  assert.equal(rules.some((rule) => rule.selectors.some((selector) => selector.startsWith('.filter-count:empty'))), false);
+  assert.equal(declared('(max-width: 600px)', '.filter-count:empty', 'display'), 'none');
+  assert.equal(rules.filter((rule) => rule.selectors.includes('.filter-count:empty')).length, 1);
 
   // The filter's label is also its hint. The hint shows only where the label
   // has no room beside the box: beside an open matter, narrower than 1360 px.
   assert.match(brief, /<span class="filter-label">Filter these matters<\/span>\s*<input type="search" data-filter [^>]*placeholder="Filter these matters">/);
   assert.equal(declared('', '[data-filter]::placeholder', 'color'), 'transparent');
-  const cramped = '(min-width: 1000px) and (max-width: 1359px)';
+  const cramped = '(min-width: 1152px) and (max-width: 1359px)';
   assert.equal(declared(cramped, '.brief:has(> .panel:not([hidden])) [data-filter]::placeholder', 'color'), 'var(--fgColor-muted)');
   assert.deepEqual(['position', 'clip-path'].map((property) => declared(cramped, '.brief:has(> .panel:not([hidden])) .filter-label', property)), ['absolute', 'inset(50%)']);
 
-  // The matter beside the grid is 384 px, and narrows in a window too small
-  // for the Brief to keep 560 px beside it, to 240 px at the least.
-  const columns = declared(FRAME, '.brief:has(> .panel:not([hidden]))', 'grid-template-columns')!;
-  assert.equal(columns, 'minmax(0, 1fr) clamp(var(--panel-size-least), calc(100% - var(--brief-size-least)), var(--panel-size))');
+  // Both parts meet their floors at the first width that shows them together.
+  const panels = '.brief:has(> .panel:not([hidden]))';
+  const columns = declared(MATTER_BESIDE, panels, 'grid-template-columns')!;
+  const briefTrack = 'minmax(var(--brief-size-least), 1fr) ';
+  assert.equal(columns, briefTrack + 'clamp(var(--panel-size-least), calc(100% - var(--brief-size-least)), var(--panel-size))');
+  assert.equal(declared(FRAME, panels, 'grid-template-columns'), undefined);
   const sidebar = cssPx(rules, [MOUSE], 'var(--sidebar-width)', mouse);
   assert.equal(sidebar, 192);
-  const panelAt = (width: number): number => cssPx(rules, [MOUSE], columns.slice('minmax(0, 1fr) '.length), { width, height: 700 }, width - sidebar);
-  assert.deepEqual([1000, 1100, 1136, 1440, 1920].map(panelAt), [248, 348, 384, 384, 384]);
-  for (const width of [1000, 1100, 1136, 1200, 1440]) {
-    assert.ok(width - sidebar - panelAt(width) >= 560, `at ${width} px the Brief keeps 560 px beside an open matter`);
+  const panelAt = (width: number): number => cssPx(rules, [MOUSE], columns.slice(briefTrack.length), { width, height: 700 }, width - sidebar);
+  assert.deepEqual([1152, 1200, 1216, 1440, 1920].map(panelAt), [320, 368, 384, 384, 384]);
+  for (const width of [1152, 1200, 1216, 1440, 1920]) {
+    assert.ok(width - sidebar - panelAt(width) >= 640, `at ${width} px the Brief keeps 640 px beside an open matter`);
   }
 });
 
 test("what opens over the frame stays between the header strip and the status bar in a window 300 px tall and taller: the Columns menu, the matter's More, a sheet, a dialog, the detail over the status bar and the compose panel", () => {
   const menu = `${MOUSE} @supports (anchor-name: --more)`;
+  const short = '(min-width: 1000px) and (max-height: 450px)';
+  assert.equal(declared(short, COLUMNS_PANEL, 'position'), 'fixed');
+  const cap = declared(short, COLUMNS_PANEL, 'max-height')!;
+  assert.ok(cap.endsWith(' !important'), 'the host cap wins over the component’s inline height');
+  for (const [media, footer] of [[[], 45], [[MOUSE], 25]] as const) {
+    const window = { width: 1100, height: 300 };
+    const px = (value: string): number => cssPx(rules, [...media], value, window);
+    const top = px(declared(short, COLUMNS_PANEL, 'top')!);
+    assert.ok(top >= px('var(--frame-top)'));
+    assert.equal(top + px(cap.replace(' !important', '')) + 6, window.height - footer);
+  }
   for (const height of [300, 450, 900]) {
     const window = { width: 1100, height };
     const px = (value: string | undefined): number => cssPx(rules, [MOUSE], value!, window);
@@ -442,7 +476,7 @@ test('a key that scrolls, pressed with focus on nothing, reaches the region that
   const owners = Array.from(html.matchAll(/<[^>]*\sdata-scroll="([^"]+)"[^>]*>/g), ([tag, owner]) => ({ owner: owner!, focus: /\stabindex="-1"/.test(tag!) }));
   assert.deepEqual(
     owners.map((one) => `${one.owner}${one.focus ? ' takes focus' : ''}`),
-    ['nav', 'rows takes focus', 'panel takes focus', 'places', 'list takes focus', 'reading takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus'],
+    ['nav', 'rows takes focus', 'panel takes focus', 'places', 'list takes focus', 'reading takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus'],
   );
   // It is not a control, and shows no ring.
   assert.equal(declared(FRAME, '[data-scroll]:focus-visible', 'outline'), 'none');

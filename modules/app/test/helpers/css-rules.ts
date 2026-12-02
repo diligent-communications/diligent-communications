@@ -20,8 +20,8 @@ function selectorsOf(head: string): string[] {
 }
 
 // The rules of a stylesheet, each with the media query it sits in ('' for
-// none) and its declarations. Plain rules, @media blocks and @supports blocks
-// are read; a rule in an @supports block has the condition after its media
+// none) and its declarations. Plain rules, @media, @supports and @container
+// blocks are read; a rule in a supports or container block has that condition after its media
 // query. A registered name (`@property`) and a named place to try
 // (`@position-try`) are read as rules whose one selector is their whole head.
 // Any other at-rule fails, and so does a block or a comment left open, at
@@ -49,11 +49,11 @@ export function cssRules(text: string): CssRule[] {
       const inner = body.slice(open + 1, end - 1);
       if (head.startsWith('@media')) {
         walk(inner, head.slice('@media'.length).trim());
-      } else if (head.startsWith('@supports')) {
+      } else if (head.startsWith('@supports') || head.startsWith('@container')) {
         walk(inner, `${media} ${head}`.trim());
       } else {
         const named = head.startsWith('@property ') || head.startsWith('@position-try ');
-        assert.ok(named || !head.startsWith('@'), `the stylesheet has only plain rules, @media, @supports, @property and @position-try blocks: ${head}`);
+        assert.ok(named || !head.startsWith('@'), `the stylesheet has only plain rules, @media, @supports, @container, @property and @position-try blocks: ${head}`);
         const declarations = new Map(
           inner
             .split(';')

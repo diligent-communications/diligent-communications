@@ -78,7 +78,7 @@ async function withMail(it: Setup, hash: string, options: { wide: boolean }, bod
     hash,
     origin: it.install.origin,
     headers: () => ({ origin: it.install.origin, 'sec-fetch-site': 'same-origin', cookie: Array.from(it.person.cookies, ([name, value]) => `${name}=${value}`).join('; ') }),
-    media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
+    media: (query) => (['(min-width: 1000px)', '(min-width: 1024px)'].includes(query) ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
     window: { indexedDB: idb, BroadcastChannel: Channel },
   });
   let failed: { error: unknown } | null = null;
@@ -586,6 +586,33 @@ test('arrow movement updates the cursor and the archive key changes the focused 
     await page.until(() => !picks(page).includes(thread), 'archived focused conversation');
     await page.idle();
     assert.deepEqual(changes(page).map((change) => change.threads), [thread]);
+  });
+});
+
+test('opening a conversation from a row focuses the reading pane, and Escape or Close returns focus to that row', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page }) => {
+    await ready(page);
+    const row = q(page, '.mail-row-link');
+    const thread = row.getAttribute('data-mail-row-thread');
+    const link = () => q(page, `[data-mail-row="${thread}"] .mail-row-link`);
+    const reading = q(page, '[data-mail-reading]');
+    row.focus();
+    // The browser follows a focused link on Enter. The stand-in changes
+    // the address directly, then checks the page's focus handoff.
+    page.go(row.getAttribute('href')!);
+    await page.until(() => !reading.hidden && page.document.activeElement === reading, 'reading pane takes focus');
+    await page.until(() => q(page, '[data-mail-thread]').textContent !== '', 'conversation loaded');
+    await page.idle();
+    await page.document.fire('keydown', { key: 'Escape', target: reading });
+    assert.equal(page.document.activeElement, link());
+    assert.equal(reading.hidden, false);
+    await q(page, '[data-mail-rows]').fire('click', { target: link(), detail: 0 });
+    assert.equal(page.document.activeElement, reading, 'the already open row can enter reading again');
+    const close = q(page, '[data-mail-back]');
+    close.focus();
+    page.go(close.getAttribute('href')!);
+    await page.until(() => reading.hidden && page.document.activeElement === link(), 'Close returns to the conversation row');
   });
 });
 

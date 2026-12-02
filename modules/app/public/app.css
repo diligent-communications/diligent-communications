@@ -126,10 +126,12 @@
   --shell-tab-size: 2rem;
   /* The header strip as it is drawn: a thumb's here, and the shell's with a mouse (below). */
   --view-head-size: calc(var(--base-size-44) + var(--base-size-4));
-  /* The matter beside the Brief: 384 px, the least it narrows to in a small window, 240 px, and the room the Brief keeps beside it first, 560 px. */
+  /* The matter beside the Brief: 384 px, 320 px at the least, beside a Brief of at least 640 px (1152 px with the sidebar). */
   --panel-size: calc(var(--base-size-32) * 12);
-  --panel-size-least: calc(var(--base-size-16) * 15);
-  --brief-size-least: calc(var(--base-size-16) * 35);
+  --panel-size-least: calc(var(--base-size-32) * 10);
+  --brief-size-least: calc(var(--base-size-32) * 20);
+  /* Mail's list and reading panes side by side: at least 320 px each (1024 px with the sidebar and places). */
+  --mail-pane-least: calc(var(--base-size-32) * 10);
   /* The room kept at the end of the row of tabs for how many matters the filter shows: 128 px. */
   --count-room: calc(var(--base-size-32) * 4);
   /* The least the filter's box narrows to in a row short of room: 64 px. */
@@ -1720,6 +1722,17 @@ details.setup-again > summary {
   text-decoration: none;
 }
 
+@media (max-width: 999px) {
+  [data-view="matter"] > .view-head,
+  [data-view="matter"] > .view-body {
+    display: contents;
+  }
+
+  [data-view="matter"] .back {
+    margin-top: var(--base-size-4);
+  }
+}
+
 /* A field edited in place: one row of label, value and Edit. */
 .field {
   display: grid;
@@ -2161,12 +2174,17 @@ main > section[data-view="start"] {
   gap: var(--base-size-8);
 }
 
-/* On a phone Add field keeps its quiet look beside the tabs. */
+/* On a phone Add field keeps its quiet look beside the tabs, and an empty
+   count or hidden-columns note takes no space. */
 @media (max-width: 600px) {
   .brief-actions .button {
     border-color: transparent;
     background: transparent;
     color: var(--fgColor-accent);
+  }
+
+  .filter-count:empty {
+    display: none;
   }
 }
 
@@ -2190,7 +2208,7 @@ main > section[data-view="start"] {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--base-size-8) var(--base-size-12);
-  margin: var(--base-size-12) 0 var(--base-size-4);
+  margin: var(--base-size-12) 0 var(--base-size-8);
 }
 
 .filter {
@@ -2221,14 +2239,13 @@ main > section[data-view="start"] {
 }
 
 /* How many matters the filter shows, and on a phone the chosen columns
-   that gave way. Its place is kept whether it says anything or not, so no
-   control moves when it does: on a phone a line of its own under the tools,
-   where a long line may wrap; wider, the end of the row of tabs. */
+   that gave way. On a phone it sits on a line of its own under the tools
+   when populated and takes no space when empty; wider, it keeps its room at
+   the end of the row of tabs so no control moves. */
 .filter-count {
   grid-area: count;
   justify-self: start;
-  min-height: var(--base-size-20);
-  margin: 0 0 var(--base-size-4);
+  margin: 0 0 var(--base-size-8);
   color: var(--fgColor-muted);
   font-size: var(--base-text-size-xs);
   font-variant-numeric: tabular-nums;
@@ -2324,7 +2341,7 @@ main > section[data-view="start"] {
 /* Beside an open matter, in a window narrower than 1360 px, the row has no
    room for the label next to the box. The label's words stand in the box as
    its hint, and the label is still there for a screen reader. */
-@media (min-width: 1000px) and (max-width: 1359px) {
+@media (min-width: 1152px) and (max-width: 1359px) {
   .brief:has(> .panel:not([hidden])) .filter-label {
     position: absolute;
     width: 1px;
@@ -2370,9 +2387,28 @@ main > section[data-view="start"] {
   display: none;
 }
 
-/* A row of the Columns menu holds the component's checkbox and the column's
-   name, with no label around them, so the checkbox itself is the 44 px
-   target; its pin list and width field are as tall. */
+/* A row of the Columns menu wraps the component's checkbox and the column's
+   name in a clickable label: 44 px tall to a thumb, 28 px with a mouse. The
+   checkbox itself stays 44 px to a thumb and 16 px inside that label with a
+   mouse; its pin list and width field follow the same control sizes. */
+.dg-col-toggle {
+  display: inline-flex;
+  flex: 1 1 120px;
+  align-items: center;
+  gap: var(--base-size-6);
+  min-width: 0;
+  min-height: var(--base-size-44);
+  cursor: pointer;
+}
+
+.dg-col-toggle:has(input:disabled) {
+  cursor: default;
+}
+
+.dg-col-toggle > .dg-col-name {
+  flex: 1 1 auto;
+}
+
 :root[data-dilli-grid="on"] [data-grid-toolbar] .dg-menu-panel input[type="checkbox"] {
   width: var(--base-size-44);
   height: var(--base-size-44);
@@ -2424,7 +2460,8 @@ main > section[data-view="start"] {
   [data-grid-toolbar] .tracker-clear,
   [data-grid-toolbar] .dg-menu > summary,
   [data-grid-toolbar] .dg-col-row select,
-  [data-grid-toolbar] .dg-col-row input[type="number"] {
+  [data-grid-toolbar] .dg-col-row input[type="number"],
+  .dg-col-toggle {
     min-width: 0;
     min-height: var(--control-small-size);
     padding-block: 0;
@@ -2753,18 +2790,11 @@ main > section[data-view="start"] {
   }
 
   /* The Brief: its bars stay, its rows scroll, and a matter's details scroll
-     beside them under a header as tall as the strip. */
+     beside them under a header as tall as the strip when both fit. */
   .brief {
     grid-template-rows: minmax(0, 1fr);
     gap: 0;
     align-items: stretch;
-  }
-
-  /* The matter beside the grid is 384 px wide. In a window too small for
-     the Brief to keep its least room beside that, it narrows, to 240 px at
-     the least, so the Brief's tools stay one row. */
-  .brief:has(> .panel:not([hidden])) {
-    grid-template-columns: minmax(0, 1fr) clamp(var(--panel-size-least), calc(100% - var(--brief-size-least)), var(--panel-size));
   }
 
   .brief-main,
@@ -2804,6 +2834,30 @@ main > section[data-view="start"] {
 
   .panel-body {
     padding: 0 var(--base-size-16) var(--base-size-32);
+  }
+}
+
+/* The matter beside the Brief: 384 px, narrowing to 320 px at the least while
+   keeping at least 640 px for the Brief. Narrower than 1152 px, a matter
+   opens on its own page instead. */
+@media (min-width: 1152px) {
+  .brief:has(> .panel:not([hidden])) {
+    grid-template-columns: minmax(var(--brief-size-least), 1fr) clamp(var(--panel-size-least), calc(100% - var(--brief-size-least)), var(--panel-size));
+  }
+}
+
+/* The component's anchored menu has a 120 px floor. On a short desktop
+   frame, position the panel in the viewport and cap its scrollport against
+   the frame even if the window resizes while it is open. */
+@media (min-width: 1000px) and (max-height: 450px) {
+  :root[data-dilli-grid="on"] [data-grid-toolbar] [data-grid-columns] .dg-menu-panel {
+    position: fixed;
+    top: calc(var(--frame-top) + var(--base-size-6));
+    right: var(--base-size-16);
+    left: auto;
+    max-width: 420px;
+    /* Override the pinned component's inline max-height. */
+    max-height: calc(var(--page-room) - var(--frame-top) - var(--base-size-12)) !important;
   }
 }
 
@@ -3055,7 +3109,7 @@ main > section[data-view="start"] {
   display: grid;
   place-items: center;
   width: var(--control-small-size);
-  height: var(--control-small-size);
+  height: var(--mail-row-control);
   color: var(--fgColor-accent);
   border-radius: var(--borderRadius-small);
 }
@@ -3158,6 +3212,10 @@ main > section[data-view="start"] {
 }
 
 @media (min-width: 601px) {
+  .mail-brief-mark a {
+    width: var(--mail-row-control);
+  }
+
   .mail-row:focus-within .mail-row-quick {
     opacity: 1;
     pointer-events: auto;
@@ -3181,6 +3239,72 @@ main > section[data-view="start"] {
 
   .mail-row:hover:has(.mail-row-quick) .mail-when {
     opacity: 0;
+  }
+}
+
+/* On desktop touch layouts, the three larger quick actions need their own
+   line when shown so a narrow Mail list still has room for the subject. */
+@media (min-width: 601px) and (pointer: coarse) {
+  .mail-list {
+    container: mail-list / inline-size;
+  }
+
+  .mail-row {
+    --mail-row-control: var(--base-size-44);
+    --mail-row-end: auto;
+    min-height: var(--base-size-44);
+  }
+
+  .mail-row-quick {
+    position: static;
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: end;
+    z-index: 1;
+    display: none;
+  }
+
+  .mail-row:focus-within .mail-row-quick,
+  .mail-row:has([data-mail-pick]:checked) .mail-row-quick {
+    display: flex;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .mail-row:focus-within:has(.mail-row-quick) .mail-when {
+    opacity: 1;
+  }
+
+  @container mail-list (max-width: 400px) {
+    .mail-row {
+      grid-template-columns: var(--mail-row-control) var(--mail-row-control) minmax(0, 1fr) auto var(--mail-row-end);
+    }
+
+    .mail-who {
+      grid-area: 1 / 1;
+    }
+
+    .mail-summary {
+      grid-area: 2 / 1;
+      margin-inline: 0;
+    }
+
+    .mail-brief-mark {
+      grid-area: 1 / 4;
+    }
+
+    .mail-when {
+      grid-area: 1 / 3 / 3 / 4;
+      align-self: center;
+    }
+
+    .mail-summary > :is(.mail-labels, .mail-snippet) {
+      display: none;
+    }
+
+    .mail-summary:has(.mail-snippet:not(:empty)) > .mail-subject-words {
+      max-width: 100%;
+    }
   }
 }
 
@@ -3339,14 +3463,6 @@ main > section[data-view="start"] {
   }
 }
 
-@media (min-width: 601px) and (pointer: coarse) {
-  .mail-row {
-    --mail-row-control: var(--base-size-44);
-    min-height: var(--base-size-44);
-  }
-}
-
-
 /* A conversation. */
 .mail-reading {
   min-width: 0;
@@ -3428,8 +3544,8 @@ main > section[data-view="start"] {
   margin: var(--base-size-8) 0 0;
 }
 
-/* In the frame Mail is three panes side by side, each scrolling alone: the
-   places, the list, and the conversation. */
+/* In the frame Mail shows places beside the list; from 1024 px the list and
+   reading pane sit side by side at 320 px or more each. */
 @media (min-width: 1000px) {
   .mail-layout {
     flex: 1 1 auto;
@@ -3438,10 +3554,6 @@ main > section[data-view="start"] {
     gap: 0;
     align-items: stretch;
     min-height: 0;
-  }
-
-  .mail-layout:has(> .mail-reading:not([hidden])) {
-    grid-template-columns: calc(var(--base-size-32) * 6) minmax(0, 1fr) minmax(0, 1.2fr);
   }
 
   .mail-places-summary {
@@ -3470,12 +3582,27 @@ main > section[data-view="start"] {
 
   .mail-reading {
     padding: 0 var(--base-size-16) var(--base-size-32);
+  }
+}
+
+@media (min-width: 1024px) {
+  .mail-layout:has(> .mail-reading:not([hidden])) {
+    grid-template-columns: calc(var(--base-size-32) * 6) minmax(var(--mail-pane-least), 1fr) minmax(var(--mail-pane-least), 1.2fr);
+  }
+
+  .mail-reading {
     border-left: var(--borderWidth-thin) solid var(--borderColor-default);
   }
 }
 
-/* A phone shows the conversation in place of the list. */
-@media (max-width: 999px) {
+/* Narrower than 1024 px, Mail's list and reading pane cannot each keep 320 px
+   beside the sidebar and places, so an open conversation takes the place of
+   the list. */
+@media (width < 1024px) {
+  .mail-layout:has(> .mail-reading:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .mail-layout:has(> .mail-reading:not([hidden])) > .mail-places,
   .mail-layout:has(> .mail-reading:not([hidden])) > .mail-list {
     display: none;

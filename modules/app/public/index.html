@@ -153,12 +153,16 @@
       </section>
 
       <section data-view="matter" aria-label="A matter" hidden>
-        <a class="back" href="#/">
-          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          The Brief
-        </a>
-        <p class="state-line" data-matter-state role="status" hidden></p>
-        <article data-matter></article>
+        <header class="view-head">
+          <a class="back" href="#/" data-matter-back>
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            The Brief
+          </a>
+        </header>
+        <div class="view-body" data-scroll="page" tabindex="-1">
+          <p class="state-line" data-matter-state role="status" hidden></p>
+          <article data-matter></article>
+        </div>
       </section>
 
       <section data-view="search" aria-label="Search" hidden>

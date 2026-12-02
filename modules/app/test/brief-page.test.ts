@@ -119,7 +119,7 @@ function stubGrid(behaviour: Behaviour) {
 
 const WORKS: Behaviour = { mount: () => Promise.resolve(true), render: () => Promise.resolve(true) };
 
-// Opens the page at `hash` on a wide screen (1000 px and wider) or a phone,
+// Opens the page at `hash` on a screen wide enough for the matter panel or a phone,
 // with the stand-in grid or with none, runs `body`, and closes the page.
 // A test that signs out gives an install of its own, as `on`, so the others
 // keep their session.
@@ -141,7 +141,7 @@ async function withPage(
       'sec-fetch-site': 'same-origin',
       cookie: Array.from(on.onScreen.cookies, ([name, value]) => `${name}=${value}`).join('; '),
     }),
-    media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
+    media: (query) => (['(min-width: 1000px)', '(min-width: 1152px)'].includes(query) ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
     window: { ...(options.grid === undefined ? {} : { DilliGrid: options.grid.component }), ...options.window },
     // With `keepCookies`, a session the page itself begins is the one its
     // later requests carry, as in a browser.

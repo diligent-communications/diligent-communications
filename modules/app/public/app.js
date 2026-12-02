@@ -1360,10 +1360,14 @@ function screenIs(query) {
   return typeof window.matchMedia === 'function' && window.matchMedia(query).matches;
 }
 
-// A narrow screen shows each matter as a two-line row. A wide one shows a
-// matter's details beside the grid.
+// A narrow screen shows each matter as a two-line row. From 1000 px the
+// window is a fixed frame; from 1024 px Mail's list and reading pane sit
+// side by side (at least 320 px each); from 1152 px a matter's details sit
+// beside the grid (at least 320 px beside at least 640 px for the Brief).
 const NARROW = '(max-width: 600px)';
 const WIDE = '(min-width: 1000px)';
+const MAIL_SPLIT = '(min-width: 1024px)';
+const MATTER_BESIDE = '(min-width: 1152px)';
 
 // The grid while it works: `broken` once it could not start or draw, after
 // which the Brief is the plain list until the page is loaded again. `queue`
@@ -1444,6 +1448,18 @@ export const PHONE_MENU_NOTE = 'On a phone the screen sets the widths and pins.'
 //   person can untick it.
 function trimColumnsMenu() {
   const bar = document.querySelector('[data-view="brief"] [data-grid-toolbar]');
+  // Wrap each row's checkbox and column name in a clickable label on every
+  // screen so the column name shares the checkbox's hit target without
+  // editing the pinned grid component.
+  for (const row of bar.querySelectorAll('[data-grid-col]')) {
+    const box = row.querySelector('input[type="checkbox"]');
+    const name = row.querySelector('.dg-col-name');
+    if (box !== null && name !== null && name.closest('.dg-col-toggle') === null) {
+      const toggle = el('label', { class: 'dg-col-toggle' });
+      toggle.append(box, name);
+      row.prepend(toggle);
+    }
+  }
   if (!screenIs(NARROW)) {
     return;
   }
@@ -3892,6 +3908,8 @@ const mail = {
   // draw drew them: the order can hold conversations Gmail listed but could
   // not read, which are not drawn and are never picked or changed.
   drawn: [],
+  returnFocus: null,
+  openIndex: -1,
   // For each mailbox, the conversations a change could not tell the outcome
   // of, read again from Gmail one by one until it says.
   uncertain: new Map(),
@@ -4035,7 +4053,7 @@ function clearMailScreen(switching = false) {
 // What this page holds of the mailbox on screen, let go.
 function resetMailbox() {
   clearTimeout(mail.ends);
-  Object.assign(mail, { account: null, labels: null, labelsAt: 0, matters: new Map(), rows: new Map(), order: [], next: null, thread: null, shown: null, opened: [], pictures: new Set(), busy: new Set(), plain: new Set(), moreView: -1, readyView: -1, ends: 0, frames: new Map(), picked: new Set(), pickedIn: null, cursor: null, changing: null, picking: false, drawn: [] });
+  Object.assign(mail, { account: null, labels: null, labelsAt: 0, matters: new Map(), rows: new Map(), order: [], next: null, thread: null, shown: null, opened: [], pictures: new Set(), busy: new Set(), plain: new Set(), moreView: -1, readyView: -1, ends: 0, frames: new Map(), picked: new Set(), pickedIn: null, cursor: null, changing: null, picking: false, drawn: [], returnFocus: null, openIndex: -1 });
   mail.draftIds.clear();
 }
 
@@ -4379,6 +4397,20 @@ async function renderMail(path, params) {
   const key = search === '' && isPlaceKey(params.get('place')) ? params.get('place') : 'primary';
   const pickedIn = search === '' ? key : `search:${search}`;
   const thread = path.startsWith('/mail/thread/') ? path.slice('/mail/thread/'.length) : null;
+  const prevThread = mail.thread;
+  const reading = document.querySelector('[data-mail-reading]');
+  const active = document.activeElement;
+  const inFrame = screenIs(WIDE);
+  const openingFromRow = inFrame && thread !== null && thread !== prevThread &&
+    active?.classList?.contains('mail-row-link') && active.getAttribute('data-mail-row-thread') === thread;
+  mail.returnFocus = null;
+  if (inFrame && thread === null && prevThread !== null && active?.closest?.('[data-mail-reading]')) {
+    const index = mail.drawn.indexOf(prevThread);
+    mail.returnFocus = { view: viewNow, thread: prevThread, index: index >= 0 ? index : mail.openIndex };
+  }
+  if (thread !== null && thread !== prevThread) {
+    mail.openIndex = mail.drawn.indexOf(thread);
+  }
   writer.leave(thread, params.get('account') ?? mail.account);
   layoutMailHeader();
   if (mail.pickedIn !== pickedIn || (params.has('account') && params.get('account') !== mail.account)) {
@@ -4471,7 +4503,10 @@ async function renderMail(path, params) {
     mail.labels = null;
   }
   drawPlaces();
-  document.querySelector('[data-mail-reading]').hidden = thread === null;
+  reading.hidden = thread === null;
+  if (openingFromRow && (document.activeElement === active || document.activeElement === document.body)) {
+    reading.focus({ preventScroll: true });
+  }
   // The page on screen, from this device at once.
   const place = mail.place === '' ? null : await cache.get('place', account.id, mail.place);
   if (!holds(fence)) {
@@ -5102,6 +5137,12 @@ function drawMailRows(rows, fence, open = mail.thread, changed = []) {
       mail.cursor = next.getAttribute('data-mail-row');
       showPickBoxes();
     }
+  } else if (rows !== null && mail.returnFocus?.view === mail.view) {
+    const back = mail.returnFocus;
+    mail.returnFocus = null;
+    if (!document.activeElement || document.activeElement === document.body || document.activeElement.closest('[data-mail-reading]')) {
+      focusMailRow(back.thread, back.index);
+    }
   }
   const empty = document.querySelector('[data-mail-empty]');
   empty.textContent = rows === null ? 'Reading from Gmail…' : conversations.length === 0 ? 'No conversation here.' : '';
@@ -5109,6 +5150,16 @@ function drawMailRows(rows, fence, open = mail.thread, changed = []) {
   document.querySelector('[data-mail-more]').hidden = mail.next === null || rows === null;
   awaitTooOld();
   return true;
+}
+
+// Returns keyboard focus to a conversation's row in the list, falling back to
+// a neighbouring row or the place heading when that row is gone.
+function focusMailRow(thread, fallbackIndex = -1) {
+  const lines = document.querySelectorAll('[data-mail-row]');
+  const same = thread === null ? null : lines[mail.drawn.indexOf(thread)];
+  const next = same ?? (fallbackIndex >= 0 ? lines[Math.min(fallbackIndex, lines.length - 1)] : lines[0]);
+  const heading = screenIs(NARROW) ? '[data-mail-heading-place]' : '[data-mail-place-title]';
+  (next?.querySelector('.mail-row-link') ?? document.querySelector(heading))?.focus({ preventScroll: true });
 }
 
 // The grid let the arrows move through a row and between rows. On the list
@@ -5926,6 +5977,10 @@ async function organise(kind, asked, label = null, undoing = false) {
   }
   const open = mail.thread;
   const close = open !== null && threads.includes(open) && ((leaves && done.includes(open)) || gone.includes(open));
+  if (close) {
+    const at = mail.drawn.indexOf(open);
+    if (at >= 0) mail.openIndex = at;
+  }
   if (open !== null && threads.includes(open)) {
     if (back.includes(open) && mail.shown !== null && shownBefore !== null) {
       mail.shown = shownBefore;
@@ -5983,7 +6038,11 @@ function mailKey(event) {
     } else if (screenIs(NARROW) && document.querySelector('[data-mail-places-box]').open) {
       setMailPlacesOpen(false);
       document.querySelector('[data-mail-places-toggle]').focus();
-    } else if (!writer.escape()) return;
+    } else if (writer.escape()) {
+      // Handled by the open compose or reply editor.
+    } else if (mail.thread !== null && screenIs(MAIL_SPLIT) && document.activeElement?.closest?.('[data-mail-reading]')) {
+      focusMailRow(mail.thread, mail.openIndex);
+    } else return;
     event.preventDefault?.();
     return;
   }
@@ -6051,11 +6110,11 @@ function mailKey(event) {
 // ---------------------------------------------------------------------------
 // Which view an address shows.
 
-export function viewsFor(path, wide) {
+export function viewsFor(path, beside) {
   const matter = path.startsWith('/matter/');
   return {
-    brief: path === '/' || (matter && wide),
-    matter: matter && !wide,
+    brief: path === '/' || (matter && beside),
+    matter: matter && !beside,
     mail: path === '/mail' || path.startsWith('/mail/thread/'),
     search: path === '/search',
     held: path === '/held',
@@ -6073,9 +6132,9 @@ export function viewsFor(path, wide) {
 // search changes, and the conversation when another one opens. On a narrower
 // screen the Brief and Mail keep the page where it was, as they did. Every
 // other change starts at the top.
-export function scrollResets(before, now, wide) {
-  const from = viewsFor(before.path, wide);
-  const to = viewsFor(now.path, wide);
+export function scrollResets(before, now, wide, beside = wide) {
+  const from = viewsFor(before.path, beside);
+  const to = viewsFor(now.path, beside);
   const same = (name) => before.params.get(name) === now.params.get(name);
   if (from.brief && to.brief && same('show')) {
     return before.path === now.path ? [] : ['panel'];
@@ -6123,8 +6182,8 @@ async function rerender() {
   const session = drawn.session;
   const asked = { heard: drawn.heard, unanswered: drawn.unanswered };
   const { path, params } = readRoute();
-  const wide = screenIs(WIDE);
-  const views = viewsFor(path, wide);
+  const beside = screenIs(MATTER_BESIDE);
+  const views = viewsFor(path, beside);
   if (!Object.values(views).some(Boolean)) {
     location.hash = '#/';
     return;
@@ -6195,6 +6254,7 @@ async function rerender() {
     }
   } else if (views.matter) {
     view.open = null;
+    document.querySelector('[data-matter-back]')?.setAttribute('href', params.get('show') === 'waiting' ? '#/?show=waiting' : '#/');
     await renderMatter(open, params, boxes[1].box, boxes[1].state, token);
   } else if (views.search) {
     await renderSearch(params.get('words') ?? '', token);
@@ -6287,6 +6347,18 @@ if (typeof document !== 'undefined') {
   // Mail search, Show more, the mailbox chosen, and the locked frame reports.
   const mailRows = document.querySelector('[data-mail-rows]');
   mailRows.addEventListener('keydown', mailRowKey);
+  mailRows.addEventListener('click', (event) => {
+    if (!screenIs(WIDE) || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
+      return;
+    }
+    const link = event.target?.closest?.('.mail-row-link');
+    if (link && mail.place !== 'drafts' && link.getAttribute('data-mail-row-thread') === mail.thread) {
+      const reading = document.querySelector('[data-mail-reading]');
+      if (!reading.hidden) {
+        reading.focus({ preventScroll: true });
+      }
+    }
+  });
   bindMailSelection(mailRows);
   for (const compose of document.querySelectorAll('[data-mail-write-compose]')) {
     compose.addEventListener('click', () => void writer.begin('new', null, null, compose));
@@ -6318,7 +6390,7 @@ if (typeof document !== 'undefined') {
     if (!nowhere || !SCROLL_KEYS.includes(event.key) || event.ctrlKey || event.altKey || event.metaKey || !screenIs(WIDE)) {
       return;
     }
-    const owner = scrollOwnerFor(viewsFor(readRoute().path, true), !document.querySelector('[data-mail-reading]').hidden);
+    const owner = scrollOwnerFor(viewsFor(readRoute().path, screenIs(MATTER_BESIDE)), !document.querySelector('[data-mail-reading]').hidden);
     document.querySelector(`[data-view="${drawn.view}"] [data-scroll="${owner}"]`)?.focus({ preventScroll: true });
   });
   // The window coming back first lets go of what turned a day old, then asks
@@ -6380,6 +6452,11 @@ if (typeof document !== 'undefined') {
       }
     });
     window.matchMedia(WIDE).addEventListener('change', () => void rerender());
+    window.matchMedia(MATTER_BESIDE).addEventListener('change', () => {
+      if (readRoute().path.startsWith('/matter/')) {
+        void rerender();
+      }
+    });
   }
   // The browser tells of each change of the room the grid has, and a narrow
   // grid is fitted to it.
@@ -6403,7 +6480,7 @@ if (typeof document !== 'undefined') {
   let shownBefore = readRoute();
   window.addEventListener('hashchange', () => {
     const now = readRoute();
-    const back = scrollResets(shownBefore, now, screenIs(WIDE));
+    const back = scrollResets(shownBefore, now, screenIs(WIDE), screenIs(MATTER_BESIDE));
     if (back === 'all') {
       // Narrower than the frame the page scrolls as one, in the window or in
       // the room above the status bar.
