@@ -205,7 +205,7 @@ test("the real entry's reader is the Gmail reader, fixed in code: no setting, va
     Array.from(worker.matchAll(/\breaderFor\b.{0,24}/g), (match) => match[0]),
     ['readerFor: ReaderFor, google: Goo', 'readerFor(connections), connectio', 'readerFor: ReaderFor, google: Goo', 'readerFor, google.observe?.(tally'],
   );
-  assert.match(worker, /answer\(request, env, ctx, readerFor, google\.observe\?\.\(tally\.google\) \?\? google, tally\.operation\)/);
+  assert.match(worker, /answer\(request, env, ctx, readerFor, google\.observe\?\.\(tally\.google\) \?\? google, tally\.operation, log \? tally\.sentMessageId : undefined\)/);
   // What the real entry reads of a request and of its settings is a fixed list.
   const allowedHeaders = new Set(['authorization', 'cookie', 'origin', 'sec-fetch-site', 'content-type']);
   for (const [, name] of worker.matchAll(/headers\.get\(([^)]*)\)/g)) {
