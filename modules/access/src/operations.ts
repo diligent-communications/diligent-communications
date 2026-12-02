@@ -1,6 +1,7 @@
+import { CAPTURE_KINDS, CAPTURE_NAME_LENGTH } from '../../../contracts/capture-device.ts';
 import type { Operation } from '../../../contracts/operation.ts';
 import { AGENT_LEVELS } from '../../../contracts/who.ts';
-import { PASSWORD_LENGTH } from './limits.ts';
+import { PAIRING_MINUTES, PASSWORD_LENGTH } from './limits.ts';
 
 const password = {
   kind: 'text',
@@ -117,6 +118,89 @@ export const accessOperations: readonly Operation[] = [
     results: {
       changed: 'The agent was changed.',
       unknown_agent: 'No agent has that ID.',
+    },
+  },
+  {
+    name: 'capture_pair_start',
+    part: 'access',
+    meaning: `Begin pairing a capture device: a new one, a phone or a feeder, given \`name\` and \`kind\`, or one there already is, given \`device\`, which is how a lost token is replaced. The one-time pairing code is in the first answer only, is good for ${PAIRING_MINUTES} minutes, and is used once.`,
+    level: 'you',
+    changes: true,
+    request_id: true,
+    input: {
+      name: { kind: 'text', meaning: 'For a new device: a name for it, not used by another capture device.', required: false, min: CAPTURE_NAME_LENGTH.min, max: CAPTURE_NAME_LENGTH.max },
+      kind: { kind: 'choice', meaning: 'For a new device: what it is, the phone app, or a feeder such as a call service. A feeder is made with only the calls door on.', required: false, choices: CAPTURE_KINDS },
+      device: { kind: 'text', meaning: 'To pair again a device there already is: its ID. Its token goes on working until the new code is used.', required: false, max: 64 },
+    },
+    results: {
+      pair_this: 'A pairing code is ready, for a new capture device or for the one named.',
+      name_taken: 'Another capture device already has that name.',
+      unknown_device: 'No capture device has that ID.',
+      device_off: 'That capture device is switched off, and a device that is off is not paired.',
+    },
+    shown_once: ['code'],
+  },
+  {
+    name: 'capture_pair_finish',
+    part: 'access',
+    meaning:
+      'A capture device presents its pairing code and is given its token, in that answer only. It needs no session. A code is used once, and the token the device had before, if it had one, stops when the new one is given.',
+    level: 'none',
+    changes: true,
+    // No request ID, so no answer of it is kept: the token is in no kept answer.
+    request_id: false,
+    input: {
+      code: { kind: 'text', meaning: 'The pairing code.', required: true, max: 200, secret: true },
+    },
+    results: {
+      paired: "The code was right, and the answer carries the capture device's token.",
+      refused: 'That is not a pairing code of this install that can still be used.',
+    },
+  },
+  {
+    name: 'capture_list',
+    part: 'access',
+    meaning: 'Capture devices: the name and kind of each, whether it is on, its doors, when it was made and when it was last seen.',
+    level: 'you',
+    changes: false,
+    request_id: false,
+    input: {},
+    results: { listed: 'The capture devices of this install.' },
+  },
+  {
+    name: 'capture_set',
+    part: 'access',
+    meaning: 'Switch a capture device off or on, rename it, or switch its doors.',
+    level: 'you',
+    changes: true,
+    request_id: true,
+    input: {
+      device: { kind: 'text', meaning: 'The ID of the capture device.', required: true, max: 64 },
+      on: { kind: 'yes_no', meaning: 'True to switch the device on, false to switch it off.', required: false },
+      name: { kind: 'text', meaning: 'A new name for the device, not used by another capture device.', required: false, min: CAPTURE_NAME_LENGTH.min, max: CAPTURE_NAME_LENGTH.max },
+      texts: { kind: 'yes_no', meaning: 'True to let the device bring texts in, false to stop it.', required: false },
+      calls: { kind: 'yes_no', meaning: 'True to let the device bring calls in, false to stop it.', required: false },
+      contacts_in: { kind: 'yes_no', meaning: 'True to let the device suggest contacts, false to stop it.', required: false },
+    },
+    results: {
+      changed: 'The capture device was changed.',
+      unknown_device: 'No capture device has that ID.',
+      name_taken: 'Another capture device already has that name.',
+    },
+  },
+  {
+    name: 'capture_remove',
+    part: 'access',
+    meaning: 'Remove a capture device. Its token is no sign-in from then on.',
+    level: 'you',
+    changes: true,
+    request_id: true,
+    input: {
+      device: { kind: 'text', meaning: 'The ID of the capture device.', required: true, max: 64 },
+    },
+    results: {
+      removed: 'The capture device was removed.',
+      unknown_device: 'No capture device has that ID.',
     },
   },
 ];

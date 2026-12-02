@@ -46,7 +46,7 @@ test('the running Worker lets an agent read drafts and send status, and keeps Gm
   assert.equal(second.result, 'saved');
   const send = { account, draft: second.draft, version: second.version };
   const status = { account, draft: second.draft };
-  for (const [name, fields] of [['mail_send', send], ['send_withdraw', status]] as const) {
+  for (const [name, fields] of [['mail_send', send], ['send_withdraw', status], ['send_cancel', status]] as const) {
     assert.equal((await agent.call(name, fields)).result, 'not_allowed');
   }
   assert.equal((await person.call('send_status', status)).result, 'no_send');
@@ -70,6 +70,10 @@ test('the running Worker lets an agent read drafts and send status, and keeps Gm
   assert.equal((await person.call('draft_get', status)).result, 'gone');
   const claims = await (await install.database()).prepare('SELECT draft, state, sent_message FROM effects_send_claims').all<{ draft: string; state: string; sent_message: string }>();
   assert.deepEqual(claims.results, [{ draft: second.draft, state: 'sent', sent_message: sent.message }]);
+  const cancelled = await cli.call('send_cancel', read);
+  assert.equal(cancelled.result, 'cancelled');
+  assert.deepEqual(await person.call('send_status', read), cancelled);
+  assert.deepEqual(await person.call('send_cancel', read), cancelled);
   assert.equal((await cli.call('draft_discard', read)).result, 'discarded');
   assert.equal((await person.call('draft_discard', read)).result, 'gone');
   assert.equal((await person.call('draft_get', read)).result, 'gone');

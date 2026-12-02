@@ -38,10 +38,10 @@ after(async () => {
   await install?.close();
 });
 
-test("a caller with no sign-in may call sign_in, password_set and Google's return, and nothing else", async () => {
+test("a caller with no sign-in may call sign_in, password_set, Google's return and a capture device's pairing finish, and nothing else", async () => {
   assert.deepEqual(
     operationList.filter((operation) => operation.level === 'none').map((operation) => operation.name).sort(),
-    ['account_connect_finish', 'password_set', 'sign_in'],
+    ['account_connect_finish', 'capture_pair_finish', 'password_set', 'sign_in'],
   );
   for (const operation of operationList) {
     const { answer } = await post(install, operation.name, {});
@@ -154,7 +154,7 @@ test('a switched-off agent is refused everything on its very next call, and work
     assert.equal(response.status, 403, body.slice(0, 60));
     assert.deepEqual(await response.json(), {
       result: 'switched_off',
-      description: 'The caller\'s agent sign-in is switched off. The agent "sleeper" is switched off.',
+      description: 'The caller\'s sign-in is switched off. The agent "sleeper" is switched off.',
     });
   };
   const change = { request_id: crypto.randomUUID(), agent: agent.id, on: true };

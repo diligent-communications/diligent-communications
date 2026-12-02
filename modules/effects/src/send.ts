@@ -19,7 +19,7 @@ import { REFERENCE_LEVEL_DESCRIPTION, referenceRefusal } from '../../connections
 import type { Connections, Mailbox } from '../../connections/src/connections.ts';
 import type { Listed, MailAnswer } from '../../connections/src/google.ts';
 import type { Store } from '../../store/src/store.ts';
-import { holderOf, releaseHold, rowOf, takeHold } from './fence.ts';
+import { cancelFence, holderOf, releaseHold, rowOf, takeHold } from './fence.ts';
 import type { Reason, Row } from './fence.ts';
 
 // The most open claims one listing gives.
@@ -51,6 +51,7 @@ const outcomes = {
   sent: 'Gmail took the mail. That does not say it arrived.',
   not_sent: 'Gmail refused to send this draft. It was not sent, and Diligent will not send this draft again.',
   withdrawn: 'Gmail deleted the draft, and it was not in Sent.',
+  cancelled: 'Nothing was sent. Diligent will not send this draft again.',
   outcome_unknown: `${UNKNOWN} ${NOT_AGAIN}`,
   draft_gone: `${UNKNOWN} It is no longer in Drafts and was not found in Sent. ${NOT_AGAIN}`,
 } as const;
@@ -64,7 +65,7 @@ const sendResults = {
   gone: 'Gmail no longer has the draft, and no send of it is recorded. Gmail was not asked to send.',
   no_recipient: 'The draft has no address in To or Cc. Gmail was not asked to send.',
   has_bcc: 'The draft names a Bcc address, and Bcc is off. Gmail was not asked to send.',
-  not_own_draft: 'Diligent sends only a draft that carries the kind of Message-ID it writes on its own drafts. This draft does not. Gmail was not asked to send.',
+  not_own_draft: 'This draft does not carry a Gmail-form Message-ID. Gmail was not asked to send.',
   ...mailbox,
 } as const;
 
@@ -80,6 +81,15 @@ const withdrawResults = {
   ...outcomes,
   no_send: 'No send of that draft is recorded, so there is nothing to withdraw.',
   ...mailbox,
+} as const;
+
+const cancelResults = {
+  cancelled: outcomes.cancelled,
+  sent: outcomes.sent,
+  not_sent: outcomes.not_sent,
+  withdrawn: outcomes.withdrawn,
+  outcome_unknown: outcomes.outcome_unknown,
+  draft_busy: DRAFT_BUSY,
 } as const;
 
 export const sendOperations: readonly Operation[] = [
@@ -116,6 +126,12 @@ export const sendOperations: readonly Operation[] = [
     results: withdrawResults,
     shown_once: ['wait_seconds'],
   },
+  {
+    name: 'send_cancel', part: 'effects', level: 'you', changes: true, request_id: true,
+    meaning: 'Cancel an unanswered send before it has a claim. If it has a claim, answer from the record. Gmail is never asked.',
+    input: { account, draft },
+    results: cancelResults,
+  },
 ];
 
 type Result = keyof typeof sendResults | keyof typeof statusResults | keyof typeof withdrawResults;
@@ -140,6 +156,7 @@ function fromRow(row: Row, wait?: number | null): Outcome {
     case 'sent': return says('sent', { draft: row.draft, message: row.sent_message, thread: row.sent_thread }, on);
     case 'not_sent': return says('not_sent', { draft: row.draft, reason: row.reason ?? 'refused', ...(wait === undefined ? {} : { wait_seconds: wait }) }, on);
     case 'withdrawn': return says('withdrawn', { draft: row.draft }, on);
+    case 'cancelled': return says('cancelled', { draft: row.draft }, on);
     default: return says('outcome_unknown', { draft: row.draft }, on);
   }
 }
@@ -159,7 +176,7 @@ function gmailFailure(reply: MailAnswer): Outcome {
 // to come, and more than one match, prove nothing.
 type Found = { failed: MailAnswer } | { proof: 'one'; mail: Listed } | { proof: 'none' } | { proof: 'nothing' };
 
-export function sendWork(store: Store, connections: Connections): Readonly<Record<string, Work>> {
+export function sendWork(store: Store, connections: Connections, seeSentMessageId?: (agrees: boolean) => void): Readonly<Record<string, Work>> {
   // What the row says now, for a request whose own write of it did not land
   // because another wrote first.
   async function asItStands(accountId: string, draftId: string): Promise<Outcome> {
@@ -231,9 +248,8 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
     }
     const current = await box.ask({ call: 'draft_get', id: row.draft, format: 'minimal' });
     if (current.kind === 'draft_version') {
-      // Gmail deletes a draft when it sends it, so it has not sent this one
-      // yet. A request may still be on its way, however long ago it was
-      // asked, so nothing closes.
+      // Gmail's draft guide says sending deletes the draft. A request may
+      // still be on its way, however long ago it was asked, so nothing closes.
       return { answer: { draft: row.draft, in_drafts: true, result: 'outcome_unknown', description: STILL_IN_DRAFTS }, on: onAccount(row.account) };
     }
     return current.kind === 'gone' ? afterGone(box, row, false) : { failed: current };
@@ -310,7 +326,18 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
       // 6. What came of it, at once, in a landing of its own.
       if (reply.kind === 'draft_sent') {
         // Gmail's own word that it took the mail stands over anything written meanwhile.
-        return closeSent(mine, { id: reply.id, thread: reply.thread });
+        const closed = await closeSent(mine, { id: reply.id, thread: reply.thread });
+        if (seeSentMessageId !== undefined) {
+          // Trial observation only. The claim is already closed, even if
+          // this read fails or the two headers differ.
+          try {
+            const header = await box.ask({ call: 'sent_header', id: reply.id, expected: head.message_id });
+            if (header.kind === 'sent_header') seeSentMessageId(header.agrees);
+          } catch {
+            // A failed observation cannot change the send's answer.
+          }
+        }
+        return closed;
       }
       if (reply.kind === 'gone') {
         // The draft was not there. That proves only that it is gone.
@@ -323,12 +350,13 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
         // does not list, an answer that does not read: the claim stays open.
         return says('outcome_unknown', { draft: draftId }, on);
       }
-      // Gmail's documented refusal. Sent is searched once before the claim
-      // closes: a match is a mail that went, and a search that fails, is not
-      // whole or finds more than one leaves the claim open.
+      // Gmail's documented refusal. A match in Sent still wins. A whole
+      // empty search needs Gmail to still hold the version this run claimed.
       const sent = await inSent(box, mine);
       if ('failed' in sent || sent.proof === 'nothing') return says('outcome_unknown', { draft: draftId }, on);
       if (sent.proof === 'one') return closeSent(mine, sent.mail);
+      const current = await box.ask({ call: 'draft_get', id: draftId, format: 'minimal' });
+      if (current.kind !== 'draft_version' || current.version !== version) return says('outcome_unknown', { draft: draftId }, on);
       return closeUnsent(mine, 'not_sent', reason, reply.kind === 'rate_limited' ? reply.wait_seconds : undefined);
     },
 
@@ -346,7 +374,7 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
       if (!MAIL_ID.test(draftId)) return invalid('draft', 'must be a draft ID');
       const row = await rowOf(store, accountId, draftId);
       if (row === undefined || row.state === 'held') return says('no_send', { draft: draftId });
-      if (row.state === 'sent') return fromRow(row);
+      if (row.state === 'sent' || row.state === 'cancelled') return fromRow(row);
       const refused = await referenceRefusal(store, caller, accountId);
       if (refused) return refused;
       const opened = await connections.openMailbox(accountId, 'change');
@@ -395,6 +423,17 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
       // proves only that the draft is gone.
       const after = await afterGone(box, row, reply.kind === 'draft_deleted');
       return 'failed' in after ? says('outcome_unknown', { draft: draftId }, on) : after;
+    },
+
+    async send_cancel({ input }) {
+      const accountId = String(input.account);
+      const draftId = String(input.draft);
+      if (!ACCOUNT_ID.test(accountId)) return invalid('account', 'must be a mailbox ID');
+      if (!MAIL_ID.test(draftId)) return invalid('draft', 'must be a draft ID');
+      const { row, writes } = await cancelFence(store, accountId, draftId, String(input.request_id));
+      const on = onAccount(accountId);
+      if (writes.length > 0) return { ...says('cancelled', { draft: draftId }, on), writes };
+      return row?.state === 'held' ? says('draft_busy', { draft: draftId }, on) : fromRow(row!);
     },
   };
 }

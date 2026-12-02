@@ -155,7 +155,7 @@ test('agent reads agree on the screen request path, command-line bridge and agen
   const draft = 'draft-with-bcc';
   const claimedAt = new Date().toISOString();
   await database.prepare("INSERT INTO effects_send_claims (account, draft, state, request_id, version, message_id, claimed_at) VALUES (?, ?, 'open', 'agent-read-claim', 'draft-version', ?, ?)")
-    .bind(account, draft, '<00000000-0000-4000-8000-000000000000@diligent.invalid>', claimedAt).run();
+    .bind(account, draft, '<agent-read-draft@mail.gmail.com>', claimedAt).run();
   const claims = () => database.prepare('SELECT * FROM effects_send_claims').all();
   const before = (await claims()).results;
 
@@ -224,7 +224,8 @@ test('agent reads agree on the screen request path, command-line bridge and agen
     const { bcc, ...expected } = ownerDraft;
     assert.equal(ownerDraft.result, 'draft');
     assert.equal(ownerDraft.text, 'A draft body');
-    assert.equal(ownerDraft.own, true);
+    assert.equal(ownerDraft.can_send, true);
+    assert.equal(ownerDraft.can_edit, false);
     assert.equal(bcc, 'hidden-one@example.test, hidden-two@example.test');
     assert.deepEqual(await cli.call('draft_get', whichDraft), ownerDraft);
     for (const way of Object.values(preparers)) {
