@@ -41,7 +41,7 @@ On the agent connection a device's sign-in is no sign-in: step 4 of the [host](.
 
 ### Doors
 
-`who.ts`. The four switches of a capture device, each on or off: `texts`, `calls`, `contacts_in` and `people_out`. The first three are for what it may bring in: texts, calls, and contacts it suggests. `OPEN_DOORS` lists them, and the person switches each with [access](../modules/access/CONTEXT.md)'s `capture_set`. `people_out` is reserved: it is off, a set of doors with it on is not one, and no operation reads through it, because in these pieces a device reads nothing. Its type is the one value `false`, so code that would switch it on does not compile. A device's doors travel with its [caller](#caller). An [operation](#operation) that is open to a device says which door a device's call comes through, and the [door](../modules/operations/CONTEXT.md) answers `door_off`, in that operation's own words, for a device whose door is off. No operation is behind a door yet.
+`who.ts`. The four switches of a capture device, each on or off: `texts`, `calls`, `contacts_in` and `people_out`. The first three are for what it may bring in: texts, calls, and contacts it suggests. `OPEN_DOORS` lists them, and the person switches each with [access](../modules/access/CONTEXT.md)'s `capture_set`. `people_out` is reserved: it is off, a set of doors with it on is not one, and no operation reads through it, because in these pieces a device reads nothing. Its type is the one value `false`, so code that would switch it on does not compile. A device's doors travel with its [caller](#caller). An [operation](#operation) that is open to a device says which door a device's call comes through, and the [door](../modules/operations/CONTEXT.md) answers `door_off`, in that operation's own words, for a device whose door is off. `text_add` comes through `texts`. Calls wait for their intake slice.
 
 ### Capture device
 
@@ -127,7 +127,7 @@ A provider's ID, a thread's and a hint are letters, digits and the marks `_ . : 
 
 ### Handover level
 
-`source-message.ts`. How much of a mail is handed to an agent that sorts: `full`, the words, or `reference`, only the message's IDs. The level applies to mail only. A text or a call has no outside place to be read from, so it is always handed whole: `handoverOf` gives the level for one message, which is the setting for a mail and `full` for a text or a call. Handing a text or a call over is built by the text slice.
+`source-message.ts`. How much of a mail is handed to an agent that sorts: `full`, the words, or `reference`, only the message's IDs. The level applies to mail only. A text or a call has no outside place to be read from, so it is always handed whole: `handoverOf` gives the level for one message, which is the setting for a mail and `full` for a text or a call. The [sorting contract](../modules/sorting/CONTEXT.md) describes the text hand-over. Calls wait for their slice.
 
 ### Reading
 
@@ -137,7 +137,7 @@ A provider's ID, a thread's and a hint are letters, digits and the marks `_ . : 
 - `gone`: the provider no longer has the message.
 - `needs_sign_in`, `not_reachable`, `refused_address`, or `rate_limited` with `wait_seconds`, the wait the provider asked for, or empty when it named none. Each means the message could not be read now, which is never the same as gone.
 
-The source of a text or a call is the install's own [kept words](#kept-words). The reader of them is built by the text slice.
+The source of a text or a call is the install's own [kept words](#kept-words). Sorting asks sources for the batch's texts in one query. The running install's `Reader` reads Gmail. Calls wait for their slice.
 
 ### Kept words
 
@@ -151,7 +151,7 @@ The source of a text or a call is the install's own [kept words](#kept-words). T
 
 Once whole, the words are kept in this shape and in no other. A source message, a [line](#line) and an activity line have no field of it, and it has no field for audio or a picture. The parts of a long transcript wait apart until the last one arrives: a staged part is never kept past the earlier of seven days and its call's `remove_after`, and a transcript's staged parts are removed when it is completed or replaced. What an agent writes while sorting is not this shape: the [target map](../map/target.md#what-is-stored-and-for-how-long) says what stays of that.
 
-`text_add` accepts up to 20,000 UTF-16 units of text after normalizing Windows line endings. It sets `remove_after` to 365 days after the earlier of when the text happened and when it was stored, using the database clock. Any landing that releases a text's words must hold them unexpired. S3a stores words through its test door. S3b builds the first read, the clean-out slice removes the words, and the call slice stages a transcript's parts.
+`text_add` accepts up to 20,000 UTF-16 units of text after normalizing Windows line endings. It sets `remove_after` to 365 days after the earlier of when the text happened and when it was stored, using the database clock. Any landing that releases a text's words must hold them unexpired. Sorting reads texts in S3b. The clean-out slice removes expired words, and the call slice stages a transcript's parts.
 
 A call's words can arrive after the call was sorted. A call sorted as needing no action before its words arrived goes back to wait when they arrive. A call already linked to a matter stays linked, and the matter shows the new words. Both are built by the call slice.
 

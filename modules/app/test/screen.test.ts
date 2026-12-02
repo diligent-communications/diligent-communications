@@ -120,7 +120,7 @@ test('every operation for the screen has a caller, and each form takes inputs it
     'action_prepare',
     // Capture devices have no screen yet: the Capture page under Settings
     // comes with the Texts tab. The finish of a pairing is the device's call.
-    'capture_pair_start', 'capture_pair_finish', 'capture_list', 'capture_set', 'capture_remove', 'line_list', 'line_set',
+    'capture_pair_start', 'capture_pair_finish', 'capture_list', 'capture_set', 'capture_remove', 'line_list', 'line_set', 'text_add',
   ]);
   for (const operation of operationList) {
     const mine = forms.filter((form) => form.operation === operation.name);

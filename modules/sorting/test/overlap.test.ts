@@ -1123,7 +1123,7 @@ test('a hand-over that began before a message was noticed takes it into the run,
 
   // Minute 1: a hand-over begins, and waits just before it reads what waits.
   minutes(setup, 1);
-  const reading = setup.holdRead('FROM sources_messages WHERE outcome IS NULL');
+  const reading = setup.holdRead('FROM sources_messages AS m WHERE outcome IS NULL');
   const handing = run(setup.heldRead, sorter, 'sort_next');
   await reading.reached;
   // Minute 2: a finish begins. It counts the run as handed nothing, and waits
@@ -1285,17 +1285,18 @@ test('a time-out that lands on its second try: the call that found the quiet run
 });
 
 type OpenRun = { id: string; seq: number; floor_at: string; active_at: string };
-type Offered = { offers: Map<string, string>; outcomes: Map<string, string>; run: OpenRun | undefined };
+type SourceState = Pick<SourceMessage, 'id' | 'outcome' | 'reason' | 'outcome_by' | 'outcome_at' | 'run' | 'reachable'>;
+type Offered = { offers: Map<string, string>; outcomes: Map<string, SourceState>; run: OpenRun | undefined };
 
 // Every row of what any run was offered, the outcome of every message, and
 // the run that is open.
 async function offeredState(setup: Setup): Promise<Offered> {
   const offers = await rows<{ run: string; message: string }>(setup, 'SELECT run, message, account, offered_at, outcome, unread FROM sorting_offers');
-  const outcomes = await rows<{ id: string }>(setup, 'SELECT id, outcome, reason, outcome_by, outcome_at, run, reachable FROM sources_messages');
+  const outcomes = await rows<SourceState>(setup, 'SELECT id, outcome, reason, outcome_by, outcome_at, run, reachable FROM sources_messages');
   const [open] = await rows<OpenRun>(setup, 'SELECT id, seq, floor_at, active_at FROM sorting_runs WHERE open = 1');
   return {
     offers: new Map(offers.map((row) => [`${row.run}:${row.message}`, JSON.stringify(row)])),
-    outcomes: new Map(outcomes.map((row) => [row.id, JSON.stringify(row)])),
+    outcomes: new Map(outcomes.map((row) => [row.id, row])),
     run: open,
   };
 }
@@ -1314,7 +1315,10 @@ function touchedBetween(before: Offered, after: Offered): string[] {
     }
   }
   for (const [message, row] of after.outcomes) {
-    if (before.outcomes.get(message) !== row) {
+    const old = before.outcomes.get(message);
+    // A new source can arrive with no outcome without changing the run.
+    if (old === undefined && row.outcome === null && row.reachable === 'yes') continue;
+    if (JSON.stringify(old) !== JSON.stringify(row)) {
       touched.add(message);
     }
   }
@@ -1401,6 +1405,17 @@ const PROBES: readonly Probe[] = [
     operation: 'line_set',
     input: async (it) => ({ line: ((await run(it.setup.door, reader, 'line_list')).lines as { id: string }[])[0]!.id, label: 'Renamed line' }),
     result: 'changed',
+    changes: false,
+  },
+  {
+    operation: 'text_add',
+    own: true,
+    input: async (it) => ({
+      line: String((await run(it.setup.door, you, 'capture_pair_start', { name: 'Fixture phone', kind: 'phone' })).line),
+      via: 'sms', provider_id: 'fixture-text', happened_at: new Date().toISOString(), direction: 'in',
+      with: 'Fixture sender', words: 'Fixture text', attachments: 0,
+    }),
+    result: 'added',
     changes: false,
   },
   {

@@ -173,15 +173,16 @@ function rawSettings(): Record<string, unknown> {
 // shows what that setting does starts one. Its record is kept inside the test
 // folder, with the rest of that install.
 export async function startInstall(
-  options: { setupCode?: string; pretendMailbox?: boolean; pretendGoogle?: boolean; signInKey?: string; localRecord?: boolean } = {},
+  options: { setupCode?: string; pretendMailbox?: boolean; pretendGoogle?: boolean; signInKey?: string; localRecord?: boolean; testEntry?: string } = {},
 ): Promise<Install> {
   const { createTestHarness, experimental_readRawConfig } = await import('wrangler');
   raw ??= experimental_readRawConfig({ config: path.join(REPOSITORY, 'wrangler.jsonc') }).rawConfig as Record<string, unknown>;
   const setupCode = options.setupCode ?? madeUp('setup-code');
   const signInKey = options.pretendGoogle === true ? (options.signInKey ?? madeUpKey()) : null;
-  const entry = options.pretendGoogle === true ? PRETEND_GOOGLE_ENTRY : options.pretendMailbox === true ? PRETEND_ENTRY : String(rawSettings().main);
+  const entry = options.testEntry ?? (options.pretendGoogle === true ? PRETEND_GOOGLE_ENTRY : options.pretendMailbox === true ? PRETEND_ENTRY : String(rawSettings().main));
   // The real entry is given the set-up code alone: no key, so it can start no
   // connection and has nothing to send to Google.
+// A fixture can name its own test entry to probe the same Worker.
   const settings = (code: string) => installSettings(entry, signInKey === null ? { SETUP_CODE: code } : { SETUP_CODE: code, SIGN_IN_KEY: signInKey });
   const server = createTestHarness(settings(setupCode) as never);
   // The tooling reads the setting when the install starts.
