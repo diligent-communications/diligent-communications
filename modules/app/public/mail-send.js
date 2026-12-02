@@ -210,11 +210,12 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
       void entry.area.cache.remove('send', entry.area.account, entry.id);
       return late();
     }
+    let firstAnswerAt;
     for (const [attempt, delay] of [0, ...REPLAY_DELAYS].entries()) {
       if (!current() || entry.claimKnown) break;
       if (attempt > 0) {
         const scheduled = now();
-        let reason = replayWindow(ticket, delay);
+        let reason = delay === 0 && !onSchedule(firstAnswerAt, 0) ? AWAY : replayWindow(ticket, delay);
         if (!reason && delay > 0) {
           if (!await waitForReplay(entry, delay) || !current() || entry.claimKnown) break;
           reason = onSchedule(scheduled, delay) ? replayWindow(ticket, 0) : AWAY;
@@ -227,6 +228,7 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
         }
       }
       const answer = await call('mail_send', ticket.input);
+      if (attempt === 0) firstAnswerAt = now();
       if (!current() || entry.claimKnown) break;
       entry.raw = answer;
       if (answer.result === 'unavailable') entry.recovering = true;

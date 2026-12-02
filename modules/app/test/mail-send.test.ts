@@ -56,6 +56,7 @@ function makeScreen(ask: Ask, cache = mailCache(memoryBackend()), account = '012
   let visible = true;
   let hidden = 0;
   let restored = 0;
+  let drawn = () => {};
   const area = { account, cache, valid: () => valid, visible: () => valid && visible };
   const words = { subject: 'Paint sample', text: 'At the desk', to: 'kim@example.test', cc: '' };
   const copies: unknown[] = [];
@@ -63,7 +64,7 @@ function makeScreen(ask: Ask, cache = mailCache(memoryBackend()), account = '012
     el: (_tag: string, attrs: Record<string, unknown>, ...children: Part[]) => new Part(attrs, ...children),
     call: async (operation: string, input: Input) => { requests.push({ operation, input }); return ask(operation, input); },
     host: () => spot, reopen: () => undefined, copy: (_entry: unknown, values: unknown) => copies.push(values),
-    updated: () => undefined, changed: () => undefined, dialogHost: () => dialogs,
+    updated: () => undefined, changed: () => drawn(), dialogHost: () => dialogs,
     clock: { wall: () => wall, mono: () => mono, set: (callback: () => void, ms: number) => { nextDelay = ms; next = callback; return 1; }, clear: () => { next = undefined; } },
   });
   return {
@@ -74,6 +75,7 @@ function makeScreen(ask: Ask, cache = mailCache(memoryBackend()), account = '012
     tap(id = 'r-1', version = 'version-1') { sender.start({ area, id, version, values: words }, () => { restored += 1; }, () => { hidden += 1; }); },
     tick(w = nextDelay, m = w) { wall += w; mono += m; const run = next; next = undefined; run?.(); },
     scheduled: () => next === undefined ? null : nextDelay,
+    onDraw(notify: () => void) { drawn = notify; },
     leave() { visible = false; sender.leave(); },
     suspend() { sender.suspend(); valid = false; },
     counts: () => ({ hidden, restored }),
@@ -478,6 +480,20 @@ test('an unanswered first request cannot trigger an immediate replay past the bo
   screen.tick(90_000, 90_000);
   first.resolve({ result: 'unavailable' });
   await when(() => screen.spot.words.includes('because the send window ended'), 'the window ended');
+  uncertain(screen, 'r-1');
+  assert.equal(screen.scheduled(), null);
+  assert.equal(screen.requests.filter(({ operation }) => operation === 'mail_send').length, 1);
+});
+
+test('a pause after observing silence also stops the immediate replay', async () => {
+  const screen = makeScreen(async (operation) => operation === 'mail_send' ? { result: 'unavailable' } : { result: 'listed', claims: [] });
+  await screen.visit();
+  screen.onDraw(() => {
+    if (screen.spot.words.includes('still trying this send')) screen.tick(20_000, 20_000);
+  });
+  screen.tap();
+  screen.tick();
+  await when(() => screen.spot.words.includes('because this device was away'), 'the immediate replay missed its schedule');
   uncertain(screen, 'r-1');
   assert.equal(screen.scheduled(), null);
   assert.equal(screen.requests.filter(({ operation }) => operation === 'mail_send').length, 1);
