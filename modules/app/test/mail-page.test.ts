@@ -1416,6 +1416,50 @@ test('queued Send feedback clears the editor immediately when the mailbox addres
   }, { idb });
 });
 
+test('a reply saved in a new conversation asks for a second Send press', async () => {
+  const seeded = await install.fetch('/__test/seed-separate-reply', { method: 'POST' });
+  assert.ok(seeded.ok);
+  const { thread } = await seeded.json() as { thread: string };
+  const before = await gmailSendCount();
+  await withMail(mailHash({ place: 'primary' }, thread), { wide: true }, async ({ page }) => {
+    await page.until(() => page.document.querySelector('[data-mail-write-reply="reply"]') !== null, 'the original conversation');
+    const clock = composeClock();
+    const held = page.hold('draft_save');
+    try {
+      let saved: Record<string, unknown> | undefined;
+      page.rewrite('draft_save', (answer) => (saved = answer, answer));
+      await q(page, '[data-mail-write-reply="reply"]').fire('click');
+      await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') !== null, 'the reply editor');
+      clock.fire(3000);
+      await held.reached;
+      await composeSend(page).fire('click');
+      assert.equal(composeStatus(page), 'Saving, then sending…');
+      held.release();
+      await page.idle();
+      assert.equal(saved?.result, 'saved', String(saved?.description));
+      assert.equal(saved?.joined, false, 'pretend Gmail did not join the parent conversation');
+      assert.equal(typeof saved?.thread, 'string');
+      assert.notEqual(saved?.thread, thread);
+      assert.equal(clock.count(10_000), 0, 'the first press cannot start Undo in a new conversation');
+      assert.equal(await gmailSendCount(), before);
+      assert.equal(q(page, '[data-mail-write-drop]').hidden, false);
+      assert.equal(q(page, '[data-mail-write-drop-text]').textContent, 'Mail was not sent by this press. This reply will start a new conversation. Press Send again.');
+      assert.equal(composeStatus(page), 'Saved');
+
+      await composeSend(page).fire('click');
+      assert.equal(q(page, '[data-mail-write-drop]').hidden, true);
+      await expireUndo(page, clock);
+      const sends = page.requests.filter(({ operation }) => operation === 'mail_send');
+      assert.equal(sends.length, 1);
+      assert.equal((sends[0]!.input as Record<string, unknown>).version, saved?.version);
+      assert.equal(await gmailSendCount(), before + 1);
+    } finally {
+      held.release();
+      clock.restore();
+    }
+  });
+});
+
 test('a refused or busy save drops Send and keeps the ordinary save outcome', async () => {
   for (const result of ['refused', 'draft_busy']) {
     await pressCase(`Shelf note with ${result}`, 0, async (page, clock) => {

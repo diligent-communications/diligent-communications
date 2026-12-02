@@ -7,6 +7,11 @@ const RECIPIENT_NEEDED = 'Add at least one address in To or Cc.';
 const SEND_AGAIN = 'The draft changed. Press Send again.';
 const DROP_NOTICE_KEY = 'diligent-compose-send-notice';
 const NOT_SENT = 'Mail was not sent by this press.';
+const DROP_NOTICES = {
+  retry: `${NOT_SENT} Press Send again.`,
+  stopped: NOT_SENT,
+  conversation: `${NOT_SENT} This reply will start a new conversation. Press Send again.`,
+};
 const ACTIONS = {
   reply: ['Reply', 'r', 'M6 3 2 7l4 4M2 7h7a4 4 0 0 1 4 4v2'],
   reply_all: ['Reply all', 'a', 'M5 3 1 7l4 4M8 3 4 7l4 4M4 7h6a4 4 0 0 1 4 4v2'],
@@ -120,7 +125,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
   function showDropNotice(kind) {
     const box = host('drop');
     box.hidden = kind === null;
-    host('drop-text').textContent = kind === 'retry' ? `${NOT_SENT} Press Send again.` : kind === 'stopped' ? NOT_SENT : '';
+    host('drop-text').textContent = kind === null ? '' : DROP_NOTICES[kind];
     // A reload may keep the notice of a completed cancellation. It keeps no
     // draft, words, Send press or information that could resume the send.
     try {
@@ -136,7 +141,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     host('drop-dismiss').addEventListener('click', () => showDropNotice(null));
     try {
       const kind = window.sessionStorage?.getItem(DROP_NOTICE_KEY);
-      if (kind === 'retry' || kind === 'stopped') showDropNotice(kind);
+      if (Object.hasOwn(DROP_NOTICES, kind)) showDropNotice(kind);
     } catch {
       // Tab storage is optional.
     }
@@ -180,7 +185,8 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       return;
     }
     if (!draft.dirty && draft.pending === null) return;
-    sendPress = { draft, revision: draft.revision, values: { ...draft.values }, reply: pressReply(draft) };
+    const replyThread = !draft.copyReply && draft.kind.startsWith('reply') ? draft.thread ?? draft.parent?.thread : undefined;
+    sendPress = { draft, revision: draft.revision, values: { ...draft.values }, reply: pressReply(draft), replyThread };
     drawEditors();
     void save(draft);
   }
@@ -194,6 +200,10 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
   function finishPress(draft, attempt, answer) {
     const press = sendPress;
     if (press?.draft !== draft) return;
+    if (press.replyThread !== undefined && answer.thread !== press.replyThread) {
+      dropPress(draft, 'conversation');
+      return;
+    }
     if (!canSend(draft)) {
       dropPress(draft);
       return;
