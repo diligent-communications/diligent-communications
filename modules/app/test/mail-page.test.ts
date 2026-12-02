@@ -77,7 +77,7 @@ const HOUR = 3_600_000;
 
 type TabStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
-async function withMail(hash: string, options: { wide: boolean; idb?: ReturnType<typeof standInIndexedDB>; sessionStorage?: TabStorage }, body: (opened: Opened) => Promise<void>): Promise<void> {
+async function withMail(hash: string, options: { wide: boolean; split?: boolean; idb?: ReturnType<typeof standInIndexedDB>; sessionStorage?: TabStorage }, body: (opened: Opened) => Promise<void>): Promise<void> {
   const idb = options.idb ?? standInIndexedDB();
   const tabs = otherTabs();
   const page = await openPage({
@@ -86,7 +86,7 @@ async function withMail(hash: string, options: { wide: boolean; idb?: ReturnType
     hash,
     origin: install.origin,
     headers: () => ({ origin: install.origin, 'sec-fetch-site': 'same-origin', cookie: Array.from(person.cookies, ([name, value]) => `${name}=${value}`).join('; ') }),
-    media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
+    media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(min-width: 1024px)' ? options.split === true : query === '(max-width: 600px)' ? !options.wide : false),
     window: { indexedDB: idb, BroadcastChannel: tabs.Channel, sessionStorage: options.sessionStorage },
   });
   let failed: { error: unknown } | null = null;
@@ -313,7 +313,7 @@ test('a late answer for one place, after the person switched to another, draws n
 });
 
 test('a conversation with formatted mail: the locked frame, pictures off until a tap, and only the frame this page made, with its one-time value, is handed the mail, once', async () => {
-  await withMail(mailHash({ place: 'primary' }, 'pt-work-timber'), { wide: true }, async ({ page }) => {
+  await withMail(mailHash({ place: 'primary' }, 'pt-work-timber'), { wide: true, split: true }, async ({ page }) => {
     await page.until(() => page.document.querySelector('iframe.mail-frame') !== null, 'the frame');
     const frame = q(page, 'iframe.mail-frame');
     assert.equal(frame.getAttribute('sandbox'), 'allow-scripts allow-popups allow-popups-to-escape-sandbox');
@@ -331,6 +331,10 @@ test('a conversation with formatted mail: the locked frame, pictures off until a
     const window_ = { postMessage: (message: unknown, origin: string) => posted.push([message, origin]) };
     (frame as unknown as { contentWindow: unknown }).contentWindow = window_;
     const ready = { from: 'diligent-mail-frame', nonce, kind: 'ready' };
+    const escape = { ...ready, kind: 'escape' };
+    frame.focus();
+    await page.windowEvent('message', { source: window_, data: escape });
+    assert.equal(page.document.activeElement, frame, 'Escape before the frame has been answered is ignored');
     // Another window, or this frame without its value or with another, is not answered.
     await page.windowEvent('message', { source: {}, data: ready });
     await page.windowEvent('message', { source: window_, data: { from: 'diligent-mail-frame', kind: 'ready' } });
@@ -351,6 +355,26 @@ test('a conversation with formatted mail: the locked frame, pictures off until a
     await page.windowEvent('message', { source: window_, data: { from: 'diligent-mail-frame', nonce, kind: 'shown', height: 412, pictures: 2, blocked: 3 } });
     assert.equal(q(page, '[data-mail-pictures-line]').textContent, 'Outside pictures are off. 3 held back.');
     assert.equal(frame.getAttribute('height'), '420');
+    await page.until(() => page.document.querySelector('[data-mail-row="pt-work-timber"]') !== null, 'the conversation row');
+    const list = Object.assign(q(page, '[data-mail-list]'), {
+      scrollTop: 0, clientTop: 0, clientHeight: 120, getBoundingClientRect: () => ({ top: 100 }),
+    });
+    const row = q(page, '[data-mail-row="pt-work-timber"]');
+    Object.assign(row, { getBoundingClientRect: () => ({ top: 260 - list.scrollTop, bottom: 300 - list.scrollTop }) });
+    frame.focus();
+    await page.windowEvent('message', { source: {}, data: escape });
+    await page.windowEvent('message', { source: window_, data: { ...escape, nonce: '00000000-0000-4000-8000-000000000000' } });
+    assert.equal(page.document.activeElement, frame, 'wrong source or nonce cannot return focus');
+    const mailbox = q(page, '[data-mail-box]');
+    mailbox.focus();
+    await page.windowEvent('message', { source: window_, data: escape });
+    assert.equal(page.document.activeElement, mailbox, 'a frame without focus cannot return it');
+    frame.focus();
+    await page.windowEvent('message', { source: window_, data: escape });
+    assert.equal(page.document.activeElement, row.querySelector('.mail-row-link'));
+    assert.equal(list.scrollTop, 80);
+    assert.equal(q(page, '[data-mail-reading]').hidden, false);
+    list.clientHeight = 0; // Later redraws use the stand-in's usual geometry.
     // The tap: the frame is made again from the page whose rules let outside pictures in, for this mail only, with a new value.
     await q(page, '[data-mail-pictures-on]').fire('click');
     const again = q(page, 'iframe.mail-frame');

@@ -656,6 +656,69 @@ test('after archiving with focus on a row or the selection bar, focus moves to a
   });
 });
 
+test('the refreshed list reveals the row focused after Close and leaves an unrelated active control alone', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page, idb }) => {
+    await ready(page);
+    const original = picks(page);
+    const thread = original[0]!;
+    const link = () => q(page, `[data-mail-row="${thread}"] .mail-row-link`);
+    const list = Object.assign(q(page, '[data-mail-list]'), {
+      scrollTop: 0, clientHeight: 120, clientTop: 0, getBoundingClientRect: () => ({ top: 100 }),
+    });
+    const document = page.document as PageNode & { createElement(tag: string): PageNode };
+    const create = document.createElement.bind(document);
+    document.createElement = (tag) => {
+      const node = create(tag);
+      if (tag === 'li') {
+        Object.assign(node, { getBoundingClientRect: () => {
+          const at = picks(page).indexOf(node.getAttribute('data-mail-row')!);
+          const top = 100 + at * 44 - list.scrollTop;
+          return { top, bottom: top + 44 };
+        } });
+      }
+      return node;
+    };
+    const reader = Object.assign(q(page, '[data-mail-reading]'), { scrollTop: 89 });
+    const mailbox = q(page, '[data-mail-box]');
+    const reordered = [...original.slice(1), thread];
+
+    for (const moveFocus of [false, true]) {
+      link().focus();
+      page.go(link().getAttribute('href')!);
+      await page.until(() => !reader.hidden && q(page, '[data-mail-thread]').textContent !== '', 'conversation open');
+      await page.idle();
+      list.scrollTop = moveFocus ? 0 : 44;
+      const close = q(page, '[data-mail-back]');
+      close.focus();
+      // Gmail's unread changes leave this cached order usable while its
+      // newer provider order is on the way.
+      kept(idb, 'place').find((record) => record.key === 'primary')!.data.mark = '1';
+      const order = moveFocus ? original : reordered;
+      page.rewrite('mail_list', (answer) => ({ ...answer, order }));
+      const pending = page.hold('mail_list', 10_000);
+      try {
+        page.go(close.getAttribute('href')!);
+        await pending.reached;
+        assert.equal(page.document.activeElement, link(), 'the cached draw returns focus');
+        assert.equal(list.scrollTop, moveFocus ? original.length * 44 - 120 : 0, 'the cached draw reveals the row');
+        if (moveFocus) mailbox.focus();
+        const before = list.scrollTop;
+        const readerBefore = reader.scrollTop;
+        pending.release();
+        await page.until(() => JSON.stringify(picks(page)) === JSON.stringify(order), 'the provider reorder drawn');
+        await page.idle();
+        assert.equal(page.document.activeElement, moveFocus ? mailbox : link());
+        assert.equal(list.scrollTop, moveFocus ? before : original.length * 44 - 120);
+        assert.equal(reader.scrollTop, readerBefore);
+        assert.equal(reader.hidden, true);
+      } finally {
+        pending.release();
+      }
+    }
+  });
+});
+
 test('a held list from a previous place cannot replace the current rows or footer', async () => {
   const it = await setUp();
   await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page }) => {

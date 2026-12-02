@@ -60,7 +60,7 @@ type Behaviour = { mount(): unknown; render(paint: () => void): unknown; late?: 
 type Row = { id: string; values: Record<string, string>; nodes: Record<string, PageNode[]> & { matter: PageNode[]; done: PageNode[] } };
 type GridOptions = {
   savedLayout: { load(): unknown; save(layout: unknown): void };
-  columns: { key: string; required?: boolean; width?: number }[];
+  columns: { key: string; title?: string; required?: boolean; width?: number }[];
   defaultView: { columns: { key: string; width?: number; hidden?: boolean }[] };
   root?: PageNode;
 };
@@ -785,7 +785,8 @@ function componentGrid(told: () => void): ReturnType<typeof stubGrid> & { models
       const list = ordered();
       for (const [at, column] of list.entries()) {
         const row = make('div', { class: 'dg-col-row', 'data-grid-col': column.key });
-        const show = Object.assign(make('input', { type: 'checkbox' }), { checked: column.hidden !== true, disabled: required.includes(column.key) });
+        const title = options.columns.find((one) => one.key === column.key)?.title ?? column.key;
+        const show = Object.assign(make('input', { type: 'checkbox', 'aria-label': `Show ${title}` }), { checked: column.hidden !== true, disabled: required.includes(column.key) });
         show.addEventListener('change', () => setCol(column.key, { hidden: !(show as PageNode & { checked: boolean }).checked }));
         const left = Object.assign(make('button', { class: 'dg-mini', type: 'button' }, '◀'), { disabled: at === 0 });
         const right = Object.assign(make('button', { class: 'dg-mini', type: 'button' }, '▶'), { disabled: at === list.length - 1 });
@@ -797,7 +798,7 @@ function componentGrid(told: () => void): ReturnType<typeof stubGrid> & { models
         const width = make('input', { type: 'number' });
         width.value = String(column.width ?? ownWidth(column.key));
         width.addEventListener('change', () => setCol(column.key, { width: Math.round(Number(width.value)) }));
-        row.append(show, make('span', { class: 'dg-col-name' }, column.key), left, right, pin, width);
+        row.append(show, make('span', { class: 'dg-col-name' }, title), left, right, pin, width);
         panel.append(row);
       }
       const restore = make('button', { class: 'tracker-clear', type: 'button' }, 'Restore standard layout');
@@ -1254,6 +1255,55 @@ test("a layout kept on a phone before the screen set its widths, with Done and w
     assert.ok(focusedBox, 'the host focuses the replacement checkbox after wrapping it');
     assert.equal(page.document.activeElement, focusedBox);
   });
+});
+
+test('a Columns toggle keeps focus on the custom field when a built-in column has the same label', async () => {
+  const own = await startBriefInstall();
+  try {
+    const added = await own.atCommandLine.call('field_add', { name: 'Person', type: 'text' });
+    assert.equal(added.result, 'added');
+    const key = `f-${(added.field as FieldOnScreen).id}`;
+    let controlsDrawn = () => {};
+    let restoreByLabel = false;
+    const grid = componentGrid(() => {
+      if (restoreByLabel) {
+        restoreByLabel = false;
+        // The pinned component focuses the first matching accessible label.
+        grid.models.at(-1)!.panel().querySelector('[aria-label="Show Person"]')!.focus();
+      }
+      controlsDrawn();
+    });
+    const watcher = class {
+      constructor(heard: () => void) { controlsDrawn = heard; }
+      observe(): void {}
+    };
+    await withPage('#/', { on: own, wide: true, grid, window: { MutationObserver: watcher } }, async (page) => {
+      await page.until(() => stubTitles(page).length > 0, 'the rows drawn');
+      await page.idle();
+      const model = grid.models.at(-1)!;
+      const bar = q(page, '[data-grid-toolbar]');
+      assert.deepEqual(model.panel().querySelectorAll('[aria-label="Show Person"]').map((box) => box.closest('[data-grid-col]')!.getAttribute('data-grid-col')), ['person', key]);
+      boxOf(model, key).focus();
+      const personWas = boxOf(model, 'person').checked;
+      const customWas = boxOf(model, key).checked;
+      for (const checked of [!customWas, customWas]) {
+        const old = boxOf(model, key);
+        old.checked = checked;
+        // The stand-in does not propagate events through ancestors.
+        await bar.fire('change', { target: old });
+        restoreByLabel = true;
+        await old.fire('change');
+        const replacement = boxOf(model, key);
+        assert.notEqual(replacement, old);
+        assert.equal(page.document.activeElement, replacement);
+        assert.ok(replacement.closest('.dg-col-toggle'));
+        assert.equal(replacement.checked, checked);
+        assert.equal(boxOf(model, 'person').checked, personWas);
+      }
+    });
+  } finally {
+    await own.close();
+  }
 });
 
 test("on a phone the grid is fitted to its room: made again, once, for the room read with its rows drawn, when they give the page a scrollbar and when the phone's width changes; never for a room read with no row drawn, and never over and over", async () => {

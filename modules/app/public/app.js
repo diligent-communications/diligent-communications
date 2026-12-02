@@ -1448,6 +1448,7 @@ function fitGridToRoom() {
 export const PHONE_MENU_NOTE = 'On a phone the screen sets the widths and pins.';
 
 let columnsFitStyle = null;
+let changedColumnBox = null;
 
 function fitColumnsMenu() {
   if (!screenIs(WIDE)) return;
@@ -1483,6 +1484,13 @@ function fitColumnsMenu() {
 //   person can untick it.
 function trimColumnsMenu() {
   const bar = document.querySelector('[data-view="brief"] [data-grid-toolbar]');
+  // The component restores focus by label. The old row still has the key
+  // of the checkbox that changed, even after the component replaces it.
+  const changed = changedColumnBox;
+  const restoredKey = changed !== null && changed.closest('[data-grid-toolbar]') !== bar
+    ? changed.closest('[data-grid-col]')?.getAttribute('data-grid-col') ?? null
+    : null;
+  if (restoredKey !== null) changedColumnBox = null;
   // Wrap each row's checkbox and column name in a clickable label on every
   // screen so the column name shares the checkbox's hit target without
   // editing the pinned grid component.
@@ -1490,11 +1498,13 @@ function trimColumnsMenu() {
     const box = row.querySelector('input[type="checkbox"]');
     const name = row.querySelector('.dg-col-name');
     if (box !== null && name !== null && name.closest('.dg-col-toggle') === null) {
-      const focused = document.activeElement === box;
+      const focused = restoredKey === null
+        ? document.activeElement === box
+        : row.getAttribute('data-grid-col') === restoredKey;
       const toggle = el('label', { class: 'dg-col-toggle' });
       toggle.append(box, name);
       row.prepend(toggle);
-      // The component restored this replacement control before we moved it.
+      // Moving the checkbox into its label can remove browser focus.
       if (focused) {
         box.focus({ preventScroll: true });
         revealInScrollport(row.closest('.dg-menu-panel'), box);
@@ -1532,7 +1542,16 @@ function trimColumnsMenu() {
 function columnTouched(event) {
   const box = event.target;
   const row = box?.closest?.('[data-grid-col]') ?? null;
-  if (screenIs(NARROW) && row !== null && box.getAttribute('type') === 'checkbox') {
+  if (row === null || box.getAttribute('type') !== 'checkbox') return;
+  if (box === document.activeElement) {
+    changedColumnBox = box;
+    // A local toggle redraws synchronously. Forget a change with no redraw
+    // after the observer has had a chance to see the replacement.
+    setTimeout(() => {
+      if (changedColumnBox === box) changedColumnBox = null;
+    }, 0);
+  }
+  if (screenIs(NARROW)) {
     grid.touched = { key: row.getAttribute('data-grid-col'), chosen: box.checked === true };
   }
 }
@@ -5174,7 +5193,8 @@ function drawMailRows(rows, fence, open = mail.thread, changed = []) {
       : same?.querySelector(action === 'star' || action === 'unstar' ? '.mail-row-button' : `[data-mail-row-change="${action}"]`);
     const next = same ?? lines[Math.min(oldIndex, lines.length - 1)];
     const heading = screenIs(NARROW) ? '[data-mail-heading-place]' : '[data-mail-place-title]';
-    (control && !control.disabled ? control : next?.querySelector('.mail-row-link') ?? document.querySelector(heading)).focus({ preventScroll: true });
+    const target = control && !control.disabled ? control : next?.querySelector('.mail-row-link') ?? document.querySelector(heading);
+    focusInMailList(target, next);
     if (next && !same) {
       mail.cursor = next.getAttribute('data-mail-row');
       showPickBoxes();
@@ -5201,11 +5221,14 @@ function focusMailRow(thread, fallbackIndex = -1) {
   const same = thread === null ? null : lines[mail.drawn.indexOf(thread)];
   const next = same ?? (fallbackIndex >= 0 ? lines[Math.min(fallbackIndex, lines.length - 1)] : lines[0]);
   const heading = screenIs(NARROW) ? '[data-mail-heading-place]' : '[data-mail-place-title]';
-  const target = next?.querySelector('.mail-row-link') ?? document.querySelector(heading);
+  focusInMailList(next?.querySelector('.mail-row-link') ?? document.querySelector(heading), next);
+}
+
+function focusInMailList(target, row) {
   if (target === null) return;
   target.focus({ preventScroll: true });
   if (screenIs(WIDE)) {
-    revealInScrollport(document.querySelector('[data-mail-list]'), next ?? target);
+    revealInScrollport(document.querySelector('[data-mail-list]'), row ?? target);
   }
 }
 
@@ -5623,9 +5646,9 @@ async function showMessage(message, button) {
 
 // What a locked frame says back. Only a frame this page made, with the value
 // it was made with, is heard: it is handed its one mail when it first says
-// it is ready, and never again; its height and what its rules held back are
-// read after that. The mail is posted to that frame's own window alone; it
-// has an origin no page shares, so it can be named only as any.
+// it is ready, and never again. After that it can report dimensions and
+// pictures or signal Escape while it owns focus. The mail goes to its
+// window alone, whose origin no page shares and can be named only as any.
 function heardFromFrame(event) {
   const report = frameReport(event.data);
   if (report === null) {
@@ -5646,6 +5669,10 @@ function heardFromFrame(event) {
       }
       held.answered = true;
       held.frame.contentWindow.postMessage({ to: 'diligent-mail-frame', data: held.html.data, charset: held.html.charset }, '*');
+    } else if (report.kind === 'escape') {
+      if (held.answered && document.activeElement === held.frame && mailShown() && screenIs(MAIL_SPLIT)) {
+        escapeMail();
+      }
     } else if (held.answered) {
       held.frame.setAttribute('height', String(Math.max(80, report.height + 8)));
       const line = document.querySelector(`[data-mail-pictures="${message}"] [data-mail-pictures-line]`);
@@ -6072,25 +6099,29 @@ function cacheHolds(fence) {
 // keys are on, j and k move it, e archives, Shift+I marks read, Shift+U
 // unread, s stars or unstars, l opens the label picker, # moves to Trash and
 // ! marks as spam. Escape closes the phone places list or the label picker.
+function escapeMail() {
+  if (document.querySelector('dialog[open]')) return false;
+  if (mail.picking) {
+    toggleLabelPicker();
+    document.querySelector('[data-mail-change="label"]')?.focus();
+  } else if (screenIs(NARROW) && document.querySelector('[data-mail-places-box]').open) {
+    setMailPlacesOpen(false);
+    document.querySelector('[data-mail-places-toggle]').focus();
+  } else if (writer.escape()) {
+    // Handled by the open compose or reply editor.
+  } else if (mail.thread !== null && screenIs(MAIL_SPLIT) && document.activeElement?.closest?.('[data-mail-reading]')) {
+    focusMailRow(mail.thread, mail.openIndex);
+  } else return false;
+  return true;
+}
+
 function mailKey(event) {
   if (!mailShown() || event.ctrlKey || event.metaKey || event.altKey) {
     return;
   }
   const key = event.key;
   if (key === 'Escape') {
-    if (event.defaultPrevented || document.querySelector('dialog[open]')) return;
-    if (mail.picking) {
-      toggleLabelPicker();
-      document.querySelector('[data-mail-change="label"]')?.focus();
-    } else if (screenIs(NARROW) && document.querySelector('[data-mail-places-box]').open) {
-      setMailPlacesOpen(false);
-      document.querySelector('[data-mail-places-toggle]').focus();
-    } else if (writer.escape()) {
-      // Handled by the open compose or reply editor.
-    } else if (mail.thread !== null && screenIs(MAIL_SPLIT) && document.activeElement?.closest?.('[data-mail-reading]')) {
-      focusMailRow(mail.thread, mail.openIndex);
-    } else return;
-    event.preventDefault?.();
+    if (!event.defaultPrevented && escapeMail()) event.preventDefault?.();
     return;
   }
   if (mail.account === null || mail.readyView !== mail.view) {
@@ -6523,8 +6554,7 @@ if (typeof document !== 'undefined') {
   if (typeof window.MutationObserver === 'function') {
     new window.MutationObserver(trimColumnsMenu).observe(document.querySelector('[data-view="brief"] [data-grid-toolbar]'), { childList: true, subtree: true });
   }
-  // A box of a phone's Columns menu ticked or unticked is heard here first,
-  // before the component hears it and hands its layout to be kept.
+  // Hear a toggle before the component redraws and saves the layout.
   document.querySelector('[data-view="brief"] [data-grid-toolbar]').addEventListener('change', columnTouched, true);
   let shownBefore = readRoute();
   window.addEventListener('hashchange', () => {

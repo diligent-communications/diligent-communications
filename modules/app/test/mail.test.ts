@@ -464,6 +464,7 @@ test('the locked frame: its two pages are the ones the page rules name, its sand
   }
   const nonce = '0f8e1c2a-4b5d-4c6e-8f70-1a2b3c4d5e6f';
   assert.deepEqual(mail.frameReport({ from: 'diligent-mail-frame', nonce, kind: 'ready' }), { kind: 'ready', nonce });
+  assert.deepEqual(mail.frameReport({ from: 'diligent-mail-frame', nonce, kind: 'escape', key: 'discarded' }), { kind: 'escape', nonce });
   assert.deepEqual(mail.frameReport({ from: 'diligent-mail-frame', nonce, kind: 'shown', height: 300.5, pictures: 2, blocked: 'many' }), { kind: 'shown', nonce, height: 0, pictures: 2, blocked: 0 });
   assert.deepEqual(mail.frameReport({ from: 'diligent-mail-frame', nonce, kind: 'shown', height: 99_999, pictures: 1, blocked: 3 }), { kind: 'shown', nonce, height: 20_000, pictures: 1, blocked: 3 });
   // Without the frame's one-time value, nothing is read.
