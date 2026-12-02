@@ -321,6 +321,20 @@ export class PageNode {
     return this.querySelectorAll(selector)[0] ?? null;
   }
 
+  // The nearest node, this one or one above it, that one of the selectors
+  // names: each a tag, classes and attributes written together, with commas
+  // between them.
+  closest(selectors: string): PageNode | null {
+    const any = selectors.split(',').map((one) => compoundOf(one.trim()));
+    for (let node: PageNode | null = this; node !== null; node = node.parent) {
+      const here = node;
+      if (any.some((compound) => here.#matches(compound))) {
+        return here;
+      }
+    }
+    return null;
+  }
+
   // What a test does to a node: every listener for the event is called, as a
   // tap or a keystroke would call it, and what they return is waited for.
   // `more` is what else the event carries, such as a key's `key`.

@@ -281,8 +281,8 @@ export function columnTitle(name) {
 export const NO_CHOICE = 'No value';
 
 // The controls of one row, the same on every row: the main action when the
-// matter has one, then Done and Source. A narrow row shows only the main
-// action; Done and Source are on the matter's page.
+// matter has one, then Done and Source. A narrow row shows only Done, at its
+// right end; the main action and Source are on the matter's page.
 export function rowControls(words) {
   const page = `#/matter/${words.id}`;
   return {
@@ -1035,14 +1035,37 @@ export const WIDE_PINS = { matter: 'left', done: 'right', source: 'right' };
 export const WIDE_ROOM = 1199;
 
 // How the grid opens on each kind of screen. Wide: every column. Narrow: the
-// matter, whose cell holds both lines, and its one action beside it, with
-// the rest hidden; `width` is the room the grid has.
-export const NEXT_WIDTH = 112;
+// matter, whose cell holds both lines, and Done at its right end, with the
+// rest hidden; `width` is the room the grid has.
+export const DONE_WIDTH = 104;
 export function defaultView(mode, width, columns = GRID_COLUMNS) {
   if (mode === 'narrow') {
-    return { columns: [{ key: 'matter', width: Math.max(160, Math.floor(width) - NEXT_WIDTH - 2) }, { key: 'next', width: NEXT_WIDTH }], sort: [], group: '' };
+    return fitNarrow({ columns: [{ key: 'matter' }], sort: [], group: '' }, width, columns);
   }
   return { columns: columns.map((column) => ({ key: column.key, width: column.width, ...(Object.hasOwn(WIDE_PINS, column.key) ? { pin: WIDE_PINS[column.key] } : {}) })), sort: [], group: '' };
+}
+
+// A narrow layout, fitted to the room the grid has now. The component gives
+// each column a width in pixels and never changes it, so a width worked out
+// for another room, such as one kept on this device before the phone was
+// turned, would leave the row wider than its grid, which then scrolls
+// sideways. So the matter's column takes what the other columns shown leave,
+// whatever width it was kept at, less two pixels, since a room is read to a
+// whole pixel. Done is the row's last column and is always shown. A layout
+// kept before Done was in the row, the matter and its main action and nothing
+// else, becomes the matter and Done.
+export function fitNarrow(layout, room, columns = GRID_COLUMNS) {
+  const shown = (column) => column.hidden !== true;
+  const widthOf = (column) => column.width ?? columns.find((one) => one.key === column.key)?.width ?? FIELD_WIDTH;
+  const done = layout.columns.find((column) => column.key === 'done');
+  let fitted = layout.columns.filter((column) => column.key !== 'done');
+  if ((done === undefined || !shown(done)) && fitted.filter(shown).map((column) => column.key).join() === 'matter,next') {
+    fitted = fitted.map((column) => (column.key === 'next' ? { ...column, hidden: true } : column));
+  }
+  fitted.push({ key: 'done', width: DONE_WIDTH });
+  const others = fitted.filter((column) => shown(column) && column.key !== 'matter').reduce((sum, column) => sum + widthOf(column), 0);
+  const left = Math.max(160, Math.floor(room) - others - 2);
+  return { ...layout, columns: fitted.map((column) => (column.key === 'matter' ? { ...column, width: left } : column)) };
 }
 
 // What is kept of a layout on this device: which columns, their order,
@@ -1116,15 +1139,16 @@ export function isChosen(mode, device, chosen, first, columns, groups) {
 // The one place a layout is kept: this browser's own storage, one layout for
 // a wide screen and one for a narrow one. A layout that cannot be read or
 // kept is the grid's own first layout. Nothing but keptLayout's answer is
-// written.
+// written. A narrow layout is read fitted to `room`, the room the grid has.
 const LAYOUT_KEY = 'diligent-brief-layout-';
 
-function layoutStore(mode, columns = GRID_COLUMNS, groups = GRID_GROUPS) {
+function layoutStore(mode, columns = GRID_COLUMNS, groups = GRID_GROUPS, room = 0) {
   const store = {
     load() {
       try {
         const raw = window.localStorage.getItem(LAYOUT_KEY + mode);
-        return raw === null ? null : keptLayout(JSON.parse(raw), columns, groups);
+        const kept = raw === null ? null : keptLayout(JSON.parse(raw), columns, groups);
+        return kept === null || mode !== 'narrow' ? kept : fitNarrow(kept, room, columns);
       } catch {
         return null;
       }
@@ -1161,7 +1185,42 @@ const WIDE = '(min-width: 1000px)';
 // The grid while it works: `broken` once it could not start or draw, after
 // which the Brief is the plain list until the page is loaded again. `queue`
 // keeps one start or draw at a time, and `draws` counts the Brief's draws.
-const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), draws: 0 };
+// `room` is the room the grid was made for; `fit` is a room it is to be made
+// for again, or null; and `fits` counts the times running it was.
+const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), draws: 0, room: 0, fit: null, fits: 0 };
+
+// The room the grid has: the width inside the box of the kinds.
+function gridRoom() {
+  return document.querySelector('[data-kinds]').clientWidth || document.documentElement.clientWidth || 0;
+}
+
+// How many times running the grid may be made again only to fit its room.
+// One is enough: a row's height does not change with its width, so the room
+// a grid has with its rows drawn is the same whatever room it was made for.
+// The limit keeps a browser that answers otherwise from making it for ever.
+export const FIT_LIMIT = 3;
+
+// On a narrow screen the row follows its room, which the browser tells of
+// each time it changes: the rows drawn give the page its scrollbar, which
+// takes its width from the room; the phone is turned; the window is resized.
+// The room is read only while rows are drawn in it and it is on the screen.
+// With no rows the page may have lost its scrollbar for a moment, as while
+// the grid is made again, and that room is not the one the rows will have.
+// When it is not the room the grid was made for, the Brief is drawn again,
+// and the grid is made for the room as it was read here.
+function fitGridToRoom() {
+  const kinds = document.querySelector('[data-kinds]');
+  const room = kinds.clientWidth;
+  if (grid.instance === null || grid.mode !== 'narrow' || !(room > 0) || kinds.querySelector('.tabulator-row') === null) {
+    return;
+  }
+  if (room === grid.room || room === grid.fit || grid.fits >= FIT_LIMIT) {
+    return;
+  }
+  grid.fits += 1;
+  grid.fit = room;
+  void drawBrief();
+}
 
 // How long the grid has to mount or to draw, in milliseconds. One that has
 // not answered by then is taken down, and the Brief is the plain list.
@@ -1284,15 +1343,24 @@ async function drawGridNow(byKind, fence) {
   }
   const mode = screenIs(NARROW) ? 'narrow' : 'wide';
   // The person's fields are columns: when they change, the grid is made again
-  // with them, as it is when the screen crosses to the other layout.
-  const columns = gridColumns(view.fields);
+  // with them, as it is when the screen crosses to the other layout. On a
+  // narrow screen Done is a column the Columns menu cannot hide.
+  const columns = gridColumns(view.fields).map((column) => (mode === 'narrow' && column.key === 'done' ? { ...column, required: true } : column));
   const groups = gridGroups(view.fields);
   const shape = JSON.stringify([columns.map((column) => [column.key, column.title]), groups.map((group) => [group.key, group.label])]);
-  if (grid.instance !== null && (grid.mode !== mode || grid.shape !== shape)) {
+  // A narrow grid is made again for the room `fitGridToRoom` read with its
+  // rows drawn. Any other draw keeps the grid it has, and a first grid is
+  // made for the room as it is now, before any row is drawn.
+  const fit = grid.fit;
+  grid.fit = null;
+  if (fit === null) {
+    grid.fits = 0;
+  }
+  const room = mode === 'narrow' && fit !== null ? fit : gridRoom();
+  if (grid.instance !== null && (grid.mode !== mode || grid.shape !== shape || (mode === 'narrow' && fit !== null && fit !== grid.room))) {
     takeDownGrid(false);
   }
   if (grid.instance === null) {
-    const room = document.querySelector('[data-kinds]').clientWidth || document.documentElement.clientWidth;
     let made;
     let mounted = false;
     try {
@@ -1304,7 +1372,7 @@ async function drawGridNow(byKind, fence) {
         columns,
         groups,
         defaultView: defaultView(mode, room, columns),
-        savedLayout: layoutStore(mode, columns, groups),
+        savedLayout: layoutStore(mode, columns, groups, room),
         rowNoun: 'matters',
         maxHeight: 'none',
       });
@@ -1323,6 +1391,7 @@ async function drawGridNow(byKind, fence) {
     grid.instance = made;
     grid.mode = mode;
     grid.shape = shape;
+    grid.room = room;
   }
   // A newer draw is queued: it draws its own rows into this grid.
   if (!current()) {
@@ -1364,8 +1433,8 @@ function fallbackList(rows) {
 function layoutNow(mode) {
   const columns = gridColumns(view.fields);
   const groups = gridGroups(view.fields);
-  const room = document.querySelector('[data-kinds]').clientWidth || document.documentElement.clientWidth;
-  const store = layoutStore(mode, columns, groups);
+  const room = gridRoom();
+  const store = layoutStore(mode, columns, groups, room);
   return { store, device: store.load(), first: defaultView(mode, room, columns), columns, groups };
 }
 
@@ -5822,6 +5891,11 @@ if (typeof document !== 'undefined') {
       }
     });
     window.matchMedia(WIDE).addEventListener('change', () => void rerender());
+  }
+  // The browser tells of each change of the room the grid has, and a narrow
+  // grid is fitted to it.
+  if (typeof window.ResizeObserver === 'function') {
+    new window.ResizeObserver(fitGridToRoom).observe(document.querySelector('[data-kinds]'));
   }
   let shownBefore = readRoute();
   window.addEventListener('hashchange', () => {
