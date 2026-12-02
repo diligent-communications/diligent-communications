@@ -52,6 +52,9 @@ export const BATCH_PARTS = 50;
 // (proposals). Over them, nothing of the answer is parsed.
 export const BATCH_LIMIT = 1_048_576;
 export const GMAIL_BODY_LIMIT = 1_048_576;
+// An agent's full draft has a separate response budget so the reader can
+// reduce Bcc to its presence before applying the usual mail body limit.
+const AGENT_DRAFT_RESPONSE_LIMIT = 2 * GMAIL_BODY_LIMIT;
 // A draft made from 40,000 bytes of text, even when every byte expands to
 // an HTML entity, plus both MIME parts and up to 100 addresses.
 export const DRAFT_RAW_LIMIT = 786_432;
@@ -564,8 +567,8 @@ export type Send = (request: Request) => Promise<Response>;
 // What an answer whose body is over the limit reads as.
 const OVER = Symbol('over the limit');
 
-// Reads an answer's body up to the limit and no further, or OVER. When the
-// wait runs out, the read stops.
+// Checks the bytes received before decoding each chunk. An agent's draft
+// must also fit the limit after projection. When the wait runs out, the read stops.
 async function readCapped(response: Response, limit: number, signal: AbortSignal, draftAgentView: boolean): Promise<string | typeof OVER> {
   if (response.body === null) {
     return '';
@@ -574,6 +577,7 @@ async function readCapped(response: Response, limit: number, signal: AbortSignal
   signal.addEventListener('abort', () => void reader.cancel().catch(() => undefined), { once: true });
   const decoder = new TextDecoder();
   const draft = draftAgentView ? new DraftAgentView(limit) : null;
+  const responseLimit = draftAgentView ? AGENT_DRAFT_RESPONSE_LIMIT : limit;
   let done = false;
   let received = 0;
   let text = '';
@@ -586,13 +590,11 @@ async function readCapped(response: Response, limit: number, signal: AbortSignal
         if (draft === null) return text + tail;
         return draft.append(tail) ? draft.finish() : OVER;
       }
-      if (draft === null) {
-        received += chunk.value.byteLength;
-        if (received > limit) return OVER;
-        text += decoder.decode(chunk.value, { stream: true });
-      } else if (!draft.append(decoder.decode(chunk.value, { stream: true }))) {
-        return OVER;
-      }
+      received += chunk.value.byteLength;
+      if (received > responseLimit) return OVER;
+      const decoded = decoder.decode(chunk.value, { stream: true });
+      if (draft === null) text += decoded;
+      else if (!draft.append(decoded)) return OVER;
     }
   } finally {
     // The rest is let go without waiting for it to be.
