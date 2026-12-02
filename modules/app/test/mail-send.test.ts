@@ -3,12 +3,15 @@ import { globSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { parse } from '@babel/parser';
+import type { Node } from '@babel/types';
 import { mailSetUp, newSub, you } from '../../sources/test/helpers/mail-install.ts';
 import type { MailSetup } from '../../sources/test/helpers/mail-install.ts';
+import { standInIndexedDB } from './helpers/stand-in-indexeddb.ts';
 
 const script = (name: string) => import(pathToFileURL(path.resolve(import.meta.dirname, '../public', name)).href);
 const { mailSender } = await script('mail-send.js');
-const { mailCache, memoryBackend } = await script('mail.js');
+const { deviceBackend, mailCache, memoryBackend } = await script('mail.js');
 
 type Reply = { result: string; [key: string]: unknown };
 type Input = { account?: string; draft?: string; request_id?: string; [key: string]: unknown };
@@ -48,10 +51,12 @@ function makeScreen(ask: Ask, cache = mailCache(memoryBackend()), account = '012
   let wall = 0;
   let mono = 0;
   let next: (() => void) | undefined;
+  let nextDelay = 0;
   let valid = true;
+  let visible = true;
   let hidden = 0;
   let restored = 0;
-  const area = { account, cache, valid: () => valid, visible: () => valid };
+  const area = { account, cache, valid: () => valid, visible: () => valid && visible };
   const words = { subject: 'Paint sample', text: 'At the desk', to: 'kim@example.test', cc: '' };
   const copies: unknown[] = [];
   const sender = mailSender({
@@ -59,14 +64,17 @@ function makeScreen(ask: Ask, cache = mailCache(memoryBackend()), account = '012
     call: async (operation: string, input: Input) => { requests.push({ operation, input }); return ask(operation, input); },
     host: () => spot, reopen: () => undefined, copy: (_entry: unknown, values: unknown) => copies.push(values),
     updated: () => undefined, changed: () => undefined, dialogHost: () => dialogs,
-    clock: { wall: () => wall, mono: () => mono, set: (callback: () => void, ms: number) => { assert.equal(ms, 10_000); next = callback; return 1; }, clear: () => { next = undefined; } },
+    clock: { wall: () => wall, mono: () => mono, set: (callback: () => void, ms: number) => { nextDelay = ms; next = callback; return 1; }, clear: () => { next = undefined; } },
   });
   return {
     sender, spot, requests, copies, dialogs, cache, account,
     visit: () => sender.visit(area, 'drafts'),
     open: (id = 'r-1') => sender.checkOpenedDraft(area, id, words),
+    gone: (id = 'r-1') => sender.checkGone(area, id),
     tap(id = 'r-1', version = 'version-1') { sender.start({ area, id, version, values: words }, () => { restored += 1; }, () => { hidden += 1; }); },
-    tick(w = 10_000, m = w) { wall += w; mono += m; const run = next; next = undefined; run?.(); },
+    tick(w = nextDelay, m = w) { wall += w; mono += m; const run = next; next = undefined; run?.(); },
+    scheduled: () => next === undefined ? null : nextDelay,
+    leave() { visible = false; sender.leave(); },
     suspend() { sender.suspend(); valid = false; },
     counts: () => ({ hidden, restored }),
   };
@@ -81,7 +89,7 @@ async function when(condition: () => boolean, about: string) {
 }
 
 test('Undo and closing the page cancel the in-memory wait; a late wall or monotonic clock sends nothing', async () => {
-  for (const ending of ['undo', 'pagehide', 'late wall', 'late monotonic', 'stopped monotonic']) {
+  for (const ending of ['undo', 'pagehide', 'late wall', 'late monotonic', 'stopped monotonic', 'wall clock set back']) {
     const screen = makeScreen(async () => ({ result: 'listed', claims: [] }));
     await screen.visit();
     screen.tap();
@@ -94,10 +102,29 @@ test('Undo and closing the page cancel the in-memory wait; a late wall or monoto
     if (ending === 'late wall') screen.tick(11_001, 10_000);
     else if (ending === 'late monotonic') screen.tick(10_000, 11_001);
     else if (ending === 'stopped monotonic') screen.tick(10_000, 700);
+    else if (ending === 'wall clock set back') screen.tick(-1_000, 10_000);
     else screen.tick();
-    if (ending.includes('late') || ending === 'stopped monotonic') assert.match(screen.spot.words, /wait ended late\. Nothing was sent/);
+    if (!['undo', 'pagehide'].includes(ending)) assert.match(screen.spot.words, /wait ended late\. Nothing was sent/);
     assert.equal(screen.counts().restored, ending === 'undo' ? 1 : 0);
     assert.equal(screen.requests.some((request) => request.operation === 'mail_send'), false, ending);
+  }
+});
+
+test('Undo remains available away from Mail and signing out or disconnecting cancels a wait visibly', async () => {
+  for (const action of ['undo', 'forget', 'disconnect']) {
+    const screen = makeScreen(async () => ({ result: 'listed', claims: [] }));
+    await screen.visit();
+    screen.tap();
+    screen.leave();
+    assert.ok(screen.spot.find('data-mail-send-undo'));
+    if (action === 'undo') await screen.spot.find('data-mail-send-undo')!.click();
+    if (action === 'forget') screen.sender.forget();
+    if (action === 'disconnect') screen.sender.disconnect(screen.account);
+    screen.tick();
+    assert.equal(screen.spot.find('data-mail-send-undo'), undefined);
+    assert.equal(screen.counts().restored, action === 'undo' ? 1 : 0);
+    if (action !== 'undo') assert.match(screen.spot.words, /Nothing was sent/);
+    assert.equal(screen.requests.some(({ operation }) => operation === 'mail_send'), false);
   }
 });
 
@@ -184,7 +211,7 @@ test('the owner sees a checked outcome and only the actions supported by that cl
     screen.tick();
     await when(() => words.test(screen.spot.words), `${raw}/${row}`);
     assert.equal(Boolean(screen.spot.find('data-mail-send-check')), check, `${raw}/${row}`);
-    assert.equal(Boolean(screen.spot.find('data-mail-send-withdraw')), check, `${raw}/${row}`);
+    assert.equal(Boolean(screen.spot.find('data-mail-send-withdraw')), ['outcome_unknown', 'draft_gone'].includes(row), `${raw}/${row}`);
     assert.equal(Boolean(screen.spot.find('data-mail-send-copy')), copy, `${raw}/${row}`);
     if (copy) {
       await screen.spot.find('data-mail-send-copy')!.click();
@@ -199,10 +226,14 @@ test('Withdraw asks before deleting and reads the claim before offering a new dr
   const screen = makeScreen(async (operation, input) => {
     if (operation === 'draft_get') return { result: 'draft', subject: 'A sample', text: 'A note', to: 'kim@example.test', cc: '' };
     if (operation === 'send_withdraw') { withdrawn = true; return { result: 'withdrawn' }; }
-    return input.draft ? { result: withdrawn ? 'withdrawn' : 'outcome_unknown' } : { result: 'listed', claims: [{ draft: 'r-8' }] };
+    return input.draft ? { result: withdrawn ? 'withdrawn' : 'outcome_unknown' } : { result: 'listed', claims: [{ draft: 'r-8' }, { draft: 'r-other-device' }] };
   });
+  await screen.cache.put('send', screen.account, 'r-8', { name: { subject: 'A sample', to: 'kim@example.test', cc: '' } });
   await screen.visit();
+  assert.match(screen.spot.words, /A sample · To kim@example\.test/);
+  assert.match(screen.spot.words, /This device has no saved subject or recipients/);
   await screen.spot.find('data-mail-send-withdraw')!.click();
+  assert.match(screen.dialogs.words, /A sample · To kim@example\.test/);
   assert.match(screen.dialogs.words, /delete this unsent draft for good/);
   assert.equal(withdrawn, false);
   await screen.dialogs.find('data-mail-send-confirm-withdraw')!.click();
@@ -211,9 +242,207 @@ test('Withdraw asks before deleting and reads the claim before offering a new dr
   assert.ok(screen.spot.find('data-mail-send-copy'));
 });
 
+test('opening a missing draft reads its actual claim before giving a reason', async () => {
+  for (const result of ['sent', 'no_send']) {
+    const status = Promise.withResolvers<Reply>();
+    const screen = makeScreen(async (_operation, input) => input.draft ? status.promise : { result: 'listed', claims: [] });
+    await screen.visit();
+    const read = screen.gone();
+    await when(() => screen.requests.some(({ input }) => input.draft === 'r-1'), 'read requested');
+    assert.doesNotMatch(screen.spot.words, /no longer has|Gmail took/);
+    status.resolve({ result });
+    await read;
+    assert.match(screen.spot.words, result === 'sent' ? /Gmail took the mail/ : /Gmail no longer has this draft/);
+  }
+});
+
 let install: MailSetup;
 before(async () => { install = await mailSetUp({ waitMs: 20_000, fields: 'honoured' }); });
 after(async () => { await install?.close(); });
+
+async function preparedDraft() {
+  const account = await install.connect(newSub());
+  const saved = await install.run(you, 'draft_save', { account, kind: 'new', to: 'kim@example.test', subject: 'Paint sample', text: 'A note' });
+  assert.equal(saved.result, 'saved');
+  return { account, id: String(saved.draft), version: String(saved.version) };
+}
+
+function holdGmail(id: string, holdRead: boolean) {
+  const atRead = Promise.withResolvers<void>();
+  const releaseRead = Promise.withResolvers<void>();
+  const atSend = Promise.withResolvers<void>();
+  const releaseSend = Promise.withResolvers<void>();
+  let reads = 0;
+  let sends = 0;
+  install.gmailBehaves(async (request, url) => {
+    if (holdRead && request.method === 'GET' && url.pathname.endsWith(`/drafts/${id}`) && url.searchParams.get('format') === 'metadata' && ++reads === 1) {
+      atRead.resolve();
+      await releaseRead.promise;
+    }
+    if (request.method === 'POST' && url.pathname.endsWith('/drafts/send')) {
+      sends += 1;
+      atSend.resolve();
+      await releaseSend.promise;
+    }
+    return 'answer' as const;
+  });
+  return { atRead, releaseRead, atSend, releaseSend, sends: () => sends,
+    close() { releaseRead.resolve(); releaseSend.resolve(); install.gmailBehaves(() => 'answer'); } };
+}
+
+function uncertain(screen: ReturnType<typeof makeScreen>, id: string) {
+  assert.match(screen.spot.words, /could not tell whether this mail went/);
+  assert.doesNotMatch(screen.spot.words, /No send of that draft is recorded|Open draft|Make a new draft/);
+  assert.ok(screen.spot.find('data-mail-send-check'));
+  assert.equal(screen.sender.available(screen.account, id), false);
+}
+
+test('an unanswered first run is still the sender after its replay sees busy and Check sees no claim yet', async () => {
+  const { account, id, version } = await preparedDraft();
+  const gmail = holdGmail(id, true);
+  let original: Promise<Reply> | undefined;
+  const results: string[] = [];
+  try {
+    const screen = makeScreen(async (operation, input) => {
+      if (operation === 'mail_send' && !original) {
+        original = install.run(you, operation, input);
+        await gmail.atRead.promise;
+        return { result: 'unavailable' };
+      }
+      const answer = await install.run(you, operation, input);
+      if (input.draft) results.push(answer.result);
+      return answer;
+    }, undefined, account);
+    await screen.visit();
+    screen.tap(id, version);
+    screen.tick();
+    await when(() => screen.scheduled() === 15_000, 'same-ID replay and initial Check');
+    assert.deepEqual(results, ['draft_busy', 'no_send']);
+    assert.equal(gmail.sends(), 0);
+    uncertain(screen, id);
+    assert.equal((await screen.cache.get('send', account, id)).data.name.subject, 'Paint sample');
+    gmail.releaseRead.resolve();
+    await gmail.atSend.promise;
+    uncertain(screen, id);
+    gmail.releaseSend.resolve();
+    assert.equal((await original!).result, 'sent');
+    await screen.spot.find('data-mail-send-check')!.click();
+    await when(() => screen.spot.words.includes('Gmail took the mail'), 'Check reads Gmail took it');
+    assert.equal(gmail.sends(), 1);
+    assert.equal((await screen.cache.entries('send', account)).length, 0);
+    const calls = screen.requests.filter(({ operation }) => operation === 'mail_send');
+    assert.deepEqual(calls[1]!.input, calls[0]!.input);
+    screen.tick();
+    assert.equal(screen.requests.filter(({ operation }) => operation === 'mail_send').length, 2);
+  } finally { gmail.close(); await original; }
+});
+
+test('when the first request stops before its hold, its immediate same-ID replay sends once and shows the checked outcome', async () => {
+  const { account, id, version } = await preparedDraft();
+  const gmail = holdGmail(id, false);
+  let attempts = 0;
+  try {
+    const screen = makeScreen(async (operation, input) => {
+      if (operation === 'mail_send' && ++attempts === 1) return { result: 'unavailable' };
+      if (operation === 'mail_send') assert.equal(screen.spot.find('data-mail-send-undo'), undefined);
+      return install.run(you, operation, input);
+    }, undefined, account);
+    await screen.visit();
+    screen.tap(id, version);
+    screen.tick();
+    await gmail.atSend.promise;
+    uncertain(screen, id);
+    gmail.releaseSend.resolve();
+    await when(() => screen.spot.words.includes('Gmail took the mail'), 'replay sent and Check caught it');
+    const calls = screen.requests.filter(({ operation }) => operation === 'mail_send');
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1]!.input, calls[0]!.input);
+    assert.equal(gmail.sends(), 1);
+  } finally { gmail.close(); }
+});
+
+test('bounded replays keep Check and the marker through a stopped run’s held row, then take over the expired hold', async () => {
+  const { account, id, version } = await preparedDraft();
+  const gmail = holdGmail(id, true);
+  let stopped: Promise<Reply> | undefined;
+  const busy: string[] = [];
+  try {
+    const screen = makeScreen(async (operation, input) => {
+      if (operation === 'mail_send' && !stopped) {
+        stopped = install.run(you, operation, input);
+        await gmail.atRead.promise;
+        return { result: 'unavailable' };
+      }
+      const answer = await install.run(you, operation, input);
+      if (operation === 'mail_send') busy.push(answer.result);
+      return answer;
+    }, undefined, account);
+    await screen.visit();
+    screen.tap(id, version);
+    screen.tick();
+    for (const delay of [15_000, 20_000, 30_000]) {
+      await when(() => screen.scheduled() === delay, `next replay at ${delay}`);
+      uncertain(screen, id);
+      assert.match(screen.spot.words, /Diligent is still finding out/);
+      assert.deepEqual(await screen.cache.entries('send', account), [id]);
+      assert.equal(gmail.sends(), 0);
+      if (delay === 30_000) await install.database.prepare(
+        'UPDATE effects_send_claims SET held_at = ? WHERE account = ? AND draft = ? AND state = ?',
+      ).bind(new Date(Date.now() - 65_000).toISOString(), account, id, 'held').run();
+      screen.tick();
+    }
+    await gmail.atSend.promise;
+    assert.deepEqual(busy, ['draft_busy', 'draft_busy', 'draft_busy']);
+    uncertain(screen, id);
+    // Even if the first run resumes now, the replacement run owns the claim.
+    gmail.releaseRead.resolve();
+    await stopped;
+    gmail.releaseSend.resolve();
+    await when(() => screen.spot.words.includes('Gmail took the mail'), 'final replay sent');
+    const calls = screen.requests.filter(({ operation }) => operation === 'mail_send');
+    assert.equal(calls.length, 5);
+    assert.ok(calls.every(({ input }) => input.request_id === calls[0]!.input.request_id));
+    assert.equal(gmail.sends(), 1);
+    assert.equal(screen.scheduled(), null);
+  } finally { gmail.close(); await stopped; }
+});
+
+test('when the install is unreachable, replays end and the marker and Check survive reload and restart', async () => {
+  const { account, id, version } = await preparedDraft();
+  const gmail = holdGmail(id, false);
+  const idb = standInIndexedDB();
+  const device = () => mailCache(deviceBackend({ indexedDB: idb }, 'send-test-session'));
+  const ask: Ask = async () => ({ result: 'unavailable' });
+  try {
+    const cache = device();
+    assert.equal(await cache.claim(), true);
+    const screen = makeScreen(ask, cache, account);
+    await screen.visit();
+    screen.tap(id, version);
+    screen.tick();
+    for (const delay of [15_000, 20_000, 30_000]) {
+      await when(() => screen.scheduled() === delay, `bounded replay at ${delay}`);
+      uncertain(screen, id);
+      screen.tick();
+    }
+    await when(() => screen.spot.words.includes('could not tell') && !screen.spot.words.includes('still finding out'), 'replays exhausted');
+    const calls = screen.requests.filter(({ operation }) => operation === 'mail_send');
+    assert.equal(calls.length, 5);
+    assert.ok(calls.every(({ input }) => input.request_id === calls[0]!.input.request_id));
+    screen.suspend();
+    for (const _ of ['reload', 'restart']) {
+      const store = device();
+      assert.equal(await store.claim(), true);
+      const page = makeScreen(ask, store, account);
+      await page.visit();
+      uncertain(page, id);
+      assert.deepEqual(await store.entries('send', account), [id]);
+      assert.equal(page.requests.some(({ operation }) => operation === 'mail_send'), false);
+      page.suspend();
+    }
+    assert.equal(gmail.sends(), 0);
+  } finally { gmail.close(); }
+});
 
 test('the pretend Gmail holds one send across a page reload, and Check sees that Gmail took it', async () => {
   const account = await install.connect(newSub());
@@ -258,11 +487,54 @@ test('the pretend Gmail holds one send across a page reload, and Check sees that
   } finally { release.resolve(); install.gmailBehaves(() => 'answer'); }
 });
 
-test('the only page call to send is inside the Undo expiry started by a tap', () => {
+function sendSites(source: string): number[] {
+  const nodes: Node[] = [];
+  function collect(value: unknown) {
+    if (value === null || typeof value !== 'object') return;
+    if (Array.isArray(value)) { value.forEach(collect); return; }
+    if ('type' in value && typeof value.type === 'string') nodes.push(value as Node);
+    Object.values(value).forEach(collect);
+  }
+  collect(parse(source, { sourceType: 'unambiguous' }));
+  const names = new Map(nodes.flatMap((node) =>
+    node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && node.init ? [[node.id.name, node.init] as const] : []));
+  function string(node: Node | null | undefined, seen = new Set<Node>()): string | undefined {
+    if (!node || seen.has(node)) return;
+    const next = new Set([...seen, node]);
+    if (node.type === 'StringLiteral') return node.value;
+    if (node.type === 'Identifier') return string(names.get(node.name), next);
+    if (node.type === 'BinaryExpression' && node.operator === '+') {
+      const left = string(node.left, next), right = string(node.right, next);
+      if (left !== undefined && right !== undefined) return left + right;
+    }
+    if (node.type === 'TemplateLiteral') {
+      const parts = node.expressions.map((part) => string(part, next));
+      if (parts.every((part) => part !== undefined)) return node.quasis.map((part, index) => (part.value.cooked ?? '') + (parts[index] ?? '')).join('');
+    }
+    if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' && !node.callee.computed &&
+      node.callee.property.type === 'Identifier' && node.callee.property.name === 'join') {
+      const array = node.callee.object.type === 'Identifier' ? names.get(node.callee.object.name) : node.callee.object;
+      if (array?.type !== 'ArrayExpression') return;
+      const parts = array.elements.map((part) => string(part, next));
+      const separator = node.arguments.length ? string(node.arguments[0], next) : ',';
+      if (separator !== undefined && parts.every((part) => part !== undefined)) return parts.join(separator);
+    }
+  }
+  return nodes.flatMap((node) => (node.type === 'CallExpression' || node.type === 'OptionalCallExpression') &&
+    node.arguments.some((arg) => ['mail_send', '/api/mail_send'].includes(string(arg) ?? '')) ? [node.start ?? -1] : []);
+}
+
+test('the source check counts repeated calls, joined parts and constants', () => {
+  assert.equal(sendSites("const action = 'mail_' + 'send'; call(action); call(['mail', 'send'].join('_'));").length, 2);
+  assert.equal(sendSites("const parts = ['mail', 'send']; fetch('/api/' + parts.join('_'));").length, 1);
+  assert.equal(sendSites("call('mail_send'); call('mail_send');").length, 2);
+});
+
+test('the only page call site for Send is inside the Undo expiry started by a tap', () => {
   const folder = path.resolve(import.meta.dirname, '../public');
-  const uses = globSync('*.js', { cwd: folder }).flatMap((file) => {
+  const uses = globSync(['**/*.js', '**/*.mjs'], { cwd: folder }).flatMap((file) => {
     const source = readFileSync(path.join(folder, file), 'utf8');
-    return source.match(/['"]mail_send['"]/g)?.map(() => file) ?? [];
+    return sendSites(source).map(() => file);
   });
   assert.deepEqual(uses, ['mail-send.js']);
   const source = readFileSync(path.join(folder, 'mail-send.js'), 'utf8');

@@ -2813,6 +2813,7 @@ async function renderAccounts(params, token) {
               text: 'Disconnect',
               onclick: async () => {
                 const session = drawn.session;
+                writer.cancelWait(account.id);
                 const answer = await change('account_disconnect', { account: account.id });
                 if (endedAnswer(answer)) {
                   return;
@@ -3208,6 +3209,7 @@ async function submit(form) {
   // that is shown.
   setBusy(together, true);
   output.replaceChildren(el('p', { class: 'muted', text: WAITING_LINE }));
+  if (form.dataset.operation === 'sign_out') writer.cancelWait();
   const answer = await send(form.dataset.operation, input);
   setBusy(together, false);
   if (endedAnswer(answer) || (agentDialog !== null && !agentDialog.open)) {
@@ -3502,7 +3504,8 @@ export const MAIL_EXPIRE_MS = 15 * 60_000;
 const NO_CACHE = mailCache(null);
 
 const writer = mailWriter({ el, icon, call, notice: showNotice, scope: writeMailScope, readParent: writeMailParent,
-  readOnly: writeMailReadOnly, updated: writeMailUpdated });
+  readOnly: writeMailReadOnly, updated: writeMailUpdated,
+  returnToMail: (account, thread) => { location.hash = mailHref({ account, place: 'primary' }, thread); } });
 
 function writeMailScope() {
   const box = mailboxShown();
@@ -3691,9 +3694,10 @@ async function mailDisconnected(account, tell) {
   mail.listedIn = -1;
   mail.uncertain.delete(account);
   mail.accounts = mail.accounts.filter((one) => one.id !== account);
+  writer.disconnect(account);
   if (mail.account === account) {
     forgetMailbox();
-    clearMailScreen();
+    clearMailScreen(true);
   }
   if (tell) {
     tellTabs({ kind: 'disconnected', account });
@@ -3714,6 +3718,7 @@ async function checkMailboxes(accounts, cache, heard = mail.disconnects) {
     }
     if (account.state === 'disconnected') {
       mail.cuts.set(account.id, (mail.cuts.get(account.id) ?? 0) + 1);
+      writer.disconnect(account.id);
       await cache.wipeAccount(account.id, true);
       continue;
     }
@@ -4021,7 +4026,7 @@ async function renderMail(path, params) {
   mail.account = account.id;
   const fence = mailListFence(mailFence(account.id));
   mail.place = search === '' ? key : '';
-  writer.enter(mail.place);
+  writer.enter(mail.place, thread);
   mail.search = search;
   mail.pickedIn = pickedIn;
   state.hidden = true;
@@ -5506,13 +5511,15 @@ function mailKey(event) {
     return;
   }
   const key = event.key;
-  if (key === 'Escape' && writer.escape()) {
-    event.preventDefault?.();
-    return;
-  }
-  if (key === 'Escape' && screenIs(NARROW) && document.querySelector('[data-mail-places-box]').open) {
-    setMailPlacesOpen(false);
-    document.querySelector('[data-mail-places-toggle]').focus();
+  if (key === 'Escape') {
+    if (event.defaultPrevented || document.querySelector('dialog[open]')) return;
+    if (mail.picking) {
+      toggleLabelPicker();
+      document.querySelector('[data-mail-change="label"]')?.focus();
+    } else if (screenIs(NARROW) && document.querySelector('[data-mail-places-box]').open) {
+      setMailPlacesOpen(false);
+      document.querySelector('[data-mail-places-toggle]').focus();
+    } else if (!writer.escape()) return;
     event.preventDefault?.();
     return;
   }
@@ -5552,11 +5559,6 @@ function mailKey(event) {
       togglePick(mail.cursor);
       event.preventDefault?.();
     }
-    return;
-  }
-  if (key === 'Escape' && mail.picking) {
-    mail.picking = false;
-    drawMailActions();
     return;
   }
   const threads = targets(event.target?.getAttribute?.('data-mail-row-thread'));

@@ -95,7 +95,7 @@ Open Drafts to keep writing. A draft made outside Diligent opens to read and can
 
 On a wide screen, drag the composer by its title bar, resize it from its edge, or open it full size in Mail. The title bar and bottom-right resize handle also take the arrow keys. Hold Shift for larger steps.
 
-After Gmail saves the draft, Send starts a ten-second wait with Undo. Closing the tab during the wait leaves the draft in Drafts. If Diligent cannot tell whether the mail went, Check reads what Gmail knows. Withdraw can permanently delete the unsent draft after you confirm. When Gmail takes the mail, the notice says so.
+After Gmail saves the draft, Send starts a ten-second wait with Undo. Undo follows you to other screens and restores the saved draft in Mail. Closing the tab during the wait leaves the draft in Drafts. If Diligent cannot tell whether the mail went, Check reads what Gmail knows. An open claim shows the draft's subject and recipients when this device has them. Withdraw can permanently delete that unsent draft after you confirm. When Gmail takes the mail, the notice says so.
 
 ## Read the trial tallies
 

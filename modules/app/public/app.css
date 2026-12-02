@@ -3272,6 +3272,8 @@ body:has([data-mail-layout][hidden]) .mail-write-compose-phone { display: none; 
   }
 
   .mail-write-editor[data-mail-write-positioned].mail-write-minimised { height: auto; }
+  .mail-write-editor[data-mail-write-stack="front"] { z-index: 8; }
+  .mail-write-inline[data-mail-write-stack="front"]:not(.mail-write-full) { position: relative; }
   .mail-write-dock:not(.mail-write-full) .mail-write-bar { cursor: move; touch-action: none; user-select: none; }
   .mail-write-full .mail-write-minimise { display: none; }
 
@@ -3333,6 +3335,7 @@ body:has([data-mail-layout][hidden]) .mail-write-compose-phone { display: none; 
     border: 0;
     border-radius: 0;
   }
+  .mail-write-editor[data-mail-write-stack="behind"] { visibility: hidden; }
 
   .mail-write-minimised .mail-write-body { display: flex; }
   .mail-write-bar .mail-write-minimise,
