@@ -32,9 +32,13 @@ const isRect = (rect) => rect !== null && typeof rect === 'object' && FIELDS.eve
 
 function panelRoom(full) {
   const layout = document.querySelector('[data-mail-layout]').getBoundingClientRect();
-  const list = document.querySelector('[data-mail-list]').getBoundingClientRect();
+  let content = layout;
+  if (full) {
+    const list = document.querySelector('[data-mail-list]').getBoundingClientRect();
+    content = list.width > 0 ? list : document.querySelector('[data-mail-reading]').getBoundingClientRect();
+  }
   const status = document.querySelector('[data-status-bar]').getBoundingClientRect();
-  const left = Math.max(0, full ? list.left : layout.left);
+  const left = Math.max(0, layout.left, content.left);
   const top = Math.max(0, layout.top);
   const right = Math.max(left, Math.min(layout.right, window.innerWidth));
   const bottom = Math.max(top, Math.min(status.top || window.innerHeight, window.innerHeight));

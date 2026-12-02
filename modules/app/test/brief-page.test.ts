@@ -1218,7 +1218,23 @@ test("a layout kept on a phone before the screen set its widths, with Done and w
     }
     observe(): void {}
   };
-  const wideGrid = componentGrid(() => controlsDrawn());
+  let checkRedrawFocus = false;
+  let focusedBox: PageNode | null = null;
+  const wideGrid = componentGrid(() => {
+    if (checkRedrawFocus) {
+      checkRedrawFocus = false;
+      const box = wideGrid.models.at(-1)!.row('person')!.querySelector('input[type="checkbox"]')!;
+      // The component moves focus to the replacement before notifying the host.
+      box.focus();
+      const focus = box.focus.bind(box);
+      box.focus = () => {
+        assert.ok(box.closest('.dg-col-toggle'), 'the label is attached before focus returns');
+        focusedBox = box;
+        focus();
+      };
+    }
+    controlsDrawn();
+  });
   await withPage('#/', { wide: true, grid: wideGrid, window: { MutationObserver: watcher } }, async (page) => {
     await page.until(() => stubTitles(page).length > 0, 'the rows drawn');
     await page.idle();
@@ -1232,6 +1248,11 @@ test("a layout kept on a phone before the screen set its widths, with Done and w
     await page.idle();
     assert.equal(wideGrid.made.created, 1, 'the grid is not made again');
     assert.equal(model.layout().columns.find((column) => column.key === 'person')!.pin, 'right');
+    checkRedrawFocus = true;
+    model.setCol('person', { hidden: true });
+    await page.idle();
+    assert.ok(focusedBox, 'the host focuses the replacement checkbox after wrapping it');
+    assert.equal(page.document.activeElement, focusedBox);
   });
 });
 

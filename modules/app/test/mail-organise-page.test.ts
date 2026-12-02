@@ -604,9 +604,19 @@ test('opening a conversation from a row focuses the reading pane, and Escape or 
     await page.until(() => !reading.hidden && page.document.activeElement === reading, 'reading pane takes focus');
     await page.until(() => q(page, '[data-mail-thread]').textContent !== '', 'conversation loaded');
     await page.idle();
+    // Put the source row below the visible independent list while the reader
+    // owns focus. The stand-in has no layout, so supply these rectangles.
+    const list = Object.assign(q(page, '[data-mail-list]'), {
+      clientTop: 0, clientHeight: 120, scrollTop: 0, getBoundingClientRect: () => ({ top: 100 }),
+    });
+    Object.assign(link().closest('[data-mail-row]')!, {
+      getBoundingClientRect: () => ({ top: 260 - list.scrollTop, bottom: 300 - list.scrollTop }),
+    });
     await page.document.fire('keydown', { key: 'Escape', target: reading });
     assert.equal(page.document.activeElement, link());
     assert.equal(reading.hidden, false);
+    assert.equal(list.scrollTop, 80, 'only the list moves far enough to reveal the focused row');
+    list.clientHeight = 0; // Return to stand-in geometry before Close redraws the list.
     await q(page, '[data-mail-rows]').fire('click', { target: link(), detail: 0 });
     assert.equal(page.document.activeElement, reading, 'the already open row can enter reading again');
     const close = q(page, '[data-mail-back]');

@@ -388,8 +388,16 @@ test('from 1000 px the tools are one row in every state: nothing in the row wrap
 
 test("what opens over the frame stays between the header strip and the status bar in a window 300 px tall and taller: the Columns menu, the matter's More, a sheet, a dialog, the detail over the status bar and the compose panel", () => {
   const menu = `${MOUSE} @supports (anchor-name: --more)`;
+  const anchoredCap = declared(FRAME, COLUMNS_PANEL, 'max-height')!;
+  assert.ok(anchoredCap.endsWith(' !important'), 'the live cap wins over the component’s open-time height');
+  // Supply the menu top measured by the host at 1100 px with a coarse pointer.
+  const liveCap = anchoredCap.replace('var(--frame-columns-top, var(--frame-top))', '166px').replace(' !important', '');
+  for (const height of [900, 480]) {
+    assert.equal(166 + cssPx(rules, [], liveCap, { width: 1100, height }), height - 45 - 12);
+  }
   const short = '(min-width: 1000px) and (max-height: 450px)';
   assert.equal(declared(short, COLUMNS_PANEL, 'position'), 'fixed');
+  assert.equal(declared(short, COLUMNS_PANEL, 'left'), 'auto !important', 'a stale anchored offset cannot shift the fixed menu');
   const cap = declared(short, COLUMNS_PANEL, 'max-height')!;
   assert.ok(cap.endsWith(' !important'), 'the host cap wins over the component’s inline height');
   for (const [media, footer] of [[[], 45], [[MOUSE], 25]] as const) {

@@ -47,12 +47,14 @@ class Part {
 
 test('pointer and keyboard changes are remembered, and full size restores the floating panel', async (t) => {
   const layout = new Part(room);
-  const list = new Part({ ...room, left: 360 });
+  const splitList = new Part({ ...room, left: 360 });
+  let list = splitList;
+  const reading = new Part(room);
   const footer = new Part({ ...room, top: room.top + room.height });
   const owner = { count: 0, focus() { this.count += 1; } };
   const win = new Part();
   const window = Object.assign(win, { innerWidth: 1100, innerHeight: 760, matchMedia: () => ({ matches: true }) });
-  const doc = { activeElement: owner, querySelector: (selector: string) => ({ '[data-mail-layout]': layout, '[data-mail-list]': list, '[data-status-bar]': footer })[selector] };
+  const doc = { activeElement: owner, querySelector: (selector: string) => ({ '[data-mail-layout]': layout, '[data-mail-list]': list, '[data-mail-reading]': reading, '[data-status-bar]': footer })[selector] };
   const unset = ['window', 'document'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
   Object.defineProperty(globalThis, 'window', { configurable: true, value: window });
   Object.defineProperty(globalThis, 'document', { configurable: true, value: doc });
@@ -76,6 +78,18 @@ test('pointer and keyboard changes are remembered, and full size restores the fl
   expand.fire('click');
   assert.equal(expand.attrs.get('aria-label'), 'Restore floating panel');
   assert.deepEqual(editor.placed, ['360px', '65px', '740px', '670px']);
+  // At 1000–1023 px the conversation stays visible and the list has no box.
+  list = new Part({ left: 0, top: 0, width: 0, height: 0 });
+  for (const width of [1000, 1023]) {
+    window.innerWidth = width;
+    win.fire('resize');
+    assert.deepEqual(editor.placed, ['200px', '65px', `${width - room.left}px`, '670px']);
+  }
+  list = splitList;
+  window.innerWidth = 1024;
+  win.fire('resize');
+  assert.deepEqual(editor.placed, ['360px', '65px', '664px', '670px']);
+  window.innerWidth = 1100;
   expand.fire('click');
   assert.deepEqual(editor.placed, ['530px', '172px', '512px', '460px']);
   assert.equal(expand.attrs.get('aria-label'), 'Open full size in Mail');

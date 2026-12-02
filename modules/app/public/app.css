@@ -2846,15 +2846,22 @@ main > section[data-view="start"] {
   }
 }
 
-/* The component's anchored menu has a 120 px floor. On a short desktop
-   frame, position the panel in the viewport and cap its scrollport against
-   the frame even if the window resizes while it is open. */
+/* Fit the anchored menu to the current frame while it is open. The host
+   measures the anchor and overrides the component's inline open-time fit. */
+@media (min-width: 1000px) {
+  :root[data-dilli-grid="on"] [data-grid-toolbar] [data-grid-columns] .dg-menu-panel {
+    left: min(0px, calc(100vw - var(--base-size-12) - var(--frame-columns-anchor-right, 0px))) !important;
+    max-height: calc(var(--page-room) - var(--frame-columns-top, var(--frame-top)) - var(--base-size-12)) !important;
+  }
+}
+
+/* On a short desktop frame, use the room between the header and footer. */
 @media (min-width: 1000px) and (max-height: 450px) {
   :root[data-dilli-grid="on"] [data-grid-toolbar] [data-grid-columns] .dg-menu-panel {
     position: fixed;
     top: calc(var(--frame-top) + var(--base-size-6));
     right: var(--base-size-16);
-    left: auto;
+    left: auto !important;
     max-width: 420px;
     /* Override the pinned component's inline max-height. */
     max-height: calc(var(--page-room) - var(--frame-top) - var(--base-size-12)) !important;

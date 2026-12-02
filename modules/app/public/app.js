@@ -1369,6 +1369,19 @@ const WIDE = '(min-width: 1000px)';
 const MAIL_SPLIT = '(min-width: 1024px)';
 const MATTER_BESIDE = '(min-width: 1152px)';
 
+// Reveal a focused control by moving only its own scrollport.
+function revealInScrollport(port, element) {
+  if (!(port.clientHeight > 0)) return;
+  const top = port.getBoundingClientRect().top + port.clientTop;
+  const bottom = top + port.clientHeight;
+  const row = element.getBoundingClientRect();
+  if (row.top < top) {
+    port.scrollTop += row.top - top;
+  } else if (row.bottom > bottom) {
+    port.scrollTop += Math.min(row.top - top, row.bottom - bottom);
+  }
+}
+
 // The grid while it works: `broken` once it could not start or draw, after
 // which the Brief is the plain list until the page is loaded again. `queue`
 // keeps one start or draw at a time, and `draws` counts the Brief's draws.
@@ -1434,6 +1447,28 @@ function fitGridToRoom() {
 // What a phone's Columns menu says of the two things it does not offer.
 export const PHONE_MENU_NOTE = 'On a phone the screen sets the widths and pins.';
 
+let columnsFitStyle = null;
+
+function fitColumnsMenu() {
+  if (!screenIs(WIDE)) return;
+  const brief = document.querySelector('[data-view="brief"]');
+  if (brief.hidden) return;
+  const panel = brief.querySelector('[data-grid-columns][open] .dg-menu-panel');
+  if (panel === null) return;
+  const { top, width } = panel.getBoundingClientRect();
+  // Use the unshifted anchor to fit after switching from fixed to anchored.
+  const anchorRight = panel.parentElement.getBoundingClientRect().left + width;
+  if (columnsFitStyle === null) {
+    // Set geometry in the app stylesheet, without an inline style attribute.
+    const sheet = document.querySelector('link[href="/app.css"]')?.sheet;
+    if (!sheet) return;
+    const rule = sheet.insertRule('[data-view="brief"] [data-grid-columns] > .dg-menu-panel {}', sheet.cssRules.length);
+    columnsFitStyle = sheet.cssRules[rule].style;
+  }
+  columnsFitStyle.setProperty('--frame-columns-top', `${top}px`);
+  columnsFitStyle.setProperty('--frame-columns-anchor-right', `${anchorRight}px`);
+}
+
 // A phone's Columns menu offers what a phone's layout holds: which columns
 // are chosen, and their order. The component draws a row for every column,
 // each marked with its key, with a list to pin it and a field for its width,
@@ -1455,12 +1490,19 @@ function trimColumnsMenu() {
     const box = row.querySelector('input[type="checkbox"]');
     const name = row.querySelector('.dg-col-name');
     if (box !== null && name !== null && name.closest('.dg-col-toggle') === null) {
+      const focused = document.activeElement === box;
       const toggle = el('label', { class: 'dg-col-toggle' });
       toggle.append(box, name);
       row.prepend(toggle);
+      // The component restored this replacement control before we moved it.
+      if (focused) {
+        box.focus({ preventScroll: true });
+        revealInScrollport(row.closest('.dg-menu-panel'), box);
+      }
     }
   }
   if (!screenIs(NARROW)) {
+    fitColumnsMenu();
     return;
   }
   bar.querySelector('[data-grid-col="done"]')?.remove();
@@ -5159,7 +5201,12 @@ function focusMailRow(thread, fallbackIndex = -1) {
   const same = thread === null ? null : lines[mail.drawn.indexOf(thread)];
   const next = same ?? (fallbackIndex >= 0 ? lines[Math.min(fallbackIndex, lines.length - 1)] : lines[0]);
   const heading = screenIs(NARROW) ? '[data-mail-heading-place]' : '[data-mail-place-title]';
-  (next?.querySelector('.mail-row-link') ?? document.querySelector(heading))?.focus({ preventScroll: true });
+  const target = next?.querySelector('.mail-row-link') ?? document.querySelector(heading);
+  if (target === null) return;
+  target.focus({ preventScroll: true });
+  if (screenIs(WIDE)) {
+    revealInScrollport(document.querySelector('[data-mail-list]'), next ?? target);
+  }
 }
 
 // The grid let the arrows move through a row and between rows. On the list
@@ -6465,12 +6512,14 @@ if (typeof document !== 'undefined') {
   }
   // The count of fits running starts again at each thing done from outside.
   window.addEventListener('resize', fitsStartAgain);
+  window.addEventListener('resize', fitColumnsMenu);
   document.addEventListener('pointerdown', fitsStartAgain, true);
   document.addEventListener('keydown', fitsStartAgain, true);
   document.addEventListener('click', fitsStartAgain, true);
   document.addEventListener('change', fitsStartAgain, true);
   // The browser tells of each time the component draws its controls again,
   // and a phone's Columns menu is trimmed of Done's row.
+  document.querySelector('[data-view="brief"] [data-grid-toolbar]').addEventListener('toggle', fitColumnsMenu, true);
   if (typeof window.MutationObserver === 'function') {
     new window.MutationObserver(trimColumnsMenu).observe(document.querySelector('[data-view="brief"] [data-grid-toolbar]'), { childList: true, subtree: true });
   }
