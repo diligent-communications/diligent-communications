@@ -12,11 +12,13 @@ const TRYING = 'Diligent is still trying this send.';
 const AWAY = 'Diligent stopped trying because this device was away.';
 const WINDOW_ENDED = 'Diligent stopped trying because the send window ended.';
 const NO_CLAIM_YET = 'There is no send claim yet. An earlier request may still finish.';
+const CANCEL_BUSY = 'Diligent is still checking this send.';
 const NO_SEND = 'No send of that draft is recorded.';
 const CLAIM_WORDS = {
   sent: 'Gmail took the mail. That does not say it arrived.',
   not_sent: 'Gmail refused to send this draft. It was not sent, and Diligent will not send this draft again.',
   withdrawn: 'Gmail deleted the draft, and it was not in Sent.',
+  cancelled: 'Nothing was sent. Diligent will not send this draft again.',
 };
 const BEFORE_CLAIM = {
   draft_busy: 'Diligent is saving, discarding or sending this draft right now.',
@@ -95,6 +97,10 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     entry.detail = [entry.replayStopped, detail].filter(Boolean).join(' ');
   }
 
+  function mayCancel(entry) {
+    return entry.recovering && entry.noClaim && !entry.replaying && !entry.claimKnown && entry.check;
+  }
+
   function draw() {
     const spot = host();
     if (spot === null) return;
@@ -109,7 +115,8 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
       if ((entry.area.account !== account && !(entry.busy && entry.line === 'Sending…')) || entry.dismissed || entry.quiet) continue;
       const controls = [];
       if (entry.check) controls.push(button('Check', () => void check(entry), { disabled: entry.busy, 'data-mail-send-check': '' }));
-      if (entry.withdraw) controls.push(button('Withdraw', () => confirm(entry), { disabled: entry.busy, 'data-mail-send-withdraw': '' }));
+      if (mayCancel(entry)) controls.push(button('Cancel this send', () => confirm(entry, 'cancel'), { disabled: entry.busy, 'data-mail-send-cancel': '' }));
+      if (entry.withdraw) controls.push(button('Withdraw', () => confirm(entry, 'withdraw'), { disabled: entry.busy, 'data-mail-send-withdraw': '' }));
       if (entry.reopen) controls.push(button('Open draft', () => reopen(entry.id), { disabled: entry.busy }));
       if (entry.copy) controls.push(button('Make a new draft from this', () => { if (entry.copy && !entry.busy) copy(entry, entry.words); }, { disabled: entry.busy, 'data-mail-send-copy': '' }));
       if (entry.signIn) controls.push(el('a', { href: '#/accounts', class: 'button button-quiet', text: 'Sign in again' }));
@@ -199,7 +206,7 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     const { subject, to, cc } = ticket.words;
     Object.assign(entry, { busy: true, blocked: true, dismissed: false, quiet: false, locallyCancelled: false, check: false, withdraw: false, reopen: false, copy: false, signIn: false,
       line: 'Sending…', detail: '', words: ticket.words, name: { subject, to, cc }, raw: null,
-      localAttempt: true, recovering: false, replaying: false, replayStopped: '', claimKnown: false });
+      localAttempt: true, recovering: false, replaying: false, replayStopped: '', claimKnown: false, noClaim: false });
     const current = () => live(entry) && ticket.page === page;
     draw();
     // Finish the device write before the network call. A reload can Check,
@@ -227,6 +234,7 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
           return draw();
         }
       }
+      entry.noClaim = false;
       const answer = await call('mail_send', ticket.input);
       if (attempt === 0) firstAnswerAt = now();
       if (!current() || entry.claimKnown) break;
@@ -247,9 +255,9 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     }
   }
 
-  async function readClaim(entry) {
+  async function readClaim(entry, confirmed) {
     const { account } = entry.area;
-    const answer = await call('send_status', { account, draft: entry.id });
+    const answer = confirmed ?? await call('send_status', { account, draft: entry.id });
     if (!live(entry)) return;
     const result = answer.result;
     if (result === 'no_send' && entry.quiet && !entry.recovering) {
@@ -257,19 +265,18 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
       return draw();
     }
     entry.quiet = false;
-    Object.assign(entry, { busy: false, blocked: true, locallyCancelled: false, detail: '', check: true, withdraw: false, reopen: false, copy: false, signIn: SIGN_IN.has(result) });
+    Object.assign(entry, { busy: false, blocked: true, locallyCancelled: false, detail: '', check: true, withdraw: false, reopen: false, copy: false, signIn: SIGN_IN.has(result), noClaim: false });
     if (Object.hasOwn(CLAIM_WORDS, result)) {
       entry.claimKnown = true;
       entry.settled = true;
       stopReplays(entry);
       entry.line = CLAIM_WORDS[result];
       entry.check = entry.withdraw = false;
-      // The copy affordance is derived from this read of the row only.
+      void entry.area.cache.remove('send', account, entry.id);
       if (result !== 'sent' && entry.words === null) await readWords(entry);
       if (!live(entry)) return;
       entry.copy = result !== 'sent' && entry.words !== null;
       if (result !== 'sent' && entry.words === null) entry.detail = 'The draft text is unavailable.';
-      void entry.area.cache.remove('send', account, entry.id);
       if (result !== 'not_sent') void entry.area.cache.remove('draft-context', account, entry.id);
       updated(entry.area, result === 'sent' || result === 'withdrawn' ? entry.context?.thread ?? null : null);
     } else if (result === 'no_send') {
@@ -288,6 +295,7 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
       entry.reopen = known && !entry.gone && REOPEN.has(preClaim);
       entry.blocked = !entry.reopen;
       entry.check = !known;
+      entry.noClaim = !known;
       entry.withdraw = false;
       if (known) void entry.area.cache.remove('send', account, entry.id);
     } else {
@@ -313,43 +321,69 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     }
   }
 
-  function check(entry, fresh = false) {
+  function check(entry, fresh = false, confirmed) {
     if (entry.read && !fresh) return entry.read;
     const run = (entry.read ?? Promise.resolve()).then(async () => {
-      try { if (live(entry)) await readClaim(entry); }
+      try { if (live(entry)) await readClaim(entry, confirmed); }
       finally { if (entry.read === run) entry.read = null; }
     });
     entry.read = run;
     return run;
   }
 
-  function confirm(entry) {
-    if (confirmation !== null || !live(entry) || entry.busy || !entry.withdraw) return;
-    const cancel = button('Cancel', () => dialog.close(), { autofocus: true });
-    const withdraw = button('Withdraw', async () => {
-      cancel.disabled = withdraw.disabled = true;
+  function confirm(entry, action) {
+    const cancelling = action === 'cancel';
+    const allowed = () => live(entry) && !entry.busy && (cancelling ? mayCancel(entry) : entry.withdraw);
+    if (confirmation !== null || !allowed()) return;
+    const close = button(cancelling ? 'Keep checking' : 'Cancel', () => dialog.close(), { autofocus: true });
+    const accept = button(cancelling ? 'Cancel this send' : 'Withdraw', async () => {
+      close.disabled = accept.disabled = true;
+      if (entry.read) await entry.read;
+      if (!allowed()) return dialog.close();
       entry.busy = true;
       draw();
-      // The delete can remove the only copy available to the editor.
-      if (entry.words === null) await readWords(entry);
-      if (!live(entry)) return;
-      entry.withdrawRequest ??= crypto.randomUUID();
-      const answer = await call('send_withdraw', { account: entry.area.account, draft: entry.id, request_id: entry.withdrawRequest });
-      if (!live(entry)) return;
-      if (answer.result !== 'unavailable') entry.withdrawRequest = null;
-      entry.raw = null;
-      await check(entry, true);
+      if (cancelling) await cancelSend(entry);
+      else {
+        // The delete can remove the only copy available to the editor.
+        if (entry.words === null) await readWords(entry);
+        if (!live(entry)) return;
+        entry.withdrawRequest ??= crypto.randomUUID();
+        const answer = await call('send_withdraw', { account: entry.area.account, draft: entry.id, request_id: entry.withdrawRequest });
+        if (!live(entry)) return;
+        if (answer.result !== 'unavailable') entry.withdrawRequest = null;
+        entry.raw = null;
+        await check(entry, true);
+      }
       dialog.close();
-    }, { class: 'button button-main', 'data-mail-send-confirm-withdraw': '' });
-    const dialog = el('dialog', { class: 'mail-write-discard-dialog', 'aria-labelledby': 'mail-withdraw-title' },
-      el('h2', { id: 'mail-withdraw-title', text: 'Withdraw this draft?' }),
+    }, { class: 'button button-main', [`data-mail-send-confirm-${action}`]: '' });
+    const title = `mail-${action}-title`;
+    const dialog = el('dialog', { class: 'mail-write-discard-dialog', 'aria-labelledby': title },
+      el('h2', { id: title, text: cancelling ? 'Cancel this send?' : 'Withdraw this draft?' }),
       el('p', { class: 'mail-send-detail', text: draftName(entry.name) }),
-      el('div', { class: 'mail-write-confirm-row' }, el('p', { text: 'If the send is still open, Gmail will delete this unsent draft for good.' }), cancel, withdraw));
+      el('div', { class: 'mail-write-confirm-row' }, el('p', { text: cancelling
+        ? 'If Diligent can cancel the send, this draft will stay in Drafts and cannot be sent again.'
+        : 'If the send is still open, Gmail will delete this unsent draft for good.' }), close, accept));
     confirmation = dialog;
-    dialog.addEventListener('cancel', (event) => { if (withdraw.disabled) event.preventDefault(); });
+    dialog.addEventListener('cancel', (event) => { if (accept.disabled) event.preventDefault(); });
     dialog.addEventListener('close', () => { dialog.remove(); confirmation = null; });
     dialogHost().append(dialog);
     dialog.showModal();
+  }
+
+  async function cancelSend(entry) {
+    entry.cancelRequest ??= crypto.randomUUID();
+    const answer = await call('send_cancel', { account: entry.area.account, draft: entry.id, request_id: entry.cancelRequest });
+    if (!live(entry)) return;
+    if (answer.result !== 'unavailable') entry.cancelRequest = null;
+    if (answer.result === 'cancelled') return check(entry, true, answer);
+    if (answer.result === 'outcome_unknown' || Object.hasOwn(CLAIM_WORDS, answer.result)) {
+      entry.claimKnown = true;
+      return check(entry, true);
+    }
+    entry.busy = false;
+    entry.line = answer.result === 'draft_busy' ? CANCEL_BUSY : 'Diligent could not confirm the cancellation.';
+    entry.detail = 'Check the send or try cancelling again.';
+    draw();
   }
 
   function inspect(area, id, words, context) {
