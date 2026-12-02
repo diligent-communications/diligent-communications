@@ -329,10 +329,10 @@ test('a Read agent cannot start, record, finish or stop; a Prepare agent cannot 
     ['link_remove_person', { link: fence.person_link }],
     ['link_move_message', { link: fence.link, to: matter }],
     ['agent_create', { name: 'another', level: 'prepare' }],
-    ['activity_list', {}],
   ] as const) {
     assert.equal((await it.sorter.call(operation, input)).result, 'not_allowed', operation);
   }
+  assert.equal((await it.sorter.call('activity_list')).result, 'listed');
   // The proposed person stays unconfirmed: only the person accepts.
   assert.deepEqual((await page(it, agent.matters.get('fence')!)).people.map((person) => person.state), ['proposed']);
   assert.equal((await page(it, matter)).matter.title, 'Brannock Stone invoice 318');
