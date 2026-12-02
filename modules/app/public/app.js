@@ -3448,6 +3448,7 @@ const mail = {
   matters: new Map(),
   matterRead: 0,
   rows: new Map(),
+  draftIds: new Map(),
   order: [],
   next: null,
   thread: null,
@@ -3622,6 +3623,7 @@ function clearMailScreen(switching = false) {
 function resetMailbox() {
   clearTimeout(mail.ends);
   Object.assign(mail, { account: null, labels: null, labelsAt: 0, matters: new Map(), rows: new Map(), order: [], next: null, thread: null, shown: null, opened: [], pictures: new Set(), busy: new Set(), plain: new Set(), moreView: -1, readyView: -1, ends: 0, frames: new Map(), picked: new Set(), pickedIn: null, cursor: null, changing: null, picking: false, drawn: [] });
+  mail.draftIds.clear();
 }
 
 // The same, and the view on screen ended: nothing asked for it is drawn or kept after.
@@ -3905,8 +3907,15 @@ async function listPlace(fence, key, mark) {
   if (!holds(fence)) {
     return null;
   }
-  await cache.put('place', account, key, { order: asked.order, next: asked.next, mark });
+  const drafts = key === 'drafts' ? { draftIds: pairsForDrafts(asked.rows) } : {};
+  await cache.put('place', account, key, { order: asked.order, next: asked.next, mark, ...drafts });
   return holds(fence) ? asked : null;
+}
+
+// The live Drafts join belongs to that place. A read for All Mail can replace
+// the shared conversation row without knowing anything about its draft ID.
+function pairsForDrafts(rows) {
+  return rows.flatMap((row) => typeof row.draft === 'string' ? [[row.thread, row.draft]] : []);
 }
 
 // The rows of a page, from this page's memory or this device, in the page's
@@ -4041,6 +4050,7 @@ async function renderMail(path, params) {
   if (!holds(fence)) {
     return;
   }
+  mail.draftIds = new Map(place?.data.draftIds);
   if (place !== null) {
     const rows = await placeRows(fence, place.data.order);
     if (!holds(fence)) {
@@ -4128,7 +4138,7 @@ async function refreshMail(viewFence, again = false, readMarks = true) {
   if (!holds(check)) {
     return;
   }
-  if (mail.place !== '' && !placeIsStale(place, marked.mark, Date.now())) {
+  if (mail.place !== '' && !placeIsStale(place, marked.mark, Date.now()) && (mail.place !== 'drafts' || place?.data.draftIds !== undefined)) {
     if (canReport) {
       mailStatus(`Up to date with Gmail. Read at ${mailWhenRead(place.read_at)}.`);
       if (readMarks) {
@@ -4170,6 +4180,7 @@ async function replaceMailList(fence, viewFence, mark) {
   for (const [thread, row] of fresh) {
     mail.rows.set(thread, { row, read_at });
   }
+  if (mail.place === 'drafts') mail.draftIds = new Map(pairsForDrafts(asked.rows));
   mail.order = asked.order;
   mail.next = asked.next;
   drawMailRows(rows, fence);
@@ -4614,7 +4625,7 @@ function drawMailRows(rows, fence, open = mail.thread, changed = []) {
   if (!shown.has(mail.cursor)) {
     mail.cursor = null;
   }
-  const lines = conversations.map((row) => mailRow(row, now, canChange, row.thread === open));
+  const lines = conversations.map((row) => mailRow(mail.place === 'drafts' ? { ...row, draft: mail.draftIds.get(row.thread) } : row, now, canChange, row.thread === open));
   list.replaceChildren(...lines);
   list.inert = false;
   drawMailActions();
@@ -4790,6 +4801,9 @@ async function moreMail(button) {
   const read_at = Date.now();
   for (const [thread, row] of fresh) {
     mail.rows.set(thread, { row, read_at });
+  }
+  if (mail.place === 'drafts') {
+    for (const [thread, draft] of pairsForDrafts(asked.rows)) mail.draftIds.set(thread, draft);
   }
   mail.order = order;
   mail.next = asked.next;

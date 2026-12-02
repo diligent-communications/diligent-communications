@@ -949,7 +949,12 @@ test('compose keeps typing on the device, retries a busy save, closes with an up
     await page.until(() => page.document.querySelector('[data-mail-write-editor]') === null, 'close saves and dismisses');
     page.go(mailHash({ place: 'drafts' }));
     await page.until(() => subjects(page).includes('A blue hinge'), 'the Drafts row');
+    page.go(mailHash({ place: 'all' }));
+    await page.until(() => q(page, '[data-mail-place-title]').textContent === 'All Mail' && subjects(page).includes('A blue hinge') && status(page).startsWith('Up to date'), 'the shared conversation row from All Mail');
+    page.go(mailHash({ place: 'drafts' }));
+    await page.until(() => q(page, '[data-mail-place-title]').textContent === 'Drafts' && subjects(page).includes('A blue hinge'), 'the cached Drafts row');
     const row = page.document.querySelectorAll('.mail-row-link').find((link) => link.textContent.includes('A blue hinge'))!;
+    assert.doesNotMatch(row.getAttribute('aria-label') ?? '', /read only/);
     await row.fire('click');
     await page.until(() => page.document.querySelector('[data-mail-write-editor] textarea') !== null, 'the draft reopened');
     assert.equal(q(page, '[data-mail-write-editor] textarea').value, 'Updated at close.');
