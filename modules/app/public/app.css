@@ -3215,6 +3215,7 @@ body:has([data-mail-layout][hidden]) .mail-write-compose-phone { display: none; 
 }
 
 .mail-write-discard-dialog {
+  box-sizing: border-box;
   max-width: min(30rem, calc(100vw - 2 * var(--base-size-16)));
   padding: var(--base-size-16);
   border: var(--borderWidth-thin) solid var(--borderColor-default);
@@ -3277,6 +3278,8 @@ body:has([data-mail-layout][hidden]) .mail-write-compose-phone { display: none; 
   .mail-write-field input,
   .mail-write-text { font-size: var(--base-text-size-md); }
   .mail-write-body { padding-bottom: env(safe-area-inset-bottom); }
+  .mail-write-confirm-row { justify-content: flex-end; }
+  .mail-write-confirm-row p { flex-basis: 100%; }
   .mail-write-controls:has(.mail-write-wide-send):not(:has(.button:not([hidden], .mail-write-wide-send))) { display: none; }
 }
 
