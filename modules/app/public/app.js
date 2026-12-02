@@ -3037,13 +3037,10 @@ async function setAgent(id, request) {
   agentsShown.get(id)?.finish(answer);
 }
 
-// The page owns the dialog across views. Only dismissal and session end
-// clear it, and only session end can close it while Create is on its way.
+// The page owns the dialog across views. Dismissal and session end clear
+// it, but a browser close while Create is on its way leaves the request.
 function closeAgentDialog(restoreFocus = true) {
   const dialog = document.querySelector('[data-agent-dialog]');
-  if (!dialog.open) {
-    return;
-  }
   const form = dialog.querySelector('form');
   dialog.querySelector('[data-agent-token]').textContent = '';
   dialog.querySelector('[data-agent-copy-status]').textContent = '';
@@ -3053,7 +3050,9 @@ function closeAgentDialog(restoreFocus = true) {
   form.querySelector('output').replaceChildren();
   form.dataset.requestId = '';
   form.hidden = false;
-  dialog.close();
+  if (dialog.open) {
+    dialog.close();
+  }
   if (restoreFocus) {
     const shown = Array.from(document.querySelectorAll('[data-view]')).find((view) => !view.hidden);
     if (shown?.getAttribute('data-view') === 'settings') {
@@ -3079,6 +3078,7 @@ function wireAgentDialog() {
   };
   document.querySelector('[data-agent-new]').addEventListener('click', () => {
     if (!dialog.open && !busy.has(form)) {
+      closeAgentDialog(false);
       dialog.showModal();
     }
   });
@@ -3087,6 +3087,12 @@ function wireAgentDialog() {
   dialog.addEventListener('cancel', (event) => {
     event.preventDefault();
     dismiss();
+  });
+  dialog.addEventListener('close', () => {
+    // The event can arrive after the answer has already opened it again.
+    if (!dialog.open && !busy.has(form)) {
+      closeAgentDialog(false);
+    }
   });
   dialog.addEventListener('keydown', (event) => {
     if (event.key !== 'Tab') {
@@ -3209,7 +3215,12 @@ async function submit(form) {
   output.replaceChildren(el('p', { class: 'muted', text: WAITING_LINE }));
   const answer = await send(form.dataset.operation, input);
   setBusy(together, false);
-  if (endedAnswer(answer) || (agentDialog !== null && !agentDialog.open)) {
+  if (endedAnswer(answer)) {
+    return;
+  }
+  const hasAgentToken = agentDialog !== null && answer.result === 'created' && typeof answer.token === 'string';
+  if (agentDialog !== null && !agentDialog.open && !hasAgentToken) {
+    closeAgentDialog(false);
     return;
   }
   if (answer === NO_ANSWER) {
@@ -3225,13 +3236,16 @@ async function submit(form) {
       element.value = '';
     }
   }
-  if (agentDialog !== null && answer.result === 'created' && typeof answer.token === 'string') {
+  if (hasAgentToken) {
     form.reset();
     output.replaceChildren();
     form.hidden = true;
     agentDialog.querySelector('[data-agent-dialog-title]').textContent = 'Agent created';
     agentDialog.querySelector('[data-agent-token]').textContent = answer.token;
     agentDialog.querySelector('[data-agent-created]').hidden = false;
+    if (!agentDialog.open) {
+      agentDialog.showModal();
+    }
     agentDialog.querySelector('[data-agent-copy]').focus();
     if (readRoute().path === '/settings') {
       void rerender();
@@ -3420,6 +3434,7 @@ async function renderStart(path, params, token) {
 //   (`cacheFor`) when `whoami` has given the sign-in's ID.
 // - `rows` are the conversations this page has shown, by their ID, each with
 //   when it was read from Gmail; `order` and `next` the page on screen;
+//   `appended` tracks row IDs added by Show more, or null before any are added;
 //   `labels` and when they were read, `labelsAt`.
 // - `opened` lists the conversations opened, newest first. `pictures` holds
 //   the messages whose outside pictures the person turned on, while their
@@ -3449,6 +3464,7 @@ const mail = {
   rows: new Map(),
   order: [],
   next: null,
+  appended: null,
   thread: null,
   shown: null,
   opened: [],
@@ -3464,6 +3480,7 @@ const mail = {
   listRead: 0,
   refreshCheck: null,
   replacingList: null,
+  listInterrupted: false,
   cuts: new Map(),
   disconnects: 0,
   claims: 0,
@@ -3694,6 +3711,15 @@ function mailListFence(fence) {
   return { ...fence, listRead: ++mail.listRead };
 }
 
+// A change or Show more can take the list number from a first-page read.
+// Remember the missing read even if its obsolete answer has returned.
+function interruptMailList(fence) {
+  if (mail.replacingList === mail.listRead || mail.refreshCheck?.listRead === mail.listRead) {
+    mail.listInterrupted = true;
+  }
+  return mailListFence(fence);
+}
+
 function warmFence(account, run) {
   return { session: drawn.session, page: document, warm: run, account, cut: mail.cuts.get(account) ?? 0, cache: mail.cache };
 }
@@ -3890,6 +3916,8 @@ async function renderMail(path, params) {
   const session = drawn.session;
   const page = document;
   mail.view += 1;
+  mail.listInterrupted = false;
+  mail.appended = null;
   const viewNow = mail.view;
   const here = () => session === drawn.session && mail.view === viewNow && samePage(page);
   const search = (params.get('search') ?? '').trim();
@@ -4023,10 +4051,23 @@ async function refreshMail(viewFence, again = false, readMarks = true) {
   if (viewFence.account === null || viewFence.view !== mail.readyView || !holds(viewFence)) {
     return;
   }
+  if (mail.listInterrupted && (mail.moreView === mail.view || mail.changing?.view === mail.view)) {
+    return;
+  }
   // A freshness check observes the list number without advancing it. It
   // can replace an older check while leaving a pending draw alone.
-  const check = { ...viewFence, listRead: mail.listRead, refreshCheck: {} };
+  const check = { ...viewFence, listRead: mail.listRead, refreshCheck: { listRead: mail.listRead } };
   mail.refreshCheck = check.refreshCheck;
+  try {
+    await checkMailList(check, viewFence, again, readMarks);
+  } finally {
+    if (mail.refreshCheck === check.refreshCheck) {
+      mail.refreshCheck = null;
+    }
+  }
+}
+
+async function checkMailList(check, viewFence, again, readMarks) {
   // The pending first-page read will report what it actually drew.
   const canReport = mail.replacingList !== check.listRead;
   const account = check.account;
@@ -4066,6 +4107,7 @@ async function refreshMail(viewFence, again = false, readMarks = true) {
   if (marked === null) {
     const place = mail.place === '' ? null : await cache.get('place', account, mail.place);
     if (canReport && holds(check)) {
+      mail.listInterrupted = false;
       mailStatus(place === null ? 'Gmail could not be reached, and this device holds nothing of this place.' : `From this device, as Gmail had it at ${mailWhenRead(place.read_at)}. Gmail could not be reached.`);
     }
     return;
@@ -4078,13 +4120,17 @@ async function refreshMail(viewFence, again = false, readMarks = true) {
   if (!holds(check)) {
     return;
   }
-  if (mail.place !== '' && !placeIsStale(place, marked.mark, Date.now())) {
+  if (!mail.listInterrupted && mail.place !== '' && !placeIsStale(place, marked.mark, Date.now())) {
     if (canReport) {
       mailStatus(`Up to date with Gmail. Read at ${mailWhenRead(place.read_at)}.`);
       if (readMarks) {
         void readMailMatters(viewFence);
       }
     }
+    return;
+  }
+  if (mail.moreView === mail.view) {
+    mail.listInterrupted = true;
     return;
   }
   const fence = mailListFence(viewFence);
@@ -4108,11 +4154,15 @@ async function replaceMailList(fence, viewFence, mark) {
     return;
   }
   if (asked.result !== 'listed') {
+    mail.listInterrupted = false;
     mailStatus([`From this device.`, asked.description, ADVICE[asked.result]].filter(Boolean).join(' '));
     return;
   }
   const fresh = new Map(asked.rows.map((row) => [row.thread, row]));
-  const rows = await placeRows(fence, asked.order, fresh);
+  // Replacing an interrupted first page must keep the pages Show more added.
+  const appended = mail.listInterrupted ? mail.appended : null;
+  const order = appended === null ? asked.order : [...asked.order, ...mail.order.filter((thread) => appended.has(thread) && !asked.order.includes(thread))];
+  const rows = await placeRows(fence, order, fresh);
   if (!holds(fence)) {
     return;
   }
@@ -4120,8 +4170,12 @@ async function replaceMailList(fence, viewFence, mark) {
   for (const [thread, row] of fresh) {
     mail.rows.set(thread, { row, read_at });
   }
-  mail.order = asked.order;
-  mail.next = asked.next;
+  mail.listInterrupted = false;
+  mail.appended = appended;
+  mail.order = order;
+  if (appended === null) {
+    mail.next = asked.next;
+  }
   drawMailRows(rows, fence);
   mailStatus(asked.not_read.length > 0 ? `Read from Gmail now, but for ${asked.not_read.length} it did not answer: those are from this device.` : `Up to date with Gmail, at ${mailWhenRead(Date.now())}.`);
   void readMailMatters(viewFence);
@@ -4713,36 +4767,43 @@ async function moreMail(button) {
     return;
   }
   const viewFence = mailFence();
-  const fence = mailListFence(viewFence);
+  const fence = interruptMailList(viewFence);
   mail.moreView = fence.view;
   button.disabled = true;
   button.textContent = 'Reading from Gmail…';
-  const asked = await mailRead('mail_list', { account: fence.account, ...(mail.place === '' ? { search: mail.search } : placeInput(mail.place)), page: mail.next }, fence);
-  if (!holds(viewFence)) {
-    return;
+  try {
+    const asked = await mailRead('mail_list', { account: fence.account, ...(mail.place === '' ? { search: mail.search } : placeInput(mail.place)), page: mail.next }, fence);
+    if (asked === null || !holds(fence)) {
+      return;
+    }
+    if (asked.result !== 'listed') {
+      showAnswer(asked);
+      return;
+    }
+    const added = asked.order.filter((thread) => !mail.order.includes(thread));
+    const order = [...mail.order, ...added];
+    const fresh = new Map(asked.rows.map((row) => [row.thread, row]));
+    const rows = await placeRows(fence, order, fresh);
+    if (!holds(fence)) {
+      return;
+    }
+    const read_at = Date.now();
+    for (const [thread, row] of fresh) {
+      mail.rows.set(thread, { row, read_at });
+    }
+    mail.appended = new Set([...(mail.appended ?? []), ...added]);
+    mail.order = order;
+    mail.next = asked.next;
+    drawMailRows(rows, fence);
+    void readMailMatters(viewFence);
+  } finally {
+    if (holds(viewFence)) {
+      resetMore();
+      if (mail.listInterrupted) {
+        void refreshMail(viewFence);
+      }
+    }
   }
-  resetMore();
-  if (asked === null || !holds(fence)) {
-    return;
-  }
-  if (asked.result !== 'listed') {
-    showAnswer(asked);
-    return;
-  }
-  const order = [...mail.order, ...asked.order.filter((thread) => !mail.order.includes(thread))];
-  const fresh = new Map(asked.rows.map((row) => [row.thread, row]));
-  const rows = await placeRows(fence, order, fresh);
-  if (!holds(fence)) {
-    return;
-  }
-  const read_at = Date.now();
-  for (const [thread, row] of fresh) {
-    mail.rows.set(thread, { row, read_at });
-  }
-  mail.order = order;
-  mail.next = asked.next;
-  drawMailRows(rows, fence);
-  void readMailMatters(viewFence);
 }
 
 // ----- One conversation.
@@ -5247,8 +5308,8 @@ async function organise(kind, asked, label = null, undoing = false) {
   const fence = mailFence();
   const account = fence.account;
   const cache = cacheOf(fence);
-  const token = {};
-  mail.listRead += 1;
+  const token = { view: fence.view };
+  const optimistic = interruptMailList(fence);
   mail.changing = token;
   mail.picking = false;
   // As it was: this page's rows and order, the conversation open, and this device's copy.
@@ -5274,7 +5335,7 @@ async function organise(kind, asked, label = null, undoing = false) {
   if (mail.shown !== null && threads.includes(mail.thread)) {
     mail.shown = { ...mail.shown, messages: mail.shown.messages.map((message) => ({ ...message, labels: changedRow({ labels: message.labels ?? [] }, kind, label).labels })) };
   }
-  void placeRows(fence, mail.order).then((rows) => drawMailRows(rows, fence, mail.thread, threads));
+  void placeRows(optimistic, mail.order).then((rows) => drawMailRows(rows, optimistic, mail.thread, threads));
   // At once, on this device: each row as changed, kept as old as it was;
   // the place shown without what left it; and each conversation's whole
   // copy dropped, to be read again.
@@ -5399,13 +5460,15 @@ async function organise(kind, asked, label = null, undoing = false) {
       mail.shown = shownBefore;
     }
   }
-  mail.listRead += 1;
-  if (!drawMailRows(await placeRows(fence, mail.order), fence, open, threads)) {
+  const final = interruptMailList(fence);
+  if (!drawMailRows(await placeRows(final, mail.order), final, open, threads)) {
     return;
   }
   // Archived, moved or gone: the conversation closes, as Gmail's does.
   if (close) {
     location.hash = mailHref(mailWhere());
+  } else if (mail.listInterrupted) {
+    void refreshMail(fence);
   }
   if (readOnly) {
     showNotice('Sign in to Google again to let Diligent change this mailbox.');
