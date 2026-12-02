@@ -3868,8 +3868,15 @@ function writeMailScope() {
   if (box === null) return null;
   const fence = mailFence();
   const valid = () => cacheHolds(fence);
+  const sendHere = (replyThread) => {
+    // A save can answer after navigation changed the URL and before its
+    // hashchange handler parks the editor.
+    const { path, params } = readRoute();
+    return viewsFor(path, false).mail && (params.get('account') ?? mail.account) === box.id &&
+      (replyThread === null || path === `/mail/thread/${replyThread}`);
+  };
   return { account: box.id, address: box.address, canChange: box.can_change !== false, cache: cacheOf(fence), valid,
-    thread: () => mail.thread, visible: () => valid() && box.id === mail.account && mailShown() };
+    thread: () => mail.thread, visible: () => valid() && box.id === mail.account && mailShown(), sendHere };
 }
 
 async function writeMailParent(thread, id) {
@@ -4082,6 +4089,7 @@ async function checkMailboxes(accounts, cache, heard = mail.disconnects) {
     const kept = await cache.get('mark', account.id, 'address');
     if (kept !== null && kept.data !== account.address) {
       mail.cuts.set(account.id, (mail.cuts.get(account.id) ?? 0) + 1);
+      writer.invalidate(account.id);
       await cache.wipeAccount(account.id);
     }
     await cache.put('mark', account.id, 'address', account.address);
@@ -6121,6 +6129,7 @@ async function rerender() {
 }
 
 if (typeof document !== 'undefined') {
+  writer.initDropNotice();
   wireAgentDialog();
   for (const form of [...document.querySelectorAll('[data-view="settings"] form[data-operation]'), ...document.querySelectorAll('[data-view="start"] form[data-operation]'), document.querySelector('[data-agent-create]')]) {
     form.addEventListener('submit', (event) => {
