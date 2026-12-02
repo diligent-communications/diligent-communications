@@ -169,9 +169,10 @@ export function linkHistory(links: readonly Link[]): HistoryLine[] {
   const lines: HistoryLine[] = [];
   for (const link of links) {
     const about = link.kind === 'message' ? `A message from ${link.sender}` : 'A person';
-    // A person link an agent makes starts as proposed. One the person makes is
-    // in force at once.
-    const made = link.kind === 'message' ? 'was linked to this matter.' : link.made_by.startsWith('agent:') ? 'was proposed for this matter.' : 'was added to this matter.';
+    // A person link the person makes is in force at once. One anyone else
+    // makes, an agent, a capture device or the install itself, starts as
+    // proposed. Only the name `you` is read as the person.
+    const made = link.kind === 'message' ? 'was linked to this matter.' : link.made_by === 'you' ? 'was added to this matter.' : 'was proposed for this matter.';
     lines.push({ at: link.made_at, who: link.made_by, what: `${about} ${made}` });
     if (link.accepted_by !== null && link.accepted_at !== null) {
       lines.push({ at: link.accepted_at, who: link.accepted_by, what: `${about} was accepted on this matter.` });

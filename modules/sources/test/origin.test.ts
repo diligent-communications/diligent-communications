@@ -32,7 +32,7 @@ function message(kind: SourceMessage['kind'], account: string): SourceMessage {
     thread: 'made-up-thread',
     happened_at: '2026-11-20T09:00:00.000Z',
     noticed_at: '2026-11-20T09:05:00.000Z',
-    hints: ['INBOX'],
+    hints: kind === 'mail' ? ['INBOX'] : ['in'],
     reachable: 'yes',
     outcome: null,
     reason: null,

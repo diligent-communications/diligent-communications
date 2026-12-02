@@ -2,17 +2,20 @@ import { Buffer } from 'node:buffer';
 import { scrypt, timingSafeEqual } from 'node:crypto';
 import { PASSWORD_HASH_BYTES, PASSWORD_HASH_COST, PASSWORD_SALT_BYTES, SIGN_IN_BYTES } from './limits.ts';
 
-// A session starts with `dls_` and an agent token with `dla_`, so access can
-// tell which one a caller presents without looking either up.
+// A session starts with `dls_`, an agent token with `dla_`, a capture
+// device's token with `dld_` and a pairing code with `dlp_`, so access can
+// tell which one a caller presents without looking any of them up.
 export const SESSION_PREFIX = 'dls_';
 export const TOKEN_PREFIX = 'dla_';
+export const DEVICE_PREFIX = 'dld_';
+export const PAIRING_PREFIX = 'dlp_';
 
 function randomBytes(count: number): Uint8Array {
   return crypto.getRandomValues(new Uint8Array(count));
 }
 
 // A new sign-in: random bytes from the runtime's own generator.
-export function newSignIn(prefix: typeof SESSION_PREFIX | typeof TOKEN_PREFIX): string {
+export function newSignIn(prefix: typeof SESSION_PREFIX | typeof TOKEN_PREFIX | typeof DEVICE_PREFIX | typeof PAIRING_PREFIX): string {
   return prefix + Buffer.from(randomBytes(SIGN_IN_BYTES)).toString('base64url');
 }
 

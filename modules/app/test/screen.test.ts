@@ -115,6 +115,9 @@ test('every operation for the screen has a caller, and each form takes inputs it
   const withoutScreenEntry = new Set([
     // Draft operations are used by the editor planned for a later slice.
     'draft_get', 'draft_save', 'draft_discard', 'mail_send', 'send_status', 'send_withdraw', 'send_cancel',
+    // Capture devices have no screen yet: the Capture page under Settings
+    // comes with the Texts tab. The finish of a pairing is the device's call.
+    'capture_pair_start', 'capture_pair_finish', 'capture_list', 'capture_set', 'capture_remove',
   ]);
   for (const operation of operationList) {
     const mine = forms.filter((form) => form.operation === operation.name);
