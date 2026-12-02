@@ -1845,6 +1845,58 @@ test('a delete the pretend Gmail applies and then gives no usable answer leaves 
   assert.equal(sends(from, slow), 1);
   assert.equal(deletes(slow, from), 1);
 
+  // The other order. The mark has authorised the delete, and the delete is
+  // held before the pretend Gmail applies it. The send's refusal closes
+  // first: the draft is still there and the row is not sent. Then the held
+  // delete is applied and its answer is withheld.
+  const heldFirst = await drafted({}, slow);
+  from = slow.gmail.calls.length;
+  let releaseHeldSend = (): void => undefined;
+  const heldSendReleased = new Promise<void>((resolve) => { releaseHeldSend = resolve; });
+  let heldSendArrived = (): void => undefined;
+  const heldSendHit = new Promise<void>((resolve) => { heldSendArrived = resolve; });
+  let releaseHeldDelete = (): void => undefined;
+  const heldDeleteReleased = new Promise<void>((resolve) => { releaseHeldDelete = resolve; });
+  let heldDeleteArrived = (): void => undefined;
+  const heldDeleteHit = new Promise<void>((resolve) => { heldDeleteArrived = resolve; });
+  let heldSendSeen = false;
+  let heldDeleteSeen = false;
+  slow.gmailBehaves(async (request): Promise<GmailBehaviour> => {
+    if (!heldSendSeen && isSend(request)) {
+      heldSendSeen = true;
+      heldSendArrived();
+      await heldSendReleased;
+      return refusal(400);
+    }
+    if (!heldDeleteSeen && request.method === 'DELETE') {
+      heldDeleteSeen = true;
+      heldDeleteArrived();
+      await heldDeleteReleased;
+      return 'late';
+    }
+    return 'answer';
+  });
+  const heldSending = slow.run(you, 'mail_send', heldFirst.send);
+  await reached(heldSendHit, heldSending, 'the send');
+  const heldWithdrawing = slow.run(you, 'send_withdraw', heldFirst.where);
+  await reached(heldDeleteHit, heldWithdrawing, 'the delete');
+  assert.equal(heldFirst.box.drafts.has(heldFirst.draft), true, 'the delete is held before it is applied');
+  releaseHeldSend();
+  const heldClosed = await heldSending;
+  assert.deepEqual([heldClosed.result, heldClosed.reason], ['not_sent', 'refused']);
+  assert.equal(heldFirst.box.drafts.has(heldFirst.draft), true);
+  assert.equal((await record(heldFirst)).state, 'not_sent');
+  releaseHeldDelete();
+  const heldLost = await heldWithdrawing;
+  assert.equal(heldLost.result, 'not_reachable');
+  assert.equal(heldFirst.box.drafts.has(heldFirst.draft), false, 'the pretend Gmail applied the delete');
+  const heldRow = await record(heldFirst);
+  assert.deepEqual([heldRow.state, heldRow.deleted_at], ['not_sent', null]);
+  assert.notEqual(heldRow.withdrawing_at, null);
+  assert.equal((await slow.run(you, 'send_status', heldFirst.where)).result, 'not_sent');
+  assert.equal(sends(from, slow), 1);
+  assert.equal(deletes(slow, from), 1);
+
   // The claim is still open. The same lost answer does not make it withdrawn.
   const open = await drafted();
   from = it.gmail.calls.length;
