@@ -173,28 +173,66 @@
 
         <!-- The notice comes before every control that opens Google's page. -->
         <section class="google-notice" data-google-notice aria-labelledby="before-google">
-          <h2 id="before-google">Before you go to Google</h2>
-          <ul>
-            <li data-says="own">The Google set-up is your own. You made it in your own Google account, and its two values stay locked away in this install, with the mailbox they are for.</li>
-            <li data-says="asks">Diligent asks Google which account this is and its address, and to read and organise its mail: archive, label, mark read or unread, star, move to Trash and mark as spam. Diligent can also save unsent drafts. Google's page says this permission can also compose and send mail. Diligent sends a draft only when the owner asks it to, and never permanently deletes sent or received mail. The owner's Discard permanently deletes only the owner's unsent draft.</li>
-            <li data-says="keeps">Diligent keeps no copy of a mail. It keeps a summary, a short quote and a link back to the mail.</li>
-            <li data-says="agent">An agent you have made may be handed a mail's words when the handover level is full. At reference it is handed only the mail's IDs. The handover level is in Settings, under Sorting.</li>
-            <li data-says="disconnect">To disconnect, use Disconnect on the mailbox here. That erases Diligent's sign-in for it; the set-up stays locked away with it. To take back Google's permission as well, remove Diligent from the third-party connections in your Google account.</li>
-          </ul>
+          <h2 class="settings-group-title" id="before-google">Before you go to Google</h2>
+          <details class="settings-more">
+            <summary class="settings-row">
+              <span class="settings-label"><span class="settings-title">Google permissions</span><span class="settings-description">Diligent uses your Google set-up to organise mail and sends a draft when you ask.</span></span>
+              <span class="settings-control">More</span>
+            </summary>
+            <ul>
+              <li data-says="own">The Google set-up is your own. You made it in your own Google account, and its two values stay locked away in this install, with the mailbox they are for.</li>
+              <li data-says="asks">Diligent asks Google which account this is and its address, and to read and organise its mail: archive, label, mark read or unread, star, move to Trash and mark as spam. Diligent can also save unsent drafts. Google's page says this permission can also compose and send mail. Diligent sends a draft only when the owner asks it to, and never permanently deletes sent or received mail. The owner's Discard permanently deletes only the owner's unsent draft.</li>
+              <li data-says="keeps">Diligent keeps no copy of a mail. It keeps a summary, a short quote and a link back to the mail.</li>
+              <li data-says="agent">An agent you have made may be handed a mail's words when the handover level is full. At reference it is handed only the mail's IDs. The handover level is in Settings, under Sorting.</li>
+              <li data-says="disconnect">To disconnect, use Disconnect on the mailbox here. That erases Diligent's sign-in for it; the set-up stays locked away with it. To take back Google's permission as well, remove Diligent from the third-party connections in your Google account.</li>
+            </ul>
+          </details>
         </section>
 
-        <h2 class="subhead">Your mailboxes</h2>
+        <h2 class="settings-group-title">Your mailboxes</h2>
         <p class="state-line" data-accounts-state role="status" hidden></p>
         <ul class="account-list" data-accounts></ul>
 
         <section aria-labelledby="connect-mailbox">
-          <h2 class="subhead" id="connect-mailbox">Connect a Gmail mailbox</h2>
-          <form class="rows" data-connect data-operation="account_connect_start">
-            <p class="row"><span class="row-label"><span class="row-title">Return address</span><span class="row-help">In your Google set-up, give this as the return address</span></span><span class="row-control"><code data-return-address></code></span></p>
-            <label class="row"><span class="row-label"><span class="row-title">A name for this mailbox</span></span><span class="row-control"><input name="label" type="text" autocomplete="off" maxlength="60" required></span></label>
-            <label class="row"><span class="row-label"><span class="row-title">Client ID of your Google set-up</span></span><span class="row-control"><input name="client_id" type="text" autocomplete="off" spellcheck="false" maxlength="200" required class="wide"></span></label>
-            <label class="row"><span class="row-label"><span class="row-title">Client secret of your Google set-up</span></span><span class="row-control"><input name="client_secret" type="password" autocomplete="off" maxlength="200" required class="wide"></span></label>
-            <p class="row-foot"><button type="submit" class="button button-main">Continue to Google</button></p>
+          <h2 class="settings-group-title" id="connect-mailbox">Connect a Gmail mailbox</h2>
+          <form data-connect data-operation="account_connect_start">
+            <div class="settings-row">
+              <div class="settings-label">
+                <h3 class="settings-title">Return address</h3>
+                <p class="settings-description">Use this exact address in your Google set-up.</p>
+              </div>
+              <div class="settings-control">
+                <code data-return-address></code>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="settings-label">
+                <label class="settings-title" for="connect-label">Mailbox name</label>
+                <p class="settings-description" id="connect-label-help">Use a name that identifies this mailbox in Diligent.</p>
+              </div>
+              <div class="settings-control">
+                <input id="connect-label" aria-describedby="connect-label-help" name="label" type="text" autocomplete="off" maxlength="60" required>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="settings-label">
+                <label class="settings-title" for="connect-client_id">Client ID</label>
+                <p class="settings-description" id="connect-client_id-help">Use the client ID from this mailbox’s Google set-up.</p>
+              </div>
+              <div class="settings-control">
+                <input id="connect-client_id" aria-describedby="connect-client_id-help" name="client_id" type="text" autocomplete="off" spellcheck="false" maxlength="200" required>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="settings-label">
+                <label class="settings-title" for="connect-client_secret">Client secret</label>
+                <p class="settings-description" id="connect-client_secret-help">Use the client secret from the same Google set-up.</p>
+              </div>
+              <div class="settings-control">
+                <input id="connect-client_secret" aria-describedby="connect-client_secret-help" name="client_secret" type="password" autocomplete="off" maxlength="200" required>
+              </div>
+            </div>
+            <div class="settings-actions"><button type="submit" class="button button-main">Continue to Google</button></div>
             <output></output>
           </form>
         </section>
@@ -220,57 +258,119 @@
 
           <div class="settings-rows">
             <section aria-labelledby="set-up">
-              <h2 class="subhead" id="set-up">The password</h2>
+              <h2 class="settings-group-title" id="set-up">The password</h2>
 
-              <form class="row" data-operation="whoami">
-                <h3 class="row-label">Who am I</h3>
-                <span class="row-control"><button type="submit" class="button">Ask</button></span>
+              <form data-operation="whoami">
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <h3 class="settings-title">Who am I</h3>
+                    <p class="settings-description">See the identity used by this device.</p>
+                  </div>
+                  <div class="settings-control">
+                    <button type="submit" class="button">Ask</button>
+                  </div>
+                </div>
                 <output></output>
               </form>
 
-              <form class="row" data-operation="sign_out">
-                <h3 class="row-label">Sign out on this device</h3>
-                <span class="row-control"><button type="submit" class="button">Sign out</button></span>
+              <form data-operation="sign_out">
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <h3 class="settings-title">Sign out</h3>
+                    <p class="settings-description">End the session on this device.</p>
+                  </div>
+                  <div class="settings-control">
+                    <button type="submit" class="button">Sign out</button>
+                  </div>
+                </div>
                 <output></output>
               </form>
 
-              <form class="row" data-operation="password_set">
-                <h3 class="row-label">Change the password</h3>
-                <span class="row-control row-fields">
-                  <label class="field-pair"><span>Current password</span><input name="current" type="password" autocomplete="current-password" required></label>
-                  <label class="field-pair"><span>New password, 16 characters or more</span><input name="password" type="password" autocomplete="new-password" minlength="16" required></label>
-                  <button type="submit" class="button">Change the password</button>
-                </span>
+              <form data-operation="password_set">
+                <h3 class="settings-form-title">Change the password</h3>
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <label class="settings-title" for="change-password-current">Current password</label>
+                    <p class="settings-description" id="change-password-current-help">Enter the password you use now.</p>
+                  </div>
+                  <div class="settings-control">
+                    <input id="change-password-current" aria-describedby="change-password-current-help" name="current" type="password" autocomplete="current-password" required>
+                  </div>
+                </div>
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <label class="settings-title" for="change-password-password">New password</label>
+                    <p class="settings-description" id="change-password-password-help">Use at least 16 characters.</p>
+                  </div>
+                  <div class="settings-control">
+                    <input id="change-password-password" aria-describedby="change-password-password-help" name="password" type="password" autocomplete="new-password" minlength="16" required>
+                  </div>
+                </div>
+                <div class="settings-actions"><button type="submit" class="button">Change the password</button></div>
                 <output></output>
               </form>
 
               <details class="op">
-                <summary><span class="op-title">Set the password with the set-up code</span><code>password_set</code></summary>
-                <form class="row" data-operation="password_set">
-                  <span class="row-control row-fields">
-                    <label class="field-pair"><span>Set-up code</span><input name="code" type="password" autocomplete="off" required></label>
-                    <label class="field-pair"><span>New password, 16 characters or more</span><input name="password" type="password" autocomplete="new-password" minlength="16" required></label>
-                    <button type="submit" class="button">Set the password</button>
-                  </span>
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Set-up code</span><span class="settings-description">Set a password using the install’s one-time code.</span></span>
+                  <span class="settings-control"><code>password_set</code></span>
+                </summary>
+                <form data-operation="password_set">
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="first-password-code">Set-up code</label>
+                      <p class="settings-description" id="first-password-code-help">Enter the one-time code for this install.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="first-password-code" aria-describedby="first-password-code-help" name="code" type="password" autocomplete="off" required>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="first-password-password">New password</label>
+                      <p class="settings-description" id="first-password-password-help">Use at least 16 characters.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="first-password-password" aria-describedby="first-password-password-help" name="password" type="password" autocomplete="new-password" minlength="16" required>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Set the password</button></div>
                   <output></output>
                 </form>
               </details>
 
               <details class="op">
-                <summary><span class="op-title">Sign in</span><code>sign_in</code></summary>
-                <form class="row" data-operation="sign_in">
-                  <span class="row-control row-fields">
-                    <label class="field-pair"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label>
-                    <button type="submit" class="button">Sign in</button>
-                  </span>
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Sign in</span><span class="settings-description">Start a session with your password.</span></span>
+                  <span class="settings-control"><code>sign_in</code></span>
+                </summary>
+                <form data-operation="sign_in">
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sign-in-password">Password</label>
+                      <p class="settings-description" id="sign-in-password-help">Enter your password to sign in.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sign-in-password" aria-describedby="sign-in-password-help" name="password" type="password" autocomplete="current-password" required>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Sign in</button></div>
                   <output></output>
                 </form>
               </details>
             </section>
 
             <section aria-labelledby="mailboxes">
-              <h2 class="subhead" id="mailboxes">Mailboxes</h2>
-              <p class="row"><span class="row-label"><a href="#/accounts">Connect, sign in again or disconnect a mailbox</a></span></p>
+              <h2 class="settings-group-title" id="mailboxes">Mailboxes</h2>
+              <div class="settings-row">
+                <div class="settings-label">
+                  <h3 class="settings-title">Mailbox connections</h3>
+                  <p class="settings-description">Connect or manage the mailboxes on this install.</p>
+                </div>
+                <div class="settings-control">
+                  <a class="button" href="#/accounts">Open Mailboxes</a>
+                </div>
+              </div>
             </section>
 
             <section aria-labelledby="agents">
@@ -278,6 +378,7 @@
                 <h2 id="agents">Agents</h2>
                 <button type="button" class="button button-main" data-agent-new>New agent</button>
               </div>
+              <p class="settings-section-note"><strong>Read</strong> lets an agent read the Brief, and <strong>Prepare</strong> also lets it sort mail.</p>
               <p class="state-line" data-agents-state role="status" hidden></p>
               <div class="agents" data-agents></div>
 
@@ -331,64 +432,94 @@
               </dialog>
 
               <details class="op">
-                <summary><span class="op-title">List the agents</span><code>agent_list</code></summary>
-                <form class="row" data-operation="agent_list">
-                  <span class="row-control"><button type="submit" class="button">List</button></span>
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Agent records</span><span class="settings-description">Inspect the full records for the agents on this install.</span></span>
+                  <span class="settings-control"><code>agent_list</code></span>
+                </summary>
+                <form data-operation="agent_list">
+                  <div class="settings-actions"><button type="submit" class="button">List</button></div>
                   <output></output>
                 </form>
               </details>
 
               <details class="op">
-                <summary><span class="op-title">Change an agent</span><code>agent_set</code></summary>
-                <form class="row" data-operation="agent_set" data-request-id>
-                  <span class="row-control row-fields">
-                    <label class="field-pair"><span>Agent ID</span><input name="agent" type="text" autocomplete="off" maxlength="64" required></label>
-                    <label class="field-pair"><span>Level</span>
-                      <select name="level">
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Change by ID</span><span class="settings-description">Set an agent’s level or access by its ID.</span></span>
+                  <span class="settings-control"><code>agent_set</code></span>
+                </summary>
+                <form data-operation="agent_set" data-request-id>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="agent-set-agent">Agent ID</label>
+                      <p class="settings-description" id="agent-set-agent-help">Enter the ID shown in the agent’s row.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="agent-set-agent" aria-describedby="agent-set-agent-help" name="agent" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="agent-set-level">Level</label>
+                      <p class="settings-description" id="agent-set-level-help">Choose read access or allow the agent to prepare the Brief.</p>
+                    </div>
+                    <div class="settings-control">
+                      <select id="agent-set-level" aria-describedby="agent-set-level-help" name="level">
                         <option value="">leave as it is</option>
                         <option value="read">read</option>
                         <option value="prepare">prepare</option>
                       </select>
-                    </label>
-                    <label class="field-pair"><span>On or off</span>
-                      <select name="on" data-kind="yes_no">
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="agent-set-on">Access</label>
+                      <p class="settings-description" id="agent-set-on-help">Choose whether the agent can connect.</p>
+                    </div>
+                    <div class="settings-control">
+                      <select id="agent-set-on" aria-describedby="agent-set-on-help" name="on" data-kind="yes_no">
                         <option value="">leave as it is</option>
                         <option value="true">on</option>
                         <option value="false">off</option>
                       </select>
-                    </label>
-                    <button type="submit" class="button">Change the agent</button>
-                  </span>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Change the agent</button></div>
                   <output></output>
                 </form>
               </details>
             </section>
 
             <section aria-labelledby="sorting">
-              <h2 class="subhead" id="sorting">Sorting</h2>
-              <p class="subhead-note">An agent does these through its own connection. They are here because every operation can be called from the screen.</p>
+              <h2 class="settings-group-title" id="sorting">Sorting</h2>
+              <p class="settings-section-note">Set when mail is checked and what sorting agents can use.</p>
 
               <!-- Each setting shows what it is now, from settings_get, beside the control that changes it. -->
-              <form class="row" data-operation="settings_set" data-request-id>
-                <h3 class="row-label">What an agent is handed <span class="row-help">Now: <span data-setting-now="handover_level"></span></span></h3>
-                <span class="row-control">
-                  <label class="field-pair"><span>Handover level</span>
-                    <select name="handover_level">
+              <form data-operation="settings_set" data-request-id>
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <label class="settings-title" for="change-handover-level-handover-level">Mail handover</label>
+                    <p class="settings-description" id="change-handover-level-handover-level-help">Give sorting agents message text or IDs. <span class="settings-current">Now: <span data-setting-now="handover_level"></span></span></p>
+                  </div>
+                  <div class="settings-control">
+                    <select id="change-handover-level-handover-level" aria-describedby="change-handover-level-handover-level-help" name="handover_level">
                       <option value="">leave as it is</option>
                       <option value="full">full: the words of each message</option>
                       <option value="reference">reference: only its IDs</option>
                     </select>
-                  </label>
-                  <button type="submit" class="button">Change the setting</button>
-                </span>
+                    <button type="submit" class="button" aria-label="Save mail handover">Save</button>
+                  </div>
+                </div>
                 <output></output>
               </form>
 
-              <form class="row" data-operation="settings_set" data-request-id>
-                <h3 class="row-label">How often mail is checked <span class="row-help">Now: <span data-setting-now="mail_check_minutes"></span></span></h3>
-                <span class="row-control">
-                  <label class="field-pair"><span>Every</span>
-                    <select name="mail_check_minutes" data-kind="count">
+              <form data-operation="settings_set" data-request-id>
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <label class="settings-title" for="change-mail-check-minutes-mail-check-minutes">Check interval</label>
+                    <p class="settings-description" id="change-mail-check-minutes-mail-check-minutes-help">Set how often Diligent checks for new mail. <span class="settings-current">Now: <span data-setting-now="mail_check_minutes"></span></span></p>
+                  </div>
+                  <div class="settings-control">
+                    <select id="change-mail-check-minutes-mail-check-minutes" aria-describedby="change-mail-check-minutes-mail-check-minutes-help" name="mail_check_minutes" data-kind="count">
                       <option value="">leave as it is</option>
                       <option value="5">5 minutes</option>
                       <option value="10">10 minutes</option>
@@ -397,287 +528,695 @@
                       <option value="30">30 minutes</option>
                       <option value="60">hour</option>
                     </select>
-                  </label>
-                  <button type="submit" class="button">Change the setting</button>
-                </span>
+                    <button type="submit" class="button" aria-label="Save check interval">Save</button>
+                  </div>
+                </div>
                 <output></output>
               </form>
 
-              <form class="row" data-operation="settings_set" data-request-id>
-                <h3 class="row-label">Your lanes <span class="row-help">Now: <span data-setting-now="lanes"></span></span></h3>
-                <span class="row-control">
-                  <label class="field-pair"><span>Lanes, with a comma between them; empty picks none</span><input name="lanes" type="text" autocomplete="off" maxlength="400" placeholder="work, home" data-empty data-trim></label>
-                  <button type="submit" class="button">Change the setting</button>
-                </span>
+              <form data-operation="settings_set" data-request-id>
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <label class="settings-title" for="change-lanes-lanes">Preferred lanes</label>
+                    <p class="settings-description" id="change-lanes-lanes-help">Use commas, or leave blank to pick none. <span class="settings-current">Now: <span data-setting-now="lanes"></span></span></p>
+                  </div>
+                  <div class="settings-control">
+                    <input id="change-lanes-lanes" aria-describedby="change-lanes-lanes-help" name="lanes" type="text" autocomplete="off" maxlength="400" placeholder="work, home" data-empty data-trim>
+                    <button type="submit" class="button" aria-label="Save preferred lanes">Save</button>
+                  </div>
+                </div>
                 <output></output>
               </form>
 
-              <form class="row" data-operation="settings_set" data-request-id>
-                <h3 class="row-label">How far back a new mailbox is looked at <span class="row-help">Now: <span data-setting-now="mail_look_back_days"></span></span></h3>
-                <span class="row-control">
-                  <label class="field-pair"><span>Days back</span><input class="narrow" name="mail_look_back_days" type="number" data-kind="count" min="1" max="90" placeholder="14"></label>
-                  <button type="submit" class="button">Change the setting</button>
-                </span>
+              <form data-operation="settings_set" data-request-id>
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <label class="settings-title" for="change-mail-look-back-days-mail-look-back-days">Mail look-back</label>
+                    <p class="settings-description" id="change-mail-look-back-days-mail-look-back-days-help">Set how far back to check new mailboxes. <span class="settings-current">Now: <span data-setting-now="mail_look_back_days"></span></span></p>
+                  </div>
+                  <div class="settings-control">
+                    <input id="change-mail-look-back-days-mail-look-back-days" aria-describedby="change-mail-look-back-days-mail-look-back-days-help" class="settings-input-narrow" name="mail_look_back_days" type="number" data-kind="count" min="1" max="90" placeholder="14">
+                    <button type="submit" class="button" aria-label="Save mail look-back">Save</button>
+                  </div>
+                </div>
                 <output></output>
               </form>
 
-              <form class="row" data-operation="settings_get">
-                <h3 class="row-label">The settings</h3>
-                <span class="row-control"><button type="submit" class="button">Show</button></span>
+              <form data-operation="settings_get">
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <h3 class="settings-title">All settings</h3>
+                    <p class="settings-description">Show the settings currently saved on this install.</p>
+                  </div>
+                  <div class="settings-control">
+                    <button type="submit" class="button">Show</button>
+                  </div>
+                </div>
                 <output></output>
               </form>
 
-              <form class="row" data-operation="sort_status">
-                <h3 class="row-label">How fresh the sorting is</h3>
-                <span class="row-control"><button type="submit" class="button">Ask</button></span>
+              <form data-operation="sort_status">
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <h3 class="settings-title">Sorting status</h3>
+                    <p class="settings-description">See the last sort and how much mail is waiting.</p>
+                  </div>
+                  <div class="settings-control">
+                    <button type="submit" class="button">Ask</button>
+                  </div>
+                </div>
                 <output></output>
               </form>
 
-              <form class="row" data-operation="held_list">
-                <h3 class="row-label">The held messages</h3>
-                <span class="row-control"><button type="submit" class="button">List</button></span>
+              <form data-operation="held_list">
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <h3 class="settings-title">Held messages</h3>
+                    <p class="settings-description">See which messages an agent held for review.</p>
+                  </div>
+                  <div class="settings-control">
+                    <button type="submit" class="button">List</button>
+                  </div>
+                </div>
                 <output></output>
               </form>
 
-              <!-- The forms an agent mostly uses: each one closed row that opens into its form. -->
+              <h3 class="settings-form-title">Sort operations</h3>
+              <p class="settings-section-note">Agents call these operations through their own connection.</p>
               <details class="op">
-                <summary><span class="op-title">Start a sort run</span><code>sort_start</code></summary>
-                <form class="row" data-operation="sort_start" data-request-id>
-                  <span class="row-control"><button type="submit" class="button">Start</button></span>
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Start a sort run</span><span class="settings-description">Open a run to sort messages into the Brief.</span></span>
+                  <span class="settings-control"><code>sort_start</code></span>
+                </summary>
+                <form data-operation="sort_start" data-request-id>
+                  <div class="settings-actions"><button type="submit" class="button">Start</button></div>
                   <output></output>
                 </form>
               </details>
 
               <details class="op">
-                <summary><span class="op-title">The next messages to sort</span><code>sort_next</code></summary>
-                <form class="row" data-operation="sort_next">
-                  <span class="row-control row-fields">
-                    <label class="field-pair"><span>Run ID</span><input name="run" type="text" autocomplete="off" maxlength="64" required></label>
-                    <button type="submit" class="button">Next</button>
-                  </span>
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Next messages</span><span class="settings-description">Fetch the next batch for a sort run.</span></span>
+                  <span class="settings-control"><code>sort_next</code></span>
+                </summary>
+                <form data-operation="sort_next">
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-next-run">Run ID</label>
+                      <p class="settings-description" id="sort-next-run-help">Enter the ID returned when the sort run started.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sort-next-run" aria-describedby="sort-next-run-help" name="run" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Next</button></div>
                   <output></output>
                 </form>
               </details>
 
               <details class="op">
-                <summary><span class="op-title">Record one message's outcome</span><code>sort_record</code></summary>
-                <form class="row" data-operation="sort_record" data-request-id>
-                  <span class="row-control row-fields">
-                    <label class="field-pair"><span>Run ID</span><input name="run" type="text" autocomplete="off" maxlength="64" required></label>
-                    <label class="field-pair"><span>Message ID</span><input name="message" type="text" autocomplete="off" maxlength="64" required></label>
-                    <label class="field-pair"><span>Outcome</span>
-                      <select name="outcome" required>
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Record an outcome</span><span class="settings-description">Say how a sort run handled one message.</span></span>
+                  <span class="settings-control"><code>sort_record</code></span>
+                </summary>
+                <form data-operation="sort_record" data-request-id>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-record-run">Run ID</label>
+                      <p class="settings-description" id="sort-record-run-help">Enter the ID returned when the sort run started.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sort-record-run" aria-describedby="sort-record-run-help" name="run" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-record-message">Message ID</label>
+                      <p class="settings-description" id="sort-record-message-help">Enter the ID of the message to use.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sort-record-message" aria-describedby="sort-record-message-help" name="message" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-record-outcome">Outcome</label>
+                      <p class="settings-description" id="sort-record-outcome-help">Mark the message as linked, held, or requiring no action.</p>
+                    </div>
+                    <div class="settings-control">
+                      <select id="sort-record-outcome" aria-describedby="sort-record-outcome-help" name="outcome" required>
                         <option value="no_action">no_action</option>
                         <option value="linked">linked</option>
                         <option value="held">held</option>
                       </select>
-                    </label>
-                    <label class="field-pair"><span>Reason, with held or no_action</span><input name="reason" type="text" autocomplete="off"></label>
-                    <label class="field-pair"><span>Matter ID, with linked; empty makes a new matter</span><input name="matter" type="text" autocomplete="off" maxlength="64"></label>
-                    <label class="field-pair"><span>Title</span><input name="title" type="text" autocomplete="off"></label>
-                    <label class="field-pair"><span>Kind</span>
-                      <select name="kind">
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-record-reason">Reason</label>
+                      <p class="settings-description" id="sort-record-reason-help">Explain a held or no_action outcome.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sort-record-reason" aria-describedby="sort-record-reason-help" name="reason" type="text" autocomplete="off">
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-record-matter">Matter ID</label>
+                      <p class="settings-description" id="sort-record-matter-help">For a linked outcome, leave this empty to make a new matter.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sort-record-matter" aria-describedby="sort-record-matter-help" name="matter" type="text" autocomplete="off" maxlength="64">
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-record-title">Title</label>
+                      <p class="settings-description" id="sort-record-title-help">Name the matter.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sort-record-title" aria-describedby="sort-record-title-help" name="title" type="text" autocomplete="off">
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-record-kind">Kind</label>
+                      <p class="settings-description" id="sort-record-kind-help">Choose where the matter appears on the Brief.</p>
+                    </div>
+                    <div class="settings-control">
+                      <select id="sort-record-kind" aria-describedby="sort-record-kind-help" name="kind">
                         <option value="">leave as it is</option>
                         <option value="money">money</option>
                         <option value="do">do</option>
                         <option value="reply">reply</option>
                       </select>
-                    </label>
-                    <label class="field-pair"><span>Lane</span><input name="lane" type="text" autocomplete="off" maxlength="40"></label>
-                    <label class="field-pair"><span>Next action</span><input name="next_action" type="text" autocomplete="off"></label>
-                    <label class="field-pair"><span>Who owes it</span><input name="owed_by" type="text" autocomplete="off"></label>
-                    <label class="field-pair"><span>Summary</span><input name="summary" type="text" autocomplete="off"></label>
-                    <label class="field-pair"><span>Latest update</span><input name="latest_update" type="text" autocomplete="off"></label>
-                    <label class="field-pair"><span>Timing</span><input name="timing" type="text" autocomplete="off"></label>
-                    <label class="field-pair"><span>Main action</span>
-                      <select name="main_action">
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-record-lane">Lane</label>
+                      <p class="settings-description" id="sort-record-lane-help">Choose the lane that fits the matter.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sort-record-lane" aria-describedby="sort-record-lane-help" name="lane" type="text" autocomplete="off" maxlength="40">
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-record-next-action">Next action</label>
+                      <p class="settings-description" id="sort-record-next-action-help">Say what needs to happen next.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sort-record-next-action" aria-describedby="sort-record-next-action-help" name="next_action" type="text" autocomplete="off">
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-record-owed-by">Who owes it</label>
+                      <p class="settings-description" id="sort-record-owed-by-help">Name who is responsible for the next action.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sort-record-owed-by" aria-describedby="sort-record-owed-by-help" name="owed_by" type="text" autocomplete="off">
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-record-summary">Summary</label>
+                      <p class="settings-description" id="sort-record-summary-help">Summarise what the matter is about.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sort-record-summary" aria-describedby="sort-record-summary-help" name="summary" type="text" autocomplete="off">
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-record-latest-update">Latest update</label>
+                      <p class="settings-description" id="sort-record-latest-update-help">Describe what changed most recently.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sort-record-latest-update" aria-describedby="sort-record-latest-update-help" name="latest_update" type="text" autocomplete="off">
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-record-timing">Timing</label>
+                      <p class="settings-description" id="sort-record-timing-help">Enter any deadline or timing mentioned.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sort-record-timing" aria-describedby="sort-record-timing-help" name="timing" type="text" autocomplete="off">
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-record-main-action">Main action</label>
+                      <p class="settings-description" id="sort-record-main-action-help">Choose the action the Brief should offer first.</p>
+                    </div>
+                    <div class="settings-control">
+                      <select id="sort-record-main-action" aria-describedby="sort-record-main-action-help" name="main_action">
                         <option value="">leave as it is</option>
                         <option value="reply">reply</option>
                         <option value="schedule">schedule</option>
                         <option value="contact">contact</option>
                         <option value="none">none</option>
                       </select>
-                    </label>
-                    <label class="field-pair"><span>Quote, with linked</span><input name="quote" type="text" autocomplete="off"></label>
-                    <label class="field-pair"><span>Sender's name, with linked</span><input name="sender" type="text" autocomplete="off"></label>
-                    <label class="field-pair"><span>The message shows the matter is finished</span>
-                      <select name="close" data-kind="yes_no">
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-record-quote">Quote</label>
+                      <p class="settings-description" id="sort-record-quote-help">Use a short quote when linking the message.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sort-record-quote" aria-describedby="sort-record-quote-help" name="quote" type="text" autocomplete="off">
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-record-sender">Sender</label>
+                      <p class="settings-description" id="sort-record-sender-help">Enter the sender’s name when linking the message.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sort-record-sender" aria-describedby="sort-record-sender-help" name="sender" type="text" autocomplete="off">
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-record-close">Finish matter</label>
+                      <p class="settings-description" id="sort-record-close-help">Choose yes if the message shows the matter is finished.</p>
+                    </div>
+                    <div class="settings-control">
+                      <select id="sort-record-close" aria-describedby="sort-record-close-help" name="close" data-kind="yes_no">
                         <option value="">no</option>
                         <option value="true">yes</option>
                       </select>
-                    </label>
-                    <label class="field-pair"><span>Person ID to propose</span><input name="person" type="text" autocomplete="off" maxlength="64"></label>
-                    <label class="field-pair"><span>Or a new person's name</span><input name="person_name" type="text" autocomplete="off"></label>
-                    <button type="submit" class="button">Record</button>
-                  </span>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-record-person">Person ID</label>
+                      <p class="settings-description" id="sort-record-person-help">Enter the ID of an existing person to propose.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sort-record-person" aria-describedby="sort-record-person-help" name="person" type="text" autocomplete="off" maxlength="64">
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-record-person-name">New person</label>
+                      <p class="settings-description" id="sort-record-person-name-help">Enter a name when proposing a new person.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sort-record-person-name" aria-describedby="sort-record-person-name-help" name="person_name" type="text" autocomplete="off">
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Record</button></div>
                   <output></output>
                 </form>
               </details>
 
               <details class="op">
-                <summary><span class="op-title">Finish the sort run</span><code>sort_finish</code></summary>
-                <form class="row" data-operation="sort_finish" data-request-id>
-                  <span class="row-control row-fields">
-                    <label class="field-pair"><span>Run ID</span><input name="run" type="text" autocomplete="off" maxlength="64" required></label>
-                    <button type="submit" class="button">Finish</button>
-                  </span>
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Finish a run</span><span class="settings-description">Complete a sort run and record its result.</span></span>
+                  <span class="settings-control"><code>sort_finish</code></span>
+                </summary>
+                <form data-operation="sort_finish" data-request-id>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-finish-run">Run ID</label>
+                      <p class="settings-description" id="sort-finish-run-help">Enter the ID returned when the sort run started.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sort-finish-run" aria-describedby="sort-finish-run-help" name="run" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Finish</button></div>
                   <output></output>
                 </form>
               </details>
 
               <details class="op">
-                <summary><span class="op-title">Stop the sort run</span><code>sort_stop</code></summary>
-                <form class="row" data-operation="sort_stop" data-request-id>
-                  <span class="row-control row-fields">
-                    <label class="field-pair"><span>Run ID</span><input name="run" type="text" autocomplete="off" maxlength="64" required></label>
-                    <button type="submit" class="button">Stop</button>
-                  </span>
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Stop a run</span><span class="settings-description">Stop the current sort run.</span></span>
+                  <span class="settings-control"><code>sort_stop</code></span>
+                </summary>
+                <form data-operation="sort_stop" data-request-id>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-stop-run">Run ID</label>
+                      <p class="settings-description" id="sort-stop-run-help">Enter the ID returned when the sort run started.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sort-stop-run" aria-describedby="sort-stop-run-help" name="run" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Stop</button></div>
                   <output></output>
                 </form>
               </details>
 
               <details class="op">
-                <summary><span class="op-title">A run's receipt</span><code>sort_receipt</code></summary>
-                <form class="row" data-operation="sort_receipt">
-                  <span class="row-control row-fields">
-                    <label class="field-pair"><span>Run ID</span><input name="run" type="text" autocomplete="off" maxlength="64" required></label>
-                    <button type="submit" class="button">Show</button>
-                  </span>
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Run receipt</span><span class="settings-description">Show what a sort run recorded.</span></span>
+                  <span class="settings-control"><code>sort_receipt</code></span>
+                </summary>
+                <form data-operation="sort_receipt">
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="sort-receipt-run">Run ID</label>
+                      <p class="settings-description" id="sort-receipt-run-help">Enter the ID returned when the sort run started.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="sort-receipt-run" aria-describedby="sort-receipt-run-help" name="run" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Show</button></div>
                   <output></output>
                 </form>
               </details>
 
               <details class="op">
-                <summary><span class="op-title">Send a held message back to be sorted</span><code>held_release</code></summary>
-                <form class="row" data-operation="held_release" data-request-id>
-                  <span class="row-control row-fields">
-                    <label class="field-pair"><span>Message ID</span><input name="message" type="text" autocomplete="off" maxlength="64" required></label>
-                    <button type="submit" class="button">Send back</button>
-                  </span>
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Release a message</span><span class="settings-description">Return a held message to the sorting queue.</span></span>
+                  <span class="settings-control"><code>held_release</code></span>
+                </summary>
+                <form data-operation="held_release" data-request-id>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="held-release-message">Message ID</label>
+                      <p class="settings-description" id="held-release-message-help">Enter the ID of the message to use.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="held-release-message" aria-describedby="held-release-message-help" name="message" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Send back</button></div>
                   <output></output>
                 </form>
               </details>
 
               <details class="op">
-                <summary><span class="op-title">Where to open a message's original</span><code>source_open</code></summary>
-                <form class="row" data-operation="source_open">
-                  <span class="row-control row-fields">
-                    <label class="field-pair"><span>Message ID</span><input name="message" type="text" autocomplete="off" maxlength="64" required></label>
-                    <button type="submit" class="button">Check</button>
-                  </span>
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Original message</span><span class="settings-description">Look up where to open a message in Gmail.</span></span>
+                  <span class="settings-control"><code>source_open</code></span>
+                </summary>
+                <form data-operation="source_open">
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="source-open-message">Message ID</label>
+                      <p class="settings-description" id="source-open-message-help">Enter the ID of the message to use.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="source-open-message" aria-describedby="source-open-message-help" name="message" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Check</button></div>
                   <output></output>
                 </form>
               </details>
             </section>
 
             <section aria-labelledby="views-fields">
-              <h2 class="subhead" id="views-fields">Views and fields</h2>
-              <p class="subhead-note">The Brief's saved views and your own fields on matters. The Brief has its own controls for them; these forms are each operation as it is.</p>
+              <h2 class="settings-group-title" id="views-fields">Views and fields</h2>
+              <p class="settings-section-note">Inspect the saved views and custom fields used on the Brief.</p>
 
-              <form class="row" data-operation="view_list">
-                <h3 class="row-label">The saved views</h3>
-                <span class="row-control"><button type="submit" class="button">List the views</button></span>
+              <form data-operation="view_list">
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <h3 class="settings-title">Saved views</h3>
+                    <p class="settings-description">List the views saved for the Brief.</p>
+                  </div>
+                  <div class="settings-control">
+                    <button type="submit" class="button">List the views</button>
+                  </div>
+                </div>
                 <output></output>
               </form>
 
-              <form class="row" data-operation="field_list">
-                <h3 class="row-label">Your fields</h3>
-                <span class="row-control"><button type="submit" class="button">List the fields</button></span>
+              <form data-operation="field_list">
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <h3 class="settings-title">Custom fields</h3>
+                    <p class="settings-description">List the fields you can use on matters.</p>
+                  </div>
+                  <div class="settings-control">
+                    <button type="submit" class="button">List the fields</button>
+                  </div>
+                </div>
                 <output></output>
               </form>
 
+              <h3 class="settings-form-title">View and field operations</h3>
+              <p class="settings-section-note">You can also edit views and fields directly on the Brief.</p>
               <details class="op">
-                <summary><span class="op-title">Save a view</span><code>view_save</code></summary>
-                <form class="row" data-operation="view_save" data-request-id>
-                  <span class="row-control row-fields">
-                    <label class="field-pair"><span>View ID, to change one</span><input name="view" type="text" autocomplete="off" maxlength="64"></label>
-                    <label class="field-pair"><span>Its version, to change one</span><input name="version" type="number" data-kind="count" min="1"></label>
-                    <label class="field-pair"><span>Name</span><input name="name" type="text" autocomplete="off" maxlength="60" required></label>
-                    <label class="field-pair"><span>Layout, as JSON</span><input name="layout" type="text" autocomplete="off" spellcheck="false" maxlength="4000" required></label>
-                    <button type="submit" class="button">Save the view</button>
-                  </span>
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Save a view</span><span class="settings-description">Make a view or update an existing view.</span></span>
+                  <span class="settings-control"><code>view_save</code></span>
+                </summary>
+                <form data-operation="view_save" data-request-id>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="view-save-view">View ID</label>
+                      <p class="settings-description" id="view-save-view-help">Leave this empty to make a new view.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="view-save-view" aria-describedby="view-save-view-help" name="view" type="text" autocomplete="off" maxlength="64">
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="view-save-version">Version</label>
+                      <p class="settings-description" id="view-save-version-help">Enter the view version when updating it.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="view-save-version" aria-describedby="view-save-version-help" name="version" type="number" data-kind="count" min="1">
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="view-save-name">Name</label>
+                      <p class="settings-description" id="view-save-name-help">Give this view a short name.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="view-save-name" aria-describedby="view-save-name-help" name="name" type="text" autocomplete="off" maxlength="60" required>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="view-save-layout">Layout</label>
+                      <p class="settings-description" id="view-save-layout-help">Enter the saved layout as JSON.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="view-save-layout" aria-describedby="view-save-layout-help" name="layout" type="text" autocomplete="off" spellcheck="false" maxlength="4000" required>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Save the view</button></div>
                   <output></output>
                 </form>
               </details>
 
               <details class="op">
-                <summary><span class="op-title">Remove a view</span><code>view_remove</code></summary>
-                <form class="row" data-operation="view_remove" data-request-id>
-                  <span class="row-control row-fields">
-                    <label class="field-pair"><span>View ID</span><input name="view" type="text" autocomplete="off" maxlength="64" required></label>
-                    <label class="field-pair"><span>Its version</span><input name="version" type="number" data-kind="count" min="1" required></label>
-                    <button type="submit" class="button">Remove the view</button>
-                  </span>
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Remove a view</span><span class="settings-description">Remove a saved view from the Brief.</span></span>
+                  <span class="settings-control"><code>view_remove</code></span>
+                </summary>
+                <form data-operation="view_remove" data-request-id>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="view-remove-view">View ID</label>
+                      <p class="settings-description" id="view-remove-view-help">Enter the ID of the saved view.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="view-remove-view" aria-describedby="view-remove-view-help" name="view" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="view-remove-version">Version</label>
+                      <p class="settings-description" id="view-remove-version-help">Enter the version of the record you want to change.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="view-remove-version" aria-describedby="view-remove-version-help" name="version" type="number" data-kind="count" min="1" required>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Remove the view</button></div>
                   <output></output>
                 </form>
               </details>
 
               <details class="op">
-                <summary><span class="op-title">Add a field</span><code>field_add</code></summary>
-                <form class="row" data-operation="field_add" data-request-id>
-                  <span class="row-control row-fields">
-                    <label class="field-pair"><span>Name</span><input name="name" type="text" autocomplete="off" maxlength="40" required></label>
-                    <label class="field-pair"><span>It holds</span>
-                      <select name="type" required>
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Add a field</span><span class="settings-description">Make a custom field for matters.</span></span>
+                  <span class="settings-control"><code>field_add</code></span>
+                </summary>
+                <form data-operation="field_add" data-request-id>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="field-add-name">Name</label>
+                      <p class="settings-description" id="field-add-name-help">Enter the field’s display name.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="field-add-name" aria-describedby="field-add-name-help" name="name" type="text" autocomplete="off" maxlength="40" required>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="field-add-type">Type</label>
+                      <p class="settings-description" id="field-add-type-help">Choose what the field holds.</p>
+                    </div>
+                    <div class="settings-control">
+                      <select id="field-add-type" aria-describedby="field-add-type-help" name="type" required>
                         <option value="text">text</option>
                         <option value="number">a number</option>
                         <option value="date">a date</option>
                         <option value="choice">one choice</option>
                       </select>
-                    </label>
-                    <label class="field-pair"><span>Choices, one to a line</span><textarea name="choices" rows="3" maxlength="1000"></textarea></label>
-                    <button type="submit" class="button">Add the field</button>
-                  </span>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="field-add-choices">Choices</label>
+                      <p class="settings-description" id="field-add-choices-help">Enter one choice per line for a choice field.</p>
+                    </div>
+                    <div class="settings-control">
+                      <textarea id="field-add-choices" aria-describedby="field-add-choices-help" name="choices" rows="3" maxlength="1000"></textarea>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Add the field</button></div>
                   <output></output>
                 </form>
               </details>
 
               <details class="op">
-                <summary><span class="op-title">Change a field</span><code>field_change</code></summary>
-                <form class="row" data-operation="field_change" data-request-id>
-                  <span class="row-control row-fields">
-                    <label class="field-pair"><span>Field ID</span><input name="field" type="text" autocomplete="off" maxlength="64" required></label>
-                    <label class="field-pair"><span>Its version</span><input name="version" type="number" data-kind="count" min="1" required></label>
-                    <label class="field-pair"><span>New name</span><input name="name" type="text" autocomplete="off" maxlength="40"></label>
-                    <label class="field-pair"><span>Choices, one to a line, each in its place</span><textarea name="choices" rows="3" maxlength="1000"></textarea></label>
-                    <label class="field-pair"><span>Removed</span>
-                      <select name="archived" data-kind="yes_no">
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Change a field</span><span class="settings-description">Change a custom field’s name, choices or availability.</span></span>
+                  <span class="settings-control"><code>field_change</code></span>
+                </summary>
+                <form data-operation="field_change" data-request-id>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="field-change-field">Field ID</label>
+                      <p class="settings-description" id="field-change-field-help">Enter the ID of the custom field.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="field-change-field" aria-describedby="field-change-field-help" name="field" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="field-change-version">Version</label>
+                      <p class="settings-description" id="field-change-version-help">Enter the version of the record you want to change.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="field-change-version" aria-describedby="field-change-version-help" name="version" type="number" data-kind="count" min="1" required>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="field-change-name">Name</label>
+                      <p class="settings-description" id="field-change-name-help">Enter the field’s display name.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="field-change-name" aria-describedby="field-change-name-help" name="name" type="text" autocomplete="off" maxlength="40">
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="field-change-choices">Choices</label>
+                      <p class="settings-description" id="field-change-choices-help">Enter one choice per line, in its existing position.</p>
+                    </div>
+                    <div class="settings-control">
+                      <textarea id="field-change-choices" aria-describedby="field-change-choices-help" name="choices" rows="3" maxlength="1000"></textarea>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="field-change-archived">Removed</label>
+                      <p class="settings-description" id="field-change-archived-help">Choose whether the field is listed on matters.</p>
+                    </div>
+                    <div class="settings-control">
+                      <select id="field-change-archived" aria-describedby="field-change-archived-help" name="archived" data-kind="yes_no">
                         <option value="">leave as it is</option>
                         <option value="true">remove it</option>
                         <option value="false">bring it back</option>
                       </select>
-                    </label>
-                    <button type="submit" class="button">Change the field</button>
-                  </span>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Change the field</button></div>
                   <output></output>
                 </form>
               </details>
 
               <details class="op">
-                <summary><span class="op-title">Set a field on a matter</span><code>matter_field_set</code></summary>
-                <form class="row" data-operation="matter_field_set" data-request-id>
-                  <span class="row-control row-fields">
-                    <label class="field-pair"><span>Matter ID</span><input name="matter" type="text" autocomplete="off" maxlength="64" required></label>
-                    <label class="field-pair"><span>The matter's version</span><input name="version" type="number" data-kind="count" min="1" required></label>
-                    <label class="field-pair"><span>Field ID</span><input name="field" type="text" autocomplete="off" maxlength="64" required></label>
-                    <label class="field-pair"><span>The field's version</span><input name="field_version" type="number" data-kind="count" min="1" required></label>
-                    <label class="field-pair"><span>Value, or empty to clear it</span><input name="value" type="text" autocomplete="off" maxlength="200" data-empty></label>
-                    <button type="submit" class="button">Set the value</button>
-                  </span>
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Set a field value</span><span class="settings-description">Set or clear a custom field on one matter.</span></span>
+                  <span class="settings-control"><code>matter_field_set</code></span>
+                </summary>
+                <form data-operation="matter_field_set" data-request-id>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="matter-field-set-matter">Matter ID</label>
+                      <p class="settings-description" id="matter-field-set-matter-help">Enter the ID of the matter to edit.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="matter-field-set-matter" aria-describedby="matter-field-set-matter-help" name="matter" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="matter-field-set-version">Version</label>
+                      <p class="settings-description" id="matter-field-set-version-help">Enter the version of the record you want to change.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="matter-field-set-version" aria-describedby="matter-field-set-version-help" name="version" type="number" data-kind="count" min="1" required>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="matter-field-set-field">Field ID</label>
+                      <p class="settings-description" id="matter-field-set-field-help">Enter the ID of the custom field.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="matter-field-set-field" aria-describedby="matter-field-set-field-help" name="field" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="matter-field-set-field-version">Field version</label>
+                      <p class="settings-description" id="matter-field-set-field-version-help">Enter the version the field value was based on.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="matter-field-set-field-version" aria-describedby="matter-field-set-field-version-help" name="field_version" type="number" data-kind="count" min="1" required>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="matter-field-set-value">Value</label>
+                      <p class="settings-description" id="matter-field-set-value-help">Leave this empty to clear the value.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="matter-field-set-value" aria-describedby="matter-field-set-value-help" name="value" type="text" autocomplete="off" maxlength="200" data-empty>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Set the value</button></div>
                   <output></output>
                 </form>
               </details>
             </section>
 
             <section aria-labelledby="activity">
-              <h2 class="subhead" id="activity">Activity</h2>
+              <h2 class="settings-group-title" id="activity">Activity</h2>
 
-              <form class="row" data-operation="activity_list">
-                <h3 class="row-label">Who did what</h3>
-                <span class="row-control">
-                  <label class="field-pair"><span>How many lines</span><input class="narrow" name="limit" type="number" data-kind="count" min="1" max="200" placeholder="50"></label>
-                  <button type="submit" class="button">List</button>
-                </span>
+              <form data-operation="activity_list">
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <label class="settings-title" for="activity-list-limit">Activity limit</label>
+                    <p class="settings-description" id="activity-list-limit-help">Choose how many recent activity entries to list.</p>
+                  </div>
+                  <div class="settings-control">
+                    <input id="activity-list-limit" aria-describedby="activity-list-limit-help" class="settings-input-narrow" name="limit" type="number" data-kind="count" min="1" max="200" placeholder="50">
+                    <button type="submit" class="button">List</button>
+                  </div>
+                </div>
                 <output></output>
               </form>
             </section>
@@ -702,83 +1241,186 @@
 
           <div class="walk-main">
             <section data-step="signin" aria-labelledby="step-signin" hidden>
-              <h2 class="subhead" id="step-signin">Your password <span class="walk-count">Step 1 of 4</span></h2>
-              <p class="walk-text">The first time, set a password with this install's set-up code. On a PC the code is the <code>SETUP_CODE</code> line in <code>.dev.vars</code>; on Cloudflare it is the install's secret of that name, which only its hosting account can set. A code works once.</p>
-              <form class="row" data-operation="password_set">
-                <h3 class="row-label">First time here</h3>
-                <span class="row-control row-fields">
-                  <label class="field-pair"><span>Set-up code</span><input name="code" type="password" autocomplete="off" required></label>
-                  <label class="field-pair"><span>New password, 16 characters or more</span><input name="password" type="password" autocomplete="new-password" minlength="16" required></label>
-                  <button type="submit" class="button button-main">Set the password</button>
-                </span>
+              <h2 class="settings-group-title" id="step-signin">Your password <span class="walk-count">Step 1 of 4</span></h2>
+              <details class="settings-more">
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Set-up code</span><span class="settings-description">Use the code once to set the first password.</span></span>
+                  <span class="settings-control">More</span>
+                </summary>
+                <p>On a PC the code is the <code>SETUP_CODE</code> line in <code>.dev.vars</code>. On Cloudflare it is the install’s secret of that name, set by the hosting account.</p>
+              </details>
+              <form data-operation="password_set">
+                <h3 class="settings-form-title">First time here</h3>
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <label class="settings-title" for="walk-first-password-code">Set-up code</label>
+                    <p class="settings-description" id="walk-first-password-code-help">Enter the one-time code for this install.</p>
+                  </div>
+                  <div class="settings-control">
+                    <input id="walk-first-password-code" aria-describedby="walk-first-password-code-help" name="code" type="password" autocomplete="off" required>
+                  </div>
+                </div>
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <label class="settings-title" for="walk-first-password-password">New password</label>
+                    <p class="settings-description" id="walk-first-password-password-help">Use at least 16 characters.</p>
+                  </div>
+                  <div class="settings-control">
+                    <input id="walk-first-password-password" aria-describedby="walk-first-password-password-help" name="password" type="password" autocomplete="new-password" minlength="16" required>
+                  </div>
+                </div>
+                <div class="settings-actions"><button type="submit" class="button button-main">Set the password</button></div>
                 <output></output>
               </form>
-              <form class="row" data-operation="sign_in">
-                <h3 class="row-label">Already set up</h3>
-                <span class="row-control row-fields">
-                  <label class="field-pair"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label>
-                  <button type="submit" class="button">Sign in</button>
-                </span>
+              <form data-operation="sign_in">
+                <h3 class="settings-form-title">Already set up</h3>
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <label class="settings-title" for="walk-sign-in-password">Password</label>
+                    <p class="settings-description" id="walk-sign-in-password-help">Enter your password to sign in.</p>
+                  </div>
+                  <div class="settings-control">
+                    <input id="walk-sign-in-password" aria-describedby="walk-sign-in-password-help" name="password" type="password" autocomplete="current-password" required>
+                  </div>
+                </div>
+                <div class="settings-actions"><button type="submit" class="button">Sign in</button></div>
                 <output></output>
               </form>
             </section>
 
             <section data-step="overview" aria-labelledby="step-overview" hidden>
-              <h2 class="subhead" id="step-overview">What is set up</h2>
-              <p class="subhead-note">Each step can be done now or later, in any order. Nothing is kept of a step you skip.</p>
+              <h2 class="settings-group-title" id="step-overview">What is set up</h2>
+              <p class="settings-section-note">Do these steps now or later, in any order.</p>
               <ol class="walk-steps" data-steps></ol>
+              <details class="settings-more">
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Skipping and sorting</span><span class="settings-description">See what happens when you skip a step and when sorting runs.</span></span>
+                  <span class="settings-control">More</span>
+                </summary>
+                <p>Nothing is kept of a step you skip. Your agent sorts when you ask it to, or on its own schedule. Diligent never starts it.</p>
+              </details>
             </section>
 
             <section data-step="mailbox" aria-labelledby="step-mailbox" hidden>
-              <h2 class="subhead" id="step-mailbox">Connect a Gmail mailbox <span class="walk-count">Step 2 of 4</span></h2>
-              <p class="walk-text">Diligent reads Gmail through a Google set-up of your own, made in Google's console while signed in as the mailbox's own account. One set-up serves one mailbox.</p>
-              <ol class="walk-list">
-                <li>Open Google's <a href="https://console.cloud.google.com/auth/overview/personal" target="_blank" rel="noopener noreferrer">Personal mode page</a>. It makes a project and its sign-in set-up in one step.</li>
-                <li>Choose "Web application", and give it this return address, exactly: <code data-start-return></code></li>
-                <li>Leave "Use this client for an AI-powered agent" unticked. Diligent itself reads Gmail with this set-up; no agent ever holds it.</li>
-                <li>Agree to Google's terms and continue, then copy the client ID and the client secret. Google shows the secret only once.</li>
-                <li>Switch on the Gmail API for the project: in the console's menu, APIs &amp; Services, Library, Gmail API, Enable.</li>
-              </ol>
-              <p class="muted">A mailbox of a Google Workspace organisation may also need its administrator to allow the set-up.</p>
-              <p class="walk-actions"><a class="button button-main" href="#/accounts">Continue to Mailboxes</a> <a class="button button-quiet" href="#/start/agent">Skip for now</a></p>
+              <h2 class="settings-group-title" id="step-mailbox">Connect a Gmail mailbox <span class="walk-count">Step 2 of 4</span></h2>
+              <div class="settings-row">
+                <div class="settings-label">
+                  <h3 class="settings-title">Return address</h3>
+                  <p class="settings-description">Use this address when you create the Google client.</p>
+                </div>
+                <div class="settings-control">
+                  <code data-start-return></code>
+                </div>
+              </div>
+              <details class="settings-more">
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Google set-up</span><span class="settings-description">Make one set-up per mailbox while signed in to that Google account.</span></span>
+                  <span class="settings-control">More</span>
+                </summary>
+                <ol class="walk-list">
+                  <li>Open Google's <a href="https://console.cloud.google.com/auth/overview/personal" target="_blank" rel="noopener noreferrer">Personal mode page</a>. It makes a project and its sign-in set-up in one step.</li>
+                  <li>Choose "Web application" and give it the exact return address shown above.</li>
+                  <li>Leave "Use this client for an AI-powered agent" unticked. Diligent itself reads Gmail with this set-up; no agent ever holds it.</li>
+                  <li>Agree to Google's terms and continue, then copy the client ID and the client secret. Google shows the secret only once.</li>
+                  <li>Switch on the Gmail API for the project: in the console's menu, APIs &amp; Services, Library, Gmail API, Enable.</li>
+                </ol>
+                <p class="muted">A mailbox of a Google Workspace organisation may also need its administrator to allow the set-up.</p>
+              </details>
+              <div class="settings-row">
+                <div class="settings-label">
+                  <h3 class="settings-title">Connect mailbox</h3>
+                  <p class="settings-description">Bring the client ID and secret to Mailboxes.</p>
+                </div>
+                <div class="settings-control">
+                  <a class="button button-main" href="#/accounts">Continue to Mailboxes</a>
+                  <a class="button button-quiet" href="#/start/agent">Skip for now</a>
+                </div>
+              </div>
             </section>
 
             <section data-step="agent" aria-labelledby="step-agent" hidden>
-              <h2 class="subhead" id="step-agent">Connect an agent <span class="walk-count">Step 3 of 4</span></h2>
-              <p class="walk-text">An agent sorts your mail into the Brief, with a sign-in of its own at the level prepare. Its token is shown once, below.</p>
-              <form class="row" data-operation="agent_create" data-request-id data-rerender>
-                <span class="row-control row-fields">
-                  <label class="field-pair"><span>Name</span><input name="name" type="text" autocomplete="off" maxlength="64" value="sorter" required></label>
-                  <label class="field-pair"><span>Level</span>
-                    <select name="level" required>
+              <h2 class="settings-group-title" id="step-agent">Connect an agent <span class="walk-count">Step 3 of 4</span></h2>
+              <p class="settings-section-note">Make a separate sign-in for this agent and copy its token when it appears.</p>
+              <form data-operation="agent_create" data-request-id data-rerender>
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <label class="settings-title" for="walk-agent-create-name">Name</label>
+                    <p class="settings-description" id="walk-agent-create-name-help">Give this agent a name you will recognise.</p>
+                  </div>
+                  <div class="settings-control">
+                    <input id="walk-agent-create-name" aria-describedby="walk-agent-create-name-help" name="name" type="text" autocomplete="off" maxlength="64" value="sorter" required>
+                  </div>
+                </div>
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <label class="settings-title" for="walk-agent-create-level">Level</label>
+                    <p class="settings-description" id="walk-agent-create-level-help">Choose read access or allow the agent to prepare the Brief.</p>
+                  </div>
+                  <div class="settings-control">
+                    <select id="walk-agent-create-level" aria-describedby="walk-agent-create-level-help" name="level" required>
                       <option value="prepare" selected>prepare: it may sort</option>
                       <option value="read">read: it may only look</option>
                     </select>
-                  </label>
-                  <button type="submit" class="button button-main">Make the agent</button>
-                </span>
+                  </div>
+                </div>
+                <div class="settings-actions"><button type="submit" class="button button-main">Make the agent</button></div>
                 <output></output>
               </form>
-              <p class="walk-text">Run this once, from the folder this repository is checked out in, and paste the token when it asks. It keeps the token for Diligent's local bridge:</p>
-              <pre class="walk-commands" data-start-keep></pre>
-              <p class="walk-text">Give this to your agent's tool, as its recipe says. It starts the bridge as this agent:</p>
-              <pre class="walk-commands" data-start-serve></pre>
-              <p class="walk-text">The recipe for your agent's tool says the rest: <a href="https://github.com/diligent-communications/diligent-communications/blob/main/guides/recipes/claude-code.md" target="_blank" rel="noopener noreferrer">Claude Code</a>, <a href="https://github.com/diligent-communications/diligent-communications/blob/main/guides/recipes/codex.md" target="_blank" rel="noopener noreferrer">Codex</a> or <a href="https://github.com/diligent-communications/diligent-communications/blob/main/guides/recipes/orca.md" target="_blank" rel="noopener noreferrer">Orca</a>.</p>
-              <p class="walk-actions"><a class="button button-quiet" href="#/start/lanes">Next: lanes</a></p>
+              <div class="settings-row">
+                <div class="settings-label">
+                  <h3 class="settings-title">Keep the token</h3>
+                  <p class="settings-description">Run this once from the repository folder and paste the token when asked.</p>
+                </div>
+                <div class="settings-control">
+                  <pre class="walk-commands" data-start-keep></pre>
+                </div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-label">
+                  <h3 class="settings-title">Start the bridge</h3>
+                  <p class="settings-description">Give this command to your agent’s tool so it connects under this agent’s name.</p>
+                </div>
+                <div class="settings-control">
+                  <pre class="walk-commands" data-start-serve></pre>
+                </div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-label">
+                  <h3 class="settings-title">Tool recipes</h3>
+                  <p class="settings-description">Follow the instructions for your agent’s tool.</p>
+                </div>
+                <div class="settings-control">
+                  <a href="https://github.com/diligent-communications/diligent-communications/blob/main/guides/recipes/claude-code.md" target="_blank" rel="noopener noreferrer">Claude Code</a>
+                  <a href="https://github.com/diligent-communications/diligent-communications/blob/main/guides/recipes/codex.md" target="_blank" rel="noopener noreferrer">Codex</a>
+                  <a href="https://github.com/diligent-communications/diligent-communications/blob/main/guides/recipes/orca.md" target="_blank" rel="noopener noreferrer">Orca</a>
+                </div>
+              </div>
+              <p class="settings-actions"><a class="button button-quiet" href="#/start/lanes">Next: lanes</a></p>
             </section>
 
             <section data-step="lanes" aria-labelledby="step-lanes" hidden>
-              <h2 class="subhead" id="step-lanes">Your lanes <span class="walk-count">Step 4 of 4</span></h2>
-              <p class="walk-text">A lane is a tag on each matter, such as Work or Home, and the Brief can be filtered and grouped by it. The lanes you pick are offered first; an agent may still use another.</p>
-              <p class="state-line" data-start-lanes role="status"></p>
-              <form class="row" data-operation="settings_set" data-request-id data-rerender>
-                <span class="row-control row-fields">
-                  <label class="field-pair"><span>Lanes, with a comma between them; empty picks none</span><input name="lanes" type="text" autocomplete="off" maxlength="400" placeholder="work, home" data-empty data-trim></label>
-                  <button type="submit" class="button button-main">Pick these lanes</button>
-                </span>
+              <h2 class="settings-group-title" id="step-lanes">Your lanes <span class="walk-count">Step 4 of 4</span></h2>
+              <details class="settings-more">
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">How lanes work</span><span class="settings-description">Use lanes such as Work and Home to organise the Brief.</span></span>
+                  <span class="settings-control">More</span>
+                </summary>
+                <p>A lane is a tag you can filter or group by. The lanes you pick are offered first, and an agent may still use another.</p>
+              </details>
+              <form data-operation="settings_set" data-request-id data-rerender>
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <label class="settings-title" for="walk-change-lanes-lanes">Preferred lanes</label>
+                    <p class="settings-description" id="walk-change-lanes-lanes-help">Separate lanes with commas, or leave empty to pick none. <span class="settings-current" data-start-lanes role="status"></span></p>
+                  </div>
+                  <div class="settings-control">
+                    <input id="walk-change-lanes-lanes" aria-describedby="walk-change-lanes-lanes-help" name="lanes" type="text" autocomplete="off" maxlength="400" placeholder="work, home" data-empty data-trim>
+                    <button type="submit" class="button button-main">Pick these lanes</button>
+                  </div>
+                </div>
                 <output></output>
               </form>
-              <p class="walk-actions"><a class="button button-quiet" href="#/start">See what is set up</a> <a class="button button-quiet" href="#/">Open the Brief</a></p>
+              <p class="settings-actions"><a class="button button-quiet" href="#/start">See what is set up</a> <a class="button button-quiet" href="#/">Open the Brief</a></p>
             </section>
           </div>
         </div>

@@ -2832,14 +2832,17 @@ async function renderAccounts(params, token) {
       );
       return el(
         'li',
-        { class: 'account' },
-        el('p', { class: 'account-title', text: line.title }),
-        el('p', { class: 'account-address', text: line.address }),
-        el('p', { class: 'meta', text: `${line.state} since ${line.since}` }),
-        line.checked === null ? null : el('p', { class: 'meta', 'data-mail-checked': '', text: line.checked }),
+        { class: 'account settings-row' },
+        el(
+          'div',
+          { class: 'settings-label' },
+          el('h3', { class: 'settings-title', text: line.title }),
+          el('p', { class: 'settings-description', text: [line.address, `${line.state} since ${line.since}`].filter(Boolean).join(' · ') }),
+          line.checked === null ? null : el('p', { class: 'settings-description', 'data-mail-checked': '', text: line.checked }),
+        ),
+        el('div', { class: 'settings-control account-actions' }, ...buttons),
         line.tried === null ? null : el('p', { class: 'account-try', 'data-mail-try': '', text: line.tried }),
         line.readOnly === null ? null : el('p', { class: 'account-try', 'data-mail-read-only': '', text: line.readOnly }),
-        el('div', { class: 'account-actions' }, ...buttons),
         output,
       );
     }),
@@ -2854,10 +2857,10 @@ function setupForm(accountId, output) {
   const secret = el('input', { name: 'client_secret', type: 'password', autocomplete: 'off', maxlength: '200', required: true });
   const form = el(
     'form',
-    { class: 'setup-again' },
-    el('label', {}, 'Client ID of your Google set-up ', clientId),
-    el('label', {}, 'Client secret of your Google set-up ', secret),
-    el('button', { type: 'submit', class: 'button button-main', text: 'Continue to Google' }),
+    {},
+    settingsField(`mailbox-${accountId}-client`, 'Client ID', 'Use the client ID from this mailbox’s Google set-up.', clientId),
+    settingsField(`mailbox-${accountId}-secret`, 'Client secret', 'Use the client secret from the same Google set-up.', secret),
+    el('div', { class: 'settings-actions' }, el('button', { type: 'submit', class: 'button button-main', text: 'Continue to Google' })),
   );
   form.onsubmit = async (event) => {
     event.preventDefault();
@@ -2865,7 +2868,7 @@ function setupForm(accountId, output) {
     secret.value = '';
     await started;
   };
-  return el('details', { class: 'setup-again' }, el('summary', { text: 'Enter the Google set-up again' }), form);
+  return el('details', { class: 'setup-again' }, el('summary', { class: 'button', text: 'Enter Google set-up again' }), form);
 }
 
 // The connect form. The secret is read once and sent once. Its field is
@@ -2884,7 +2887,7 @@ async function submitConnect(form) {
 // ---------------------------------------------------------------------------
 // Settings: rows of a label and its control, each form sending itself as one
 // call. Opening Settings asks for the settings and the agents, so each
-// setting says what it is now beside its control, and each agent has a block
+// setting says what it is now beside its control, and each agent has a row
 // of its own.
 
 const HANDOVER_WORDS = { full: 'full: the words of each message', reference: 'reference: only its IDs' };
@@ -2923,10 +2926,10 @@ function drawAgents(listed) {
   const agents = listed.result === 'listed' ? listed.agents : null;
   state.textContent = agents === null ? 'The agents could not be loaded.' : agents.length === 0 ? 'No agent is made yet.' : '';
   state.hidden = state.textContent === '';
-  box.replaceChildren(...(agents ?? []).map(agentBlock));
+  box.replaceChildren(...(agents ?? []).map(agentRow));
 }
 
-function agentSetting(id, title, description, control) {
+function settingsField(id, title, description, control) {
   const help = `${id}-help`;
   control.setAttribute('id', id);
   control.setAttribute('aria-describedby', help);
@@ -2938,35 +2941,73 @@ function agentSetting(id, title, description, control) {
   );
 }
 
-function agentBlock(agent) {
+function agentRow(agent) {
   const title = `agent-${agent.id}`;
+  let saved = { level: agent.level, on: agent.on };
+  const pending = agentsBusy.get(agent.id);
   const level = el('select', { 'aria-label': `Level of ${agent.name}` }, ...['read', 'prepare'].map((value) => el('option', { value, selected: agent.level === value, text: value })));
-  const on = el('select', { 'aria-label': `Status of ${agent.name}` }, el('option', { value: 'true', selected: agent.on, text: 'on' }), el('option', { value: 'false', selected: !agent.on, text: 'off' }));
+  const access = el('button', { type: 'button', class: 'agent-switch', role: 'switch', 'aria-label': `Access for ${agent.name}` });
+  const word = el('span', { 'aria-hidden': 'true' });
+  access.append(word);
   const said = el('p', { class: 'agent-said settings-description', role: 'status' });
-  const button = el('button', { type: 'button', class: 'button', 'aria-label': `Save changes for ${agent.name}`, text: 'Save changes' });
-  button.addEventListener('click', () => void setAgent(agent, level, on));
-  agentsShown.set(agent.id, { button, said });
-  if (agentsBusy.has(agent.id)) {
-    button.disabled = true;
+  const save = el('button', { type: 'button', class: 'button', 'data-agent-save': '', 'aria-label': `Save changes for ${agent.name}`, text: 'Save' });
+  const levelWord = el('span', { text: saved.level === 'prepare' ? 'Prepare' : 'Read' });
+  let on = pending?.on ?? saved.on;
+  const update = () => {
+    access.setAttribute('aria-checked', String(on));
+    word.textContent = on ? 'On' : 'Off';
+    save.hidden = !agentsBusy.has(agent.id) && level.value === saved.level && on === saved.on;
+  };
+  level.addEventListener('change', update);
+  access.addEventListener('click', () => {
+    if (!agentsBusy.has(agent.id)) {
+      on = !on;
+      update();
+    }
+  });
+  save.addEventListener('click', () => {
+    if (!save.hidden) {
+      void setAgent(agent.id, { level: level.value, on });
+    }
+  });
+  const lock = (busy) => {
+    level.disabled = busy;
+    access.disabled = busy;
+    save.disabled = busy;
+  };
+  agentsShown.set(agent.id, {
+    start() {
+      lock(true);
+      said.textContent = WAITING_LINE;
+    },
+    finish(answer) {
+      lock(false);
+      if (answer.result === 'changed') {
+        saved = { level: answer.agent.level, on: answer.agent.on };
+        level.value = saved.level;
+        on = saved.on;
+        levelWord.textContent = saved.level === 'prepare' ? 'Prepare' : 'Read';
+      }
+      update();
+      said.textContent = [answer.result, answer.description, ADVICE[answer.result]].filter(Boolean).join(' ');
+    },
+  });
+  if (pending !== undefined) {
+    level.value = pending.level;
+    lock(true);
     said.textContent = WAITING_LINE;
   }
+  update();
   return el(
     'section',
-    { class: 'agent-block', 'aria-labelledby': title, 'data-agent': agent.id },
-    el(
-      'header',
-      { class: 'agent-block-head' },
-      el('h3', { id: title, class: 'agent-name', text: agent.name }),
-      el('p', { class: 'settings-description' }, 'Last used ', agent.last_used_at === null ? 'never' : el('time', { datetime: agent.last_used_at, text: whenName(agent.last_used_at) })),
-    ),
-    agentSetting(`${title}-level`, 'Level', 'Read the Brief or also prepare it by sorting mail.', level),
-    agentSetting(`${title}-status`, 'Status', 'Switch this agent’s access on or off.', on),
+    { class: 'settings-row agent-row', 'aria-labelledby': title, 'data-agent': agent.id },
     el(
       'div',
-      { class: 'agent-block-actions' },
-      el('p', { class: 'settings-description' }, 'ID ', el('code', { class: 'agent-id', text: agent.id }), ' · Created ', el('time', { datetime: agent.made_at, text: whenName(agent.made_at) })),
-      button,
+      { class: 'settings-label' },
+      el('h3', { id: title, class: 'agent-name', text: agent.name }),
+      el('p', { class: 'settings-description agent-meta' }, levelWord, ' · Last used ', agent.last_used_at === null ? 'never' : el('time', { datetime: agent.last_used_at, text: whenName(agent.last_used_at) }), ' · ', el('code', { class: 'agent-id', text: agent.id })),
     ),
+    el('div', { class: 'settings-control agent-controls' }, level, access, save),
     said,
   );
 }
@@ -2976,37 +3017,23 @@ function agentBlock(agent) {
 // request fails. Signing out lets go of them all.
 const agentsBusy = new Map();
 
-// Each agent's row on screen now, by its ID: its button and where its answer
-// is said. Each drawing of the agents replaces it.
+// Each row on screen now can show the request and its answer after a redraw.
 const agentsShown = new Map();
 
-async function setAgent(agent, level, on) {
-  if (agentsBusy.has(agent.id)) {
+async function setAgent(id, request) {
+  if (agentsBusy.has(id)) {
     return;
   }
-  const request = {};
-  agentsBusy.set(agent.id, request);
-  const asked = agentsShown.get(agent.id);
-  if (asked !== undefined) {
-    asked.button.disabled = true;
-    asked.said.textContent = WAITING_LINE;
-  }
-  const answer = await change('agent_set', { agent: agent.id, level: level.value, on: on.value === 'true' });
+  agentsBusy.set(id, request);
+  agentsShown.get(id)?.start();
+  const answer = await change('agent_set', { agent: id, ...request });
   // An answer after the person signed out writes nothing, and frees nothing:
   // the session after it keeps its own changes on their way.
   if (endedAnswer(answer)) {
     return;
   }
-  if (agentsBusy.get(agent.id) === request) {
-    agentsBusy.delete(agent.id);
-  }
-  // The answer is said on the row on screen now, which may have been drawn
-  // again since the change was sent.
-  const row = agentsShown.get(agent.id);
-  if (row !== undefined) {
-    row.button.disabled = false;
-    row.said.textContent = [answer.result, answer.description, ADVICE[answer.result]].filter(Boolean).join(' ');
-  }
+  agentsBusy.delete(id);
+  agentsShown.get(id)?.finish(answer);
 }
 
 // The token lives only in the open dialog. Clear it on dismissal, leaving
@@ -3291,7 +3318,7 @@ export function startSteps(accounts, agents, settings, status) {
       state:
         sorting === null
           ? 'How the sorting stands could not be loaded.'
-          : `To sort: ${sorting.reduce((sum, account) => sum + account.waiting, 0)}. Held: ${sorting.reduce((sum, account) => sum + account.held, 0)}. Your agent sorts when you ask it to, or on its own schedule; Diligent never starts it.`,
+          : `To sort: ${sorting.reduce((sum, account) => sum + account.waiting, 0)}. Held: ${sorting.reduce((sum, account) => sum + account.held, 0)}.`,
       done: sorting !== null && sorting.length > 0 && sorting.every((account) => account.waiting === 0),
       attention: false,
       href: '#/',
@@ -3346,10 +3373,9 @@ async function renderStart(path, params, token) {
       ...startSteps(accounts, agents, settings, status).map((line) =>
         el(
           'li',
-          { class: `walk-step${line.done ? ' walk-done' : ''}${line.attention ? ' walk-attention' : ''}`, 'data-walk-step': line.step },
-          el('p', { class: 'walk-step-title', text: line.title }),
-          el('p', { class: 'meta', text: line.state }),
-          el('a', { class: 'button button-quiet', href: line.href, text: line.link }),
+          { class: `settings-row${line.done ? ' walk-done' : ''}${line.attention ? ' walk-attention' : ''}`, 'data-walk-step': line.step },
+          el('div', { class: 'settings-label' }, el('h3', { class: 'settings-title', text: line.title }), el('p', { class: 'settings-description', text: line.state })),
+          el('div', { class: 'settings-control' }, el('a', { class: 'button button-quiet', href: line.href, text: line.link })),
         ),
       ),
     );

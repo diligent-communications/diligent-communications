@@ -1819,7 +1819,7 @@ test('only one form that can change the session is on its way at a time, so a si
 
 const inWalk = (page: StandInPage, step: string): boolean => !q(page, '[data-view="start"]').hidden && !q(page, `[data-step="${step}"]`).hidden;
 const walkForm = (page: StandInPage, operation: string): PageNode => q(page, `[data-view="start"] form[data-operation="${operation}"]`);
-const stepLine = (page: StandInPage, step: string): string => page.document.querySelector(`[data-walk-step="${step}"] .meta`)?.textContent ?? '';
+const stepLine = (page: StandInPage, step: string): string => page.document.querySelector(`[data-walk-step="${step}"] .settings-description`)?.textContent ?? '';
 
 test('from an empty install the walk sets the password with the set-up code, says what each step has, and finds a skipped step again', async () => {
   const empty = await startInstall();
@@ -2080,7 +2080,7 @@ test("the status bar is shown with the Brief only, on a wide screen and on a pho
   }
 });
 
-test("Settings says what each setting is now and gives each agent a block; Save changes sends agent_set for its agent once until answered, and its answer after signing out writes nothing", async () => {
+test("Settings says what each setting is now and gives each agent a row; Save sends both choices once and its answer after signing out writes nothing", async () => {
   const mail = await mailBrief();
   try {
     assert.equal((await mail.onScreen.call('settings_set', { lanes: 'work, home-jobs', request_id: madeUp('lanes') })).result, 'changed');
@@ -2114,12 +2114,21 @@ test("Settings says what each setting is now and gives each agent a block; Save 
       const row = q(page, `[data-agent="${sorter.id}"]`);
       assert.equal(row.querySelector('.agent-name')!.textContent, 'sorter');
       assert.equal(row.querySelector('.agent-id')!.textContent, sorter.id);
-      const [level, on] = row.querySelectorAll('select');
-      assert.deepEqual([level!.value, on!.value], [sorter.level, String(sorter.on)]);
+      const level = row.querySelector('select')!;
+      const access = row.querySelector('[role="switch"]')!;
+      const button = row.querySelector('[data-agent-save]')!;
+      assert.deepEqual([level.value, access.getAttribute('aria-checked')], [sorter.level, String(sorter.on)]);
+      assert.equal(button.hidden, true, 'Save is hidden until the row is edited');
+      level.value = 'read';
+      await level.fire('change');
+      assert.equal(button.hidden, false);
+      level.value = sorter.level;
+      await level.fire('change');
+      assert.equal(button.hidden, true, 'undoing the edit hides Save again');
 
       // Switched off from its row: on its way until answered, and not sent again meanwhile.
-      on!.value = 'false';
-      const button = row.querySelector('button')!;
+      await access.fire('click');
+      assert.equal(button.hidden, false);
       const said = row.querySelector('.agent-said')!;
       const held = page.hold('agent_set');
       await button.fire('click');
@@ -2133,12 +2142,13 @@ test("Settings says what each setting is now and gives each agent a block; Save 
       held.release();
       await page.until(() => said.textContent.startsWith('changed'), 'the answer on the row');
       assert.equal((button as PageNode & { disabled?: boolean }).disabled, false);
+      assert.equal(button.hidden, true, 'Save hides after the row is saved');
       const changed = ((await mail.onScreen.call('agent_list')).agents as { id: string; on: boolean; level: string }[]).find((one) => one.id === sorter.id)!;
       assert.deepEqual([changed.on, changed.level], [false, sorter.level], 'agent_set changed that agent, as its row showed');
 
       // Switched on again, and the person signs out while it is on its way:
       // its answer writes nothing, and the rows and the settings are gone.
-      on!.value = 'true';
+      await access.fire('click');
       const again = page.hold('agent_set');
       await button.fire('click');
       await again.reached;
@@ -2164,9 +2174,9 @@ test("an agent's change on its way shows on the row drawn again after leaving Se
       const first = q(page, '[data-agent]');
       const id = first.getAttribute('data-agent')!;
       const said = (): PageNode => q(page, `[data-agent="${id}"] .agent-said`);
-      const button = (): PageNode & { disabled?: boolean } => q(page, `[data-agent="${id}"] button`);
+      const button = (): PageNode & { disabled?: boolean } => q(page, `[data-agent="${id}"] [data-agent-save]`);
       const firstSaid = said();
-      first.querySelectorAll('select')[1]!.value = 'false';
+      await first.querySelector('[role="switch"]')!.fire('click');
       const held = page.hold('agent_set');
       await button().fire('click');
       await held.reached;
@@ -2197,10 +2207,12 @@ test("a late answer to an agent's change from a session that ended frees nothing
     await withPage('#/settings', { wide: true, on: mail, keepCookies: true }, async (page) => {
       await page.until(() => page.document.querySelector('[data-agent]') !== null, "the agents' rows");
       const id = q(page, '[data-agent]').getAttribute('data-agent')!;
-      const button = (): PageNode & { disabled?: boolean } => q(page, `[data-agent="${id}"] button`);
+      const button = (): PageNode & { disabled?: boolean } => q(page, `[data-agent="${id}"] [data-agent-save]`);
+      const edit = () => q(page, `[data-agent="${id}"] [role="switch"]`).fire('click');
       const said = (): PageNode => q(page, `[data-agent="${id}"] .agent-said`);
       // The first session sends a change, and signs out while it is on its way.
       const old = page.hold('agent_set');
+      await edit();
       await button().fire('click');
       await old.reached;
       const out = q(page, 'form[data-operation="sign_out"]');
@@ -2214,6 +2226,7 @@ test("a late answer to an agent's change from a session that ended frees nothing
       page.go('#/settings');
       await page.until(() => page.document.querySelector(`[data-agent="${id}"]`) !== null, "the new session's rows");
       const now = page.hold('agent_set');
+      await edit();
       await button().fire('click');
       await now.reached;
       // The first session's answer arrives now.

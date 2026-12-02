@@ -728,18 +728,20 @@ test("the page's own controls take a thumb's tap 44 px tall: buttons, the naviga
   const controls = [
     '.button',
     '.nav-link',
-    '.row-control input',
-    '.row-control select',
-    '.agents select',
-    'details.op > summary',
     '.part-link',
     '.walk-nav a',
     '.status-item',
     '.status-item a',
     '.fresh-link',
-    'details.setup-again summary',
-    'form.setup-again input',
   ];
+  const settings = ['.settings-control input', '.settings-control select', '.settings-control textarea', 'details.op > summary', '.settings-more > summary', 'details.setup-again > summary', '.agent-switch'];
+  const settingsRule = (media: string) =>
+    rules.find((rule) => rule.media === media && rule.selectors.includes(':root') && rule.declarations.has('--settings-control-size'))!.declarations.get('--settings-control-size');
+  assert.equal(settingsRule(''), FULL);
+  assert.equal(settingsRule(MOUSE), 'var(--control-small-size)');
+  for (const control of settings) {
+    assert.equal(rules.find((rule) => rule.media === '' && rule.selectors.includes(control))?.declarations.get('min-height'), 'var(--settings-control-size)');
+  }
   for (const control of controls) {
     // On every screen a rule makes it 44 px tall.
     const everywhere = rules.filter((rule) => rule.media === '' && rule.selectors.includes(control)).map((rule) => rule.declarations.get('min-height')).filter((value) => value !== undefined);

@@ -166,6 +166,7 @@ test('the notice comes before every control that opens Google\'s page, and says 
   assert.ok(notice > 0);
   assert.ok(notice < view.indexOf('data-accounts>'), 'before the list, with its Sign in again');
   assert.ok(notice < view.indexOf('data-connect'), 'before the connect form');
+  assert.match(view, /<details class="settings-more">\s*<summary[^>]*>[\s\S]*?Google permissions[\s\S]*?<\/summary>\s*<ul>[\s\S]*?data-says="disconnect"[\s\S]*?<\/ul>\s*<\/details>/);
   const says = Object.fromEntries(Array.from(view.matchAll(/<li data-says="([a-z]+)">([^<]+)<\/li>/g), ([, key, text]) => [key!, text!]));
   assert.deepEqual(Object.keys(says), ['own', 'asks', 'keeps', 'agent', 'disconnect']);
   assert.match(says.own!, /Google set-up is your own/);
@@ -1070,7 +1071,7 @@ test('the walk says what each step has from what the install answered, and a rea
       ['mailbox', 'No mailbox is connected yet.', false, '#/start/mailbox'],
       ['agent', 'No agent is made yet.', false, '#/start/agent'],
       ['lanes', 'No lanes are picked yet.', false, '#/start/lanes'],
-      ['sorting', 'To sort: 0. Held: 0. Your agent sorts when you ask it to, or on its own schedule; Diligent never starts it.', false, '#/'],
+      ['sorting', 'To sort: 0. Held: 0.', false, '#/'],
     ],
   );
   const some = script.startSteps(
@@ -1086,7 +1087,7 @@ test('the walk says what each step has from what the install answered, and a rea
       ['1 mailbox connected: Work. Needs signing in again: Home.', false],
       ['1 agent: sorter.', true],
       ['Picked: Work, Home.', true],
-      ['To sort: 3. Held: 1. Your agent sorts when you ask it to, or on its own schedule; Diligent never starts it.', false],
+      ['To sort: 3. Held: 1.', false],
     ],
   );
   assert.deepEqual(some.map((line) => line.attention), [true, false, false, false]);

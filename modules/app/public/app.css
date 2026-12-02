@@ -624,14 +624,6 @@ body:has(> .status-bar:not([hidden])) > .notice {
   margin-right: var(--base-size-6);
 }
 
-.row a {
-  text-decoration: none;
-}
-
-.row a:hover {
-  text-decoration: underline;
-}
-
 .status-dot {
   width: var(--base-size-6);
   height: var(--base-size-6);
@@ -762,178 +754,6 @@ body:has(> .status-bar:not([hidden])) > .notice {
   margin-top: var(--base-size-8);
 }
 
-/* Rows: Settings, Mailboxes and the walk are rows of a label and its
-   control, under small headings, as a developer tool's settings are. A form
-   is one row; the answer it shows is under it, the width of the row. */
-
-.subhead {
-  margin: var(--base-size-24) 0 0;
-  padding: 0 0 var(--base-size-6);
-  border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
-  font-size: var(--base-text-size-sm);
-  font-weight: var(--base-text-weight-semibold);
-}
-
-.subhead-note {
-  margin: var(--base-size-6) 0 0;
-  color: var(--fgColor-muted);
-  font-size: var(--base-text-size-xs);
-}
-
-.row {
-  display: grid;
-  grid-template-columns: minmax(10rem, 2fr) minmax(0, 3fr);
-  align-items: center;
-  gap: var(--base-size-4) var(--base-size-16);
-  margin: 0;
-  padding: var(--base-size-8) 0;
-  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
-}
-
-.row-label {
-  margin: 0;
-  font-size: var(--base-text-size-sm);
-  font-weight: var(--base-text-weight-medium);
-}
-
-.row-title {
-  display: block;
-}
-
-.row-help {
-  display: block;
-  color: var(--fgColor-muted);
-  font-size: var(--base-text-size-xs);
-  font-weight: var(--base-text-weight-normal);
-}
-
-.row-control {
-  grid-column: 2;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--base-size-6) var(--base-size-8);
-  min-width: 0;
-}
-
-/* A row with no label of its own, inside a closed row that opened. */
-.row > .row-control:first-child {
-  grid-column: 1 / -1;
-}
-
-.row-fields {
-  flex-direction: column;
-  align-items: flex-end;
-}
-
-.row > output {
-  grid-column: 1 / -1;
-  margin-top: 0;
-}
-
-.row-foot {
-  display: flex;
-  justify-content: flex-end;
-  margin: var(--base-size-8) 0 0;
-}
-
-.field-pair {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--base-size-8);
-  margin: 0;
-  color: var(--fgColor-muted);
-  font-size: var(--base-text-size-xs);
-}
-
-.row-control input,
-.row-control select,
-.row-control textarea {
-  box-sizing: border-box;
-  width: 15rem;
-  max-width: 100%;
-  min-height: var(--base-size-44);
-  padding: 0 var(--base-size-8);
-  border: var(--borderWidth-thin) solid var(--borderColor-default);
-  border-radius: var(--borderRadius-medium);
-  background: var(--bgColor-default);
-  color: var(--fgColor-default);
-  font: inherit;
-  font-size: var(--base-text-size-sm);
-}
-
-.row-control textarea {
-  padding: var(--base-size-6) var(--base-size-8);
-}
-
-.row-control input.wide {
-  width: 22rem;
-}
-
-.row-control input.narrow {
-  width: 6rem;
-}
-
-.row-control code {
-  padding: var(--base-size-2) var(--base-size-6);
-  border-radius: var(--borderRadius-medium);
-  background: var(--bgColor-muted);
-  overflow-wrap: anywhere;
-}
-
-/* A form an agent mostly uses: one closed row that opens into its form. */
-details.op {
-  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
-}
-
-details.op > summary {
-  display: flex;
-  align-items: center;
-  gap: var(--base-size-8);
-  min-height: var(--base-size-44);
-  cursor: pointer;
-  list-style: none;
-}
-
-details.op > summary::-webkit-details-marker {
-  display: none;
-}
-
-details.op > summary::before {
-  content: "";
-  width: var(--base-size-6);
-  height: var(--base-size-6);
-  margin: 0 var(--base-size-4);
-  border-right: calc(var(--borderWidth-thin) * 1.5) solid var(--fgColor-muted);
-  border-bottom: calc(var(--borderWidth-thin) * 1.5) solid var(--fgColor-muted);
-  transform: rotate(-45deg);
-  transition: transform 120ms ease-out;
-}
-
-details.op[open] > summary::before {
-  transform: rotate(45deg);
-}
-
-details.op > summary:hover .op-title {
-  color: var(--fgColor-accent);
-}
-
-.op-title {
-  font-weight: var(--base-text-weight-medium);
-}
-
-details.op > summary code {
-  margin-left: auto;
-  color: var(--fgColor-muted);
-}
-
-details.op > .row {
-  padding-left: var(--base-size-20);
-  border-bottom: 0;
-}
-
 /* Settings: its parts listed beside them on a wide screen. */
 .settings-parts {
   display: none;
@@ -975,54 +795,90 @@ details.op > .row {
   color: var(--fgColor-default);
 }
 
-/* Settings rows, shared by the agent blocks and the agent dialog. */
+/* Settings rows shared by Settings, Mailboxes and the first-run walk. */
+.settings-group-title,
+.settings-section-head {
+  margin: var(--base-size-24) 0 0;
+  padding-bottom: var(--settings-row-padding);
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
+  font-size: var(--base-text-size-sm);
+  font-weight: var(--base-text-weight-semibold);
+  scroll-margin-block-start: var(--base-size-44);
+}
+
 .settings-section-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--base-size-8);
-  margin-top: var(--base-size-24);
-  padding-bottom: var(--settings-row-padding);
-  border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
 }
 
 .settings-section-head h2,
 .settings-title {
+  display: block;
   margin: 0;
+  font-size: var(--base-text-size-sm);
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.settings-form-title {
+  margin: var(--base-size-16) 0 0;
   font-size: var(--base-text-size-sm);
   font-weight: var(--base-text-weight-semibold);
 }
 
 .settings-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
+  grid-template-columns: minmax(0, 1fr) fit-content(58%);
   align-items: center;
-  gap: var(--base-size-6) var(--settings-row-gap);
+  gap: var(--base-size-4) var(--settings-row-gap);
   padding: var(--settings-row-padding) 0;
   border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
 }
 
-.settings-label {
+.settings-label,
+.settings-control {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.settings-description {
+.settings-description,
+.settings-section-note {
+  display: block;
   margin: 0;
   color: var(--fgColor-muted);
   font-size: var(--base-text-size-xs);
 }
 
-.settings-control {
+.settings-section-note {
+  margin-block: var(--base-size-6);
+}
+
+.settings-current {
+  display: block;
+  margin-top: var(--base-size-2);
+}
+
+.settings-control,
+.settings-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
   gap: var(--base-size-8);
   min-width: 0;
 }
 
-.settings-control :is(input, select, textarea) {
+.settings-actions {
+  margin: var(--base-size-8) 0;
+}
+
+.settings-control input,
+.settings-control select,
+.settings-control textarea {
   box-sizing: border-box;
+  width: 15rem;
   max-width: 100%;
   min-height: var(--settings-control-size);
   padding: 0 var(--base-size-8);
@@ -1031,6 +887,75 @@ details.op > .row {
   background: var(--bgColor-default);
   color: var(--fgColor-default);
   font: inherit;
+}
+
+.settings-control textarea {
+  padding-block: var(--base-size-6);
+}
+
+.settings-control .settings-input-narrow {
+  width: 6rem;
+}
+
+.settings-control > code {
+  padding: var(--base-size-2) var(--base-size-6);
+  border-radius: var(--borderRadius-medium);
+  background: var(--bgColor-muted);
+  font-size: var(--base-text-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.settings-row > output,
+.account-try,
+.agent-said {
+  grid-column: 1 / -1;
+}
+
+details.op > summary,
+.settings-more > summary,
+details.setup-again > summary {
+  min-height: var(--settings-control-size);
+  box-sizing: border-box;
+  cursor: pointer;
+  list-style: none;
+}
+
+:is(details.op, .settings-more, details.setup-again) > summary::-webkit-details-marker {
+  display: none;
+}
+
+:is(details.op, .settings-more) > summary:hover .settings-title {
+  color: var(--fgColor-accent);
+}
+
+:is(details.op, .settings-more) > summary > .settings-control {
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+}
+
+:is(details.op, .settings-more) > summary > .settings-control::after {
+  content: "";
+  width: var(--base-size-6);
+  height: var(--base-size-6);
+  border-right: var(--borderWidth-thin) solid currentColor;
+  border-bottom: var(--borderWidth-thin) solid currentColor;
+  transform: rotate(-45deg);
+}
+
+:is(details.op, .settings-more)[open] > summary > .settings-control::after {
+  transform: rotate(45deg);
+}
+
+details.op > form,
+details.setup-again > form {
+  padding-left: var(--base-size-12);
+  border-left: var(--borderWidth-thin) solid var(--borderColor-muted);
+}
+
+.settings-more > :is(p, ol, ul) {
+  margin-block: var(--base-size-8);
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
 }
 
 @media (min-width: 601px) and (pointer: fine) {
@@ -1052,71 +977,93 @@ details.op > .row {
     width: 100%;
     font-size: var(--base-text-size-md);
   }
+
+  .settings-control:has(> button[type="submit"]) > :is(input, select):not(.settings-input-narrow) {
+    flex: 1;
+    min-width: 0;
+    width: auto;
+  }
+
+  :is(details.op, .settings-more) > summary > .settings-control {
+    justify-content: space-between;
+  }
 }
 
-/* Agent settings and one-time token. */
+/* Agent list and one-time token. */
 .agents:not(:empty) {
-  display: grid;
-  gap: var(--base-size-8);
-  margin: var(--base-size-12) 0;
-}
-
-.agent-block {
-  min-width: 0;
-  padding-inline: var(--base-size-12);
+  margin: var(--base-size-8) 0;
   border: var(--borderWidth-thin) solid var(--borderColor-default);
   border-radius: var(--borderRadius-medium);
 }
 
-.agent-block-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--base-size-2) var(--base-size-12);
-  margin-inline: calc(-1 * var(--base-size-12));
-  padding: var(--base-size-8) var(--base-size-12);
-  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
-  border-radius: var(--borderRadius-medium) var(--borderRadius-medium) 0 0;
-  background: var(--bgColor-muted);
+.agent-row {
+  padding-inline: var(--base-size-12);
+}
+
+.agent-row:last-child {
+  border-bottom: 0;
 }
 
 .agent-name {
   margin: 0;
   font-size: var(--base-text-size-sm);
   font-weight: var(--base-text-weight-semibold);
-  overflow-wrap: anywhere;
 }
 
 .agent-id {
-  overflow-wrap: anywhere;
+  font-size: inherit;
 }
 
-.agent-block .settings-control select {
-  min-width: calc(var(--base-size-32) * 3);
+.agent-controls select {
+  width: auto;
 }
 
-.agent-block-actions,
-.agent-dialog-actions {
-  display: flex;
-  flex-wrap: wrap;
+.agent-switch {
+  display: inline-flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: var(--base-size-6) var(--base-size-8);
-  padding-block: var(--base-size-8);
+  gap: var(--base-size-6);
+  box-sizing: border-box;
+  min-height: var(--settings-control-size);
+  padding: 0 var(--base-size-4);
+  border: 0;
+  border-radius: var(--borderRadius-medium);
+  background: transparent;
+  color: var(--fgColor-muted);
+  font: inherit;
+  cursor: pointer;
 }
 
-.agent-block-actions {
-  justify-content: space-between;
+.agent-switch::before {
+  content: "";
+  box-sizing: border-box;
+  width: calc(var(--base-size-16) * 2);
+  height: var(--base-size-16);
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-full);
+  background: radial-gradient(circle closest-side, var(--fgColor-muted) 90%, transparent) left var(--base-size-2) center / var(--base-size-12) var(--base-size-12) no-repeat var(--control-bgColor-rest);
 }
 
-.agent-said {
-  margin-bottom: var(--base-size-8);
+.agent-switch[aria-checked="true"]::before {
+  border-color: var(--borderColor-accent-emphasis);
+  background: radial-gradient(circle closest-side, var(--fgColor-onEmphasis) 90%, transparent) right var(--base-size-2) center / var(--base-size-12) var(--base-size-12) no-repeat var(--bgColor-accent-emphasis);
+}
+
+.agent-switch:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .agent-said:empty,
 [data-agent-copy-status]:empty {
   display: none;
+}
+
+.agent-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--base-size-8);
 }
 
 .agent-dialog {
@@ -1167,11 +1114,6 @@ details.op > .row {
   font-weight: var(--base-text-weight-normal);
 }
 
-.walk-text {
-  max-width: 72ch;
-  margin: var(--base-size-8) 0;
-}
-
 .walk-nav ol {
   display: flex;
   gap: var(--base-size-2);
@@ -1211,6 +1153,21 @@ details.op > .row {
   font-weight: var(--base-text-weight-normal);
 }
 
+@media (max-width: 600px) {
+  .walk-nav ol {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .walk-nav a {
+    white-space: normal;
+  }
+
+  .walk-nav-count {
+    flex: none;
+  }
+}
+
 @media (min-width: 1000px) {
   .walk-layout:has(> .walk-nav:not([hidden])) {
     display: grid;
@@ -1228,43 +1185,17 @@ details.op > .row {
 }
 
 .walk-steps,
-.walk-list {
-  margin: var(--base-size-12) 0;
-  padding-left: var(--base-size-20);
-}
-
-.walk-steps {
-  margin-top: 0;
+.account-list {
+  margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.walk-step {
-  display: grid;
-  grid-template-columns: 10rem minmax(0, 1fr) 10rem;
-  align-items: center;
-  gap: var(--base-size-4) var(--base-size-16);
-  padding: var(--base-size-8) 0;
-  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
-}
-
-.walk-step p {
-  margin: 0;
-}
-
-.walk-step > .button {
-  justify-self: end;
-}
-
-.walk-step-title {
-  font-weight: var(--base-text-weight-medium);
-}
-
-.walk-done .walk-step-title {
+.walk-done .settings-title {
   color: var(--fgColor-success);
 }
 
-.walk-attention .walk-step-title {
+.walk-attention .settings-title {
   color: var(--fgColor-attention);
 }
 
@@ -1272,283 +1203,50 @@ details.op > .row {
   margin-top: var(--base-size-6);
 }
 
-.walk-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: var(--base-size-8);
-}
-
 .walk-commands {
-  margin: var(--base-size-8) 0;
-  padding: var(--base-size-8) var(--base-size-12);
-  overflow-x: auto;
-  border: var(--borderWidth-thin) solid var(--borderColor-default);
-  border-radius: var(--borderRadius-medium);
-  background: var(--bgColor-muted);
-  white-space: pre;
-}
-
-/* Mailboxes: the notice before Google's page, and one row per mailbox. */
-
-.google-notice {
-  margin: var(--base-size-8) 0 0;
-  padding: var(--base-size-8) var(--base-size-12);
-  border: var(--borderWidth-thin) solid var(--borderColor-default);
-  border-radius: var(--borderRadius-medium);
-  background: var(--bgColor-muted);
-  font-size: var(--base-text-size-xs);
-}
-
-.google-notice h2 {
-  margin: 0 0 var(--base-size-4);
-  font-size: var(--base-text-size-xs);
-}
-
-.google-notice ul {
+  max-width: 100%;
   margin: 0;
-  padding-left: var(--base-size-16);
-  color: var(--fgColor-muted);
+  padding: var(--base-size-6) var(--base-size-8);
+  border: var(--borderWidth-thin) solid var(--borderColor-muted);
+  border-radius: var(--borderRadius-medium);
+  background: var(--bgColor-muted);
+  font-size: var(--base-text-size-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
+/* Mailbox health and the form for entering the Google set-up again. */
 .google-notice li + li {
   margin-top: var(--base-size-4);
 }
 
-@media (min-width: 1000px) {
-  .google-notice ul {
-    columns: 2;
-    column-gap: var(--base-size-32);
-  }
-
-  .google-notice li {
-    break-inside: avoid;
-  }
-}
-
-.account-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.account {
-  display: grid;
-  grid-template-columns: 16rem minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--base-size-2) var(--base-size-16);
-  padding: var(--base-size-8) 0;
-  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
-}
-
-.account p {
-  margin: 0;
-}
-
-.account-title {
-  grid-column: 1;
-  grid-row: 1;
-  font-weight: var(--base-text-weight-semibold);
-}
-
-.account-address {
-  grid-column: 1;
-  grid-row: 2;
-  color: var(--fgColor-muted);
-  font-size: var(--base-text-size-xs);
-  overflow-wrap: anywhere;
-}
-
-.account > .meta {
-  grid-column: 2;
-  grid-row: 1;
-  margin: 0;
-  font-size: var(--base-text-size-xs);
-}
-
-.account > .meta[data-mail-checked] {
-  grid-row: 2;
-}
-
-/* The last try of a mail check, when it did not finish. */
 .account-try {
-  grid-column: 1 / -1;
+  margin: 0;
   color: var(--fgColor-attention);
   font-size: var(--base-text-size-xs);
 }
 
-.account-actions {
-  grid-column: 3;
-  grid-row: 1 / span 2;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--base-size-8);
-}
-
-/* Entering the set-up again opens under the mailbox, the width of its row. */
 .account-actions:has(> details[open]) {
   grid-column: 1 / -1;
-  grid-row: auto;
-}
-
-.account > output {
-  grid-column: 1 / -1;
-}
-
-[data-return-address] {
-  overflow-wrap: anywhere;
-}
-
-/* A mailbox's Google set-up entered again, under its line. */
-details.setup-again {
-  flex-basis: auto;
+  justify-content: stretch;
 }
 
 details.setup-again[open] {
-  flex-basis: 100%;
+  width: 100%;
 }
 
-details.setup-again summary {
-  display: inline-flex;
-  align-items: center;
-  box-sizing: border-box;
-  min-height: var(--base-size-44);
-  padding: 0 var(--base-size-12);
-  border: var(--borderWidth-thin) solid var(--borderColor-default);
-  border-radius: var(--borderRadius-medium);
-  background: var(--control-bgColor-rest);
-  font-size: var(--base-text-size-sm);
-  font-weight: var(--base-text-weight-medium);
-  cursor: pointer;
+details.setup-again > summary {
+  width: fit-content;
   list-style: none;
 }
 
-details.setup-again summary::-webkit-details-marker {
-  display: none;
-}
-
-form.setup-again {
-  display: grid;
-  gap: var(--base-size-8);
-  justify-items: end;
-  margin-top: var(--base-size-8);
-  padding-left: var(--base-size-12);
-  border-left: var(--borderWidth-thin) solid var(--borderColor-default);
-}
-
-form.setup-again label {
-  display: flex;
-  align-items: center;
-  gap: var(--base-size-8);
-  color: var(--fgColor-muted);
-  font-size: var(--base-text-size-xs);
-}
-
-form.setup-again input {
-  box-sizing: border-box;
-  width: 22rem;
-  max-width: 100%;
-  min-height: var(--base-size-44);
-  padding: 0 var(--base-size-8);
-  border: var(--borderWidth-thin) solid var(--borderColor-default);
-  border-radius: var(--borderRadius-medium);
-  background: var(--bgColor-default);
-  color: var(--fgColor-default);
-  font: inherit;
-  font-size: var(--base-text-size-sm);
-}
-
 @media (min-width: 601px) and (pointer: fine) {
-  .row-control input,
-  .row-control select,
-  form.setup-again input {
-    min-height: var(--control-small-size);
-  }
-
-  .row-control textarea {
-    min-height: calc(var(--control-small-size) * 2);
-  }
-
-  details.op > summary,
   .part-link,
   .walk-nav a {
     min-height: var(--control-small-size);
   }
-
-  details.setup-again summary {
-    min-height: var(--control-small-size);
-    padding: 0 var(--base-size-8);
-    font-size: var(--base-text-size-xs);
-  }
 }
 
-/* A phone: a row's label above its control, each control the width of the
-   screen, every one of them 44 px tall. */
-@media (max-width: 600px) {
-  .row,
-  .walk-step,
-  .account {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .row-control {
-    grid-column: 1;
-    justify-content: flex-start;
-  }
-
-  .row-fields,
-  .field-pair {
-    align-items: stretch;
-    width: 100%;
-  }
-
-  .field-pair {
-    flex-direction: column;
-    gap: var(--base-size-4);
-  }
-
-  .row-control input,
-  .row-control select,
-  .row-control textarea,
-  .row-control input.wide,
-  .row-control input.narrow,
-  form.setup-again input {
-    width: 100%;
-    font-size: var(--base-text-size-md);
-  }
-
-  .account-title,
-  .account-address,
-  .account > .meta,
-  .account > .meta[data-mail-checked],
-  .account-actions {
-    grid-column: 1;
-    grid-row: auto;
-  }
-
-  .account-actions {
-    justify-content: flex-start;
-  }
-
-  form.setup-again {
-    justify-items: stretch;
-  }
-
-  form.setup-again label {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .row-fields > .button {
-    align-self: flex-start;
-  }
-
-  .walk-actions {
-    justify-content: flex-start;
-  }
-}
 
 /* What a field's edit says when the matter changed while it was open. */
 
