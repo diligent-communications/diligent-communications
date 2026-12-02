@@ -57,6 +57,21 @@ function fill(): void {
   ] as const).entries()) {
     shapes.add({ id, at: now - (3 + index) * hour, body, words: { sender, subject: `Yard note ${index} ${WORDS.subject}`, body: text }, says: "Here's the price list you asked for, with this year's rates." });
   }
+  const agentReads = gmail.mailbox(PRETEND_ACCOUNTS.agentReads);
+  agentReads.add({ id: 'source-for-agent', at: now - hour });
+  // A draft made in Gmail may have Bcc even though Diligent cannot save one with Bcc.
+  const draft = agentReads.add({ id: 'draft-version', labels: ['DRAFT'], at: now - hour });
+  agentReads.drafts.set('draft-with-bcc', { raw: '', message: draft, payload: {
+    mimeType: 'multipart/alternative',
+    headers: [
+      { name: 'To', value: 'visible@example.test' },
+      { name: 'Cc', value: 'copied@example.test' },
+      { name: 'Bcc', value: 'hidden-one@example.test, hidden-two@example.test' },
+      { name: 'Subject', value: 'A draft subject' },
+      { name: 'Message-ID', value: '<00000000-0000-4000-8000-000000000000@diligent.invalid>' },
+    ],
+    parts: [{ mimeType: 'text/plain', body: { data: btoa('A draft body'), size: 12 } }],
+  } });
 }
 
 const inner = program(gmailReader, pretendGoogle({ gmail }));

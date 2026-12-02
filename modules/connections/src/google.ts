@@ -216,7 +216,7 @@ export type MailAnswer =
   | { kind: 'drafts'; drafts: DraftIdentity[] }
   | ({ kind: 'draft_reply'; in_reply_to: string; references: string; subject: string } & DraftIdentity)
   | ({ kind: 'draft_saved' | 'draft_version' } & DraftIdentity)
-  | ({ kind: 'draft_words'; words: DraftWords } & DraftIdentity)
+  | ({ kind: 'draft_words'; words: DraftWords; has_bcc: boolean } & DraftIdentity)
   // A draft by its headers: whether its To, Cc and Bcc hold anything, never
   // what they hold, and its Message-ID when that is of the form Diligent
   // writes. The form is all that is known of it: nothing binds it to a draft.
@@ -770,7 +770,7 @@ function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): Ma
       return { kind: 'draft_headers', ...identity, has_to: anyHeader(headers, 'to'), has_cc: anyHeader(headers, 'cc'), has_bcc: anyHeader(headers, 'bcc'), message_id: ownDraftMessageId(headers) };
     }
     const { text } = readingOf(message.payload);
-    return { kind: 'draft_words', ...identity, words: {
+    return { kind: 'draft_words', ...identity, has_bcc: Array.isArray(headers) && anyHeader(headers, 'bcc'), words: {
       to: headerOf(headers, 'to'), cc: headerOf(headers, 'cc'), bcc: headerOf(headers, 'bcc'),
       subject: subjectText(headerOf(headers, 'subject')), text, own: ownDraftMessageId(headers) !== null,
     } };

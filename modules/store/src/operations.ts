@@ -10,7 +10,7 @@ export const storeOperations: readonly Operation[] = [
     name: 'activity_list',
     part: 'store',
     meaning: 'Who did what, newest first.',
-    level: 'you',
+    level: 'read',
     changes: false,
     request_id: false,
     input: {

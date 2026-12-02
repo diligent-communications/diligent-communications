@@ -243,11 +243,11 @@ test('address, header, input pairs, Bcc and size refusals ask Google nothing', a
   assert.equal((await it.run(you, 'draft_get', { account, draft: empty.draft })).text, '');
 });
 
-test('an agent, an unsigned caller and a read-only mailbox never reach Google for drafts', async () => {
+test('draft changes are refused to an agent, and neither a read-only mailbox nor an unsigned caller reaches Google for drafts', async () => {
   const { account } = await mailbox(`openid email ${GMAIL_READ}`);
   const from = it.sent();
   for (const [operation, fields] of [['draft_save', input], ['draft_get', { draft: 'r-9' }], ['draft_discard', { draft: 'r-9' }]] as const) {
-    assert.equal((await it.run(sorter, operation, { account, ...fields })).result, 'not_allowed');
+    assert.equal((await it.run(sorter, operation, { account, ...fields })).result, operation === 'draft_get' ? 'needs_wider_permission' : 'not_allowed');
     assert.equal((await it.run(nobody, operation, { account, ...fields })).result, 'not_signed_in');
     assert.equal((await it.run(you, operation, { account, ...fields })).result, 'needs_wider_permission');
   }

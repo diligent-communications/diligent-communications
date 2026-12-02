@@ -94,14 +94,14 @@ test('a Read agent may read who it is and is refused every change', async () => 
   assert.equal(listed.find((row) => row.id === agent.id)?.level, 'read');
 });
 
-test('no agent, at either level, can make an agent, list agents or read the activity record', async () => {
+test('no agent, at either level, can make or change an agent, and both can read the agents and activity', async () => {
   const { connection: reader } = await newAgent('second-reader', 'read');
   const { connection: preparer, agent } = await newAgent('preparer', 'prepare');
   const before = ((await person.call('agent_list')).agents as Agent[]).length;
   for (const connection of [reader, preparer]) {
     assert.equal((await connection.call('agent_create', { name: madeUp('made-by-agent'), level: 'read' })).result, 'not_allowed');
-    assert.equal((await connection.call('agent_list')).result, 'not_allowed');
-    assert.equal((await connection.call('activity_list')).result, 'not_allowed');
+    assert.equal((await connection.call('agent_list')).result, 'listed');
+    assert.equal((await connection.call('activity_list')).result, 'listed');
     assert.equal((await connection.call('agent_set', { agent: agent.id, on: false })).result, 'not_allowed');
   }
   assert.equal(((await person.call('agent_list')).agents as Agent[]).length, before);
@@ -115,8 +115,8 @@ test("an operation at the person's level answers not_allowed on the agent connec
   assert.equal((await connection.call('sign_out')).result, 'not_allowed');
   assert.equal((await connection.call('password_set', { code: install.setupCode, password })).result, 'not_allowed');
   assert.equal((await connection.call('agent_create', { name: 'another', level: 'read' })).result, 'not_allowed');
-  assert.equal((await connection.call('agent_list')).result, 'not_allowed');
-  assert.equal((await connection.call('activity_list')).result, 'not_allowed');
+  assert.equal((await connection.call('agent_list')).result, 'listed');
+  assert.equal((await connection.call('activity_list')).result, 'listed');
 
   // The same holds for the agent's sign-in on the operation address.
   assert.equal((await post(install, 'sign_out', {}, { authorization: `Bearer ${token}` })).answer.result, 'not_allowed');

@@ -15,6 +15,7 @@
 // No clock is read for a claim. Nothing here retries a send, and nothing but
 // `mail_send` asks for one.
 import type { Operation, Outcome, Work } from '../../../contracts/operation.ts';
+import { REFERENCE_LEVEL_DESCRIPTION, referenceRefusal } from '../../connections/src/connections.ts';
 import type { Connections, Mailbox } from '../../connections/src/connections.ts';
 import type { Listed, MailAnswer } from '../../connections/src/google.ts';
 import type { Store } from '../../store/src/store.ts';
@@ -71,6 +72,7 @@ const statusResults = {
   ...outcomes,
   no_send: 'No send of that draft is recorded.',
   listed: 'The sends of this mailbox whose outcome is not known, oldest first.',
+  reference_level: REFERENCE_LEVEL_DESCRIPTION,
   ...mailbox,
 } as const;
 
@@ -102,7 +104,7 @@ export const sendOperations: readonly Operation[] = [
     ],
   },
   {
-    name: 'send_status', part: 'effects', level: 'you', changes: false, request_id: false, bookkeeping: true,
+    name: 'send_status', part: 'effects', level: 'read', changes: false, request_id: false, bookkeeping: true,
     meaning: 'What came of a send, read from Gmail. It never sends. With no draft, the sends of the mailbox whose outcome is not known.',
     input: { account, draft: { ...draft, required: false } },
     results: statusResults,
@@ -330,7 +332,7 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
       return closeUnsent(mine, 'not_sent', reason, reply.kind === 'rate_limited' ? reply.wait_seconds : undefined);
     },
 
-    async send_status({ input }) {
+    async send_status({ caller, input }) {
       const accountId = String(input.account);
       if (!ACCOUNT_ID.test(accountId)) return invalid('account', 'must be a mailbox ID');
       if (input.draft === undefined) {
@@ -345,6 +347,8 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
       const row = await rowOf(store, accountId, draftId);
       if (row === undefined || row.state === 'held') return says('no_send', { draft: draftId });
       if (row.state === 'sent') return fromRow(row);
+      const refused = await referenceRefusal(store, caller, accountId);
+      if (refused) return refused;
       const opened = await connections.openMailbox(accountId, 'change');
       // A claim that has closed says what it said when Gmail cannot be asked.
       if (opened.kind !== 'ready') return row.state === 'open' ? says(opened.kind) : fromRow(row);

@@ -125,9 +125,9 @@ test('the levels, request IDs and named results are the ones the operations tabl
     sign_out: ['you', false, 'signed_out'],
     whoami: ['read', false, 'agent you'],
     agent_create: ['you', true, 'created name_taken'],
-    agent_list: ['you', false, 'listed'],
+    agent_list: ['read', false, 'listed'],
     agent_set: ['you', true, 'changed unknown_agent'],
-    activity_list: ['you', false, 'listed'],
+    activity_list: ['read', false, 'listed'],
     brief_list: ['read', false, 'brief'],
     matter_get: ['read', false, 'matter unknown_matter'],
     matter_search: ['read', false, 'found'],
@@ -161,7 +161,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // No request ID: each account's check lands by itself, so no answer is kept.
     mail_check: ['you', false, 'checked unknown_account'],
     // A read that may mark a message gone: no request ID and no kept answer.
-    source_open: ['you', false, 'gone not_reachable open_this unknown_message'],
+    source_open: ['read', false, 'gone not_reachable open_this reference_level unknown_message'],
     // The Mail tab's reads: no request ID, no kept answer, no line. The two
     // whose answers hold a mail's words are at Prepare, as sort_next is.
     mail_labels: ['read', false, mailRead('labels')],
@@ -172,14 +172,14 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // kept answer. No agent reaches it, so no reference_level.
     mail_change: ['you', true, mailRead('changed', 'needs_wider_permission').split(' ').filter((name) => name !== 'reference_level').join(' ')],
     draft_save: ['you', true, draftResults('draft_busy', 'draft_changed', 'refused', 'saved', 'send_closed', 'send_open', 'too_long')],
-    draft_get: ['you', false, draftResults('draft', 'too_long')],
+    draft_get: ['prepare', false, draftResults('draft', 'reference_level', 'too_long')],
     draft_discard: ['you', true, draftResults('discarded', 'draft_busy', 'send_open')],
     // The one operation that makes mail leave: the person's alone, with a
     // request ID. What came of a send is a read that may write the claim's
     // outcome: no request ID, no kept answer, no line. A withdrawal is the
     // person's too, and a change.
     mail_send: ['you', true, draftResults('draft_busy', 'draft_changed', 'draft_gone', 'has_bcc', 'no_recipient', 'not_own_draft', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn')],
-    send_status: ['you', false, draftResults('draft_gone', 'listed', 'no_send', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
+    send_status: ['read', false, draftResults('draft_gone', 'listed', 'no_send', 'not_sent', 'outcome_unknown', 'reference_level', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
     send_withdraw: ['you', true, draftResults('draft_gone', 'no_send', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
     // Neither takes a request ID: start's answer carries the one-time value,
     // and finish is Google's return.

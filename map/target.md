@@ -176,7 +176,7 @@ Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **
 | access | `password_set` | Set the password. See the access rules | — | `set`, `wrong_code`, `not_allowed`, `wrong_password`, `locked_out` |
 | access | `whoami` | Who the caller is and its level | Read | `you`, `agent` |
 | access | `agent_create` | Make an agent sign-in. See the access rules | You | `created`, `name_taken` |
-| access | `agent_list` | Agents, levels, on or off, last used | You | `listed` |
+| access | `agent_list` | Agents, levels, on or off, last used | Read | `listed` |
 | access | `agent_set` | Change an agent's level, or switch it off or on | You | `changed`, `unknown_agent` |
 | access | `device_list`, `device_remove` | The person's signed-in devices | You | `listed`, `removed`, `last_device` |
 | connections | `account_connect_start` | Begin connecting a mailbox. Returns an address to open in a browser | You | `open_this`, `no_google_setup`, `no_key` |
@@ -184,7 +184,7 @@ Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **
 | connections | `account_list` | Connected accounts and their state, and whether each may be organised | Read | `listed` |
 | connections | `account_disconnect` | Erase the sign-in. The account row stays | You | `disconnected`, `unknown_account` |
 | sources | `mail_check` | Look for new mail in one account or all. `checked` has one entry for each account it looked at, each with its own result: `checked`, `needs_sign_in`, `setup_refused`, `unreadable`, `not_reachable`, `refused_address`, `rate_limited`, `domain_policy`, `already_checking`, `later` or `disconnected` | You | `checked`, `unknown_account` |
-| sources | `source_open` | Where to open the original, checked live. A message found gone is marked so | You | `open_this`, `gone`, `not_reachable`, `unknown_message` |
+| sources | `source_open` | Where to open the original, checked live. A message found gone is marked so | Read | `open_this`, `gone`, `not_reachable`, `unknown_message`, `reference_level` |
 | sources | `mail_labels`, `mail_changes` | The Mail tab's folders and labels with their counts, and what changed since a change number. Live from Gmail, nothing kept. An agent at `reference` is answered `reference_level`, and nothing is asked of Google | Read | `labels`, `start`, `changes`, `too_old`, `page_refused`, and what a mailbox that cannot be read answers |
 | sources | `mail_list`, `thread_get` | A page of a place, a label or a search, reading again only what moved; one conversation, the messages asked for read whole, HTML for the person only. Live from Gmail, nothing kept. At `reference` as above | Prepare | `listed`, `thread`, `gone`, `page_refused`, and what a mailbox that cannot be read answers |
 | sources | `mail_change` | Organise up to 50 whole conversations of one mailbox in Gmail: out of the Inbox or back, read or unread, starred or not, one of the person's labels on or off, to Trash or back, spam or not. No permanent deletion. The kept answer names the conversations by ID and what came of each. A mailbox signed in only to read is answered `needs_wider_permission`, and nothing is asked of Google | You | `changed`, `needs_wider_permission`, and what a mailbox that cannot be read answers |
@@ -212,13 +212,15 @@ Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **
 | links | `matter_merge`, `matter_split` | Join two matters, or part one | You | `merged`, `split` |
 | people | `person_list`, `person_get`, `person_edit` | The people and one person's page. Piece 1 has `person_get` only, with a person's name and whether the record is confirmed | Read, and You for the edit | `listed`, `person`, `unknown_person`, `changed` |
 | plans | `project_*`, `goal_*`, `step_*` | Make, list, edit and close projects, goals and steps. Prepare may suggest steps | Read or You | `listed`, `changed`, `suggested` |
-| effects | `draft_save`, `draft_get`, `draft_discard` | Create, replace on a version, read or permanently discard one unsent Gmail draft. No draft words are kept in Diligent | You | `saved`, `draft`, `discarded`, `draft_changed`, `gone`, `refused`, `too_long`, `draft_busy`, `send_open`, `send_closed`, `needs_wider_permission` and mailbox failures |
-| effects | `mail_send`, `send_status`, `send_withdraw` | Send one draft Gmail holds, as it is, while it is still the version given: a draft is sent at most once, ever. Read what came of a send from Gmail, which never sends. Withdraw a draft whose send has no known outcome, which deletes that unsent draft for good | You | `sent`, `not_sent`, `withdrawn`, `outcome_unknown`, `draft_gone`, `draft_busy`, `draft_changed`, `gone`, `no_recipient`, `has_bcc`, `not_own_draft`, `no_send`, `listed`, `needs_wider_permission` and mailbox failures |
+| effects | `draft_save`, `draft_discard` | Create, replace on a version or permanently discard one unsent Gmail draft. No draft words are kept in Diligent | You | `saved`, `discarded`, `draft_changed`, `gone`, `refused`, `too_long`, `draft_busy`, `send_open`, `send_closed`, `needs_wider_permission` and mailbox failures |
+| effects | `draft_get` | Read an unsent draft from Gmail. See the [effects contract](../modules/effects/CONTEXT.md#mail-slice-3-unsent-drafts-complete) for what the caller is given | Prepare | `draft`, `gone`, `too_long`, `needs_wider_permission`, `reference_level` and mailbox failures |
+| effects | `mail_send`, `send_withdraw` | Send one draft Gmail holds, as it is, while it is still the version given: a draft is sent at most once, ever. Withdraw a draft whose send has no known outcome, which deletes that unsent draft for good | You | `sent`, `not_sent`, `withdrawn`, `outcome_unknown`, `draft_gone`, `draft_busy`, `draft_changed`, `gone`, `no_recipient`, `has_bcc`, `not_own_draft`, `no_send`, `needs_wider_permission` and mailbox failures |
+| effects | `send_status` | Read what came of a send, which may ask Gmail and never sends | Read | `sent`, `not_sent`, `withdrawn`, `outcome_unknown`, `draft_gone`, `no_send`, `listed`, `needs_wider_permission`, `reference_level` and mailbox failures |
 | effects | `action_prepare` | Prepare a reply, an event or a contact change. Nothing is sent | Prepare | `prepared` |
 | effects | `action_list`, `action_get` | What is waiting for a tap, with the exact change | Read | `listed`, `action` |
 | effects | `action_edit`, `action_discard` | Change or drop a prepared action | You | `changed`, `discarded` |
 | effects | `action_accept` | The person's tap. It is carried out once | You | `done`, `failed`, `outcome_unknown`, `needs_sign_in` |
-| store | `activity_list` | Who did what | You | `listed` |
+| store | `activity_list` | Who did what | Read | `listed` |
 | store | `settings_get`, `settings_set` | `handover_level`, `mail_look_back_days`, `mail_check_minutes`, the suggested `lanes` and the owner's install-wide plain-text `mail_signature`. How long each kind is kept comes later | Read, and You for the change | `settings`, `changed`, `already_so` |
 | store | `export_make`, `export_restore` | A backup file of the Brief data, and putting one back into an empty install. `not_empty` writes nothing | You | `made`, `restored`, `not_empty` |
 | store | `cleanup_run` | Remove rows whose kept period has ended | — | `cleaned` |
@@ -306,6 +308,6 @@ As designed, Diligent reads Gmail through that REST interface. `sort_next` can h
 
 Both levels are part of the seam.
 
-In `reference`, no request to Google is ever made because an agent asked. The Brief, the outcomes, the receipts and the screen are the same either way. The cost of `reference` is set-up: each agent also needs Google's connection for each mailbox, and Google's free tier allows 5,000 such requests a day per project.
+In `reference`, no request to Google is ever made because an agent asked. An operation that would open a Google mailbox answers an agent `reference_level` before opening it, including before a sign-in renewal. The person can open the mailbox at either handover level. The Brief, the outcomes, the receipts and the screen are the same either way. The cost of `reference` is set-up: each agent also needs Google's connection for each mailbox, and Google's free tier allows 5,000 such requests a day per project.
 
 Whether this program counts as a tool driven by an agent under that addendum is a legal reading that is still open, before other people use it with their mail. That reading is [issue 18](https://github.com/diligent-communications/diligent-communications/issues/18).

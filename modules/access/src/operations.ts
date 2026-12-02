@@ -96,7 +96,7 @@ export const accessOperations: readonly Operation[] = [
     name: 'agent_list',
     part: 'access',
     meaning: 'Agents, their levels, whether each is on, and when each was last used.',
-    level: 'you',
+    level: 'read',
     changes: false,
     request_id: false,
     input: {},
