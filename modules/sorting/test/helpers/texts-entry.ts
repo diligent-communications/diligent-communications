@@ -1,7 +1,7 @@
 // The normal program with a pretend Gmail and a local D1 probe. Only this
 // test entry can measure or hold a landing, or give SQLite a fixed clock.
-import { WORD_LIMITS } from '../../../connections/src/mail-words.ts';
 import { pretendGmail } from '../../../connections/test/helpers/pretend-gmail.ts';
+import type { PretendMailbox } from '../../../connections/test/helpers/pretend-gmail.ts';
 import { PRETEND_ACCOUNTS, pretendGoogle } from '../../../connections/test/helpers/pretend-google.ts';
 import { program } from '../../../host/src/worker.ts';
 import { gmailReader } from '../../../sources/src/reader.ts';
@@ -15,14 +15,10 @@ export default {
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
     if (path === '/__test/mail' && request.method === 'POST') {
-      const count = Number(await request.text());
+      const fields = await request.json<Omit<Parameters<PretendMailbox['add']>[0], 'at'>>();
       const box = gmail.mailbox(PRETEND_ACCOUNTS.work);
-      for (let i = 0; i < count; i += 1) {
-        box.add({ id: `mail-${i}`, at: Date.now() - 3_600_000 + i, words: {
-          sender: '界'.repeat(WORD_LIMITS.sender), subject: '界'.repeat(WORD_LIMITS.subject), body: '界'.repeat(WORD_LIMITS.body),
-        } });
-      }
-      return Response.json({ count });
+      const { id } = box.add({ ...fields, at: Date.now() - 3_600_000 });
+      return Response.json({ id });
     }
     if (path.startsWith('/__test/hold/')) {
       const id = path.slice('/__test/hold/'.length);
