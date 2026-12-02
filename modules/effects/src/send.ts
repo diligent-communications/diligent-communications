@@ -64,7 +64,7 @@ const sendResults = {
   gone: 'Gmail no longer has the draft, and no send of it is recorded. Gmail was not asked to send.',
   no_recipient: 'The draft has no address in To or Cc. Gmail was not asked to send.',
   has_bcc: 'The draft names a Bcc address, and Bcc is off. Gmail was not asked to send.',
-  not_own_draft: 'Diligent sends only a draft that carries the kind of Message-ID it writes on its own drafts. This draft does not. Gmail was not asked to send.',
+  not_own_draft: 'This draft does not carry a Gmail-form Message-ID. Gmail was not asked to send.',
   ...mailbox,
 } as const;
 
@@ -174,7 +174,7 @@ function gmailFailure(reply: MailAnswer): Outcome {
 // to come, and more than one match, prove nothing.
 type Found = { failed: MailAnswer } | { proof: 'one'; mail: Listed } | { proof: 'none' } | { proof: 'nothing' };
 
-export function sendWork(store: Store, connections: Connections): Readonly<Record<string, Work>> {
+export function sendWork(store: Store, connections: Connections, seeSentMessageId?: (agrees: boolean) => void): Readonly<Record<string, Work>> {
   // What the row says now, for a request whose own write of it did not land
   // because another wrote first.
   async function asItStands(accountId: string, draftId: string): Promise<Outcome> {
@@ -246,9 +246,8 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
     }
     const current = await box.ask({ call: 'draft_get', id: row.draft, format: 'minimal' });
     if (current.kind === 'draft_version') {
-      // Gmail deletes a draft when it sends it, so it has not sent this one
-      // yet. A request may still be on its way, however long ago it was
-      // asked, so nothing closes.
+      // Gmail's draft guide says sending deletes the draft. A request may
+      // still be on its way, however long ago it was asked, so nothing closes.
       return { answer: { draft: row.draft, in_drafts: true, result: 'outcome_unknown', description: STILL_IN_DRAFTS }, on: onAccount(row.account) };
     }
     return current.kind === 'gone' ? afterGone(box, row, false) : { failed: current };
@@ -325,7 +324,18 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
       // 6. What came of it, at once, in a landing of its own.
       if (reply.kind === 'draft_sent') {
         // Gmail's own word that it took the mail stands over anything written meanwhile.
-        return closeSent(mine, { id: reply.id, thread: reply.thread });
+        const closed = await closeSent(mine, { id: reply.id, thread: reply.thread });
+        if (seeSentMessageId !== undefined) {
+          // Trial observation only. The claim is already closed, even if
+          // this read fails or the two headers differ.
+          try {
+            const header = await box.ask({ call: 'sent_header', id: reply.id, expected: head.message_id });
+            if (header.kind === 'sent_header') seeSentMessageId(header.agrees);
+          } catch {
+            // A failed observation cannot change the send's answer.
+          }
+        }
+        return closed;
       }
       if (reply.kind === 'gone') {
         // The draft was not there. That proves only that it is gone.
@@ -338,12 +348,13 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
         // does not list, an answer that does not read: the claim stays open.
         return says('outcome_unknown', { draft: draftId }, on);
       }
-      // Gmail's documented refusal. Sent is searched once before the claim
-      // closes: a match is a mail that went, and a search that fails, is not
-      // whole or finds more than one leaves the claim open.
+      // Gmail's documented refusal. A match in Sent still wins. A whole
+      // empty search needs Gmail to still hold the version this run claimed.
       const sent = await inSent(box, mine);
       if ('failed' in sent || sent.proof === 'nothing') return says('outcome_unknown', { draft: draftId }, on);
       if (sent.proof === 'one') return closeSent(mine, sent.mail);
+      const current = await box.ask({ call: 'draft_get', id: draftId, format: 'minimal' });
+      if (current.kind !== 'draft_version' || current.version !== version) return says('outcome_unknown', { draft: draftId }, on);
       return closeUnsent(mine, 'not_sent', reason, reply.kind === 'rate_limited' ? reply.wait_seconds : undefined);
     },
 
