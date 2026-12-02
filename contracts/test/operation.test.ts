@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ANY_OPERATION_RESULTS, checkInput, isAnswer, isOperation } from '../operation.ts';
+import { ANY_OPERATION_RESULTS, DOOR_OFF, checkInput, isAnswer, isOperation } from '../operation.ts';
 import type { Operation } from '../operation.ts';
+import { OPEN_DOORS } from '../who.ts';
 
 const sample: Operation = {
   name: 'sample_make',
@@ -48,19 +49,47 @@ test('an operation description is complete, and only a change takes a request ID
 test('open to a device is a mark an operation carries, said as true or not at all, and only at the level you', () => {
   // An operation says nothing of devices unless it carries the mark.
   assert.equal(sample.device, undefined);
-  assert.equal(isOperation({ ...sample, device: true }), true);
-  assert.equal(isOperation({ ...sample, device: false }), false);
-  assert.equal(isOperation({ ...sample, device: 'phone' }), false);
+  const marked = { ...sample, device: true, door: 'none' };
+  assert.equal(isOperation(marked), true);
+  assert.equal(isOperation({ ...marked, device: false }), false);
+  assert.equal(isOperation({ ...marked, device: 'phone' }), false);
   // A read may carry it too, bookkeeping or not.
-  const read = { ...sample, changes: false, request_id: false };
-  assert.equal(isOperation({ ...read, device: true }), true);
-  assert.equal(isOperation({ ...read, device: true, bookkeeping: true }), true);
+  const read = { ...marked, changes: false, request_id: false };
+  assert.equal(isOperation(read), true);
+  assert.equal(isOperation({ ...read, bookkeeping: true }), true);
   // It is never said of an operation an agent's level reaches, nor of one
   // that needs no session.
   for (const level of ['read', 'prepare', 'none']) {
     assert.equal(isOperation({ ...sample, level }), true, level);
-    assert.equal(isOperation({ ...sample, level, device: true }), false, level);
+    assert.equal(isOperation({ ...marked, level }), false, level);
   }
+});
+
+test('an operation marked for a device says which door it comes through, or that it comes through none, and one that leaves it out is not an operation', () => {
+  // The mark alone is not enough: the door is said with it.
+  assert.equal(isOperation({ ...sample, device: true }), false);
+  // Through no door, as a check-in is: said in so many words.
+  assert.equal(isOperation({ ...sample, device: true, door: 'none' }), true);
+  // Through one of the three doors a person can switch, with the operation's
+  // own words for that door being off.
+  const through = (door: unknown) => ({ ...sample, device: true, door, results: { ...sample.results, [DOOR_OFF]: 'The door this comes through is off.' } });
+  assert.equal(DOOR_OFF, 'door_off');
+  for (const door of OPEN_DOORS) {
+    assert.equal(isOperation(through(door)), true, door);
+    // With no words for it, it is not one.
+    assert.equal(isOperation({ ...sample, device: true, door }), false, door);
+  }
+  // The reserved fourth door is not one an operation comes through, and nor
+  // is anything else.
+  for (const door of ['people_out', 'voicemail', '', true, null, 1]) {
+    assert.equal(isOperation(through(door)), false, String(door));
+  }
+  // One that comes through none has no words for a door being off, and one
+  // that is not marked names no door and has none either.
+  assert.equal(isOperation(through('none')), false);
+  assert.equal(isOperation({ ...sample, door: 'none' }), false);
+  assert.equal(isOperation({ ...sample, door: 'texts' }), false);
+  assert.equal(isOperation({ ...sample, results: { ...sample.results, [DOOR_OFF]: 'Words for a door.' } }), false);
 });
 
 test('an input is accepted only when it is exactly what the operation takes', () => {

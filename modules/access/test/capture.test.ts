@@ -774,35 +774,69 @@ test("the Google return answers a request that carries a device's token exactly 
   assert.deepEqual((await added(before)).map((line) => line[1]), ['capture_set', 'capture_set']);
 });
 
-// A test-only operation that carries the device mark. No operation in the
-// list carries it yet. It is served only by the door opened below, in this
-// file, and no running install knows it. It writes one real row, into a
-// table this file makes, and says it went through the texts door.
+// Test-only operations that carry the device mark. No operation in the list
+// carries it yet. They are served only by the door opened below, in this
+// file, and no running install knows them. Each says which door a device's
+// call comes through, as a marked operation must. The first comes through
+// the texts door and writes one real row, into a table this file makes. The
+// second comes through it too and writes nothing. The third comes through no
+// door, as a check-in will, and writes nothing. Each answer carries a value
+// only a device in good standing may be told.
+const DOOR_OFF_WORDS = 'The texts door of this device is off, so nothing was taken in.';
+const PROTECTED = 'a made-up value only a device in good standing is told';
 const probe: Operation = {
   name: 'probe_add',
   part: 'probe',
-  meaning: 'A test-only operation that a capture device may call. It goes through the texts door.',
+  meaning: 'A test-only operation that a capture device may call. It comes through the texts door and writes a row.',
   level: 'you',
   changes: true,
   device: true,
+  door: 'texts',
   request_id: true,
   input: { mark: { kind: 'text', meaning: 'A made-up mark to keep.', required: false, max: 64 } },
-  results: { added: 'It was added.', door_off: 'The door this goes through is off.' },
+  results: { added: 'It was added.', door_off: DOOR_OFF_WORDS },
 };
-// What each run of the probe's work was told of the texts door.
-const probeRuns: (boolean | null)[] = [];
-const probeWork: Work = async ({ caller, input }) => {
-  probeRuns.push(caller.kind === 'device' ? caller.doors.texts : null);
-  if (caller.kind === 'device' && !caller.doors.texts) {
-    return { answer: { result: 'door_off', description: 'The texts door of this device is off.' } };
-  }
-  return {
-    answer: { result: 'added', description: 'A made-up thing was added.' },
-    on: 'probe:1',
-    ...(caller.kind === 'device' ? { door: 'texts' as const } : {}),
-    writes: [{ sql: 'INSERT INTO probe_rows (mark, by) VALUES (?, ?)', values: [typeof input.mark === 'string' ? input.mark : 'unmarked', caller.kind] }],
-  };
+const probeAsk: Operation = {
+  name: 'probe_ask',
+  part: 'probe',
+  meaning: 'A test-only operation that a capture device may call. It comes through the texts door and writes nothing.',
+  level: 'you',
+  changes: false,
+  device: true,
+  door: 'texts',
+  request_id: false,
+  input: {},
+  results: { told: 'It was told.', door_off: DOOR_OFF_WORDS },
 };
+const probeCheckIn: Operation = {
+  name: 'probe_check_in',
+  part: 'probe',
+  meaning: 'A test-only operation that a capture device may call. It comes through no door and writes nothing.',
+  level: 'you',
+  changes: false,
+  device: true,
+  door: 'none',
+  request_id: false,
+  input: {},
+  results: { noted: 'It was noted.' },
+};
+const probes = [probe, probeAsk, probeCheckIn];
+// How often the work that writes a row ran. No work here looks at a door:
+// the door of operations does.
+let probeRuns = 0;
+const probesWork: Record<string, Work> = {
+  probe_add: async ({ caller, input }) => {
+    probeRuns += 1;
+    return {
+      answer: { result: 'added', description: 'A made-up thing was added.', value: PROTECTED },
+      on: 'probe:1',
+      writes: [{ sql: 'INSERT INTO probe_rows (mark, by) VALUES (?, ?)', values: [typeof input.mark === 'string' ? input.mark : 'unmarked', caller.kind] }],
+    };
+  },
+  probe_ask: async () => ({ answer: { result: 'told', description: 'A made-up thing was told.', value: PROTECTED } }),
+  probe_check_in: async () => ({ answer: { result: 'noted', description: 'A made-up check-in was noted.', value: PROTECTED } }),
+};
+const SUCCESS: Record<string, string> = { probe_add: 'added', probe_ask: 'told', probe_check_in: 'noted' };
 
 async function probeRows(mark: string): Promise<number> {
   return (await rows<{ n: number }>(`SELECT COUNT(*) AS n FROM probe_rows WHERE mark = '${mark}'`))[0]!.n;
@@ -821,7 +855,7 @@ type Opened = {
 };
 
 // The parts, opened here over the install's own database: the real access
-// and the real door, with the probe beside the list's operations. With
+// and the real door, with the probes beside the list's operations. With
 // `landing`, each landing of this door waits on it first.
 async function openHere(landing?: (writes: readonly Write[]) => Promise<void>): Promise<Opened> {
   const database = await install.database();
@@ -840,9 +874,9 @@ async function openHere(landing?: (writes: readonly Write[]) => Promise<void>): 
         };
   const access = openAccess({ store, setupCode: undefined });
   const clock = { now: new Date() };
-  const door = openDoor({ store: waiting, now: () => clock.now, operations: [...operationList, probe], work: { ...partsWork(store, access, noReaderYet), probe_add: probeWork } });
+  const door = openDoor({ store: waiting, now: () => clock.now, operations: [...operationList, ...probes], work: { ...partsWork(store, access, noReaderYet), ...probesWork } });
   const withId = (operation: string, input: Record<string, unknown>): Record<string, unknown> =>
-    [...operationList, probe].find((one) => one.name === operation)?.request_id === true && input.request_id === undefined ? { ...input, request_id: crypto.randomUUID() } : input;
+    [...operationList, ...probes].find((one) => one.name === operation)?.request_id === true && input.request_id === undefined ? { ...input, request_id: crypto.randomUUID() } : input;
   const you: Caller = { kind: 'you', session: 'ab12' };
   return {
     store,
@@ -859,21 +893,28 @@ async function openHere(landing?: (writes: readonly Write[]) => Promise<void>): 
   };
 }
 
-// A door whose first landing that writes anything waits until it is let go.
-async function openHeld(): Promise<{ here: Opened; reached: Promise<void>; release(): void }> {
-  let arrive!: () => void;
-  let release!: () => void;
-  const reached = new Promise<void>((resolve) => (arrive = resolve));
-  const gate = new Promise<void>((resolve) => (release = resolve));
-  let holding = true;
+type Hold = { reached: Promise<void>; release(): void };
+
+// A door whose first landings that hold anything each wait until let go:
+// one of them, or as many as asked for, one after another.
+async function openHeld(count = 1): Promise<{ here: Opened; reached: Promise<void>; release(): void; holds: Hold[] }> {
+  const holds = Array.from({ length: count }, () => {
+    let arrive!: () => void;
+    let release!: () => void;
+    const reached = new Promise<void>((resolve) => (arrive = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    return { reached, release, arrive, gate };
+  });
+  let next = 0;
   const here = await openHere(async (writes) => {
-    if (holding && writes.length > 0) {
-      holding = false;
-      arrive();
-      await gate;
+    if (next < holds.length && writes.length > 0) {
+      const mine = holds[next]!;
+      next += 1;
+      mine.arrive();
+      await mine.gate;
     }
   });
-  return { here, reached, release };
+  return { here, reached: holds[0]!.reached, release: holds[0]!.release, holds };
 }
 
 test('with the clock moved: a code is good until its ten minutes end and not at the moment they do, and a token made in time outlasts them', async () => {
@@ -904,7 +945,7 @@ test('with the clock moved: a code is good until its ten minutes end and not at 
   assert.equal((await here.call(String(inTime.token), 'probe_add')).result, 'added');
 });
 
-test('a device may call the one operation that is marked for it, through the doors the person set, and the person may call it too; an agent may not, nor a caller with no sign-in', async () => {
+test('a device may call the operations that are marked for it, each through the door it names, and the person may call them too; an agent may not, nor a caller with no sign-in', async () => {
   const here = await openHere();
   const { device, token } = await paired();
   const before = await lineCount();
@@ -926,24 +967,46 @@ test('a device may call the one operation that is marked for it, through the doo
     [`agent:${reader.agent.id}`, 'probe_add', null, 'not_allowed'],
     [`agent:${preparer.agent.id}`, 'probe_add', null, 'not_allowed'],
   ]);
+  // The two that write nothing, the same: a device and the person are given
+  // the result, and nobody else is.
+  for (const operation of ['probe_ask', 'probe_check_in']) {
+    assert.deepEqual([await here.call(token, operation), await here.asYou(operation)].map((answer) => [answer.result, answer.value]), [[SUCCESS[operation], PROTECTED], [SUCCESS[operation], PROTECTED]], operation);
+    for (const other of [reader.token, preparer.token, null, `dld_${'b'.repeat(43)}`]) {
+      const refused = await here.call(other, operation);
+      assert.equal(refused.result, other === null || other.startsWith('dld_') ? 'not_signed_in' : 'not_allowed', operation);
+      assert.equal('value' in refused, false, operation);
+    }
+  }
 
-  // The marked operation is the only one: with the same token, through the
-  // same door, every operation in the list is refused.
+  // The marked operations are the only ones: with the same token, through
+  // the same door, every operation in the list is refused.
   for (const operation of operationList) {
     assert.equal((await here.call(token, operation.name)).result, 'not_allowed', operation.name);
   }
 
   // A door the person switched off answers `door_off` on the device's next
-  // call, and switched on again it is open again. The person is asked no door.
+  // call, in the operation's own words, and its work does not run. Switched
+  // on again it is open again. The person is asked no door, and an operation
+  // that comes through no door is not asked one either.
+  const ran = probeRuns;
   assert.equal((await asPerson('capture_set', { device: device.id, texts: false })).result, 'changed');
-  assert.equal((await here.call(token, 'probe_add', { mark: device.id })).result, 'door_off');
+  const shut = { request_id: madeUp('request'), mark: device.id };
+  assert.deepEqual(await here.call(token, 'probe_add', shut), { result: 'door_off', description: DOOR_OFF_WORDS });
+  assert.deepEqual(await here.call(token, 'probe_ask'), { result: 'door_off', description: DOOR_OFF_WORDS });
+  assert.equal((await here.call(token, 'probe_check_in')).result, 'noted');
+  assert.equal(probeRuns, ran);
   assert.equal((await here.asYou('probe_add')).result, 'added');
   assert.equal((await asPerson('capture_set', { device: device.id, calls: false, contacts_in: false })).result, 'changed');
   assert.equal((await here.call(token, 'probe_add', { mark: device.id })).result, 'door_off');
   assert.equal(await probeRows(device.id), 1);
   assert.equal((await asPerson('capture_set', { device: device.id, texts: true })).result, 'changed');
-  assert.equal((await here.call(token, 'probe_add', { mark: device.id })).result, 'added');
+  // The refusal for the door was a refused change, with its line, and no
+  // answer of it was kept: the very same request, sent again now the door is
+  // on, runs and adds.
+  assert.deepEqual(await rows(`SELECT 1 FROM operations_requests WHERE request_id = '${shut.request_id}'`), []);
+  assert.equal((await here.call(token, 'probe_add', shut)).result, 'added');
   assert.equal(await probeRows(device.id), 2);
+  assert.equal((await here.call(token, 'probe_ask')).result, 'told');
 
   // `whoami` tells nobody but the person that it is the person. The door
   // refuses a device before it, and its work refuses one by itself.
@@ -955,110 +1018,220 @@ test('a device may call the one operation that is marked for it, through the doo
   // caller. A device let in without one is let no further: nothing runs.
   assert.ok(standing !== undefined);
   assert.equal((await here.access.identify({ session: null, token: reader.token }, here.clock.now)).standing, undefined);
-  await assert.rejects(here.door.run(caller, 'probe_add', { request_id: madeUp('request'), mark: device.id }), /let in with no standing/);
+  for (const operation of probes) {
+    await assert.rejects(here.door.run(caller, operation.name, operation.request_id ? { request_id: madeUp('request'), mark: device.id } : {}), /let in with no standing/, operation.name);
+  }
   assert.equal(await probeRows(device.id), 2);
   // A standing names only a door there is.
   assert.throws(() => standing.holds('people_out' as never), /no such door/);
   assert.throws(() => standing.holds('texts = 1 OR 1' as never), /no such door/);
+  // A marked operation that does not say which door it comes through cannot
+  // be served at all: the door does not open with it in its list.
+  const { door: _door, ...noDoor } = probe;
+  assert.throws(
+    () => openDoor({ store: here.store, operations: [...operationList, noDoor as Operation], work: { ...partsWork(here.store, here.access, noReaderYet), probe_add: probesWork.probe_add! } }),
+    /probe_add is marked for a capture device but does not say which door it comes through, or that it comes through none/,
+  );
 
-  // Switched off, then removed: refused on the next call, the marked one too.
+  // Switched off, then removed: refused on the next call, the marked ones too.
   assert.equal((await asPerson('capture_set', { device: device.id, on: false })).result, 'changed');
   assert.equal((await here.call(token, 'probe_add', { mark: device.id })).result, 'switched_off');
+  assert.equal((await here.call(token, 'probe_check_in')).result, 'switched_off');
   assert.equal((await asPerson('capture_set', { device: device.id, on: true })).result, 'changed');
   assert.equal((await here.call(token, 'probe_add', { mark: device.id })).result, 'added');
   assert.equal((await asPerson('capture_remove', { device: device.id })).result, 'removed');
   assert.equal((await here.call(token, 'probe_add', { mark: device.id })).result, 'not_signed_in');
+  assert.equal((await here.call(token, 'probe_check_in')).result, 'not_signed_in');
   assert.equal(await probeRows(device.id), 3);
 });
 
+// What the person may do while a device's call waits at its landing, and how
+// the device's standing then is. `gone`: its token is no longer a sign-in.
+// `off`: it is switched off. `door`: the texts door is off. `holds`: nothing
+// the check asks about has changed as the landing lands.
+type Overlap = { name: string; standing: 'holds' | 'gone' | 'off' | 'door'; meanwhile(device: CaptureDevice): Promise<void> };
+const turn = async (device: CaptureDevice, input: Record<string, unknown>): Promise<void> => {
+  assert.equal((await asPerson('capture_set', { device: device.id, ...input })).result, 'changed');
+};
+// The token a device was given when it was paired again in an overlap.
+let pairedAgain = '';
+const OVERLAPS: Overlap[] = [
+  // Nothing happens, and a door it does not come through is closed: these
+  // show the wait itself refuses nothing.
+  { name: 'nothing', standing: 'holds', meanwhile: async () => {} },
+  { name: 'another door closed', standing: 'holds', meanwhile: (device) => turn(device, { calls: false, contacts_in: false }) },
+  { name: 'removed', standing: 'gone', meanwhile: async (device) => void assert.equal((await asPerson('capture_remove', { device: device.id })).result, 'removed') },
+  { name: 'switched off', standing: 'off', meanwhile: (device) => turn(device, { on: false }) },
+  {
+    name: 'paired again',
+    standing: 'gone',
+    meanwhile: async (device) => {
+      const again = await asPerson('capture_pair_start', { device: device.id });
+      pairedAgain = await finish(String(again.code));
+    },
+  },
+  { name: 'its door closed', standing: 'door', meanwhile: (device) => turn(device, { texts: false }) },
+  // Closed and opened again before the landing: the door is on as it lands.
+  {
+    name: 'its door closed and opened again',
+    standing: 'holds',
+    meanwhile: async (device) => {
+      await turn(device, { texts: false });
+      await turn(device, { texts: true });
+    },
+  },
+];
+// What a new call of an operation is answered for a device whose standing is
+// as given: the operation's own result while it holds, and otherwise the
+// refusal. An operation that comes through no door is asked none.
+function answerFor(operation: Operation, standing: Overlap['standing']): string {
+  const refusals = { holds: SUCCESS[operation.name]!, gone: 'not_signed_in', off: 'switched_off', door: operation.door === 'none' ? SUCCESS[operation.name]! : 'door_off' };
+  return refusals[standing];
+}
+const refusalLine = (device: CaptureDevice, result: string): [string, string, string | null, string][] =>
+  result === 'switched_off' || result === 'door_off' ? [[`device:${device.id}`, 'probe_add', null, result]] : [];
+
 test("a marked write that was let in lands nothing once its device is removed, switched off, paired again or has its door closed before the landing: the landing checks the device as it then is, and the answer is a new call's", async () => {
-  type Case = {
-    name: string;
-    // What the person does while the device's write waits to land.
-    meanwhile(device: CaptureDevice): Promise<void>;
-    result: string;
-    // How many rows of the write land, and what the record gains for it.
-    rows: number;
-    line: [string, string, string | null, string] | null;
-    // What the texts door was at each run of the work.
-    runs: boolean[];
-  };
-  const set = async (device: CaptureDevice, input: Record<string, unknown>): Promise<void> => {
-    assert.equal((await asPerson('capture_set', { device: device.id, ...input })).result, 'changed');
-  };
-  const who = (device: CaptureDevice): string => `device:${device.id}`;
-  let fresh = '';
-  const cases: Case[] = [
-    // Nothing happens, and a door it did not come through is closed: the
-    // write lands. These show the wait itself refuses nothing.
-    { name: 'nothing', meanwhile: async () => {}, result: 'added', rows: 1, line: ['', 'probe_add', 'probe:1', 'added'], runs: [true] },
-    { name: 'another door closed', meanwhile: (device) => set(device, { calls: false, contacts_in: false }), result: 'added', rows: 1, line: ['', 'probe_add', 'probe:1', 'added'], runs: [true] },
-    {
-      name: 'removed',
-      meanwhile: async (device) => void assert.equal((await asPerson('capture_remove', { device: device.id })).result, 'removed'),
-      result: 'not_signed_in',
-      rows: 0,
-      line: null,
-      runs: [true],
-    },
-    { name: 'switched off', meanwhile: (device) => set(device, { on: false }), result: 'switched_off', rows: 0, line: ['', 'probe_add', null, 'switched_off'], runs: [true] },
-    {
-      name: 'paired again',
-      meanwhile: async (device) => {
-        const again = await asPerson('capture_pair_start', { device: device.id });
-        fresh = await finish(String(again.code));
-      },
-      result: 'not_signed_in',
-      rows: 0,
-      line: null,
-      runs: [true],
-    },
-    // The work is run again with the device as it is now, and says so itself.
-    { name: 'its door closed', meanwhile: (device) => set(device, { texts: false }), result: 'door_off', rows: 0, line: ['', 'probe_add', null, 'door_off'], runs: [true, false] },
-    // Closed and opened again before the landing: the door is open as it lands.
-    {
-      name: 'its door closed and opened again',
-      meanwhile: async (device) => {
-        await set(device, { texts: false });
-        await set(device, { texts: true });
-      },
-      result: 'added',
-      rows: 1,
-      line: ['', 'probe_add', 'probe:1', 'added'],
-      runs: [true],
-    },
-  ];
-  for (const one of cases) {
+  for (const one of OVERLAPS) {
     const { device, token } = await paired();
     const { here, reached, release } = await openHeld();
     const request = { request_id: madeUp('request'), mark: device.id };
-    probeRuns.length = 0;
+    const ran = probeRuns;
     // The device is let in, its work runs, and its landing waits.
     const calling = here.call(token, 'probe_add', request);
     await Promise.race([reached, calling]);
-    assert.deepEqual(probeRuns, [true], one.name);
+    assert.equal(probeRuns, ran + 1, one.name);
     assert.equal(await probeRows(device.id), 0, one.name);
-    const before = await lineCount();
     await one.meanwhile(device);
     const after = await lineCount();
     release();
     const answer = await calling;
-    assert.equal(answer.result, one.result, one.name);
-    // No row of the work landed, nor its line, nor a kept answer that says it did.
-    assert.equal(await probeRows(device.id), one.rows, one.name);
-    assert.deepEqual(probeRuns, one.runs, one.name);
-    assert.deepEqual(await added(after), one.line === null ? [] : [[who(device), ...one.line.slice(1)]], one.name);
-    assert.ok(after >= before);
+    const expected = answerFor(probe, one.standing);
+    const landed = expected === 'added' ? 1 : 0;
+    assert.equal(answer.result, expected, one.name);
+    // No row of the work landed, nor the line of an accepted call, nor a kept
+    // answer. The work was not run a second time.
+    assert.equal(await probeRows(device.id), landed, one.name);
+    assert.equal(probeRuns, ran + 1, one.name);
+    assert.deepEqual(await added(after), landed === 1 ? [[`device:${device.id}`, 'probe_add', 'probe:1', 'added']] : refusalLine(device, expected), one.name);
     const kept = await rows<{ answer: string }>(`SELECT answer FROM operations_requests WHERE request_id = '${request.request_id}'`);
-    assert.deepEqual(kept.map((row) => (JSON.parse(row.answer) as Answer).result), one.result === 'added' || one.result === 'door_off' ? [one.result] : [], one.name);
+    assert.deepEqual(kept.map((row) => (JSON.parse(row.answer) as Answer).result), landed === 1 ? ['added'] : [], one.name);
+    if (landed === 0) {
+      assert.equal(JSON.stringify(answer).includes(PROTECTED), false, one.name);
+    }
     // It is the answer a new call with the same token gets now.
     const plain = await openHere();
-    assert.equal((await plain.call(token, 'probe_add', { mark: device.id })).result, one.result, one.name);
-    assert.equal(await probeRows(device.id), one.rows * 2, one.name);
+    assert.equal((await plain.call(token, 'probe_add', { mark: device.id })).result, expected, one.name);
+    assert.equal(await probeRows(device.id), landed * 2, one.name);
     // A device paired again goes on with its new token.
     if (one.name === 'paired again') {
-      assert.equal((await plain.call(fresh, 'probe_add', { mark: device.id })).result, 'added');
+      assert.equal((await plain.call(pairedAgain, 'probe_add', { mark: device.id })).result, 'added');
       assert.equal(await probeRows(device.id), 1);
+    }
+  }
+});
+
+test('a kept answer is not given again to a device whose standing has gone: a repeat of a request ID held until the device is removed, switched off, paired again or has its door closed is answered as a new call would be, and never with the kept answer', async () => {
+  for (const one of OVERLAPS) {
+    const { device, token } = await paired();
+    const plain = await openHere();
+    const request = { request_id: madeUp('request'), mark: device.id };
+    // The first call lands, and its answer is kept.
+    const first = await plain.call(token, 'probe_add', request);
+    assert.deepEqual([first.result, first.value, await probeRows(device.id)], ['added', PROTECTED, 1], one.name);
+    const ran = probeRuns;
+    // The same request again. The door finds the kept answer, and the
+    // landing that would let it be given, which is the check alone, waits.
+    const { here, reached, release } = await openHeld();
+    const repeating = here.call(token, 'probe_add', request);
+    await Promise.race([reached, repeating]);
+    await one.meanwhile(device);
+    const after = await lineCount();
+    release();
+    const answer = await repeating;
+    const expected = answerFor(probe, one.standing);
+    if (expected === 'added') {
+      // Standing as it was: the kept answer, and no line for a repeat.
+      assert.deepEqual(answer, first, one.name);
+      assert.deepEqual(await added(after), [], one.name);
+    } else {
+      // Standing gone: what a new call is answered, with nothing of the
+      // kept answer in it.
+      assert.equal(answer.result, expected, one.name);
+      assert.equal(JSON.stringify(answer).includes(PROTECTED), false, one.name);
+      assert.deepEqual(await added(after), refusalLine(device, expected), one.name);
+    }
+    // Either way the change was made once, the work ran once, and the kept
+    // answer is still the one that was kept.
+    assert.equal(await probeRows(device.id), 1, one.name);
+    assert.equal(probeRuns, ran, one.name);
+    const kept = await rows<{ answer: string }>(`SELECT answer FROM operations_requests WHERE request_id = '${request.request_id}'`);
+    assert.deepEqual(kept.map((row) => JSON.parse(row.answer) as Answer), [first], one.name);
+    // The same request once more, not held, is answered the same.
+    assert.equal((await plain.call(token, 'probe_add', request)).result, expected, one.name);
+    assert.equal(await probeRows(device.id), 1, one.name);
+  }
+});
+
+test("on the door's second pass too: a call whose landing clashed because the same request landed first is given that kept answer only if its device still stands when it would be given", async () => {
+  for (const one of OVERLAPS) {
+    const { device, token } = await paired();
+    const plain = await openHere();
+    const request = { request_id: madeUp('request'), mark: device.id };
+    // One call is let in, finds no kept answer, runs its work, and waits at
+    // its landing.
+    const { here, holds } = await openHeld(2);
+    const calling = here.call(token, 'probe_add', request);
+    await Promise.race([holds[0]!.reached, calling]);
+    // The same request, sent again, lands first: its answer is the kept one.
+    const first = await plain.call(token, 'probe_add', request);
+    assert.deepEqual([first.result, await probeRows(device.id)], ['added', 1], one.name);
+    // The waiting landing clashes on it. The door's second pass finds the
+    // kept answer, and the landing that would let it be given waits in turn.
+    holds[0]!.release();
+    await Promise.race([holds[1]!.reached, calling]);
+    await one.meanwhile(device);
+    const after = await lineCount();
+    holds[1]!.release();
+    const answer = await calling;
+    const expected = answerFor(probe, one.standing);
+    if (expected === 'added') {
+      assert.deepEqual(answer, first, one.name);
+    } else {
+      assert.equal(answer.result, expected, one.name);
+      assert.equal(JSON.stringify(answer).includes(PROTECTED), false, one.name);
+    }
+    assert.deepEqual(await added(after), expected === 'added' ? [] : refusalLine(device, expected), one.name);
+    // The change was made once.
+    assert.equal(await probeRows(device.id), 1, one.name);
+  }
+});
+
+test('a marked operation that writes nothing gives a device its result only after the same check: held until the device is removed, switched off, paired again or has its door closed, it is answered as a new call would be', async () => {
+  for (const operation of [probeAsk, probeCheckIn]) {
+    for (const one of OVERLAPS) {
+      const about = `${operation.name}, ${one.name}`;
+      const { device, token } = await paired();
+      const { here, reached, release } = await openHeld();
+      // The device is let in and the work runs. It hands back nothing to
+      // write, and the landing that lets its result be given waits.
+      const calling = here.call(token, operation.name);
+      await Promise.race([reached, calling]);
+      await one.meanwhile(device);
+      const after = await lineCount();
+      release();
+      const answer = await calling;
+      const expected = answerFor(operation, one.standing);
+      assert.equal(answer.result, expected, about);
+      // The result reaches the device only while its standing holds.
+      assert.equal(JSON.stringify(answer).includes(PROTECTED), expected === SUCCESS[operation.name], about);
+      if (expected === 'door_off') {
+        assert.deepEqual(answer, { result: 'door_off', description: DOOR_OFF_WORDS }, about);
+      }
+      // A read leaves no line, refused or not, and nothing was written.
+      assert.deepEqual(await added(after), [], about);
+      // It is the answer a new call gets now.
+      assert.equal((await (await openHere()).call(token, operation.name)).result, expected, about);
     }
   }
 });

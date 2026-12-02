@@ -1,5 +1,5 @@
 import { isRecord } from './record-fields.ts';
-import { isLevel } from './who.ts';
+import { OPEN_DOORS, isLevel } from './who.ts';
 import type { Caller, Level, OpenDoor, Who } from './who.ts';
 
 // What an operation answers: the name of the result, a plain description that
@@ -48,9 +48,21 @@ export type InputField =
 // answered `not_allowed`.
 export type OperationLevel = Level | 'none';
 
+// The door a capture device's call to a marked operation comes through, or
+// `none` for one that comes through no door, such as a check-in. It is said
+// with the mark, never left out: an operation marked for a device that says
+// nothing of its door is not an operation.
+export type OperationDoor = OpenDoor | 'none';
+
+// The result a marked operation that comes through a door answers a device
+// whose door is off. The operation lists it, with its own words for it.
+export const DOOR_OFF = 'door_off';
+
 // One entry in the operations list. The screen's buttons, the commands and the
 // agent tools are all made from this.
-export type Operation = {
+export type Operation = OperationFields & ({ device?: undefined; door?: undefined } | { device: true; door: OperationDoor });
+
+type OperationFields = {
   name: string;
   part: string;
   meaning: string;
@@ -61,11 +73,11 @@ export type Operation = {
   // when it is called. The caller still asks for no change: no line is
   // recorded for the call and no answer of it is kept.
   bookkeeping?: true;
-  // True when a capture device may call it. A device may call an operation
-  // that says so and no other, whatever the other's level. It is said only of
-  // an operation at the level `you`, so it is open to a device or the person,
-  // and no agent reaches it.
-  device?: true;
+  // `device`: true when a capture device may call it. A device may call an
+  // operation that says so and no other, whatever the other's level. It is
+  // said only of an operation at the level `you`, so it is open to a device
+  // or the person, and no agent reaches it. `door` goes with the mark, as
+  // the type below the fields says: which door a device's call comes through.
   // True when it takes a request ID and its answer is kept, so a repeat is safe.
   request_id: boolean;
   input: Readonly<Record<string, InputField>>;
@@ -114,7 +126,20 @@ export function isOperation(value: unknown): value is Operation {
   if (value.device !== undefined && (value.device !== true || value.level !== 'you')) {
     return false;
   }
+  // A marked operation says which door it comes through, or that it comes
+  // through none. One that is not marked says nothing of a door.
+  if ((value.device === true) !== (value.door !== undefined)) {
+    return false;
+  }
+  if (value.door !== undefined && value.door !== 'none' && !OPEN_DOORS.some((door) => door === value.door)) {
+    return false;
+  }
   if (!isRecord(value.input) || !isRecord(value.results)) {
+    return false;
+  }
+  // One that comes through a door has its own words for that door being off,
+  // and only such a one lists that result.
+  if (Object.hasOwn(value.results, DOOR_OFF) !== (value.door !== undefined && value.door !== 'none')) {
     return false;
   }
   const inputs = Object.entries(value.input);
@@ -251,15 +276,12 @@ export type Outcome = {
   // A session to begin or end on the calling device. It travels beside the
   // answer and is never part of it.
   session?: { begin: string } | { end: true };
-  // The door of a capture device this call went through, when the caller is
-  // a device and the work let it through one. The door lands the call only
-  // while that door is still on. A work that answers `door_off` names none.
-  door?: OpenDoor;
 };
 
 // A capture device's standing, as access hands it to the door beside the
 // caller. What was read of a device when it was identified may be old by the
-// time its call lands, so the door asks again, in the landing itself.
+// time a result is handed to it, so the door asks again, in a landing, each
+// time it is about to hand one over.
 export type Standing = {
   // A write that changes nothing and makes the whole landing clash unless,
   // as the landing lands, the device is still there, is on, and the token the

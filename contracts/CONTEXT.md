@@ -41,7 +41,7 @@ On the agent connection a device's sign-in is no sign-in: step 4 of the [host](.
 
 ### Doors
 
-`who.ts`. The four switches of a capture device, each on or off: `texts`, `calls`, `contacts_in` and `people_out`. The first three are for what it may bring in: texts, calls, and contacts it suggests. `OPEN_DOORS` lists them, and the person switches each with [access](../modules/access/CONTEXT.md)'s `capture_set`. `people_out` is reserved: it is off, a set of doors with it on is not one, and no operation reads through it, because in these pieces a device reads nothing. Its type is the one value `false`, so code that would switch it on does not compile. A device's doors travel with its [caller](#caller). The work behind an operation that is open to a device reads them, and answers `door_off` for a call through one that is off: each of the first three is checked by the slice that builds the operation behind it, and no operation is behind one yet.
+`who.ts`. The four switches of a capture device, each on or off: `texts`, `calls`, `contacts_in` and `people_out`. The first three are for what it may bring in: texts, calls, and contacts it suggests. `OPEN_DOORS` lists them, and the person switches each with [access](../modules/access/CONTEXT.md)'s `capture_set`. `people_out` is reserved: it is off, a set of doors with it on is not one, and no operation reads through it, because in these pieces a device reads nothing. Its type is the one value `false`, so code that would switch it on does not compile. A device's doors travel with its [caller](#caller). An [operation](#operation) that is open to a device says which door a device's call comes through, and the [door](../modules/operations/CONTEXT.md) answers `door_off`, in that operation's own words, for a device whose door is off. No operation is behind a door yet.
 
 ### Capture device
 
@@ -200,6 +200,7 @@ Each is empty until there has been one. Check-ins, and where a line's freshness 
 - `changes`: true when the caller asks it to change something. A read is false.
 - `bookkeeping`: true for a read that may make the install write bookkeeping of its own when it is called. It is said of a read only. The caller still asks for no change: no line is recorded for the call and no answer of it is kept. Which bookkeeping, and why, is in the contract of the part that owns the operation.
 - `device`: true when a capture [device](#caller) may call it. A device may call an operation that says so and no other, whatever the other's level, one at `none` included. It is said only of an operation at the level `you`, so such an operation is open to a device or the person, and an agent, whose level never reaches `you`, is answered `not_allowed`. The [door](../modules/operations/CONTEXT.md) checks the mark, in its step 3. No operation in the list carries it yet.
+- `door`: said with the mark and never without it. It is the [door](#doors) a device's call comes through, `texts`, `calls` or `contacts_in`, or `none` for an operation that comes through no door, such as a check-in. It is on the operation's entry, not in what its work hands back, so that it cannot be left out by one path of the work and is known before the work runs and when a kept answer is given again. A marked operation that says nothing of its door is not an operation: `isOperation` refuses it, the `Operation` type does not compile without it, and the door of operations does not open with it in its list. An operation that comes through a door lists `door_off` among its results, with its own words for it, and no other operation lists that result.
 - `request_id`: true when it takes a request ID and its answer is kept. Only an operation that changes something may.
 - `input`: each input's kind (`text`, `choice`, `yes_no` or `count`), its limits, whether it is required, and whether it is `secret`. A secret is a sign-in the person types. A text may be declared many-lined (`lines: 'many'`).
 - `results`: its own named results, each with its meaning.
@@ -210,15 +211,15 @@ Each is empty until there has been one. Check-ins, and where a line's freshness 
 
 ### Work
 
-`operation.ts`. The door gives a work the `caller`, the checked `input`, the time as `now`, and `run`, a name for this one run of the operation: the door gives the same name when it runs the work again after a clash, and to no other call. A work called with no `run` is a run of its own. What a part's work hands the door for one call: the `answer`; `on`, what was changed; `writes`, the database changes that must land together; `as`, who the call is recorded under when the call itself proved the person, proved a capture device by its pairing code, or the install acted by itself; `session`, a session to begin or end on the calling device, which travels beside the answer and is never in it; and `door`, the [door](#doors) of a capture device that the work let the call through, when the caller is a device. A work that answers `door_off` names none.
+`operation.ts`. The door gives a work the `caller`, the checked `input`, the time as `now`, and `run`, a name for this one run of the operation: the door gives the same name when it runs the work again after a clash, and to no other call. A work called with no `run` is a run of its own. What a part's work hands the door for one call: the `answer`; `on`, what was changed; `writes`, the database changes that must land together; `as`, who the call is recorded under when the call itself proved the person, proved a capture device by its pairing code, or the install acted by itself; and `session`, a session to begin or end on the calling device, which travels beside the answer and is never in it.
 
 ### Standing
 
 `operation.ts`. A capture device's standing, which [access](../modules/access/CONTEXT.md) hands the [door](../modules/operations/CONTEXT.md) beside a `device` [caller](#caller) and beside no other.
 
-- `holds`, given a door or none, makes a [write](#work) that changes nothing and makes a whole landing clash unless, as the landing lands, the device is still there, is on, and the token the request came with is still its token, and the door given, if one is, is still on.
+- `holds`, given a door or none, makes a [write](#work) that changes nothing and makes a whole landing clash unless, as the landing lands, the device is still there, is on, and the token the request came with is still its token, and the door given, if one is, is still on. The door gives it the door the [operation](#operation) says it comes through.
 - `again` reads the caller as a new request with the same token would be identified now: the device as it is, or nobody when the token is no longer a sign-in.
 
-Step 7 of the door's contract says how it uses both.
+Step 7 of the door's contract says how it uses both: a device is handed a protected result only out of a landing that begins with this check.
 
 A write is one SQL statement and its values. Only [store](../modules/store/CONTEXT.md) runs one.
