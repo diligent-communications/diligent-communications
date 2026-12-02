@@ -719,6 +719,76 @@ test('the refreshed list reveals the row focused after Close and leaves an unrel
   });
 });
 
+async function withRefreshAfterClose(body: (page: StandInPage, thread: string, resume: () => void) => Promise<void>, removeThread = false): Promise<void> {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page, idb }) => {
+    await ready(page);
+    const thread = picks(page)[0]!;
+    const link = () => q(page, `[data-mail-row="${thread}"] .mail-row-link`);
+    link().focus();
+    page.go(link().getAttribute('href')!);
+    await page.until(() => q(page, '[data-mail-thread]').textContent !== '', 'conversation open');
+    await page.idle();
+    const close = q(page, '[data-mail-back]');
+    close.focus();
+    kept(idb, 'place').find((record) => record.key === 'primary')!.data.mark = '1';
+    if (removeThread) {
+      page.rewrite('mail_list', (answer) => ({
+        ...answer,
+        order: answer.order.filter((id: string) => id !== thread),
+        rows: answer.rows.filter((row: { thread: string }) => row.thread !== thread),
+      }));
+    }
+    const pending = page.hold('mail_list', 10_000);
+    try {
+      page.go(close.getAttribute('href')!);
+      await pending.reached;
+      assert.equal(page.document.activeElement, link(), 'the cached list returns focus');
+      await body(page, thread, pending.release);
+    } finally {
+      pending.release();
+    }
+  });
+}
+
+test('the labels refresh after Close restores focus to Starred or the current place if a label is gone', async () => {
+  for (const keep of [true, false]) {
+    await withRefreshAfterClose(async (page, _thread, resume) => {
+      const key = keep ? 'starred' : 'label:Label_billing';
+      const selector = `[data-mail-place="${key}"]`;
+      const before = q(page, selector);
+      before.focus();
+      if (!keep) {
+        page.rewrite('mail_labels', (answer) => ({
+          ...answer,
+          labels: answer.labels.filter((label: { id: string }) => label.id !== 'Label_billing'),
+        }));
+      }
+      resume();
+      await page.until(() => page.document.querySelector(selector) !== before, 'the places are redrawn');
+      await page.idle();
+      assert.equal(page.document.activeElement, q(page, keep ? selector : '[data-mail-place="primary"]'));
+    });
+  }
+});
+
+test('the list refresh after Close restores a focused bulk Archive button or falls back to Pick all', async () => {
+  for (const keep of [true, false]) {
+    await withRefreshAfterClose(async (page, thread, resume) => {
+      const selector = '[data-mail-actions] [data-mail-change="archive"]';
+      await pick(page, thread);
+      const before = q(page, selector);
+      before.focus();
+      resume();
+      await page.until(() => page.document.querySelector(selector) !== before, 'the bulk toolbar is redrawn');
+      await page.idle();
+      assert.equal(page.document.activeElement, q(page, keep ? selector : '[data-mail-pick-all]'));
+      assert.equal(q(page, '[data-mail-actions]').getAttribute('data-picked'), keep ? 'yes' : 'no');
+      assert.deepEqual(changes(page), [], 'focus recovery sends no change');
+    }, !keep);
+  }
+});
+
 test('a held list from a previous place cannot replace the current rows or footer', async () => {
   const it = await setUp();
   await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page }) => {

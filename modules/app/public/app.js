@@ -5018,6 +5018,9 @@ function setMailPlacesOpen(open) {
 // place is picked, so the conversations come first, and a refresh leaves it
 // as the person left it.
 function drawPlaces() {
+  const list = document.querySelector('[data-mail-places]');
+  const active = document.activeElement;
+  const focused = active?.closest('[data-mail-places]') === list ? active.getAttribute('data-mail-place') : null;
   const key = `${screenIs(WIDE) ? 'wide' : 'narrow'}:${mail.pickedIn}`;
   if (screenIs(WIDE)) {
     setMailPlacesOpen(true);
@@ -5025,7 +5028,6 @@ function drawPlaces() {
     setMailPlacesOpen(false);
   }
   placesDrawnFor = key;
-  const list = document.querySelector('[data-mail-places]');
   const places = placeList(mail.labels);
   const item = (place) =>
     el(
@@ -5052,6 +5054,15 @@ function drawPlaces() {
   const title = placeName(mail.place, mail.labels?.labels);
   document.querySelector('[data-mail-place-title]').textContent = mail.place === '' ? `Search: ${mail.search}` : title;
   document.querySelector('[data-mail-heading-place]').textContent = mail.place === '' ? 'Search results' : title;
+  if (focused !== null) {
+    const links = [...list.querySelectorAll('[data-mail-place]')];
+    const target = document.querySelector('[data-mail-places-box]').open
+      ? links.find((link) => link.getAttribute('data-mail-place') === focused)
+        ?? links.find((link) => link.getAttribute('aria-current') === 'page') ?? links[0]
+      : document.querySelector('[data-mail-places-toggle]');
+    target?.focus({ preventScroll: true });
+    if (target && screenIs(WIDE)) revealInScrollport(list.closest('[data-scroll="places"]'), target);
+  }
 }
 
 // ----- Mail conversation rows. The same nodes lay out at both widths.
@@ -5184,7 +5195,8 @@ function drawMailRows(rows, fence, open = mail.thread, changed = []) {
   const lines = conversations.map((row) => mailRow(mail.place === 'drafts' ? { ...row, draft: mail.draftIds.get(row.thread) } : row, now, canChange, row.thread === open));
   list.replaceChildren(...lines);
   list.inert = false;
-  drawMailActions();
+  // An action that changed the rows has its own focus return below.
+  drawMailActions(rows !== null && changed.length === 0);
   if (oldIndex >= 0) {
     const same = lines[mail.drawn.indexOf(focusedThread)];
     const action = active.getAttribute('data-mail-row-change');
@@ -5825,17 +5837,20 @@ function actionNodes(threads) {
 
 // The bar over the list: Pick all, how many are picked, and the changes for
 // them once one is. On a phone it stays above the status bar while any is.
-function drawMailActions() {
+function drawMailActions(keepActionFocus = false) {
   const bar = document.querySelector('[data-mail-actions]');
+  const active = document.activeElement;
+  const focused = keepActionFocus && active?.closest('[data-mail-actions]') === bar && active.closest('button') === active ? active : null;
   if (mail.account === null || mail.drawn.length === 0 || (screenIs(NARROW) && mail.picked.size === 0)) {
     bar.replaceChildren();
     bar.hidden = true;
     drawThreadActions();
+    if (focused !== null) focusMailRow(null);
     return;
   }
   const count = mail.picked.size;
   const all = mail.drawn.every((thread) => mail.picked.has(thread));
-  const restorePickAll = document.activeElement?.hasAttribute('data-mail-pick-all');
+  const restorePickAll = active?.closest('[data-mail-actions]') === bar && active.hasAttribute('data-mail-pick-all');
   const pickAllBox = el('input', { type: 'checkbox', 'data-mail-pick-all': '', checked: all, 'aria-label': 'Pick all on this page', onchange: () => pickAll() });
   pickAllBox.indeterminate = count > 0 && !all;
   bar.replaceChildren(
@@ -5856,7 +5871,13 @@ function drawMailActions() {
   );
   bar.setAttribute('data-picked', count > 0 ? 'yes' : 'no');
   bar.hidden = false;
-  if (restorePickAll) {
+  if (focused !== null) {
+    const attr = ['data-mail-change', 'data-mail-label'].find((name) => focused.hasAttribute(name));
+    const replacement = attr === undefined
+      ? bar.querySelector('.mail-stop-picking')
+      : [...bar.querySelectorAll(`[${attr}]`)].find((button) => button.getAttribute(attr) === focused.getAttribute(attr));
+    focusInMailList(replacement && !replacement.disabled ? replacement : pickAllBox);
+  } else if (restorePickAll) {
     pickAllBox.focus({ preventScroll: true });
   }
   drawThreadActions();
