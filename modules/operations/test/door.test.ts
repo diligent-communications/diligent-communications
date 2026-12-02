@@ -256,6 +256,51 @@ test('an unknown operation is refused without running anything', async () => {
   assert.deepEqual(store.landed, []);
 });
 
+test('a device is refused every operation as a caller this install does not know: at no level, at Read and at the level you', async () => {
+  // Every work fails the test if it runs.
+  const never: Record<string, Work> = {};
+  for (const operation of operationList) {
+    never[operation.name] = async () => {
+      throw new Error(`${operation.name} ran for a device.`);
+    };
+  }
+  const store = standIn();
+  const door = openDoor({ store, work: never });
+  const doors = { texts: true, calls: true, contacts_in: true, people_out: false };
+  const device: Caller = { kind: 'device', id: '9c41', on: true, doors };
+  const levels = new Map(operationList.map((operation) => [operation.name, operation.level]));
+  assert.equal(levels.get('sign_in'), 'none');
+  assert.equal(levels.get('account_connect_finish'), 'none');
+  assert.equal(levels.get('whoami'), 'read');
+  assert.equal(levels.get('agent_list'), 'you');
+  assert.equal(levels.get('agent_set'), 'you');
+  const calls: [string, unknown][] = [
+    ['sign_in', { password: 'a made-up password of some length' }],
+    ['account_connect_finish', {}],
+    ['whoami', {}],
+    ['agent_list', {}],
+    ['agent_set', { request_id: 'request-0001', agent: 'abc', on: true }],
+  ];
+  for (const caller of [device, { ...device, on: false }]) {
+    for (const [name, input] of calls) {
+      const ran = await door.run(caller, name, input);
+      assert.equal(ran.answer.result, 'not_signed_in', name);
+      assert.ok(ran.answer.description.startsWith(ANY_OPERATION_RESULTS.not_signed_in), name);
+      assert.equal(ran.session, undefined, name);
+    }
+    // And every other operation in the list, whatever it takes.
+    for (const operation of operationList) {
+      assert.equal((await door.run(caller, operation.name, {})).answer.result, 'not_signed_in', operation.name);
+    }
+    // One request's several calls are refused the same way.
+    const call = door.calls(caller);
+    assert.equal((await call('sign_in', calls[0]![1])).answer.result, 'not_signed_in');
+    assert.equal((await call('agent_set', calls[4]![1])).answer.result, 'not_signed_in');
+  }
+  // Nothing was written: no change, no kept answer and no line.
+  assert.deepEqual(store.landed, []);
+});
+
 test('a refusal says what was found and never repeats what was sent', async () => {
   const door = openDoor({ store: standIn(), work: workFor() });
   const sent = 'a value that might be a secret';

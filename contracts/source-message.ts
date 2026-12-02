@@ -26,7 +26,8 @@ export function isProviderId(value: unknown, max: number = SOURCE_LIMITS.provide
 
 // What a capture device says of a text or a call, kept as its hints: which
 // way it went, how a text travelled, and a call that was missed or went to
-// voicemail.
+// voicemail. A text or a call carries no other hint, so its row has no free
+// place for words.
 export const CAPTURE_HINTS = ['in', 'out', 'sms', 'mms', 'rcs', 'missed', 'voicemail'] as const;
 export type CaptureHint = (typeof CAPTURE_HINTS)[number];
 
@@ -46,7 +47,7 @@ export type SourceMessage = {
   happened_at: string;
   noticed_at: string;
   // What its source marked it with: label IDs from the mail client for a
-  // mail, and words from `CAPTURE_HINTS` for a text or a call.
+  // mail, and only words from `CAPTURE_HINTS` for a text or a call.
   hints: string[];
   reachable: Reachable;
   // Null while the message waits to be sorted.
@@ -98,7 +99,7 @@ export function isSourceMessage(value: unknown): value is SourceMessage {
     isUtcTime(value.noticed_at) &&
     Array.isArray(value.hints) &&
     value.hints.length <= SOURCE_LIMITS.hints &&
-    value.hints.every((hint) => isProviderId(hint, SOURCE_LIMITS.hint)) &&
+    value.hints.every((hint) => (value.kind === 'mail' ? isProviderId(hint, SOURCE_LIMITS.hint) : oneOf(CAPTURE_HINTS, hint))) &&
     oneOf(REACHABLE, value.reachable);
   if (!identity) {
     return false;

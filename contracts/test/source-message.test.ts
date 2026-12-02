@@ -74,7 +74,7 @@ test('a text and a call are the same row as a mail: IDs, times and hints, and no
   }
 });
 
-test('hints cover what a capture device says of a text or a call, each in the form a label ID has', () => {
+test('a text or a call carries only the hints a capture device may say of it, and a mail keeps its label IDs', () => {
   assert.deepEqual([...CAPTURE_HINTS], ['in', 'out', 'sms', 'mms', 'rcs', 'missed', 'voicemail']);
   for (const hint of CAPTURE_HINTS) {
     assert.equal(isProviderId(hint, SOURCE_LIMITS.hint), true, hint);
@@ -83,8 +83,20 @@ test('hints cover what a capture device says of a text or a call, each in the fo
   assert.equal(isSourceMessage({ ...waiting, kind: 'text', hints: ['in', 'rcs'] }), true);
   assert.equal(isSourceMessage({ ...waiting, kind: 'call', hints: ['in', 'voicemail'] }), true);
   assert.equal(isSourceMessage({ ...waiting, kind: 'call', hints: [...CAPTURE_HINTS] }), true);
-  // A hint is still no place for words, whatever the kind.
-  assert.equal(isSourceMessage({ ...waiting, kind: 'text', hints: ['see you at four'] }), false);
+  assert.equal(isSourceMessage({ ...waiting, kind: 'text', hints: [] }), true);
+  // Any other hint is refused on a text or a call, however much it looks
+  // like an ID: a free slot would be a place for words to outlive their year.
+  for (const kind of ['text', 'call']) {
+    for (const hint of ['see-you-at-four', 'see_you_at_four', 'INBOX', 'Label_42', 'IN', 'sms2', 'other', 'see you at four', '', 7, null]) {
+      assert.equal(isSourceMessage({ ...waiting, kind, hints: [hint] }), false, `${kind} ${hint}`);
+      assert.equal(isSourceMessage({ ...waiting, kind, hints: ['in', hint] }), false, `${kind} in, ${hint}`);
+    }
+  }
+  // A mail's own check is as it was: any label ID, and no sentence.
+  for (const hint of ['see-you-at-four', 'INBOX', 'Label_42', 'in', 'other']) {
+    assert.equal(isSourceMessage({ ...waiting, hints: [hint] }), true, `mail ${hint}`);
+  }
+  assert.equal(isSourceMessage({ ...waiting, hints: ['see you at four'] }), false);
 });
 
 test('the handover level is for mail only: a text or a call is handed whole at either level', () => {

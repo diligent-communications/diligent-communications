@@ -147,6 +147,12 @@ export function openDoor(options: { store: Store; work: Readonly<Record<string, 
     if (operation === undefined) {
       return { answer: refusal('invalid_input', 'There is no operation with that name.') };
     }
+    // No rule here is a capture device's yet, so a device is answered as a
+    // caller this install does not know, on every operation, whatever its
+    // level. Nothing runs and nothing is recorded.
+    if (caller.kind === 'device') {
+      return { answer: refusal('not_signed_in', 'This install takes no sign-in from a capture device.') };
+    }
     const at = now();
     const who = whoOf(caller);
     const level = levelOf(caller);

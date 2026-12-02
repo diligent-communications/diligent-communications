@@ -43,7 +43,7 @@ The operations list is `src/list.ts`. Each part describes its own operations, an
 
 `run` takes the caller, an operation's name and an input, and returns one answer. In order:
 
-1. An unknown name answers `invalid_input`.
+1. An unknown name answers `invalid_input`. A `device` [caller](../../contracts/CONTEXT.md#caller) is answered `not_signed_in` on every operation, whatever its level, as a caller this install does not know: nothing runs and nothing is recorded. That is the whole of a device's standing until the capture devices slice gives it its rules.
 2. An agent that is switched off answers `switched_off`. On the agent connection the host has the door refuse every call of one request in one landing, with `refuseSwitchedOff`. What that records is in the [host](../host/CONTEXT.md) contract.
 3. The level check. An operation at the level `none` runs for a caller with no sign-in and for the person, and answers `not_allowed` to an agent. Any other operation answers `not_signed_in` to a caller with no sign-in, and `not_allowed` to a caller whose level does not reach it. What a caller may do depends on its sign-in, never on the way in.
 4. The input is checked against what the operation takes. Anything else answers `invalid_input`, which names the field and never repeats the value. A request ID given to an operation that takes none is refused here, as [rule 5](../../map/target.md#rules-every-part-keeps) says of a read.
@@ -92,11 +92,12 @@ Gmail draft writes and their database records have separate outcomes. A serial r
 | Several refused calls land together, one line for each that would change something | `test/door.test.ts`: "a switched-off agent is refused several calls in one landing" |
 | One request's calls note the caller seen once, whatever its first call is: a read, a name that is no operation, a refused change, a switched-off agent's call or a call that fails, one after another or at the same time; one call on its own notes it with a name that is no operation | `test/door.test.ts`: "one request's calls note that the caller was seen once" |
 | Every listed operation has its work, and no work is unlisted | `test/door.test.ts`: "the door opens only when" |
+| A `device` caller is refused every operation as `not_signed_in`, at no level, at Read and at the level you, and nothing runs or is written | `test/door.test.ts`: "a device is refused every operation" |
 | The levels and named results are the ones the operations table gives | `test/door.test.ts`: "the levels, request IDs and named results" |
 
 ## Still to come in piece one (draft)
 
-Draft. The operations of the parts that are not built yet join the list with their parts. The [target map](../../map/target.md#operations) is the plan. The steps above say nothing of a `device` [caller](../../contracts/CONTEXT.md#caller), and no caller is one yet: the door's rule for a device, and for the mark an [operation](../../contracts/CONTEXT.md#operation) carries for one, is built by the capture devices slice.
+Draft. The operations of the parts that are not built yet join the list with their parts. The [target map](../../map/target.md#operations) is the plan. No caller is a `device` yet, and step 1 refuses one everywhere: what a device may call, by the mark an [operation](../../contracts/CONTEXT.md#operation) carries for one, is built by the capture devices slice.
 
 ### Open
 

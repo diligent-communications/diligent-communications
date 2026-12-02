@@ -33,11 +33,11 @@ None of these shapes is stored with a version number yet. Each heading names the
 - `agent`: an agent's `id`, `name`, `level`, and whether it is `on`.
 - `device`: a capture device, which is anything that brings texts or calls in with a sign-in of its own, such as the phone app. Its `id`, whether it is `on`, and its [doors](#doors). It has no level, and what it does is recorded as `device:<id>`.
 
-No caller is a device yet. A device's sign-in and the door's rule for it are built by the capture devices slice. On the agent connection a device's sign-in is no sign-in: step 4 of the [host](../modules/host/CONTEXT.md) contract refuses every request there that has no agent sign-in.
+No caller is a device yet. A device's sign-in and the door's rules for it are built by the capture devices slice. Until then the [door](../modules/operations/CONTEXT.md) refuses a device on every operation, as its step 1 says. On the agent connection a device's sign-in is no sign-in: step 4 of the [host](../modules/host/CONTEXT.md) contract refuses every request there that has no agent sign-in.
 
 ### Doors
 
-`who.ts`. The four switches of a capture device, each on or off: `texts`, `calls`, `contacts_in` and `people_out`. The first three are for what it may bring in: texts, calls, and contacts it suggests. `people_out` is for the one thing it may be given, the names and numbers of the people record. Nothing reads a door yet: each is checked by the slice that builds the operation behind it.
+`who.ts`. The four switches of a capture device, each on or off: `texts`, `calls`, `contacts_in` and `people_out`. The first three are for what it may bring in: texts, calls, and contacts it suggests. `people_out` is reserved: it is off, a set of doors with it on is not one, and no operation reads through it, because in these pieces a device reads nothing. Nothing reads a door yet: each of the first three is checked by the slice that builds the operation behind it.
 
 ### Agent
 
@@ -110,7 +110,7 @@ The limits here, with how many fields there may be, were chosen while building a
 
 - `id`, Diligent's own ID for the message. A [link](#link)'s `message` end is this ID.
 - `kind`: `mail`, `text` or `call`. `account`: this install's ID for the mailbox of a mail, or for the [line](#line) of a text or a call, never a mail address or a phone number. `provider_id`: the provider's own ID for the message, and `thread`, its ID for the thread, or empty.
-- `happened_at` and `noticed_at`, both UTC times, and `hints`, at most 50 marks its source gave it: label IDs from the mail client for a mail, and for a text or a call what the capture device said of it. `CAPTURE_HINTS` lists those words: `in` and `out` for which way it went, `sms`, `mms` and `rcs` for how a text travelled, and `missed` and `voicemail` for a call. Which of them a text or a call is given is said by the slice that brings it in.
+- `happened_at` and `noticed_at`, both UTC times, and `hints`, at most 50 marks its source gave it: label IDs from the mail client for a mail, and for a text or a call what the capture device said of it. `CAPTURE_HINTS` lists those words: `in` and `out` for which way it went, `sms`, `mms` and `rcs` for how a text travelled, and `missed` and `voicemail` for a call. A text or a call carries no hint but these, so its row has no free place for words. A mail's hints are checked as before. Which of the words go together, and on which kind, is said by the slice that brings a text or a call in.
 - `reachable`: `yes`, `gone` or `not_reachable`.
 - `outcome`: empty while the message waits to be sorted, then `no_action`, `linked` or `held`. `reason` is one line of at most 200 characters: needed for `held`, allowed for `no_action`, empty otherwise.
 - `outcome_by`, `outcome_at` and `run`: who recorded the outcome, when, and in which [sort run](#sort-run). All three are empty exactly while the outcome is.
@@ -140,9 +140,11 @@ The source of a text or a call is the install's own [kept words](#kept-words). T
 - `words`: the text of a text, or the transcript of a call, which is empty for a call that has none. `attachments`: how many pictures or files came with it, as a count. `words_by`: what made a transcript, one line, empty for a text.
 - `remove_after`: the UTC time after which none of it may be returned.
 
-The words are kept in this shape and in no other. A source message, a [line](#line) and an activity line have no field of it, and it has no field for audio or a picture. What an agent writes while sorting is not this shape: the [target map](../map/target.md#what-is-stored-and-for-how-long) says what stays of that.
+Once whole, the words are kept in this shape and in no other. A source message, a [line](#line) and an activity line have no field of it, and it has no field for audio or a picture. The parts of a long transcript wait apart until the last one arrives: a staged part is never kept past the earlier of seven days and its call's `remove_after`, and a transcript's staged parts are removed when it is completed or replaced. What an agent writes while sorting is not this shape: the [target map](../map/target.md#what-is-stored-and-for-how-long) says what stays of that.
 
-The shape sets no length for the words: the slice that brings texts in sets one with its inputs. Storing them and answering no read with them after `remove_after` are built by the text slice, and removing them by the clean-out slice.
+The shape sets no length for the words: the slice that brings texts in sets one with its inputs. Storing them and answering no read with them after `remove_after` are built by the text slice, removing them by the clean-out slice, and staging a transcript's parts by the call slice.
+
+A call's words can arrive after the call was sorted. A call sorted as needing no action before its words arrived goes back to wait when they arrive. A call already linked to a matter stays linked, and the matter shows the new words. Both are built by the call slice.
 
 ### Sort run
 
@@ -162,7 +164,7 @@ The shape sets no length for the words: the slice that brings texts in sets one 
 
 ### Line
 
-`line.ts`. What a text or a call arrives on, as it is shown: `id`, this install's own ID for it, which is the `account` of each of its texts and calls; `label`, the person's name for it, 1 to 60 characters on one line; and `number`, the line's number as the phone reported it, at most 40 characters, or empty when it reported none. The number is shown and never identifies the line. The two limits were chosen while building and are proposals, each one constant in `line.ts`.
+`line.ts`. What a text or a call arrives on, as it is shown: `id`, this install's own ID for it, which is the `account` of each of its texts and calls; `label`, the person's name for it, 1 to 60 characters on one line; and `number`, the line's number as the phone reported it, at most 40 characters, or empty when it reported none. The number is shown and never identifies the line. A line's ID is minted by the install, and its form alone does not prove whose line it is: the slice that takes texts in checks a line against the ones the install made. The two limits were chosen while building and are proposals, each one constant in `line.ts`.
 
 ### Line freshness
 

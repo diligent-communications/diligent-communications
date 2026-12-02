@@ -42,14 +42,15 @@ export function isWho(value: unknown): value is Who {
   return (kind === 'agent' || kind === 'device') && rest.length === 0 && isId(id);
 }
 
-// The four doors of a capture device, each a switch: three for what it may
-// bring in, and `people_out` for the one thing it may be given.
+// The four doors of a capture device, each a switch. Three are for what it
+// may bring in. `people_out` is reserved: it is off, and no operation reads
+// through it, because a device reads nothing.
 export const DOORS = ['texts', 'calls', 'contacts_in', 'people_out'] as const;
 export type Door = (typeof DOORS)[number];
 export type Doors = Record<Door, boolean>;
 
 export function isDoors(value: unknown): value is Doors {
-  return isRecord(value) && hasFields(value, DOORS) && DOORS.every((door) => typeof value[door] === 'boolean');
+  return isRecord(value) && hasFields(value, DOORS) && DOORS.every((door) => typeof value[door] === 'boolean') && value.people_out === false;
 }
 
 // The caller of one request, as access identified it. `nobody` is a caller

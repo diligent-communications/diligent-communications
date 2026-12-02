@@ -89,10 +89,14 @@ test('a device is a third kind of caller, recorded as device:<id>, and it is not
   }
 });
 
-test('a capture device has exactly four doors, each a switch', () => {
+test('a capture device has exactly four doors, each a switch, and the fourth is reserved and off', () => {
   assert.deepEqual([...DOORS], ['texts', 'calls', 'contacts_in', 'people_out']);
   assert.equal(isDoors(doors), true);
   assert.equal(isDoors({ texts: false, calls: false, contacts_in: false, people_out: false }), true);
+  assert.equal(isDoors({ texts: true, calls: true, contacts_in: true, people_out: false }), true);
+  // A device reads nothing, so the one door that would let it is never on.
+  assert.equal(isDoors({ ...doors, people_out: true }), false);
+  assert.equal(isCaller({ kind: 'device', id: '9c41', on: true, doors: { ...doors, people_out: true } }), false);
   const { people_out: _out, ...three } = doors;
   for (const value of [three, { ...doors, voicemail: true }, { ...doors, calls: 1 }, { ...doors, people_out: null }, [], null]) {
     assert.equal(isDoors(value), false, JSON.stringify(value));

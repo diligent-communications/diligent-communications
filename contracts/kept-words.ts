@@ -6,9 +6,9 @@ export const DIRECTIONS = ['in', 'out'] as const;
 export type Direction = (typeof DIRECTIONS)[number];
 
 // The words of one text or one call's transcript, as Diligent keeps them.
-// They are kept in this shape and in no other: a source message, a line and
-// an activity line have no field of it. `message` is the source message they
-// belong to. `with` is who the text or call was with and `sender` who sent
+// Once whole, they are kept in this shape and in no other: a source message,
+// a line and an activity line have no field of it. `message` is the source
+// message they belong to. `with` is who the text or call was with and `sender` who sent
 // it, each as the phone gave it, or empty. `words` is the text of a text, or
 // a call's transcript, which is empty for a call that has none. `attachments`
 // counts what came with a text and is not kept. `words_by` says what made a
