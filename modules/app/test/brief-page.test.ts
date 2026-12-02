@@ -506,7 +506,8 @@ test("an answer still on its way when the person signs out writes nothing: a new
       made.release();
       await page.idle();
       assert.equal(agent.querySelector('output')!.children.length, 0, "the new agent's answer, with its token, is not shown");
-      assert.equal(q(page, '[data-agent-token]').textContent, '', 'no token anywhere on the page');
+      assert.equal(q(page, '[data-agent-token]').textContent, '', 'the dialog token box is empty');
+      assert.equal(page.document.textContent.includes('"token"'), false, 'no token anywhere on the page');
       assert.equal(q(page, '[data-notice]').hidden, true, 'no notice for Done');
       assert.equal(q(page, '[data-notice-text]').textContent, '');
       assert.equal(page.document.querySelectorAll('.fallback-row').length, 0);
@@ -1502,7 +1503,8 @@ test('a new sign-in in the same tab is a new session: a Source answer and a new 
       await page.idle();
       assert.equal(box.querySelectorAll('[data-message-source] a').length, 0, 'the first session Source answer opened nothing');
       assert.equal(agent.querySelector('output')!.children.length, 0, "the first session new agent's answer is not shown");
-      assert.equal(q(page, '[data-agent-token]').textContent, '', 'no token anywhere on the page');
+      assert.equal(q(page, '[data-agent-token]').textContent, '', 'the dialog token box is empty');
+      assert.equal(page.document.textContent.includes('"token"'), false, 'no token anywhere on the page');
     });
   } finally {
     await mail.close();
@@ -1692,6 +1694,54 @@ test('the New agent dialog only creates on submit and forgets the token when it 
       await page.until(() => signOut.querySelector('output')!.textContent.includes('signed_out'), 'the session ended');
       assert.equal(dialog.open, false);
       assert.equal(q(page, '[data-agent-token]').textContent, '', 'ending the session cleared the open token');
+    });
+  } finally {
+    await own.close();
+  }
+});
+
+// Deliver close explicitly here to test how the app handles an already
+// closed dialog, including cleanup and a late token. Native Escape and Back
+// behavior requires a real browser. The stand-in has no close-request rules.
+test('a browser-closed agent dialog clears idle fields and reopens once for a pending token', async () => {
+  const own = await startBriefInstall();
+  try {
+    await withPage('#/settings', { wide: true, on: own }, async (page) => {
+      const dialog = q(page, '[data-agent-dialog]');
+      const token = q(page, '[data-agent-token]');
+      const form = await openNewAgent(page);
+      const name = form.querySelector('input[name="name"]')!;
+      const browserClose = async () => {
+        dialog.close();
+        await dialog.fire('close');
+      };
+      name.value = 'discarded-reader';
+      await browserClose();
+      assert.equal(name.value, '', 'a native close discards idle fields');
+      await openNewAgent(page);
+
+      name.value = 'late-reader';
+      const held = page.hold('agent_create');
+      try {
+        await form.fire('submit');
+        await held.reached;
+        await browserClose();
+        assert.equal(form.querySelector('output')!.textContent, screenScript.WAITING_LINE);
+        assert.equal(token.textContent, '');
+      } finally {
+        held.release();
+      }
+      await page.until(() => dialog.open && token.textContent !== '', 'the closed dialog reopened for its token');
+      const shown = token.textContent;
+      await browserClose();
+      assert.equal(token.textContent, '', 'a native close clears a shown token');
+      assert.equal(page.document.textContent.includes(shown), false);
+      await page.idle();
+      assert.equal(dialog.open, false, 'the token is shown only once');
+      await openNewAgent(page);
+      assert.equal(form.hidden, false);
+      assert.equal(name.value, '');
+      assert.equal(token.textContent, '');
     });
   } finally {
     await own.close();
@@ -1966,6 +2016,7 @@ test('from an empty install the walk sets the password with the set-up code, say
       assert.match(stepLine(page, 'sorting'), /^To sort: 0\. Held: 0\./);
 
       // An agent, made from the walk: its token is shown once, and the bridge's command names this install.
+      assert.match(q(page, '[data-step="agent"] .settings-section-note').textContent, /It is shown once\./);
       page.go('#/start/agent');
       await page.until(() => inWalk(page, 'agent'), 'the agent step');
       assert.match(q(page, '[data-start-keep]').textContent, /^node modules\/cli\/src\/bin\.ts --install \S+ mcp --token$/);
