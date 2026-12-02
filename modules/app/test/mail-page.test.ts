@@ -74,7 +74,9 @@ function ownedBy(signin: string): [string, unknown] {
 }
 const HOUR = 3_600_000;
 
-async function withMail(hash: string, options: { wide: boolean; idb?: ReturnType<typeof standInIndexedDB> }, body: (opened: Opened) => Promise<void>): Promise<void> {
+type TabStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+async function withMail(hash: string, options: { wide: boolean; idb?: ReturnType<typeof standInIndexedDB>; sessionStorage?: TabStorage }, body: (opened: Opened) => Promise<void>): Promise<void> {
   const idb = options.idb ?? standInIndexedDB();
   const tabs = otherTabs();
   const page = await openPage({
@@ -84,7 +86,7 @@ async function withMail(hash: string, options: { wide: boolean; idb?: ReturnType
     origin: install.origin,
     headers: () => ({ origin: install.origin, 'sec-fetch-site': 'same-origin', cookie: Array.from(person.cookies, ([name, value]) => `${name}=${value}`).join('; ') }),
     media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
-    window: { indexedDB: idb, BroadcastChannel: tabs.Channel },
+    window: { indexedDB: idb, BroadcastChannel: tabs.Channel, sessionStorage: options.sessionStorage },
   });
   let failed: { error: unknown } | null = null;
   try {
@@ -179,9 +181,9 @@ const composeEdit = async (page: StandInPage, name: string, value: string) => {
   await field.fire('input');
 };
 
-async function pressCase(subject: string, sends: number, run: (page: StandInPage, clock: ReturnType<typeof composeClock>, tabs: Opened['tabs']) => Promise<void>, idb?: Opened['idb']) {
+async function pressCase(subject: string, sends: number, run: (page: StandInPage, clock: ReturnType<typeof composeClock>, tabs: Opened['tabs']) => Promise<void>, storage: { idb?: Opened['idb']; sessionStorage?: TabStorage } = {}) {
   const before = await gmailSendCount();
-  await withMail(mailHash({ place: 'primary' }), { wide: true, idb }, async ({ page, tabs }) => {
+  await withMail(mailHash({ place: 'primary' }), { wide: true, ...storage }, async ({ page, tabs }) => {
     await page.until(() => status(page).startsWith('Up to date'), 'Mail is ready');
     const clock = composeClock();
     try {
@@ -1293,6 +1295,7 @@ test('an edit after a Send press drops it even if the owner restores the same wo
       await composeSend(page).fire('click');
       await held.reached;
       await composeEdit(page, 'text', 'Changing my mind.');
+      assert.equal(q(page, '[data-mail-write-send-hint="wide"]').textContent, 'The draft changed. Press Send again.');
       await composeEdit(page, 'text', 'The cabinet is ready.');
       assert.equal(q(page, '[data-mail-write-send-hint="wide"]').textContent, 'The draft changed. Press Send again.');
     } finally { held.release(); }
@@ -1317,6 +1320,102 @@ test('the Send press checks the copied fields again even without an input event'
   });
 });
 
+const droppedSendLine = 'Mail was not sent by this press. Press Send again.';
+
+function droppedSendNotice(page: StandInPage) {
+  const box = q(page, '[data-mail-write-drop]');
+  assert.equal(box.hidden, false);
+  assert.equal(q(page, '[data-mail-write-drop-text]').textContent, droppedSendLine);
+  return box;
+}
+
+test('queued Send feedback stays visible when a save answered in a hidden tab', async () => {
+  await pressCase('Shelf note while hidden', 0, async (page, clock) => {
+    const held = page.hold('draft_save');
+    try {
+      await composeSend(page).fire('click');
+      await held.reached;
+      Object.defineProperty(page.document, 'visibilityState', { configurable: true, value: 'hidden' });
+      held.release();
+      await page.idle();
+      assert.equal(composeStatus(page), 'Saved');
+    } finally {
+      held.release();
+      Reflect.deleteProperty(page.document, 'visibilityState');
+    }
+    await page.document.fire('visibilitychange');
+    await page.idle();
+    assert.equal(clock.count(10_000), 0);
+    assert.equal(composeSend(page).disabled, false, 'Send is available again when the tab returns');
+    const notice = droppedSendNotice(page);
+    await q(page, '[data-mail-write-drop-dismiss]').fire('click');
+    assert.equal(notice.hidden, true);
+  });
+});
+
+test('queued Send feedback for a busy save outlasts the successful retry', async () => {
+  await pressCase('Shelf note held busy', 0, async (page, clock) => {
+    page.rewrite('draft_save', () => ({ result: 'draft_busy' }), { unsent: true });
+    await composeSend(page).fire('click');
+    await page.idle();
+    const notice = droppedSendNotice(page);
+    clock.fire(3000);
+    await page.until(() => composeStatus(page) === 'Saved', 'the ordinary retry saved');
+    droppedSendNotice(page);
+    assert.equal(clock.count(10_000), 0);
+    await composeSend(page).fire('click');
+    assert.equal(notice.hidden, true, 'the next press clears the old notice');
+    assert.equal(clock.count(10_000), 1);
+    await q(page, '[data-mail-send-undo]').fire('click');
+  });
+});
+
+test('unchanged input events leave a queued Send press on the exact saved fields', async () => {
+  await pressCase('Shelf note with a composition commit', 1, async (page, clock) => {
+    const held = page.hold('draft_save');
+    try {
+      await composeSend(page).fire('click');
+      await held.reached;
+      await composeEdit(page, 'to', 'arbor@example.test');
+      await composeEdit(page, 'text', 'The cabinet is ready.');
+      assert.equal(composeStatus(page), 'Saving, then sending…');
+    } finally { held.release(); }
+    await page.idle();
+    await expireUndo(page, clock);
+    assert.equal(page.requests.filter(({ operation }) => operation === 'draft_save').length, 1);
+    assert.equal(q(page, '[data-mail-write-drop]').hidden, true, 'successful consumption does not announce a drop');
+  });
+});
+
+test('queued Send feedback clears the editor immediately when the mailbox address changes', async () => {
+  const idb = standInIndexedDB();
+  await pressCase('Shelf note before the mailbox identity changed', 0, async (page, clock, tabs) => {
+    await page.idle();
+    const held = page.hold('draft_save');
+    try {
+      await composeSend(page).fire('click');
+      await held.reached;
+      const data = idb.databases.get('diligent-mail')!;
+      const address = `mark\u0000${account}\u0000address`;
+      const mark = data.get(address) as { data: string };
+      assert.ok(mark);
+      data.set(address, { ...mark, data: 'old-sign-in@example.test' });
+      // This invalidates the account list without closing the current editor.
+      tabs.say({ kind: 'disconnected', account: 'another-pretend-mailbox' });
+      page.go(mailHash({ place: 'drafts' }));
+      await page.until(() => (data.get(address) as { data: string } | undefined)?.data === mark.data, 'Mail read the current mailbox address');
+      const stale = page.document.querySelector('.mail-write-wide-send');
+      assert.notEqual(stale?.getAttribute('aria-busy'), 'true', 'an invalid mailbox no longer owns the press');
+      droppedSendNotice(page);
+    } finally { held.release(); }
+    await page.idle();
+    assert.equal(clock.count(10_000), 0);
+    await q(page, '[data-mail-write-compose]').fire('click');
+    await page.until(() => page.document.querySelector('[data-mail-write-editor]') !== null, 'Compose is available in the current mailbox');
+    assert.equal(composeSend(page).disabled, false);
+  }, { idb });
+});
+
 test('a refused or busy save drops Send and keeps the ordinary save outcome', async () => {
   for (const result of ['refused', 'draft_busy']) {
     await pressCase(`Shelf note with ${result}`, 0, async (page, clock) => {
@@ -1330,6 +1429,10 @@ test('a refused or busy save drops Send and keeps the ordinary save outcome', as
         await page.until(() => composeStatus(page) === 'Saved', 'the ordinary retry saved');
         assert.equal(clock.count(10_000), 0, 'a later saved result cannot restore a dropped press');
       } else assert.equal(composeStatus(page), 'Not saved · Gmail refused the draft.');
+      if (result === 'refused') {
+        assert.equal(q(page, '[data-mail-write-drop]').hidden, false);
+        assert.equal(q(page, '[data-mail-write-drop-text]').textContent, 'Mail was not sent by this press.');
+      }
     });
   }
 });
@@ -1350,6 +1453,7 @@ test('closing, leaving, or suspending Compose drops its pending Send press', asy
       } finally { held.release(); }
       await page.idle();
       assert.equal(clock.count(10_000), 0);
+      droppedSendNotice(page);
     });
   }
 });
@@ -1368,6 +1472,7 @@ test('a Send press is dropped when the URL changes before the Mail view redraws'
       assert.equal(q(page, '[data-view="mail"]').hidden, false, 'the old view is still painted');
       assert.equal(composeStatus(page), 'Saved');
       assert.equal(clock.count(10_000), 0);
+      droppedSendNotice(page);
     } finally {
       held.release();
       Object.defineProperty(globalThis, 'location', locationSlot);
@@ -1399,6 +1504,7 @@ test('a mailbox switch, disconnect or sign-out drops the pending Send press', as
         } finally { held.release(); }
         await page.idle();
         assert.equal(clock.count(10_000), 0);
+        droppedSendNotice(page);
       });
     }
   } finally {
@@ -1408,6 +1514,12 @@ test('a mailbox switch, disconnect or sign-out drops the pending Send press', as
 
 test('a Send press still waiting for its save cannot survive a reload', async () => {
   const idb = standInIndexedDB();
+  const tab = new Map<string, string>();
+  const sessionStorage: TabStorage = {
+    getItem: (key) => tab.get(key) ?? null,
+    setItem: (key, value) => { tab.set(key, value); },
+    removeItem: (key) => { tab.delete(key); },
+  };
   await pressCase('Shelf note before reload', 0, async (page, clock) => {
     const held = page.hold('draft_save');
     try {
@@ -1415,19 +1527,25 @@ test('a Send press still waiting for its save cannot survive a reload', async ()
       await held.reached;
       assert.equal(kept(idb, 'send').length, 0);
       assert.equal(JSON.stringify(kept(idb, 'draft')).includes('sendPress'), false);
+      assert.equal(tab.size, 0, 'the press itself is kept in memory only');
       await page.windowEvent('pagehide', { persisted: false });
     } finally { held.release(); }
     await page.idle();
     assert.equal(clock.count(10_000), 0);
-  }, idb);
+    droppedSendNotice(page);
+    assert.deepEqual([...tab.values()], ['retry']);
+  }, { idb, sessionStorage });
   const before = await gmailSendCount();
-  await withMail(mailHash({ place: 'drafts' }), { wide: true, idb }, async ({ page }) => {
+  await withMail(mailHash({ place: 'drafts' }), { wide: true, idb, sessionStorage }, async ({ page }) => {
     const row = () => page.document.querySelectorAll('.mail-row-link').find((link) => link.textContent.includes('Shelf note before reload'));
     await page.until(() => row() !== undefined, 'the draft survives reload');
     await row()!.fire('click');
     await page.until(() => page.document.querySelector('[data-mail-write-editor]') !== null, 'the saved draft reopened');
     assert.equal(composeStatus(page), 'Saved');
     assert.equal(page.document.querySelector('[data-mail-send-undo]'), null);
+    droppedSendNotice(page);
+    await q(page, '[data-mail-write-drop-dismiss]').fire('click');
+    assert.equal(tab.size, 0);
     await page.idle();
     assert.equal(page.requests.some(({ operation }) => operation === 'mail_send'), false);
     assert.equal(await gmailSendCount(), before);
