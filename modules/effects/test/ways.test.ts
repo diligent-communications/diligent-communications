@@ -8,7 +8,7 @@ import { wholeDatabase } from '../../sources/test/helpers/pretend-mailbox.ts';
 import { openStore } from '../../store/src/store.ts';
 import { PART_TABLES } from '../../host/src/parts.ts';
 
-test('the running Worker keeps the draft operations, the send and its status at the owner level on all three ways in', async (t) => {
+test('the running Worker lets an agent read drafts and send status, and keeps Gmail changes at the owner level', async (t) => {
   const install = await startInstall({ pretendGoogle: true });
   t.after(() => install.close());
   const person = screen(install);
@@ -34,20 +34,24 @@ test('the running Worker keeps the draft operations, the send and its status at 
   assert.equal(fromCLI.text, input.text);
   assert.equal(fromCLI.subject, input.subject);
   assert.deepEqual(await person.call('draft_get', read), fromCLI);
+  const { bcc, ...shown } = fromCLI;
+  assert.deepEqual(await agent.call('draft_get', read), { ...shown, has_bcc: false });
+  assert.equal(bcc, '');
   assert.equal((await cli.call('draft_save', { ...input, draft: saved.draft, version: saved.version })).result, 'saved');
-  for (const [name, fields] of [['draft_save', input], ['draft_get', read], ['draft_discard', read]] as const) {
+  for (const [name, fields] of [['draft_save', input], ['draft_discard', read]] as const) {
     assert.equal((await agent.call(name, fields)).result, 'not_allowed');
   }
-  // The send, and the read of what came of it: the owner's from the screen
-  // and the command line, and never an agent's. One send reaches Gmail.
+  // Only the owner's send reaches Gmail. Both callers can read what came of it.
   const second = await cli.call('draft_save', input);
   assert.equal(second.result, 'saved');
   const send = { account, draft: second.draft, version: second.version };
   const status = { account, draft: second.draft };
-  for (const [name, fields] of [['mail_send', send], ['send_status', status], ['send_status', { account }], ['send_withdraw', status], ['send_cancel', status]] as const) {
+  for (const [name, fields] of [['mail_send', send], ['send_withdraw', status], ['send_cancel', status]] as const) {
     assert.equal((await agent.call(name, fields)).result, 'not_allowed');
   }
   assert.equal((await person.call('send_status', status)).result, 'no_send');
+  assert.equal((await agent.call('send_status', status)).result, 'no_send');
+  assert.deepEqual(await agent.call('send_status', { account }), await cli.call('send_status', { account }));
   assert.equal((await cli.call('send_withdraw', status)).result, 'no_send');
   assert.deepEqual((await cli.call('send_status', { account })).claims, []);
   const sent = await cli.call('mail_send', send);
@@ -58,6 +62,7 @@ test('the running Worker keeps the draft operations, the send and its status at 
   assert.deepEqual(await person.call('mail_send', send), sent);
   assert.deepEqual(await person.call('send_status', status), sent);
   assert.deepEqual(await cli.call('send_status', status), sent);
+  assert.deepEqual(await agent.call('send_status', status), sent);
   // A sent draft is not withdrawn, saved or sent again, from any way in.
   assert.deepEqual(await person.call('send_withdraw', status), sent);
   assert.equal((await cli.call('draft_save', { ...input, ...send })).result, 'send_closed');

@@ -106,7 +106,7 @@ test("the body's rule holds inside the runtime: plain and HTML, HTML only, neith
   }
 });
 
-test('source_open from the screen and the command line gives the address to open; on the agent connection it is refused', async () => {
+test('source_open from the screen, the command line and the agent connection gives the address to open', async () => {
   const database = await install.database();
   const linked = (await database.prepare("SELECT id, account, provider_id FROM sources_messages WHERE outcome = 'linked' ORDER BY provider_id LIMIT 1").all<{ id: string; account: string; provider_id: string }>()).results[0]!;
   const accounts = (await kept(person.call('account_list'))).accounts as { id: string; address: string }[];
@@ -120,12 +120,11 @@ test('source_open from the screen and the command line gives the address to open
   const fromCli = await kept(cli.call('source_open', { message: linked.id }));
   assert.deepEqual([fromCli.result, fromCli.address], ['open_this', expected]);
   assert.equal((await kept(cli.call('source_open', { message: 'ffffffffffffffff' }))).result, 'unknown_message');
-  // An agent, at either level, is refused on its connection.
   for (const level of ['read', 'prepare']) {
     const made = await kept(person.call('agent_create', { name: `opener-${level}`, level }));
     const agent = await agentConnection(install, String(made.token));
     try {
-      assert.equal((await kept(agent.call('source_open', { message: linked.id }))).result, 'not_allowed');
+      assert.deepEqual(await kept(agent.call('source_open', { message: linked.id })), onScreen);
     } finally {
       await agent.close();
     }

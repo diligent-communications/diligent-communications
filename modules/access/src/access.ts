@@ -288,10 +288,15 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
       };
     },
 
-    async agent_list() {
+    async agent_list({ caller }) {
       const rows = await store.rows<AgentRow>(`SELECT ${AGENT_COLUMNS} FROM access_agents ORDER BY made_at, id`);
+      const agents = rows.map(agentOf);
       return {
-        answer: { result: 'listed', description: rows.length === 1 ? "This install has 1 agent sign-in." : `This install has ${rows.length} agent sign-ins.`, agents: rows.map(agentOf) },
+        answer: {
+          result: 'listed',
+          description: agents.length === 1 ? "This install has 1 agent sign-in." : `This install has ${agents.length} agent sign-ins.`,
+          agents: caller.kind === 'you' ? agents : agents.map(({ name: _name, ...metadata }) => metadata),
+        },
       };
     },
 

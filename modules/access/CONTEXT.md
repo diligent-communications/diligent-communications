@@ -42,7 +42,7 @@ Operations, from the [operations table](../../map/target.md#operations). Secret 
 | `sign_out` | none | You | `signed_out` |
 | `whoami` | none | Read | `you` with `level` and `signin`, the ID of this device's sign-in as activity lines name it (never the secret), `agent` with the agent's `id`, `name` and `level`. It answers the person and an agent, and nobody else as either: a capture device is refused it by the [door](../operations/CONTEXT.md), since it is not marked for a device, and its work refuses any caller that is neither |
 | `agent_create` | `request_id`, `name`, `level` | You | `created` with `agent` and, the first time only, `token`; `name_taken` |
-| `agent_list` | none | You | `listed` with `agents` |
+| `agent_list` | none | Read | `listed` with `agents`. The person sees each agent's name. An agent sees IDs, levels, switches and timestamps |
 | `agent_set` | `request_id`, `agent`, and `level` or `on` or both | You | `changed` with `agent`, `unknown_agent` |
 
 The numbers below marked "proposal" were chosen while building. They are not decisions by the owner. Each is one constant in `src/limits.ts`.
@@ -102,7 +102,7 @@ The lock stops new sign-ins only: a device that is already signed in keeps worki
 | `sign_out` ends that device's session and no other | "sign_out ends the session on that device" |
 | A session ends by itself when unused | "a session ends by itself" |
 | A caller with no sign-in may call `sign_in`, `password_set`, `account_connect_finish` and `capture_pair_finish` only | "a caller with no sign-in" |
-| An agent's level stops at Prepare, and a Read agent is refused a change | "a Read agent", "no agent, at either level" |
+| An agent's level stops at Prepare, and a Read agent is refused a change. Both agent levels can list agents and read activity | "a Read agent", "no agent, at either level" |
 | A switched-off agent is refused on its very next call, on every operation and on the agent connection, and switching it off erases nothing | "a switched-off agent is refused everything" |
 | A lost token is replaced by making a new agent: no operation shows a token again | "an agent is listed" and [operations](../operations/CONTEXT.md)' repeat test |
 

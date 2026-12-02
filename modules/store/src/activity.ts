@@ -49,10 +49,11 @@ export function activityWrites(entries: readonly ActivityEntry[]): Write[] {
 export function storeWork(store: Store): Readonly<Record<string, Work>> {
   return {
     ...settingsWork(store),
-    async activity_list({ input }) {
+    async activity_list({ caller, input }) {
       const limit = typeof input.limit === 'number' ? input.limit : ACTIVITY_LIMIT.default;
+      const visible = caller.kind === 'you' ? '' : "WHERE operation NOT IN ('password_set', 'sign_in', 'sign_out')";
       const entries = await store.rows<ActivityEntry>(
-        'SELECT at, who, operation, on_what AS "on", result FROM activity ORDER BY id DESC LIMIT ?',
+        `SELECT at, who, operation, on_what AS "on", result FROM activity ${visible} ORDER BY id DESC LIMIT ?`,
         limit,
       );
       return {

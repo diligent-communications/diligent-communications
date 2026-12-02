@@ -1,4 +1,5 @@
 import type { Operation, Work } from '../../../contracts/operation.ts';
+import { REFERENCE_LEVEL_DESCRIPTION, referenceRefusal } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import type { Store } from '../../store/src/store.ts';
 import { checkMail } from './mail-check.ts';
@@ -35,7 +36,7 @@ export const sourcesOperations: readonly Operation[] = [
     part: 'sources',
     meaning:
       "Where to open the original of one message, checked live at its source. A message Gmail no longer has is marked gone: its matter keeps its summary, quote and history. The address is in Gmail's own web mail.",
-    level: 'you',
+    level: 'read',
     // A read: it takes no request ID and keeps no answer. It may mark a
     // message gone, which is Diligent's own bookkeeping.
     changes: false,
@@ -49,6 +50,7 @@ export const sourcesOperations: readonly Operation[] = [
       gone: 'The source no longer has the message.',
       not_reachable: 'The source could not be asked about the message now.',
       unknown_message: 'No message has that ID.',
+      reference_level: REFERENCE_LEVEL_DESCRIPTION,
     },
   },
   ...mailReadOperations,
@@ -100,7 +102,7 @@ export function sourcesWork(store: Store, connections: Connections): Readonly<Re
       };
     },
 
-    async source_open({ input }) {
+    async source_open({ caller, input }) {
       const message = await messageById(store, String(input.message));
       if (message === undefined) {
         return { answer: { result: 'unknown_message', description: 'No message has that ID.' } };
@@ -114,6 +116,8 @@ export function sourcesWork(store: Store, connections: Connections): Readonly<Re
       if (message.kind !== 'mail') {
         return notReachable;
       }
+      const refused = await referenceRefusal(store, caller, message.account);
+      if (refused) return refused;
       const opened = await connections.openMailbox(message.account);
       if (opened.kind !== 'ready') {
         return notReachable;

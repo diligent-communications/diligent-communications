@@ -2,11 +2,23 @@ import { Buffer } from 'node:buffer';
 import { isAccountAddress, isAccountState } from '../../../contracts/account.ts';
 import type { Account, AccountState } from '../../../contracts/account.ts';
 import type { Outcome, Work, Write } from '../../../contracts/operation.ts';
+import type { Caller } from '../../../contracts/who.ts';
+import { settingsOf } from '../../store/src/settings.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 import { originalAddress } from './google.ts';
 import type { DraftCall, Google, MailAnswer, MailCall } from './google.ts';
 import { randomValue, seal, sha256, unseal } from './seal.ts';
+
+export const REFERENCE_LEVEL_DESCRIPTION =
+  "At this install's handover level, reference, Diligent asks Google nothing for an agent: the agent reads the mail through Google's own connection.";
+
+// Check before opening a mailbox, since even opening it may renew the sign-in.
+export async function referenceRefusal(store: Store, caller: Caller, account: string): Promise<Outcome | undefined> {
+  if (caller.kind === 'agent' && (await settingsOf(store)).handover_level === 'reference') {
+    return { answer: { result: 'reference_level', description: `At this install's handover level, reference, Diligent asks Google nothing for an agent: the mail of the mailbox ${account} is read through Google's own connection.` } };
+  }
+}
 
 // What Diligent asks Google for: which account this is and its address, and
 // to read and organise its mail. Google's page on Gmail's permissions says of
