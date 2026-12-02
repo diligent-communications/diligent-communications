@@ -14,6 +14,7 @@ import { linksTables, linksWork } from '../../links/src/links.ts';
 import { operationsTables } from '../../operations/src/door.ts';
 import { peopleTables, peopleWork } from '../../people/src/people.ts';
 import { sortingTables, sortingWork } from '../../sorting/src/sorting.ts';
+import { captureLines } from '../../sources/src/lines.ts';
 import { sourcesWork } from '../../sources/src/operations.ts';
 import type { CallReader } from '../../sources/src/reader.ts';
 import { sourcesTables } from '../../sources/src/sources.ts';
@@ -45,6 +46,7 @@ export function partsWork(
   );
   return {
     ...access.work,
+    ...access.capture(captureLines(store)),
     ...storeWork(store),
     ...briefWork(store),
     ...linksWork(store),

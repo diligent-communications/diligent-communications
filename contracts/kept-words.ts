@@ -9,11 +9,13 @@ export type Direction = (typeof DIRECTIONS)[number];
 // Once whole, they are kept in this shape and in no other: a source message,
 // a line and an activity line have no field of it. `message` is the source
 // message they belong to. `with` is who the text or call was with and `sender` who sent
-// it, each as the phone gave it, or empty. `words` is the text of a text, or
+// it, each as reported at intake, or empty. `words` is the text of a text, or
 // a call's transcript, which is empty for a call that has none. `attachments`
 // counts what came with a text and is not kept. `words_by` says what made a
-// transcript, and is empty for a text. `remove_after` is the time after which
-// none of this may be returned.
+// transcript, and is empty for a text. `by` is who brought it in.
+// `remove_after` is the first instant at which none of this may be returned.
+export type IntakeBy = 'you' | `device:${string}`;
+
 export type KeptWords = {
   message: string;
   with: string;
@@ -22,10 +24,11 @@ export type KeptWords = {
   words: string;
   attachments: number;
   words_by: string;
+  by: IntakeBy;
   remove_after: string;
 };
 
-export const KEPT_WORDS_FIELDS = ['message', 'with', 'sender', 'direction', 'words', 'attachments', 'words_by', 'remove_after'] as const;
+export const KEPT_WORDS_FIELDS = ['message', 'with', 'sender', 'direction', 'words', 'attachments', 'words_by', 'by', 'remove_after'] as const;
 
 // Characters one line of text may not hold: control characters.
 const CONTROL = /[\u0000-\u001f\u007f]/;
@@ -51,6 +54,7 @@ export function isKeptWords(value: unknown): value is KeptWords {
     Number.isInteger(value.attachments) &&
     (value.attachments as number) >= 0 &&
     isOneLine(value.words_by) &&
+    (value.by === 'you' || (typeof value.by === 'string' && value.by.startsWith('device:') && isId(value.by.slice(7)))) &&
     isUtcTime(value.remove_after)
   );
 }

@@ -29,7 +29,7 @@ export const PRETEND_PAGE = '/pretend-google/allow';
 export const GMAIL_READ = 'https://www.googleapis.com/auth/gmail.readonly';
 
 // Invented Google accounts, by the lasting IDs the pretend Google gives them.
-export const PRETEND_ACCOUNTS = { work: '104729000000000000001', home: '104729000000000000002', shapes: '104729000000000000003', drafts: '104729000000000000004' } as const;
+export const PRETEND_ACCOUNTS = { work: '104729000000000000001', home: '104729000000000000002', shapes: '104729000000000000003', drafts: '104729000000000000004', agentReads: '104729000000000000005' } as const;
 
 // The address the pretend Google gives each pretend account, unless a test
 // gives another. All are invented, on domains kept for examples.
@@ -38,6 +38,7 @@ export const PRETEND_ADDRESSES: Readonly<Record<string, string>> = {
   [PRETEND_ACCOUNTS.home]: 'robin.ashdown@mailbox.example',
   [PRETEND_ACCOUNTS.shapes]: 'yard@thornfield-supply.example',
   [PRETEND_ACCOUNTS.drafts]: 'drafts@example.test',
+  [PRETEND_ACCOUNTS.agentReads]: 'mailbox@example.test',
 };
 
 // A made-up Google set-up. The secret carries a marker the test chooses.

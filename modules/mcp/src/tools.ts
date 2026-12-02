@@ -34,6 +34,7 @@ function schemaOf(field: InputField): FieldSchema {
 const LEVEL_WORDS = {
   read: 'Needs the level read.',
   prepare: 'Needs the level prepare.',
+  act: 'Needs the level act.',
   you: "Needs the person's level, so an agent is answered not_allowed.",
   none: "The person's, so an agent is answered not_allowed.",
 } as const;

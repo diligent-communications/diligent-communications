@@ -14,21 +14,27 @@ const text: KeptWords = {
   words: 'The made-up words of a text.\nA second line.',
   attachments: 2,
   words_by: '',
+  by: 'device:4f2a9c01',
   remove_after: '2027-11-20T09:15:00.000Z',
 };
 
 test('kept words have exactly their fields, and the time after which they must not be returned', () => {
   assert.equal(isKeptWords(text), true);
   assert.deepEqual([...KEPT_WORDS_FIELDS].sort(), Object.keys(text).sort());
+  assert.equal(isKeptWords({ ...text, by: 'you' }), true);
   // A call's transcript says what made it. A call with no words keeps who it
   // was with.
   assert.equal(isKeptWords({ ...text, direction: 'out', words: 'A made-up transcript.', attachments: 0, words_by: 'a made-up transcriber' }), true);
   assert.equal(isKeptWords({ ...text, with: '', sender: '', words: '', attachments: 0 }), true);
 
   const { remove_after: _after, ...forever } = text;
+  const { by: _by, ...withoutIntake } = text;
   for (const value of [
     // Words with no time to remove them by are not kept words.
     forever,
+    withoutIntake,
+    { ...text, by: 'agent:4f2a9c01' },
+    { ...text, by: 'device:' },
     { ...text, remove_after: null },
     { ...text, remove_after: 'in a year' },
     { ...text, remove_after: '2027-11-20' },

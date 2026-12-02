@@ -5,6 +5,8 @@ import { isId, isWho } from '../../../contracts/who.ts';
 import type { Who } from '../../../contracts/who.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
+import { linesStep } from './lines.ts';
+import { textSteps } from './text-add.ts';
 
 // The list of source messages. A row has a column for each field of a source
 // message and no other, so it has nowhere to put a subject, a sender or a
@@ -94,6 +96,8 @@ export const sourcesTables: Tables = {
     // record nor among messages of one time.
     "ALTER TABLE sources_mail_checks ADD COLUMN page_skipped TEXT NOT NULL DEFAULT '[]' CHECK (length(page_skipped) <= 120000 AND instr(page_skipped, ' ') = 0)",
     "ALTER TABLE sources_mail_checks ADD COLUMN look_page_skipped TEXT NOT NULL DEFAULT '[]' CHECK (length(look_page_skipped) <= 120000 AND instr(look_page_skipped, ' ') = 0)",
+    linesStep,
+    ...textSteps,
   ],
 };
 

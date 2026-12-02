@@ -14,6 +14,7 @@ import { RETURN_PATH } from '../../../host/src/addresses.ts';
 import { program } from '../../../host/src/worker.ts';
 import { gmailReader } from '../../../sources/src/reader.ts';
 import { HOME, MAILS, WORK, bodyOf, senderOf, subjectOf } from '../../../sources/test/helpers/pretend-mails.ts';
+import { GMAIL_BODY_LIMIT } from '../../src/google.ts';
 import { NATIVE_DRAFT_SHAPES, WORDS, addNativeDraft, pretendGmail } from './pretend-gmail.ts';
 import type { PretendMailbox } from './pretend-gmail.ts';
 import { PRETEND_ACCOUNTS, PRETEND_PAGE, pretendGoogle, pretendPage } from './pretend-google.ts';
@@ -58,6 +59,26 @@ function fill(): void {
     ['ps-huge', 'huge', 'The price list is below.'],
   ] as const).entries()) {
     shapes.add({ id, at: now - (3 + index) * hour, body, words: { sender, subject: `Yard note ${index} ${WORDS.subject}`, body: text }, says: "Here's the price list you asked for, with this year's rates." });
+  }
+  const agentReads = gmail.mailbox(PRETEND_ACCOUNTS.agentReads);
+  agentReads.add({ id: 'source-for-agent', at: now - hour });
+  // A draft made in Gmail may have Bcc even though Diligent cannot save one with Bcc.
+  for (const [id, version, bcc] of [
+    ['draft-with-bcc', 'draft-version', 'hidden-one@example.test, hidden-two@example.test'],
+    ['draft-with-long-bcc', 'long-draft-version', 'a'.repeat(GMAIL_BODY_LIMIT) + '@example.test'],
+  ] as const) {
+    const message = agentReads.add({ id: version, labels: ['DRAFT'], at: now - hour });
+    agentReads.drafts.set(id, { raw: '', message, payload: {
+      mimeType: 'multipart/alternative',
+      headers: [
+        { name: 'To', value: 'visible@example.test' },
+        { name: 'Cc', value: 'copied@example.test' },
+        { name: 'Bcc', value: bcc },
+        { name: 'Subject', value: 'A draft subject' },
+        { name: 'Message-ID', value: '<agent-read-draft@mail.gmail.com>' },
+      ],
+      parts: [{ mimeType: 'text/plain', body: { data: btoa('A draft body'), size: 12 } }],
+    } });
   }
 }
 

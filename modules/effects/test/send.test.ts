@@ -2366,14 +2366,17 @@ test("Gmail's own word that it took the mail stands over anything written meanwh
   assert.deepEqual((await rows(two)).map((row) => [row.state, row.sent_message]), [['sent', 'm-landed-meanwhile']]);
 });
 
-test('an agent, a caller with no sign-in and a mailbox signed in only to read never reach Google for a send, its status or a withdrawal', async () => {
+test('an agent, a caller with no sign-in and a mailbox signed in only to read cannot send; status with no claim asks nothing', async () => {
   const one = await drafted();
   const readOnly = await it.connect(newSub(), undefined, `openid email ${GMAIL_READ}`);
   const from = it.sent();
   for (const [operation, fields] of [['mail_send', one.send], ['send_status', one.where], ['send_status', { account: one.account }], ['send_withdraw', one.where]] as const) {
-    assert.equal((await it.run(sorter, operation, fields)).result, 'not_allowed');
     assert.equal((await it.run(nobody, operation, fields)).result, 'not_signed_in');
   }
+  assert.equal((await it.run(sorter, 'mail_send', one.send)).result, 'not_allowed');
+  assert.equal((await it.run(sorter, 'send_withdraw', one.where)).result, 'not_allowed');
+  assert.equal((await it.run(sorter, 'send_status', one.where)).result, 'no_send');
+  assert.deepEqual((await it.run(sorter, 'send_status', { account: one.account })).claims, []);
   assert.equal((await it.run(you, 'mail_send', { account: readOnly, draft: 'r-9', version: 'v-9' })).result, 'needs_wider_permission');
   assert.equal((await it.run(you, 'mail_send', { account: 'ffffffffffffffff', draft: 'r-9', version: 'v-9' })).result, 'unknown_account');
   for (const [fields, field] of [[{ account: 'not-an-account' }, 'account'], [{ draft: 'r 9' }, 'draft'], [{ version: '../v' }, 'version']] as const) {

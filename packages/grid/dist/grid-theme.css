@@ -1,0 +1,31 @@
+/* Default sheet surfaces. Hosts can override these tokens. */
+:root {
+  --rs-surface: #fff;
+  --rs-text: #18212b;
+  --rs-muted: #526171;
+  --rs-gridline: #d4dce4;
+  --rs-header-bg: #edf1f5;
+  --rs-rowhead-bg: #f3f5f7;
+  --rs-row-alt: #f8fafd;
+  --rs-row-hover: #edf3fa;
+  --rs-select-bg: #dceaff;
+  --rs-select-border: #245eb1;
+  --rs-calc-bg: #edf1f5;
+  --rs-group-bg: #e9eef4;
+  --rs-focus: #245eb1;
+}
+:root[data-theme="dark"] {
+  --rs-surface: #171c24;
+  --rs-text: #e5edf6;
+  --rs-muted: #a2afbf;
+  --rs-gridline: #384350;
+  --rs-header-bg: #232c37;
+  --rs-rowhead-bg: #1d252f;
+  --rs-row-alt: #1a2029;
+  --rs-row-hover: #262f3c;
+  --rs-select-bg: #203e63;
+  --rs-select-border: #83b6fc;
+  --rs-calc-bg: #232c37;
+  --rs-group-bg: #242e3b;
+  --rs-focus: #83b6fc;
+}
