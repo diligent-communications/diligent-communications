@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { RECEIPT_COUNT_FIELDS, isReceipt, isSortRun } from '../sort-run.ts';
 import type { Receipt, ReceiptCounts, SortRun } from '../sort-run.ts';
-import { SOURCE_LIMITS, SOURCE_MESSAGE_FIELDS, isHandoverLevel, isReading, isSourceMessage } from '../source-message.ts';
+import { CAPTURE_HINTS, HANDOVER_LEVELS, SOURCE_KINDS, SOURCE_LIMITS, SOURCE_MESSAGE_FIELDS, handoverOf, isHandoverLevel, isProviderId, isReading, isSourceMessage } from '../source-message.ts';
 import type { SourceMessage } from '../source-message.ts';
 
 const waiting: SourceMessage = {
@@ -56,6 +56,56 @@ test('a source message has exactly its fields, and none for a subject, a sender 
   for (const value of broken) {
     assert.equal(isSourceMessage(value), false, JSON.stringify(value));
   }
+});
+
+test('a text and a call are the same row as a mail: IDs, times and hints, and none of their words', () => {
+  const text: SourceMessage = { ...waiting, kind: 'text', account: '7d20b6e1', provider_id: '4812:9f3c1a', thread: 't-19', hints: ['in', 'sms'] };
+  const call: SourceMessage = { ...waiting, kind: 'call', account: '7d20b6e1', provider_id: '377:0b7e22', thread: null, hints: ['in', 'missed'] };
+  for (const message of [text, call]) {
+    assert.equal(isSourceMessage(message), true, message.kind);
+    // The same fields as a mail's row, and no other.
+    assert.deepEqual(Object.keys(message).sort(), [...SOURCE_MESSAGE_FIELDS].sort(), message.kind);
+    for (const [field, value] of [['body', 'See you at four.'], ['words', 'See you at four.'], ['with', '+13605550142'], ['sender', 'A made-up sender'], ['direction', 'in']]) {
+      assert.equal(isSourceMessage({ ...message, [field as string]: value }), false, `${message.kind} ${field}`);
+    }
+    // Its account is the line's ID, never the line's number.
+    assert.equal(isSourceMessage({ ...message, account: '+13605550142' }), false, message.kind);
+    assert.equal(isSourceMessage({ ...message, account: '(360) 555-0142' }), false, message.kind);
+  }
+});
+
+test('a text or a call carries only the hints a capture device may say of it, and a mail keeps its label IDs', () => {
+  assert.deepEqual([...CAPTURE_HINTS], ['in', 'out', 'sms', 'mms', 'rcs', 'missed', 'voicemail']);
+  for (const hint of CAPTURE_HINTS) {
+    assert.equal(isProviderId(hint, SOURCE_LIMITS.hint), true, hint);
+  }
+  assert.equal(isSourceMessage({ ...waiting, kind: 'text', hints: ['out', 'mms'] }), true);
+  assert.equal(isSourceMessage({ ...waiting, kind: 'text', hints: ['in', 'rcs'] }), true);
+  assert.equal(isSourceMessage({ ...waiting, kind: 'call', hints: ['in', 'voicemail'] }), true);
+  assert.equal(isSourceMessage({ ...waiting, kind: 'call', hints: [...CAPTURE_HINTS] }), true);
+  assert.equal(isSourceMessage({ ...waiting, kind: 'text', hints: [] }), true);
+  // Any other hint is refused on a text or a call, however much it looks
+  // like an ID: a free slot would be a place for words to outlive their year.
+  for (const kind of ['text', 'call']) {
+    for (const hint of ['see-you-at-four', 'see_you_at_four', 'INBOX', 'Label_42', 'IN', 'sms2', 'other', 'see you at four', '', 7, null]) {
+      assert.equal(isSourceMessage({ ...waiting, kind, hints: [hint] }), false, `${kind} ${hint}`);
+      assert.equal(isSourceMessage({ ...waiting, kind, hints: ['in', hint] }), false, `${kind} in, ${hint}`);
+    }
+  }
+  // A mail's own check is as it was: any label ID, and no sentence.
+  for (const hint of ['see-you-at-four', 'INBOX', 'Label_42', 'in', 'other']) {
+    assert.equal(isSourceMessage({ ...waiting, hints: [hint] }), true, `mail ${hint}`);
+  }
+  assert.equal(isSourceMessage({ ...waiting, hints: ['see you at four'] }), false);
+});
+
+test('the handover level is for mail only: a text or a call is handed whole at either level', () => {
+  for (const level of HANDOVER_LEVELS) {
+    assert.equal(handoverOf('mail', level), level);
+    assert.equal(handoverOf('text', level), 'full');
+    assert.equal(handoverOf('call', level), 'full');
+  }
+  assert.deepEqual([...SOURCE_KINDS], ['mail', 'text', 'call']);
 });
 
 test('a waiting message says nothing about an outcome, and a sorted one says who, when and in which run', () => {

@@ -181,7 +181,7 @@ It never talks to the database or to Google, and it never calls a model. It neve
 
 | Hard rule | Test |
 | --- | --- |
-| Every operation for the current screen has a caller, and a form takes only what its operation takes. Google's return reaches `account_connect_finish`. The editor uses `draft_save`, `draft_get` and `draft_discard`. Send expires in the page and uses `mail_send`, with `send_status` for Check and `send_withdraw` for confirmed Withdraw | "every operation for the screen has a caller", `test/mail-page.test.ts` and `test/mail-send.test.ts` |
+| Every operation for the current screen has a caller, and a form takes only what its operation takes. Google's return reaches `account_connect_finish`. The editor uses `draft_save`, `draft_get` and `draft_discard`. Send expires in the page and uses `mail_send`, with `send_status` for Check and `send_withdraw` for confirmed Withdraw. The five capture device operations have no screen yet: their page comes with the Texts tab | "every operation for the screen has a caller", `test/mail-page.test.ts` and `test/mail-send.test.ts` |
 | Compose keeps unsaved typing, retries a held draft, saves on Close, and only discards after confirmation. Reply all uses Reply-To and quotes the original below the signature | `test/mail-page.test.ts`, "compose keeps typing" and "Reply all puts the signature above a plain quote" |
 | A pointer or keyboard moves or resizes the wide panel within Mail. Full size can restore the remembered rectangle | `test/mail-panel.test.ts` |
 | Undo, late callbacks and page close send nothing. A repeat uses the tap's original ID. A claim read decides the outcome, including after reload or withdrawal | `test/mail-send.test.ts` |

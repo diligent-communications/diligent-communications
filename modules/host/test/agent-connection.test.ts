@@ -219,7 +219,7 @@ for (const shape of shapes) {
     assert.equal(left.refusedStatus, 403);
     assert.deepEqual(left.refusedAnswer, {
       result: 'switched_off',
-      description: 'The caller\'s agent sign-in is switched off. The agent "refused" is switched off.',
+      description: 'The caller\'s sign-in is switched off. The agent "refused" is switched off.',
     });
     assert.deepEqual(
       left.refused,

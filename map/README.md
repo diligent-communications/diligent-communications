@@ -78,7 +78,7 @@ flowchart TD
 | Folder contract | Piece | Contract status | Outputs | Writes to |
 | --- | --- | --- | --- | --- |
 | [guides](../guides/CONTEXT.md) | — | Draft | The sorting guide, A recipe for each agent, The set-up guide | — |
-| [modules/access](../modules/access/CONTEXT.md) | 1 (draft) | Draft | The caller of a request, The person's sign-in and the agent sign-ins | — |
+| [modules/access](../modules/access/CONTEXT.md) | 1 (draft) | Draft | The caller of a request, The person's sign-in and the agent sign-ins, The capture devices and their sign-ins | — |
 | [modules/app](../modules/app/CONTEXT.md) | 1 (draft) | Draft | The screen: the Brief, a matter, Mail, search, the held list, mailboxes, settings and the first-run walk | — |
 | [modules/brief](../modules/brief/CONTEXT.md) | 1 (draft) | Draft | The Brief, a matter and a search, A matter's changes: edit in place and its state, A message moved to another matter, What a sort writes on a matter, Saved views, The person's own fields and their values, The matter of a mail conversation | — |
 | [modules/cli](../modules/cli/CONTEXT.md) | 1 (draft) | Draft | The `diligent` command: one operation per command, The local bridge, `diligent mcp`, which keeps an agent's own sign-in | — |
