@@ -594,26 +594,6 @@ function say(target, answer) {
 // `about` is the matter whose Done the notice on the screen offers to undo.
 const notice = { timer: 0, about: null };
 
-// The matters whose Done was pressed and whose pressed row may still be on
-// the screen. A matter is held from its press until a drawing made from a
-// read begun after its change answered has taken that row away or put a
-// fresh one in its place. `answered` says its change has answered.
-const doing = new Map();
-
-// A draw that finished as the latest has put what its reads gave on the
-// screen. A matter's change, once answered, starts a draw at once, so any
-// draw that is the latest after that began its reads after the answer: every
-// matter whose change has answered is let go. A draw thrown away as
-// superseded does not come here and lets go of nothing: the rows it would
-// have replaced are still there.
-function doneDrawn() {
-  for (const [matter, held] of doing) {
-    if (held.answered) {
-      doing.delete(matter);
-    }
-  }
-}
-
 // After a press on Done is taken, every press on any Done is dropped for
 // this many milliseconds, on every screen. When a row leaves, the row below
 // moves up under the thumb, so the second tap of a double tap would mark
@@ -723,7 +703,6 @@ function forgetSession() {
   }
   takeDownGrid(false);
   Object.assign(grid, { fit: null, remake: false, fits: 0, gave: [], touched: null, menus: {} });
-  doing.clear();
   document.querySelector('[data-filter]').value = '';
   document.getElementById('search-words').value = '';
   for (const count of document.querySelectorAll('[data-nav-count]')) {
@@ -791,52 +770,41 @@ function readRoute() {
   return { path: path || '/', params: new URLSearchParams(query) };
 }
 
-// Done is one change, however it is pressed. A second press on the same
-// matter, on its row, in the plain list or on its page, sends nothing while
-// the row that was pressed may still be on the screen (doing). No press on
-// any Done is taken within DOUBLE_PRESS of the last one taken. A change that
-// was refused, or could not be asked for, made nothing, so its matter is let
-// go at once and can be pressed again. And an answer that the matter was
-// done already never takes away a notice that offers to undo that matter's
-// Done.
+// One press on Done sends one change. No press on any Done is taken within
+// DOUBLE_PRESS of the last one taken, which is what stops a double tap.
+// Nothing else is held: a later press on a matter whose change has not been
+// drawn yet, or has not answered, sends a change of its own, with its own
+// request ID, which the install answers `already_so` when the first one
+// was made. That answer never takes away a notice that offers to undo the
+// matter's Done.
 async function markDone(matter) {
   const now = Date.now();
-  if (doing.has(matter.id) || now - donePressed < DOUBLE_PRESS) {
+  if (now - donePressed < DOUBLE_PRESS) {
     return;
   }
   donePressed = now;
-  const held = { answered: false };
-  doing.set(matter.id, held);
-  try {
-    const session = drawn.session;
-    const answer = await change('matter_set_state', { matter: matter.id, to: 'done' });
-    if (endedAnswer(answer)) {
-      return;
-    }
-    if (answer.result !== 'changed' && answer.result !== 'already_so') {
-      showAnswer(answer);
-      return;
-    }
-    // Only a change this page made moves a draft on: `already_so` made none.
-    if (answer.result === 'changed') {
-      rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
-    }
-    // The draw that begins here reads after this answer.
-    held.answered = true;
-    await rerender();
-    if (session !== drawn.session) {
-      return;
-    }
-    const undo = undoFor(matter, answer, { to: 'done' });
-    if (undo === undefined && noticeUndoes(matter.id)) {
-      return;
-    }
-    showNotice(`Done: ${matter.title}.`, undo, matter.id);
-  } finally {
-    if (!held.answered && doing.get(matter.id) === held) {
-      doing.delete(matter.id);
-    }
+  const session = drawn.session;
+  const answer = await change('matter_set_state', { matter: matter.id, to: 'done' });
+  if (endedAnswer(answer)) {
+    return;
   }
+  if (answer.result !== 'changed' && answer.result !== 'already_so') {
+    showAnswer(answer);
+    return;
+  }
+  // Only a change this page made moves a draft on: `already_so` made none.
+  if (answer.result === 'changed') {
+    rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
+  }
+  await rerender();
+  if (session !== drawn.session) {
+    return;
+  }
+  const undo = undoFor(matter, answer, { to: 'done' });
+  if (undo === undefined && noticeUndoes(matter.id)) {
+    return;
+  }
+  showNotice(`Done: ${matter.title}.`, undo, matter.id);
 }
 
 // What Undo asks for to put a matter back as it was before a change: open,
@@ -6149,10 +6117,6 @@ async function rerender() {
   // this device keeps is this sign-in's, and what is older than a day goes.
   if (!views.start && session === drawn.session && drawn.answered === session) {
     void mailStart(session);
-  }
-  // This draw is on the screen, unless a newer one began meanwhile.
-  if (latest(token) && session === drawn.session) {
-    doneDrawn();
   }
 }
 

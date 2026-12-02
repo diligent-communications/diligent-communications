@@ -453,14 +453,16 @@ for (const [label, hash, setUp] of [
   });
 }
 
-// Done pressed twice on one row, before the row has gone. It is one Done:
-// one change, and a notice whose Undo is never taken away by a later answer
-// that the matter was done already.
+// Done pressed twice on one row. Pressed twice at once it is one change, by
+// the 400 ms rule. Pressed again later, while its row is still showing, a
+// second change may be sent: nothing keeps a list of matters whose change is
+// on its way. The install answers that the matter was done already, and that
+// answer never takes away the notice that offers Undo.
 for (const [label, hash, setUp] of [
   ['the Brief', '#/', async () => {}],
   ['Waiting', '#/?show=waiting', async (id: string) => void (await it.atCommandLine.call('matter_set_state', { matter: id, to: 'waiting' }))],
 ] as const) {
-  test(`two presses on one row's Done, on ${label}, make one change and leave its Undo: pressed in one tick, pressed again with the first answer already back, and when a later answer says the matter was done already`, async () => {
+  test(`two presses on one row's Done, on ${label}: in one tick they make one change; a second press after 400 ms, with the first answer back and its read of the Brief not yet drawn, sends a second request that changes nothing; and an answer that the matter was done already never takes away the notice that offers Undo, which still puts the matter back`, async () => {
     const id = it.brief.matters.registration!;
     await setUp(id);
     const was = await matterNow(id);
@@ -490,27 +492,54 @@ for (const [label, hash, setUp] of [
       await putBack();
       assert.equal((await matterNow(id)).state, was.state, 'and Undo works');
 
-      // The second press comes with the first answer already back, while the
-      // Brief is still being loaded again and the row is still on the screen.
+      // The second press comes after 400 ms, with the first answer already
+      // back, while the Brief is still being loaded again and the row is
+      // still on the screen. Nothing holds it: a second change is sent, with
+      // its own request ID, and the install answers that the matter was done
+      // already. Its own read of the Brief is drawn and the row goes. Then
+      // the first press's read comes back, late: the notice offers Undo, and
+      // Undo puts the matter back.
       await afterDoublePress();
+      const answers: string[] = [];
+      page.rewrite(
+        'matter_set_state',
+        (answer) => {
+          answers.push(answer.result as string);
+          return answer;
+        },
+        { when: (input) => input.to === 'done', times: 2 },
+      );
       const held = page.hold('brief_list');
       const second = rowOf()!.querySelector('.cell-done button')!;
-      const pressed = second.fire('click');
+      await second.fire('click');
       await held.reached;
       assert.equal((await matterNow(id)).state, 'done', 'the first answer is back');
-      await second.fire('click');
-      held.release();
-      await pressed;
-      await page.idle();
-      assert.equal(sentDone(), 2, 'the second press sent nothing');
-      assert.equal(offersUndo(), true, 'the notice still offers Undo');
-
-      // A later answer for the same matter, that it was done already, from a
-      // control left over from before: the notice keeps its Undo.
+      assert.equal(rowOf()?.querySelector('.cell-done button'), second, 'its row is still showing');
       await afterDoublePress();
       await second.fire('click');
+      await page.until(() => rowOf() === undefined, "the row gone, drawn from the second press's read");
+      held.release();
       await page.idle();
-      assert.equal(sentDone(), 3, 'the control left over was let through, and answered that the matter was done already');
+      assert.equal(sentDone(), 3, 'the second press sent a change of its own');
+      assert.deepEqual(answers, ['changed', 'already_so'], 'which changed nothing');
+      const requestIds = page.requests.filter((one) => one.operation === 'matter_set_state' && (one.input as { to: string }).to === 'done').map((one) => (one.input as { request_id: string }).request_id);
+      assert.equal(new Set(requestIds).size, 3, 'each press that was taken has its own request ID');
+      assert.equal(offersUndo(), true, 'the notice offers Undo');
+      await putBack();
+      assert.equal((await matterNow(id)).state, was.state, 'and Undo works');
+
+      // A later answer for the same matter, that it was done already, once
+      // its notice is on the screen, from a control left over from before:
+      // the notice keeps its Undo.
+      await afterDoublePress();
+      const third = rowOf()!.querySelector('.cell-done button')!;
+      await third.fire('click');
+      await page.until(() => rowOf() === undefined && offersUndo(), 'the matter done again, with its notice');
+      await page.idle();
+      await afterDoublePress();
+      await third.fire('click');
+      await page.idle();
+      assert.equal(sentDone(), 5, 'the control left over was let through, and answered that the matter was done already');
       assert.equal(offersUndo(), true, 'the notice that offers Undo is not replaced by one that does not');
       await putBack();
       assert.equal((await matterNow(id)).state, was.state, 'and Undo still works');
@@ -612,96 +641,55 @@ for (const wide of [false, true]) {
   });
 }
 
-// Two matters marked done one after the other on a wide screen. The first
-// one's read of the Brief is still on its way when the second is pressed, so
-// when it comes back it is thrown away as superseded and draws nothing: the
-// first matter's row, the one that was pressed, is still on the screen. The
-// matter stays held until a drawing made from a read begun after its change
-// answered has replaced that row.
-test("a matter marked done stays held while the row that was pressed is still showing: a read thrown away as superseded lets go of nothing, so a press on that row sends no second request; the drawing from a later read lets it go; and a change that was refused lets its matter go at once", async () => {
-  const three = threeMatters();
-  const titles = await three.each(async (id) => (await matterNow(id)).title);
-  await withPage('#/', { wide: true, grid: stubGrid(WORKS) }, async (page) => {
-    await page.until(() => stubTitles(page).length > 0, 'the rows drawn');
+// A Done request that never answers. Nothing keeps a list of matters whose
+// change is on its way, so nothing is stuck: the row's Done keeps working,
+// and a later press sends a new request with its own request ID.
+test("a Done request that never answers leaves nothing stuck: after 400 ms the Done of the same matter's row sends a new request with its own request ID, which marks the matter done, shows its notice and can be undone", async () => {
+  const id = it.brief.matters.registration!;
+  const was = await matterNow(id);
+  await withPage('#/', { wide: false, grid: stubGrid(WORKS) }, async (page) => {
+    const rowOf = (): PageNode | undefined => page.document.querySelectorAll('.stub-row').find((one) => one.querySelector('.row-title')!.textContent === was.title);
+    const doneOfRow = (): PageNode | undefined => rowOf()?.querySelector('.cell-done button') ?? undefined;
+    const requestIds = (): string[] => page.requests.filter((one) => one.operation === 'matter_set_state' && (one.input as { matter: string; to: string }).matter === id && (one.input as { to: string }).to === 'done').map((one) => (one.input as { request_id: string }).request_id);
+    const notice = q(page, '[data-notice]');
+    const undo = q(page, '[data-notice-undo]');
+    const offersUndo = (): boolean => !notice.hidden && !undo.hidden && q(page, '[data-notice-text]').textContent === `Done: ${was.title}.`;
+    await page.until(() => rowOf() !== undefined, 'the rows drawn in the grid');
     await page.idle();
-    const doneSent = (id: string): number => page.requests.filter((one) => one.operation === 'matter_set_state' && (one.input as { matter: string; to: string }).matter === id && (one.input as { to: string }).to === 'done').length;
-    const noticeText = (): string => (q(page, '[data-notice]').hidden ? '' : q(page, '[data-notice-text]').textContent);
-    const [a, b] = [doneOf(page, titles[0]!), doneOf(page, titles[1]!)];
 
-    // A change that is refused changes nothing, so its matter is let go at
-    // once: the same row can be pressed again.
-    page.rewrite('matter_set_state', () => ({ result: 'not_allowed', description: 'The install refused the change.' }), { unsent: true });
-    await a.fire('click');
-    await page.until(() => noticeText().includes('The install refused the change.'), 'the refusal said');
-    await page.idle();
-    assert.equal((await matterNow(three.ids[0]!)).state, 'open');
-    const refused = doneSent(three.ids[0]!);
+    // The first request is not sent on to the install, and what the page
+    // would be handed for it is held for good: the request never answers.
+    page.rewrite('matter_set_state', () => ({ result: 'not_allowed', description: 'This answer never came.' }), { unsent: true });
+    const never = page.hold('matter_set_state');
+    const first = doneOfRow()!;
+    await first.fire('click');
+    await never.reached;
+    assert.equal(requestIds().length, 1);
+    assert.equal((await matterNow(id)).state, was.state, 'the matter is still open');
 
-    // The first matter is marked done. Its change answers, and the read of
-    // the Brief that follows is held on its way.
-    await afterDoublePress();
-    const firstRead = page.hold('brief_list');
-    await a.fire('click');
-    await firstRead.reached;
-    assert.equal((await matterNow(three.ids[0]!)).state, 'done', 'the first change has answered');
-    assert.equal(doneSent(three.ids[0]!), refused + 1, 'the row let go by the refusal was pressed again and taken');
-
-    // The second matter is marked done. Its change answers, and its read,
-    // begun later, is held too: the first read is now superseded.
-    await afterDoublePress();
-    const secondRead = page.hold('brief_list');
-    await b.fire('click');
-    await secondRead.reached;
-    assert.equal((await matterNow(three.ids[1]!)).state, 'done', 'the second change has answered');
-
-    // The older read comes back, is thrown away, and draws nothing. The first
-    // matter's notice is shown; its pressed row is still on the screen.
-    firstRead.release();
-    await page.until(() => noticeText() === `Done: ${titles[0]}.`, "the first matter's notice");
-    assert.equal(doneOf(page, titles[0]!), a, 'the row that was pressed is still showing');
-    await afterDoublePress();
-    await a.fire('click');
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    assert.equal(doneSent(three.ids[0]!), refused + 1, 'a press on that row sends no second request');
-
-    // The later read comes back and is drawn: both rows are gone, and the
-    // first matter is let go. A control left over from before is taken, and
-    // answered that the matter was done already.
-    secondRead.release();
-    await page.until(() => !stubTitles(page).includes(titles[0]!) && !stubTitles(page).includes(titles[1]!), 'both rows gone');
-    await page.idle();
-    await afterDoublePress();
-    await a.fire('click');
-    await page.idle();
-    assert.equal(doneSent(three.ids[0]!), refused + 2, 'let go once a later read was drawn');
-    assert.deepEqual(await three.states(), ['done', 'done', 'open']);
-
-    // A drawing made from a read begun before a matter's change answered
-    // lets go of nothing either, though it is the latest and puts a fresh
-    // row in the place of the one pressed. The Brief is asked for again, as
-    // when the address changes, and that read is held. The third matter is
-    // pressed, and its answer is held on its way back. The read is drawn:
-    // it was made before the change, so the matter has a fresh row, open.
-    // A press on that row sends no second request.
-    await afterDoublePress();
-    const c = doneOf(page, titles[2]!);
-    const earlyRead = page.hold('brief_list');
+    // Other requests still work. A later read of the Brief draws the matter
+    // again, still open, with a fresh row.
     page.go('#/?again=1');
-    await earlyRead.reached;
-    const answer = page.hold('matter_set_state');
-    await c.fire('click');
-    await answer.reached;
-    earlyRead.release();
-    await page.until(() => stubTitles(page).includes(titles[2]!) && doneOf(page, titles[2]!) !== c, 'the Brief drawn from the earlier read, with a fresh row for the third matter');
+    await page.until(() => doneOfRow() !== undefined && doneOfRow() !== first, 'the Brief drawn again, the matter still open');
+
+    // After 400 ms that row's Done is pressed. It sends a new request, with
+    // its own request ID, and this one is answered.
     await afterDoublePress();
-    await doneOf(page, titles[2]!).fire('click');
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    assert.equal(doneSent(three.ids[2]!), 1, 'no second request from a row drawn from a read made before the change answered');
-    answer.release();
-    await page.until(() => noticeText() === `Done: ${titles[2]}.`, "the third matter's notice");
+    await doneOfRow()!.fire('click');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(requestIds().length, 2, 'the press sent a new request');
+    assert.equal(new Set(requestIds()).size, 2, 'with its own request ID');
+    await page.until(() => rowOf() === undefined && offersUndo(), 'the matter done: its row gone and its notice shown');
+    assert.equal((await matterNow(id)).state, 'done');
+    await undo.fire('click');
+    await eventually(async () => (await matterNow(id)).state === was.state, 'the matter put back');
+    await page.until(() => rowOf() !== undefined, 'its row back in the grid');
+
+    // Only so that the page can be closed with nothing in the air.
+    never.release();
     await page.idle();
-    assert.deepEqual(await three.states(), ['done', 'done', 'done']);
-  }).finally(three.openAgain);
+    assert.equal(requestIds().length, 2, 'and nothing was sent again');
+  }).finally(() => it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' }));
 });
 
 // A stand-in for the grid that keeps a layout and draws a Columns menu the
