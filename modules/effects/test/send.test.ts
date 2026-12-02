@@ -217,9 +217,13 @@ test('cancel before the hold fences both an earlier send in renewal and later re
   const from = slow.gmail.calls.length;
   const arrived = Promise.withResolvers<void>();
   const released = Promise.withResolvers<void>();
+  let held = false;
   slow.tokenBehaves(async () => {
-    arrived.resolve();
-    await released.promise;
+    if (!held) {
+      held = true;
+      arrived.resolve();
+      await released.promise;
+    }
     return 'answer' as const;
   });
   t.after(() => { released.resolve(); slow.tokenBehaves(() => 'answer'); });

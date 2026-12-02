@@ -229,7 +229,9 @@ test('cancel appears after repeats stop, asks once, keeps busy available and cle
   assert.equal(screen.spot.find('data-mail-send-check'), undefined);
   assert.equal(screen.sender.available(screen.account, 'r-1'), false);
   assert.deepEqual(await screen.cache.entries('send', screen.account), []);
-  await screen.spot.find('data-mail-send-copy')!.click();
+  const copy = screen.spot.find('data-mail-send-copy');
+  assert.ok(copy, 'the owner can make a new draft after cancellation');
+  await copy.click();
   assert.equal(screen.copies.length, 1);
 });
 
