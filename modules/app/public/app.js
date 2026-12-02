@@ -673,6 +673,7 @@ function forgetSession() {
   Object.assign(view, { lanes: [], picked: [], walkAgent: null, agents: null, filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), views: null, fields: [], from: null });
   view.drafts.clear();
   moreFor = null;
+  agentTokenQueue.length = 0;
   closeAgentDialog(false);
   // The sheet of "more" is closed, and holds no title and no day.
   const sheet = document.getElementById('more');
@@ -3282,17 +3283,23 @@ function settingsField(id, title, description, control) {
   );
 }
 
+const AGENT_LEVEL_WORDS = { read: 'Read', prepare: 'Prepare', act: 'Act for you' };
+
+function agentSetSaved(answer) {
+  return ['changed', 'act_granted', 'act_removed'].includes(answer.result);
+}
+
 function agentRow(agent) {
   const title = `agent-${agent.id}`;
   let saved = { level: agent.level, on: agent.on };
   const pending = agentsBusy.get(agent.id);
-  const level = el('select', { 'aria-label': `Level of ${agent.name}` }, ...['read', 'prepare'].map((value) => el('option', { value, selected: agent.level === value, text: value })));
+  const level = el('select', { 'aria-label': `Level of ${agent.name}` }, ...Object.entries(AGENT_LEVEL_WORDS).map(([value, text]) => el('option', { value, selected: agent.level === value, text })));
   const access = el('button', { type: 'button', class: 'agent-switch', role: 'switch', 'aria-label': `Access for ${agent.name}` });
   const word = el('span', { 'aria-hidden': 'true' });
   access.append(word);
   const said = el('p', { class: 'agent-said settings-description', role: 'status' });
   const save = el('button', { type: 'button', class: 'button', 'data-agent-save': '', 'aria-label': `Save changes for ${agent.name}`, text: 'Save' });
-  const levelWord = el('span', { text: saved.level === 'prepare' ? 'Prepare' : 'Read' });
+  const levelWord = el('span', { text: AGENT_LEVEL_WORDS[saved.level] });
   let on = pending?.on ?? saved.on;
   const update = () => {
     access.setAttribute('aria-checked', String(on));
@@ -3308,7 +3315,10 @@ function agentRow(agent) {
   });
   save.addEventListener('click', () => {
     if (!save.hidden) {
-      void setAgent(agent.id, { level: level.value, on });
+      const request = {};
+      if (level.value !== saved.level) request.level = level.value;
+      if (on !== saved.on) request.on = on;
+      void setAgent(agent.id, request, { level: level.value, on });
     }
   });
   const lock = (busy) => {
@@ -3323,14 +3333,15 @@ function agentRow(agent) {
     },
     finish(answer) {
       lock(false);
-      if (answer.result === 'changed') {
+      const didSave = agentSetSaved(answer);
+      if (didSave) {
         saved = { level: answer.agent.level, on: answer.agent.on };
         level.value = saved.level;
         on = saved.on;
-        levelWord.textContent = saved.level === 'prepare' ? 'Prepare' : 'Read';
+        levelWord.textContent = AGENT_LEVEL_WORDS[saved.level];
       }
       update();
-      const saveState = answer.result === 'changed' ? '' : answer === NO_ANSWER ? 'The install did not confirm the save.' : 'Changes were not saved.';
+      const saveState = didSave ? '' : answer === NO_ANSWER ? 'The install did not confirm the save.' : 'Changes were not saved.';
       said.textContent = [answer.result, answer.description, saveState, ADVICE[answer.result]].filter(Boolean).join(' ');
     },
   });
@@ -3362,11 +3373,11 @@ const agentsBusy = new Map();
 // Each row on screen now can show the request and its answer after a redraw.
 const agentsShown = new Map();
 
-async function setAgent(id, request) {
+async function setAgent(id, request, choice) {
   if (agentsBusy.has(id)) {
     return;
   }
-  agentsBusy.set(id, request);
+  agentsBusy.set(id, choice);
   agentsShown.get(id)?.start();
   const answer = await change('agent_set', { agent: id, ...request });
   // An answer after the person signed out writes nothing, and frees nothing:
@@ -3375,7 +3386,49 @@ async function setAgent(id, request) {
     return;
   }
   agentsBusy.delete(id);
-  agentsShown.get(id)?.finish(answer);
+  const shown = handoffActToken(answer);
+  agentsShown.get(id)?.finish(shown);
+}
+
+// A grant can finish in another view, or while the dialog is occupied.
+// Keep each pending handoff only in this page's current session.
+const agentTokenQueue = [];
+const NEW_AGENT_RECOVERY = 'If you lose the token, create a new agent.';
+
+function handoffActToken(answer) {
+  if (answer.result !== 'act_granted' || typeof answer.token !== 'string') {
+    return answer;
+  }
+  const { token, ...shown } = answer;
+  agentTokenQueue.push({
+    title: `Act granted for ${answer.agent.name}`,
+    token,
+    recovery: 'If you lose this token, lower the level and grant Act again.',
+  });
+  offerAgentToken();
+  return shown;
+}
+
+function showAgentToken(dialog, { title, token, recovery = NEW_AGENT_RECOVERY }) {
+  const form = dialog.querySelector('form');
+  form.reset();
+  form.querySelector('output').replaceChildren();
+  form.hidden = true;
+  dialog.querySelector('[data-agent-dialog-title]').textContent = title;
+  dialog.querySelector('[data-agent-token]').textContent = token;
+  dialog.querySelector('[data-agent-token-loss]').textContent = recovery;
+  dialog.querySelector('[data-agent-created]').hidden = false;
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+  dialog.querySelector('[data-agent-copy]').focus();
+}
+
+function offerAgentToken() {
+  const dialog = document.querySelector('[data-agent-dialog]');
+  if (agentTokenQueue.length > 0 && !dialog.open && !busy.has(dialog.querySelector('form'))) {
+    showAgentToken(dialog, agentTokenQueue.shift());
+  }
 }
 
 // The page owns the dialog across views. Dismissal and session end clear
@@ -3384,6 +3437,7 @@ function closeAgentDialog(restoreFocus = true) {
   const dialog = document.querySelector('[data-agent-dialog]');
   const form = dialog.querySelector('form');
   dialog.querySelector('[data-agent-token]').textContent = '';
+  dialog.querySelector('[data-agent-token-loss]').textContent = NEW_AGENT_RECOVERY;
   dialog.querySelector('[data-agent-copy-status]').textContent = '';
   dialog.querySelector('[data-agent-created]').hidden = true;
   dialog.querySelector('[data-agent-dialog-title]').textContent = 'New agent';
@@ -3414,12 +3468,14 @@ function wireAgentDialog() {
   const done = dialog.querySelector('[data-agent-done]');
   const dismiss = () => {
     if (!busy.has(form)) {
-      closeAgentDialog();
+      closeAgentDialog(agentTokenQueue.length === 0);
+      offerAgentToken();
     }
   };
   document.querySelector('[data-agent-new]').addEventListener('click', () => {
     if (!dialog.open && !busy.has(form)) {
       closeAgentDialog(false);
+      offerAgentToken();
       dialog.showModal();
     }
   });
@@ -3563,6 +3619,7 @@ async function submit(form) {
   const hasAgentToken = agentDialog !== null && answer.result === 'created' && typeof answer.token === 'string';
   if (agentDialog !== null && !agentDialog.open && !hasAgentToken) {
     closeAgentDialog(false);
+    offerAgentToken();
     return;
   }
   if (answer === NO_ANSWER) {
@@ -3579,22 +3636,13 @@ async function submit(form) {
     }
   }
   if (hasAgentToken) {
-    form.reset();
-    output.replaceChildren();
-    form.hidden = true;
-    agentDialog.querySelector('[data-agent-dialog-title]').textContent = 'Agent created';
-    agentDialog.querySelector('[data-agent-token]').textContent = answer.token;
-    agentDialog.querySelector('[data-agent-created]').hidden = false;
-    if (!agentDialog.open) {
-      agentDialog.showModal();
-    }
-    agentDialog.querySelector('[data-agent-copy]').focus();
+    showAgentToken(agentDialog, { title: 'Agent created', token: answer.token });
     if (readRoute().path === '/settings') {
       void rerender();
     }
     return;
   }
-  show(output, answer);
+  show(output, handoffActToken(answer));
   // Once the person is signed in, the Brief is the next thing to see; after
   // the first password, set with the set-up code, the walk's next step.
   if (answer.result === 'signed_in') {
@@ -3603,6 +3651,8 @@ async function submit(form) {
   } else if (answer.result === 'set' && form.querySelector('[name="code"]') !== null) {
     view.agents = null;
     location.hash = '#/start/mailbox';
+  } else if (form.dataset.operation === 'agent_set' && agentSetSaved(answer)) {
+    void rerender();
   } else if ('rerender' in form.dataset && (answer.result === 'changed' || answer.result === 'already_so' || answer.result === 'created')) {
     // The walk's step is drawn again: the lanes picked now, asked for again,
     // or the commands with the name of the agent just made.

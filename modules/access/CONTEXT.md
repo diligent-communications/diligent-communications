@@ -41,13 +41,13 @@ Operations, from the [operations table](../../map/target.md#operations). Secret 
 | `sign_in` | `password` (s) | — | `signed_in`, `wrong_password`, `locked_out` with `until` |
 | `sign_out` | none | You | `signed_out` |
 | `whoami` | none | Read | `you` with `level` and `signin`, the ID of this device's sign-in as activity lines name it (never the secret), `agent` with the agent's `id`, `name` and `level`. It answers the person and an agent, and nobody else as either: a capture device is refused it by the [door](../operations/CONTEXT.md), since it is not marked for a device, and its work refuses any caller that is neither |
-| `agent_create` | `request_id`, `name`, `level` | You | `created` with `agent` and, the first time only, `token`; `name_taken` |
+| `agent_create` | `request_id`, `name`, `level` (Read or Prepare) | You | `created` with `agent` and, the first time only, `token`; `name_taken` |
 | `agent_list` | none | Read | `listed` with `agents`. The person sees each agent's name. An agent sees IDs, levels, switches and timestamps |
-| `agent_set` | `request_id`, `agent`, and `level` or `on` or both | You | `changed` with `agent`, `unknown_agent` |
+| `agent_set` | `request_id`, `agent`, and `level` (Read, Prepare or Act) or `on` or both | You | `act_granted` with `agent` and, the first time only, a new `token`; `act_removed` or `changed` with `agent`; `unknown_agent` |
 
 The numbers below marked "proposal" were chosen while building. They are not decisions by the owner. Each is one constant in `src/limits.ts`.
 
-**The set-up code.** The person who controls the install's hosting account makes it: a random value of at least 32 characters, kept as the install's secret `SETUP_CODE`. On Cloudflare only someone who controls that account can set a secret. On a PC it is a line in Cloudflare's local secrets file, `.dev.vars`, which git ignores, and the hosting account is whoever can write that file. The install never makes, shows or returns the code, and it is in no table. `password_set` with a code sets the password without a session, ends every other session, signs the calling device in as `sign_in` would, and uses the code up: the install keeps a SHA-256 fingerprint of it and refuses that code from then on. A new code in the secret is the way back from a forgotten password, and because it signs the device in, it gets the person in whatever the password lock says. Agent sign-ins stay as they are. No code set, or one shorter than 32 characters, means every code is answered `wrong_code`.
+**The set-up code.** The person who controls the install's hosting account makes it: a random value of at least 32 characters, kept as the install's secret `SETUP_CODE`. On Cloudflare only someone who controls that account can set a secret. On a PC it is a line in Cloudflare's local secrets file, `.dev.vars`, which git ignores, and the hosting account is whoever can write that file. The install never makes, shows or returns the code, and it is in no table. `password_set` with a code sets the password without a session, ends every other session, signs the calling device in as `sign_in` would, and uses the code up: the install keeps a SHA-256 fingerprint of it and refuses that code from then on. A new code in the secret is the way back from a forgotten password, and because it signs the device in, it gets the person in whatever the password lock says. In the same landing, every Act agent falls to Prepare, including those switched off. Tokens and switches stay as they are. The reset keeps its usual `set` activity line and records an `act_removed` line by `you` for each lowered agent under `password_set`. Those lines follow the same visibility as other password activity. No code set, or one shorter than 32 characters, means every code is answered `wrong_code`.
 
 A wrong set-up code is not locked. A lock here would let a stranger who keeps trying block the one way back. A random code of that length cannot be guessed, so its length is the limit, and it is compared in constant time.
 
@@ -65,7 +65,9 @@ The lock stops new sign-ins only: a device that is already signed in keeps worki
 
 - `sign_in` starts a session only if the password it checked is still the password. One that was checking the old password while a change or a reset landed starts none.
 - `password_set` with the current password writes only if that is still the password and the caller's session still stands. If the session was ended meanwhile it answers `not_signed_in`.
-- `agent_set` writes only the fields it was given, and only if the agent is as it was read. A level change never switches an agent on or off, and the answer says how the agent is now.
+- `agent_set` lands while the person's session still stands and the agent's level, switch and token fingerprint are as read. It writes only the given fields and the new fingerprint on a grant. The answer says how the agent was left.
+
+**Act.** Settings calls this level “Act for you.” The person's signed-in session gives or takes it through `agent_set`. Signing in is enough. Raising an agent to Act replaces its token in the same landing as the level and the `act_granted` activity line. The old token fails on its next request. A repeat of the grant returns the kept answer without the token. Lowering an agent keeps its token at the lower level from its next request and records `act_removed`. Act has no time or inactivity limit. An ordinary signed-in password change preserves agent levels.
 
 **Sessions.** The password is typed once per device. A session ends at `sign_out` on that device, at a password change or reset as above, or by itself after 90 days without use (a proposal). Using it starts the 90 days again.
 
@@ -89,7 +91,7 @@ The lock stops new sign-ins only: a device that is already signed in keeps worki
 | The first password needs the set-up code, and a used code is refused | "the first password needs the set-up code" |
 | A wrong set-up code is refused however often it is tried, and never locks | the same test |
 | No set-up code, or a short one, refuses every code | "an install with no set-up code" |
-| A new set-up code resets the password, ends every other session and leaves agents | "a new set-up code is the way back" |
+| A new set-up code resets the password, ends every other session and lowers every Act agent to Prepare | "a new set-up code is the way back" and "a setup-code reset lowers every Act agent" |
 | A reset by set-up code signs the calling device in, even while the password is locked | "with the password locked, a reset by set-up code still gets the person in" |
 | Without a code, `password_set` needs the session and the current password | "once a password exists" and "changing the password while signed in" |
 | Wrong tries lock the password, the lock ends by itself, and a signed-in device keeps working | "a wrong password is refused" and "a wrong current password counts toward the lock" |
@@ -102,9 +104,9 @@ The lock stops new sign-ins only: a device that is already signed in keeps worki
 | `sign_out` ends that device's session and no other | "sign_out ends the session on that device" |
 | A session ends by itself when unused | "a session ends by itself" |
 | A caller with no sign-in may call `sign_in`, `password_set`, `account_connect_finish` and `capture_pair_finish` only | "a caller with no sign-in" |
-| An agent's level stops at Prepare, and a Read agent is refused a change. Both agent levels can list agents and read activity | "a Read agent", "no agent, at either level" |
+| Act reaches the same operations as Prepare on every way in, including being refused agent management | [cli](../cli/CONTEXT.md)'s `test/bridge.test.ts`, "Read, Prepare and Act meet the same operation floors on each way in" |
 | A switched-off agent is refused on its very next call, on every operation and on the agent connection, and switching it off erases nothing | "a switched-off agent is refused everything" |
-| A lost token is replaced by making a new agent: no operation shows a token again | "an agent is listed" and [operations](../operations/CONTEXT.md)' repeat test |
+| The Act grant rotates the token once. A repeat never shows it, and a demotion keeps it at the lower level | "only an explicit grant rotates the token" and [store](../store/CONTEXT.md)'s secret check |
 
 ## Texts and calls slice 2: capture devices (in review)
 

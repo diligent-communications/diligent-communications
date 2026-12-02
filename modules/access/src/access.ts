@@ -1,6 +1,7 @@
 import type { Agent } from '../../../contracts/agent.ts';
 import type { Outcome, Standing, Work, Write } from '../../../contracts/operation.ts';
 import type { AgentLevel, Caller } from '../../../contracts/who.ts';
+import { activityForSubjects } from '../../store/src/activity.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 import { captureSteps, captureWork, deviceOfToken } from './capture.ts';
@@ -142,7 +143,7 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
         return {
           answer: {
             result: 'set',
-            description: 'The password was set with the set-up code. Every other session was ended, this device is signed in, and that set-up code is now used up.',
+            description: 'The password was set with the set-up code. Every other session was ended, Act agents were lowered to Prepare, this device is signed in, and that set-up code is now used up.',
           },
           as: 'you',
           on: `session:${begun.id}`,
@@ -156,6 +157,11 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
             { sql: 'DELETE FROM access_sessions', values: [] },
             begun.write,
             { sql: "DELETE FROM access_tries WHERE kind = 'password'", values: [] },
+            activityForSubjects(now.toISOString(), 'you', 'password_set', 'act_removed', {
+              sql: "SELECT 'agent:' || id AS subject FROM access_agents WHERE level = 'act'",
+              values: [],
+            }),
+            { sql: "UPDATE access_agents SET level = 'prepare' WHERE level = 'act'", values: [] },
           ],
         };
       }
@@ -300,13 +306,25 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
       };
     },
 
-    async agent_set({ input }) {
+    async agent_set({ caller, input }) {
+      if (caller.kind !== 'you') {
+        throw new Error('agent_set reached access without the person.');
+      }
       if (input.level === undefined && input.on === undefined) {
         return {
           answer: { result: 'invalid_input', description: 'The input is not what this operation takes. For `agent_set`, give `level`, `on` or both.' },
         };
       }
-      const row = (await store.rows<AgentRow>(`SELECT ${AGENT_COLUMNS} FROM access_agents WHERE id = ?`, String(input.agent)))[0];
+      const sessionStands = 'SELECT 1 FROM access_sessions WHERE id = ?';
+      if ((await store.rows(sessionStands, caller.session)).length === 0) {
+        return {
+          answer: { result: 'not_signed_in', description: 'The caller has no sign-in that this install knows. The session was ended while this was being done.' },
+          session: { end: true },
+        };
+      }
+      const [row] = await store.rows<AgentRow & { fingerprint: string }>(
+        `SELECT ${AGENT_COLUMNS}, fingerprint FROM access_agents WHERE id = ?`, String(input.agent),
+      );
       if (row === undefined) {
         return { answer: { result: 'unknown_agent', description: 'No agent has that ID.' } };
       }
@@ -315,22 +333,39 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
         level: input.level === undefined ? row.level : (input.level as AgentLevel),
         on: input.on === undefined ? row.is_on === 1 : input.on === true,
       };
+      const granted = row.level !== 'act' && agent.level === 'act';
+      const removed = row.level === 'act' && agent.level !== 'act';
+      const token = granted ? newSignIn(TOKEN_PREFIX) : undefined;
+      const writes: Write[] = [
+        // A password reset or sign-out may have ended this session since the
+        // request began. A grant must land before that happens or be refused.
+        stillTrue(sessionStands, [caller.session]),
+        // Compare the token as well as the level and switch so a change
+        // cannot use a row that has since been lowered and raised again.
+        stillTrue('SELECT 1 FROM access_agents WHERE id = ? AND level = ? AND is_on = ? AND fingerprint = ?', [
+          row.id, row.level, row.is_on, row.fingerprint,
+        ]),
+      ];
+      if (token !== undefined) {
+        writes.push({ sql: 'UPDATE access_agents SET level = ?, fingerprint = ? WHERE id = ?', values: [agent.level, await fingerprint(token), agent.id] });
+      } else if (input.level !== undefined) {
+        writes.push({ sql: 'UPDATE access_agents SET level = ? WHERE id = ?', values: [agent.level, agent.id] });
+      }
+      if (input.on !== undefined) {
+        writes.push({ sql: 'UPDATE access_agents SET is_on = ? WHERE id = ?', values: [agent.on ? 1 : 0, agent.id] });
+      }
+      const state = `The agent "${agent.name}" is now at the level ${agent.level} and switched ${agent.on ? 'on' : 'off'}.`;
       return {
         answer: {
-          result: 'changed',
-          description: `The agent "${agent.name}" is now at the level ${agent.level} and switched ${agent.on ? 'on' : 'off'}.`,
+          result: granted ? 'act_granted' : removed ? 'act_removed' : 'changed',
+          description: granted
+            ? `${state} The previous token stopped working. The new token is shown once. If it was lost, lower the level and grant Act again.`
+            : state,
           agent,
+          ...(token === undefined ? {} : { token }),
         },
         on: `agent:${agent.id}`,
-        writes: [
-          // The answer says how the agent is now, so nothing is written if
-          // the agent was changed since it was read.
-          stillTrue('SELECT 1 FROM access_agents WHERE id = ? AND level = ? AND is_on = ?', [row.id, row.level, row.is_on]),
-          // Only the fields given are written. A level change never touches
-          // whether the agent is on.
-          ...(input.level === undefined ? [] : [{ sql: 'UPDATE access_agents SET level = ? WHERE id = ?', values: [agent.level, agent.id] }]),
-          ...(input.on === undefined ? [] : [{ sql: 'UPDATE access_agents SET is_on = ? WHERE id = ?', values: [agent.on ? 1 : 0, agent.id] }]),
-        ],
+        writes,
       };
     },
 

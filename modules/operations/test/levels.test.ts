@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { operationList } from '../src/list.ts';
 
-test('the catalog matches the closed lists of operations at you and none', () => {
-  const namesAt = (level: 'you' | 'none') => operationList.filter((operation) => operation.level === level).map((operation) => operation.name).sort();
-  assert.deepEqual({ you: namesAt('you'), none: namesAt('none') }, {
+test('the catalog matches the closed lists of operations at You, none and Act', () => {
+  const namesAt = (level: 'you' | 'none' | 'act') => operationList.filter((operation) => operation.level === level).map((operation) => operation.name).sort();
+  assert.deepEqual({ you: namesAt('you'), none: namesAt('none'), act: namesAt('act') }, {
     you: [
       'account_connect_start',
       'account_disconnect',
@@ -37,5 +37,6 @@ test('the catalog matches the closed lists of operations at you and none', () =>
       'view_save',
     ],
     none: ['account_connect_finish', 'capture_pair_finish', 'password_set', 'sign_in'],
+    act: [],
   });
 });

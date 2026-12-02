@@ -5,7 +5,7 @@ import { isAgent } from '../agent.ts';
 import { DOORS, LEVELS, OPEN_DOORS, isAgentLevel, isCaller, isDoors, isLevel, isWho, levelOf, levelReaches, whoOf } from '../who.ts';
 import type { Caller, Doors } from '../who.ts';
 
-test('each level includes the ones before it, and an agent level stops at prepare', () => {
+test('each level includes the ones before it, and an agent level stops at Act', () => {
   assert.equal(levelReaches('you', 'read'), true);
   assert.equal(levelReaches('you', 'you'), true);
   assert.equal(levelReaches('prepare', 'read'), true);
@@ -13,11 +13,15 @@ test('each level includes the ones before it, and an agent level stops at prepar
   assert.equal(levelReaches('read', 'prepare'), false);
   assert.equal(levelReaches('prepare', 'you'), false);
   assert.equal(levelReaches('read', 'you'), false);
+  assert.equal(levelReaches('act', 'prepare'), true);
+  assert.equal(levelReaches('act', 'you'), false);
+  assert.equal(levelReaches('prepare', 'act'), false);
 
   assert.equal(isLevel('you'), true);
   assert.equal(isAgentLevel('you'), false);
   assert.equal(isAgentLevel('prepare'), true);
-  for (const value of ['', 'Read', 'act', null, 1]) {
+  assert.equal(isAgentLevel('act'), true);
+  for (const value of ['', 'Read', 'Act', null, 1]) {
     assert.equal(isLevel(value), false);
   }
 });
@@ -62,15 +66,14 @@ test('a caller is nobody, the person with a session ID, or an agent with a level
 
 const doors: Doors = { texts: true, calls: false, contacts_in: true, people_out: false };
 
-test('a device is a third kind of caller, recorded as device:<id>, and it is not a fourth level', () => {
+test('a device is recorded as device:<id> and holds no level', () => {
   const device: Caller = { kind: 'device', id: '9c41', on: true, doors };
   assert.equal(isCaller(device), true);
   assert.equal(isCaller({ ...device, on: false }), true);
   assert.equal(whoOf(device), 'device:9c41');
   assert.equal(isWho(whoOf(device)), true);
-  // A device holds no level, and there are still three.
   assert.equal(levelOf(device), null);
-  assert.deepEqual([...LEVELS], ['read', 'prepare', 'you']);
+  assert.deepEqual([...LEVELS], ['read', 'prepare', 'act', 'you']);
   assert.equal(isLevel('device'), false);
   assert.equal(isAgentLevel('device'), false);
 
@@ -123,6 +126,7 @@ test('an agent has exactly its six fields and never a token', () => {
     last_used_at: null,
   };
   assert.equal(isAgent(agent), true);
+  assert.equal(isAgent({ ...agent, level: 'act' }), true);
   assert.equal(isAgent({ ...agent, last_used_at: '2026-01-03T00:00:00.000Z' }), true);
   assert.equal(isAgent({ ...agent, token: 'anything' }), false);
   assert.equal(isAgent({ ...agent, level: 'you' }), false);

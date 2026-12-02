@@ -72,6 +72,7 @@ What is recorded, one [activity line](../../contracts/CONTEXT.md#activity-line) 
 
 - Every call to an operation that changes something, by a caller with a sign-in, except when a matching kept device answer is withheld because access has changed.
 - A call that proved the person by itself: a successful `sign_in`, or `password_set` with a set-up code, as `you`.
+- A set-up code reset also records each agent it lowers from Act, as the [access contract](../access/CONTEXT.md) describes.
 - A call that proved a capture device by itself: a `capture_pair_finish` with a good code from a caller with no sign-in, as that device, `device:<id>`. A stranger's refused code leaves no line.
 - A stranger's wrong try that starts a password lock, as `diligent`: one line for one lock. A stranger's other wrong tries leave no line, so a stranger cannot fill the record. A lock started by a signed-in caller's wrong try, the current password in `password_set` included, has no `diligent` line. It is that caller's refused change, recorded under that caller by the first rule here, as `locked_out`.
 - A read leaves no line. Nor does a matching device repeat whose kept answer is withheld or a repeat that returns a kept answer.
