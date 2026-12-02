@@ -138,6 +138,68 @@ async function startBridge(home: string, args: string[] = []): Promise<Bridge> {
   };
 }
 
+test('Read, Prepare and Act meet the same operation floors on each way in', async (t) => {
+  const install = await startInstall();
+  t.after(() => install.close());
+  const person = commandLine(install);
+  assert.equal((await person.call('password_set', { code: install.setupCode, password: madeUp('password') })).result, 'set');
+  for (const level of ['read', 'prepare', 'act'] as const) {
+    const created = await person.call('agent_create', { name: `matrix-${level}`, level: level === 'act' ? 'prepare' : level });
+    assert.equal(created.result, 'created');
+    const { id } = created.agent as Agent;
+    let token = String(created.token);
+    if (level === 'act') {
+      const originalHome = newFolder('bridge-home');
+      const original = watched(originalHome, token);
+      assert.equal(await original.run(['--install', install.origin, 'mcp', '--token']), 0);
+      const originalBridge = await startBridge(originalHome);
+      t.after(() => originalBridge.close());
+      assert.equal(((await originalBridge.call('whoami')).agent as Agent).level, 'prepare');
+      const request = { request_id: madeUp('request'), agent: id, level };
+      const grant = await person.call('agent_set', request);
+      assert.equal(grant.result, 'act_granted');
+      assert.equal(typeof grant.token, 'string');
+      assert.deepEqual(await originalBridge.call('whoami'), NOT_AN_AGENT);
+      assert.equal('token' in await person.call('agent_set', request), false);
+      token = String(grant.token);
+    }
+    await t.test(level, async (t) => {
+      const older = await agentConnection(install, token);
+      t.after(() => older.close());
+      const newer = await agentConnection(install, token, 'newer');
+      t.after(() => newer.close());
+      const home = newFolder('bridge-home');
+      const terminal = watched(home, token);
+      assert.equal(await terminal.run(['--install', install.origin, 'mcp', '--token']), 0, terminal.said.join(' '));
+      const bridge = await startBridge(home);
+      t.after(() => bridge.close());
+      const ways = { address: screen(install, token), older, newer, bridge };
+      for (const [way, client] of Object.entries(ways)) {
+        assert.equal(((await client.call('whoami')).agent as Agent).level, level, way);
+        for (const operation of operationList) {
+          // The door checks the floor before validating input. An empty
+          // request exercises admission without supplying a change to make.
+          const answer = await client.call(operation.name);
+          const refused = operation.level === 'you' || operation.level === 'none' ||
+            (operation.level === 'prepare' && level === 'read');
+          assert.equal(answer.result === 'not_allowed', refused, `${way} ${operation.name}: ${answer.result}`);
+          assert.notEqual(answer.result, 'unavailable', `${way} ${operation.name}`);
+        }
+      }
+      if (level === 'act') {
+        const db = await install.database();
+        const refusals = await db.prepare("SELECT operation, count(*) AS lines FROM activity WHERE who = ? AND result = 'not_allowed' AND operation IN ('agent_set', 'password_set') GROUP BY operation ORDER BY operation")
+          .bind(`agent:${id}`)
+          .all();
+        // The bridge refuses a no-level operation locally, after whoami.
+        assert.deepEqual(refusals.results, [{ operation: 'agent_set', lines: 4 }, { operation: 'password_set', lines: 3 }]);
+        assert.equal((await person.call('agent_set', { agent: id, level: 'prepare' })).result, 'act_removed');
+        assert.equal(((await bridge.call('whoami')).agent as Agent).level, 'prepare');
+      }
+    });
+  }
+});
+
 test('agent reads agree on the screen request path, command-line bridge and agent connection', async (t) => {
   const install = await startInstall({ pretendGoogle: true });
   t.after(() => install.close());

@@ -3309,6 +3309,38 @@ test("Settings says what each setting is now and gives each agent a row; Save se
   }
 });
 
+test('Settings reads Act for you, shows the replacement token on grant and sends switch-only edits without a level', async () => {
+  const created = await it.onScreen.call('agent_create', { name: 'settings-act', level: 'prepare' });
+  assert.equal(created.result, 'created');
+  const { id } = created.agent as { id: string };
+  await withPage('#/settings', { wide: true }, async (page) => {
+    const selector = `[data-agent="${id}"]`;
+    await page.until(() => page.document.querySelector(selector) !== null, 'the saved agent row');
+    const row = q(page, selector);
+    const level = row.querySelector('select')!;
+    const save = row.querySelector('[data-agent-save]')!;
+    const said = row.querySelector('.agent-said')!;
+    level.value = 'act';
+    await level.fire('change');
+    await save.fire('click');
+    await page.until(() => said.textContent.startsWith('act_granted'), 'the grant answer');
+    assert.match(row.querySelector('.agent-meta')!.textContent, /^Act for you ·/);
+    const token = said.querySelector('code')!.textContent;
+    assert.match(token, /^dla_/);
+    assert.equal((await screen(it.install, String(created.token)).call('whoami')).result, 'not_signed_in');
+    assert.equal((await screen(it.install, token).call('whoami')).result, 'agent');
+
+    // Another signed-in session takes Act away while this row still shows it.
+    assert.equal((await it.onScreen.call('agent_set', { agent: id, level: 'prepare' })).result, 'act_removed');
+    await row.querySelector('[role="switch"]')!.fire('click');
+    await save.fire('click');
+    await page.until(() => said.textContent.startsWith('changed'), 'the switch answer');
+    assert.match(row.querySelector('.agent-meta')!.textContent, /^Prepare ·/);
+    assert.equal(said.textContent.includes(token), false);
+    assert.equal((await screen(it.install, token).call('whoami')).result, 'switched_off');
+  });
+});
+
 test("an agent's change on its way shows on the row drawn again after leaving Settings and coming back, and its answer is said there", async () => {
   const mail = await mailBrief();
   try {

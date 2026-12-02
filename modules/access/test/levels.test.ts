@@ -94,7 +94,7 @@ test('a Read agent may read who it is and is refused every change', async () => 
   assert.equal(listed.find((row) => row.id === agent.id)?.level, 'read');
 });
 
-test('no agent, at either level, can make or change an agent, and both can read the agents and activity', async () => {
+test('Read and Prepare agents can read the agents and activity, and can neither make nor change an agent', async () => {
   const { connection: reader } = await newAgent('second-reader', 'read');
   const { connection: preparer, agent } = await newAgent('preparer', 'prepare');
   const before = ((await person.call('agent_list')).agents as Agent[]).length;
@@ -105,6 +105,104 @@ test('no agent, at either level, can make or change an agent, and both can read 
     assert.equal((await connection.call('agent_set', { agent: agent.id, on: false })).result, 'not_allowed');
   }
   assert.equal(((await person.call('agent_list')).agents as Agent[]).length, before);
+});
+
+test('only an explicit grant rotates the token, a repeat omits it, and lowering applies on the next call', async () => {
+  const { agent, token, connection } = await newAgent('raised', 'read');
+  const another = await newAgent('unchanged', 'prepare');
+  const address = (token: string, operation = 'whoami', input = {}) => post(install, operation, input, { authorization: `Bearer ${token}` });
+  assert.equal((await person.call('agent_create', { name: 'direct-act', level: 'act' })).result, 'invalid_input');
+  assert.equal((await connection.call('agent_set', { agent: agent.id, level: 'act' })).result, 'not_allowed');
+  assert.equal((await address(token)).answer.result, 'agent');
+  assert.equal((await address(another.token)).answer.result, 'agent');
+
+  const request = { request_id: madeUp('request'), agent: agent.id, level: 'act' };
+  const grant = await person.call('agent_set', request);
+  assert.equal(grant.result, 'act_granted');
+  assert.equal((grant.agent as Agent).level, 'act');
+  const replacement = grant.token;
+  assert.equal(typeof replacement, 'string');
+  assert.notEqual(replacement, token);
+  assert.equal((await address(token)).answer.result, 'not_signed_in');
+  await assert.rejects(connection.call('whoami'));
+  assert.equal((await address(another.token)).answer.result, 'agent');
+  assert.equal(((await address(replacement as string)).answer.agent as Agent).level, 'act');
+  const repeat = await person.call('agent_set', request);
+  const { token: _shownOnce, ...keptGrant } = grant;
+  assert.deepEqual(repeat, keptGrant);
+  assert.equal((await person.call('agent_set', { agent: agent.id, level: 'act' })).result, 'changed');
+
+  const acting = await agentConnection(install, replacement as string);
+  connections.push(acting);
+  const lowered = await person.call('agent_set', { agent: agent.id, level: 'read' });
+  assert.equal(lowered.result, 'act_removed');
+  assert.equal('token' in lowered, false);
+  assert.equal(((await acting.call('whoami')).agent as Agent).level, 'read');
+  assert.equal((await acting.call('sort_start')).result, 'not_allowed');
+  assert.equal((await address(token)).answer.result, 'not_signed_in');
+
+  const lines = (await activity()).filter((line) => line.on === `agent:${agent.id}` && line.operation === 'agent_set');
+  assert.deepEqual(lines.map(({ who, result }) => [who, result]), [
+    ['you', 'act_removed'], ['you', 'changed'], ['you', 'act_granted'],
+  ]);
+});
+
+test('a setup-code reset lowers every Act agent, records each demotion and preserves the other sign-ins', async () => {
+  const running = await startInstall();
+  try {
+    const owner = screen(running);
+    const password = madeUp('password');
+    assert.equal((await owner.call('password_set', { code: running.setupCode, password })).result, 'set');
+    const make = async (name: string, level: 'read' | 'prepare') => {
+      const answer = await owner.call('agent_create', { name, level });
+      assert.equal(answer.result, 'created');
+      return { id: (answer.agent as Agent).id, token: String(answer.token) };
+    };
+    const reader = await make('reader', 'read');
+    const preparer = await make('preparer', 'prepare');
+    const actor = await make('actor', 'prepare');
+    const switchedOff = await make('off-actor', 'prepare');
+    const grant = await owner.call('agent_set', { agent: actor.id, level: 'act' });
+    assert.equal(grant.result, 'act_granted');
+    const off = await owner.call('agent_set', { agent: switchedOff.id, level: 'act', on: false });
+    assert.equal(off.result, 'act_granted');
+    const token = String(grant.token);
+    const who = (token: string) => screen(running, token).call('whoami');
+
+    const changedPassword = madeUp('password');
+    assert.equal((await owner.call('password_set', { current: password, password: changedPassword })).result, 'set');
+    // Last-seen bookkeeping does not impose any time limit on Act.
+    const database = await running.database();
+    await database.prepare("UPDATE access_agents SET last_used_at = '2000-01-01T00:00:00.000Z' WHERE id = ?").bind(actor.id).run();
+    assert.equal(((await who(token)).agent as Agent).level, 'act');
+    const recovered = screen(running);
+    assert.equal((await recovered.call('password_set', { code: running.setupCode, password })).result, 'wrong_code');
+    assert.equal(((await who(token)).agent as Agent).level, 'act');
+    const resetCode = madeUp('setup-code');
+    await running.changeSetupCode(resetCode);
+    assert.equal((await recovered.call('password_set', { code: resetCode, password })).result, 'set');
+    assert.equal((await owner.call('whoami')).result, 'not_signed_in');
+    assert.equal((await recovered.call('whoami')).result, 'you');
+    assert.equal(((await who(reader.token)).agent as Agent).level, 'read');
+    assert.equal(((await who(preparer.token)).agent as Agent).level, 'prepare');
+    assert.equal(((await who(token)).agent as Agent).level, 'prepare');
+    assert.equal((await who(actor.token)).result, 'not_signed_in');
+    assert.equal((await who(String(off.token))).result, 'switched_off');
+    const listed = (await recovered.call('agent_list')).agents as Agent[];
+    const loweredOff = listed.find(({ id }) => id === switchedOff.id)!;
+    assert.deepEqual([loweredOff.level, loweredOff.on], ['prepare', false]);
+    const entries = (await recovered.call('activity_list')).entries as ActivityEntry[];
+    assert.deepEqual(entries.slice(0, 3).map(({ who, operation, result }) => [who, operation, result]), [
+      ['you', 'password_set', 'set'],
+      ['you', 'password_set', 'act_removed'],
+      ['you', 'password_set', 'act_removed'],
+    ]);
+    assert.deepEqual(entries.slice(1, 3).map(({ on }) => on).sort(), [`agent:${actor.id}`, `agent:${switchedOff.id}`].sort());
+    const agentEntries = (await screen(running, token).call('activity_list')).entries as ActivityEntry[];
+    assert.equal(agentEntries.some(({ operation }) => operation === 'password_set'), false);
+  } finally {
+    await running.close();
+  }
 });
 
 test("an operation at the person's level answers not_allowed on the agent connection, and each refused change is recorded under the agent", async () => {

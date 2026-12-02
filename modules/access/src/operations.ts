@@ -1,6 +1,6 @@
 import { CAPTURE_KINDS, CAPTURE_NAME_LENGTH } from '../../../contracts/capture-device.ts';
 import type { Operation } from '../../../contracts/operation.ts';
-import { AGENT_LEVELS } from '../../../contracts/who.ts';
+import { AGENT_LEVELS, INITIAL_AGENT_LEVELS } from '../../../contracts/who.ts';
 import { PAIRING_MINUTES, PASSWORD_LENGTH } from './limits.ts';
 
 const password = {
@@ -18,7 +18,7 @@ export const accessOperations: readonly Operation[] = [
     name: 'password_set',
     part: 'access',
     meaning:
-      'Set the password. With an unused set-up code it needs no session, ends every other session and signs the calling device in. Without one it needs the person\'s session and the current password.',
+      'Set the password. An unused set-up code ends every other session, lowers Act agents to Prepare and signs the calling device in. Without a code, this needs the person’s session and the current password.',
     level: 'none',
     changes: true,
     request_id: false,
@@ -85,7 +85,7 @@ export const accessOperations: readonly Operation[] = [
     request_id: true,
     input: {
       name: { kind: 'text', meaning: 'A name for the agent, not used by another agent.', required: true, max: 64 },
-      level: { kind: 'choice', meaning: 'The level the agent holds.', required: true, choices: AGENT_LEVELS },
+      level: { kind: 'choice', meaning: 'The level the agent starts at.', required: true, choices: INITIAL_AGENT_LEVELS },
     },
     results: {
       created: 'The agent sign-in was made.',
@@ -106,7 +106,7 @@ export const accessOperations: readonly Operation[] = [
   {
     name: 'agent_set',
     part: 'access',
-    meaning: 'Change an agent\'s level, or switch it off or on.',
+    meaning: 'Change an agent’s level, or switch it off or on. Raising it to Act replaces its token in the same change. The new token is shown once.',
     level: 'you',
     changes: true,
     request_id: true,
@@ -116,9 +116,12 @@ export const accessOperations: readonly Operation[] = [
       on: { kind: 'yes_no', meaning: 'True to switch the agent on, false to switch it off.', required: false },
     },
     results: {
+      act_granted: 'The agent was raised to Act and its previous token was replaced.',
+      act_removed: 'The agent was lowered from Act.',
       changed: 'The agent was changed.',
       unknown_agent: 'No agent has that ID.',
     },
+    shown_once: ['token'],
   },
   {
     name: 'capture_pair_start',

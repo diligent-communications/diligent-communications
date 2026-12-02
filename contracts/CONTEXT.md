@@ -18,7 +18,7 @@ None of these shapes is stored with a version number yet. Each heading names the
 
 ### Level
 
-`who.ts`. `read`, `prepare` or `you`. Each level includes the ones before it. An agent holds `read` or `prepare`, never `you`. A [device](#caller) holds none: it is a kind of caller, not a fourth level.
+`who.ts`. `read`, `prepare`, `act` or `you`. Each level includes the ones before it. An agent can hold Read, Prepare or Act. Only the person's session holds You. A [device](#caller) holds no level.
 
 ### Who did it
 
@@ -49,7 +49,7 @@ On the agent connection a device's sign-in is no sign-in: step 4 of the [host](.
 
 ### Agent
 
-`agent.ts`. `id`, `name`, `level` (`read` or `prepare`), `on` (true or false), `made_at`, and `last_used_at`, which is empty until the agent's first call. It has no field for the token.
+`agent.ts`. `id`, `name`, `level` (`read`, `prepare` or `act`), `on` (true or false), `made_at`, and `last_used_at`, which is empty until the agent's first call. It has no field for the token.
 
 ### Matter
 
@@ -197,7 +197,7 @@ Each is empty until there has been one. Check-ins, and where a line's freshness 
 `operation.ts`. One entry in the operations list:
 
 - `name`, in lowercase and underscores, the `part` that owns it, and its `meaning`.
-- `level`: `read`, `prepare`, `you`, or `none`. `none` means it needs no session: its part's contract says what the call itself must prove. It is never an agent's: an agent sign-in is answered `not_allowed`.
+- `level`: `read`, `prepare`, `act`, `you`, or `none`. A level is required for every operation. Act has no operations of its own yet and reaches the same operations as Prepare. `none` means it needs no session: its part's contract says what the call itself must prove. An agent sign-in is answered `not_allowed`.
 - `changes`: true when the caller asks it to change something. A read is false.
 - `bookkeeping`: true for a read that may make the install write bookkeeping of its own when it is called. It is said of a read only. The caller still asks for no change: no line is recorded for the call and no answer of it is kept. Which bookkeeping, and why, is in the contract of the part that owns the operation.
 - `device`: true when a capture [device](#caller) may call it. A device may call an operation that says so and no other, whatever the other's level, one at `none` included. It is said only of an operation at the level `you`, so such an operation is open to a device or the person, and an agent, whose level never reaches `you`, is answered `not_allowed`. The [door](../modules/operations/CONTEXT.md) checks the mark, in its step 3. No operation in the list carries it yet.

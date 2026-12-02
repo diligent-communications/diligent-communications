@@ -3282,17 +3282,23 @@ function settingsField(id, title, description, control) {
   );
 }
 
+const AGENT_LEVEL_WORDS = { read: 'Read', prepare: 'Prepare', act: 'Act for you' };
+
+function agentSetSaved(answer) {
+  return ['changed', 'act_granted', 'act_removed'].includes(answer.result);
+}
+
 function agentRow(agent) {
   const title = `agent-${agent.id}`;
   let saved = { level: agent.level, on: agent.on };
   const pending = agentsBusy.get(agent.id);
-  const level = el('select', { 'aria-label': `Level of ${agent.name}` }, ...['read', 'prepare'].map((value) => el('option', { value, selected: agent.level === value, text: value })));
+  const level = el('select', { 'aria-label': `Level of ${agent.name}` }, ...Object.entries(AGENT_LEVEL_WORDS).map(([value, text]) => el('option', { value, selected: agent.level === value, text })));
   const access = el('button', { type: 'button', class: 'agent-switch', role: 'switch', 'aria-label': `Access for ${agent.name}` });
   const word = el('span', { 'aria-hidden': 'true' });
   access.append(word);
   const said = el('p', { class: 'agent-said settings-description', role: 'status' });
   const save = el('button', { type: 'button', class: 'button', 'data-agent-save': '', 'aria-label': `Save changes for ${agent.name}`, text: 'Save' });
-  const levelWord = el('span', { text: saved.level === 'prepare' ? 'Prepare' : 'Read' });
+  const levelWord = el('span', { text: AGENT_LEVEL_WORDS[saved.level] });
   let on = pending?.on ?? saved.on;
   const update = () => {
     access.setAttribute('aria-checked', String(on));
@@ -3308,7 +3314,10 @@ function agentRow(agent) {
   });
   save.addEventListener('click', () => {
     if (!save.hidden) {
-      void setAgent(agent.id, { level: level.value, on });
+      const request = {};
+      if (level.value !== saved.level) request.level = level.value;
+      if (on !== saved.on) request.on = on;
+      void setAgent(agent.id, request, { level: level.value, on });
     }
   });
   const lock = (busy) => {
@@ -3323,15 +3332,19 @@ function agentRow(agent) {
     },
     finish(answer) {
       lock(false);
-      if (answer.result === 'changed') {
+      const didSave = agentSetSaved(answer);
+      if (didSave) {
         saved = { level: answer.agent.level, on: answer.agent.on };
         level.value = saved.level;
         on = saved.on;
-        levelWord.textContent = saved.level === 'prepare' ? 'Prepare' : 'Read';
+        levelWord.textContent = AGENT_LEVEL_WORDS[saved.level];
       }
       update();
-      const saveState = answer.result === 'changed' ? '' : answer === NO_ANSWER ? 'The install did not confirm the save.' : 'Changes were not saved.';
+      const saveState = didSave ? '' : answer === NO_ANSWER ? 'The install did not confirm the save.' : 'Changes were not saved.';
       said.textContent = [answer.result, answer.description, saveState, ADVICE[answer.result]].filter(Boolean).join(' ');
+      if (answer.result === 'act_granted' && typeof answer.token === 'string') {
+        said.append(' Keep this new token now. The previous token has stopped working. ', el('code', { text: answer.token }));
+      }
     },
   });
   if (pending !== undefined) {
@@ -3362,11 +3375,11 @@ const agentsBusy = new Map();
 // Each row on screen now can show the request and its answer after a redraw.
 const agentsShown = new Map();
 
-async function setAgent(id, request) {
+async function setAgent(id, request, choice) {
   if (agentsBusy.has(id)) {
     return;
   }
-  agentsBusy.set(id, request);
+  agentsBusy.set(id, choice);
   agentsShown.get(id)?.start();
   const answer = await change('agent_set', { agent: id, ...request });
   // An answer after the person signed out writes nothing, and frees nothing:
@@ -3603,6 +3616,8 @@ async function submit(form) {
   } else if (answer.result === 'set' && form.querySelector('[name="code"]') !== null) {
     view.agents = null;
     location.hash = '#/start/mailbox';
+  } else if (form.dataset.operation === 'agent_set' && agentSetSaved(answer)) {
+    void rerender();
   } else if ('rerender' in form.dataset && (answer.result === 'changed' || answer.result === 'already_so' || answer.result === 'created')) {
     // The walk's step is drawn again: the lanes picked now, asked for again,
     // or the commands with the name of the agent just made.

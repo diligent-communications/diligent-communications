@@ -134,7 +134,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
     whoami: ['read', false, 'agent you'],
     agent_create: ['you', true, 'created name_taken'],
     agent_list: ['read', false, 'listed'],
-    agent_set: ['you', true, 'changed unknown_agent'],
+    agent_set: ['you', true, 'act_granted act_removed changed unknown_agent'],
     // Pairing a capture device. The start's answer carries the one-time code
     // once. The finish takes no request ID, so the token it answers with is
     // in no kept answer.
@@ -234,7 +234,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
   // The sign-ins an answer shows once: an agent's token, and a pairing code.
   assert.deepEqual(
     operationList.filter((operation) => operation.part === 'access' && operation.shown_once !== undefined).map((operation) => [operation.name, operation.shown_once]),
-    [['agent_create', ['token']], ['capture_pair_start', ['code']]],
+    [['agent_create', ['token']], ['agent_set', ['token']], ['capture_pair_start', ['code']]],
   );
 });
 

@@ -1,5 +1,6 @@
 import { isActivityEntry } from '../../../contracts/activity.ts';
 import type { ActivityEntry } from '../../../contracts/activity.ts';
+import type { Who } from '../../../contracts/who.ts';
 import type { Work, Write } from '../../../contracts/operation.ts';
 import { ACTIVITY_LIMIT } from './operations.ts';
 import { SETTINGS_TABLE, settingsWork } from './settings.ts';
@@ -26,6 +27,16 @@ export function activityWrite(entry: ActivityEntry): Write {
   return {
     sql: 'INSERT INTO activity (at, who, operation, on_what, result) VALUES (?, ?, ?, ?, ?)',
     values: [entry.at, entry.who, entry.operation, entry.on, entry.result],
+  };
+}
+
+// Record the subjects selected in the same landing as a bulk change.
+// The supplied query selects one activity subject per affected row.
+export function activityForSubjects(at: string, who: Who, operation: string, result: string, subjects: Write): Write {
+  return {
+    sql: `INSERT INTO activity (at, who, operation, on_what, result)
+      SELECT ?, ?, ?, subject, ? FROM (${subjects.sql})`,
+    values: [at, who, operation, result, ...subjects.values],
   };
 }
 

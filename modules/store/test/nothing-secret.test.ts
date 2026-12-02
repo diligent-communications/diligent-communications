@@ -82,6 +82,13 @@ test('after every kind of sign-in has been made and used, none is in the databas
     }
     answers.push((await post(running, 'whoami', {}, { authorization: `Bearer ${token}` })).answer);
   }
+  const [{ id: grantAgent }] = (await onScreen.call('agent_list')).agents as [{ id: string }];
+  const grantRequest = { request_id: madeUp('request'), agent: grantAgent, level: 'act' };
+  const grant = await onScreen.call('agent_set', grantRequest);
+  assert.equal(grant.result, 'act_granted');
+  assert.equal(typeof grant.token, 'string');
+  await onScreen.call('agent_set', grantRequest);
+  answers.push((await post(running, 'whoami', {}, { authorization: `Bearer ${String(grant.token)}` })).answer);
 
   // Two capture devices, one paired from the screen and one at the command
   // line: a repeat of each start, a wrong code, a code tried a second time,
@@ -152,6 +159,7 @@ test('after every kind of sign-in has been made and used, none is in the databas
     secondSession,
     thirdSession,
     terminalSession,
+    actToken: String(grant.token),
     screenToken,
     terminalToken,
     ...pairings,
@@ -210,11 +218,11 @@ test('after every kind of sign-in has been made and used, none is in the databas
   // answer that first showed it.
   const shown = (secret: string): number => answers.filter((answer) => JSON.stringify(answer).includes(secret)).length;
   for (const [name, secret] of Object.entries(secrets)) {
-    const expected = name === 'screenToken' || name === 'terminalToken' || Object.hasOwn(pairings, name) ? 1 : 0;
+    const expected = ['screenToken', 'terminalToken', 'actToken'].includes(name) || Object.hasOwn(pairings, name) ? 1 : 0;
     assert.equal(shown(secret), expected, `the ${name} is in ${shown(secret)} answers`);
   }
-  // Two agents' tokens, and two tokens for each of the two devices.
-  assert.equal(answers.filter((answer) => 'token' in answer).length, 6);
+  // Two initial agent tokens, one replacement, and two tokens for each device.
+  assert.equal(answers.filter((answer) => 'token' in answer).length, 7);
   // A first code and a second for each of the two devices.
   assert.equal(answers.filter((answer) => 'code' in answer).length, 4);
 
