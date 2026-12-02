@@ -28,8 +28,9 @@ export type HoldKind = (typeof HOLD_KINDS)[number];
 // row has a kind, its holder's token and a time, and nothing of a claim. A
 // claim has the request ID that opened it, the draft's version and the
 // draft's Message-ID, which is always of the form Diligent writes. `withdrawing_at`
-// is when a withdrawal was started, and only while the claim is still open.
-// `deleted_at` is when Gmail confirmed the owner's withdrawal of the draft.
+// is when a withdrawal was started. It stays on the row after the claim
+// closes; it is not itself a confirmed delete. `deleted_at` is when Gmail
+// confirmed the owner's withdrawal of the draft.
 export const effectsTables: Tables = {
   part: 'effects',
   steps: [
@@ -57,8 +58,9 @@ export const effectsTables: Tables = {
       CHECK ((state = 'not_sent') = (reason IS NOT NULL)),
       CHECK (state = 'sent' OR (sent_message IS NULL AND sent_thread IS NULL))
     ) STRICT`,
-    // A later step, so an install that already has the table gains the column.
-    // It is a time or nothing, and the table still has nowhere to put a word.
+    // A later step. An install that already has the table gains the column and
+    // keeps the rows it already has. It is a time or nothing, and the table
+    // still has nowhere to put a word.
     "ALTER TABLE effects_send_claims ADD COLUMN withdrawing_at TEXT CHECK (withdrawing_at IS NULL OR length(withdrawing_at) = 24)",
   ],
 };

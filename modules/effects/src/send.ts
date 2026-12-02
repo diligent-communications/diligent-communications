@@ -183,13 +183,15 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
     return asItStands(row.account, row.draft);
   }
 
-  // Closes an open claim, and only an open one, on evidence that it did not
-  // send. A row that is no longer open keeps what it says. A refusal does not
-  // close a claim whose withdrawal has started: that claim stays open for the
-  // withdrawal, or a later check, to settle. `sent` is a different statement
-  // and still stands over an open claim.
+  // A refusal closes an open claim as not sent whether or not a withdrawal
+  // has started. A withdrawal closes as withdrawn only over `open` or
+  // `not_sent`, and only once its own mark is set and Gmail's confirmation
+  // of the delete is on the row. `sent` is a different statement and still
+  // stands over every other state. A row already `sent` is not written.
   async function closeUnsent(row: Row, to: 'not_sent' | 'withdrawn', reason: Reason | null, wait?: number | null): Promise<Outcome> {
-    const open = to === 'not_sent' ? "state = 'open' AND withdrawing_at IS NULL" : "state = 'open'";
+    const open = to === 'not_sent'
+      ? "state = 'open'"
+      : "state IN ('open', 'not_sent') AND withdrawing_at IS NOT NULL AND deleted_at IS NOT NULL";
     const shut = await store.landOne<{ draft: string }>({
       sql: `UPDATE effects_send_claims SET state = ?, reason = ?, closed_at = ? WHERE account = ? AND draft = ? AND ${open} RETURNING draft`,
       values: [to, reason, new Date().toISOString(), row.account, row.draft],
@@ -216,10 +218,14 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
   // read that gave no usable answer: nothing is closed. No clock is read.
   async function check(box: Mailbox, row: Row): Promise<Outcome | { failed: MailAnswer }> {
     if (row.state !== 'open') {
-      // A claim closed as not sent or withdrawn: a mail found in Sent since
-      // stands over it. Otherwise the row says what it said.
+      // A mail found in Sent since stands over a claim closed as not sent or
+      // withdrawn. A not-sent claim whose withdrawal already recorded the
+      // delete is closed as withdrawn when a whole search finds no such mail.
+      // A search that fails or is not whole leaves the row as it is.
       const found = await inSent(box, row);
-      return 'proof' in found && found.proof === 'one' ? closeSent(row, found.mail) : fromRow(row);
+      if ('proof' in found && found.proof === 'one') return closeSent(row, found.mail);
+      if ('proof' in found && found.proof === 'none' && row.deleted_at !== null) return closeUnsent(row, 'withdrawn', null);
+      return fromRow(row);
     }
     const current = await box.ask({ call: 'draft_get', id: row.draft, format: 'minimal' });
     if (current.kind === 'draft_version') {
@@ -377,7 +383,7 @@ export function sendWork(store: Store, connections: Connections): Readonly<Recor
         // Gmail confirmed the delete. That is kept at once, so a search of
         // Sent that fails now can still be made later.
         await store.landOne({
-          sql: "UPDATE effects_send_claims SET deleted_at = ? WHERE account = ? AND draft = ? AND state = 'open' RETURNING draft",
+          sql: "UPDATE effects_send_claims SET deleted_at = ? WHERE account = ? AND draft = ? AND withdrawing_at IS NOT NULL AND state IN ('open', 'not_sent') RETURNING draft",
           values: [new Date().toISOString(), accountId, draftId],
         });
       }
