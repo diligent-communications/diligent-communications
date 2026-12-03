@@ -27,6 +27,7 @@ flowchart TD
     folder15["modules/sources"]
     folder16["modules/store"]
     folder17["packages"]
+    folder18["phone"]
     folder1 --> folder11
     folder1 --> folder14
     folder1 --> folder5
@@ -50,6 +51,9 @@ flowchart TD
     folder15 --> folder16
     folder15 --> folder2
     folder15 --> folder6
+    folder18 --> folder15
+    folder18 --> folder2
+    folder18 --> folder8
     folder2 --> folder15
     folder2 --> folder16
     folder3 --> folder11
@@ -98,3 +102,4 @@ flowchart TD
 | [modules/sources](../modules/sources/CONTEXT.md) | 1 (draft) | Draft | The list of source messages, The reader a running install has, Each account's mail check: its bookmark, its last complete check, its last try and its look back under way, `mail_check`, and the schedule's mail check, `source_open`, Whether each message can still be found at its source, Where each message came from, `mail_labels`, `mail_changes`, `mail_list` and `thread_get`, The mail of one account in a list of conversations, `mail_change`, Capture lines, `line_list` and `line_set`, Kept text words and per-device daily text counts, `text_add` and guarded text hand-overs, `capture_report`, `capture_status` and line freshness, `text_threads` and `text_thread` | — |
 | [modules/store](../modules/store/CONTEXT.md) | 1 (draft) | Draft | A store a part reads its own rows from and lands its writes through, The activity record and `activity_list`, The install's settings, including the owner's mail signature | — |
 | [packages](../packages/CONTEXT.md) | — | Complete | Shared grid source and browser assets | — |
+| [phone](../phone/CONTEXT.md) | — | Draft | The Android capture app (P1: pairing, sealed device token, check-in health, Status and Set-up screens) | — |
