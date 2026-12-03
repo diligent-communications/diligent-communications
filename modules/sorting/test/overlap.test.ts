@@ -1746,10 +1746,10 @@ test('the close of a quiet run takes at most nine queries of a call: three looks
   const door = openDoor({ store: setup.store, work: partsWork(counted, openAccess({ store: setup.store, setupCode: setup.setupCode }), pretendReader()), now: () => setup.clock.now });
   const status = async () => (await door.run(reader, 'sort_status', {})).answer;
 
-  // A run that is not quiet: one look at it, and the status's own three
-  // reads: the counts, the freshness and the mail checks.
+  // A run that is not quiet: one look at it, and the status's own four
+  // reads: the counts, sort freshness, mail checks and capture freshness.
   assert.notEqual((await status()).run, null);
-  assert.equal(asked, 1 + 3);
+  assert.equal(asked, 1 + 4);
 
   // Quiet, and its close cannot be written. Each try is two reads and a
   // landing. After two tries and a third look the call stops.
@@ -1761,10 +1761,10 @@ test('the close of a quiet run takes at most nine queries of a call: three looks
   await setup.database.prepare('DROP TRIGGER fail_close').run();
 
   // Quiet, and the close lands on its first try: two looks and one try, and
-  // then the status's three reads.
+  // then the status's four reads.
   asked = 0;
   assert.equal((await status()).run, null);
-  assert.equal(asked, 2 + 3 + 3);
+  assert.equal(asked, 2 + 3 + 4);
   assert.deepEqual((await runs(setup)).map((one) => one.ended), ['timed_out']);
 });
 

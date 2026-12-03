@@ -121,7 +121,12 @@ test('after every kind of sign-in has been made and used, none is in the databas
     assert.deepEqual([lost.result, second.result, kept.result], ['paired', 'refused', 'paired']);
     answers.push((await post(running, 'whoami', {}, { authorization: `Bearer ${String(lost.token)}` })).answer);
     answers.push((await post(running, 'sign_out', {}, { authorization: `Bearer ${String(kept.token)}` })).answer);
+    const report = (await post(running, 'capture_report', { app_version: '1.0-synthetic-check-in', queue: 0, repaired: 0 },
+      { authorization: `Bearer ${String(kept.token)}` })).answer;
+    assert.equal(report.result, 'noted');
+    answers.push(report);
     await way.call('capture_list');
+    assert.equal((await way.call('capture_status')).result, 'status');
     pairings[`code${label}`] = code;
     pairings[`againCode${label}`] = String(again.code);
     pairings[`lostDeviceToken${label}`] = String(lost.token);
@@ -195,6 +200,7 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'sorting_history',
     'sorting_offers',
     'sorting_runs',
+    'sources_capture_health',
     'sources_lines',
     'sources_mail_checks',
     'sources_messages',
@@ -206,6 +212,7 @@ test('after every kind of sign-in has been made and used, none is in the databas
   ]);
   // The guard table never holds a row.
   assert.ok(text.includes('{"table":"store_guard","rows":[]}'));
+  assert.ok(text.includes('"app_version":"1.0-synthetic-check-in"'));
   // The search would find plain text: these are there.
   for (const present of ['made-on-screen', 'made-at-command-line', 'scrypt$N=32768,r=8,p=3$', screenRequest.request_id, '"result":"created"', 'Paired from the Screen', 'Paired from the Terminal', '"result":"pair_this"']) {
     assert.ok(text.includes(present), `${present} is in the database`);
