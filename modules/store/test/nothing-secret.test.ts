@@ -194,6 +194,7 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'effects_prepared_replies',
     'effects_send_claims',
     'links',
+    'operations_refusal_day',
     'operations_requests',
     'people',
     'sorting_freshness',

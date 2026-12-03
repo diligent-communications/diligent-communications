@@ -1,17 +1,50 @@
+import { isActivityEntry } from '../../../contracts/activity.ts';
+import type { ActivityEntry } from '../../../contracts/activity.ts';
 import { ANY_OPERATION_RESULTS, DOOR_OFF, REQUEST_ID_FIELD, checkInput } from '../../../contracts/operation.ts';
 import type { Answer, AnyOperationResult, KeptAnswerCheck, Operation, Outcome, Standing, Work, Write } from '../../../contracts/operation.ts';
 import { OPEN_DOORS, levelOf, levelReaches, whoOf } from '../../../contracts/who.ts';
 import type { Caller, OpenDoor, Who } from '../../../contracts/who.ts';
-import { activityWrite, activityWrites } from '../../store/src/activity.ts';
+import { activityWrite } from '../../store/src/activity.ts';
+import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 import { operationList } from './list.ts';
 
-// The kept answers that make a repeat safe. The answer is kept without the
-// fields its operation shows once.
+// Daily refusal write bounds per token caller (agent or capture device), per
+// UTC day. Cloudflare's D1 Workers Free allowance is 100,000 rows written per
+// day, resetting at 00:00 UTC (https://developers.cloudflare.com/d1/platform/pricing/).
+// Each activity insert writes the table row plus its index and sequence update
+// (~3 D1 rows), updating the day's counter writes ~2 rows, and a work-level
+// refusal's kept answer ~2 more. At most 200 recorded refusals (~1,400 rows),
+// 1 threshold line (~5 rows) and 60 refused-call last-seen updates (~180 rows)
+// keep worst-case refusal writes under about 1,600 D1 rows per token per UTC
+// day (~1.6% of the Free allowance), with zero database writes on any refusal
+// past the bound.
+export const REFUSAL_ACTIVITY_PER_DAY = 200;
+export const REFUSAL_SEEN_PER_DAY = 60;
+export const REFUSAL_LIMIT_OPERATION = 'refusal_limit';
+export const REFUSAL_LIMIT_RESULT = 'reached';
+
+const DATABASE_DAY = "strftime('%Y-%m-%d', 'now')";
+// The shared results a work hands back to refuse a call.
+const WORK_REFUSALS: ReadonlySet<string> = new Set<AnyOperationResult>(['invalid_input', 'request_id_reused', 'not_allowed', 'switched_off', 'not_signed_in']);
+const BUDGET_RETRIES = 4;
+const REFUSAL_CHUNK = 15;
+
+// The kept answers that make a repeat safe, and per-token daily refusal
+// write counters. The answer is kept without the fields its operation shows
+// once. The refusal counter keys by non-secret actor ID (`agent:<id>` or
+// `device:<id>`) and UTC day, and stops updating once the bound is reached.
 export const operationsTables: Tables = {
   part: 'operations',
   steps: [
     'CREATE TABLE operations_requests (request_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, answer TEXT NOT NULL, kept_at TEXT NOT NULL) STRICT',
+    `CREATE TABLE operations_refusal_day (
+      actor TEXT NOT NULL,
+      day TEXT NOT NULL,
+      recorded INTEGER NOT NULL CHECK (recorded >= 0),
+      seen INTEGER NOT NULL CHECK (seen >= 0),
+      PRIMARY KEY (actor, day)
+    ) STRICT`,
   ],
 };
 
@@ -105,11 +138,224 @@ export function openDoor(options: {
 
   // The activity line for a call to an operation that changes something. A
   // read leaves none, and so does a caller nobody could name.
-  function record(operation: Operation, who: Who | null, at: Date, result: string, on?: string): Write[] {
+  function recordEntry(operation: Operation, who: Who | null, at: Date, result: string, on?: string): ActivityEntry[] {
     if (!operation.changes || who === null) {
       return [];
     }
-    return [activityWrite({ at: at.toISOString(), who, operation: operation.name, on: on ?? null, result })];
+    return [{ at: at.toISOString(), who, operation: operation.name, on: on ?? null, result }];
+  }
+
+  function record(operation: Operation, who: Who | null, at: Date, result: string, on?: string): Write[] {
+    return recordEntry(operation, who, at, result, on).map(activityWrite);
+  }
+
+  // Only token callers (agents and capture devices) have a daily refusal write
+  // bound. The person's own session is never bounded.
+  function tokenActor(caller: Caller): Who | null {
+    return caller.kind === 'agent' || caller.kind === 'device' ? whoOf(caller) : null;
+  }
+
+  async function readRefusalBudget(actor: Who): Promise<{ recorded: number; seen: number }> {
+    const [row] = await store.rows<{ recorded: number; seen: number }>(
+      `SELECT coalesce(b.recorded, 0) AS recorded, coalesce(b.seen, 0) AS seen
+      FROM (SELECT 1)
+      LEFT JOIN operations_refusal_day AS b ON b.actor = ? AND b.day = ${DATABASE_DAY}`,
+      actor,
+    );
+    return row ?? { recorded: 0, seen: 0 };
+  }
+
+  function budgetSeenGuard(actor: Who): Write {
+    return stillTrue(
+      `SELECT 1 WHERE
+        coalesce((SELECT recorded FROM operations_refusal_day WHERE actor = ? AND day = ${DATABASE_DAY}), 0) <= ?
+        AND coalesce((SELECT seen FROM operations_refusal_day WHERE actor = ? AND day = ${DATABASE_DAY}), 0) < ?`,
+      [actor, REFUSAL_ACTIVITY_PER_DAY, actor, REFUSAL_SEEN_PER_DAY],
+    );
+  }
+
+  // Conditional activity inserts evaluated against the live `recorded` count
+  // inside the same transaction before the counter updates. Concurrent calls
+  // serialize in SQLite without clashing on `recorded` and never overshoot
+  // `REFUSAL_ACTIVITY_PER_DAY` or duplicate the single threshold line.
+  function boundedActivityWrites(actor: Who, at: Date, entries: readonly ActivityEntry[]): Write[] {
+    if (entries.length === 0) {
+      return [];
+    }
+    for (const entry of entries) {
+      if (!isActivityEntry(entry)) {
+        throw new TypeError('An activity line must be exactly: at, who, operation, on, result.');
+      }
+    }
+    const threshold: ActivityEntry = {
+      at: at.toISOString(),
+      who: actor,
+      operation: REFUSAL_LIMIT_OPERATION,
+      on: actor,
+      result: REFUSAL_LIMIT_RESULT,
+    };
+    if (!isActivityEntry(threshold)) {
+      throw new TypeError('An activity line must be exactly: at, who, operation, on, result.');
+    }
+    const currentRecorded = `coalesce((SELECT recorded FROM operations_refusal_day WHERE actor = ? AND day = ${DATABASE_DAY}), 0)`;
+    const writes: Write[] = [];
+    if (entries.length === 1) {
+      // One line keeps the activity line's own five values first, as an
+      // unbounded line has them, and lands while there is room.
+      const entry = entries[0]!;
+      writes.push({
+        sql: `INSERT INTO activity (at, who, operation, on_what, result)
+          SELECT ?, ?, ?, ?, ?
+          WHERE ${currentRecorded} < ?`,
+        values: [entry.at, entry.who, entry.operation, entry.on, entry.result, actor, REFUSAL_ACTIVITY_PER_DAY],
+      });
+    }
+    // Several lines land in order while there is room, `idx` counting from
+    // the day's count as it stands in this landing.
+    for (let start = 0; entries.length > 1 && start < entries.length; start += REFUSAL_CHUNK) {
+      const chunk = entries.slice(start, start + REFUSAL_CHUNK);
+      const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?)').join(', ');
+      const values: (string | number | null)[] = [];
+      chunk.forEach((entry, offset) => {
+        values.push(start + offset, entry.at, entry.who, entry.operation, entry.on, entry.result);
+      });
+      values.push(actor, REFUSAL_ACTIVITY_PER_DAY);
+      writes.push({
+        sql: `WITH batch(idx, at, who, operation, on_what, result) AS (VALUES ${placeholders})
+          INSERT INTO activity (at, who, operation, on_what, result)
+          SELECT batch.at, batch.who, batch.operation, batch.on_what, batch.result
+          FROM batch
+          WHERE ${currentRecorded} + batch.idx < ?`,
+        values,
+      });
+    }
+    writes.push({
+      sql: `INSERT INTO activity (at, who, operation, on_what, result)
+        SELECT ?, ?, ?, ?, ?
+        WHERE ${currentRecorded} <= ? AND ${currentRecorded} + ? > ?`,
+      values: [
+        threshold.at,
+        threshold.who,
+        threshold.operation,
+        threshold.on,
+        threshold.result,
+        actor,
+        REFUSAL_ACTIVITY_PER_DAY,
+        actor,
+        entries.length,
+        REFUSAL_ACTIVITY_PER_DAY,
+      ],
+    });
+    return writes;
+  }
+
+  function budgetUpsert(actor: Who, recordedDelta: number, seenDelta: number): Write {
+    const cap = REFUSAL_ACTIVITY_PER_DAY + 1;
+    if (recordedDelta === 0) {
+      return {
+        sql: `INSERT INTO operations_refusal_day (actor, day, recorded, seen) VALUES (?, ${DATABASE_DAY}, 0, ?)
+          ON CONFLICT (actor, day) DO UPDATE SET seen = seen + ?
+          WHERE recorded <= ? AND seen < ?`,
+        values: [actor, seenDelta, seenDelta, REFUSAL_ACTIVITY_PER_DAY, REFUSAL_SEEN_PER_DAY],
+      };
+    }
+    return {
+      sql: `INSERT INTO operations_refusal_day (actor, day, recorded, seen) VALUES (?, ${DATABASE_DAY}, min(?, ?), ?)
+        ON CONFLICT (actor, day) DO UPDATE SET
+          recorded = min(recorded + ?, ?),
+          seen = seen + ?
+        WHERE recorded <= ?`,
+      values: [actor, recordedDelta, cap, seenDelta, recordedDelta, cap, seenDelta, REFUSAL_ACTIVITY_PER_DAY],
+    };
+  }
+
+  type BoundedRefusal = {
+    actor: Who;
+    at: Date;
+    entries: readonly ActivityEntry[];
+    takeSeen: () => readonly Write[];
+    returnSeen: (writes: readonly Write[]) => void;
+    leadingChecks?: readonly Write[];
+    kept?: { requestKey: string; fingerprint: string; answerJson: string; keptAt: string };
+    finalCheck?: Write;
+  };
+
+  // Lands a token caller's refusal audit and last-seen bookkeeping inside its
+  // per-UTC-day bound. Once `recorded` passes `REFUSAL_ACTIVITY_PER_DAY` (after
+  // the single threshold line lands), subsequent refusals write zero rows.
+  async function landBoundedRefusal(plan: BoundedRefusal): Promise<'landed' | 'clash'> {
+    const { actor, at, entries, takeSeen, returnSeen, leadingChecks = [], kept, finalCheck } = plan;
+    const hasExternalChecks = leadingChecks.length > 0 || finalCheck !== undefined;
+
+    const peeked = takeSeen();
+    returnSeen(peeked);
+    if (entries.length === 0 && peeked.length === 0 && !hasExternalChecks && kept === undefined) {
+      return 'landed';
+    }
+    // Read the day's counts first, so that a refusal past the bound sends no
+    // write at all, not even statements that would write nothing.
+    let state = await readRefusalBudget(actor);
+
+    for (let retry = 0; retry < BUDGET_RETRIES; retry += 1) {
+      const taken = takeSeen();
+      const exhausted = state.recorded > REFUSAL_ACTIVITY_PER_DAY;
+      const writeActivity = !exhausted && entries.length > 0;
+      const writeSeen = !exhausted && taken.length > 0 && state.seen < REFUSAL_SEEN_PER_DAY;
+      const writeKept = !exhausted && kept !== undefined && state.recorded < REFUSAL_ACTIVITY_PER_DAY;
+      const changingBudget = writeActivity || writeSeen;
+
+      const keptWrite: Write[] = writeKept
+        ? [
+            {
+              sql: `INSERT INTO operations_requests (request_id, fingerprint, answer, kept_at)
+                SELECT ?, ?, ?, ?
+                WHERE coalesce((SELECT recorded FROM operations_refusal_day WHERE actor = ? AND day = ${DATABASE_DAY}), 0) < ?`,
+              values: [kept.requestKey, kept.fingerprint, kept.answerJson, kept.keptAt, actor, REFUSAL_ACTIVITY_PER_DAY],
+            },
+          ]
+        : [];
+
+      const writes: Write[] = [
+        ...leadingChecks,
+        ...(writeSeen ? [budgetSeenGuard(actor)] : []),
+        ...(writeActivity ? boundedActivityWrites(actor, at, entries) : []),
+        ...keptWrite,
+        ...(changingBudget ? [budgetUpsert(actor, writeActivity ? entries.length : 0, writeSeen ? 1 : 0)] : []),
+        ...(writeSeen ? taken : []),
+        ...(finalCheck === undefined ? [] : [finalCheck]),
+      ];
+
+      if (writes.length === 0) {
+        returnSeen(taken);
+        return 'landed';
+      }
+
+      let landed: 'landed' | 'clash' = 'clash';
+      try {
+        landed = await store.land(writes);
+      } finally {
+        if (landed !== 'landed' || !writeSeen) {
+          returnSeen(taken);
+        }
+      }
+      if (landed === 'landed') {
+        return 'landed';
+      }
+      if (!writeSeen) {
+        return 'clash';
+      }
+      const next = await readRefusalBudget(actor);
+      const seenGateClosed = next.recorded > REFUSAL_ACTIVITY_PER_DAY || next.seen >= REFUSAL_SEEN_PER_DAY;
+      if (!seenGateClosed) {
+        return 'clash';
+      }
+      state = next;
+    }
+
+    if (hasExternalChecks) {
+      return store.land([...leadingChecks, ...(finalCheck === undefined ? [] : [finalCheck])]);
+    }
+    return 'landed';
   }
 
   // A request's landings. What access noted of the caller being seen goes
@@ -153,17 +399,43 @@ export function openDoor(options: {
   }
 
   // Runs one call with the request's landings and finishes any note still
-  // pending at the request level.
+  // pending at the request level. A refused token call handles its own bounded
+  // last-seen write and skips the unconditional fallback so refused calls
+  // cannot bypass the daily bound.
   async function within(notes: ReturnType<typeof noting>, caller: Caller, name: string, input: unknown, standing: Standing | undefined): Promise<Ran> {
+    let allowSeenFallback = true;
     try {
-      return await attempt(notes, caller, name, input, standing);
+      return await attempt(notes, caller, name, input, standing, () => {
+        allowSeenFallback = false;
+      });
     } finally {
-      await notes.after();
+      if (allowSeenFallback) {
+        await notes.after();
+      }
     }
   }
 
-  async function refuse(land: Landing, operation: Operation, who: Who | null, at: Date, answer: Answer): Promise<Ran> {
-    await land(record(operation, who, at, answer.result));
+  async function refuse(
+    notes: ReturnType<typeof noting>,
+    skipSeenFallback: () => void,
+    actor: Who | null,
+    operation: Operation,
+    who: Who | null,
+    at: Date,
+    answer: Answer,
+  ): Promise<Ran> {
+    if (actor !== null) {
+      skipSeenFallback();
+      await landBoundedRefusal({
+        actor,
+        at,
+        entries: recordEntry(operation, who, at, answer.result),
+        takeSeen: notes.takeSeen,
+        returnSeen: notes.returnSeen,
+      });
+      return { answer };
+    }
+    await notes.land(record(operation, who, at, answer.result));
     return { answer };
   }
 
@@ -185,14 +457,28 @@ export function openDoor(options: {
       if (caller.kind !== 'agent' || caller.on) {
         throw new Error('Only a switched-off agent is refused this way.');
       }
-      const who = whoOf(caller);
+      const who = whoOf(caller)!;
       const answer = switchedOff(caller);
-      const at = now().toISOString();
-      const lines = names
+      const at = now();
+      const iso = at.toISOString();
+      const lines: ActivityEntry[] = names
         .map((name) => operations.get(name))
         .filter((operation) => operation !== undefined && operation.changes)
-        .map((operation) => ({ at, who: who!, operation: operation!.name, on: null, result: answer.result }));
-      await store.land([...activityWrites(lines), ...seen]);
+        .map((operation) => ({ at: iso, who, operation: operation!.name, on: null, result: answer.result }));
+      let pending = seen;
+      await landBoundedRefusal({
+        actor: who,
+        at,
+        entries: lines,
+        takeSeen: () => {
+          const taken = pending;
+          pending = [];
+          return taken;
+        },
+        returnSeen: (writes) => {
+          pending = [...writes, ...pending];
+        },
+      });
       return answer;
     },
   };
@@ -231,17 +517,36 @@ export function openDoor(options: {
     return levelReaches(level, operation.level) ? null : { answer: refusal('not_allowed', `\`${name}\` needs the level ${operation.level}.`), recorded: true };
   }
 
-  async function attempt(notes: ReturnType<typeof noting>, caller: Caller, name: string, input: unknown, standing: Standing | undefined): Promise<Ran> {
+  async function attempt(
+    notes: ReturnType<typeof noting>,
+    caller: Caller,
+    name: string,
+    input: unknown,
+    standing: Standing | undefined,
+    skipSeenFallback: () => void,
+  ): Promise<Ran> {
     const { land, takeSeen, returnSeen } = notes;
-    const operation = operations.get(name);
-    if (operation === undefined) {
-      return { answer: refusal('invalid_input', 'There is no operation with that name.') };
-    }
     const at = now();
     const who = whoOf(caller);
+    const actor = tokenActor(caller);
+    const operation = operations.get(name);
+    if (operation === undefined) {
+      if (actor !== null) {
+        skipSeenFallback();
+        await landBoundedRefusal({ actor, at, entries: [], takeSeen, returnSeen });
+      }
+      return { answer: refusal('invalid_input', 'There is no operation with that name.') };
+    }
     const turned = turnedAway(operation, caller);
-    const refuseAdmission = (turned: NonNullable<ReturnType<typeof turnedAway>>, named: Who | null) =>
-      turned.recorded ? refuse(land, operation, named, at, turned.answer) : { answer: turned.answer };
+    const refuseAdmission = (turned: NonNullable<ReturnType<typeof turnedAway>>, named: Who | null) => {
+      if (turned.recorded) {
+        return refuse(notes, skipSeenFallback, actor, operation, named, at, turned.answer);
+      }
+      if (actor !== null) {
+        skipSeenFallback();
+      }
+      return { answer: turned.answer };
+    };
     // Only an identified device making a request for a marked operation can
     // already have a protected reply of its own. The admission refusal still
     // wins. Matching the request tells the door whether to record it.
@@ -257,7 +562,7 @@ export function openDoor(options: {
     const check = checkInput(operation, input);
     if (!check.ok) {
       return turned === null
-        ? refuse(land, operation, who, at, refusal('invalid_input', `For \`${name}\`, ${check.about}.`))
+        ? refuse(notes, skipSeenFallback, actor, operation, who, at, refusal('invalid_input', `For \`${name}\`, ${check.about}.`))
         : refuseAdmission(turned, who);
     }
     const requestId = operation.request_id ? String(check.input[REQUEST_ID_FIELD]) : null;
@@ -295,7 +600,11 @@ export function openDoor(options: {
       return kept;
     };
     if (turned !== null) {
-      return (await readKept())?.fingerprint === fingerprint ? { answer: turned.answer } : refuseAdmission(turned, who);
+      if ((await readKept())?.fingerprint === fingerprint) {
+        skipSeenFallback();
+        return { answer: turned.answer };
+      }
+      return refuseAdmission(turned, who);
     }
     // This run's own name, made here and nowhere kept. The work is handed the
     // same one when it is run again below, and no other call ever has it.
@@ -330,6 +639,7 @@ export function openDoor(options: {
       // A concurrent add may have kept this exact reply before the device
       // lost standing, even if the first pass did not find it.
       if (replay?.matched || (await readKept())?.fingerprint === fingerprint) {
+        skipSeenFallback();
         return { answer: fresh.answer };
       }
       return refuseAdmission(fresh, whoOf(reader));
@@ -341,7 +651,7 @@ export function openDoor(options: {
         const kept = await readKept();
         if (kept !== undefined) {
           if (kept.fingerprint !== fingerprint) {
-            return refuse(land, operation, who, at, refusal('request_id_reused'));
+            return refuse(notes, skipSeenFallback, actor, operation, who, at, refusal('request_id_reused'));
           }
           // The repeat: the same answer. The change is not made again and no
           // line is written for it. A permitted repeat still notes that
@@ -377,29 +687,63 @@ export function openDoor(options: {
       if (answer.result === DOOR_OFF) {
         throw new Error(`The work of ${name} answered ${DOOR_OFF}, which only the door answers.`);
       }
-      const writes: Write[] = [
-        ...(outcome.writes ?? []),
-        ...record(operation, outcome.as ?? who, at, answer.result, outcome.on),
-      ];
-      // A result the operation says is not kept leaves its line and no kept
-      // answer, as `unavailable` leaves none, so the same request ID sent
-      // again runs afresh.
-      if (requestKey !== null && fingerprint !== null && !(operation.not_kept ?? []).includes(answer.result)) {
+      const isUnkept = (operation.not_kept ?? []).includes(answer.result);
+      let keptEntry: { requestKey: string; fingerprint: string; answerJson: string; keptAt: string } | undefined;
+      if (requestKey !== null && fingerprint !== null && !isUnkept) {
         const kept: Answer = { ...answer };
         for (const field of operation.shown_once ?? []) {
           delete kept[field];
         }
-        writes.push({
-          sql: 'INSERT INTO operations_requests (request_id, fingerprint, answer, kept_at) VALUES (?, ?, ?, ?)',
-          values: [requestKey, fingerprint, JSON.stringify(kept), at.toISOString()],
-        });
+        keptEntry = { requestKey, fingerprint, answerJson: JSON.stringify(kept), keptAt: at.toISOString() };
       }
-      // The check is the landing's first write, so nothing of the work lands
-      // without it: not a row of the work, the line of the accepted call or
-      // its kept answer. A device's result with nothing to write still goes
-      // through a landing, which is then the check alone.
-      if ((await land([...standingNow(), ...writes], outcome.finalCheck)) === 'landed') {
-        return outcome.session === undefined ? { answer } : { answer, session: outcome.session };
+      // Work-level refusals from a token caller that write no part rows share
+      // the same daily refusal write bound: a shared refusal such as
+      // `invalid_input`, and a capture device's refusal on its own operation,
+      // which is a result that operation does not keep (`text_add`'s
+      // `unknown_line`, `dated_ahead` and `limit_reached`) or `unknown_device`.
+      // Any other result, such as `changed_since`, `unavailable` or an
+      // effect's unkept warning, keeps its line unbounded.
+      const isWorkRefusal =
+        actor !== null &&
+        (outcome.writes === undefined || outcome.writes.length === 0) &&
+        (WORK_REFUSALS.has(answer.result) ||
+          (reader.kind === 'device' && operation.device === true && (isUnkept || answer.result === 'unknown_device')));
+      if (isWorkRefusal) {
+        const landed = await landBoundedRefusal({
+          actor,
+          at,
+          entries: recordEntry(operation, outcome.as ?? who, at, answer.result, outcome.on),
+          takeSeen,
+          returnSeen,
+          leadingChecks: standingNow(),
+          kept: keptEntry,
+          finalCheck: outcome.finalCheck,
+        });
+        if (landed === 'landed') {
+          skipSeenFallback();
+          return outcome.session === undefined ? { answer } : { answer, session: outcome.session };
+        }
+      } else {
+        const keptWrite: Write[] = keptEntry === undefined
+          ? []
+          : [
+              {
+                sql: 'INSERT INTO operations_requests (request_id, fingerprint, answer, kept_at) VALUES (?, ?, ?, ?)',
+                values: [keptEntry.requestKey, keptEntry.fingerprint, keptEntry.answerJson, keptEntry.keptAt],
+              },
+            ];
+        const writes: Write[] = [
+          ...(outcome.writes ?? []),
+          ...record(operation, outcome.as ?? who, at, answer.result, outcome.on),
+          ...keptWrite,
+        ];
+        // The check is the landing's first write, so nothing of the work lands
+        // without it: not a row of the work, the line of the accepted call or
+        // its kept answer. A device's result with nothing to write still goes
+        // through a landing, which is then the check alone.
+        if ((await land([...standingNow(), ...writes], outcome.finalCheck)) === 'landed') {
+          return outcome.session === undefined ? { answer } : { answer, session: outcome.session };
+        }
       }
       const turned = await readAgain();
       if (turned !== null) {
@@ -411,8 +755,11 @@ export function openDoor(options: {
     if (replay?.matched === false) {
       await readKept();
     }
+    // `unavailable` is the install failing under contention, not the caller
+    // refused, so its line is not held to the refusal bound, as a work's own
+    // `unavailable` is not.
     const unavailable = refusal('unavailable');
-    return replay?.matched ? { answer: unavailable } : refuse(land, operation, who, at, unavailable);
+    return replay?.matched ? { answer: unavailable } : refuse(notes, skipSeenFallback, null, operation, who, at, unavailable);
   }
 
   return door;
