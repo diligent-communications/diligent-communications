@@ -50,6 +50,7 @@ const saveResults = {
   send_closed,
   draft_busy: DRAFT_BUSY,
   prepared_unavailable: 'This prepared reply is no longer waiting here.',
+  prepared_preflight_failed: 'This attempt could not reach the prepared reply’s draft creation step.',
   prepared_create_unknown: 'Gmail may have saved this draft. Check Drafts before writing another one.',
   ...common,
 } as const;
@@ -90,7 +91,7 @@ export const draftOperations: readonly Operation[] = [
     // An advisory wait is for this response. The kept answer holds the fixed
     // result and, on success, the Gmail identifiers and join result.
     shown_once: ['wait_seconds'],
-    not_kept: [...preHoldUnkept, 'prepared_unavailable', 'prepared_create_unknown'],
+    not_kept: [...preHoldUnkept, 'prepared_unavailable', 'prepared_preflight_failed', 'prepared_create_unknown'],
   },
   {
     name: 'draft_get', part: 'effects', level: 'prepare', changes: false, request_id: false, bookkeeping: true,
@@ -181,6 +182,14 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
       const id = input.draft === undefined ? null : String(input.draft);
       const prepared = input.prepared === undefined ? null : String(input.prepared);
       if (prepared !== null && id !== null) return invalid('prepared', 'can be used only on the first save');
+      // Another run of this request can reserve a prepared reply while this
+      // run reads its parent or mailbox. A preflight failure must not occupy
+      // the receipt that the reserving run needs to land its answer.
+      const preflightFailure = (failure: Outcome): Outcome => {
+        const { result, ...details } = failure.answer;
+        if (prepared === null || preHoldUnkept.some((name) => name === result)) return failure;
+        return { ...failure, answer: { ...details, result: 'prepared_preflight_failed', reason: result } };
+      };
       const version = input.version === undefined ? null : String(input.version);
       if (id !== null && !MAIL_ID.test(id)) return invalid('draft', 'must be a draft ID');
       if ((id === null) !== (version === null) || (version !== null && !MAIL_ID.test(version))) {
@@ -210,25 +219,25 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
       }
 
       const opened = await connections.openMailbox(account, 'change');
-      if (opened.kind !== 'ready') return says(opened.kind);
+      if (opened.kind !== 'ready') return preflightFailure(says(opened.kind));
       const { mailbox } = opened;
-      if (!draftAddress(mailbox.address)) return says('refused');
+      if (!draftAddress(mailbox.address)) return preflightFailure(says('refused'));
       let raw = null;
       if (content !== null) {
         let subject = content.subject ?? '';
         let reply: ReturnType<typeof replyHeaders> = null;
         if (message !== null) {
           const parent = await mailbox.ask({ call: 'reply_parent', id: message });
-          if (parent.kind !== 'reply_parent') return gmailFailure(parent);
-          if (parent.thread !== thread) return invalid('message', 'must be in the conversation given');
+          if (parent.kind !== 'reply_parent') return preflightFailure(gmailFailure(parent));
+          if (parent.thread !== thread) return preflightFailure(invalid('message', 'must be in the conversation given'));
           reply = replyHeaders(parent);
-          if (reply === null) return says('refused');
+          if (reply === null) return preflightFailure(says('refused'));
           subject = id === null ? reply.subject : content.subject ?? reply.subject;
         } else if (input.kind === 'forward' && !/^fwd:/i.test(subject)) {
           subject = `Fwd: ${subject}`;
         }
         raw = await draftRaw({ ...content, from: mailbox.address, subject, reply }, now);
-        if (raw === null) return says('refused');
+        if (raw === null) return preflightFailure(says('refused'));
       }
 
       // A new draft has no row: nothing can send it yet. A save of an
@@ -263,7 +272,7 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
           if (!await reservePreparedReply(store, prepared, account, attempt, now, mailbox.stillConnected)) {
             const waiting = await preparedReply(store, prepared, now);
             if (waiting === undefined) return says('prepared_unavailable');
-            return says(waiting.attempt === null ? 'not_reachable' : 'prepared_create_unknown');
+            return waiting.attempt === null ? preflightFailure(says('not_reachable')) : says('prepared_create_unknown');
           }
           const saved = await mailbox.ask({ call: 'draft_create', raw, thread, prepared: true });
           if (saved.kind === 'draft_saved') {

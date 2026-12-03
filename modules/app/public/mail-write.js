@@ -442,7 +442,8 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     } else {
       if (answer.result !== 'unavailable') draft.attempt = null;
       draft.block = answer.result;
-      const why = draft.prepared !== null && answer.result === 'unavailable' ? PREPARED_UNKNOWN : WHY[answer.result];
+      const reason = answer.result === 'prepared_preflight_failed' ? answer.reason : answer.result;
+      const why = draft.prepared !== null && answer.result === 'unavailable' ? PREPARED_UNKNOWN : WHY[reason];
       draft.status = `Not saved · ${why ?? 'This draft could not be saved.'}`;
       const closing = draft.closing;
       draft.closing = false;

@@ -195,7 +195,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // Organising mail: the person's alone, a change with a request ID and a
     // kept answer. No agent reaches it, so no reference_level.
     mail_change: ['you', true, mailRead('changed', 'needs_wider_permission').split(' ').filter((name) => name !== 'reference_level').join(' ')],
-    draft_save: ['you', true, draftResults('draft_busy', 'draft_changed', 'draft_read_only', 'prepared_create_unknown', 'prepared_unavailable', 'refused', 'saved', 'send_closed', 'send_open', 'too_long')],
+    draft_save: ['you', true, draftResults('draft_busy', 'draft_changed', 'draft_read_only', 'prepared_create_unknown', 'prepared_preflight_failed', 'prepared_unavailable', 'refused', 'saved', 'send_closed', 'send_open', 'too_long')],
     draft_get: ['prepare', false, draftResults('draft', 'reference_level', 'too_long')],
     draft_discard: ['you', true, draftResults('discarded', 'draft_busy', 'send_open')],
     action_prepare: ['prepare', true, 'already_prepared mailbox_unavailable prepared too_long too_many'],
@@ -939,7 +939,7 @@ test('a change whose writes clash twice answers unavailable and still leaves its
 test('a result an operation names as not kept leaves its line and no kept answer, so the same request ID runs afresh; no other result is named', async () => {
   // Text intake and the three draft and send operations name unkept results.
   const draftUnkept = ['draft_busy', 'needs_wider_permission', 'unknown_account', 'disconnected', 'needs_sign_in', 'setup_refused', 'unreadable'];
-  const saveUnkept = [...draftUnkept, 'prepared_unavailable', 'prepared_create_unknown'];
+  const saveUnkept = [...draftUnkept, 'prepared_unavailable', 'prepared_preflight_failed', 'prepared_create_unknown'];
   const sendUnkept = [...draftUnkept, 'not_reachable', 'refused_address'];
   assert.deepEqual(
     operationList.filter((operation) => operation.not_kept !== undefined).map((operation) => [operation.name, operation.not_kept]),

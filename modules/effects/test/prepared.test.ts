@@ -94,6 +94,84 @@ test('two simultaneous proposals leave one row, and a 30-day expiry hides then e
   assert.notEqual(await propose(account, { thread: input.thread }), action);
 });
 
+test('a same-ID reply-parent failure before reservation cannot take the saved draft receipt', async () => {
+  const { account, box } = await mailbox();
+  const parent = box.add({ id: 'race-parent', thread: 'race-thread', at: Date.now(), words: { sender: 'parent@example.test', subject: 'Test', body: 'Original' },
+    headers: [{ name: 'Message-ID', value: '<race-parent@example.test>' }] });
+  const action = await propose(account, { kind: 'reply', to: undefined, thread: parent.thread, message: parent.id });
+  const input = { ...saveInput(account, action), kind: 'reply', thread: parent.thread, message: parent.id };
+  const before = creates();
+  let parentReads = 0;
+  it.gmailBehaves(({ method }, url) => method === 'GET' && url.pathname.endsWith(`/messages/${parent.id}`) && ++parentReads === 1
+    ? { status: 503 } : 'answer');
+
+  // Pause the first run's failed read at the door, then pause the second
+  // run's acknowledged create at its final landing. Gmail itself can answer
+  // immediately, so the test does not race the provider's request timeout.
+  const failureReady = Promise.withResolvers<void>();
+  const releaseFailure = Promise.withResolvers<void>();
+  const successReady = Promise.withResolvers<void>();
+  const releaseSuccess = Promise.withResolvers<void>();
+  const failingStore = { ...it.store, async land(writes: Parameters<typeof it.store.land>[0]) {
+    if (writes.some(({ sql }) => sql.startsWith('INSERT INTO activity'))) {
+      failureReady.resolve();
+      await releaseFailure.promise;
+    }
+    return it.store.land(writes);
+  } };
+  const savingStore = { ...it.store, async land(writes: Parameters<typeof it.store.land>[0]) {
+    if (writes.some(({ sql }) => sql.startsWith(`DELETE FROM ${table} WHERE id = ? AND account`))) {
+      assert.ok(writes.some(({ sql }) => sql.startsWith('INSERT INTO operations_requests')), 'erase and receipt share one landing');
+      successReady.resolve();
+      await releaseSuccess.promise;
+    }
+    return it.store.land(writes);
+  } };
+  const receipts = () => it.store.rows<{ answer: string }>('SELECT answer FROM operations_requests WHERE request_id = ?', input.request_id);
+  const failing = it.runOn(failingStore)(you, 'draft_save', input);
+  let saving: typeof failing | undefined;
+  try {
+    await Promise.race([failureReady.promise, failing.then((answer) => assert.fail(answer.result))]);
+    saving = it.runOn(savingStore)(you, 'draft_save', input);
+    await Promise.race([successReady.promise, saving.then((answer) => assert.fail(answer.result))]);
+    assert.equal(box.drafts.size, 1);
+    assert.equal((await it.run(you, 'action_get', { action })).words, words);
+    releaseFailure.resolve();
+    const failed = await failing;
+    const beforeReceipt = await receipts();
+    releaseSuccess.resolve();
+    const saved = await saving;
+    assert.equal(saved.result, 'saved');
+    assert.deepEqual([failed.result, failed.reason], ['prepared_preflight_failed', 'not_reachable']);
+    assert.deepEqual(beforeReceipt, [], 'preflight failure leaves the receipt slot empty');
+    assert.equal(saved.draft, [...box.drafts.keys()][0]);
+    assert.deepEqual((await receipts()).map(({ answer }) => JSON.parse(answer)), [saved]);
+    assert.deepEqual(await it.store.rows(`SELECT words FROM ${table} WHERE id = ?`, action), []);
+    assert.deepEqual(await it.run(you, 'draft_save', input), saved);
+    assert.equal(parentReads, 2);
+    assert.equal(creates() - before, 1);
+  } finally {
+    releaseFailure.resolve();
+    releaseSuccess.resolve();
+    await Promise.allSettled([failing, saving]);
+    it.gmailBehaves(() => 'answer');
+  }
+});
+
+test('an ordinary first reply still keeps the same parent-read failure', async () => {
+  const { account, box } = await mailbox();
+  const input = { account, request_id: crypto.randomUUID(), kind: 'reply', thread: 'ordinary-thread', message: 'ordinary-parent', to: forwardTo, text: 'Edited words' };
+  it.gmailBehaves(({ method }, url) => method === 'GET' && url.pathname.endsWith(`/messages/${input.message}`) ? { status: 503 } : 'answer');
+  try {
+    const failed = await it.run(you, 'draft_save', input);
+    assert.equal(failed.result, 'not_reachable');
+    const calls = it.gmail.calls.length;
+    assert.deepEqual(await it.run(you, 'draft_save', input), failed);
+    assert.equal(it.gmail.calls.length, calls);
+    assert.equal(box.drafts.size, 0);
+  } finally { it.gmailBehaves(() => 'answer'); }
+});
+
 test('overlapping first saves with the same or a different request ID make one draft, and replay returns its ID', async () => {
   const { account, box } = await mailbox();
   const action = await propose(account);

@@ -1193,11 +1193,15 @@ test('a prepared reply displays literal words and only makes a Gmail draft after
       assert.match(text.value, /wrote:\n>/);
       assert.equal(clocks.count(3000), 0);
       assert.equal(page.requests.some((one) => one.operation === 'draft_save'), false);
+      page.rewrite('draft_save', () => ({ result: 'prepared_preflight_failed', reason: 'rate_limited' }), { unsent: true });
+      await q(page, '[data-mail-write-save-prepared]').fire('click');
+      await page.until(() => composeStatus(page) === 'Not saved · Gmail is limiting requests. Try again later.', 'preflight reason');
+      assert.ok(page.document.querySelector('[data-mail-prepared-card]'));
       await q(page, '[data-mail-write-save-prepared]').fire('click');
       await page.until(() => composeStatus(page) === 'Saved' && !page.document.querySelector('[data-mail-prepared-card]'), 'proposal erased after save');
       const calls = page.requests.filter((one) => one.operation === 'draft_save');
-      assert.equal(calls.length, 1);
-      assert.equal((calls[0]!.input as Record<string, unknown>).prepared, prepared.action);
+      assert.equal(calls.length, 2);
+      assert.ok(calls.every((call) => (call.input as Record<string, unknown>).prepared === prepared.action));
       assert.equal(clocks.count(10_000), 0);
       assert.equal(page.requests.some((one) => one.operation === 'mail_send'), false);
     });
