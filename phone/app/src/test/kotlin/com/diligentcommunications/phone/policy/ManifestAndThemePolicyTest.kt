@@ -1,0 +1,191 @@
+package com.diligentcommunications.phone.policy
+
+import androidx.compose.ui.graphics.Color
+import com.diligentcommunications.phone.checkin.CaptureSnapshot
+import com.diligentcommunications.phone.checkin.PairingStatus
+import com.diligentcommunications.phone.health.DeviceHealthSnapshot
+import com.diligentcommunications.phone.storage.PersistedCaptureState
+import com.diligentcommunications.phone.ui.CapturePresenter
+import com.diligentcommunications.phone.ui.DiligentPalette
+import com.diligentcommunications.phone.ui.StatusTone
+import com.diligentcommunications.phone.wire.BatterySetting
+import com.diligentcommunications.phone.wire.StandbyBucket
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
+import kotlin.math.pow
+
+class ManifestAndThemePolicyTest {
+
+    @Test
+    fun sourceManifestRequestsOnlyP1CheckInPermissionsAndNoForbiddenRoles() {
+        val manifest = locateFile("src/main/AndroidManifest.xml")
+        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(manifest)
+        val permNodes = doc.getElementsByTagName("uses-permission")
+        val permissions = mutableSetOf<String>()
+        for (i in 0 until permNodes.length) {
+            val name = permNodes.item(i).attributes.getNamedItem("android:name")?.nodeValue
+            if (name != null) permissions.add(name)
+        }
+
+        val allowed = setOf(
+            "android.permission.INTERNET",
+            "android.permission.POST_NOTIFICATIONS",
+        )
+        assertEquals("P1 manifest must declare only INTERNET and POST_NOTIFICATIONS", allowed, permissions)
+
+        val rawText = manifest.readText(Charsets.UTF_8)
+        val forbiddenTokens = listOf(
+            "READ_SMS",
+            "RECEIVE_SMS",
+            "SEND_SMS",
+            "RECEIVE_MMS",
+            "READ_CONTACTS",
+            "WRITE_CONTACTS",
+            "READ_CALL_LOG",
+            "WRITE_CALL_LOG",
+            "RECORD_AUDIO",
+            "CAPTURE_AUDIO_OUTPUT",
+            "READ_PHONE_STATE",
+            "READ_PHONE_NUMBERS",
+            "CALL_PHONE",
+            "CAMERA",
+            "SMS_DELIVER",
+            "ACTION_DIAL",
+            "InCallService",
+            "CallScreeningService",
+            "NotificationListenerService",
+            "AccessibilityService",
+        )
+        for (token in forbiddenTokens) {
+            assertFalse("Manifest must not reference $token in P1", rawText.contains(token))
+        }
+        assertTrue("Manifest must disable backups", rawText.contains("""android:allowBackup="false""""))
+        assertTrue("Manifest must configure network security", rawText.contains("network_security_config"))
+
+        val mergedManifest = findOptionalFile("build/intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml")
+        if (mergedManifest != null) {
+            val mergedDoc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(mergedManifest)
+            val mergedPermNodes = mergedDoc.getElementsByTagName("uses-permission")
+            val mergedPermissions = mutableSetOf<String>()
+            for (i in 0 until mergedPermNodes.length) {
+                val name = mergedPermNodes.item(i).attributes.getNamedItem("android:name")?.nodeValue
+                if (name != null) mergedPermissions.add(name)
+            }
+            val allowedMerged = setOf(
+                "android.permission.INTERNET",
+                "android.permission.POST_NOTIFICATIONS",
+                "com.diligentcommunications.phone.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+            )
+            assertTrue(
+                "Merged manifest contains unexpected permissions: ${mergedPermissions - allowedMerged}",
+                (mergedPermissions - allowedMerged).isEmpty(),
+            )
+            val mergedText = mergedManifest.readText(Charsets.UTF_8)
+            for (token in forbiddenTokens) {
+                assertFalse("Merged manifest must not reference $token in P1", mergedText.contains(token))
+            }
+        }
+    }
+
+    @Test
+    fun networkSecurityConfigDisallowsCleartextTraffic() {
+        val config = locateFile("src/main/res/xml/network_security_config.xml").readText(Charsets.UTF_8)
+        assertTrue(config.contains("""cleartextTrafficPermitted="false""""))
+    }
+
+    @Test
+    fun lightAndDarkThemeColorPairsMeetWcagAaContrastFloor() {
+        val pairs = listOf(
+            "Light onSurface/surface" to (DiligentPalette.LightOnSurface to DiligentPalette.LightSurface),
+            "Light onSurface/surfaceMuted" to (DiligentPalette.LightOnSurface to DiligentPalette.LightSurfaceMuted),
+            "Light onSurfaceMuted/surface" to (DiligentPalette.LightOnSurfaceMuted to DiligentPalette.LightSurface),
+            "Light onSurfaceMuted/surfaceMuted" to (DiligentPalette.LightOnSurfaceMuted to DiligentPalette.LightSurfaceMuted),
+            "Light onPrimary/primary" to (DiligentPalette.LightOnPrimary to DiligentPalette.LightPrimary),
+            "Light onPrimaryContainer/primaryContainer" to (DiligentPalette.LightOnPrimaryContainer to DiligentPalette.LightPrimaryContainer),
+            "Light success" to (DiligentPalette.LightSuccessFg to DiligentPalette.LightSuccessBg),
+            "Light attention" to (DiligentPalette.LightAttentionFg to DiligentPalette.LightAttentionBg),
+            "Light danger" to (DiligentPalette.LightDangerFg to DiligentPalette.LightDangerBg),
+            "Dark onSurface/surface" to (DiligentPalette.DarkOnSurface to DiligentPalette.DarkSurface),
+            "Dark onSurface/surfaceMuted" to (DiligentPalette.DarkOnSurface to DiligentPalette.DarkSurfaceMuted),
+            "Dark onSurfaceMuted/surface" to (DiligentPalette.DarkOnSurfaceMuted to DiligentPalette.DarkSurface),
+            "Dark onSurfaceMuted/surfaceMuted" to (DiligentPalette.DarkOnSurfaceMuted to DiligentPalette.DarkSurfaceMuted),
+            "Dark onPrimary/primary" to (DiligentPalette.DarkOnPrimary to DiligentPalette.DarkPrimary),
+            "Dark onPrimaryContainer/primaryContainer" to (DiligentPalette.DarkOnPrimaryContainer to DiligentPalette.DarkPrimaryContainer),
+            "Dark success" to (DiligentPalette.DarkSuccessFg to DiligentPalette.DarkSuccessBg),
+            "Dark attention" to (DiligentPalette.DarkAttentionFg to DiligentPalette.DarkAttentionBg),
+            "Dark danger" to (DiligentPalette.DarkDangerFg to DiligentPalette.DarkDangerBg),
+        )
+        for ((name, colors) in pairs) {
+            val ratio = contrastRatio(colors.first, colors.second)
+            assertTrue("$name contrast ratio $ratio must be >= 4.5", ratio >= 4.5)
+        }
+    }
+
+    @Test
+    fun setupChecklistReflectsBatteryNotificationsAndP1CheckInOnlyScope() {
+        val snapshot = CaptureSnapshot(
+            pairing = PairingStatus.Paired(
+                PersistedCaptureState(
+                    installOrigin = "https://diligent.example.test",
+                    deviceId = "dev_test",
+                    lineId = "line_test",
+                    pairedAtEpochMs = 1_764_777_600_000L,
+                    lastCheckInAtEpochMs = 1_764_777_660_000L,
+                    lastCheckInServerNowUtc = "2026-12-03T16:01:00.000Z",
+                ),
+            ),
+            health = DeviceHealthSnapshot(
+                appVersion = "0.1.0-p1",
+                smsPermission = false,
+                callLogPermission = false,
+                notificationsAllowed = false,
+                battery = BatterySetting.OPTIMIZED,
+                standby = StandbyBucket.RARE,
+            ),
+            nowEpochMs = 1_764_777_700_000L,
+        )
+
+        val status = CapturePresenter.summarizeStatus(snapshot)
+        assertEquals("Held back", status.badge)
+        assertEquals(StatusTone.ATTENTION, status.tone)
+
+        val checklist = CapturePresenter.buildChecklist(snapshot)
+        assertEquals(5, checklist.size)
+        assertEquals(StatusTone.FRESH, checklist.first { it.id == "sign_in" }.tone)
+        assertEquals(StatusTone.ATTENTION, checklist.first { it.id == "notifications" }.tone)
+        assertEquals(StatusTone.ATTENTION, checklist.first { it.id == "battery" }.tone)
+        assertTrue(checklist.first { it.id == "p1_scope" }.summary.contains("RCS is not promised"))
+    }
+
+    private fun locateFile(relativeFromAppDir: String): File {
+        return findOptionalFile(relativeFromAppDir)
+            ?: error("Could not locate $relativeFromAppDir from ${File(".").absolutePath}")
+    }
+
+    private fun findOptionalFile(relativeFromAppDir: String): File? {
+        val candidates = listOf(
+            File(relativeFromAppDir),
+            File("app", relativeFromAppDir),
+            File("phone/app", relativeFromAppDir),
+        )
+        return candidates.firstOrNull { it.exists() }
+    }
+
+    private fun contrastRatio(a: Color, b: Color): Double {
+        val l1 = relativeLuminance(a)
+        val l2 = relativeLuminance(b)
+        val lighter = maxOf(l1, l2)
+        val darker = minOf(l1, l2)
+        return (lighter + 0.05) / (darker + 0.05)
+    }
+
+    private fun relativeLuminance(color: Color): Double {
+        fun channel(v: Float): Double =
+            if (v <= 0.03928f) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
+        return 0.2126 * channel(color.red) + 0.7152 * channel(color.green) + 0.0722 * channel(color.blue)
+    }
+}
