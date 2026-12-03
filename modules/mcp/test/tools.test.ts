@@ -22,11 +22,11 @@ test('the tool list is the operations list: one tool per operation, in the same 
 test('a tool is called read-only only when its operation writes nothing at all', () => {
   const hint = (name: string) => toolList().find((tool) => tool.name === name)!.annotations.readOnlyHint;
   // Plain reads.
-  for (const name of ['whoami', 'brief_list', 'matter_get', 'person_get', 'settings_get']) {
+  for (const name of ['whoami', 'brief_list', 'matter_get', 'person_get', 'settings_get', 'capture_status', 'activity_list']) {
     assert.equal(hint(name), true, name);
   }
-  // Changes, and the reads of sorting, which may cause its bookkeeping to be written.
-  for (const name of ['matter_edit', 'sort_start', 'sort_record', 'sort_status', 'sort_next', 'sort_receipt', 'held_list']) {
+  // Changes and reads that may cause bookkeeping to be written.
+  for (const name of ['matter_edit', 'sort_start', 'sort_record', 'sort_status', 'sort_next', 'sort_receipt', 'held_list', 'capture_report']) {
     assert.equal(hint(name), false, name);
   }
 });

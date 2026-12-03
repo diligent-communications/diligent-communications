@@ -2,6 +2,7 @@ import type { Operation, Work } from '../../../contracts/operation.ts';
 import { REFERENCE_LEVEL_DESCRIPTION, referenceRefusal } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import type { Store } from '../../store/src/store.ts';
+import { captureHealthOperations } from './capture-health.ts';
 import { checkMail } from './mail-check.ts';
 import { goneMarkWrite, messageById, reachableOf, stillReturnableTexts } from './sources.ts';
 import type { Entry, EntryResult } from './mail-check.ts';
@@ -54,6 +55,7 @@ export const sourcesOperations: readonly Operation[] = [
       reference_level: REFERENCE_LEVEL_DESCRIPTION,
     },
   },
+  ...captureHealthOperations,
   ...mailReadOperations,
   ...mailChangeOperations,
   ...lineOperations,

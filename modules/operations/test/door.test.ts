@@ -105,6 +105,8 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'sorting.sort_start',
     'sorting.sort_status',
     'sorting.sort_stop',
+    'sources.capture_report',
+    'sources.capture_status',
     'sources.line_list',
     'sources.line_set',
     'sources.mail_change',
@@ -182,6 +184,8 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // No request ID: each account's check lands by itself, so no answer is kept.
     mail_check: ['you', false, 'checked unknown_account'],
     line_list: ['read', false, 'listed'],
+    capture_report: ['you', false, 'noted unknown_device'],
+    capture_status: ['read', false, 'status'],
     line_set: ['you', true, 'changed unknown_line'],
     text_add: ['you', true, 'added already_have dated_ahead door_off id_in_use limit_reached too_old unknown_line'],
     // A read that may mark a message gone: no request ID and no kept answer.
@@ -222,7 +226,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
   const next = operationList.find((operation) => operation.name === 'sort_next')!;
   assert.deepEqual([next.changes, next.request_id], [false, false]);
   // The reads that say they may cause bookkeeping to be written are sorting's
-  // four, source_open, draft_get and send_status.
+  // four, source_open, capture_report, draft_get and send_status.
   assert.deepEqual(
     operationList.filter((operation) => operation.bookkeeping === true).map((operation) => [operation.part, operation.name, operation.changes]),
     [
@@ -231,6 +235,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
       ['sorting', 'sort_receipt', false],
       ['sorting', 'held_list', false],
       ['sources', 'source_open', false],
+      ['sources', 'capture_report', false],
       ['effects', 'draft_get', false],
       ['effects', 'send_status', false],
     ],
@@ -253,17 +258,17 @@ test("the door's contract names every read that may write bookkeeping, as the op
   const marked = operationList.filter((operation) => operation.bookkeeping === true);
   const sorting = marked.filter((operation) => operation.part === 'sorting');
   const others = marked.filter((operation) => operation.part !== 'sorting');
-  assert.deepEqual(others.map((operation) => operation.name), ['source_open', 'draft_get', 'send_status']);
+  assert.deepEqual(others.map((operation) => operation.name), ['source_open', 'capture_report', 'draft_get', 'send_status']);
   const words = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
   // The sentence that says which reads they are, and its count, from the list.
   assert.ok(
-    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [sources](../sources/CONTEXT.md)' \`source_open\`, which may mark a message gone, and [effects](../effects/CONTEXT.md)' \`draft_get\`, which can find a rejected Google sign-in, and \`send_status\`, which writes what Gmail shows came of a send`),
+    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [sources](../sources/CONTEXT.md)' \`source_open\` and \`capture_report\`, and [effects](../effects/CONTEXT.md)' \`draft_get\` and \`send_status\``),
     'the sentence on reads that write bookkeeping',
   );
   // And the check row that names them.
-  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`source_open\`, \`draft_get\` and \`send_status\` |`), 'the check row');
+  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`source_open\`, \`capture_report\`, \`draft_get\` and \`send_status\` |`), 'the check row');
   // No other count of them is left behind.
-  assert.equal(/The (four|five|six) that say so are|are sorting's four \|/.test(contract), false);
+  assert.equal(/The (four|five|six|seven) that say so are|are sorting's four \|/.test(contract), false);
 });
 
 test('the door opens only when every listed operation has its work and no work is unlisted', () => {
@@ -354,7 +359,7 @@ function standingAs(again: Caller = device): Standing {
 }
 
 test('a device may call only an operation that carries the device mark: unmarked operations refuse it, whatever their level, and nothing runs', async () => {
-  assert.deepEqual(operationList.filter((operation) => operation.device === true).map((operation) => [operation.name, operation.door]), [['text_add', 'texts']]);
+  assert.deepEqual(operationList.filter((operation) => operation.device === true).map((operation) => [operation.name, operation.door]), [['capture_report', 'none'], ['text_add', 'texts']]);
   const closed = operationList.filter((operation) => !operation.device);
   // Every work fails the test if it runs.
   const never: Record<string, Work> = {};

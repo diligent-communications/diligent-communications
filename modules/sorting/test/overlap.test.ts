@@ -1400,6 +1400,23 @@ const PROBES: readonly Probe[] = [
   { operation: 'capture_pair_start', input: () => ({ name: 'A made-up phone', kind: 'phone' }), result: 'pair_this', changes: false },
   { operation: 'capture_pair_finish', input: () => ({ code: 'not a code' }), result: 'refused', changes: false },
   { operation: 'capture_list', result: 'listed', changes: false },
+  {
+    operation: 'capture_report',
+    own: true,
+    caller: async ({ setup }) => {
+      const { session } = await setup.door.run(nobody, 'password_set', { code: setup.setupCode, password: madeUp('password') });
+      assert.ok(session && 'begin' in session);
+      return (await setup.access.identify({ session: session.begin, token: null })).caller;
+    },
+    input: async ({ setup }) => {
+      const started = await run(setup.door, you, 'capture_pair_start', { name: 'Fixture report target', kind: 'phone' });
+      assert.equal(started.result, 'pair_this');
+      return { device: (started.device as { id: string }).id, app_version: '1.2.3', queue: 0, repaired: 0 };
+    },
+    result: 'noted',
+    changes: false,
+  },
+  { operation: 'capture_status', caller: reader, result: 'status', changes: false },
   { operation: 'line_list', caller: reader, result: 'listed', changes: false },
   {
     operation: 'line_set',

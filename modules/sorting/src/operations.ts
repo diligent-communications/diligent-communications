@@ -54,7 +54,7 @@ export const sortingOperations: readonly Operation[] = [
   {
     name: 'sort_status',
     part: 'sorting',
-    meaning: 'For each account: how many messages wait to be sorted, how many are held, the last complete sort and the last attempt. And the open sort run, if there is one.',
+    meaning: 'For each account: how many messages wait to be sorted, how many are held, the last complete sort and the last attempt. Also each capture line’s last check-in and last try, and the open sort run if there is one.',
     level: 'read',
     changes: false,
     bookkeeping: true,

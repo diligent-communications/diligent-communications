@@ -52,6 +52,7 @@ export const captureHealthOperations: readonly Operation[] = [
     device: true,
     door: 'none',
     changes: false,
+    bookkeeping: true,
     request_id: false,
     input: {
       device: { kind: 'text', meaning: 'The target device ID. Required for the person and omitted by a capture device.', required: false, max: 64 },

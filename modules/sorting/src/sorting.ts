@@ -10,6 +10,7 @@ import { SORTED_FIELDS, sortedMatter } from '../../brief/src/brief.ts';
 import type { SortedField } from '../../brief/src/brief.ts';
 import { linkWrite, newLinkId, personLinksOfMatter, stillPersonLinks } from '../../links/src/links.ts';
 import { newPersonId, peopleByIds, personWrite } from '../../people/src/people.ts';
+import { captureFreshness } from '../../sources/src/capture-health.ts';
 import { countsByAccount, goneWrites, heldMessages, messageById, outcomeWrites, releaseWrites, stillReturnableTexts, stillWaiting, stillWaitingThese, textHandovers, waitingMessages } from '../../sources/src/sources.ts';
 import type { Given, TextHandover } from '../../sources/src/sources.ts';
 import { mailCheckStates } from '../../sources/src/mail-check.ts';
@@ -500,7 +501,7 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       return answer(
         'status',
         `Accounts: ${accounts.length}. Messages waiting to be sorted: ${waiting}. Held: ${held}. ${run === null ? 'No sort run is open.' : 'A sort run is open.'}`,
-        { accounts, run: run === null ? null : runOf(run) },
+        { accounts, run: run === null ? null : runOf(run), lines: await captureFreshness(store) },
       );
     },
 

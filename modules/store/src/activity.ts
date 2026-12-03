@@ -1,5 +1,6 @@
 import { isActivityEntry } from '../../../contracts/activity.ts';
 import type { ActivityEntry } from '../../../contracts/activity.ts';
+import { isWho } from '../../../contracts/who.ts';
 import type { Who } from '../../../contracts/who.ts';
 import type { Work, Write } from '../../../contracts/operation.ts';
 import { ACTIVITY_LIMIT } from './operations.ts';
@@ -15,6 +16,7 @@ export const storeTables: Tables = {
     'CREATE TABLE activity (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, who TEXT NOT NULL, operation TEXT NOT NULL, on_what TEXT, result TEXT NOT NULL) STRICT',
     GUARD_TABLE,
     SETTINGS_TABLE,
+    'CREATE INDEX activity_who ON activity (who, id)',
   ],
 };
 
@@ -62,10 +64,17 @@ export function storeWork(store: Store): Readonly<Record<string, Work>> {
     ...settingsWork(store),
     async activity_list({ caller, input }) {
       const limit = typeof input.limit === 'number' ? input.limit : ACTIVITY_LIMIT.default;
-      const visible = caller.kind === 'you' ? '' : "WHERE operation NOT IN ('password_set', 'sign_in', 'sign_out')";
+      const { who } = input;
+      if (who !== undefined && !isWho(who)) {
+        return { answer: { result: 'invalid_input', description: '`who` must name one actor.' } };
+      }
+      const filters: string[] = [];
+      if (caller.kind !== 'you') filters.push("operation NOT IN ('password_set', 'sign_in', 'sign_out')");
+      if (who !== undefined) filters.push('who = ?');
+      const visible = filters.length === 0 ? '' : `WHERE ${filters.join(' AND ')}`;
       const entries = await store.rows<ActivityEntry>(
         `SELECT at, who, operation, on_what AS "on", result FROM activity ${visible} ORDER BY id DESC LIMIT ?`,
-        limit,
+        ...(who === undefined ? [limit] : [who, limit]),
       );
       return {
         answer: {
