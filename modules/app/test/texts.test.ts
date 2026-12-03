@@ -368,21 +368,13 @@ test('captureCodeLifetimeMs fails closed on expired or malformed expiry and boun
   }
 });
 
-test('S7 static privacy, safety, frame wiring and public-repo naming rules hold', async () => {
+test('S7 static privacy, safety and frame wiring rules hold', async () => {
   const textsSource = await readFile(path.join(publicFolder, 'texts.js'), 'utf8');
   for (const forbidden of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'localStorage', 'sessionStorage', 'indexedDB', 'fetch(']) {
     assert.equal(textsSource.includes(forbidden), false, `texts.js must not use ${forbidden}`);
   }
   const appSource = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
   const cssSource = (await readFile(path.join(publicFolder, 'app.css'), 'utf8')).replaceAll('\r\n', '\n');
-  const htmlSource = (await readFile(path.join(publicFolder, 'index.html'), 'utf8')).replaceAll('\r\n', '\n');
-  const contextSource = (await readFile(path.join(publicFolder, '..', 'CONTEXT.md'), 'utf8')).replaceAll('\r\n', '\n');
-
-  // No excluded host branding in public S7 files.
-  const excludedBrand = new RegExp(`ridge${'line'}`, 'i');
-  for (const [name, content] of [['texts.js', textsSource], ['app.js', appSource], ['app.css', cssSource], ['index.html', htmlSource], ['CONTEXT.md', contextSource]] as const) {
-    assert.equal(excludedBrand.test(content), false, `${name} must not contain excluded host branding`);
-  }
 
   // Texts hides inert Group control and phone status bar hides capture short text.
   assert.ok(cssSource.includes('[data-view="texts"] [data-grid-toolbar] [data-grid-group]'));

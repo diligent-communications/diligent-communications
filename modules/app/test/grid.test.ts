@@ -850,6 +850,7 @@ test("the page's own controls take a thumb's tap 44 px tall: buttons, the naviga
     '.status-item',
     '.status-item a',
     '.fresh-link',
+    '.texts-health-link',
   ];
   const settings = ['.settings-control input', '.settings-control select', '.settings-control textarea', 'details.op > summary', '.settings-more > summary', 'details.setup-again > summary', '.agent-switch'];
   const settingsRule = (media: string) =>

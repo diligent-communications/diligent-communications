@@ -4167,6 +4167,10 @@ body:has([data-mail-layout][hidden]) .mail-write-compose-phone { display: none; 
 
 .texts-health-link {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-width: var(--base-size-44);
+  min-height: var(--base-size-44);
   font-size: var(--base-text-size-xs);
   white-space: nowrap;
 }
@@ -4562,6 +4566,11 @@ body:has([data-mail-layout][hidden]) .mail-write-compose-phone { display: none; 
   .texts-line-picker select {
     min-height: var(--control-small-size);
     font-size: var(--shell-text-size);
+  }
+
+  .texts-health-link {
+    min-width: 0;
+    min-height: var(--control-small-size);
   }
 }
 
