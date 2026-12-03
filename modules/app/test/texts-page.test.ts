@@ -258,6 +258,36 @@ test('Texts tab handles Rows/Bubbles switch, pagination, search, unavailable rep
     assert.match(q(page, '[data-texts-messages]').textContent, /Received from Cedar Roofing/);
     assert.match(q(page, '[data-texts-messages]').textContent, /Sent by you/);
 
+    // Switch back from Bubbles to Rows via Rows button, then back to Bubbles and return via default route (simulating browser Back).
+    const rowsBtn = q(page, '[data-texts-mode="rows"]');
+    await q(page, '[data-texts-switch]').fire('click', { target: rowsBtn });
+    await page.until(
+      () =>
+        q(page, '[data-texts-mode="rows"]').getAttribute('aria-pressed') === 'true' &&
+        q(page, '[data-texts-mode="bubbles"]').getAttribute('aria-pressed') === 'false' &&
+        page.document.querySelectorAll('.texts-msg-row').length === 2,
+      'switched back from Bubbles to Rows',
+    );
+    await q(page, '[data-texts-switch]').fire('click', { target: bubblesBtn });
+    await page.until(() => q(page, '[data-texts-mode="bubbles"]').getAttribute('aria-pressed') === 'true', 'back in Bubbles before Back check');
+    page.go(`#/texts?open_line=${lineA}&thread=th-roof`);
+    await page.until(
+      () =>
+        q(page, '[data-texts-mode="rows"]').getAttribute('aria-pressed') === 'true' &&
+        page.document.querySelectorAll('.texts-msg-row').length === 2,
+      'browser Back to default route restores Rows',
+    );
+
+    // Compact capture-health summary renders one line and scopes to the selected line.
+    assert.equal(page.document.querySelectorAll('[data-texts-health-state]').length, 1, 'compact single summary line in Texts health');
+    page.go(`#/texts?line=${lineA}`);
+    await page.until(
+      () =>
+        page.document.querySelectorAll('[data-texts-health-state]').length === 1 &&
+        q(page, '[data-texts-health-state]').getAttribute('data-texts-health-state') === 'fresh',
+      'Texts health scopes to selected fresh line',
+    );
+
     // Verify Load older messages pagination using a rewritten paged response on text_thread.
     const pageNext = page.rewrite('text_thread', (answer) => ({
       ...answer,
@@ -431,7 +461,8 @@ test('Settings > Capture pairs, renames, toggles, removes devices and never leak
     await renameBtn.fire('click');
     await page.until(() => page.document.querySelectorAll('[data-capture-line]').some((row) => row.textContent.includes('Work Synthetic Line')), 'line renamed');
 
-    // Switch device back on so Pair again is available, then Pair again opens dialog with a fresh code.
+    // Pair again redraw preservation: door checkboxes must NOT be wiped during an in-flight Pair again redraw,
+    // and Save must remain hidden once Pair again resolves.
     const updatedRow = q(page, `[data-capture-device="${deviceId}"]`);
     const reEnableSwitch = updatedRow.querySelector('.agent-switch')!;
     const reEnableSave = updatedRow.querySelector('[data-capture-save]')!;
@@ -439,11 +470,77 @@ test('Settings > Capture pairs, renames, toggles, removes devices and never leak
     await reEnableSave.fire('click');
     await page.until(() => updatedRow.textContent.includes('Phone app · On'), 'device switched back on');
 
-    const pairAgainBtn = updatedRow.querySelectorAll('button').find((btn) => btn.textContent === 'Pair again')!;
-    await pairAgainBtn.fire('click');
+    const heldPairAgain = page.hold('capture_pair_start');
+    const pairAgainBtn = updatedRow.querySelector('[data-capture-repair]')!;
+    void pairAgainBtn.fire('click');
+    await heldPairAgain.reached;
+    // Trigger a Settings redraw while Pair again is in flight.
+    page.go('#/settings?part=capture&redraw=pair');
+    await page.until(() => page.document.querySelector(`[data-capture-device="${deviceId}"]`) !== updatedRow, 'Settings redrawn during Pair again');
+    const redrawnDuringPair = q(page, `[data-capture-device="${deviceId}"]`);
+    const doorsDuringPair = redrawnDuringPair.querySelectorAll('input[type="checkbox"]').map((box) => (box as unknown as { checked?: boolean }).checked ?? box.hasAttribute('checked'));
+    assert.deepEqual(doorsDuringPair, [true, true, true], 'saved doors preserved through Pair again redraw');
+    // While Pair again is in flight, Pair a device must not open the dialog concurrently.
+    await q(page, '[data-capture-new]').fire('click');
+    assert.equal(dialog.open, false, 'Pair a device blocked while Pair again is in flight');
+    heldPairAgain.release();
     await page.until(() => dialog.open && q(page, '[data-capture-code]').textContent.length > 0, 'pair again code shown');
+    assert.equal(redrawnDuringPair.querySelector('[data-capture-save]')!.hidden, true, 'Save stays hidden after Pair again finishes');
     await q(page, '[data-capture-done]').fire('click');
     assert.equal(q(page, '[data-capture-code]').textContent, '');
+
+    // Expired pairing response fails closed: never shows code and disables Copy.
+    const expiredRw = page.rewrite('capture_pair_start', (answer) => ({
+      ...answer,
+      expires_at: new Date(Date.now() - 60_000).toISOString(),
+    }), { times: 1 });
+    await q(page, `[data-capture-device="${deviceId}"] [data-capture-repair]`).fire('click');
+    await page.until(() => dialog.open && !q(page, '[data-capture-paired]').hidden, 'fail-closed dialog opened for expired code');
+    expiredRw.stop();
+    assert.equal(q(page, '[data-capture-code]').textContent, '', 'expired code never written to DOM');
+    assert.equal((q(page, '[data-capture-copy]') as unknown as { disabled?: boolean }).disabled, true, 'Copy disabled when expired');
+    await q(page, '[data-capture-done]').fire('click');
+
+    // Coordinate Pair a device and Pair again: while Pair a device is in flight, Pair again refuses to send
+    // a second request, and closing the dialog before the answer arrives drops the late code without reopening.
+    await q(page, '[data-capture-new]').fire('click');
+    assert.equal(dialog.open, true);
+    q(page, '[id="new-capture-name"]').value = 'Synthetic Race Phone';
+    q(page, '[id="new-capture-kind"]').value = 'phone';
+    const heldPairNew = page.hold('capture_pair_start');
+    const reqsBeforeRace = page.requests.filter((r) => r.operation === 'capture_pair_start').length;
+    void form.fire('submit');
+    await heldPairNew.reached;
+    await q(page, `[data-capture-device="${deviceId}"] [data-capture-repair]`).fire('click');
+    assert.equal(
+      page.requests.filter((r) => r.operation === 'capture_pair_start').length,
+      reqsBeforeRace + 1,
+      'Pair again sends no overlapping capture_pair_start while Pair a device is in flight',
+    );
+    // Externally closing the dialog while in flight must discard the late code and not reopen.
+    dialog.close();
+    await dialog.fire('close');
+    heldPairNew.release();
+    await page.idle();
+    assert.equal(dialog.open, false, 'late pairing result never reopens closed dialog');
+    assert.equal(q(page, '[data-capture-code]').textContent, '', 'late pairing code discarded');
+
+    // Failed removal redraw preserves saved doors and leaves Save hidden.
+    const rowBeforeFailedRemove = q(page, `[data-capture-device="${deviceId}"]`);
+    const failRemoveRw = page.rewrite('capture_remove', () => ({ result: 'unavailable', description: 'Could not remove right now.' }), { times: 2, unsent: true });
+    const heldRemove = page.hold('capture_remove');
+    await rowBeforeFailedRemove.querySelector('[data-capture-remove]')!.fire('click');
+    void rowBeforeFailedRemove.querySelector('[data-capture-confirm-remove]')!.fire('click');
+    await heldRemove.reached;
+    page.go('#/settings?part=capture&redraw=remove');
+    await page.until(() => page.document.querySelector(`[data-capture-device="${deviceId}"]`) !== rowBeforeFailedRemove, 'Settings redrawn during Remove');
+    const redrawnDuringRemove = q(page, `[data-capture-device="${deviceId}"]`);
+    const doorsDuringRemove = redrawnDuringRemove.querySelectorAll('input[type="checkbox"]').map((box) => (box as unknown as { checked?: boolean }).checked ?? box.hasAttribute('checked'));
+    assert.deepEqual(doorsDuringRemove, [true, true, true], 'saved doors preserved through Remove redraw');
+    heldRemove.release();
+    await page.until(() => (redrawnDuringRemove.querySelector('[role="status"]')?.textContent ?? '').includes('Could not remove'), 'failed removal receipt shown');
+    failRemoveRw.stop();
+    assert.equal(redrawnDuringRemove.querySelector('[data-capture-save]')!.hidden, true, 'Save stays hidden after failed removal');
 
     // Inline remove confirmation deletes device and shows notice.
     const rowForRemove = q(page, `[data-capture-device="${deviceId}"]`);

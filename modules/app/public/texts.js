@@ -36,9 +36,10 @@ export function textOriginal(address) {
 // Parse `#/texts` or `#/texts/<line>/<message>` and query parameters.
 // `line` is the list filter (empty for all lines); `openLine` is the selected
 // conversation's line (which falls back to `line` when `open_line` is omitted).
+// `view` defaults deterministically to `'rows'` whenever `?view=bubbles` is not
+// present, so switching back to Rows and browser Back both reverse cleanly.
 export function parseTextsRoute(path, params) {
-  const rawView = params.get('view');
-  const viewMode = TEXT_VIEWS.includes(rawView) ? rawView : null;
+  const viewMode = params.get('view') === 'bubbles' ? 'bubbles' : 'rows';
   const search = (params.get('search') ?? '').trim();
   if (path.startsWith('/texts/')) {
     const parts = path.slice('/texts/'.length).split('/');
@@ -164,13 +165,15 @@ export function textRowWords(row, lineLabels = new Map(), whenFn = defaultWhen) 
   };
 }
 
-// Columns for the desktop Ridgeline grid in Texts > Rows mode.
+// Columns for the desktop grid component in Texts > Rows mode.
+// Widths sum to 630 px with Line shown (534 px single-line) so important columns
+// fit inside the desktop list pane alongside an open conversation.
 export const TEXT_GRID_COLUMNS = [
-  { key: 'conversation', title: 'Conversation', type: 'text', width: 220, binding: { mode: 'source', summary: 'who the conversation is with' } },
-  { key: 'direction', title: 'Direction', type: 'text', width: 100, binding: { mode: 'source', summary: 'whether the latest text is incoming or outgoing' } },
-  { key: 'last', title: 'Last message', type: 'text', width: 340, sortable: false, binding: { mode: 'source', summary: 'the latest kept text in the conversation' } },
-  { key: 'line', title: 'Line', type: 'text', width: 132, binding: { mode: 'source', summary: 'the capture line for the conversation' } },
-  { key: 'when', title: 'When', type: 'text', width: 140, binding: { mode: 'source', summary: 'when the latest text happened' } },
+  { key: 'conversation', title: 'Conversation', type: 'text', width: 152, binding: { mode: 'source', summary: 'who the conversation is with' } },
+  { key: 'direction', title: 'Direction', type: 'text', width: 82, binding: { mode: 'source', summary: 'whether the latest text is incoming or outgoing' } },
+  { key: 'last', title: 'Last message', type: 'text', width: 196, sortable: false, binding: { mode: 'source', summary: 'the latest kept text in the conversation' } },
+  { key: 'line', title: 'Line', type: 'text', width: 96, binding: { mode: 'source', summary: 'the capture line for the conversation' } },
+  { key: 'when', title: 'When', type: 'text', width: 104, binding: { mode: 'source', summary: 'when the latest text happened' } },
 ];
 
 export function textGridValues(words) {
@@ -353,6 +356,99 @@ export function captureLineInfo(entry, lineMap = new Map(), whenFn = defaultWhen
     newestText,
     lines,
   };
+}
+
+// Build a single compact Texts capture-health summary, scoped to `selectedLine`
+// when one is chosen. Detailed per-line check-in/device metadata lives in the
+// status bar popover and Settings > Capture.
+export function captureHealthSummary(captureStatus, lineMap = new Map(), selectedLine = '', whenFn = defaultWhen) {
+  if (captureStatus === null || captureStatus === undefined) {
+    return null;
+  }
+  if (captureStatus.result !== 'status') {
+    return {
+      state: 'unknown',
+      attention: true,
+      badge: 'Capture',
+      text: 'Capture status could not be loaded.',
+      count: 0,
+    };
+  }
+  const all = Array.isArray(captureStatus.lines) ? captureStatus.lines : [];
+  const scoped = selectedLine !== '' ? all.filter((entry) => entry.line === selectedLine) : all;
+  if (scoped.length === 0) {
+    return null;
+  }
+  if (scoped.length === 1) {
+    const info = captureLineInfo(scoped[0], lineMap, whenFn);
+    return {
+      state: info.state,
+      attention: info.attention,
+      badge: info.badge,
+      text: info.explanation,
+      count: 1,
+    };
+  }
+  const infos = scoped.map((entry) => captureLineInfo(entry, lineMap, whenFn));
+  const attentionInfos = infos.filter((info) => info.attention);
+  if (attentionInfos.length > 0) {
+    const names = attentionInfos.map((info) => `${info.label} (${info.short})`).join(', ');
+    return {
+      state: 'attention',
+      attention: true,
+      badge: attentionInfos.length === 1 ? '1 line needs attention' : `${attentionInfos.length} lines need attention`,
+      text: `${names}.`,
+      count: infos.length,
+    };
+  }
+  if (infos.every((info) => info.state === 'fresh')) {
+    return {
+      state: 'fresh',
+      attention: false,
+      badge: 'Fresh',
+      text: `All ${infos.length} capture lines are checking in normally.`,
+      count: infos.length,
+    };
+  }
+  const counts = new Map();
+  for (const info of infos) {
+    counts.set(info.state, (counts.get(info.state) ?? 0) + 1);
+  }
+  const summaryParts = [];
+  for (const [state, label] of Object.entries(CAPTURE_STATE_LABELS)) {
+    const count = counts.get(state) ?? 0;
+    if (count > 0) {
+      summaryParts.push(`${count} ${label.toLowerCase()}`);
+    }
+  }
+  return {
+    state: 'mixed',
+    attention: false,
+    badge: 'Capture',
+    text: `${summaryParts.join(' · ')}.`,
+    count: infos.length,
+  };
+}
+
+// Maximum display lifetime for a one-time pairing code (matches PAIRING_MINUTES = 10).
+export const CAPTURE_PAIRING_MAX_MS = 10 * 60_000;
+
+// Remaining display lifetime in ms for a pairing code. Fails closed (returns 0)
+// when `expiresAt` is missing, malformed, or already past `now`, and caps any
+// clock-skewed future timestamp to CAPTURE_PAIRING_MAX_MS.
+export function captureCodeLifetimeMs(expiresAt, now = Date.now()) {
+  if (typeof expiresAt !== 'string' || !Number.isFinite(now)) {
+    return 0;
+  }
+  const parsed = Date.parse(expiresAt);
+  if (!Number.isFinite(parsed)) {
+    return 0;
+  }
+  const remaining = parsed - now;
+  if (remaining <= 0) {
+    return 0;
+  }
+  return Math.min(remaining, CAPTURE_PAIRING_MAX_MS);
 }
 
 // Build status-bar items for capture lines from `capture_status` and `line_list`.

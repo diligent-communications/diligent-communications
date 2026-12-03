@@ -833,7 +833,8 @@ body:has(> .status-bar:not([hidden])) > .notice {
    bar has room for one thing there: with Mail it says how fresh Mail's list
    is, and the mailboxes and sorting when Mail has nothing to say. */
 @media (max-width: 600px) {
-  [data-status-item^="mail:"] .status-short {
+  [data-status-item^="mail:"] .status-short,
+  [data-status-item^="capture:"] .status-short {
     display: none;
   }
 
@@ -927,7 +928,19 @@ body:has(> .status-bar:not([hidden])) > .notice {
   border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
   font-size: var(--base-text-size-sm);
   font-weight: var(--base-text-weight-semibold);
-  scroll-margin-block-start: var(--base-size-44);
+  scroll-margin-block-start: calc(var(--base-size-44) + var(--base-size-20));
+}
+
+.settings-section-head h2 {
+  scroll-margin-block-start: calc(var(--base-size-44) + var(--base-size-20));
+}
+
+@media (min-width: 1000px) {
+  .settings-group-title,
+  .settings-section-head,
+  .settings-section-head h2 {
+    scroll-margin-block-start: var(--base-size-16);
+  }
 }
 
 .settings-section-head {
@@ -4083,8 +4096,8 @@ body:has([data-mail-layout][hidden]) .mail-write-compose-phone { display: none; 
 }
 
 /* ---------------------------------------------------------------------------
-   Texts tab (S7): conversation rows (Ridgeline grid on desktop, two-line rows
-   on phone) and messaging bubbles, with a view switch and side-by-side pane. */
+   Texts tab (S7): conversation rows (the grid component on desktop, two-line
+   rows on phone) and messaging bubbles, with a view switch and side-by-side pane. */
 
 .texts-head {
   gap: var(--base-size-8) var(--base-size-12);
@@ -4127,8 +4140,9 @@ body:has([data-mail-layout][hidden]) .mail-write-compose-phone { display: none; 
 .texts-health {
   flex: none;
   display: flex;
-  flex-direction: column;
-  gap: var(--base-size-4);
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--base-size-4) var(--base-size-8);
   margin: 0 calc(var(--base-size-16) * -1) var(--base-size-8);
   padding: var(--base-size-6) var(--base-size-16);
   border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
@@ -4141,12 +4155,20 @@ body:has([data-mail-layout][hidden]) .mail-write-compose-phone { display: none; 
 }
 
 .texts-health-line {
+  flex: 1 1 14rem;
+  min-width: 0;
   margin: 0;
   color: var(--fgColor-default);
 }
 
 .texts-health-line-attention {
   color: var(--fgColor-attention);
+}
+
+.texts-health-link {
+  flex: none;
+  font-size: var(--base-text-size-xs);
+  white-space: nowrap;
 }
 
 .texts-layout {
@@ -4193,8 +4215,21 @@ body:has([data-mail-layout][hidden]) .mail-write-compose-phone { display: none; 
   margin-bottom: var(--base-size-6);
 }
 
+/* Texts uses no row grouping; hide the grid component's empty Group select. */
+[data-view="texts"] [data-grid-toolbar] [data-grid-group] {
+  display: none;
+}
+
+.texts-grid-wrap .cell {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.texts-grid-wrap .row-title,
 .texts-grid-preview {
   display: block;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4483,6 +4518,10 @@ body:has([data-mail-layout][hidden]) .mail-write-compose-phone { display: none; 
 
 @media (width < 1024px) {
   .texts-layout:has(> .texts-reading:not([hidden])) > .texts-list {
+    display: none;
+  }
+
+  .texts:has(> .texts-layout > .texts-reading:not([hidden])) > .texts-health {
     display: none;
   }
 }

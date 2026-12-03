@@ -6,9 +6,9 @@
 
 import { FRAME_PAGES, FRAME_SANDBOX, MAIL_KEEP_MS, bodiesAhead, rowFromThread, changeLine, changeTurns, changedRow, deviceBackend, followChanges, frameReport, isPlaceKey, joinThread, labelChoices, leavesPlace, mailActions, mailCache, mailCost, mailRowWords, mailWhen, oppositeChange, orderPutBack, pacer, placeInput, placeIsStale, placeList, placeName, rowsItChanged, stampThread, threadReadAt, tooOld, warmOrder, wipeDevice } from './mail.js';
 import { mailWriter } from './mail-write.js';
-import { CAPTURE_DOOR_WORDS, CAPTURE_KIND_WORDS, CAPTURE_STATE_LABELS, TEXT_GRID_COLUMNS, TEXT_RETENTION_NOTE, TEXT_SEARCH_NOTE, TEXT_VIEWS, captureDeviceSummary, captureLineInfo, captureStatusItems, conversationKey, parseTextsRoute, textBubbleGroups, textDefaultView, textGridValues, textOriginal, textRowWords, textsHref } from './texts.js';
+import { CAPTURE_DOOR_WORDS, CAPTURE_KIND_WORDS, CAPTURE_STATE_LABELS, TEXT_GRID_COLUMNS, TEXT_RETENTION_NOTE, TEXT_SEARCH_NOTE, TEXT_VIEWS, captureCodeLifetimeMs, captureDeviceSummary, captureHealthSummary, captureLineInfo, captureStatusItems, conversationKey, parseTextsRoute, textBubbleGroups, textDefaultView, textGridValues, textOriginal, textRowWords, textsHref } from './texts.js';
 
-export { TEXT_RETENTION_NOTE, captureLineInfo, captureStatusItems, parseTextsRoute, textBubbleGroups, textOriginal, textRowWords, textsHref };
+export { TEXT_RETENTION_NOTE, captureCodeLifetimeMs, captureHealthSummary, captureLineInfo, captureStatusItems, parseTextsRoute, textBubbleGroups, textOriginal, textRowWords, textsHref };
 
 export const OPERATION_PATH = '/api/';
 
@@ -1464,43 +1464,34 @@ function fitGridToRoom() {
 // What a phone's Columns menu says of the two things it does not offer.
 export const PHONE_MENU_NOTE = 'On a phone the screen sets the widths and pins.';
 
-let columnsFitStyle = null;
+const columnsFitStyles = new Map();
 let changedColumnBox = null;
 
 function fitColumnsMenu() {
   if (!screenIs(WIDE)) return;
-  const brief = document.querySelector('[data-view="brief"]');
-  if (brief.hidden) return;
-  const panel = brief.querySelector('[data-grid-columns][open] .dg-menu-panel');
-  if (panel === null) return;
-  const { top, width } = panel.getBoundingClientRect();
-  // Use the unshifted anchor to fit after switching from fixed to anchored.
-  const anchorRight = panel.parentElement.getBoundingClientRect().left + width;
-  if (columnsFitStyle === null) {
-    // Set geometry in the app stylesheet, without an inline style attribute.
-    const sheet = document.querySelector('link[href="/app.css"]')?.sheet;
-    if (!sheet) return;
-    const rule = sheet.insertRule('[data-view="brief"] [data-grid-columns] > .dg-menu-panel {}', sheet.cssRules.length);
-    columnsFitStyle = sheet.cssRules[rule].style;
+  for (const viewName of ['brief', 'texts']) {
+    const host = document.querySelector(`[data-view="${viewName}"]`);
+    if (host === null || host.hidden) continue;
+    const panel = host.querySelector('[data-grid-columns][open] .dg-menu-panel');
+    if (panel === null) continue;
+    const { top, width } = panel.getBoundingClientRect();
+    // Use the unshifted anchor to fit after switching from fixed to anchored.
+    const anchorRight = panel.parentElement.getBoundingClientRect().left + width;
+    let style = columnsFitStyles.get(viewName);
+    if (style === undefined) {
+      // Set geometry in the app stylesheet, without an inline style attribute.
+      const sheet = document.querySelector('link[href="/app.css"]')?.sheet;
+      if (!sheet) return;
+      const rule = sheet.insertRule(`[data-view="${viewName}"] [data-grid-columns] > .dg-menu-panel {}`, sheet.cssRules.length);
+      style = sheet.cssRules[rule].style;
+      columnsFitStyles.set(viewName, style);
+    }
+    style.setProperty('--frame-columns-top', `${top}px`);
+    style.setProperty('--frame-columns-anchor-right', `${anchorRight}px`);
   }
-  columnsFitStyle.setProperty('--frame-columns-top', `${top}px`);
-  columnsFitStyle.setProperty('--frame-columns-anchor-right', `${anchorRight}px`);
 }
 
-// A phone's Columns menu offers what a phone's layout holds: which columns
-// are chosen, and their order. The component draws a row for every column,
-// each marked with its key, with a list to pin it and a field for its width,
-// and draws its controls again when they change. Each time, told of it by
-// the browser, this makes the menu a phone's:
-// - Done is the row's own control, always last at its own width, so its row
-//   is taken out, and the column before it cannot be moved past it.
-// - The list of pins and the field for a width are taken out of every row,
-//   and one line says the screen sets them. Were either left in, what it set
-//   would not be kept, and the grid would be made again without it (save).
-// - A column that gave way is still chosen, so its box is ticked, and the
-//   person can untick it.
-function trimColumnsMenu() {
-  const bar = document.querySelector('[data-view="brief"] [data-grid-toolbar]');
+function wrapColumnToggles(bar) {
   // The component restores focus by label. The old row still has the key
   // of the checkbox that changed, even after the component replaces it.
   const changed = changedColumnBox;
@@ -1528,6 +1519,23 @@ function trimColumnsMenu() {
       }
     }
   }
+}
+
+// A phone's Columns menu offers what a phone's layout holds: which columns
+// are chosen, and their order. The component draws a row for every column,
+// each marked with its key, with a list to pin it and a field for its width,
+// and draws its controls again when they change. Each time, told of it by
+// the browser, this makes the menu a phone's:
+// - Done is the row's own control, always last at its own width, so its row
+//   is taken out, and the column before it cannot be moved past it.
+// - The list of pins and the field for a width are taken out of every row,
+//   and one line says the screen sets them. Were either left in, what it set
+//   would not be kept, and the grid would be made again without it (save).
+// - A column that gave way is still chosen, so its box is ticked, and the
+//   person can untick it.
+function trimColumnsMenu() {
+  const bar = document.querySelector('[data-view="brief"] [data-grid-toolbar]');
+  wrapColumnToggles(bar);
   if (!screenIs(NARROW)) {
     fitColumnsMenu();
     return;
@@ -1550,6 +1558,13 @@ function trimColumnsMenu() {
   if (panel !== null && panel.querySelector('[data-phone-note]') === null) {
     panel.prepend(el('p', { class: 'dg-binding', 'data-phone-note': '', text: PHONE_MENU_NOTE }));
   }
+}
+
+function trimTextsColumnsMenu() {
+  const bar = document.querySelector('[data-view="texts"] [data-grid-toolbar]');
+  if (bar === null) return;
+  wrapColumnToggles(bar);
+  fitColumnsMenu();
 }
 
 // A box of the Columns menu ticked or unticked on a phone: which column, and
@@ -3405,6 +3420,11 @@ export function settingWords(answer) {
   };
 }
 
+function scrollToSettingsPart(part) {
+  const heading = document.getElementById(part);
+  (heading?.closest?.('.settings-section-head') ?? heading)?.scrollIntoView({ block: 'start' });
+}
+
 async function renderSettings(token, params = new URLSearchParams()) {
   const [settings, agents, devices, capture, linesList] = await Promise.all([
     call('settings_get'),
@@ -3424,7 +3444,7 @@ async function renderSettings(token, params = new URLSearchParams()) {
   drawCapture(devices, capture, linesList);
   const part = params.get('part');
   if (part && ['set-up', 'mailboxes', 'capture', 'agents', 'sorting', 'views-fields', 'activity'].includes(part)) {
-    document.getElementById(part)?.scrollIntoView({ block: 'start' });
+    scrollToSettingsPart(part);
   }
 }
 
@@ -3435,6 +3455,7 @@ async function renderSettings(token, params = new URLSearchParams()) {
 const captureBusy = new Map();
 const captureShown = new Map();
 const captureLinesBusy = new Set();
+const capturePairing = { request: 0, inFlight: false, codeShown: false };
 let captureCodeTimer = 0;
 
 function drawCapture(listed, status, linesList) {
@@ -3481,7 +3502,9 @@ function captureDeviceRow(device) {
 
   const doorInputs = {};
   const doorBoxes = ['texts', 'calls', 'contacts_in'].map((door) => {
-    const input = el('input', { type: 'checkbox', checked: pending ? pending[door] : saved[door] });
+    const isChecked = (pending?.[door] ?? saved[door]) === true;
+    const input = el('input', { type: 'checkbox', checked: isChecked });
+    input.checked = isChecked;
     doorInputs[door] = input;
     return el('label', { class: 'capture-door-toggle' }, input, el('span', { text: CAPTURE_DOOR_WORDS[door] }));
   });
@@ -3627,15 +3650,33 @@ async function setCaptureDevice(id, request, choice) {
 
 async function repairCaptureDevice(device) {
   if (captureBusy.has(device.id)) return;
+  const dialog = document.querySelector('[data-capture-dialog]');
+  const pairForm = dialog.querySelector('[data-capture-pair-form]');
+  if (capturePairing.inFlight || capturePairing.codeShown || dialog.open || busy.has(pairForm)) {
+    captureShown.get(device.id)?.finish({ result: 'busy', description: 'Finish or close the active pairing dialog before starting another pairing.' });
+    return;
+  }
+  const session = drawn.session;
+  const myReq = ++capturePairing.request;
+  capturePairing.inFlight = true;
   captureBusy.set(device.id, { repairing: true });
   captureShown.get(device.id)?.start();
   const answer = await change('capture_pair_start', { device: device.id });
   if (endedAnswer(answer)) return;
   captureBusy.delete(device.id);
+  if (session !== drawn.session || myReq !== capturePairing.request) {
+    captureShown.get(device.id)?.finish({ result: 'cancelled', description: 'Pairing request was superseded.' });
+    return;
+  }
+  capturePairing.inFlight = false;
   if (answer.result === 'pair_this' && typeof answer.code === 'string') {
-    captureShown.get(device.id)?.finish({ result: 'pair_this', description: `A new pairing code was created for "${device.name}".` });
-    const dialog = document.querySelector('[data-capture-dialog]');
-    showCaptureCode(dialog, answer);
+    const shown = showCaptureCode(dialog, answer, myReq);
+    captureShown.get(device.id)?.finish({
+      result: 'pair_this',
+      description: shown
+        ? `A new pairing code was created for "${device.name}".`
+        : `Pairing code for "${device.name}" could not be shown because its expiry time was missing or already past.`,
+    });
     await renderFreshness(drawn.latest);
     return;
   }
@@ -3725,7 +3766,10 @@ function clearCaptureCodeTimer() {
   captureCodeTimer = 0;
 }
 
-function showCaptureCode(dialog, answer) {
+function showCaptureCode(dialog, answer, expectedReq = capturePairing.request) {
+  if (expectedReq !== capturePairing.request) {
+    return false;
+  }
   clearCaptureCodeTimer();
   const form = dialog.querySelector('[data-capture-pair-form]');
   form.reset();
@@ -3737,30 +3781,50 @@ function showCaptureCode(dialog, answer) {
   dialog.querySelector('[data-capture-paired-meta]').textContent = `${kind} · Line ${answer.line ?? ''}`;
   dialog.querySelector('[data-capture-origin]').textContent = location.origin ?? '';
   const codeEl = dialog.querySelector('[data-capture-code]');
-  codeEl.textContent = answer.code;
+  const copyBtn = dialog.querySelector('[data-capture-copy]');
+  const doneBtn = dialog.querySelector('[data-capture-done]');
   const expiresEl = dialog.querySelector('[data-capture-expires]');
-  expiresEl.textContent = `Expires ${whenName(answer.expires_at)}. Enter the install address and code in the capture app before then.`;
   dialog.querySelector('[data-capture-copy-status]').textContent = '';
-  dialog.querySelector('[data-capture-copy]').disabled = false;
   dialog.querySelector('[data-capture-paired]').hidden = false;
-  const msLeft = Date.parse(answer.expires_at) - Date.now();
-  const session = drawn.session;
-  if (Number.isFinite(msLeft) && msLeft > 0) {
-    captureCodeTimer = setTimeout(() => {
-      if (session !== drawn.session) return;
-      codeEl.textContent = '';
-      dialog.querySelector('[data-capture-copy]').disabled = true;
-      expiresEl.textContent = 'This pairing code has expired and was cleared. Start a new pairing to get another code.';
-    }, Math.min(msLeft, 60 * 60_000));
+
+  const lifetimeMs = captureCodeLifetimeMs(answer.expires_at);
+  if (lifetimeMs <= 0) {
+    // Fail closed: never expose a code with a missing, malformed, or past expiry.
+    codeEl.textContent = '';
+    copyBtn.disabled = true;
+    capturePairing.codeShown = false;
+    expiresEl.textContent = 'This pairing code could not be shown because its expiry time is missing or already past. Start a new pairing to get a fresh code.';
+    if (!dialog.open) {
+      dialog.showModal();
+    }
+    doneBtn.focus();
+    return false;
   }
+
+  codeEl.textContent = answer.code;
+  copyBtn.disabled = false;
+  capturePairing.codeShown = true;
+  expiresEl.textContent = `Expires ${whenName(answer.expires_at)}. Enter the install address and code in the capture app before then.`;
+  const session = drawn.session;
+  captureCodeTimer = setTimeout(() => {
+    if (session !== drawn.session || expectedReq !== capturePairing.request) return;
+    codeEl.textContent = '';
+    copyBtn.disabled = true;
+    capturePairing.codeShown = false;
+    expiresEl.textContent = 'This pairing code has expired and was cleared. Start a new pairing to get another code.';
+  }, lifetimeMs);
   if (!dialog.open) {
     dialog.showModal();
   }
-  dialog.querySelector('[data-capture-copy]').focus();
+  copyBtn.focus();
+  return true;
 }
 
 function closeCaptureDialog(restoreFocus = true) {
   clearCaptureCodeTimer();
+  capturePairing.request += 1;
+  capturePairing.inFlight = false;
+  capturePairing.codeShown = false;
   const dialog = document.querySelector('[data-capture-dialog]');
   const form = dialog.querySelector('[data-capture-pair-form]');
   dialog.querySelector('[data-capture-code]').textContent = '';
@@ -3802,7 +3866,7 @@ function wireCaptureDialog() {
     }
   };
   document.querySelector('[data-capture-new]').addEventListener('click', () => {
-    if (!dialog.open && !busy.has(form)) {
+    if (!dialog.open && !busy.has(form) && !capturePairing.inFlight && !capturePairing.codeShown) {
       closeCaptureDialog(false);
       dialog.showModal();
       document.getElementById('new-capture-name')?.focus();
@@ -3815,7 +3879,7 @@ function wireCaptureDialog() {
     dismiss();
   });
   dialog.addEventListener('close', () => {
-    if (!dialog.open && !busy.has(form)) {
+    if (!dialog.open && (capturePairing.inFlight || capturePairing.codeShown || codeEl.textContent !== '')) {
       closeCaptureDialog(false);
     }
   });
@@ -4187,7 +4251,7 @@ async function submit(form) {
   if (agentDialog !== null && (!agentDialog.open || form.hidden)) {
     return;
   }
-  if (captureDialog !== null && (!captureDialog.open || form.hidden)) {
+  if (captureDialog !== null && (!captureDialog.open || form.hidden || capturePairing.inFlight || capturePairing.codeShown)) {
     return;
   }
   // A form on its way is not sent again until it is answered, and while one
@@ -4207,6 +4271,11 @@ async function submit(form) {
     form.dataset.requestId ||= crypto.randomUUID();
     input.request_id = form.dataset.requestId;
   }
+  let capturePairReq = 0;
+  if (captureDialog !== null) {
+    capturePairReq = ++capturePairing.request;
+    capturePairing.inFlight = true;
+  }
   // An answer that comes back after the person signed out is let go: what
   // it says, such as a new agent's token, never reaches the screen. One that
   // ends the session has ended it already, so the form's own answer is all
@@ -4225,11 +4294,17 @@ async function submit(form) {
     offerAgentToken();
     return;
   }
-  const hasCaptureCode = captureDialog !== null && answer.result === 'pair_this' && typeof answer.code === 'string';
-  if (captureDialog !== null && !captureDialog.open && !hasCaptureCode) {
-    closeCaptureDialog(false);
-    return;
+  if (captureDialog !== null) {
+    if (capturePairReq !== capturePairing.request || !captureDialog.open) {
+      // Dialog was closed or superseded while in flight: never overwrite or reopen it.
+      if (capturePairReq === capturePairing.request) {
+        capturePairing.inFlight = false;
+      }
+      return;
+    }
+    capturePairing.inFlight = false;
   }
+  const hasCaptureCode = captureDialog !== null && answer.result === 'pair_this' && typeof answer.code === 'string';
   if (answer === NO_ANSWER) {
     // Nothing is known to have changed: the request ID is kept, to be sent again.
     show(output, answer);
@@ -4251,7 +4326,7 @@ async function submit(form) {
     return;
   }
   if (hasCaptureCode) {
-    showCaptureCode(captureDialog, answer);
+    showCaptureCode(captureDialog, answer, capturePairReq);
     if (readRoute().path === '/settings') {
       void rerender();
     }
@@ -6758,8 +6833,8 @@ function mailKey(event) {
 
 // ---------------------------------------------------------------------------
 // Texts: kept conversations from `text_threads` and `text_thread`, switchable
-// between conversation rows (Ridgeline grid on desktop, two-line rows on phone)
-// and messaging bubbles. Read-only; no browser storage is used.
+// between conversation rows (the grid component on desktop, two-line rows on
+// phone) and messaging bubbles. Read-only; no browser storage is used.
 
 const texts = {
   view: 0,
@@ -6782,6 +6857,7 @@ const texts = {
   gridBroken: false,
   gridQueue: Promise.resolve(),
   gridDraws: 0,
+  gridObserver: null,
   returnFocusKey: '',
 };
 
@@ -6865,38 +6941,25 @@ function textBackHref() {
   return textsHref({ view: texts.mode, line: texts.line, search: texts.search });
 }
 
-function drawTextsHealth(captureStatus, lineMap) {
+function drawTextsHealth(captureStatus, lineMap, selectedLine = '') {
   const box = document.querySelector('[data-texts-health]');
-  if (captureStatus === null || captureStatus === undefined) {
+  const summary = captureHealthSummary(captureStatus, lineMap, selectedLine, whenName);
+  if (summary === null) {
     box.replaceChildren();
     box.hidden = true;
     return;
   }
-  if (captureStatus.result !== 'status') {
-    box.setAttribute('class', 'texts-health texts-health-attention');
-    box.replaceChildren(el('p', { class: 'texts-health-line', text: 'Capture status could not be loaded.' }));
-    box.hidden = false;
-    return;
-  }
-  const entries = Array.isArray(captureStatus.lines) ? captureStatus.lines : [];
-  if (entries.length === 0) {
-    box.replaceChildren();
-    box.hidden = true;
-    return;
-  }
-  const infos = entries.map((entry) => captureLineInfo(entry, lineMap, whenName));
-  const anyAttention = infos.some((info) => info.attention);
-  box.setAttribute('class', `texts-health${anyAttention ? ' texts-health-attention' : ''}`);
+  box.setAttribute('class', `texts-health${summary.attention ? ' texts-health-attention' : ''}`);
+  const badgeClass = `badge${summary.state === 'fresh' ? ' badge-open' : summary.attention ? ' badge-waiting' : ''}`;
   box.replaceChildren(
-    ...infos.map((info) =>
-      el(
-        'p',
-        { class: `texts-health-line${info.attention ? ' texts-health-line-attention' : ''}`, 'data-texts-health-state': info.state },
-        el('span', { class: `badge ${info.state === 'fresh' ? 'badge-open' : info.attention ? 'badge-waiting' : ''}`, text: info.badge }),
-        ' ',
-        el('span', { text: `${info.explanation} ${info.newestText}` }),
-      ),
+    el(
+      'p',
+      { class: `texts-health-line${summary.attention ? ' texts-health-line-attention' : ''}`, 'data-texts-health-state': summary.state },
+      el('span', { class: badgeClass, text: summary.badge }),
+      ' ',
+      el('span', { text: summary.text }),
     ),
+    el('a', { class: 'texts-health-link', href: '#/settings?part=capture', text: 'Capture settings' }),
   );
   box.hidden = false;
 }
@@ -7003,6 +7066,14 @@ async function drawTextsGridNow(rows, showLine, fence) {
     }
     texts.grid = made;
     texts.gridShape = shape;
+    if (texts.gridObserver === null && typeof window.MutationObserver === 'function') {
+      const textsToolbar = document.querySelector('[data-view="texts"] [data-grid-toolbar]');
+      if (textsToolbar !== null) {
+        texts.gridObserver = new window.MutationObserver(trimTextsColumnsMenu);
+        texts.gridObserver.observe(textsToolbar, { childList: true, subtree: true });
+      }
+    }
+    trimTextsColumnsMenu();
   }
   if (!current()) return false;
   const gridRows = rows.map((row) => {
@@ -7265,7 +7336,7 @@ async function renderTexts(path, params, token) {
 
   const route = parseTextsRoute(path, params);
   const prevSelectedKey = texts.selectedKey;
-  texts.mode = route.view ?? texts.mode ?? 'rows';
+  texts.mode = route.view;
   if (!TEXT_VIEWS.includes(texts.mode)) texts.mode = 'rows';
   texts.line = route.line;
   texts.search = route.search;
@@ -7341,7 +7412,7 @@ async function renderTexts(path, params, token) {
   texts.lineMap = new Map(texts.lines.map((one) => [one.id, one]));
   texts.lineLabels = new Map(texts.lines.map((one) => [one.id, one.label]));
   drawTextsLinePicker();
-  drawTextsHealth(captureAnswer, texts.lineMap);
+  drawTextsHealth(captureAnswer, texts.lineMap, texts.line);
 
   if (listAnswer.result !== 'listed') {
     texts.conversations = [];
@@ -7862,7 +7933,7 @@ if (typeof document !== 'undefined') {
   document.querySelector('[data-settings-parts]').addEventListener('click', (event) => {
     const part = event.target.closest('[data-goto]');
     if (part !== null) {
-      document.getElementById(part.dataset.goto).scrollIntoView({ block: 'start' });
+      scrollToSettingsPart(part.dataset.goto);
     }
   });
   document.getElementById('more').addEventListener('click', (event) => {
@@ -7919,6 +7990,13 @@ if (typeof document !== 'undefined') {
   }
   // Hear a toggle before the component redraws and saves the layout.
   document.querySelector('[data-view="brief"] [data-grid-toolbar]').addEventListener('change', columnTouched, true);
+  // Wire the Texts grid toolbar into the same frame sizing and clickable column labels.
+  const textsToolbar = document.querySelector('[data-view="texts"] [data-grid-toolbar]');
+  if (textsToolbar !== null) {
+    textsToolbar.addEventListener('toggle', fitColumnsMenu, true);
+    textsToolbar.addEventListener('change', columnTouched, true);
+  }
+  document.querySelector('[data-view="texts"] [data-scroll="list"]')?.addEventListener('scroll', fitColumnsMenu);
   let shownBefore = readRoute();
   window.addEventListener('hashchange', () => {
     const now = readRoute();
