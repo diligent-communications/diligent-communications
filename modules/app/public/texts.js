@@ -1,0 +1,414 @@
+// Pure formatting, routing and capture-health helpers for the Texts tab,
+// status-bar capture freshness and Settings > Capture (S7).
+// No network calls, no browser storage, no HTML construction.
+
+export const TEXT_VIEWS = ['rows', 'bubbles'];
+
+// Kept for one year; S4 clean-out timestamp is not yet returned by any operation,
+// so no "last cleaned" date is claimed here.
+export const TEXT_RETENTION_NOTE = 'Kept for one year. Texts past their one-year limit are not shown.';
+
+export const TEXT_SEARCH_NOTE = 'Searches every kept text in scope within one year. Letters A to Z match either case.';
+
+const LOCAL_ID = /^[a-z0-9]{1,64}$/;
+
+// Accepts only the exact local text address `source_open` returns:
+// `/#/texts/<line>/<message>`, where both segments are valid install IDs.
+export function textOriginal(address) {
+  if (typeof address !== 'string' || !address.startsWith('/#/texts/')) {
+    return null;
+  }
+  const parts = address.slice('/#/texts/'.length).split('/');
+  if (parts.length !== 2) {
+    return null;
+  }
+  const [line, message] = parts;
+  if (!LOCAL_ID.test(line) || !LOCAL_ID.test(message)) {
+    return null;
+  }
+  const rebuilt = `/#/texts/${line}/${message}`;
+  if (rebuilt !== address) {
+    return null;
+  }
+  return { line, message, href: `#/texts/${line}/${message}` };
+}
+
+// Parse `#/texts` or `#/texts/<line>/<message>` and query parameters.
+// `line` is the list filter (empty for all lines); `openLine` is the selected
+// conversation's line (which falls back to `line` when `open_line` is omitted).
+export function parseTextsRoute(path, params) {
+  const rawView = params.get('view');
+  const viewMode = TEXT_VIEWS.includes(rawView) ? rawView : null;
+  const search = (params.get('search') ?? '').trim();
+  if (path.startsWith('/texts/')) {
+    const parts = path.slice('/texts/'.length).split('/');
+    const valid = parts.length === 2 && LOCAL_ID.test(parts[0]) && LOCAL_ID.test(parts[1]);
+    return {
+      view: viewMode,
+      line: '',
+      openLine: valid ? parts[0] : '',
+      search,
+      thread: '',
+      message: valid ? parts[1] : '',
+      direct: valid,
+    };
+  }
+  const line = params.get('line') ?? '';
+  const openLine = params.get('open_line') ?? line;
+  return {
+    view: viewMode,
+    line,
+    openLine,
+    search,
+    thread: params.get('thread') ?? '',
+    message: params.get('message') ?? '',
+    direct: false,
+  };
+}
+
+// Build a hash route for the Texts tab.
+export function textsHref({ view = 'rows', line = '', openLine = '', search = '', thread = '', message = '' } = {}) {
+  const params = new URLSearchParams();
+  if (view === 'bubbles') {
+    params.set('view', 'bubbles');
+  }
+  if (line !== '') {
+    params.set('line', line);
+  }
+  if (search !== '') {
+    params.set('search', search);
+  }
+  const hasSelection = thread !== '' || message !== '';
+  if (hasSelection && openLine !== '' && openLine !== line) {
+    params.set('open_line', openLine);
+  }
+  if (thread !== '') {
+    params.set('thread', thread);
+  } else if (message !== '') {
+    params.set('message', message);
+  }
+  const query = params.toString();
+  return query === '' ? '#/texts' : `#/texts?${query}`;
+}
+
+export function directionLabel(direction) {
+  return direction === 'out' ? 'Outgoing' : 'Incoming';
+}
+
+export function attachmentsLabel(count) {
+  if (!Number.isInteger(count) || count <= 0) {
+    return '';
+  }
+  return count === 1 ? '1 attachment (not kept)' : `${count} attachments (not kept)`;
+}
+
+export function textInitial(party) {
+  if (typeof party !== 'string') {
+    return '?';
+  }
+  const trimmed = party.trim();
+  const letter = /[A-Za-z0-9]/.exec(trimmed);
+  return letter ? letter[0].toUpperCase() : '#';
+}
+
+function defaultWhen(at) {
+  return new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+function defaultDay(at) {
+  const date = new Date(at);
+  return {
+    key: `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`,
+    label: date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }),
+  };
+}
+
+export function conversationKey(row) {
+  return `${row.line}:${row.thread !== null && row.thread !== '' ? `t:${row.thread}` : `m:${row.message}`}`;
+}
+
+// One conversation row from `text_threads`, prepared for both Rows and Bubbles lists.
+export function textRowWords(row, lineLabels = new Map(), whenFn = defaultWhen) {
+  const party = row.with;
+  const sender = row.sender;
+  const isOut = row.direction === 'out';
+  const directionText = directionLabel(row.direction);
+  const attach = attachmentsLabel(row.attachments);
+  const body = row.words === ''
+    ? attach
+    : `${row.words}${row.words_cut ? '…' : ''}${attach === '' ? '' : ` · ${attach}`}`;
+  const prefix = isOut ? 'You: ' : sender !== '' && sender !== party ? `${sender}: ` : '';
+  const preview = `${prefix}${body}`;
+  const lineLabel = lineLabels.get(row.line) ?? row.line;
+  const when = whenFn(row.happened_at);
+  return {
+    key: conversationKey(row),
+    line: row.line,
+    lineLabel,
+    thread: row.thread,
+    message: row.message,
+    party,
+    sender,
+    direction: row.direction,
+    directionText,
+    isOut,
+    words: row.words,
+    wordsCut: row.words_cut === true,
+    attachments: row.attachments,
+    attachmentsText: attach,
+    preview,
+    when,
+    happenedAt: row.happened_at,
+    initial: textInitial(party),
+    ariaLabel: `${party}, ${directionText.toLowerCase()}, ${when}: ${preview}`,
+  };
+}
+
+// Columns for the desktop Ridgeline grid in Texts > Rows mode.
+export const TEXT_GRID_COLUMNS = [
+  { key: 'conversation', title: 'Conversation', type: 'text', width: 220, binding: { mode: 'source', summary: 'who the conversation is with' } },
+  { key: 'direction', title: 'Direction', type: 'text', width: 100, binding: { mode: 'source', summary: 'whether the latest text is incoming or outgoing' } },
+  { key: 'last', title: 'Last message', type: 'text', width: 340, sortable: false, binding: { mode: 'source', summary: 'the latest kept text in the conversation' } },
+  { key: 'line', title: 'Line', type: 'text', width: 132, binding: { mode: 'source', summary: 'the capture line for the conversation' } },
+  { key: 'when', title: 'When', type: 'text', width: 140, binding: { mode: 'source', summary: 'when the latest text happened' } },
+];
+
+export function textGridValues(words) {
+  return {
+    conversation: words.party,
+    direction: words.directionText,
+    last: words.preview,
+    line: words.lineLabel,
+    when: words.happenedAt,
+  };
+}
+
+export function textDefaultView(showLine = false) {
+  return {
+    columns: TEXT_GRID_COLUMNS.map((column) => ({
+      key: column.key,
+      width: column.width,
+      ...(column.key === 'line' && !showLine ? { hidden: true } : {}),
+      ...(column.key === 'conversation' ? { pin: 'left' } : {}),
+    })),
+    sort: [],
+    group: '',
+  };
+}
+
+// Group a `text_thread` page (already oldest first) into calendar days for Bubbles or message rows.
+export function textBubbleGroups(texts, whenFn = defaultWhen, dayFn = defaultDay) {
+  const groups = [];
+  for (const text of texts) {
+    const day = dayFn(text.happened_at);
+    let group = groups.at(-1);
+    if (group === undefined || group.dayKey !== day.key) {
+      group = { dayKey: day.key, dayLabel: day.label, items: [] };
+      groups.push(group);
+    }
+    const isOut = text.direction === 'out';
+    const directionText = directionLabel(text.direction);
+    const senderLabel = isOut ? 'You' : text.sender || text.with;
+    const timeText = whenFn(text.happened_at);
+    const attach = attachmentsLabel(text.attachments);
+    group.items.push({
+      message: text.message,
+      happenedAt: text.happened_at,
+      direction: text.direction,
+      directionText,
+      isOut,
+      with: text.with,
+      sender: text.sender,
+      senderLabel,
+      timeText,
+      words: text.words,
+      attachments: text.attachments,
+      attachmentsText: attach,
+      accessiblePrefix: isOut ? 'Sent by you' : `Received from ${senderLabel}`,
+    });
+  }
+  return groups;
+}
+
+// Plain-English explanations for every capture state landed in S5.
+export const CAPTURE_STATE_LABELS = {
+  fresh: 'Fresh',
+  behind: 'Behind',
+  silent: 'Not coming in',
+  no_permission: 'No permission',
+  held_back: 'Held back',
+  off: 'Off',
+  never_paired: 'Waiting to pair',
+};
+
+const ATTENTION_STATES = new Set(['behind', 'silent', 'no_permission', 'held_back']);
+
+function plural(count, one, many) {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+// Explain one entry of `capture_status` in plain words, keeping check-in time,
+// unsent queue and newest kept text separate.
+export function captureLineInfo(entry, lineMap = new Map(), whenFn = defaultWhen) {
+  const meta = lineMap.get(entry.line);
+  const label = meta?.label ?? entry.line;
+  const number = meta?.number ?? null;
+  const state = Object.hasOwn(CAPTURE_STATE_LABELS, entry.state) ? entry.state : 'unknown';
+  const badge = CAPTURE_STATE_LABELS[state] ?? 'Unknown state';
+  const attention = ATTENTION_STATES.has(state);
+  const lastTryAt = entry.last_try?.at ? whenFn(entry.last_try.at) : null;
+  const lastCompleteAt = entry.last_check_in?.at ? whenFn(entry.last_check_in.at) : null;
+  const storedTextAt = entry.stored_text_at ? whenFn(entry.stored_text_at) : null;
+  const reportedTextAt = entry.newest_text_at ? whenFn(entry.newest_text_at) : null;
+
+  let short;
+  let explanation;
+  if (state === 'fresh') {
+    short = lastTryAt ? `seen ${lastTryAt}` : 'fresh';
+    explanation = lastTryAt
+      ? `${label} is checking in normally (last seen ${lastTryAt}).`
+      : `${label} is fresh.`;
+  } else if (state === 'behind') {
+    const count = typeof entry.queue === 'number' ? entry.queue : 0;
+    short = `${count} unsent`;
+    const oldest = entry.oldest_unsent_at ? `, oldest from ${whenFn(entry.oldest_unsent_at)}` : '';
+    explanation = `${label} is behind: ${plural(count, 'item', 'items')} left to send${oldest}.`;
+  } else if (state === 'silent') {
+    short = 'texts not coming in';
+    explanation = lastTryAt
+      ? `Texts are not coming in on ${label}. The device last checked in ${lastTryAt}.`
+      : `Texts are not coming in on ${label}. The device has not checked in yet.`;
+  } else if (state === 'no_permission') {
+    short = 'no permission';
+    const missing = [
+      entry.sms_permission === false ? 'SMS' : null,
+      entry.call_log_permission === false ? 'call log' : null,
+    ].filter(Boolean);
+    const what = missing.length > 0 ? `${missing.join(' and ')} permission` : 'a required permission';
+    explanation = `${label} lost ${what} on the phone. Allow it in the phone app to resume capture.`;
+  } else if (state === 'held_back') {
+    short = 'held back';
+    const reasons = [
+      entry.battery === 'optimized' || entry.battery === 'restricted' ? `battery is ${entry.battery}` : null,
+      entry.standby === 'restricted' ? 'Android standby bucket is restricted' : null,
+    ].filter(Boolean);
+    const detail = reasons.length > 0 ? ` (${reasons.join('; ')})` : '';
+    explanation = `Android is holding the phone app back on ${label}${detail}. Set battery use to Unrestricted on the phone.`;
+  } else if (state === 'off') {
+    short = 'off';
+    explanation = `Capture is off for ${label} (device switched off, removed, or its doors are closed).`;
+  } else if (state === 'never_paired') {
+    short = 'waiting to pair';
+    explanation = `${label} has not finished pairing yet. Start or finish pairing in Settings under Capture.`;
+  } else {
+    short = 'state not known';
+    explanation = `${label} is in a state this screen does not recognise.`;
+  }
+
+  const checkInParts = [];
+  if (lastTryAt !== null) {
+    checkInParts.push(`Last check-in: ${lastTryAt}`);
+  } else {
+    checkInParts.push('Last check-in: never');
+  }
+  if (lastCompleteAt !== null) {
+    checkInParts.push(`Last complete check-in: ${lastCompleteAt}`);
+  } else {
+    checkInParts.push('Last complete check-in: never');
+  }
+  if (typeof entry.queue === 'number') {
+    checkInParts.push(`Queue: ${entry.queue}`);
+  }
+  const checkInText = `${checkInParts.join(' · ')}.`;
+
+  const newestParts = [];
+  newestParts.push(storedTextAt ? `Newest kept text: ${storedTextAt}` : 'Newest kept text: none');
+  if (reportedTextAt) {
+    newestParts.push(`Device newest text: ${reportedTextAt}`);
+  }
+  if (typeof entry.repaired === 'number' && entry.repaired > 0) {
+    newestParts.push(`Caught up: ${plural(entry.repaired, 'text', 'texts')}`);
+  }
+  if (entry.app_version) {
+    newestParts.push(`App ${entry.app_version}`);
+  }
+  const newestText = `${newestParts.join(' · ')}.`;
+
+  const lines = [
+    { kind: attention ? 'capture-attention' : 'capture', text: explanation },
+    { kind: 'capture-meta', text: checkInText },
+    { kind: 'capture-meta', text: newestText },
+  ];
+
+  return {
+    line: entry.line,
+    label,
+    number,
+    state,
+    badge,
+    attention,
+    short,
+    explanation,
+    checkInText,
+    newestText,
+    lines,
+  };
+}
+
+// Build status-bar items for capture lines from `capture_status` and `line_list`.
+export function captureStatusItems(captureStatus, lineList = null, whenFn = defaultWhen) {
+  if (captureStatus === null || captureStatus === undefined) {
+    return [];
+  }
+  if (captureStatus.result !== 'status') {
+    return [{
+      key: 'capture:unknown',
+      name: 'Capture',
+      short: 'not known',
+      attention: true,
+      lines: [{ kind: 'unknown', text: 'Capture status could not be loaded.' }],
+    }];
+  }
+  const entries = Array.isArray(captureStatus.lines) ? captureStatus.lines : [];
+  if (entries.length === 0) {
+    return [];
+  }
+  const lineMap = new Map((lineList?.result === 'listed' && Array.isArray(lineList.lines) ? lineList.lines : []).map((one) => [one.id, one]));
+  return entries.map((entry) => {
+    const info = captureLineInfo(entry, lineMap, whenFn);
+    return {
+      key: `capture:${info.line}`,
+      name: info.label,
+      short: info.short,
+      attention: info.attention,
+      lines: info.lines,
+      captureState: info.state,
+    };
+  });
+}
+
+export const CAPTURE_KIND_WORDS = {
+  phone: 'Phone app',
+  feeder: 'Feeder',
+};
+
+export const CAPTURE_DOOR_WORDS = {
+  texts: 'Texts',
+  calls: 'Calls',
+  contacts_in: 'Contacts',
+};
+
+export function captureDeviceSummary(device, whenFn = defaultWhen) {
+  const kind = CAPTURE_KIND_WORDS[device.kind] ?? device.kind;
+  const openDoors = ['texts', 'calls', 'contacts_in'].filter((door) => device.doors?.[door] === true).map((door) => CAPTURE_DOOR_WORDS[door]);
+  const doorsText = openDoors.length === 0 ? 'No doors on' : `Doors on: ${openDoors.join(', ')}`;
+  const seenText = device.last_seen_at === null || device.last_seen_at === undefined ? 'never' : whenFn(device.last_seen_at);
+  const madeText = device.made_at ? whenFn(device.made_at) : '';
+  return {
+    kind,
+    status: device.on ? 'On' : 'Off',
+    doorsText,
+    seenText,
+    madeText,
+  };
+}
