@@ -3551,6 +3551,15 @@ main > section[data-view="start"] {
   margin: var(--base-size-8) 0 0;
 }
 
+.mail-prepared .mail-message-from {
+  margin: 0;
+  font-size: inherit;
+}
+
+@media (max-width: 999px) {
+  .mail-prepared .button { min-height: 44px; }
+}
+
 /* In the frame Mail shows places beside the list; from 1024 px the list and
    reading pane sit side by side at 320 px or more each. */
 @media (min-width: 1000px) {

@@ -4037,6 +4037,7 @@ const NO_CACHE = mailCache(null);
 
 const writer = mailWriter({ el, icon, call, notice: showNotice, scope: writeMailScope, readParent: writeMailParent,
   readOnly: writeMailReadOnly, updated: writeMailUpdated,
+  draftsHref: (account) => mailHref({ account, place: 'drafts' }),
   returnToMail: (account, thread) => { location.hash = mailHref({ account, place: 'primary' }, thread); } });
 
 function writeMailScope() {

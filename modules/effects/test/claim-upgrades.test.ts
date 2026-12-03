@@ -6,7 +6,7 @@ import { effectsTables } from '../src/fence.ts';
 test('the numbered claim upgrades keep their exact SQL', () => {
   // Hash the computed SQL (and the order within a grouped step), so edits
   // to shared constants cannot silently rewrite an earlier migration.
-  const hashes = effectsTables.steps.map((step) => createHash('sha256').update(JSON.stringify(step)).digest('hex'));
+  const hashes = effectsTables.steps.slice(0, 7).map((step) => createHash('sha256').update(JSON.stringify(step)).digest('hex'));
   assert.deepEqual(hashes, [
     'fdc410729d47636e27c8504faac454eb9b492d892418ec97d4448703ffb15f5e',
     '6e2fda46991d9fba5adeb00404643dd33fe8cc92f39cf2a51c9f9e9d9223a984',

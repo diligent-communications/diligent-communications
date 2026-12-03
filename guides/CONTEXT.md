@@ -1,6 +1,6 @@
 ---
 status: draft
-consumes: ["../modules/cli/CONTEXT.md", "../modules/connections/CONTEXT.md", "../modules/operations/CONTEXT.md", "../modules/sorting/CONTEXT.md"]
+consumes: ["../modules/cli/CONTEXT.md", "../modules/connections/CONTEXT.md", "../modules/effects/CONTEXT.md", "../modules/operations/CONTEXT.md", "../modules/sorting/CONTEXT.md"]
 produces: ["The sorting guide", "A recipe for each agent", "The set-up guide"]
 ---
 # guides — Recipes and the sorting guide
@@ -21,6 +21,7 @@ It holds no sign-in and no decision. It adds no rule of the install's: a guide s
 
 - Working: `sorting.md`
 - Reference: [sorting](../modules/sorting/CONTEXT.md)
+- Reference: [effects](../modules/effects/CONTEXT.md)
 - Reference: [operations](../modules/operations/CONTEXT.md)
 
 ### Process

@@ -8,6 +8,7 @@ test('the catalog matches the closed lists of operations at You, none and Act', 
     you: [
       'account_connect_start',
       'account_disconnect',
+      'action_discard',
       'agent_create',
       'agent_set',
       'capture_list',

@@ -65,7 +65,7 @@ For each request:
 
    The return is outside the rule for a capture device, on purpose. That rule's boundary is an operation's address (step 5) and the agent connection (step 4). The return is a browser's route: it never reads an `Authorization` header, so it answers a request the same whoever sends it, one that carries a capture device's token, or an agent's, included, and it refuses no request as a device. What protects it is what protected it before there were devices: the pending state its start made, and Google's own proof.
 
-9. **The schedule.** The settings file's one trigger wakes the program every five minutes. The scheduled handler opens storage and connections and hands [sources](../sources/CONTEXT.md)' `scheduledMailCheck` the time the run was scheduled for. Sources decides from that time and the interval setting whether this run checks every mailbox, or only the ones whose look back is under way. That check is Diligent's own work, with no caller or level, and it does not go through the door. The handler never starts or wakes an agent.
+9. **The schedule.** The settings file's one trigger wakes the program every five minutes. The scheduled handler opens storage, lets [effects](../effects/CONTEXT.md#mail-slice-3-prepared-replies) erase expired proposals and hands [sources](../sources/CONTEXT.md)' `scheduledMailCheck` the time the run was scheduled for. Sources decides from that time and the interval setting whether this run checks every mailbox, or only the ones whose look back is under way. This is Diligent's own work, outside the door and with no caller or level. The handler never starts or wakes an agent.
 
 10. **Trial measurements.** The host emits one structured `trial_tallies` log at the end of an eligible invocation, including the failure paths. A streamed agent answer logs at stream completion or cancellation. A platform termination can prevent the line. On 2026-12-01, a custom request row observed on the trial carried the request's method, full address and path in Cloudflare metadata even with invocation logs off. Diligent writes no trial line for any request whose address has a query string. Those invocations are missing from the tallies, including Google's return and its `exchange` count.
 
@@ -116,7 +116,7 @@ For each request:
 
 ## Still to come in piece one (draft)
 
-Draft. The schedule runs only the mail check so far; `cleanup_run` joins it with store's clean-out. Deployment to Cloudflare is not part of this slice. The [target map](../../map/target.md#the-parts) is the plan.
+Draft. The schedule runs the mail check and expires prepared replies. The general `cleanup_run` and store clean-out are still on the [target map](../../map/target.md#the-parts).
 
 ### Open
 

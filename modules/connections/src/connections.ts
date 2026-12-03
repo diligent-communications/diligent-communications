@@ -152,6 +152,9 @@ export type Connections = {
   openMailbox(account: string, permission: 'change'): Promise<MailboxForChange>;
   // The accounts and their states, in the order they were made. One query.
   accountStates(): Promise<{ id: string; state: AccountState }[]>;
+  // Mailboxes eligible for prepared replies, without opening Gmail. The
+  // guard checks the same eligibility in the landing that queues one.
+  draftAccounts(): Promise<{ ids: string[]; check(account: string): Write }>;
   // Whether a connected mailbox's sign-in may only read its mail, as one
   // connected before `gmail.modify` was asked for may; null when no account
   // has that ID. A mailbox that is not connected is not read-only: opening it
@@ -645,5 +648,11 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
     return row === undefined ? null : row.state === 'connected' && row.can_change === 0;
   }
 
-  return { work, signIn, openMailbox, accountStates, readOnly };
+  async function draftAccounts() {
+    const eligible = "FROM connections_accounts WHERE state = 'connected' AND can_change = 1";
+    const rows = await store.rows<{ id: string }>(`SELECT id ${eligible}`);
+    return { ids: rows.map(({ id }) => id), check: (id: string) => stillTrue(`SELECT 1 ${eligible} AND id = ?`, [id]) };
+  }
+
+  return { work, signIn, openMailbox, accountStates, readOnly, draftAccounts };
 }

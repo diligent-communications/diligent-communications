@@ -2688,7 +2688,7 @@ test('the Gmail ID upgrade preserves rows from before and after cancellation, ro
     }
     await openStore(db, [effectsTables]);
     await openStore(db, [effectsTables]);
-    assert.deepEqual(await steps(), [1, 2, 3, 4, 5, 6, 7].map((step) => ({ step })));
+    assert.deepEqual(await steps(), [1, 2, 3, 4, 5, 6, 7, 8].map((step) => ({ step })));
     assert.deepEqual(await read(), before);
     await insertClaim('r-new', 'open', gmailId);
     await insertClaim('r-at-bound', 'open', gmailMessageIdOfLength(200));
@@ -2731,11 +2731,11 @@ test('an install made before this slice gains the table when its database is nex
   const account = await older.connect(sub);
   const saved = await older.run(you, 'draft_save', { ...mail, account });
   assert.equal(saved.result, 'saved');
-  const tables = async () => (await older.database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'effects_%'").all<{ name: string }>()).results.map((row) => row.name);
+  const tables = async () => (await older.database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'effects_%' ORDER BY name").all<{ name: string }>()).results.map((row) => row.name);
   assert.deepEqual(await tables(), []);
   // The next request opens the database, which applies the effects steps.
   await openStore(older.database as unknown as D1Database, PART_TABLES);
-  assert.deepEqual(await tables(), ['effects_send_claims']);
+  assert.deepEqual(await tables(), ['effects_prepared_replies', 'effects_send_claims']);
   const sent = await older.run(you, 'mail_send', { account, draft: saved.draft, version: saved.version });
   assert.equal(sent.result, 'sent');
   assert.equal(older.gmail.mailbox(sub).sent.length, 1);

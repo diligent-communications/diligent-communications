@@ -108,14 +108,16 @@ function calledByScript(source: string): Set<string> {
 test('every operation for the screen has a caller, and each form takes inputs its operation takes', async () => {
   const forms = formsOf(page);
   const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
-  const called = calledByScript(source);
+  const mainCalls = calledByScript(source);
+  const mailScripts = await Promise.all(['mail-write.js', 'mail-send.js'].map((file) => readFile(path.join(publicFolder, file), 'utf8')));
+  const called = new Set([...mainCalls, ...mailScripts.flatMap((file) => [...calledByScript(file)])]);
   // Google's return reaches account_connect_finish: the browser is sent back
   // to the return address, which the screen shows the person to give Google.
   assert.equal(script.RETURN_PATH, RETURN_PATH);
   const reachedByReturn = new Set(['account_connect_finish']);
   const withoutScreenEntry = new Set([
-    // Draft operations are used by the editor planned for a later slice.
-    'draft_get', 'draft_save', 'draft_discard', 'mail_send', 'send_status', 'send_withdraw', 'send_cancel',
+    // An agent proposes a reply. The screen can read and discard it.
+    'action_prepare',
     // Capture devices have no screen yet: the Capture page under Settings
     // comes with the Texts tab. The finish of a pairing is the device's call.
     'capture_pair_start', 'capture_pair_finish', 'capture_list', 'capture_set', 'capture_remove', 'line_list', 'line_set', 'text_add',
@@ -148,10 +150,11 @@ test('every operation for the screen has a caller, and each form takes inputs it
   for (const name of called) {
     assert.ok(operationList.some((operation) => operation.name === name), `${name} is an operation`);
   }
-  // The script makes up a request ID for exactly the operations it calls that take one.
+  // The main script makes request IDs for its own changes. The editor and
+  // send code carry their request IDs on their attempts so retries reuse them.
   assert.deepEqual(
     [...script.CHANGES].sort(),
-    operationList.filter((operation) => operation.request_id && called.has(operation.name)).map((operation) => operation.name).sort(),
+    operationList.filter((operation) => operation.request_id && mainCalls.has(operation.name)).map((operation) => operation.name).sort(),
   );
   // A new password's shortest length is the one access sets.
   const lengths = Array.from(page.matchAll(/autocomplete="new-password" minlength="(\d+)"/g), ([, length]) => Number(length));

@@ -1170,6 +1170,74 @@ test('Reply all puts the signature above a plain quote and uses Reply-To; the ed
   });
 });
 
+test('a prepared reply displays literal words and only makes a Gmail draft after the owner saves', async () => {
+  const thread = 'pt-work-timber';
+  const checked = await person.call('thread_get', { account, thread });
+  const message = (checked.messages as { id: string }[])[0]!.id;
+  const words = 'Thanks for the update.\n<b>Keep these marks as text.</b>';
+  const prepared = await person.call('action_prepare', { account, thread, message, kind: 'reply', words });
+  assert.equal(prepared.result, 'prepared');
+  const sends = await gmailSendCount();
+  const clocks = composeClock();
+  try {
+    await withMail(mailHash({ place: 'primary' }, thread), { wide: true }, async ({ page }) => {
+      await page.until(() => page.document.querySelector('[data-mail-prepared-edit]') !== null, 'prepared reply');
+      assert.match(q(page, '[data-mail-prepared-card]').textContent, /<b>Keep these marks as text\.<\/b>/);
+      assert.equal(page.document.querySelector('[data-mail-prepared-card] b'), null);
+      const edit = q(page, '[data-mail-prepared-edit]');
+      await edit.fire('click');
+      await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') !== null, 'prepared reply editor');
+      const text = q(page, '[data-mail-write-inline] textarea');
+      assert.equal(page.document.activeElement, text);
+      assert.ok(text.value.startsWith(words + '\n\n'));
+      assert.match(text.value, /wrote:\n>/);
+      assert.equal(clocks.count(3000), 0);
+      assert.equal(page.requests.some((one) => one.operation === 'draft_save'), false);
+      page.rewrite('draft_save', () => ({ result: 'prepared_preflight_failed', reason: 'rate_limited' }), { unsent: true });
+      await q(page, '[data-mail-write-save-prepared]').fire('click');
+      await page.until(() => composeStatus(page) === 'Not saved · Gmail is limiting requests. Try again later.', 'preflight reason');
+      assert.ok(page.document.querySelector('[data-mail-prepared-card]'));
+      await q(page, '[data-mail-write-save-prepared]').fire('click');
+      await page.until(() => composeStatus(page) === 'Saved' && !page.document.querySelector('[data-mail-prepared-card]'), 'proposal erased after save');
+      const calls = page.requests.filter((one) => one.operation === 'draft_save');
+      assert.equal(calls.length, 2);
+      assert.ok(calls.every((call) => (call.input as Record<string, unknown>).prepared === prepared.action));
+      assert.equal(clocks.count(10_000), 0);
+      assert.equal(page.requests.some((one) => one.operation === 'mail_send'), false);
+    });
+  } finally { clocks.restore(); }
+  assert.equal(await gmailSendCount(), sends);
+});
+
+test('on the phone an uncertain prepared save leads to Drafts and can be abandoned without deleting a Gmail draft', async () => {
+  const thread = 'pt-work-timber';
+  const checked = await person.call('thread_get', { account, thread });
+  const message = (checked.messages as { id: string }[])[0]!.id;
+  const to = 'mesa@example.test';
+  const prepared = await person.call('action_prepare', { account, thread, message, kind: 'forward', words: 'Please see this note.', to });
+  assert.equal(prepared.result, 'prepared');
+  const sends = await gmailSendCount();
+  await withMail(mailHash({ place: 'primary' }, thread), { wide: false }, async ({ page }) => {
+    await page.until(() => page.document.querySelector('[data-mail-prepared-edit]') !== null, 'prepared forward');
+    await q(page, '[data-mail-prepared-edit]').fire('click');
+    await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') !== null, 'phone editor');
+    assert.equal(q(page, '[data-mail-write-inline] [name="to"]').value, to);
+    page.rewrite('draft_save', () => ({ result: 'prepared_create_unknown' }), { unsent: true });
+    page.rewrite('action_get', (answer) => ({ ...answer, save_uncertain: true }));
+    await q(page, '[data-mail-write-save-prepared]').fire('click');
+    await page.until(() => composeStatus(page).includes('Check Drafts') && !page.document.querySelector('[data-mail-prepared-edit]'), 'uncertain save and card');
+    assert.match(q(page, '.mail-write-recover a').getAttribute('href') ?? '', /place=drafts/);
+    assert.equal(composeSend(page).disabled, true);
+    await q(page, '[data-mail-write-editor] [aria-label="Close"]').fire('click');
+    await q(page, '[data-mail-prepared-discard]').fire('click');
+    assert.match(q(page, '[id="mail-prepared-discard-title"]').textContent, /Discard this prepared reply/);
+    await q(page, '[data-mail-prepared-confirm]').fire('click');
+    await page.until(() => !page.document.querySelector('[data-mail-prepared-card]'), 'prepared forward erased');
+    assert.equal(page.requests.some((one) => one.operation === 'draft_discard' || one.operation === 'mail_send'), false);
+  });
+  assert.equal(await gmailSendCount(), sends);
+});
+
 test('Send focuses To for missing or malformed recipients and accepts a saved Cc-only address', async () => {
   const saved = await person.call('draft_save', { account, kind: 'new', to: '', subject: 'Recipient check', text: 'The saved words.', request_id: crypto.randomUUID() });
   assert.equal(saved.result, 'saved');
