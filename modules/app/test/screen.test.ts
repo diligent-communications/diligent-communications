@@ -118,12 +118,10 @@ test('every operation for the screen has a caller, and each form takes inputs it
   const withoutScreenEntry = new Set([
     // An agent proposes a reply. The screen can read and discard it.
     'action_prepare',
-    // Capture devices have no screen yet: the Capture page under Settings
-    // comes with the Texts tab. The finish of a pairing is the device's call.
-    'capture_pair_start', 'capture_pair_finish', 'capture_list', 'capture_set', 'capture_remove',
-    'capture_report', 'capture_status', 'line_list', 'line_set', 'text_add',
-    // Reading texts back has its screen in the Texts tab, which comes later.
-    'text_threads', 'text_thread',
+    // Device-side calls: finishing pairing, reporting device health, and adding texts.
+    'capture_pair_finish',
+    'capture_report',
+    'text_add',
   ]);
   for (const operation of operationList) {
     const mine = forms.filter((form) => form.operation === operation.name);
@@ -400,15 +398,15 @@ test("a message's original is accepted exactly when it is an address the install
   assert.ok(built > 20);
 });
 
-test("a message's Source opens only what gmailOriginal accepted, as a link, and never a window", async () => {
+test("a message's Source opens only what gmailOriginal or textOriginal accepted, as a link, and never a window", async () => {
   const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
   const messageSource = source.slice(source.indexOf('function messageSource('), source.indexOf('export const SOURCE_WORDS'));
-  // The answer's address is read once, through the check, and the link is made only from what it gave.
-  assert.deepEqual(Array.from(messageSource.matchAll(/answer\.address/g), ([found]) => found), ['answer.address']);
-  // What the check accepted is kept as the message's state, and the link is drawn only from that.
-  assert.ok(messageSource.includes("const address = gmailOriginal(answer.address);\n      sources.states.set(message.link, address === null ? { kind: 'line', words: SOURCE_WORDS.not_gmail } : { kind: 'open', address });"));
-  assert.deepEqual(Array.from(messageSource.matchAll(/kind: 'open'/g)).length, 1, 'an address to open is set in one place');
-  assert.deepEqual(Array.from(messageSource.matchAll(/href: ([a-z.]+)/g), ([, value]) => value), ['state.address']);
+  // The answer's address is checked through gmailOriginal and textOriginal only, and links are made only from what they gave.
+  assert.deepEqual(Array.from(messageSource.matchAll(/answer\.address/g), ([found]) => found), ['answer.address', 'answer.address']);
+  assert.ok(messageSource.includes('const address = gmailOriginal(answer.address);\n      const localText = address === null ? textOriginal(answer.address) : null;'));
+  assert.deepEqual(Array.from(messageSource.matchAll(/kind: 'open'/g)).length, 1, 'an external Gmail address to open is set in one place');
+  assert.deepEqual(Array.from(messageSource.matchAll(/kind: 'open-text'/g)).length, 1, 'a local text address to open is set in one place');
+  assert.deepEqual(Array.from(messageSource.matchAll(/href: ([a-z.]+)/g), ([, value]) => value), ['state.address', 'state.address']);
   assert.ok(messageSource.includes("target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer'"));
   assert.equal(/window\.open\b|location\.(assign|href|replace)/.test(messageSource), false);
 });
@@ -1072,7 +1070,7 @@ test("every entry of the navigation has a name a screen reader says, on a phone 
   // On a phone the Brief's long name is not shown, and its short one is.
   assert.ok(css.includes('.nav-link:has(.nav-short) .nav-name {\n    display: none;\n  }') || css.includes('.nav-link:has(.nav-short) .nav-name {\r\n    display: none;\r\n  }'));
   const links = Array.from(page.matchAll(/<a class="nav-link[^"]*"[^>]*>([\s\S]*?)<\/a>/g), ([, inner]) => inner!);
-  assert.equal(links.length, 8);
+  assert.equal(links.length, 9);
   for (const inner of links) {
     // Each has a name as words, and no name is hidden from a screen reader.
     assert.match(inner, /<span class="nav-name">[^<]+<\/span>/);

@@ -608,16 +608,20 @@ test('what is kept for a device is its layout only: no row, no word an operation
 });
 
 test('a matter opens beside the grid on a wide screen, and on its own page otherwise', () => {
-  assert.deepEqual(script.viewsFor('/matter/m1', true), { brief: true, matter: false, mail: false, search: false, held: false, accounts: false, settings: false, start: false });
-  assert.deepEqual(script.viewsFor('/matter/m1', false), { brief: false, matter: true, mail: false, search: false, held: false, accounts: false, settings: false, start: false });
-  assert.deepEqual(script.viewsFor('/', false), { brief: true, matter: false, mail: false, search: false, held: false, accounts: false, settings: false, start: false });
+  assert.deepEqual(script.viewsFor('/matter/m1', true), { brief: true, matter: false, mail: false, texts: false, search: false, held: false, accounts: false, settings: false, start: false });
+  assert.deepEqual(script.viewsFor('/matter/m1', false), { brief: false, matter: true, mail: false, texts: false, search: false, held: false, accounts: false, settings: false, start: false });
+  assert.deepEqual(script.viewsFor('/', false), { brief: true, matter: false, mail: false, texts: false, search: false, held: false, accounts: false, settings: false, start: false });
   // Mail is a view of its own, with a conversation open in it or not.
   for (const address of ['/mail', '/mail/thread/t1']) {
-    assert.deepEqual(script.viewsFor(address, true), { brief: false, matter: false, mail: true, search: false, held: false, accounts: false, settings: false, start: false }, address);
+    assert.deepEqual(script.viewsFor(address, true), { brief: false, matter: false, mail: true, texts: false, search: false, held: false, accounts: false, settings: false, start: false }, address);
+  }
+  // Texts is a view of its own, with a conversation open in it or not.
+  for (const address of ['/texts', '/texts/line-1/m1', '/texts/line-1/thread/t1']) {
+    assert.deepEqual(script.viewsFor(address, true), { brief: false, matter: false, mail: false, texts: true, search: false, held: false, accounts: false, settings: false, start: false }, address);
   }
   // The walk is a view of its own, at each of its steps.
   for (const step of ['/start', '/start/mailbox', '/start/agent', '/start/lanes']) {
-    assert.deepEqual(script.viewsFor(step, true), { brief: false, matter: false, mail: false, search: false, held: false, accounts: false, settings: false, start: true }, step);
+    assert.deepEqual(script.viewsFor(step, true), { brief: false, matter: false, mail: false, texts: false, search: false, held: false, accounts: false, settings: false, start: true }, step);
   }
   assert.equal(Object.values(script.viewsFor('/elsewhere', true)).some(Boolean), false);
   // Both are drawn by the one function, into the box it is given.
@@ -846,6 +850,7 @@ test("the page's own controls take a thumb's tap 44 px tall: buttons, the naviga
     '.status-item',
     '.status-item a',
     '.fresh-link',
+    '.texts-health-link',
   ];
   const settings = ['.settings-control input', '.settings-control select', '.settings-control textarea', 'details.op > summary', '.settings-more > summary', 'details.setup-again > summary', '.agent-switch'];
   const settingsRule = (media: string) =>

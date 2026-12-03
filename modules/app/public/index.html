@@ -23,6 +23,7 @@
         <a class="nav-link" href="#/" data-nav="brief"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span class="nav-name">The Brief</span><span class="nav-short">Brief</span> <span class="count" data-nav-count="brief"></span></a>
         <a class="nav-link" href="#/?show=waiting" data-nav="waiting"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.75V8l2.25 1.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="nav-name">Waiting</span> <span class="count" data-nav-count="waiting"></span></a>
         <a class="nav-link" href="#/mail" data-nav="mail"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 9.5h3l1 1.5h3l1-1.5h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.5 9.5 4 3.5h8l1.5 6v3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="nav-name">Mail</span></a>
+        <a class="nav-link" href="#/texts" data-nav="texts"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.25a1 1 0 0 1-1 1H6.25L3 14v-2.25h-.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="nav-name">Texts</span></a>
         <a class="nav-link" href="#/search" data-nav="search"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.25 10.25 3.25 3.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span class="nav-name">Search</span></a>
         <a class="nav-link nav-wide" href="#/held" data-nav="held"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="3.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 6.5v5.5a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V6.5M6.5 9h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="nav-name">Held</span></a>
         <p class="nav-head nav-wide" aria-hidden="true">Set-up</p>
@@ -151,6 +152,56 @@
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 11-.5 3 3-.5 7.5-7.5-2.5-2.5L3 11Zm6.5-6 2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
         </button>
         <div data-mail-write-dock></div>
+      </section>
+
+      <!-- Texts: kept SMS and MMS conversations within one year, switchable between conversation rows and bubbles. -->
+      <section data-view="texts" class="texts" aria-labelledby="texts-title" hidden>
+        <header class="view-head texts-head">
+          <h1 id="texts-title">Texts</h1>
+          <div class="texts-switch" role="group" aria-label="Texts view" data-texts-switch>
+            <button type="button" class="button texts-switch-button" data-texts-mode="rows" aria-pressed="true">Rows</button>
+            <button type="button" class="button texts-switch-button" data-texts-mode="bubbles" aria-pressed="false">Bubbles</button>
+          </div>
+          <label class="texts-line-picker" data-texts-line-row hidden><span class="filter-label">Line</span> <select data-texts-line></select></label>
+        </header>
+        <div class="texts-health" data-texts-health role="status" hidden></div>
+        <p class="state-line" data-texts-state role="status" hidden></p>
+        <div class="texts-layout" data-texts-layout>
+          <div class="texts-list" data-texts-list data-scroll="list" tabindex="-1">
+            <form class="texts-search" role="search" data-texts-search data-operation="text_threads">
+              <label class="filter"><span class="filter-label">Search texts</span> <input type="search" aria-label="Search kept texts" name="search" data-texts-words maxlength="200" autocomplete="off" spellcheck="false" placeholder="Search texts"></label>
+              <button type="submit" class="button">Search</button>
+              <button type="button" class="button button-quiet" data-texts-clear hidden>Clear</button>
+            </form>
+            <p class="texts-search-note muted" data-texts-search-note hidden></p>
+            <div class="texts-grid-wrap" data-texts-grid-wrap hidden>
+              <div class="texts-grid-tools" data-grid-toolbar></div>
+              <div data-grid-host="conversations"></div>
+            </div>
+            <ul class="texts-rows" data-texts-rows role="list" aria-label="Text conversations"></ul>
+            <p class="texts-empty" data-texts-empty role="status" hidden></p>
+            <button type="button" class="button" data-texts-retry hidden>Try again</button>
+            <button type="button" class="button button-quiet" data-texts-more hidden>Show more</button>
+            <p class="texts-foot muted" data-texts-foot></p>
+          </div>
+          <article class="texts-reading" data-texts-reading data-scroll="reading" tabindex="-1" aria-label="The text conversation" hidden>
+            <div class="texts-reading-head">
+              <a class="back" href="#/texts" data-texts-back>
+                <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <span data-texts-back-label>Texts</span>
+              </a>
+              <div class="texts-reading-meta">
+                <h2 class="texts-reading-title" data-texts-reading-title tabindex="-1"></h2>
+                <p class="texts-reading-sub muted" data-texts-reading-sub></p>
+              </div>
+            </div>
+            <p class="state-line" data-texts-reading-state role="status" hidden></p>
+            <button type="button" class="button" data-texts-reading-retry hidden>Try again</button>
+            <button type="button" class="button button-quiet texts-older" data-texts-older hidden>Load older messages</button>
+            <div class="texts-messages" data-texts-messages></div>
+            <p class="texts-foot muted" data-texts-reading-foot></p>
+          </article>
+        </div>
       </section>
 
       <section data-view="matter" aria-label="A matter" hidden>
@@ -306,6 +357,7 @@
           <nav class="settings-parts" aria-label="Parts of Settings" data-settings-parts>
             <button type="button" class="part-link" data-goto="set-up">The password</button>
             <button type="button" class="part-link" data-goto="mailboxes">Mailboxes</button>
+            <button type="button" class="part-link" data-goto="capture">Capture</button>
             <button type="button" class="part-link" data-goto="agents">Agents</button>
             <button type="button" class="part-link" data-goto="sorting">Sorting</button>
             <button type="button" class="part-link" data-goto="views-fields">Views and fields</button>
@@ -427,6 +479,174 @@
                   <a class="button" href="#/accounts">Open Mailboxes</a>
                 </div>
               </div>
+            </section>
+
+            <section aria-labelledby="capture">
+              <div class="settings-section-head">
+                <h2 id="capture">Capture</h2>
+                <button type="button" class="button button-main" data-capture-new>Pair a device</button>
+              </div>
+              <p class="settings-section-note">A capture device can only add texts, calls or contact suggestions and report its status. It cannot read your Brief, mail or kept texts.</p>
+              <p class="state-line" data-capture-state role="status" hidden></p>
+              <div class="capture-devices" data-capture-devices></div>
+
+              <h3 class="settings-form-title">Capture lines</h3>
+              <p class="state-line" data-lines-state role="status" hidden></p>
+              <div class="capture-lines" data-capture-lines></div>
+
+              <details class="op">
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Capture device records</span><span class="settings-description">Inspect the capture devices on this install.</span></span>
+                  <span class="settings-control"><code>capture_list</code></span>
+                </summary>
+                <form data-operation="capture_list">
+                  <div class="settings-actions"><button type="submit" class="button">List</button></div>
+                  <output></output>
+                </form>
+              </details>
+
+              <details class="op">
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Capture status</span><span class="settings-description">Check line freshness, queues and reported phone state.</span></span>
+                  <span class="settings-control"><code>capture_status</code></span>
+                </summary>
+                <form data-operation="capture_status">
+                  <div class="settings-actions"><button type="submit" class="button">Check</button></div>
+                  <output></output>
+                </form>
+              </details>
+
+              <details class="op">
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Line records</span><span class="settings-description">List the capture lines on this install.</span></span>
+                  <span class="settings-control"><code>line_list</code></span>
+                </summary>
+                <form data-operation="line_list">
+                  <div class="settings-actions"><button type="submit" class="button">List</button></div>
+                  <output></output>
+                </form>
+              </details>
+
+              <details class="op">
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Rename a line</span><span class="settings-description">Change a capture line’s display label by its ID.</span></span>
+                  <span class="settings-control"><code>line_set</code></span>
+                </summary>
+                <form data-operation="line_set" data-request-id>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="line-set-line">Line ID</label>
+                      <p class="settings-description" id="line-set-line-help">Enter the ID shown in the line’s row.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="line-set-line" aria-describedby="line-set-line-help" name="line" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="line-set-label">Label</label>
+                      <p class="settings-description" id="line-set-label-help">Enter the new name for this capture line.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="line-set-label" aria-describedby="line-set-label-help" name="label" type="text" autocomplete="off" maxlength="60" required>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Rename the line</button></div>
+                  <output></output>
+                </form>
+              </details>
+
+              <details class="op">
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Change a capture device by ID</span><span class="settings-description">Switch a capture device or its doors on or off.</span></span>
+                  <span class="settings-control"><code>capture_set</code></span>
+                </summary>
+                <form data-operation="capture_set" data-request-id>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="capture-set-device">Device ID</label>
+                      <p class="settings-description" id="capture-set-device-help">Enter the ID shown in the device’s row.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="capture-set-device" aria-describedby="capture-set-device-help" name="device" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="capture-set-on">Access</label>
+                      <p class="settings-description" id="capture-set-on-help">Choose whether the device can send data.</p>
+                    </div>
+                    <div class="settings-control">
+                      <select id="capture-set-on" aria-describedby="capture-set-on-help" name="on" data-kind="yes_no">
+                        <option value="">leave as it is</option>
+                        <option value="true">on</option>
+                        <option value="false">off</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="capture-set-texts">Texts door</label>
+                      <p class="settings-description" id="capture-set-texts-help">Choose whether the device can add texts.</p>
+                    </div>
+                    <div class="settings-control">
+                      <select id="capture-set-texts" aria-describedby="capture-set-texts-help" name="texts" data-kind="yes_no">
+                        <option value="">leave as it is</option>
+                        <option value="true">on</option>
+                        <option value="false">off</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="capture-set-calls">Calls door</label>
+                      <p class="settings-description" id="capture-set-calls-help">Choose whether the device can add calls.</p>
+                    </div>
+                    <div class="settings-control">
+                      <select id="capture-set-calls" aria-describedby="capture-set-calls-help" name="calls" data-kind="yes_no">
+                        <option value="">leave as it is</option>
+                        <option value="true">on</option>
+                        <option value="false">off</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="capture-set-contacts">Contacts door</label>
+                      <p class="settings-description" id="capture-set-contacts-help">Choose whether the device can suggest contacts.</p>
+                    </div>
+                    <div class="settings-control">
+                      <select id="capture-set-contacts" aria-describedby="capture-set-contacts-help" name="contacts_in" data-kind="yes_no">
+                        <option value="">leave as it is</option>
+                        <option value="true">on</option>
+                        <option value="false">off</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Change the device</button></div>
+                  <output></output>
+                </form>
+              </details>
+
+              <details class="op">
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Remove a capture device</span><span class="settings-description">Revoke a capture device’s sign-in permanently.</span></span>
+                  <span class="settings-control"><code>capture_remove</code></span>
+                </summary>
+                <form data-operation="capture_remove" data-request-id>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="capture-remove-device">Device ID</label>
+                      <p class="settings-description" id="capture-remove-device-help">Enter the ID shown in the device’s row.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="capture-remove-device" aria-describedby="capture-remove-device-help" name="device" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Remove the device</button></div>
+                  <output></output>
+                </form>
+              </details>
             </section>
 
             <section aria-labelledby="agents">
@@ -1511,6 +1731,65 @@
         <p class="settings-description" role="status" data-agent-copy-status></p>
         <div class="agent-dialog-actions">
           <button type="button" class="button button-main" data-agent-done>Done</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="agent-dialog" aria-labelledby="capture-dialog-title" data-capture-dialog>
+      <h3 id="capture-dialog-title" data-capture-dialog-title>Pair a capture device</h3>
+      <form data-operation="capture_pair_start" data-request-id data-capture-pair-form>
+        <div class="settings-row">
+          <div class="settings-label">
+            <label class="settings-title" for="new-capture-name">Name</label>
+            <p class="settings-description" id="new-capture-name-help">Identify this phone or feeder in Settings and on the status bar.</p>
+          </div>
+          <div class="settings-control">
+            <input id="new-capture-name" name="name" type="text" autocomplete="off" maxlength="60" aria-describedby="new-capture-name-help" required autofocus>
+          </div>
+        </div>
+        <div class="settings-row">
+          <div class="settings-label">
+            <label class="settings-title" for="new-capture-kind">Kind</label>
+            <p class="settings-description" id="new-capture-kind-help">A phone app starts with Texts, Calls and Contacts on. A feeder starts with Calls on only.</p>
+          </div>
+          <div class="settings-control">
+            <select id="new-capture-kind" name="kind" aria-describedby="new-capture-kind-help" required>
+              <option value="phone">Phone app</option>
+              <option value="feeder">Feeder</option>
+            </select>
+          </div>
+        </div>
+        <output></output>
+        <div class="agent-dialog-actions">
+          <button type="button" class="button" data-capture-cancel>Cancel</button>
+          <button type="submit" class="button button-main">Create pairing code</button>
+        </div>
+      </form>
+      <div data-capture-paired hidden>
+        <p class="settings-description" data-capture-paired-meta></p>
+        <div class="settings-row">
+          <div class="settings-label">
+            <p class="settings-title">Install address</p>
+            <p class="settings-description">Enter this address in the capture app.</p>
+          </div>
+          <div class="settings-control">
+            <code data-capture-origin></code>
+          </div>
+        </div>
+        <div class="settings-row">
+          <div class="settings-label">
+            <p class="settings-title">One-time pairing code</p>
+            <p class="settings-description" id="new-capture-code-help">Use this code once before it expires. It is shown here only and never saved.</p>
+          </div>
+          <div class="settings-control">
+            <button type="button" class="button" aria-describedby="new-capture-code-help" data-capture-copy>Copy code</button>
+          </div>
+        </div>
+        <code class="agent-token" tabindex="0" data-capture-code></code>
+        <p class="settings-description" data-capture-expires></p>
+        <p class="settings-description" role="status" data-capture-copy-status></p>
+        <div class="agent-dialog-actions">
+          <button type="button" class="button button-main" data-capture-done>Done</button>
         </div>
       </div>
     </dialog>
