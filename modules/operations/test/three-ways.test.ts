@@ -175,6 +175,8 @@ test('every operation is offered as a tool on the agent connection, in either fo
     'sort_stop',
     'source_open',
     'text_add',
+    'text_thread',
+    'text_threads',
     'thread_get',
     'view_list',
     'view_remove',

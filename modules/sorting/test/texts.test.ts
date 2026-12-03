@@ -503,3 +503,134 @@ for (const mixed of [false, true]) {
     }
   });
 }
+
+// Reading texts back (S6). The reads release a text's words only out of a
+// landing that ends with the same guard as the hand-over and Source.
+type Row = { line: string; thread: string | null; message: string; words: string };
+const rowsOf = (answer: Answer) => answer.conversations as Row[];
+const textIds = (answer: Answer) => (answer.texts as { message: string }[]).map(({ message }) => message);
+
+test('text reads use the actual final guard across expiry, including equality, for a list, a search and a conversation', async (t) => {
+  const f = await fixture(t);
+  const ending = await f.add();
+  await f.setExpiry(ending);
+  const staying = await f.add(f.input({
+    thread: 'thread-staying', happened_at: epoch(Date.now() - 60_000), with: 'Fixture staying party', sender: 'Fixture staying sender', words: 'Fixture staying words QSTX',
+  }));
+  const read = async (name: string, args: Record<string, unknown>, headers: Record<string, string>) => {
+    const { answers: [answer], count } = await f.wireTools([{ name, arguments: args }], { headers });
+    return { answer: answer!, count };
+  };
+  const list = { line: f.line };
+  const search = { search: 'QWWX' };
+  const conversation = { line: f.line, thread: 'thread-fixture' };
+
+  // Read and landed before the cutoff: the text is shown, and the guard is the landing's last statement.
+  const before = await read('text_threads', list, justBefore);
+  assert.deepEqual(rowsOf(before.answer).map(({ message }) => message), [ending, staying]);
+  assert.deepEqual([before.count.clashes, before.count.releaseChecks, before.count.lastChecks], [0, 1, 1]);
+  assert.deepEqual(rowsOf((await read('text_threads', search, justBefore)).answer).map(({ message }) => message), [ending]);
+  assert.deepEqual(textIds((await read('text_thread', conversation, justBefore)).answer), [ending]);
+
+  // At the cutoff itself the text is not returned.
+  assert.deepEqual(rowsOf((await read('text_threads', list, atExpiry)).answer).map(({ message }) => message), [staying]);
+  assert.deepEqual(rowsOf((await read('text_threads', search, atExpiry)).answer), []);
+  assert.equal((await read('text_thread', conversation, atExpiry)).answer.result, 'unknown_thread');
+  assert.equal((await read('text_thread', { line: f.line, message: ending }, atExpiry)).answer.result, 'unknown_thread');
+
+  // Read a millisecond before the cutoff and landed at it: the landing
+  // clashes, and the read run again leaves the text out.
+  const racing = { ...justBefore, 'x-fixture-landing-clock': expiry };
+  // The list's second pass still shows the other conversation, under a guard of its own.
+  for (const [name, args, guards, check] of [
+    ['text_threads', list, 2, (answer: Answer) => assert.deepEqual(rowsOf(answer).map(({ message }) => message), [staying])],
+    ['text_threads', search, 1, (answer: Answer) => assert.deepEqual(rowsOf(answer), [])],
+    ['text_thread', conversation, 1, (answer: Answer) => assert.equal(answer.result, 'unknown_thread')],
+  ] as const) {
+    const raced = await read(name, args, racing);
+    check(raced.answer);
+    assert.deepEqual([raced.count.clashes, raced.count.releaseChecks], [1, guards], name);
+    for (const mark of [marker.with, marker.sender, 'QWWX']) assert.equal(JSON.stringify(raced.answer).includes(mark), false);
+  }
+  // A conversation with nothing left to show writes no guard at all.
+  const empty = await read('text_threads', search, atExpiry);
+  assert.equal(empty.count.releaseChecks, 0);
+  assert.deepEqual((await f.db("SELECT COUNT(*) AS count FROM activity WHERE operation IN ('text_threads', 'text_thread')").all()).results, [{ count: 0 }]);
+  assert.equal(f.install.logs().includes('QWWX'), false);
+});
+
+test('text reads beside Mail, the hand-over, Source and capture health in one served MCP request, in both forms', async (t) => {
+  const f = await fixture(t);
+  const mail = await f.mail();
+  const [mailRow] = (await f.db('SELECT account, thread FROM sources_messages WHERE id = ?', mail).all<{ account: string; thread: string }>()).results;
+  const text = await f.add();
+  const run = runOf(await f.sorter.call('sort_start'));
+  const tools = [
+    { name: 'text_threads', arguments: {} },
+    { name: 'text_thread', arguments: { line: f.line, thread: 'thread-fixture' } },
+    { name: 'thread_get', arguments: { account: mailRow!.account, thread: mailRow!.thread } },
+    { name: 'sort_next', arguments: { run } },
+    { name: 'source_open', arguments: { message: text } },
+    { name: 'capture_status', arguments: {} },
+  ];
+  const batch = await f.wireTools(tools);
+  const [threads, thread, mailThread, handover, opened, health] = batch.answers;
+  assert.deepEqual(batch.answers.map((answer) => answer.result), ['listed', 'thread', 'thread', 'messages', 'open_this', 'status']);
+  assert.deepEqual(rowsOf(threads!).map(({ message }) => message), [text]);
+  assert.deepEqual(textIds(thread!), [text]);
+  assert.equal((thread!.texts as { words: string }[])[0]!.words, marker.words);
+  assert.ok((mailThread!.messages as unknown[]).length >= 1);
+  assert.deepEqual(messages(handover!).map(({ id }) => id).sort(), [mail, text].sort());
+  assert.equal(opened!.address, `/#/texts/${f.line}/${text}`);
+  assert.equal((health!.lines as { line: string }[])[0]!.line, f.line);
+  assert.ok(batch.count.queries < 50);
+  t.diagnostic(`older mixed six-tool request: ${batch.size} encoded bytes, ${batch.count.queries} D1 queries, ${batch.count.mail} Gmail requests`);
+  for (const [index, tool] of tools.entries()) {
+    if (tool.name === 'sort_next') continue;
+    const one = await f.wireTools([tool], { form: 'newer' });
+    assert.deepEqual(one.answers[0], batch.answers[index], tool.name);
+    t.diagnostic(`newer ${tool.name}: ${one.size} encoded bytes, ${one.count.queries} D1 queries, ${one.count.textRows} rows read with kept words`);
+  }
+  // A device reads nothing, and an agent at Read reaches neither text read.
+  for (const name of ['text_threads', 'text_thread']) {
+    assert.equal((await post(f.install, name, { line: f.line, thread: 'thread-fixture' }, bearer(f.paired.token))).answer.result, 'not_allowed');
+  }
+});
+
+test('the largest pages: queries, rows read and whole MCP answers for 50 conversations and a conversation page of the largest texts', async (t) => {
+  const f = await fixture(t);
+  // Three-byte characters, a quote and a backslash, as in the hand-over's measurement.
+  const biggest = { words: '界'.repeat(19_998) + '"\\', with: '界'.repeat(499) + '"', sender: '界'.repeat(499) + '\\', direction: 'out', attachments: 999 };
+  const fields = (extra: Record<string, unknown>) => {
+    const { request_id: _, ...rest } = f.input({ ...biggest, ...extra });
+    return rest;
+  };
+  for (let i = 0; i < 50; i += 1) {
+    const added = await f.person.call('text_add', fields({ provider_id: `c${i}`.padStart(196, 'p'), thread: `c${i}`.padStart(200, 't'), happened_at: epoch(Date.now() - (i + 10) * 60_000) }));
+    assert.equal(added.result, 'added');
+  }
+  for (let i = 0; i < 6; i += 1) {
+    const added = await f.person.call('text_add', fields({ provider_id: `b${i}`.padStart(196, 'p'), thread: 'b'.repeat(200), happened_at: epoch(Date.now() - (i + 1) * 60_000) }));
+    assert.equal(added.result, 'added');
+  }
+  const list = await f.wireTools([{ name: 'text_threads', arguments: { size: 50 } }]);
+  const listed = list.answers[0]!;
+  assert.equal(rowsOf(listed).length, 50);
+  assert.notEqual(listed.next, null);
+  for (const row of rowsOf(listed)) assert.equal([...row.words].length, 200);
+  const page = await f.wireTools([{ name: 'text_thread', arguments: { line: f.line, thread: 'b'.repeat(200) } }]);
+  const texts = page.answers[0]!.texts as { words: string }[];
+  // 62,992 stored bytes a text: four fit under the page's 200,000.
+  assert.equal(texts.length, 4);
+  assert.ok(texts.every(({ words }) => words === biggest.words));
+  assert.notEqual(page.answers[0]!.next, null);
+  const searched = await f.wireTools([{ name: 'text_threads', arguments: { search: '"\\', size: 50 } }]);
+  assert.equal(rowsOf(searched.answers[0]!).length, 50);
+  for (const [label, one] of [['50 conversations', list], ['a conversation page', page], ['a search of 56 texts', searched]] as const) {
+    assert.ok(one.count.queries < 10, label);
+    t.diagnostic(`${label}: ${one.size} wire bytes, ${one.count.queries} D1 queries, ${one.count.textRows} rows read with kept words, ${one.ms} ms local elapsed`);
+  }
+  assert.ok(list.size < 600_000 && page.size < 1_100_000, `${list.size} and ${page.size}`);
+  // The conversation's page reads in the index's order: its own rows, not every text kept.
+  assert.ok(page.count.textRows * 4 < list.count.textRows, `${page.count.textRows} and ${list.count.textRows} rows`);
+});

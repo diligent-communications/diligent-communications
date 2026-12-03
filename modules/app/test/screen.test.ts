@@ -122,6 +122,8 @@ test('every operation for the screen has a caller, and each form takes inputs it
     // comes with the Texts tab. The finish of a pairing is the device's call.
     'capture_pair_start', 'capture_pair_finish', 'capture_list', 'capture_set', 'capture_remove',
     'capture_report', 'capture_status', 'line_list', 'line_set', 'text_add',
+    // Reading texts back has its screen in the Texts tab, which comes later.
+    'text_threads', 'text_thread',
   ]);
   for (const operation of operationList) {
     const mine = forms.filter((form) => form.operation === operation.name);

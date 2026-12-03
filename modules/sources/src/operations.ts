@@ -10,6 +10,7 @@ import { mailChangeOperations, mailChangeWork } from './mail-change.ts';
 import { mailReadOperations, mailReadWork } from './mail-read.ts';
 import { lineOperations, lineWork } from './lines.ts';
 import { textAddOperation, textIntake } from './text-add.ts';
+import { textReadOperations, textReadWork } from './text-read.ts';
 
 // The operations sources offers in this slice, as the operations list shows them.
 export const sourcesOperations: readonly Operation[] = [
@@ -60,6 +61,7 @@ export const sourcesOperations: readonly Operation[] = [
   ...mailChangeOperations,
   ...lineOperations,
   textAddOperation,
+  ...textReadOperations,
 ];
 
 // What each entry's result means, in words that name what was found.
@@ -156,5 +158,6 @@ export function sourcesWork(store: Store, connections: Connections): Readonly<Re
     ...mailChangeWork(connections),
     ...lineWork(store),
     text_add: textIntake(store).work,
+    ...textReadWork(store),
   };
 }

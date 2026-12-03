@@ -1435,6 +1435,15 @@ const PROBES: readonly Probe[] = [
     result: 'added',
     changes: false,
   },
+  // Reading texts back reads kept words only: no offer and no outcome moves.
+  { operation: 'text_threads', caller: sorter, result: 'listed', changes: false },
+  {
+    operation: 'text_thread',
+    caller: sorter,
+    input: async (it) => ({ line: ((await run(it.setup.door, reader, 'line_list')).lines as { id: string }[])[0]!.id, thread: 'fixture-thread' }),
+    result: 'unknown_thread',
+    changes: false,
+  },
   {
     operation: 'capture_set',
     input: async (it) => ({ device: ((await run(it.setup.door, you, 'capture_list')).devices as { id: string }[])[0]!.id, on: false }),

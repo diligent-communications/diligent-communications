@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../store/CONTEXT.md", "../connections/CONTEXT.md", "../access/CONTEXT.md", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#line", "../../contracts/CONTEXT.md#kept-words", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "The mail of one account in a list of conversations", "`mail_change`", "Capture lines, `line_list` and `line_set`", "Kept text words and per-device daily text counts", "`text_add` and guarded text hand-overs", "`capture_report`, `capture_status` and line freshness"]
+produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "The mail of one account in a list of conversations", "`mail_change`", "Capture lines, `line_list` and `line_set`", "Kept text words and per-device daily text counts", "`text_add` and guarded text hand-overs", "`capture_report`, `capture_status` and line freshness", "`text_threads` and `text_thread`"]
 ---
 # sources — What exists at each source
 
@@ -86,6 +86,45 @@ If the host reports `unavailable`, the add may already have landed. Retry with t
 
 - `test/capture-health.test.ts` checks state, timing, refusals, standing and migration. [Sorting's running-install tests](../sorting/test/texts.test.ts) check the served tools and whole mixed MCP answers.
 - Real-phone intake still needs [issue #129](https://github.com/diligent-communications/diligent-communications/issues/129) and the separate deployed-capacity check.
+
+## Reading texts back (S6)
+
+### Inputs
+
+- Working: `src/text-read.ts`, `src/sources.ts`
+- Reference: [Kept words](../../contracts/CONTEXT.md#kept-words)
+- Reference: [Line](../../contracts/CONTEXT.md#line)
+
+### Process
+
+| Operation | Input | Level | Named results |
+| --- | --- | --- | --- |
+| `text_threads` | Optional `line`, `search` (1 to 200 characters), `page` as `next` gave, and `size` (1 to 50, 25 unless given) | Prepare | `listed` with `conversations` and `next` |
+| `text_thread` | `line`, exactly one of `thread` and `message`, optional `page` as `next` gave, and `size` (1 to 50, 50 unless given) | Prepare | `thread` with `line`, `thread`, `texts` and `next`; `unknown_thread` |
+
+1. **What a conversation is.** A line's texts that share the phone's thread ID. A text the phone gave no thread is a conversation of its own. `text_thread` finds a conversation by its thread, or by `message`, the ID of a kept text in it on that line. A line, thread or text this caller cannot see kept answers `unknown_thread`.
+2. **The list.** Each conversation is shown by its newest kept text: `line`, `thread`, `message`, `happened_at`, `direction`, `with`, `sender`, the first 200 characters of its `words`, `words_cut`, and `attachments`. Conversations come newest first by that text's time, then its ID. With `search`, only texts whose words, party or sender hold the search count, and each conversation is shown by its newest such text. The search matches the characters as written, `%`, `_` and `\` included, and letters A to Z in either case, as SQLite's `LIKE` does. It reads every kept text in scope: there is no word index.
+3. **One conversation.** Its texts whole, with `message`, `happened_at`, `direction`, `with`, `sender`, `words` and `attachments`. The newest page comes first, and each page lists its texts oldest first. A page holds at most `size` texts and stops before the stored UTF-8 bytes of party, sender and words of the texts before it reach 200,000, so it always holds at least one. A page with no older texts left has `next` empty.
+4. **Pages.** `next` is the time and ID of the last row given, and holds no words. A later page takes the rows older than it. A text that arrives meanwhile moves its conversation to the top of the first page, which a caller reads again.
+5. **The year.** Every query selects only texts that are not marked gone and whose `remove_after` is still after the database clock, the hand-over's own predicate. Every answer that shows a text ends its landing with `stillReturnableTexts` for each text it shows, the same final guard as the hand-over and `source_open`. A clash runs the read again on the texts as they then are, so a text that reaches its cutoff between the read and the landing is left out. An answer with nothing to show writes no guard.
+6. **Levels and callers.** Both are reads at Prepare, as `sort_next` is, since they carry a text's words. The handover level is about mail and does not apply. An agent at Read answers `not_allowed`, and so does a capture device, which reads nothing. Neither takes a request ID, keeps an answer or leaves an activity line. Neither writes anything but the guard.
+7. **Bounds of one call.** One query for a list or a search. Two for a conversation named by `message`, one otherwise. The index `sources_text_threads` on a text's line, thread, time and ID lets a conversation page read its own rows in order. A list or a search reads every kept text in its scope.
+
+### Outputs
+
+- `text_threads` and `text_thread`
+
+### Check
+
+- `test/text-read.test.ts` runs a test install with made-up texts through the screen, the command line, an agent at Prepare and at Read, a paired phone and no sign-in. It checks the grouping and order, the preview's cut at a whole character, pages, search with its marks, a conversation by thread and by text, the byte budget, unknown and invalid input, and that a text past its year or marked gone is in no list, search or conversation. It also checks that a read leaves no line or kept answer and logs no words.
+- [Sorting's running-install tests](../sorting/test/texts.test.ts) check the final guard at a millisecond before the cutoff, at the cutoff, and read before and landed at it. They also serve the two reads in one MCP request beside `thread_get`, `sort_next`, `source_open` and `capture_status`, and in the newer form one by one. They measure the largest pages.
+- Measured locally on made-up texts of the largest size: 50 conversations made one 405,095-byte MCP answer from 4 D1 queries, reading 383 rows of 56 kept texts. A search of the same 56 texts was about the same size. A conversation page of four such texts made a 506,471-byte answer and read 48 rows. A typical small read was about 1,100 bytes and 4 queries. These are local measurements, not deployed capacity.
+
+### Open
+
+- A list or a search reads every kept text in its scope, so its rows read grow with the texts kept, up to a year of them. How that fits a deployed install's daily rows is not measured here.
+- Search does not fold case beyond A to Z, does not match a number written another way, and has no word index. The number normaliser comes with people's numbers (S8).
+- The Texts tab (S7) shows these reads, and marks a text that is on the Brief from links. Neither read says which matter a text is on.
 
 ## Slice 3: what sorting reads (complete)
 
@@ -528,7 +567,7 @@ Draft. Calls are a later piece. The [target map](../../map/target.md#rules-that-
 
 ### Open
 
-- S4 removes expired words and old kept request answers. No removal runs here. S6 reads and the S7 Texts tab must hold the same final release guard when they return text words.
+- S4 removes expired words and old kept request answers. No removal runs here. The S6 reads hold the same final release guard when they return text words, and the S7 Texts tab must show only what they return.
 - `noticeWrite` writes the `reachable` the message carries, `goneWrites` writes `gone` when a read for a sort finds a message gone, and `goneMarkWrite` when `source_open` does. No program code writes `not_reachable`: a source that cannot be reached changes nothing lasting.
 - A linked message deleted in Gmail shows as gone only once `source_open` has found it gone, because only `source_open` checks a linked message.
 - A message in Gmail's Trash still exists, so `source_open` answers `open_this` for it.
