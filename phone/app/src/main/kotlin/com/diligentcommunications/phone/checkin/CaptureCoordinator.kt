@@ -29,6 +29,9 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
 
+/** Applies a change to the saved record a check-in was sent for; null when that record is gone. */
+private typealias StateRecorder = suspend ((PersistedCaptureState) -> PersistedCaptureState) -> PersistedCaptureState?
+
 enum class CheckInTrigger {
     MANUAL,
     AFTER_PAIRING,
@@ -53,6 +56,12 @@ data class CaptureSnapshot(
     val pairingError: String? = null,
     val pairingNotice: String? = null,
     val checkInNotice: String? = null,
+    /**
+     * Counts pairing attempts whose one-time code may have been used up at the install
+     * (paired, or an outcome the phone cannot know). The Pair screen clears its code field
+     * whenever this changes, so the same code is never offered for sending again.
+     */
+    val pairingCodeSpent: Long = 0L,
 ) {
     val isPaired: Boolean get() = pairing is PairingStatus.Paired
 }
@@ -139,11 +148,22 @@ class CaptureCoordinator(
         pairingGeneration.incrementAndGet()
         activePairingJob?.cancel()
         activePairingJob = null
-        _snapshot.value = _snapshot.value.copy(
-            pairingInFlight = false,
-            pairingError = null,
-            pairingNotice = "Pairing cancelled.",
-        )
+        val current = _snapshot.value
+        _snapshot.value = if (current.pairingInFlight) {
+            // The request may already have reached the install: say so rather than promise nothing changed.
+            current.copy(
+                pairingInFlight = false,
+                pairingError = uncertainPairingMessage(hadPairing = current.pairing !is PairingStatus.Unpaired),
+                pairingNotice = null,
+                pairingCodeSpent = current.pairingCodeSpent + 1,
+            )
+        } else {
+            current.copy(
+                pairingInFlight = false,
+                pairingError = null,
+                pairingNotice = "Pairing cancelled.",
+            )
+        }
     }
 
     suspend fun pair(rawOrigin: String, rawCode: String): PairFinishResult {
@@ -170,7 +190,22 @@ class CaptureCoordinator(
         val gen = pairingGeneration.incrementAndGet()
         val callJob = Job(coroutineContext[Job])
         activePairingJob = callJob
+
+        // Before the code leaves the phone, record on the existing pairing (if any) that a
+        // re-pair is under way. A re-pair that lands stops the old token in the same landing,
+        // so until a definite answer arrives the phone keeps that token but cannot promise it.
+        // The mark is saved, so it survives the app being stopped while the request is out.
+        val markedAt = clock()
+        var priorMark: Long? = null
+        val marked = withContext(ioDispatcher) {
+            store.modifyState { current ->
+                priorMark = current.pairingUncertainSinceEpochMs
+                current.copy(pairingUncertainSinceEpochMs = markedAt)
+            }
+        }
+        val hadPairing = marked != null
         _snapshot.value = _snapshot.value.copy(
+            pairing = marked?.let { pairingWith(_snapshot.value.pairing, it) } ?: _snapshot.value.pairing,
             pairingInFlight = true,
             pairingError = null,
             pairingNotice = null,
@@ -186,7 +221,9 @@ class CaptureCoordinator(
             callJob.complete()
         }
 
-        // Ignore late response if another pairing or cancel superseded this request.
+        // Ignore a late answer if a cancel, unpair or newer pairing superseded this request. Its
+        // token is never saved and its code is never sent again; whoever superseded it has
+        // already set the screen, and the saved mark (if any) still warns.
         if (pairingGeneration.get() != gen) {
             return PairFinishResult.Cancelled
         }
@@ -199,16 +236,17 @@ class CaptureCoordinator(
                     lineId = result.lineId,
                     pairedAtEpochMs = clock(),
                 )
+                // A check-in still out with the old token belongs to the record being replaced.
+                checkInGeneration.incrementAndGet()
+                activeCheckInJob?.cancel()
+                activeCheckInJob = null
                 try {
                     withContext(ioDispatcher) {
                         store.savePairing(pairedState, result.token)
                     }
                 } catch (_: Exception) {
-                    _snapshot.value = _snapshot.value.copy(
-                        pairingInFlight = false,
-                        pairingError = "Could not seal the device token in app-private storage.",
-                        pairingNotice = null,
-                    )
+                    // The install has landed the pairing, so an old token for this device has stopped.
+                    showUncertainPairing(hadPairing)
                     return PairFinishResult.Unavailable("Could not seal device token.")
                 }
                 alertSink.clearRefusal()
@@ -221,59 +259,87 @@ class CaptureCoordinator(
                     pairingError = null,
                     pairingNotice = "Paired with Diligent. Running first check-in…",
                     checkInNotice = null,
+                    pairingCodeSpent = _snapshot.value.pairingCodeSpent + 1,
                 )
                 checkIn(CheckInTrigger.AFTER_PAIRING)
                 result
             }
-            PairFinishResult.Cancelled -> {
-                _snapshot.value = _snapshot.value.copy(
-                    pairingInFlight = false,
-                    pairingError = null,
-                    pairingNotice = "Pairing cancelled.",
-                )
-                result
-            }
-            is PairFinishResult.Refused -> {
-                _snapshot.value = _snapshot.value.copy(
-                    pairingInFlight = false,
-                    pairingError = result.description,
-                    pairingNotice = null,
-                )
-                result
-            }
-            is PairFinishResult.InvalidInput -> {
-                _snapshot.value = _snapshot.value.copy(
-                    pairingInFlight = false,
-                    pairingError = result.description,
-                    pairingNotice = null,
-                )
-                result
-            }
-            PairFinishResult.RedirectRefused -> {
-                _snapshot.value = _snapshot.value.copy(
-                    pairingInFlight = false,
-                    pairingError = "Diligent redirected the pairing request. Redirects are not followed.",
-                    pairingNotice = null,
-                )
-                result
-            }
-            is PairFinishResult.Unavailable -> {
-                _snapshot.value = _snapshot.value.copy(
-                    pairingInFlight = false,
-                    pairingError = result.description,
-                    pairingNotice = null,
-                )
-                result
-            }
-            is PairFinishResult.NetworkError -> {
-                _snapshot.value = _snapshot.value.copy(
-                    pairingInFlight = false,
-                    pairingError = result.message,
-                    pairingNotice = null,
-                )
+            // Definite answers: the install did not land this code, so the old token is as it was.
+            is PairFinishResult.Refused -> definitePairingFailure(markedAt, priorMark, result.description, result)
+            is PairFinishResult.InvalidInput -> definitePairingFailure(markedAt, priorMark, result.description, result)
+            PairFinishResult.RedirectRefused -> definitePairingFailure(
+                markedAt,
+                priorMark,
+                "Diligent redirected the pairing request. Redirects are not followed.",
+                result,
+            )
+            // No answer, or an answer that cannot be read: the code may have landed.
+            PairFinishResult.Cancelled,
+            is PairFinishResult.Unavailable,
+            is PairFinishResult.NetworkError,
+            -> {
+                showUncertainPairing(hadPairing)
                 result
             }
         }
+    }
+
+    private suspend fun definitePairingFailure(
+        markedAt: Long,
+        priorMark: Long?,
+        message: String,
+        result: PairFinishResult,
+    ): PairFinishResult {
+        // Put back whatever mark an earlier unknown attempt left; only this attempt's mark goes.
+        val restored = withContext(ioDispatcher) {
+            store.modifyState { current ->
+                if (current.pairingUncertainSinceEpochMs == markedAt) {
+                    current.copy(pairingUncertainSinceEpochMs = priorMark)
+                } else {
+                    null
+                }
+            }
+        }
+        val current = _snapshot.value
+        _snapshot.value = current.copy(
+            pairing = restored?.let { pairingWith(current.pairing, it) } ?: current.pairing,
+            pairingInFlight = false,
+            pairingError = message,
+            pairingNotice = null,
+        )
+        return result
+    }
+
+    private suspend fun showUncertainPairing(hadPairing: Boolean) {
+        val loaded = withContext(ioDispatcher) { store.load() }
+        val current = _snapshot.value
+        _snapshot.value = current.copy(
+            pairing = when (loaded) {
+                LoadedPairing.Unpaired -> PairingStatus.Unpaired
+                is LoadedPairing.Paired -> PairingStatus.Paired(loaded.state)
+                is LoadedPairing.CorruptToken -> PairingStatus.TokenError(loaded.state, loaded.reason)
+            },
+            pairingInFlight = false,
+            pairingError = uncertainPairingMessage(hadPairing),
+            pairingNotice = null,
+            pairingCodeSpent = current.pairingCodeSpent + 1,
+        )
+    }
+
+    private fun pairingWith(pairing: PairingStatus, state: PersistedCaptureState): PairingStatus = when (pairing) {
+        PairingStatus.Unpaired -> PairingStatus.Unpaired
+        is PairingStatus.Paired -> PairingStatus.Paired(state)
+        is PairingStatus.TokenError -> PairingStatus.TokenError(state, pairing.reason)
+    }
+
+    private fun uncertainPairingMessage(hadPairing: Boolean): String = if (hadPairing) {
+        "Pairing was interrupted after the code may have reached Diligent. This phone keeps its earlier sign-in, " +
+            "but if the code was used, that sign-in has stopped. The code is not sent again: in Diligent " +
+            "Settings > Capture, choose Pair again for this phone and enter the new code here."
+    } else {
+        "Pairing was interrupted after the code may have reached Diligent, so the code may already be used. " +
+            "The code is not sent again: in Diligent Settings > Capture, choose Pair again for this phone " +
+            "and enter the new code here."
     }
 
     fun launchCheckIn(trigger: CheckInTrigger = CheckInTrigger.MANUAL) {
@@ -340,6 +406,7 @@ class CaptureCoordinator(
         }
 
         val gen = checkInGeneration.incrementAndGet()
+        val pairingOutAtSend = _snapshot.value.pairingInFlight
         val callJob = Job(coroutineContext[Job])
         activeCheckInJob = callJob
         _snapshot.value = _snapshot.value.copy(
@@ -375,29 +442,47 @@ class CaptureCoordinator(
         if (checkInGeneration.get() != gen) {
             return CheckInRunOutcome.CANCELLED
         }
-        val latestLoaded = withContext(ioDispatcher) { store.load() }
-        if (latestLoaded !is LoadedPairing.Paired || latestLoaded.state.deviceId != loaded.state.deviceId) {
-            return CheckInRunOutcome.CANCELLED
+        val sentFor = loaded.state
+        val completedAt = clock()
+
+        // Every write reads the saved record and changes it under the store's lock, and only
+        // while it is still the pairing this check-in was sent for.
+        val record: StateRecorder = { change ->
+            withContext(ioDispatcher) {
+                store.modifyState { current -> if (current.isSamePairingAs(sentFor)) change(current) else null }
+            }
         }
 
-        val completedAt = clock()
         return when (result) {
             is CaptureReportResult.Noted -> {
                 val serverEpoch = UtcTime.parseEpochMillis(result.serverNowUtc) ?: completedAt
                 val skewMs = completedAt - serverEpoch
-                val nextState = latestLoaded.state.copy(
-                    lastCheckInAtEpochMs = if (queueCount == 0L) serverEpoch else latestLoaded.state.lastCheckInAtEpochMs,
-                    lastCheckInServerNowUtc = if (queueCount == 0L) result.serverNowUtc else latestLoaded.state.lastCheckInServerNowUtc,
-                    lastAttemptAtEpochMs = completedAt,
-                    lastAttemptResult = "noted",
-                    lastAttemptDetail = result.description,
-                    keptDays = result.keptDays,
-                    doors = result.doors,
-                    clockSkewMs = if (abs(skewMs) >= CaptureContractLimits.CLOCK_SKEW_WARNING_MS) skewMs else null,
-                    refusalKind = null,
-                    refusalNotifiedForKind = null,
-                )
-                withContext(ioDispatcher) { store.updateState(nextState) }
+                // A noted check-in sent with this token after an interrupted re-pair, with no
+                // pairing out, proves that re-pair did not stop this token.
+                val provesTokenStillWorks = sentFor.pairingUncertainSinceEpochMs != null &&
+                    !pairingOutAtSend && !_snapshot.value.pairingInFlight
+                val nextState = record { current ->
+                    current.copy(
+                        lastCheckInAtEpochMs = if (queueCount == 0L) serverEpoch else current.lastCheckInAtEpochMs,
+                        lastCheckInServerNowUtc = if (queueCount == 0L) result.serverNowUtc else current.lastCheckInServerNowUtc,
+                        lastAttemptAtEpochMs = completedAt,
+                        lastAttemptResult = "noted",
+                        lastAttemptDetail = result.description,
+                        keptDays = result.keptDays,
+                        doors = result.doors,
+                        clockSkewMs = if (abs(skewMs) >= CaptureContractLimits.CLOCK_SKEW_WARNING_MS) skewMs else null,
+                        refusalKind = null,
+                        refusalNotifiedForKind = null,
+                        pairingUncertainSinceEpochMs = if (
+                            provesTokenStillWorks &&
+                            current.pairingUncertainSinceEpochMs == sentFor.pairingUncertainSinceEpochMs
+                        ) {
+                            null
+                        } else {
+                            current.pairingUncertainSinceEpochMs
+                        },
+                    )
+                } ?: return CheckInRunOutcome.CANCELLED
                 alertSink.clearRefusal()
                 val notice = when (trigger) {
                     CheckInTrigger.AFTER_PAIRING -> "Paired and checked in with Diligent."
@@ -414,65 +499,29 @@ class CaptureCoordinator(
                 )
                 CheckInRunOutcome.NOTED
             }
-            is CaptureReportResult.SwitchedOff -> handleRefusal(
-                latestLoaded.state,
-                health,
-                completedAt,
-                RefusalKind.SWITCHED_OFF,
-                result.description,
-            )
-            is CaptureReportResult.NotSignedIn -> handleRefusal(
-                latestLoaded.state,
-                health,
-                completedAt,
-                RefusalKind.TOKEN_REFUSED,
-                result.description,
-            )
-            is CaptureReportResult.UnknownDevice -> handleRefusal(
-                latestLoaded.state,
-                health,
-                completedAt,
-                RefusalKind.UNKNOWN_DEVICE,
-                result.description,
-            )
-            is CaptureReportResult.NotAllowed -> handleRefusal(
-                latestLoaded.state,
-                health,
-                completedAt,
-                RefusalKind.NOT_ALLOWED,
-                result.description,
-            )
-            is CaptureReportResult.InvalidInput -> handleRefusal(
-                latestLoaded.state,
-                health,
-                completedAt,
-                RefusalKind.INVALID_INPUT,
-                result.description,
-            )
+            is CaptureReportResult.SwitchedOff ->
+                handleRefusal(record, health, completedAt, RefusalKind.SWITCHED_OFF, result.description)
+            is CaptureReportResult.NotSignedIn ->
+                handleRefusal(record, health, completedAt, RefusalKind.TOKEN_REFUSED, result.description)
+            is CaptureReportResult.UnknownDevice ->
+                handleRefusal(record, health, completedAt, RefusalKind.UNKNOWN_DEVICE, result.description)
+            is CaptureReportResult.NotAllowed ->
+                handleRefusal(record, health, completedAt, RefusalKind.NOT_ALLOWED, result.description)
+            is CaptureReportResult.InvalidInput ->
+                handleRefusal(record, health, completedAt, RefusalKind.INVALID_INPUT, result.description)
             CaptureReportResult.RedirectRefused -> handleTransientFailure(
-                latestLoaded.state,
+                record,
                 health,
                 completedAt,
                 "redirect_refused",
                 "Diligent redirected the check-in request. Redirects are not followed.",
             )
-            is CaptureReportResult.Unavailable -> handleTransientFailure(
-                latestLoaded.state,
-                health,
-                completedAt,
-                "unavailable",
-                result.description,
-            )
-            is CaptureReportResult.NetworkError -> handleTransientFailure(
-                latestLoaded.state,
-                health,
-                completedAt,
-                "offline",
-                result.message,
-            )
+            is CaptureReportResult.Unavailable ->
+                handleTransientFailure(record, health, completedAt, "unavailable", result.description)
+            is CaptureReportResult.NetworkError ->
+                handleTransientFailure(record, health, completedAt, "offline", result.message)
             CaptureReportResult.Cancelled -> {
                 _snapshot.value = _snapshot.value.copy(
-                    pairing = PairingStatus.Paired(latestLoaded.state),
                     health = health,
                     nowEpochMs = completedAt,
                     checkInInFlight = false,
@@ -484,24 +533,26 @@ class CaptureCoordinator(
     }
 
     private suspend fun handleRefusal(
-        current: PersistedCaptureState,
+        record: StateRecorder,
         health: DeviceHealthSnapshot,
         atEpochMs: Long,
         kind: RefusalKind,
         detail: String,
     ): CheckInRunOutcome {
-        val shouldNotify = current.refusalNotifiedForKind != kind
+        var shouldNotify = false
+        val nextState = record { current ->
+            shouldNotify = current.refusalNotifiedForKind != kind
+            current.copy(
+                lastAttemptAtEpochMs = atEpochMs,
+                lastAttemptResult = kind.wireName,
+                lastAttemptDetail = detail,
+                refusalKind = kind,
+                refusalNotifiedForKind = kind,
+            )
+        } ?: return CheckInRunOutcome.CANCELLED
         if (shouldNotify) {
             alertSink.notifyRefusal(kind, detail)
         }
-        val nextState = current.copy(
-            lastAttemptAtEpochMs = atEpochMs,
-            lastAttemptResult = kind.wireName,
-            lastAttemptDetail = detail,
-            refusalKind = kind,
-            refusalNotifiedForKind = kind,
-        )
-        withContext(ioDispatcher) { store.updateState(nextState) }
         _snapshot.value = _snapshot.value.copy(
             pairing = PairingStatus.Paired(nextState),
             health = health,
@@ -513,18 +564,19 @@ class CaptureCoordinator(
     }
 
     private suspend fun handleTransientFailure(
-        current: PersistedCaptureState,
+        record: StateRecorder,
         health: DeviceHealthSnapshot,
         atEpochMs: Long,
         resultCode: String,
         detail: String,
     ): CheckInRunOutcome {
-        val nextState = current.copy(
-            lastAttemptAtEpochMs = atEpochMs,
-            lastAttemptResult = resultCode,
-            lastAttemptDetail = detail,
-        )
-        withContext(ioDispatcher) { store.updateState(nextState) }
+        val nextState = record { current ->
+            current.copy(
+                lastAttemptAtEpochMs = atEpochMs,
+                lastAttemptResult = resultCode,
+                lastAttemptDetail = detail,
+            )
+        } ?: return CheckInRunOutcome.CANCELLED
         _snapshot.value = _snapshot.value.copy(
             pairing = PairingStatus.Paired(nextState),
             health = health,

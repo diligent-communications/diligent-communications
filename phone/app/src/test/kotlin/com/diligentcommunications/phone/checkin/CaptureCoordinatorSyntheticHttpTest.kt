@@ -97,7 +97,8 @@ class CaptureCoordinatorSyntheticHttpTest {
         @Volatile var deviceOn: Boolean = true
         @Volatile var serverNowEpochMs: Long = 1_764_777_600_000L
         @Volatile var reportMode: String = "normal" // normal | unavailable | http503 | redirect
-        @Volatile var pairMode: String = "normal" // normal | redirect
+        @Volatile var pairMode: String = "normal" // normal | redirect | drop
+        val pairRequestCount = AtomicInteger(0)
         @Volatile var pairBlockLatch: CountDownLatch? = null
         @Volatile var pairArrivedLatch: CountDownLatch? = null
         @Volatile var reportBlockLatch: CountDownLatch? = null
@@ -184,12 +185,17 @@ class CaptureCoordinatorSyntheticHttpTest {
         }
 
         private fun handlePairFinish(conn: Socket, req: ParsedHttpRequest) {
+            pairRequestCount.incrementAndGet()
             pairArrivedLatch?.countDown()
             pairBlockLatch?.await(5, TimeUnit.SECONDS)
 
             receivedPairAuthHeaders.add(req.headers["authorization"])
             if (pairMode == "redirect") {
                 writeResponse(conn, 302, "Found", mapOf("Location" to "$origin/redirect-trap"), "")
+                return
+            }
+            if (pairMode == "drop") {
+                // The connection ends with no answer and nothing landed: a lost result.
                 return
             }
             val parsed = JsonCodec.parseObject(req.body)
@@ -555,6 +561,166 @@ class CaptureCoordinatorSyntheticHttpTest {
                 coordinator.unpair()
                 assertEquals(PairingStatus.Unpaired, coordinator.snapshot.value.pairing)
                 assertNull(coordinator.snapshot.value.pairingError)
+            } finally {
+                dir.deleteRecursively()
+            }
+        }
+    }
+
+    @Test
+    fun interruptedRePairThatLandedKeepsOldCredentialButPromisesNothingAndRecoversWithNewCode() = runBlocking {
+        val dir = Files.createTempDirectory("diligent-phone-repair-landed").toFile()
+        val aesKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val clockMs = AtomicLong(1_764_777_600_000L)
+        val alerts = RecordingAlertSink()
+
+        SyntheticDiligentServer().use { server ->
+            try {
+                val coordinator = newFixture(dir, aesKey, clockMs, alerts = alerts)
+                val firstPair = coordinator.pair(server.origin, server.activeCode!!) as PairFinishResult.Paired
+                val before = (coordinator.snapshot.value.pairing as PairingStatus.Paired).state
+                assertNull(before.pairingUncertainSinceEpochMs)
+
+                // Re-pair: the request reaches the install, the person cancels, then the install lands it.
+                // The synthetic install, like the real one, stops the old token in that landing.
+                server.activeCode = "dlp_invented_repair_code_0002"
+                val pairArrived = CountDownLatch(1)
+                val pairRelease = CountDownLatch(1)
+                server.pairArrivedLatch = pairArrived
+                server.pairBlockLatch = pairRelease
+                clockMs.addAndGet(60_000L)
+                val repair = async(Dispatchers.IO) {
+                    coordinator.pair(server.origin, "dlp_invented_repair_code_0002")
+                }
+                assertTrue("Re-pair request should reach server", pairArrived.await(3, TimeUnit.SECONDS))
+                coordinator.cancelPairing()
+                pairRelease.countDown()
+                assertEquals(PairFinishResult.Cancelled, repair.await())
+                server.pairArrivedLatch = null
+                server.pairBlockLatch = null
+                delay(200)
+
+                // The late token is fenced and the one-time code is never sent again.
+                assertEquals(2, server.pairRequestCount.get())
+                assertNull(server.activeCode)
+
+                // The local credential is preserved, but the phone does not claim it still works.
+                val stored = AppPrivateStore(dir, SecretKeyTokenCipher(aesKey)).load() as LoadedPairing.Paired
+                assertEquals(firstPair.token, stored.token)
+                assertEquals(before.pairedAtEpochMs, stored.state.pairedAtEpochMs)
+                assertNotNull(stored.state.pairingUncertainSinceEpochMs)
+                val snap = coordinator.snapshot.value
+                assertFalse(snap.pairingInFlight)
+                assertTrue(snap.pairingCodeSpent > 0)
+                val warning = snap.pairingError.orEmpty()
+                assertTrue(warning, warning.contains("may have reached Diligent"))
+                assertTrue(warning, warning.contains("Pair again"))
+                assertFalse(warning.contains("dlp_"))
+                val summary = CapturePresenter.summarizeStatus(snap)
+                assertEquals("Pairing result unknown", summary.headline)
+                assertEquals(StatusTone.ATTENTION, summary.tone)
+                val signIn = CapturePresenter.buildChecklist(snap).first { it.id == "sign_in" }
+                assertEquals(com.diligentcommunications.phone.ui.ChecklistAction.REPAIR, signIn.action)
+                assertEquals("Pair again", signIn.actionLabel)
+
+                // The warning survives an app restart.
+                val restarted = newFixture(dir, aesKey, clockMs, alerts = alerts)
+                assertEquals("Pairing result unknown", CapturePresenter.summarizeStatus(restarted.snapshot.value).headline)
+
+                // The next check-in finds the old token stopped and raises the refusal.
+                assertEquals(CheckInRunOutcome.REFUSED, restarted.checkIn(CheckInTrigger.MANUAL))
+                assertEquals(RefusalKind.TOKEN_REFUSED, alerts.refusals.single().first)
+                assertEquals("Sign-in refused", CapturePresenter.summarizeStatus(restarted.snapshot.value).headline)
+
+                // Recovery: Pair again with a new code replaces the credential and clears the warning.
+                server.activeCode = "dlp_invented_repair_code_0003"
+                server.serverNowEpochMs = clockMs.addAndGet(60_000L)
+                val recovered = restarted.pair(server.origin, "dlp_invented_repair_code_0003")
+                assertTrue(recovered is PairFinishResult.Paired)
+                val after = (restarted.snapshot.value.pairing as PairingStatus.Paired).state
+                assertNull(after.pairingUncertainSinceEpochMs)
+                assertNull(after.refusalKind)
+                assertEquals("noted", after.lastAttemptResult)
+                assertEquals("Phone seen", CapturePresenter.summarizeStatus(restarted.snapshot.value).headline)
+                assertEquals(3, server.pairRequestCount.get())
+            } finally {
+                dir.deleteRecursively()
+            }
+        }
+    }
+
+    @Test
+    fun lostRePairResultWhereOldTokenStillWorksIsClearedByANotedCheckIn() = runBlocking {
+        val dir = Files.createTempDirectory("diligent-phone-repair-lost").toFile()
+        val aesKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val clockMs = AtomicLong(1_764_777_600_000L)
+
+        SyntheticDiligentServer().use { server ->
+            try {
+                val coordinator = newFixture(dir, aesKey, clockMs)
+                assertTrue(coordinator.pair(server.origin, server.activeCode!!) is PairFinishResult.Paired)
+
+                // The connection ends with no answer: the phone cannot know whether the code landed.
+                server.activeCode = "dlp_invented_repair_code_0004"
+                server.pairMode = "drop"
+                val lost = coordinator.pair(server.origin, "dlp_invented_repair_code_0004")
+                assertTrue(lost is PairFinishResult.NetworkError)
+                assertEquals(2, server.pairRequestCount.get())
+                val snap = coordinator.snapshot.value
+                assertTrue(snap.pairingError.orEmpty().contains("may have reached Diligent"))
+                assertEquals("Pairing result unknown", CapturePresenter.summarizeStatus(snap).headline)
+
+                // A definite refusal of a later attempt does not erase the earlier unknown outcome.
+                server.pairMode = "normal"
+                assertTrue(coordinator.pair(server.origin, "dlp_wrong_invented_code") is PairFinishResult.Refused)
+                assertNotNull((coordinator.snapshot.value.pairing as PairingStatus.Paired).state.pairingUncertainSinceEpochMs)
+
+                // Here nothing landed, so the old token still works: a noted check-in proves it.
+                server.serverNowEpochMs = clockMs.addAndGet(60_000L)
+                assertEquals(CheckInRunOutcome.NOTED, coordinator.checkIn(CheckInTrigger.MANUAL))
+                val state = (coordinator.snapshot.value.pairing as PairingStatus.Paired).state
+                assertNull(state.pairingUncertainSinceEpochMs)
+                assertEquals("Phone seen", CapturePresenter.summarizeStatus(coordinator.snapshot.value).headline)
+                assertEquals(3, server.pairRequestCount.get())
+            } finally {
+                dir.deleteRecursively()
+            }
+        }
+    }
+
+    @Test
+    fun checkInStillInFlightWhenARePairLandsIsFenced() = runBlocking {
+        val dir = Files.createTempDirectory("diligent-phone-repair-fence").toFile()
+        val aesKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val clockMs = AtomicLong(1_764_777_600_000L)
+        val alerts = RecordingAlertSink()
+
+        SyntheticDiligentServer().use { server ->
+            try {
+                val coordinator = newFixture(dir, aesKey, clockMs, alerts = alerts)
+                assertTrue(coordinator.pair(server.origin, server.activeCode!!) is PairFinishResult.Paired)
+
+                // An old-token check-in is held at the install while a re-pair of the same device lands.
+                val reportArrived = CountDownLatch(1)
+                val reportRelease = CountDownLatch(1)
+                server.reportArrivedLatch = reportArrived
+                server.reportBlockLatch = reportRelease
+                val staleCheckIn = async(Dispatchers.IO) { coordinator.checkIn(CheckInTrigger.SCHEDULED) }
+                assertTrue(reportArrived.await(3, TimeUnit.SECONDS))
+                server.reportArrivedLatch = null
+                server.reportBlockLatch = null
+
+                server.activeCode = "dlp_invented_repair_code_0005"
+                server.serverNowEpochMs = clockMs.addAndGet(60_000L)
+                assertTrue(coordinator.pair(server.origin, "dlp_invented_repair_code_0005") is PairFinishResult.Paired)
+
+                // The held check-in now answers not_signed_in for the stopped token: it must be discarded.
+                reportRelease.countDown()
+                assertEquals(CheckInRunOutcome.CANCELLED, staleCheckIn.await())
+                val state = (coordinator.snapshot.value.pairing as PairingStatus.Paired).state
+                assertNull(state.refusalKind)
+                assertEquals(0, alerts.refusals.size)
+                assertEquals("Phone seen", CapturePresenter.summarizeStatus(coordinator.snapshot.value).headline)
             } finally {
                 dir.deleteRecursively()
             }

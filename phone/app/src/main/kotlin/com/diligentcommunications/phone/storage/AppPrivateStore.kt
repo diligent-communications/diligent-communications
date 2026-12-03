@@ -46,7 +46,19 @@ data class PersistedCaptureState(
     val clockSkewMs: Long? = null,
     val refusalKind: RefusalKind? = null,
     val refusalNotifiedForKind: RefusalKind? = null,
+    /**
+     * Set before a re-pair request is sent and cleared only by a definite answer: a replacement
+     * sealed here, a refusal, or a later noted check-in with this token. While set, the phone
+     * keeps this token but cannot promise it still works, because a landed re-pair stops it.
+     */
+    val pairingUncertainSinceEpochMs: Long? = null,
 ) {
+    /** Same pairing record: a late answer for one pairing must never update another. */
+    fun isSamePairingAs(other: PersistedCaptureState): Boolean =
+        installOrigin == other.installOrigin &&
+            deviceId == other.deviceId &&
+            pairedAtEpochMs == other.pairedAtEpochMs
+
     fun encodeJson(): String {
         val obj = JsonCodec.obj(
             "schema_version" to JsonValue.Num(SCHEMA_VERSION.toString()),
@@ -64,6 +76,7 @@ data class PersistedCaptureState(
             "clock_skew_ms" to clockSkewMs?.let { JsonValue.Num(it.toString()) },
             "refusal_kind" to refusalKind?.let { JsonValue.Str(it.wireName) },
             "refusal_notified_for_kind" to refusalNotifiedForKind?.let { JsonValue.Str(it.wireName) },
+            "pairing_uncertain_since_epoch_ms" to pairingUncertainSinceEpochMs?.let { JsonValue.Num(it.toString()) },
         )
         return JsonCodec.encode(obj)
     }
@@ -97,6 +110,7 @@ data class PersistedCaptureState(
                 clockSkewMs = obj.longOrNull("clock_skew_ms"),
                 refusalKind = RefusalKind.fromWireName(obj.stringOrNull("refusal_kind")),
                 refusalNotifiedForKind = RefusalKind.fromWireName(obj.stringOrNull("refusal_notified_for_kind")),
+                pairingUncertainSinceEpochMs = obj.longOrNull("pairing_uncertain_since_epoch_ms"),
             )
         }
     }
@@ -179,6 +193,25 @@ class AppPrivateStore(
         ensureDirectory()
         writeAtomically(stateFile, state.encodeJson().toByteArray(Charsets.UTF_8))
     }
+
+    /**
+     * Reads the saved state, applies [change] and writes the result, all under one lock, so a
+     * check-in finishing and a pairing starting cannot overwrite each other's fields. [change]
+     * returns null to write nothing (for example when the record is no longer the same pairing).
+     * Returns the state written, or null when nothing was written.
+     */
+    fun modifyState(change: (PersistedCaptureState) -> PersistedCaptureState?): PersistedCaptureState? =
+        synchronized(lock) {
+            if (!stateFile.exists()) return null
+            val current = try {
+                PersistedCaptureState.decodeJson(stateFile.readText(Charsets.UTF_8))
+            } catch (_: IOException) {
+                null
+            } ?: return null
+            val next = change(current) ?: return null
+            writeAtomically(stateFile, next.encodeJson().toByteArray(Charsets.UTF_8))
+            next
+        }
 
     fun clear() = synchronized(lock) {
         scrubAndDelete(tokenFile)

@@ -161,6 +161,33 @@ class ManifestAndThemePolicyTest {
         assertTrue(checklist.first { it.id == "p1_scope" }.summary.contains("RCS is not promised"))
     }
 
+    @Test
+    fun oneTimePairingCodeIsNeverKeptInSavedStateAndUsesPasswordEntry() {
+        val screens = locateFile(
+            "src/main/kotlin/com/diligentcommunications/phone/ui/CaptureScreens.kt",
+        ).readText(Charsets.UTF_8)
+        val pairScreen = screens.substringAfter("private fun PairScreen(").substringBefore("\n@Composable")
+        assertTrue("PairScreen not found", pairScreen.length > 200)
+
+        // The code lives only in the composition: never the saved-instance bundle.
+        assertTrue(pairScreen.contains("var codeText by remember { mutableStateOf(\"\") }"))
+        assertFalse(pairScreen.contains("codeText by rememberSaveable"))
+        assertFalse(Regex("""rememberSaveable[^\n]*codeText""").containsMatchIn(pairScreen))
+
+        // Password entry keeps the keyboard from suggesting, correcting or learning the code.
+        val codeField = pairScreen.substringAfter("value = codeText").substringBefore("modifier = Modifier.fillMaxWidth()")
+        assertTrue(codeField.contains("keyboardType = KeyboardType.Password"))
+        assertTrue(codeField.contains("autoCorrectEnabled = false"))
+        assertFalse(codeField.contains("KeyboardType.Ascii"))
+
+        // The address field keeps its ordinary address keyboard.
+        val originField = pairScreen.substringAfter("value = originText").substringBefore("modifier = Modifier.fillMaxWidth()")
+        assertTrue(originField.contains("keyboardType = KeyboardType.Uri"))
+
+        // The field is cleared once the code may have been used.
+        assertTrue(pairScreen.contains("LaunchedEffect(snapshot.pairingCodeSpent)"))
+    }
+
     private fun locateFile(relativeFromAppDir: String): File {
         return findOptionalFile(relativeFromAppDir)
             ?: error("Could not locate $relativeFromAppDir from ${File(".").absolutePath}")

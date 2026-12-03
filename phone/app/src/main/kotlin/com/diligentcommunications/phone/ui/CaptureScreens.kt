@@ -226,13 +226,15 @@ private fun PairScreen(
     onCancel: () -> Unit,
 ) {
     var originText by rememberSaveable(initialOrigin) { mutableStateOf(initialOrigin) }
-    var codeText by rememberSaveable { mutableStateOf("") }
-    var showCode by rememberSaveable { mutableStateOf(false) }
+    // The one-time code lives only in this composition: plain remember, never the saved-instance
+    // bundle, so it is not written into saved state or restored after the activity is recreated.
+    var codeText by remember { mutableStateOf("") }
+    var showCode by remember { mutableStateOf(false) }
 
-    // Clear the one-time code field once pairing finishes cleanly so it is not left on screen.
-    val pairedId = (snapshot.pairing as? PairingStatus.Paired)?.state?.pairedAtEpochMs
-    androidx.compose.runtime.LaunchedEffect(pairedId) {
-        if (pairedId != null) {
+    // Clear the code once it may have been used at the install (paired, or an unknown outcome),
+    // so the same code is never offered for sending again.
+    androidx.compose.runtime.LaunchedEffect(snapshot.pairingCodeSpent) {
+        if (snapshot.pairingCodeSpent > 0L) {
             codeText = ""
             showCode = false
         }
@@ -285,8 +287,10 @@ private fun PairScreen(
                 Text(if (showCode) "Hide" else "Show")
             }
         },
+        // Password entry tells the keyboard not to suggest, correct or learn what is typed.
         keyboardOptions = KeyboardOptions(
-            keyboardType = KeyboardType.Ascii,
+            keyboardType = KeyboardType.Password,
+            autoCorrectEnabled = false,
             imeAction = ImeAction.Done,
         ),
         keyboardActions = KeyboardActions(

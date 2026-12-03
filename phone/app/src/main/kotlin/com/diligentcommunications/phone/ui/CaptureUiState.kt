@@ -47,6 +47,11 @@ data class SetupChecklistItem(
  * stale thresholds, clock-skew notices, and setup checklist states are unit-testable on JVM.
  */
 object CapturePresenter {
+    private const val UNKNOWN_PAIRING_DETAIL =
+        "A pairing was interrupted after its code may have reached Diligent. If it was used, this phone's " +
+            "sign-in has stopped. In Diligent Settings > Capture, choose Pair again for this phone and enter " +
+            "the new code. A check-in that Diligent notes clears this."
+
     fun summarizeStatus(snapshot: CaptureSnapshot): BannerSummary {
         return when (val pairing = snapshot.pairing) {
             PairingStatus.Unpaired -> BannerSummary(
@@ -96,6 +101,15 @@ object CapturePresenter {
                 tone = StatusTone.DANGER,
             )
             null -> Unit
+        }
+
+        if (state.pairingUncertainSinceEpochMs != null && !snapshot.pairingInFlight) {
+            return BannerSummary(
+                headline = "Pairing result unknown",
+                detail = UNKNOWN_PAIRING_DETAIL,
+                badge = "Check sign-in",
+                tone = StatusTone.ATTENTION,
+            )
         }
 
         val lastAttempt = state.lastAttemptResult
@@ -187,6 +201,15 @@ object CapturePresenter {
                         summary = state.lastAttemptDetail ?: "The device token was refused.",
                         statusLabel = "Refused",
                         tone = StatusTone.DANGER,
+                        actionLabel = "Pair again",
+                        action = ChecklistAction.REPAIR,
+                    )
+                    state.pairingUncertainSinceEpochMs != null -> SetupChecklistItem(
+                        id = "sign_in",
+                        title = "Sign-in accepted",
+                        summary = UNKNOWN_PAIRING_DETAIL,
+                        statusLabel = "Unknown",
+                        tone = StatusTone.ATTENTION,
                         actionLabel = "Pair again",
                         action = ChecklistAction.REPAIR,
                     )

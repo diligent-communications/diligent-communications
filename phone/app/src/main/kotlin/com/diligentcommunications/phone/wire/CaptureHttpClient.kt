@@ -24,6 +24,7 @@ interface CaptureTransport {
  * - Enforces Diligent's 65,536-byte request body cap before sending.
  * - Supports cooperative coroutine cancellation via OkHttp Call.cancel().
  * - Never embeds pairing codes or device tokens in error strings.
+ * - Never resends a pairing request by itself.
  */
 class OkHttpCaptureTransport(
     client: OkHttpClient = defaultClient(),
@@ -32,6 +33,12 @@ class OkHttpCaptureTransport(
     private val client: OkHttpClient = client.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
+        .build()
+
+    // A one-time pairing code is sent once. OkHttp otherwise resends a request on its own after
+    // some connection failures (such as a stale pooled connection), which could replay the code.
+    private val pairingClient: OkHttpClient = this.client.newBuilder()
+        .retryOnConnectionFailure(false)
         .build()
 
     override suspend fun finishPairing(origin: InstallOrigin, code: String): PairFinishResult {
@@ -45,7 +52,7 @@ class OkHttpCaptureTransport(
             .post(bodyBytes.toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
-        return when (val http = execute(request)) {
+        return when (val http = execute(request, pairingClient)) {
             HttpOutcome.Cancelled -> PairFinishResult.Cancelled
             HttpOutcome.RedirectRefused -> PairFinishResult.RedirectRefused
             is HttpOutcome.NetworkFailure -> PairFinishResult.NetworkError(http.message)
@@ -96,8 +103,8 @@ class OkHttpCaptureTransport(
         data object Cancelled : HttpOutcome
     }
 
-    private suspend fun execute(request: Request): HttpOutcome {
-        val call = client.newCall(request)
+    private suspend fun execute(request: Request, via: OkHttpClient = client): HttpOutcome {
+        val call = via.newCall(request)
         return try {
             suspendCancellableCoroutine { cont ->
                 cont.invokeOnCancellation {
