@@ -24,13 +24,17 @@ function isShown(value: unknown, max: number): value is string {
   return isText(value) && value.length <= max && !CONTROL.test(value);
 }
 
+export function isLineNumber(value: unknown): value is string {
+  return isShown(value, LINE_NUMBER_LIMIT);
+}
+
 export function isLine(value: unknown): value is Line {
   return (
     isRecord(value) &&
     hasFields(value, LINE_FIELDS) &&
     isId(value.id) &&
     isShown(value.label, LINE_LABEL_LIMIT) &&
-    (value.number === null || isShown(value.number, LINE_NUMBER_LIMIT))
+    (value.number === null || isLineNumber(value.number))
   );
 }
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
+import type { ActivityEntry } from '../../../contracts/activity.ts';
 import type { Answer } from '../../../contracts/operation.ts';
 import { SOURCE_LIMITS } from '../../../contracts/source-message.ts';
 import type { SourceMessage } from '../../../contracts/source-message.ts';
@@ -12,6 +13,7 @@ import { PRETEND_ACCOUNTS, pretendSetup } from '../../connections/test/helpers/p
 import { SESSION_COOKIE } from '../../host/src/addresses.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import { agentConnection, newerCall, post } from '../../host/test/helpers/ways.ts';
+import type { Measurement } from './helpers/texts-entry.ts';
 
 const marker = { with: 'Fixture party QPPX', sender: 'Fixture sender QSSX', words: 'Fixture words QWWX. "Pay attention"\n𐐷' };
 const epoch = (ms: number) => new Date(ms).toISOString();
@@ -65,12 +67,15 @@ async function fixture(t: TestContext, level = 'full') {
     return noticed.results[0]!.id;
   }
   let nextId = 0;
-  async function wire(run: string, options: { form?: 'older' | 'newer'; twice?: boolean; headers?: Record<string, string>; id?: string } = {}) {
+  type WireOptions = { form?: 'older' | 'newer'; headers?: Record<string, string>; id?: string };
+  type Tool = { name: string; arguments: Record<string, unknown> };
+  async function wireTools(calls: readonly Tool[], options: WireOptions = {}) {
     const id = options.id ?? crypto.randomUUID();
-    const first = ++nextId;
-    const call = (id: number) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'sort_next', arguments: { run } } });
-    const body = options.form === 'newer' ? newerCall(first, 'sort_next', { run }) : {
-      headers: {}, body: JSON.stringify(options.twice ? [call(first), call(++nextId)] : call(first)),
+    assert.ok(calls.length > 0 && (options.form !== 'newer' || calls.length === 1));
+    const requests = calls.map((params) => ({ jsonrpc: '2.0', id: ++nextId, method: 'tools/call', params }));
+    const [first] = requests;
+    const body = options.form === 'newer' ? newerCall(first!.id, first!.params.name, first!.params.arguments) : {
+      headers: {}, body: JSON.stringify(requests.length === 1 ? first : requests),
     };
     const started = performance.now();
     const response = await install.fetch('/mcp', { method: 'POST', body: body.body, headers: {
@@ -85,18 +90,22 @@ async function fixture(t: TestContext, level = 'full') {
       ? entire.split('\n').filter((line) => line.startsWith('data:')).map((line) => JSON.parse(line.slice(5)))
       : [JSON.parse(entire)];
     const results = decoded.flat().sort((a, b) => a.id - b.id);
-    assert.deepEqual(results.map(({ id }) => id), options.twice ? [first, first + 1] : [first]);
+    assert.deepEqual(results.map(({ id }) => id), requests.map(({ id }) => id));
     const answers = results.map(({ result }) => {
       assert.ok(result?.structuredContent, `Expected a tool answer, got ${entire.slice(0, 150)}`);
       assert.equal(result.content[0].type, 'text');
       assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
       return result.structuredContent;
     });
-    return { answers, size: bytes.byteLength, ms, count: await measurement(id) };
+    return { answers, size: bytes.byteLength, ms, entire, count: await measurement(id) };
+  }
+  function wire(run: string, { twice, ...options }: WireOptions & { twice?: boolean } = {}) {
+    const next = { name: 'sort_next', arguments: { run } };
+    return wireTools(twice ? [next, next] : [next], options);
   }
   async function measurement(id: string) {
     const res = await install.fetch(`/__test/count/${id}`);
-    return await res.json() as { queries: number; textReads: number; clashes: number; mail: number; releaseChecks: number; lastChecks: number };
+    return await res.json() as Measurement;
   }
   async function atLanding(id: string, work: () => Promise<unknown>) {
     try {
@@ -116,8 +125,127 @@ async function fixture(t: TestContext, level = 'full') {
   const offers = (run: string, message: string) => db('SELECT account, offered_at, outcome, unread FROM sorting_offers WHERE run = ? AND message = ?', run, message).all();
   const stored = (message: string) => db('SELECT outcome, reason, reachable FROM sources_messages WHERE id = ?', message).all();
   const setExpiry = (message: string, time = expiry) => db('UPDATE sources_words SET remove_after = ? WHERE message = ?', time, message).run();
-  return { install, person, sorter, agent, paired, db, line, input, add, mail, wire, measurement, atLanding, source, offers, stored, setExpiry };
+  return { install, person, sorter, agent, paired, db, line, input, add, mail, wire, wireTools, measurement, atLanding, source, offers, stored, setExpiry };
 }
+
+test('served capture reports and mixed MCP reads preserve sorting, prepared replies and activity privacy', async (t) => {
+  const f = await fixture(t);
+  const mail = await f.mail();
+  const [mailRow] = (await f.db('SELECT account, thread, provider_id FROM sources_messages WHERE id = ?', mail)
+    .all<{ account: string; thread: string; provider_id: string }>()).results;
+  assert.ok(mailRow);
+  const { account, thread, provider_id } = mailRow;
+  const text = await f.add();
+  const pending = await f.person.call('capture_pair_start', { name: 'Fixture pending line', kind: 'phone' });
+  const removed = await f.person.call('capture_pair_start', { name: 'Fixture removed line', kind: 'phone' });
+  assert.deepEqual([pending.result, removed.result], ['pair_this', 'pair_this']);
+  assert.equal((await f.person.call('capture_remove', { device: (removed.device as { id: string }).id })).result, 'removed');
+  const phone = bearer(f.paired.token);
+  const device = String(f.paired.device);
+  const who = `device:${device}`;
+  const report = { app_version: '7.4.3-fixture-telemetry', queue: 0, repaired: 0, sms_permission: true, call_log_permission: true, battery: 'unrestricted' };
+  const number = '+1 202-555-0114';
+  const reportId = crypto.randomUUID();
+  const accepted = (await post(f.install, 'capture_report', { ...report, number }, { ...phone, 'x-fixture-id': reportId })).answer;
+  assert.deepEqual([accepted.result, accepted.kept_days], ['noted', 365]);
+  assert.equal(accepted.doors && (accepted.doors as { texts: boolean }).texts, true);
+  const reportWork = await f.measurement(reportId);
+  assert.equal(reportWork.queries, 5); // Open, identity, target, binding, one guarded batch.
+  assert.equal((await post(f.install, 'capture_report', { ...report, device }, phone)).answer.result, 'invalid_input');
+  assert.equal((await f.person.call('capture_report', { ...report, device, number })).result, 'invalid_input');
+  assert.equal((await f.sorter.call('capture_report', { ...report, device })).result, 'not_allowed');
+  assert.equal((await post(f.install, 'capture_status', {}, phone)).answer.result, 'not_allowed');
+  assert.equal((await post(f.install, 'activity_list', { who }, phone)).answer.result, 'not_allowed');
+  assert.equal((await post(f.install, 'sort_status', {}, phone)).answer.result, 'not_allowed');
+  assert.equal((await post(f.install, 'capture_status', {})).answer.result, 'not_signed_in');
+  const unknown = madeUp('unrecognized-report-field');
+  const refusal = (await post(f.install, 'capture_report', { ...report, [unknown]: unknown }, phone)).answer;
+  assert.equal(refusal.result, 'invalid_input');
+  assert.ok(!JSON.stringify(refusal).includes(unknown));
+
+  const owner = await f.person.call('capture_report', { ...report, device, queue: 2, oldest_unsent_at: now() });
+  assert.equal(owner.result, 'noted');
+  await f.person.call('capture_set', { device, texts: false, calls: false, contacts_in: false });
+  assert.equal((await post(f.install, 'capture_report', report, phone)).answer.result, 'noted');
+  assert.equal((await f.person.call('capture_report', { ...report, device, queue: 2, oldest_unsent_at: now() })).result, 'noted');
+  assert.deepEqual((await f.db('SELECT number FROM sources_lines WHERE id = ?', f.line).all()).results, [{ number }]);
+
+  const reply = madeUp('synthetic-prepared-reply');
+  const action = await f.sorter.call('action_prepare', {
+    account, thread, message: provider_id, kind: 'reply', words: reply, request_id: crypto.randomUUID(),
+  });
+  assert.equal(action.result, 'prepared');
+  const run = runOf(await f.sorter.call('sort_start'));
+  for (const operation of ['sign_in', 'sign_out']) {
+    await f.db("INSERT INTO activity (at, who, operation, result) VALUES (?, 'you', ?, 'fixture')", now(), operation).run();
+  }
+  const scheduledAt = now();
+  await f.db("INSERT INTO activity (at, who, operation, result) VALUES (?, 'diligent', 'sort_status', 'fixture')", scheduledAt).run();
+  // Put the actor's last line well behind a synthetic history belonging to
+  // someone else. The exact filter must still find it before applying limit.
+  await f.db("INSERT INTO activity (at, who, operation, result) SELECT ?, 'device:another', 'text_add', 'fixture' FROM json_each(?)",
+    now(), JSON.stringify(Array.from({ length: 200 }, (_, index) => index))).run();
+
+  const health = { name: 'capture_status', arguments: {} };
+  const sort = { name: 'sort_status', arguments: {} };
+  const activity = { name: 'activity_list', arguments: { who, limit: 1 } };
+  const prepared = { name: 'action_list', arguments: { account } };
+  const next = { name: 'sort_next', arguments: { run } };
+  const tools = [health, sort, activity, prepared, next];
+  const batch = await f.wireTools(tools);
+  const [status, sorting, listed, actions, handover] = batch.answers;
+  assert.deepEqual(batch.answers.map((answer) => answer.result), ['status', 'status', 'listed', 'listed', 'messages']);
+  const lines = status!.lines as { line: string; state: string; last_check_in: { by: string } | null; last_try: { by: string } | null }[];
+  const current = lines.find(({ line }) => line === f.line)!;
+  assert.equal(current.state, 'off');
+  assert.deepEqual([current.last_check_in?.by, current.last_try?.by], [who, 'you']);
+  assert.equal(lines.find(({ line }) => line === pending.line)?.state, 'never_paired');
+  assert.equal(lines.find(({ line }) => line === removed.line)?.state, 'off');
+  assert.deepEqual(sorting!.lines, lines.map(({ line, last_check_in, last_try }) => ({ line, last_check_in, last_try })));
+  const accounts = sorting!.accounts as { account: string; last_mail_check: unknown; waiting: number }[];
+  assert.deepEqual(accounts.map((row) => row.account).sort(), [account, f.line].sort());
+  assert.ok(accounts.find((row) => row.account === account)?.last_mail_check);
+  assert.deepEqual((listed!.entries as ActivityEntry[]).map((one) => [one.who, one.operation, one.on]), [[who, 'text_add', `message:${text}`]]);
+  assert.deepEqual(actions!.actions, [action.action]);
+  assert.deepEqual(messages(handover!).map(({ id }) => id).sort(), [mail, text].sort());
+  assert.equal(batch.count.textReads, 1);
+  assert.equal(batch.count.mail, 1);
+  assert.ok(batch.count.queries < 50);
+  assert.ok(batch.count.activityRows > 0 && batch.count.activityRows < 20, 'the actor filter does not scan the unrelated history');
+  t.diagnostic(`older mixed five-tool request: ${batch.size} encoded bytes, ${batch.count.queries} D1 queries, ${batch.count.activityRows} activity rows read`);
+
+  for (const [index, tool] of tools.entries()) {
+    const one = await f.wireTools([tool], { form: 'newer' });
+    const same = batch.answers[index]!;
+    if (tool.name === 'sort_status') {
+      // The hand-over in the older batch may have made the run active again.
+      assert.equal(runOf(one.answers[0]!), runOf(same));
+      assert.deepEqual({ ...one.answers[0], run: null }, { ...same, run: null });
+    } else {
+      assert.deepEqual(one.answers[0], same);
+    }
+    assert.ok(one.count.queries < 50);
+    t.diagnostic(`newer ${tool.name}: ${one.size} encoded bytes, ${one.count.queries} D1 queries`);
+  }
+
+  const mine = (await f.person.call('activity_list', { who: 'you', limit: 200 })).entries as ActivityEntry[];
+  assert.deepEqual(mine.filter(({ operation }) => ['sign_in', 'sign_out', 'password_set'].includes(operation)).map(({ operation }) => operation),
+    ['sign_out', 'sign_in', 'password_set']);
+  const visible = (await f.sorter.call('activity_list', { who: 'you', limit: 200 })).entries as ActivityEntry[];
+  assert.deepEqual(visible, mine.filter(({ operation }) => !['sign_in', 'sign_out', 'password_set'].includes(operation)));
+  const byAgent = (await f.sorter.call('activity_list', { who: `agent:${(f.agent.agent as { id: string }).id}` })).entries as ActivityEntry[];
+  assert.ok(byAgent.some(({ operation }) => operation === 'action_prepare'));
+  assert.deepEqual((await f.sorter.call('activity_list', { who: 'diligent' })).entries,
+    [{ at: scheduledAt, who: 'diligent', operation: 'sort_status', result: 'fixture', on: null }]);
+  assert.deepEqual((await f.sorter.call('activity_list', { who: who.slice(0, -1) })).entries, []);
+  assert.equal((await f.sorter.call('activity_list', { who: `device:${device}:%` })).result, 'invalid_input');
+  assert.deepEqual((await f.db("SELECT operation FROM activity WHERE operation = 'capture_report'").all()).results, []);
+  for (const secret of [reply, number, unknown, String(f.paired.token), String(f.agent.token)]) {
+    assert.ok(!batch.entire.includes(secret));
+    assert.ok(!f.install.logs().includes(secret));
+  }
+  assert.ok(!f.install.logs().includes(report.app_version));
+});
 
 for (const level of ['full', 'reference']) {
   test(`the first offer hands an older mail and a whole text in order at ${level}`, async (t) => {

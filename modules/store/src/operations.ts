@@ -9,11 +9,17 @@ export const storeOperations: readonly Operation[] = [
   {
     name: 'activity_list',
     part: 'store',
-    meaning: 'Who did what, newest first. Only the person sees password and session activity.',
+    meaning: 'Who did what, newest first. May select one actor. Only the person sees password and session activity.',
     level: 'read',
     changes: false,
     request_id: false,
     input: {
+      who: {
+        kind: 'text',
+        meaning: 'An exact actor: you, diligent, agent:<id>, or device:<id>. All visible actors unless given.',
+        required: false,
+        max: 71,
+      },
       limit: {
         kind: 'count',
         meaning: `How many lines to return. ${ACTIVITY_LIMIT.default} unless given.`,

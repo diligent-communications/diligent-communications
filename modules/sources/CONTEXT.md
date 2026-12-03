@@ -1,8 +1,8 @@
 ---
 build_step: 1
 status: draft
-consumes: ["../store/CONTEXT.md", "../connections/CONTEXT.md", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#line", "../../contracts/CONTEXT.md#kept-words", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "The mail of one account in a list of conversations", "`mail_change`", "Capture lines, `line_list` and `line_set`", "Kept text words and per-device daily text counts", "`text_add` and guarded text hand-overs"]
+consumes: ["../store/CONTEXT.md", "../connections/CONTEXT.md", "../access/CONTEXT.md", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#line", "../../contracts/CONTEXT.md#kept-words", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
+produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "The mail of one account in a list of conversations", "`mail_change`", "Capture lines, `line_list` and `line_set`", "Kept text words and per-device daily text counts", "`text_add` and guarded text hand-overs", "`capture_report`, `capture_status` and line freshness"]
 ---
 # sources — What exists at each source
 
@@ -11,6 +11,7 @@ One job: say what exists at each source.
 ## What it owns
 
 The list of source messages, each account's mail check, capture lines, kept text words and daily capture counts.
+It also keeps each line's latest capture report and last complete check-in.
 
 ## What it never does
 
@@ -57,6 +58,34 @@ If the host reports `unavailable`, the add may already have landed. Retry with t
 ### Outputs
 
 - `text_add` and guarded text hand-overs
+
+## Capture health (S5)
+
+### Inputs
+
+- Working: `src/capture-health.ts`
+- Reference: [Access](../access/CONTEXT.md)
+- Reference: [Line freshness](../../contracts/CONTEXT.md#line)
+
+### Process
+
+| Operation | Input | Level | Named results |
+| --- | --- | --- | --- |
+| `capture_report` | `app_version`, `queue`, `repaired`; UTC `oldest_unsent_at` for a nonempty queue, optional UTC `newest_text_at` and `newest_call_at`. Optional phone facts are `sms_permission`, `call_log_permission`, `battery` and `standby`. The person gives `device`. A device omits it and a paired phone may give `number`. | You or a device | `noted` with server `now`, `kept_days` for texts and current `doors`; `unknown_device` |
+| `capture_status` | none | Read | `status` with `lines` |
+
+1. **Report.** A device can check in with every payload door closed. It reports only for its fixed line. A report by the person names an existing device that is still on and is attributed to `you`. Only a report from the bound phone can set the line's display number. Leaving it out preserves the old number. The number is kept only with the line and is never used as identity.
+2. **Landing.** The device, doors, line binding and caller standing must still hold when the report lands. An accepted report uses the database clock to update the last try. An empty queue also updates the last complete check-in. These times track receipt and do not prove coverage or sender order. `capture_report` takes no request ID, keeps no answer and has no activity line. A refusal makes no report or number change. Access last seen follows its own rules. Report data, message content and credentials stay out of logs.
+3. **Status.** Each line is present even without a report or after a device is removed. It carries line freshness, latest report metadata and reported newest text and call times, and the separate newest stored text and call times. Removed or switched-off devices are `off`. A device awaiting pairing is `never_paired`. A paired device with both Texts and Calls closed is `off`. For other devices, no report or at least three hours since receipt is `silent`, followed in order by `no_permission`, `held_back`, `behind` and `fresh`. Permission and battery checks apply only to phones. Permission checks apply to enabled doors. The three-hour cutoff is provisional. Both health reads cover the existing unpaged set of lines.
+
+### Outputs
+
+- `capture_report`, `capture_status` and line freshness
+
+### Check
+
+- `test/capture-health.test.ts` checks state, timing, refusals, standing and migration. [Sorting's running-install tests](../sorting/test/texts.test.ts) check the served tools and whole mixed MCP answers.
+- Real-phone intake still needs [issue #129](https://github.com/diligent-communications/diligent-communications/issues/129) and the separate deployed-capacity check.
 
 ## Slice 3: what sorting reads (complete)
 

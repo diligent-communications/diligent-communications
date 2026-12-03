@@ -9,7 +9,10 @@ import { gmailReader } from '../../../sources/src/reader.ts';
 const gmail = pretendGmail();
 const inner = program(gmailReader, pretendGoogle({ gmail }));
 const waiting = new Map<string, 'held' | 'released'>();
-const measurements = new Map<string, { queries: number; textReads: number; clashes: number; mail: number; releaseChecks: number; lastChecks: number }>();
+export type Measurement = {
+  queries: number; textReads: number; clashes: number; mail: number; releaseChecks: number; lastChecks: number; activityRows: number;
+};
+const measurements = new Map<string, Measurement>();
 
 export default {
   async fetch(request, env, ctx) {
@@ -39,7 +42,7 @@ export default {
     const hold = request.headers.get('x-fixture-hold');
     const failRead = request.headers.get('x-fixture-fail-text-read') === 'yes';
     const sent = gmail.requests.length;
-    const count = { queries: 0, textReads: 0, clashes: 0, mail: 0, releaseChecks: 0, lastChecks: 0 };
+    const count: Measurement = { queries: 0, textReads: 0, clashes: 0, mail: 0, releaseChecks: 0, lastChecks: 0, activityRows: 0 };
     measurements.set(id, count);
     const database = env.DB;
     type Bound = { sql: string; values: unknown[] };
@@ -58,7 +61,9 @@ export default {
             count.textReads += 1;
             if (failRead) throw new Error('Fixture text read failed.');
           }
-          return prepared(bound, at).all();
+          const result = await prepared(bound, at).all();
+          if (sql.includes('FROM activity WHERE')) count.activityRows += result.meta.rows_read;
+          return result;
         },
       };
     }

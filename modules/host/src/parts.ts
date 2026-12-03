@@ -15,6 +15,7 @@ import { linksTables, linksWork } from '../../links/src/links.ts';
 import { operationsTables } from '../../operations/src/door.ts';
 import { peopleTables, peopleWork } from '../../people/src/people.ts';
 import { sortingTables, sortingWork } from '../../sorting/src/sorting.ts';
+import { captureHealthWork } from '../../sources/src/capture-health.ts';
 import { captureLines } from '../../sources/src/lines.ts';
 import { sourcesWork } from '../../sources/src/operations.ts';
 import type { CallReader } from '../../sources/src/reader.ts';
@@ -60,6 +61,7 @@ export function partsWork(
     ...sorting,
     ...connections.work,
     ...sourcesWork(store, connections),
+    ...captureHealthWork(store, access.captureHealth),
     ...draftsWork(store, connections),
     ...sendWork(store, connections, seeSentMessageId),
     ...preparedWork(store, connections),

@@ -45,6 +45,48 @@ function callerOf(row: DeviceRow): Caller {
   return { kind: 'device', id: device.id, on: device.on, doors: device.doors };
 }
 
+type HealthRow = Pick<DeviceRow, 'id' | 'kind' | 'is_on' | 'texts' | 'calls' | 'contacts_in'>;
+const HEALTH_COLUMNS = 'id, kind, is_on, texts, calls, contacts_in';
+
+function healthDevice(row: HealthRow, paired: boolean) {
+  return {
+    id: row.id,
+    kind: row.kind,
+    paired,
+    on: row.is_on === 1,
+    doors: { texts: row.texts === 1, calls: row.calls === 1, contacts_in: row.contacts_in === 1, people_out: false as const },
+  };
+}
+
+export type CaptureHealthDevice = ReturnType<typeof healthDevice>;
+
+// Supply Sources with current device state without giving it credentials.
+// The report's landing must still match the device and the doors in its reply.
+export function captureHealthAccess(store: Store) {
+  return {
+    async list(): Promise<CaptureHealthDevice[]> {
+      const rows = await store.rows<HealthRow & { paired: number }>(
+        `SELECT ${HEALTH_COLUMNS}, fingerprint IS NOT NULL AS paired FROM access_devices`,
+      );
+      return rows.map((row) => healthDevice(row, row.paired === 1));
+    },
+    async target(id: string): Promise<{ device: CaptureHealthDevice; guard: Write } | undefined> {
+      const [row] = await store.rows<HealthRow & { fingerprint: string | null }>(
+        `SELECT ${HEALTH_COLUMNS}, fingerprint FROM access_devices WHERE id = ?`, id,
+      );
+      if (row === undefined) {
+        return undefined;
+      }
+      return {
+        device: healthDevice(row, row.fingerprint !== null),
+        guard: stillTrue('SELECT 1 FROM access_devices WHERE id = ? AND is_on = 1 AND fingerprint IS ? AND texts = ? AND calls = ? AND contacts_in = ?', [
+          row.id, row.fingerprint, row.texts, row.calls, row.contacts_in,
+        ]),
+      };
+    },
+  };
+}
+
 // The capture device a token is the sign-in of, or nothing. `seen` notes the
 // device was seen, and is written only while this token is still the
 // device's own. `standing` is how the door ties a landing to the device as it
