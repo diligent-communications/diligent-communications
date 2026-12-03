@@ -116,6 +116,8 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'sources.mail_list',
     'sources.source_open',
     'sources.text_add',
+    'sources.text_thread',
+    'sources.text_threads',
     'sources.thread_get',
     'store.activity_list',
     'store.settings_get',
@@ -188,6 +190,10 @@ test('the levels, request IDs and named results are the ones the operations tabl
     capture_status: ['read', false, 'status'],
     line_set: ['you', true, 'changed unknown_line'],
     text_add: ['you', true, 'added already_have dated_ahead door_off id_in_use limit_reached too_old unknown_line'],
+    // Reading kept texts back: reads at Prepare, as sort_next is, since they
+    // carry a text's words. No request ID, no kept answer, no line.
+    text_threads: ['prepare', false, 'listed'],
+    text_thread: ['prepare', false, 'thread unknown_thread'],
     // A read that may mark a message gone: no request ID and no kept answer.
     source_open: ['read', false, 'gone not_reachable open_this reference_level unknown_message'],
     // The Mail tab's reads: no request ID, no kept answer, no line. The two

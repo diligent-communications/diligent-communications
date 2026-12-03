@@ -200,7 +200,7 @@ Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **
 | sources | `capture_status` | For each line: when its device last checked in and when it last had nothing left to send, the newest text and call the device says it has and the newest the install has, and one state | Read | `status` |
 | sources | `line_list` | The lines, with ID, label and reported number | Read | `listed` |
 | sources | `line_set` | Change a line's label | You | `changed`, `unknown_line` |
-| sources | `text_threads`, `text_thread` | The conversations of kept texts, newest first, and one conversation with its words | Prepare | `listed`, `thread`, `unknown_thread` |
+| sources | `text_threads`, `text_thread` | A page of the conversations of kept texts, newest first, each with the start of its newest text, optionally on one line or with a search of the kept words; and a page of one conversation, by its thread or a text in it, with its words. Texts past their year are left out, and a device reads neither | Prepare | `listed`, `thread`, `unknown_thread` |
 | sources | `call_list`, `call_get` | The calls, newest first, and one call with its words | Prepare | `listed`, `call`, `gone`, `unknown_call` |
 | sorting | `sort_status` | Per account: waiting, held, last complete sort, last attempt. And the open run. The last mail check, the last try and a look back under way join it with `mail_check`, and a separate `lines` list carries each capture line's last complete check-in and last try | Read | `status` |
 | sorting | `sort_start` | Open a sort run, or pick up the caller's own open run | Prepare | `started`, `resumed`, `run_open_elsewhere`, `nothing_waiting` |

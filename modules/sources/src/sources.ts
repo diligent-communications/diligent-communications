@@ -101,6 +101,9 @@ export const sourcesTables: Tables = {
     linesStep,
     ...textSteps,
     ...captureHealthSteps,
+    // Reading texts back (S6): a conversation's texts newest first, and each
+    // line's conversations, without sorting every text of the line.
+    "CREATE INDEX sources_text_threads ON sources_messages (account, thread, happened_at, id) WHERE kind = 'text'",
   ],
 };
 
@@ -152,7 +155,10 @@ export async function messageById(store: Store, id: string): Promise<SourceMessa
 export const ACCOUNTS_AT_MOST = 50;
 
 const DATABASE_NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
-const LIVE_TEXT = `m.kind = 'text' AND m.reachable <> 'gone' AND w.remove_after > ${DATABASE_NOW}`;
+// A text whose words may still be returned, for a message `m` joined to its
+// words `w`. Every read that returns a text's words selects with it, and its
+// landing ends with `stillReturnableTexts` for the same texts.
+export const LIVE_TEXT = `m.kind = 'text' AND m.reachable <> 'gone' AND w.remove_after > ${DATABASE_NOW}`;
 const HAS_TEXT = `EXISTS (SELECT 1 FROM sources_words AS w WHERE w.message = m.id AND ${LIVE_TEXT})`;
 
 // The messages waiting to be sorted, oldest first, at most `limit` of them,
