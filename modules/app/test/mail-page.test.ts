@@ -4,6 +4,8 @@
 // IndexedDB. What the locked frame itself does in a browser is checked by
 // `frame-check.ts`, which a person runs; the contract says so.
 import assert from 'node:assert/strict';
+import { resolveObjectURL } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -1812,5 +1814,78 @@ test('Reply and Forward leave the unsaved dock in place, and a reply copy keeps 
       assert.equal(q(page, '[data-mail-write-inline] textarea').value, 'A newer reply.');
       assert.equal(q(page, '[data-mail-write-dock] textarea'), dock);
     });
+  }
+});
+
+// Downloading the files of a message, on an install whose test entry adds a
+// message in the work account with the files a download must cope with
+// (host's test/helpers/file-entry.ts). The page's own install is set aside for
+// the test and put back after it.
+test("a message's files download whole from the mailbox they were read in, under a safe name, and a broken one saves nothing", async () => {
+  const kept = { install, person, account };
+  const files = await startInstall({ pretendGoogle: true, testEntry: 'modules/host/test/helpers/file-entry.ts' });
+  try {
+    install = files;
+    person = screen(files);
+    await person.call('password_set', { code: files.setupCode, password: madeUp('password') });
+    await connect(files, person, { label: 'Work', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.work);
+    account = ((await person.call('account_list')).accounts as { id: string }[])[0]!.id;
+    const spec = (await (await files.fetch('/__test/files')).json()) as { thread: string; message: string; files: Record<string, { part: string; name: string; sha256: string }> };
+    for (const wide of [true, false]) {
+      await withMail(mailHash({ place: 'primary' }, spec.thread), { wide, split: wide }, async ({ page }) => {
+        // What the page saves, as a browser would be handed it: the link it
+        // pressed, and the bytes behind the link's address.
+        const saved: { name: string | null; href: string | null }[] = [];
+        const proto = Object.getPrototypeOf(page.document.querySelector('body')!) as { click?: () => void };
+        proto.click = function (this: PageNode) {
+          saved.push({ name: this.getAttribute('download'), href: this.getAttribute('href') });
+        };
+        try {
+          await page.until(() => page.document.querySelectorAll('[data-mail-file]').length > 0, 'the files of the message');
+          const items = page.document.querySelectorAll('[data-mail-file-item]');
+          assert.equal(items.length, 8);
+          assert.equal(items[0]!.querySelector('[data-mail-file-name]')!.textContent, 'Attachment: site-plan.pdf');
+          // Over 25 MB has no Download, and says where it can be opened.
+          const over = items.find((item) => item.textContent.includes('too-big.zip'))!;
+          assert.equal(over.querySelector('[data-mail-file]'), null);
+          assert.match(over.textContent, /Over 25 MB: open it in Gmail\./);
+
+          const press = async (kind: string): Promise<string> => {
+            const button = q(page, `[data-mail-file="${spec.files[kind]!.part}"]`);
+            assert.equal(button.getAttribute('aria-label'), `Download ${kind === 'unsafe' ? '_.._CON__rota______.txt' : spec.files[kind]!.name}`);
+            await button.fire('click');
+            const status = button.parent!.querySelector('[data-mail-file-status]')!;
+            await page.until(() => status.textContent !== '', `the status of ${kind}`);
+            return status.textContent;
+          };
+          for (const kind of ['ordinary', 'empty', 'unsafe']) {
+            const before = saved.length;
+            assert.match(await press(kind), /^Downloaded, /, kind);
+            assert.equal(saved.length, before + 1, kind);
+            const { name, href } = saved.at(-1)!;
+            const blob = resolveObjectURL(href!)!;
+            assert.equal(blob.type, 'application/octet-stream');
+            const digest = createHash('sha256').update(new Uint8Array(await blob.arrayBuffer())).digest('hex');
+            assert.equal(digest, spec.files[kind]!.sha256, kind);
+            assert.equal(name, kind === 'unsafe' ? '_.._CON__rota______.txt' : spec.files[kind]!.name);
+          }
+          // A file whose answer failed after its last letter, or cut short,
+          // is never handed to the browser.
+          for (const kind of ['more_after', 'cut_short']) {
+            const before = saved.length;
+            assert.equal(await press(kind), 'The file did not arrive whole, so nothing was saved. Try again.', kind);
+            assert.equal(saved.length, before, kind);
+          }
+          // Each file was asked of the mailbox the conversation was read in.
+          const asked = page.requests.filter((one) => one.operation === 'attachment_get').map((one) => one.input as Record<string, string>);
+          assert.ok(asked.every((input) => input.account === account && input.message === spec.message));
+        } finally {
+          delete proto.click;
+        }
+      });
+    }
+  } finally {
+    ({ install, person, account } = kept);
+    await files.close();
   }
 });

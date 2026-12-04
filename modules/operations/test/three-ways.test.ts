@@ -124,6 +124,7 @@ test('every operation is offered as a tool on the agent connection, in either fo
     'agent_create',
     'agent_list',
     'agent_set',
+    'attachment_get',
     'brief_list',
     'call_add',
     'call_get',

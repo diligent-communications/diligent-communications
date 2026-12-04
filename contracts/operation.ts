@@ -95,7 +95,75 @@ type OperationFields = {
   // that caller's daily refusal bound, as it holds the results any operation
   // can return that refuse a call.
   refusals?: readonly string[];
+  // True when its `file` result is a file, answered as a file frame (below)
+  // and not as JSON. Said only of a read at the person's level, so no agent
+  // and no device reaches it.
+  file?: true;
 };
+
+// The result of an operation marked `file` that hands over a file.
+export const FILE_RESULT = 'file';
+
+// A file's data beside its answer: `length` base64url letters, unpadded, as a
+// stream that closes only when every letter has come and its source has read
+// as complete, and errors otherwise. It is held under a symbol, so turning the
+// answer into JSON, as every way but a file frame does, leaves it out.
+export const FILE_LETTERS: unique symbol = Symbol('file letters');
+export type FileLetters = { length: number; letters: ReadableStream<Uint8Array> };
+export type FileAnswer = Answer & { [FILE_LETTERS]: FileLetters };
+
+export function withFile(answer: Answer, file: FileLetters): FileAnswer {
+  return Object.assign({ ...answer }, { [FILE_LETTERS]: file });
+}
+
+export function fileOf(answer: Answer): FileLetters | undefined {
+  return (answer as Partial<FileAnswer>)[FILE_LETTERS];
+}
+
+// How many base64url letters, unpadded, `size` bytes are.
+export function lettersFor(size: number): number {
+  return Math.ceil((size * 4) / 3);
+}
+
+// A file frame: the file's letters, then one line break, then the answer as
+// JSON, which is the frame's end. The answer names the file's `size`, so the
+// letters before it must be exactly lettersFor(size). The frame is sent with
+// its whole length declared, and the answer is sent only once the letters
+// have all come and their source has read as complete: a frame cut short, or
+// one whose end is not that answer, is no file. Letters hold no line break,
+// so the first one ends them.
+export const FILE_FRAME_TYPE = 'text/plain; charset=us-ascii';
+const LETTERS = /^[A-Za-z0-9_-]*$/;
+
+export function fileFrameEnd(answer: Answer): Uint8Array {
+  return new TextEncoder().encode(`\n${JSON.stringify(answer)}`);
+}
+
+// The answer and letters of a whole file frame, or null when it is not one.
+export function readFileFrame(frame: Uint8Array): { answer: Answer; letters: string } | null {
+  const end = frame.indexOf(0x0a);
+  if (end < 0) return null;
+  const strict = (bytes: Uint8Array) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+  let answer: unknown;
+  let text: string;
+  try {
+    text = strict(frame.subarray(0, end));
+    answer = JSON.parse(strict(frame.subarray(end + 1)));
+  } catch {
+    return null;
+  }
+  if (!isAnswer(answer) || answer.result !== FILE_RESULT || !LETTERS.test(text)) return null;
+  const size = answer.size;
+  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0 || text.length !== lettersFor(size)) return null;
+  return { answer, letters: text };
+}
+
+// The bytes base64url letters, unpadded, stand for.
+export function bytesOfLetters(letters: string): Uint8Array {
+  const plain = letters.replaceAll('-', '+').replaceAll('_', '/');
+  const binary = atob(plain + '='.repeat((4 - (plain.length % 4)) % 4));
+  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+}
 
 export const REQUEST_ID_FIELD = 'request_id';
 const REQUEST_ID = /^[A-Za-z0-9._:-]{8,100}$/;
@@ -164,6 +232,10 @@ export function isOperation(value: unknown): value is Operation {
   // only among its own named results.
   const unkept = value.not_kept;
   if (!(unkept === undefined || (value.request_id && Array.isArray(unkept) && unkept.length > 0 && unkept.every((name) => results.some(([result]) => result === name))))) {
+    return false;
+  }
+  // A file is handed over by a read at the person's level, as its `file` result.
+  if (value.file !== undefined && (value.file !== true || value.changes || value.level !== 'you' || !Object.hasOwn(value.results, FILE_RESULT))) {
     return false;
   }
   const refusals = value.refusals;
