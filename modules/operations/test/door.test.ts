@@ -100,7 +100,12 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'effects.send_withdraw',
     'links.link_accept_person',
     'links.link_remove_person',
+    'people.person_add',
+    'people.person_find',
     'people.person_get',
+    'people.person_reach_add',
+    'people.person_reach_list',
+    'people.person_reach_remove',
     'sorting.held_list',
     'sorting.held_release',
     'sorting.sort_finish',
@@ -177,6 +182,14 @@ test('the levels, request IDs and named results are the ones the operations tabl
     link_accept_person: ['you', true, 'accepted already_so unknown_link'],
     link_remove_person: ['you', true, 'already_so removed unknown_link'],
     person_get: ['read', false, 'person unknown_person'],
+    // Ways to reach a person. Finding people by a number is a read. Listing a
+    // person's numbers and changing them is the person's. Adding one takes no
+    // request ID, so the number is in no kept answer.
+    person_find: ['read', false, 'found'],
+    person_add: ['you', true, 'added'],
+    person_reach_list: ['you', false, 'listed unknown_person'],
+    person_reach_add: ['you', false, 'added already_have number_taken unknown_person'],
+    person_reach_remove: ['you', true, 'removed unknown_reach'],
     settings_get: ['read', false, 'settings'],
     settings_set: ['you', true, 'already_so changed'],
     sort_status: ['read', false, 'status'],
