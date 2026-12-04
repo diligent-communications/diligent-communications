@@ -10,6 +10,7 @@ import com.diligentcommunications.phone.storage.AppPrivateStore
 import com.diligentcommunications.phone.storage.PersistedCaptureState
 import com.diligentcommunications.phone.storage.RefusalKind
 import com.diligentcommunications.phone.storage.SecretKeyTokenCipher
+import com.diligentcommunications.phone.wire.CaptureDoors
 import com.diligentcommunications.phone.wire.JsonCodec
 import com.diligentcommunications.phone.wire.JsonValue
 import com.diligentcommunications.phone.wire.OkHttpCaptureTransport
@@ -42,6 +43,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.KeyGenerator
 
@@ -59,8 +61,14 @@ class TextCaptureSyntheticTest {
 
         @Volatile var readable = true
 
+        /** Every query of the store, content or count alike. */
+        val queries = AtomicInteger()
+
         @Synchronized fun put(row: SmsRow) { rows[row.id] = row }
-        @Synchronized private fun all(): List<SmsRow> = rows.values.toList()
+        @Synchronized private fun all(): List<SmsRow> {
+            queries.incrementAndGet()
+            return rows.values.toList()
+        }
 
         override fun canRead(): Boolean = readable
 
@@ -89,6 +97,9 @@ class TextCaptureSyntheticTest {
 
     private data class Request(val path: String, val auth: String?, val body: String)
 
+    /** One `text_add` as the install saw it: the credential it carried and the body. */
+    private data class Sent(val auth: String?, val body: String)
+
     /** The install side of `text_add` and `capture_report`, kept in memory. */
     private class SyntheticInstall : AutoCloseable {
         private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
@@ -97,7 +108,11 @@ class TextCaptureSyntheticTest {
         @Volatile private var running = true
 
         val origin: String get() = "http://127.0.0.1:${socket.localPort}"
-        val token = "dld_invented_texts_token_0001"
+        /** The credential the install accepts now; pairing again replaces it. */
+        @Volatile var token = "dld_invented_texts_token_0001"
+
+        /** What `capture_report` says about the Texts door. */
+        @Volatile var textsDoor = true
 
         /** Texts the install holds, by provider ID: their content without request ID. */
         val held = ConcurrentHashMap<String, String>()
@@ -105,9 +120,13 @@ class TextCaptureSyntheticTest {
         /** Kept answers by request ID: the body and the answer. */
         private val kept = ConcurrentHashMap<String, Pair<String, String>>()
         val textBodies = CopyOnWriteArrayList<String>()
+        val sent = CopyOnWriteArrayList<Sent>()
         val reports = CopyOnWriteArrayList<String>()
 
-        /** normal | http503 | land_then_drop | door_off | limit_reached | dated_ahead | not_signed_in | invalid_input */
+        /**
+         * normal | http503 | drop (no answer, nothing kept) | land_then_drop | door_off |
+         * limit_reached | dated_ahead | not_signed_in | invalid_input
+         */
         @Volatile var mode = "normal"
 
         /** When set, [mode] applies only to texts whose provider ID starts with it. */
@@ -157,7 +176,7 @@ class TextCaptureSyntheticTest {
                             conn,
                             200,
                             """{"result":"noted","description":"Noted.","now":"$now","kept_days":365,""" +
-                                """"doors":{"texts":true,"calls":false,"contacts_in":false,"people_out":false}}""",
+                                """"doors":{"texts":$textsDoor,"calls":false,"contacts_in":false,"people_out":false}}""",
                         )
                     }
                     else -> respond(conn, 404, "Not found.")
@@ -166,12 +185,15 @@ class TextCaptureSyntheticTest {
         }
 
         private fun textAdd(conn: Socket, req: Request) {
+            // The credential is checked as the request arrives: one held mid-request still lands.
+            val signedIn = req.auth == "Bearer $token"
             arrived?.countDown()
             release?.await(10, TimeUnit.SECONDS)
             if (delayMs > 0) Thread.sleep(delayMs)
             textBodies.add(req.body)
+            sent.add(Sent(req.auth, req.body))
             onText?.invoke(req.body)
-            if (req.auth != "Bearer $token") {
+            if (!signedIn) {
                 respond(conn, 200, answer("not_signed_in"))
                 return
             }
@@ -190,6 +212,7 @@ class TextCaptureSyntheticTest {
                     respond(conn, 503, "")
                     return
                 }
+                "drop" -> return // Unreachable install: nothing kept and no answer.
                 "door_off", "limit_reached", "dated_ahead", "not_signed_in", "invalid_input" -> {
                     respond(conn, 200, answer(active))
                     return
@@ -283,17 +306,53 @@ class TextCaptureSyntheticTest {
         dir.deleteRecursively()
     }
 
-    private fun pair(lineId: String, token: String = install.token) {
+    /**
+     * Saves a pairing. [textsDoor] stands for the Texts door the last noted check-in for this
+     * pairing reported; null is a pairing no check-in has been noted for yet.
+     */
+    private fun pair(
+        lineId: String,
+        token: String = install.token,
+        textsDoor: Boolean? = true,
+        to: SyntheticInstall = install,
+        pairedAt: Long = clock.get(),
+    ) {
         pairing.savePairing(
             PersistedCaptureState(
-                installOrigin = install.origin,
+                installOrigin = to.origin,
                 deviceId = "a1b2c3d4e5f60708",
                 lineId = lineId,
-                pairedAtEpochMs = clock.get(),
+                pairedAtEpochMs = pairedAt,
+                doors = textsDoor?.let { CaptureDoors(texts = it, calls = false, contactsIn = false) },
             ),
             token,
         )
     }
+
+    private fun savedTextsDoor(): Boolean? = pairing.loadState()?.doors?.texts
+
+    private fun coordinator(onNoted: (PersistedCaptureState) -> Unit = {}, texts: TextCaptureEngine? = null) =
+        CaptureCoordinator(
+            store = pairing,
+            transport = OkHttpCaptureTransport(),
+            healthReader = object : DeviceHealthReader {
+                override fun read() = DeviceHealthSnapshot(appVersion = "0.2.0-test", smsPermission = true)
+            },
+            alertSink = object : CaptureAlertSink {
+                override fun notifyRefusal(kind: RefusalKind, detail: String) = Unit
+                override fun clearRefusal() = Unit
+            },
+            scheduler = object : CheckInScheduleControl {
+                override fun ensureScheduled() = Unit
+                override fun cancelScheduled() = Unit
+            },
+            clock = { clock.get() },
+            ioDispatcher = Dispatchers.IO,
+            allowLoopbackHttp = true,
+            textReport = texts?.let { t -> { t.reportFields() } },
+            onPairingRemoved = { texts?.forget() },
+            onNoted = onNoted,
+        )
 
     private fun engine(batchSize: Int = 2) = TextCaptureEngine(
         pairingStore = pairing,
@@ -436,17 +495,18 @@ class TextCaptureSyntheticTest {
         assertEquals(base + 1_000, waiting.oldestPendingMs)
         assertEquals(TextReportFields(2L, base + 1_000, base + 1_000), texts.reportFields())
 
-        // Offline altogether: still nothing skipped.
-        install.mode = "normal"
-        install.close()
+        // No answer at all: still nothing skipped.
+        install.mode = "drop"
+        install.modeFor = null
         assertEquals(TextRunState.WAITING, texts.sync().lastRun)
         assertEquals(2L, texts.state.value.pending)
         val before = install.requestIdsFor("31.")
 
-        install = SyntheticInstall()
-        pair(line)
+        install.mode = "normal"
         texts.sync()
-        assertEquals(listOf(31L, 32L), sentIds())
+        assertEquals(listOf(30L, 31L, 31L, 31L, 32L), sentIds())
+        assertEquals(listOf(30L, 31L, 32L), heldIds())
+        assertEquals("one request for text 31 throughout", 1, before.size)
         assertEquals("a retry sends the same request", before, install.requestIdsFor("31."))
         assertEquals(TextRunState.CAPTURING, texts.state.value.lastRun)
         assertEquals(0L, texts.state.value.pending)
@@ -515,13 +575,16 @@ class TextCaptureSyntheticTest {
         source.put(row(70, 1_000))
         source.put(row(71, 2_000))
 
-        for (held in listOf("door_off", "limit_reached", "dated_ahead")) {
+        for (held in listOf("limit_reached", "dated_ahead", "door_off")) {
             install.mode = held
             val state = texts.sync()
             assertEquals(held, TextRunState.HELD, state.lastRun)
             assertEquals(held, state.lastRunResult)
             assertEquals(2L, state.pending)
         }
+        // `door_off` also shut the door on this phone until a check-in says it is on.
+        assertEquals(false, savedTextsDoor())
+        pair(line)
         install.mode = "not_signed_in"
         assertEquals(TextRunState.SIGN_IN_REFUSED, texts.sync().lastRun)
         install.mode = "invalid_input"
@@ -589,27 +652,7 @@ class TextCaptureSyntheticTest {
     @Test
     fun checkInReportsTheTextQueueAndUnpairingForgetsTextCapture() = runBlocking {
         val texts = engine()
-        val health = DeviceHealthSnapshot(appVersion = "0.2.0-test", smsPermission = true)
-        val coordinator = CaptureCoordinator(
-            store = pairing,
-            transport = OkHttpCaptureTransport(),
-            healthReader = object : DeviceHealthReader {
-                override fun read() = health
-            },
-            alertSink = object : CaptureAlertSink {
-                override fun notifyRefusal(kind: RefusalKind, detail: String) = Unit
-                override fun clearRefusal() = Unit
-            },
-            scheduler = object : CheckInScheduleControl {
-                override fun ensureScheduled() = Unit
-                override fun cancelScheduled() = Unit
-            },
-            clock = { clock.get() },
-            ioDispatcher = Dispatchers.IO,
-            allowLoopbackHttp = true,
-            textReport = { texts.reportFields() },
-            onPairingRemoved = { texts.forget() },
-        )
+        val coordinator = coordinator(texts = texts)
         texts.turnOn()
         source.put(row(100, 1_000))
         source.put(row(101, 2_000))
@@ -628,5 +671,211 @@ class TextCaptureSyntheticTest {
         assertFalse(File(dir, TextCaptureStore.FILE_NAME).exists())
         assertFalse(texts.state.value.consent)
         assertEquals(TextReportFields(0L, null, null), texts.reportFields())
+    }
+
+    private fun heldIds(at: SyntheticInstall = install): List<Long> =
+        at.held.keys.map { it.substringBefore('.').toLong() }.sorted()
+
+    @Test
+    fun withoutAnAffirmativeTextsDoorNothingIsReadOrSentAndACheckInResumesWithoutLoss() = runBlocking {
+        // A new pairing: no check-in has been noted for it, so there is no reading of the door.
+        pair(line, textsDoor = null)
+        source.put(row(1, -5_000)) // On the phone before consent: never sent.
+        val texts = engine()
+        assertTrue(texts.turnOn())
+        assertEquals("turning on without a door reading queries nothing", 0, source.queries.get())
+        source.put(row(2, 1_000))
+        source.put(row(3, 2_000, SmsRow.TYPE_SENT))
+        clock.set(base + 3_000)
+
+        val unconfirmed = texts.sync()
+        assertEquals(TextRunState.HELD, unconfirmed.lastRun)
+        assertEquals("door_unconfirmed", unconfirmed.lastRunResult)
+        assertTrue(texts.waitingForCheckIn())
+
+        pair(line, textsDoor = false)
+        val off = texts.sync()
+        assertEquals(TextRunState.HELD, off.lastRun)
+        assertEquals("door_off", off.lastRunResult)
+
+        pair(line, textsDoor = true)
+        pairing.modifyState { it.copy(refusalKind = RefusalKind.SWITCHED_OFF) }
+        val switchedOff = texts.sync()
+        assertEquals(TextRunState.SIGN_IN_REFUSED, switchedOff.lastRun)
+        assertEquals("switched_off", switchedOff.lastRunResult)
+
+        assertEquals("no query of the SMS store while blocked", 0, source.queries.get())
+        assertTrue(install.textBodies.isEmpty())
+
+        // A check-in saying the door is still off keeps everything held.
+        pair(line, textsDoor = null)
+        install.textsDoor = false
+        var resume = false
+        coordinator(texts = texts, onNoted = { resume = texts.resumesAfter(it) }).checkIn(CheckInTrigger.SCHEDULED)
+        assertEquals(1, install.reports.size)
+        assertEquals(false, savedTextsDoor())
+        assertFalse(resume)
+        assertEquals("door_off", texts.sync().lastRunResult)
+        assertEquals(0, source.queries.get())
+
+        // A noted check-in saying the door is on resumes capture from the same bookmarks.
+        install.textsDoor = true
+        coordinator(texts = texts, onNoted = { resume = texts.resumesAfter(it) }).checkIn(CheckInTrigger.SCHEDULED)
+        assertTrue(resume)
+        val resumed = texts.sync()
+        assertEquals(TextRunState.CAPTURING, resumed.lastRun)
+        assertEquals(listOf(2L, 3L), sentIds())
+        assertFalse(texts.resumesAfter(pairing.loadState()!!))
+        texts.sync()
+        assertEquals(2, install.textBodies.size)
+    }
+
+    @Test
+    fun aShutoffAfterTheLastCheckInStopsReadsAndSendsAndReEnablingResumesWithoutLoss() = runBlocking {
+        val texts = engine(batchSize = 5)
+        texts.turnOn()
+        for (id in 1L..3L) source.put(row(id, id * 1_000))
+        clock.set(base + 5_000)
+
+        // Diligent shut the door after this phone's last check-in: the first text sent finds out.
+        install.mode = "door_off"
+        var queriesAtRefusal = -1
+        install.onText = { queriesAtRefusal = source.queries.get() }
+        val stopped = texts.sync()
+        install.onText = null
+        assertEquals(TextRunState.HELD, stopped.lastRun)
+        assertEquals("door_off", stopped.lastRunResult)
+        assertEquals("one text was read and sent before the refusal", 1, install.textBodies.size)
+        assertTrue("the install kept nothing", install.held.isEmpty())
+        assertEquals("nothing is read after the refusal", queriesAtRefusal, source.queries.get())
+        assertEquals(false, savedTextsDoor())
+
+        // Later runs read and send nothing until a check-in says the door is on again.
+        install.mode = "normal"
+        source.put(row(4, 4_000))
+        val queries = source.queries.get()
+        texts.sync()
+        texts.sync()
+        assertEquals(queries, source.queries.get())
+        assertEquals(1, install.textBodies.size)
+
+        var resume = false
+        coordinator(texts = texts, onNoted = { resume = texts.resumesAfter(it) }).checkIn(CheckInTrigger.SCHEDULED)
+        assertTrue(resume)
+        val resumed = texts.sync()
+        assertEquals(TextRunState.CAPTURING, resumed.lastRun)
+        assertEquals(listOf(1L, 2L, 3L, 4L), heldIds())
+        assertEquals("the refused text is sent again with the same request", 1, install.requestIdsFor("1.").size)
+        assertEquals(5, install.textBodies.size)
+        assertEquals(0L, resumed.pending)
+        assertEquals(4L, resumed.acknowledgedTotal)
+    }
+
+    @Test
+    fun aCheckInThatShutsTheDoorMidRunStopsBeforeTheNextSend() = runBlocking {
+        val texts = engine(batchSize = 5)
+        texts.turnOn()
+        for (id in 1L..3L) source.put(row(id, id * 1_000))
+        clock.set(base + 5_000)
+        install.textsDoor = false
+        var queriesAfterCheckIn = -1
+        install.onText = { body ->
+            if (JsonCodec.parseObject(body).stringOrNull("provider_id")!!.startsWith("1.")) {
+                runBlocking { coordinator().checkIn(CheckInTrigger.SCHEDULED) }
+                queriesAfterCheckIn = source.queries.get()
+            }
+        }
+        val stopped = texts.sync()
+        install.onText = null
+        assertEquals(TextRunState.HELD, stopped.lastRun)
+        assertEquals("door_off", stopped.lastRunResult)
+        assertEquals(listOf(1L), sentIds())
+        assertEquals(1L, stopped.acknowledgedTotal)
+        assertEquals("nothing is read after the door shut", queriesAfterCheckIn, source.queries.get())
+
+        install.textsDoor = true
+        coordinator().checkIn(CheckInTrigger.SCHEDULED)
+        texts.sync()
+        assertEquals(listOf(1L, 2L, 3L), sentIds())
+        assertEquals(listOf(1L, 2L, 3L), heldIds())
+    }
+
+    @Test
+    fun repairingTheSameLineMidRequestRecordsNothingForTheOldPairingAndResendsUnderTheNewOne() = runBlocking {
+        val texts = engine(batchSize = 5)
+        texts.turnOn()
+        for (id in 1L..3L) source.put(row(id, id * 1_000))
+        clock.set(base + 5_000)
+        val oldAuth = "Bearer ${install.token}"
+        install.arrived = CountDownLatch(1)
+        install.release = CountDownLatch(1)
+        val run = async(Dispatchers.IO) { texts.sync() }
+        assertTrue(install.arrived!!.await(10, TimeUnit.SECONDS))
+
+        // Paired again to the same line while text 1 is out: a new credential replaces the old
+        // one, and no check-in has been noted for the new pairing yet.
+        install.token = "dld_invented_texts_token_0002"
+        val newAuth = "Bearer ${install.token}"
+        pair(line, token = install.token, textsDoor = null, pairedAt = base + 6_000)
+        install.arrived = null
+        install.release!!.countDown()
+        val after = run.await()
+        install.release = null
+
+        // The request already out landed: it cannot be called back. Its answer is not recorded,
+        // and nothing more went out under the old credential.
+        assertEquals(listOf(oldAuth), install.sent.map { it.auth })
+        assertEquals(listOf(1L), heldIds())
+        assertEquals(0L, after.acknowledgedTotal)
+        assertEquals(TextRunState.HELD, after.lastRun)
+        assertEquals("door_unconfirmed", after.lastRunResult)
+        assertTrue(after.consent)
+
+        coordinator(texts = texts).checkIn(CheckInTrigger.SCHEDULED)
+        val resumed = texts.sync()
+        assertEquals(TextRunState.CAPTURING, resumed.lastRun)
+        assertEquals(listOf(1L, 2L, 3L), heldIds())
+        assertEquals("text 1 is sent again with the same request", 1, install.requestIdsFor("1.").size)
+        assertEquals(listOf(oldAuth, newAuth, newAuth, newAuth), install.sent.map { it.auth })
+        assertEquals(3L, resumed.acknowledgedTotal)
+        assertEquals(0L, resumed.pending)
+    }
+
+    @Test
+    fun repairingToAnotherInstallMidRequestSendsNothingMoreUntilTurnedOnForIt() = runBlocking {
+        val texts = engine(batchSize = 5)
+        texts.turnOn()
+        for (id in 1L..3L) source.put(row(id, id * 1_000))
+        clock.set(base + 5_000)
+        val other = SyntheticInstall()
+        try {
+            install.arrived = CountDownLatch(1)
+            install.release = CountDownLatch(1)
+            val run = async(Dispatchers.IO) { texts.sync() }
+            assertTrue(install.arrived!!.await(10, TimeUnit.SECONDS))
+            pair(line, token = other.token, to = other, pairedAt = base + 6_000)
+            install.arrived = null
+            install.release!!.countDown()
+            val after = run.await()
+            install.release = null
+
+            assertEquals(1, install.textBodies.size)
+            assertTrue(other.textBodies.isEmpty())
+            assertEquals(TextRunState.NEW_LINE, after.lastRun)
+            assertFalse(after.consent)
+            assertEquals(TextRunState.NEW_LINE, texts.sync().lastRun)
+            assertTrue(other.textBodies.isEmpty())
+
+            // Turned on for the new install: only texts from then on go to it.
+            clock.set(base + 7_000)
+            assertTrue(texts.turnOn())
+            source.put(row(4, 8_000))
+            clock.set(base + 9_000)
+            texts.sync()
+            assertEquals(listOf(4L), heldIds(other))
+            assertEquals(1, install.textBodies.size)
+        } finally {
+            other.close()
+        }
     }
 }

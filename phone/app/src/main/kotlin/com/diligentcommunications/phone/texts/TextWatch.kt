@@ -25,9 +25,12 @@ interface TextWatchControl {
 /**
  * Runs text capture soon after the SMS store changes, received and sent alike, through a
  * JobScheduler content trigger on Telephony.Sms.CONTENT_URI. This needs no RECEIVE_SMS: a sent
- * text has no broadcast, and the store sees both directions. A content-trigger job runs once,
- * so it is armed again after each run. The 15-minute check-in job is the floor if it is missed.
- * https://developer.android.com/reference/android/app/job/JobInfo.TriggerContentUri
+ * text has no broadcast, and the store sees both directions. A content-trigger job runs once.
+ * JobInfo.Builder#addTriggerContentUri documents how to keep watching: after the changes are
+ * processed, schedule the same job ID again in place of calling jobFinished. While a job runs,
+ * the system keeps watching and carries the changes it sees over to the job scheduled next, so
+ * a text that changes during a run starts the next run. The 15-minute check-in job is the floor.
+ * https://developer.android.com/reference/android/app/job/JobInfo.Builder#addTriggerContentUri(android.app.job.JobInfo.TriggerContentUri)
  */
 class AndroidTextWatch(private val context: Context) : TextWatchControl {
     override fun watch(replace: Boolean) {
@@ -62,21 +65,59 @@ class AndroidTextWatch(private val context: Context) : TextWatchControl {
     }
 }
 
+/**
+ * The end of one content-triggered run, in the order JobInfo.Builder#addTriggerContentUri
+ * documents: process the changes first, then either schedule the job again in place of
+ * jobFinished (to keep watching) or call jobFinished (to stop).
+ */
+internal object TextChangeRun {
+    suspend fun run(
+        sync: suspend () -> TextCaptureState,
+        canRead: () -> Boolean,
+        checkInAfterRefusal: suspend () -> Unit,
+        watch: TextWatchControl,
+        finish: () -> Unit,
+    ) {
+        val state = sync()
+        if (state.lastRun == TextRunState.SIGN_IN_REFUSED) {
+            // The check-in records the refusal and raises the existing alert.
+            checkInAfterRefusal()
+        }
+        if (state.consent && canRead()) {
+            watch.watch(replace = true)
+        } else {
+            finish()
+        }
+    }
+}
+
 class TextChangeJobService : JobService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeJob: Job? = null
 
+    /** Set just before this job schedules its own replacement, which stops it. */
+    @Volatile
+    private var replacing = false
+
     override fun onStartJob(params: JobParameters): Boolean {
         val app = applicationContext as? DiligentPhoneApplication ?: return false
         activeJob?.cancel()
+        replacing = false
         activeJob = serviceScope.launch {
-            val state = app.texts.sync()
-            if (state.lastRun == TextRunState.SIGN_IN_REFUSED) {
-                // The check-in records the refusal and raises the existing alert.
-                app.coordinator.checkIn(CheckInTrigger.SCHEDULED)
-            }
-            jobFinished(params, false)
-            if (state.consent && app.texts.canRead()) app.textWatch.watch(replace = true)
+            TextChangeRun.run(
+                sync = { app.texts.sync() },
+                canRead = { app.texts.canRead() },
+                checkInAfterRefusal = { app.coordinator.checkIn(CheckInTrigger.SCHEDULED) },
+                watch = object : TextWatchControl {
+                    override fun watch(replace: Boolean) {
+                        replacing = true
+                        app.textWatch.watch(replace)
+                    }
+
+                    override fun stopWatching() = app.textWatch.stopWatching()
+                },
+                finish = { jobFinished(params, false) },
+            )
         }
         return true
     }
@@ -84,8 +125,9 @@ class TextChangeJobService : JobService() {
     override fun onStopJob(params: JobParameters): Boolean {
         activeJob?.cancel()
         activeJob = null
-        // Stopped part-way: ask Android to run it again, so the change is not missed.
-        return true
+        // Stopped by its own replacement: nothing to retry. Otherwise stopped part-way: ask
+        // Android to run it again, so the change is not missed.
+        return !replacing
     }
 
     override fun onDestroy() {

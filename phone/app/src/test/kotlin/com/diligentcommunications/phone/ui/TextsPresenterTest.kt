@@ -26,11 +26,34 @@ class TextsPresenterTest {
     }
 
     @Test
-    fun missingSmsAccessIsBlockedAndExplainsRestrictedSettings() {
+    fun missingSmsAccessIsBlockedAndClaimsNoUndocumentedRoute() {
         val blocked = summary(on, canRead = false)
         assertEquals(TextsAction.ALLOW_SMS, blocked.action)
         assertEquals(StatusTone.DANGER, blocked.tone)
-        assertTrue(blocked.detail.contains("Allow restricted settings"))
+        assertTrue(blocked.detail.contains("allow SMS under Permissions"))
+        assertFalse(blocked.detail.contains("restricted settings"))
+    }
+
+    @Test
+    fun withoutAnAffirmativeDoorTextsAreVisiblyHeldWithACheckIn() {
+        val unconfirmed = summary(on, door = null)
+        assertEquals("Waiting for Diligent to confirm Texts", unconfirmed.headline)
+        assertEquals(TextsAction.CHECK_IN, unconfirmed.action)
+        assertEquals("Check in now", unconfirmed.actionLabel)
+        val off = summary(on.copy(pending = 2, oldestPendingMs = 1_764_777_700_000L), door = false)
+        assertEquals("Texts are off in Diligent", off.headline)
+        assertEquals("Door off", off.badge)
+        assertTrue(off.detail.contains("2 texts waiting"))
+        assertEquals(TextsAction.CHECK_IN, off.action)
+        // The door outranks a run in progress.
+        assertEquals(TextsAction.CHECK_IN, summary(on, running = true, door = false).action)
+        val item = TextsPresenter.checklistItem(TextsView(on, canRead = true), paired = true, textsDoorOn = null)
+        assertEquals(ChecklistAction.CHECK_IN, item.action)
+        assertEquals("Check in now", item.actionLabel)
+
+        val switchedOff = summary(on.copy(lastRun = TextRunState.SIGN_IN_REFUSED, lastRunResult = "switched_off"))
+        assertEquals("Texts stopped: phone switched off", switchedOff.headline)
+        assertEquals(TextsAction.CHECK_IN, switchedOff.action)
     }
 
     @Test
@@ -43,6 +66,7 @@ class TextsPresenterTest {
 
         for ((result, headline) in listOf(
             "door_off" to "Texts are off in Diligent",
+            "door_unconfirmed" to "Waiting for Diligent to confirm Texts",
             "limit_reached" to "Today's text limit reached",
             "dated_ahead" to "A text is dated ahead",
         )) {

@@ -90,6 +90,7 @@ fun DiligentPhoneApp(
             TextsAction.ALLOW_SMS -> onAllowSms()
             TextsAction.SEND_NOW -> onSendTextsNow()
             TextsAction.REPAIR -> selectedTab = AppDestination.PAIR
+            TextsAction.CHECK_IN -> onCheckInNow()
             TextsAction.NONE -> Unit
         }
     }

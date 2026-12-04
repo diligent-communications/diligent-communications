@@ -26,6 +26,9 @@ enum class TextsAction {
 
     /** Pair this phone again. */
     REPAIR,
+
+    /** Check in now, so Diligent's word on the Texts door and this phone's standing is current. */
+    CHECK_IN,
 }
 
 data class TextsSummary(
@@ -43,9 +46,17 @@ data class TextsSummary(
  */
 object TextsPresenter {
     const val SMS_ACCESS_DETAIL =
-        "Texts capture is on in this app, but Android has not allowed it to read SMS. Tap Allow SMS access. " +
-            "If Android does not ask, it has restricted SMS access for an app installed outside an app store: " +
-            "open App info, tap the three-dot menu, choose Allow restricted settings, then allow SMS under Permissions."
+        "Texts capture is on in this app, but Android has not granted SMS access. Tap Allow SMS access. " +
+            "If Android does not ask, open App info and allow SMS under Permissions. Android may limit SMS access " +
+            "for an app installed outside an app store."
+
+    private const val DOOR_UNCONFIRMED_DETAIL =
+        "Texts are read only after a check-in Diligent notes for this pairing says the Texts door is on. " +
+            "Nothing is read or sent until then."
+
+    private const val DOOR_OFF_DETAIL =
+        "Diligent says the Texts door is off for this phone, so nothing is read or sent. Texts wait on this phone " +
+            "and are sent once a check-in says the door is on again in Settings > Capture."
 
     fun summarize(texts: TextsView, paired: Boolean, textsDoorOn: Boolean?): TextsSummary {
         val state = texts.state
@@ -62,7 +73,7 @@ object TextsPresenter {
             return TextsSummary(
                 headline = if (newLine) "Texts capture stopped: new line" else "Texts capture is off",
                 detail = if (newLine) {
-                    "This phone was paired to a different line, so texts capture was turned off. Turn it on again for this line."
+                    "This phone was paired to a different line or install, so texts capture was turned off. Turn it on again for this pairing."
                 } else {
                     "Turn on to send new texts this phone receives and sends from now on. Texts already on the phone are not sent."
                 },
@@ -80,6 +91,17 @@ object TextsPresenter {
                 tone = StatusTone.DANGER,
                 action = TextsAction.ALLOW_SMS,
                 actionLabel = "Allow SMS access",
+            )
+        }
+        if (textsDoorOn != true) {
+            val off = textsDoorOn == false
+            return TextsSummary(
+                headline = if (off) "Texts are off in Diligent" else "Waiting for Diligent to confirm Texts",
+                detail = (if (off) DOOR_OFF_DETAIL else DOOR_UNCONFIRMED_DETAIL) + oldestSuffix(state),
+                badge = if (off) "Door off" else "On hold",
+                tone = StatusTone.ATTENTION,
+                action = TextsAction.CHECK_IN,
+                actionLabel = "Check in now",
             )
         }
         if (texts.running) {
@@ -102,15 +124,27 @@ object TextsPresenter {
                 actionLabel = "Try again now",
             )
             TextRunState.HELD -> held(state)
-            TextRunState.SIGN_IN_REFUSED -> TextsSummary(
-                headline = "Texts stopped: sign-in refused",
-                detail = "Diligent refused this phone's sign-in, so texts wait on this phone." + oldestSuffix(state) +
-                    " Pair this phone again with a new code from Diligent Settings > Capture.",
-                badge = "Refused",
-                tone = StatusTone.DANGER,
-                action = TextsAction.REPAIR,
-                actionLabel = "Pair again",
-            )
+            TextRunState.SIGN_IN_REFUSED -> if (state.lastRunResult == "switched_off") {
+                TextsSummary(
+                    headline = "Texts stopped: phone switched off",
+                    detail = "This phone is switched off in Diligent Settings > Capture, so nothing is read or sent." +
+                        oldestSuffix(state) + " Switch it back on, then check in.",
+                    badge = "Switched off",
+                    tone = StatusTone.DANGER,
+                    action = TextsAction.CHECK_IN,
+                    actionLabel = "Check in now",
+                )
+            } else {
+                TextsSummary(
+                    headline = "Texts stopped: sign-in refused",
+                    detail = "Diligent refused this phone's sign-in, so texts wait on this phone." + oldestSuffix(state) +
+                        " Pair this phone again with a new code from Diligent Settings > Capture.",
+                    badge = "Refused",
+                    tone = StatusTone.DANGER,
+                    action = TextsAction.REPAIR,
+                    actionLabel = "Pair again",
+                )
+            }
             TextRunState.REJECTED -> TextsSummary(
                 headline = "Texts stopped at one text",
                 detail = "Diligent refused the form of one text (${state.lastRunResult ?: "refused"}). Capture stops there " +
@@ -129,13 +163,6 @@ object TextsPresenter {
                 actionLabel = "Try again now",
             )
             else -> when {
-                textsDoorOn == false -> TextsSummary(
-                    headline = "Texts are off in Diligent",
-                    detail = "Diligent reports the Texts door is off for this phone. Texts wait on this phone until it is " +
-                        "switched on in Settings > Capture.",
-                    badge = "Door off",
-                    tone = StatusTone.ATTENTION,
-                )
                 waiting > 0L -> TextsSummary(
                     headline = "${count(waiting)} waiting to send",
                     detail = "New texts are sent on the next run." + oldestSuffix(state),
@@ -157,11 +184,8 @@ object TextsPresenter {
 
     private fun held(state: TextCaptureState): TextsSummary {
         val (headline, detail, action) = when (state.lastRunResult) {
-            "door_off" -> Triple(
-                "Texts are off in Diligent",
-                "Diligent has the Texts door off for this phone. Texts wait here until it is switched on in Settings > Capture.",
-                TextsAction.SEND_NOW,
-            )
+            "door_off" -> Triple("Texts are off in Diligent", DOOR_OFF_DETAIL, TextsAction.CHECK_IN)
+            "door_unconfirmed" -> Triple("Waiting for Diligent to confirm Texts", DOOR_UNCONFIRMED_DETAIL, TextsAction.CHECK_IN)
             "limit_reached" -> Triple(
                 "Today's text limit reached",
                 "Diligent has taken as many texts as it allows today. Texts wait here and are sent later.",
@@ -189,7 +213,11 @@ object TextsPresenter {
             badge = "On hold",
             tone = StatusTone.ATTENTION,
             action = action,
-            actionLabel = if (action == TextsAction.REPAIR) "Pair again" else "Try again now",
+            actionLabel = when (action) {
+                TextsAction.REPAIR -> "Pair again"
+                TextsAction.CHECK_IN -> "Check in now"
+                else -> "Try again now"
+            },
         )
     }
 
@@ -208,6 +236,7 @@ object TextsPresenter {
             TextsAction.TURN_ON -> ChecklistAction.TEXTS_TURN_ON
             TextsAction.ALLOW_SMS -> ChecklistAction.TEXTS_ALLOW_SMS
             TextsAction.REPAIR -> ChecklistAction.REPAIR
+            TextsAction.CHECK_IN -> ChecklistAction.CHECK_IN
             TextsAction.SEND_NOW, TextsAction.NONE -> ChecklistAction.NONE
         }
         return SetupChecklistItem(

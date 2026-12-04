@@ -203,6 +203,19 @@ class AppPrivateStore(
         }
     }
 
+    /**
+     * The saved pairing record without unsealing the token, or null when there is none. It
+     * takes the same lock as [savePairing], so it never sees a new token with an old record.
+     */
+    fun loadState(): PersistedCaptureState? = synchronized(lock) {
+        if (!stateFile.exists()) return null
+        return try {
+            PersistedCaptureState.decodeJson(stateFile.readText(Charsets.UTF_8))
+        } catch (_: IOException) {
+            null
+        }
+    }
+
     fun savePairing(state: PersistedCaptureState, token: String) = synchronized(lock) {
         ensureDirectory()
         val tokenBytes = token.toByteArray(Charsets.UTF_8)

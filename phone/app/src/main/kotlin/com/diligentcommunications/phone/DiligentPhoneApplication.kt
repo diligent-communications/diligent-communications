@@ -50,6 +50,11 @@ class DiligentPhoneApplication : Application() {
                 textWatch.stopWatching()
                 texts.forget()
             },
+            // A check-in saying the Texts door is on releases capture held for want of it, with
+            // the same bookmarks.
+            onNoted = { pairing ->
+                if (texts.resumesAfter(pairing)) texts.launchSync()
+            },
         )
         if (texts.state.value.consent && texts.canRead()) textWatch.watch()
     }

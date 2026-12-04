@@ -2,6 +2,7 @@ package com.diligentcommunications.phone.texts
 
 import com.diligentcommunications.phone.storage.AppPrivateStore
 import com.diligentcommunications.phone.storage.LoadedPairing
+import com.diligentcommunications.phone.storage.PersistedCaptureState
 import com.diligentcommunications.phone.storage.writeFileAtomically
 import com.diligentcommunications.phone.wire.CaptureTransport
 import com.diligentcommunications.phone.wire.InstallOrigin
@@ -67,6 +68,13 @@ data class TextReportFields(
  *
  * - Nothing is read until the person turns texts capture on here, and nothing dated before
  *   that moment is ever sent (no backfill).
+ * - The Texts door: nothing is read and nothing is sent unless the last check-in Diligent noted
+ *   for this exact pairing said the door is on ([textsDoor]). A door switched off after that
+ *   check-in is learnt from the first text refused `door_off`; the run stops there, and the
+ *   saved reading turns off until the next noted check-in.
+ * - Every send and every saved checkpoint is bound to the pairing record the run started with.
+ *   A re-pair during a run ends it; a text already out cannot be called back, and its answer
+ *   is not recorded, so the next run sends it again with the same request ID.
  * - Rows are read by two bookmarks ([SmsMarks]). A bookmark moves past a text only once the
  *   install has acknowledged that exact text (`added` or `already_have`) or definitely
  *   declined it (`id_in_use`, `too_old`). Any other answer, or none, stops the run at that text
@@ -111,17 +119,38 @@ class TextCaptureEngine(
     fun turnOn(): Boolean {
         val paired = pairingStore.load() as? LoadedPairing.Paired ?: return false
         val line = paired.state.lineId
+        val origin = paired.state.installOrigin
         val now = clock()
-        val marks = if (source.canRead()) baselineAt(now) else null
+        // Even the bookmark query waits for the door: without it the first allowed run sets
+        // the bookmarks at this same moment.
+        val marks = if (source.canRead() && textsDoor(paired.state) == null) baselineAt(now) else null
         _state.value = store.modify { current ->
-            if (current.consent && current.lineId == line) {
+            if (current.consent && current.lineId == line && current.installOrigin == origin) {
                 current
             } else {
-                TextCaptureState(consent = true, consentAtMs = now, lineId = line, marks = marks)
+                TextCaptureState(consent = true, consentAtMs = now, lineId = line, installOrigin = origin, marks = marks)
             }
         }
         return true
     }
+
+    /**
+     * Whether text capture is waiting only for Diligent's word on the Texts door or on this
+     * phone's standing, which a noted check-in can give.
+     */
+    fun waitingForCheckIn(): Boolean {
+        val current = store.load()
+        return current.consent && (
+            current.lastRun == TextRunState.SIGN_IN_REFUSED ||
+                (current.lastRun == TextRunState.HELD && current.lastRunResult in DOOR_RESULTS)
+            )
+    }
+
+    /**
+     * Whether a noted check-in, which saved [pairing], releases capture held for want of it:
+     * the door is now on for that pairing and capture was waiting only for that word.
+     */
+    fun resumesAfter(pairing: PersistedCaptureState): Boolean = textsDoor(pairing) == null && waitingForCheckIn()
 
     /** Turns capture off and forgets the bookmarks: turning it on again starts from that moment. */
     fun turnOff() {
@@ -181,7 +210,11 @@ class TextCaptureEngine(
         val now = clock()
         val start = store.load()
         if (!start.consent) {
-            save { it.copy(pending = 0L, oldestPendingMs = null, newestPendingMs = null, lastRun = TextRunState.CONSENT_OFF) }
+            save {
+                // A stop for a new line or install stays visible until capture is turned on again.
+                val off = if (it.lastRun == TextRunState.NEW_LINE) TextRunState.NEW_LINE else TextRunState.CONSENT_OFF
+                it.copy(pending = 0L, oldestPendingMs = null, newestPendingMs = null, lastRun = off)
+            }
             return
         }
         val paired = pairingStore.load()
@@ -190,8 +223,9 @@ class TextCaptureEngine(
             return
         }
         val line = paired.state.lineId
-        if (start.lineId != null && start.lineId != line) {
-            // Paired to another line: what was agreed for the old line does not carry over.
+        val sameInstall = start.installOrigin == null || start.installOrigin == paired.state.installOrigin
+        if ((start.lineId != null && start.lineId != line) || !sameInstall) {
+            // Paired to another line or install: what was agreed for the old one does not carry over.
             save {
                 TextCaptureState(
                     consent = false,
@@ -200,6 +234,11 @@ class TextCaptureEngine(
                     lastRunResult = "new_line",
                 )
             }
+            return
+        }
+        textsDoor(paired.state)?.let { (state, result) ->
+            // No query of the SMS store, no payload and no call: the saved queue stays as it was.
+            finishBlocked(start, now, state, result, null)
             return
         }
         if (!source.canRead()) {
@@ -211,15 +250,23 @@ class TextCaptureEngine(
             return
         }
         val consentAt = start.consentAtMs ?: now
-        val run = RunKey(consentAt, line)
+        val run = RunKey(consentAt, line, paired.state)
         val baseline = start.marks ?: baselineAt(consentAt)
-        if (!saveIfSameRun(run) { it.copy(lineId = line, consentAtMs = consentAt, marks = it.marks ?: baseline) }) return
+        val bound = saveIfSameRun(run) {
+            it.copy(
+                lineId = line,
+                installOrigin = paired.state.installOrigin,
+                consentAtMs = consentAt,
+                marks = it.marks ?: baseline,
+            )
+        }
+        if (!bound) return endUnbound()
 
         var saved = baseline
         var local = baseline
-        var stop: Stop? = null
+        var stop: Ending? = null
         val handledThisRun = HashSet<Long>()
-        val handler = RowHandler(origin, paired.token, line)
+        val handler = RowHandler(origin, paired.token, line, run)
 
         // Late rows first, by row order, so the row bookmark moves past each one handled.
         lateRows@ while (true) {
@@ -228,14 +275,14 @@ class TextCaptureEngine(
             val hold = holdBelow(now)
             for (row in rows) {
                 val outcome = handler.handle(row, store.load().handledIds)
-                if (outcome is Stop) {
+                if (outcome is Ending) {
                     stop = outcome
                     break@lateRows
                 }
                 handledThisRun += row.id
                 local = local.copy(rowMark = maxOf(local.rowMark, row.id))
                 saved = saved.copy(rowMark = maxOf(saved.rowMark, minOf(local.rowMark, hold - 1)))
-                if (!recordHandled(run, saved, row, outcome as Handled)) return
+                if (!recordHandled(run, saved, row, outcome as Handled)) return endUnbound()
             }
         }
 
@@ -248,7 +295,7 @@ class TextCaptureEngine(
                 var highestHandled = Long.MIN_VALUE
                 for (row in rows) {
                     val outcome = handler.handle(row, store.load().handledIds)
-                    if (outcome is Stop) {
+                    if (outcome is Ending) {
                         stop = outcome
                         break
                     }
@@ -256,12 +303,12 @@ class TextCaptureEngine(
                     local = local.copy(dateMark = row.dateMs, dateMarkId = row.id)
                     saved = saved.copy(dateMark = row.dateMs, dateMarkId = row.id)
                     highestHandled = maxOf(highestHandled, row.id)
-                    if (!recordHandled(run, saved, row, outcome as Handled)) return
+                    if (!recordHandled(run, saved, row, outcome as Handled)) return endUnbound()
                 }
                 // The row bookmark may pass a row ID only when every finished row up to it is
                 // handled: below every row still new, and below any row that arrived late with
                 // a time already passed while this batch was sent.
-                if (highestHandled != Long.MIN_VALUE) {
+                if (highestHandled != Long.MIN_VALUE && !shut(stop)) {
                     var ceiling = highestHandled
                     source.lowestNewId(local)?.let { ceiling = minOf(ceiling, it - 1) }
                     val late = source.lateRows(local, consentAt, batchSize + 1)
@@ -273,26 +320,53 @@ class TextCaptureEngine(
                     }
                     local = local.copy(rowMark = maxOf(local.rowMark, ceiling))
                     saved = saved.copy(rowMark = maxOf(saved.rowMark, minOf(local.rowMark, hold - 1)))
-                    if (!saveIfSameRun(run) { it.copy(marks = saved) }) return
+                    if (!saveIfSameRun(run) { it.copy(marks = saved) }) return endUnbound()
                 }
                 if (stop != null) break@newRows
             }
         }
 
-        val backlog = source.backlog(local, consentAt)
         val blocked = stop
+        if (blocked == Superseded) {
+            // Re-paired during the run: nothing more is recorded for the old pairing. Go round
+            // again under the new one, which waits for its own check-in.
+            rerun.set(true)
+            return
+        }
+        if (blocked is Stop && blocked.state == TextRunState.HELD && blocked.result == "door_off") {
+            // The install is authoritative: hold every later run without reading until a noted
+            // check-in says the door is on again.
+            pairingStore.modifyState { current ->
+                if (current.isSamePairingAs(run.pairing)) current.copy(doors = current.doors?.copy(texts = false)) else null
+            }
+        }
+        val held = blocked as Stop?
+        // Once the door is shut or the sign-in refused, not even the waiting count is read from
+        // the SMS store: the saved count stays, less the texts this run handled.
+        val shut = shut(held)
+        val backlog = if (shut) null else source.backlog(local, consentAt)
         saveIfSameRun(run) {
             it.copy(
-                pending = backlog.count,
-                oldestPendingMs = backlog.oldestMs,
-                newestPendingMs = backlog.newestMs,
+                pending = backlog?.count ?: maxOf(0L, it.pending - handledThisRun.size),
+                oldestPendingMs = if (backlog != null) backlog.oldestMs else it.oldestPendingMs,
+                newestPendingMs = if (backlog != null) backlog.newestMs else it.newestPendingMs,
                 lastRunAtMs = clock(),
-                lastRun = blocked?.state ?: TextRunState.CAPTURING,
-                lastRunResult = blocked?.result,
-                lastRunDetail = blocked?.detail,
+                lastRun = held?.state ?: TextRunState.CAPTURING,
+                lastRunResult = held?.result,
+                lastRunDetail = held?.detail,
                 permissionRefused = false,
             )
         }
+    }
+
+    /**
+     * The run ended because the pairing changed, the Texts door is shut or the sign-in was
+     * refused: the SMS store is not queried again in this run.
+     */
+    private fun shut(stop: Ending?): Boolean = when (stop) {
+        Superseded -> true
+        is Stop -> stop.result in DOOR_RESULTS || stop.state == TextRunState.SIGN_IN_REFUSED
+        null -> false
     }
 
     /** One below the lowest send still unsettled in the last day; the row bookmark stays under it. */
@@ -351,14 +425,27 @@ class TextCaptureEngine(
         var same = false
         val next = store.modify { current ->
             same = current.consent && current.consentAtMs == run.consentAtMs &&
-                (current.lineId == null || current.lineId == run.lineId)
+                (current.lineId == null || current.lineId == run.lineId) &&
+                pairingStillCurrent(run)
             if (same) change(current) else current
         }
         _state.value = next
         return same
     }
 
-    private data class RunKey(val consentAtMs: Long, val lineId: String)
+    /**
+     * Consent or the pairing changed under a run: it records nothing more and goes round again
+     * under what is saved now.
+     */
+    private fun endUnbound() {
+        rerun.set(true)
+    }
+
+    /** The exact pairing record a run started with is still the saved one. */
+    private fun pairingStillCurrent(run: RunKey): Boolean =
+        pairingStore.loadState()?.isSamePairingAs(run.pairing) == true
+
+    private data class RunKey(val consentAtMs: Long, val lineId: String, val pairing: PersistedCaptureState)
 
     private enum class HandledKind { ACKNOWLEDGED, DECLINED, EMPTY, KNOWN }
 
@@ -371,16 +458,27 @@ class TextCaptureEngine(
         val result: String? = null,
     ) : Outcome
 
-    private data class Stop(val state: TextRunState, val result: String, val detail: String?) : Outcome
+    /** An outcome that ends the run at this text, which stays to be sent. */
+    private sealed interface Ending : Outcome
+
+    private data class Stop(val state: TextRunState, val result: String, val detail: String?) : Ending
+
+    /** The pairing changed during the run: nothing more is sent or recorded for the old one. */
+    private data object Superseded : Ending
 
     private inner class RowHandler(
         private val origin: InstallOrigin,
         private val token: String,
         private val lineId: String,
+        private val run: RunKey,
     ) {
         suspend fun handle(row: SmsRow, handledIds: List<String>): Outcome {
             val providerId = TextIdentity.providerId(row)
             if (providerId in handledIds) return Handled(providerId, HandledKind.KNOWN)
+            // Before each send: the same pairing, and still an affirmative Texts door for it.
+            val current = pairingStore.loadState()
+            if (current?.isSamePairingAs(run.pairing) != true) return Superseded
+            textsDoor(current)?.let { (state, result) -> return Stop(state, result, null) }
             // `text_add` needs words or an attachment; an SMS with neither has nothing to show.
             if (row.body.isNullOrEmpty()) return Handled(providerId, HandledKind.EMPTY)
             val request = TextAddRequest.from(row, lineId)
@@ -397,6 +495,19 @@ class TextCaptureEngine(
 
     companion object {
         const val DEFAULT_BATCH_SIZE = 100
+        val DOOR_RESULTS = setOf("door_off", "door_unconfirmed")
+
+        /**
+         * Null when the last check-in Diligent noted for this pairing said the Texts door is on
+         * and nothing refused it since; otherwise the blocked state and result. Only a noted
+         * check-in writes the doors on a pairing record, and a new pairing starts with none.
+         */
+        fun textsDoor(pairing: PersistedCaptureState): Pair<TextRunState, String>? = when {
+            pairing.refusalKind != null -> TextRunState.SIGN_IN_REFUSED to pairing.refusalKind.wireName
+            pairing.doors == null -> TextRunState.HELD to "door_unconfirmed"
+            !pairing.doors.texts -> TextRunState.HELD to "door_off"
+            else -> null
+        }
         const val HOLD_WINDOW_MS = 24L * 60L * 60L * 1000L
     }
 }

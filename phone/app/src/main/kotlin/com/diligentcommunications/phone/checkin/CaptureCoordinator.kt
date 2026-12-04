@@ -90,6 +90,11 @@ class CaptureCoordinator(
     private val textReport: (() -> TextReportFields)? = null,
     /** Called when the pairing is removed from this phone, so text capture forgets its state. */
     private val onPairingRemoved: () -> Unit = {},
+    /**
+     * Called after Diligent notes a check-in, with the saved record holding the doors it
+     * reported, so text capture held for want of that evidence can carry on.
+     */
+    private val onNoted: (PersistedCaptureState) -> Unit = {},
 ) {
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val pairingGeneration = AtomicLong(0L)
@@ -493,6 +498,7 @@ class CaptureCoordinator(
                     )
                 } ?: return CheckInRunOutcome.CANCELLED
                 alertSink.clearRefusal()
+                onNoted(nextState)
                 val notice = when (trigger) {
                     CheckInTrigger.AFTER_PAIRING -> "Paired and checked in with Diligent."
                     CheckInTrigger.MANUAL -> "Check-in noted by Diligent."

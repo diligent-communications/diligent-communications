@@ -19,7 +19,7 @@ enum class TextRunState(val wire: String) {
     /** This phone holds no working pairing. */
     NOT_PAIRED("not_paired"),
 
-    /** The phone was paired to a different line since capture was turned on. */
+    /** The phone was paired to a different line or install since capture was turned on. */
     NEW_LINE("new_line"),
 
     /** Android has not granted READ_SMS to this app. */
@@ -28,7 +28,11 @@ enum class TextRunState(val wire: String) {
     /** A text got no trustworthy answer (offline, timeout, 5xx). It is sent again, unchanged. */
     WAITING("waiting"),
 
-    /** The install said not now: door off, daily limit, dated ahead, or line unknown. */
+    /**
+     * Not now. Before any read: the last noted check-in for this pairing did not say the Texts
+     * door is on (`door_off`, `door_unconfirmed`). From the install: door off, daily limit,
+     * dated ahead, or line unknown.
+     */
     HELD("held"),
 
     /** The install refused this phone's sign-in or standing. */
@@ -51,6 +55,7 @@ data class TextCaptureState(
     val consent: Boolean = false,
     val consentAtMs: Long? = null,
     val lineId: String? = null,
+    val installOrigin: String? = null,
     val marks: SmsMarks? = null,
     val handledIds: List<String> = emptyList(),
     val acknowledgedTotal: Long = 0L,
@@ -75,6 +80,7 @@ data class TextCaptureState(
             "consent" to JsonValue.Bool(consent),
             "consent_at_ms" to consentAtMs?.num(),
             "line_id" to lineId?.let { JsonValue.Str(it) },
+            "install_origin" to installOrigin?.let { JsonValue.Str(it) },
             "row_mark" to marks?.rowMark?.num(),
             "date_mark" to marks?.dateMark?.num(),
             "date_mark_id" to marks?.dateMarkId?.num(),
@@ -128,6 +134,7 @@ data class TextCaptureState(
                 consent = obj.boolOrNull("consent") ?: false,
                 consentAtMs = obj.longOrNull("consent_at_ms"),
                 lineId = obj.stringOrNull("line_id"),
+                installOrigin = obj.stringOrNull("install_origin"),
                 marks = if (rowMark != null && dateMark != null && dateMarkId != null) {
                     SmsMarks(rowMark, dateMark, dateMarkId)
                 } else {
