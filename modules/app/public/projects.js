@@ -588,6 +588,9 @@ export function projectsView({
 // another matter is shown changes only its own matter: it draws nothing and
 // leaves the shown matter's choosing alone.
 
+// What a write names as the link it was read on when the matter was on none.
+const NO_LINK = 'none';
+
 export function projectPicker({
   el,
   call,
@@ -681,13 +684,18 @@ export function projectPicker({
         if (ended(answer)) {
           return;
         }
-        if (answer.result === 'removed' || answer.result === 'already_so') {
-          // Undo puts it back on the same project, while that project is open.
+        if (answer.result === 'removed') {
+          // Undo puts it back on the same project, while that project is open,
+          // and only while the matter is still on no project.
           notice(answer.description, was.state === 'open' ? async () => {
-            const back = await change('link_set_project', { matter, project: was.id });
+            const back = await change('link_set_project', { matter, project: was.id, from: NO_LINK });
             void again(back.result === 'project_set' || back.result === 'already_so' ? '' : answerWords(back, advice));
           } : undefined);
           void again();
+        } else if (answer.result === 'already_so') {
+          // Taken off or moved elsewhere since it was read: shown as it is
+          // now, with nothing to undo.
+          void again(`${answer.description} ${PLAN_ADVICE.changed_since}`);
         } else {
           void again(answerWords(answer, advice));
         }
@@ -766,9 +774,13 @@ export function projectPicker({
       el('div', { class: 'field-actions' }, close));
   }
 
-  // Puts the matter this chooser was drawn for on `project`.
+  // Puts the matter this chooser was drawn for on `project`, only while the
+  // matter is still on the link it was drawn on, or on none. When it is not,
+  // the answer is changed_since and the chooser is drawn again as it is now,
+  // so a move asks first again.
   async function put(button, project, { box, matter, now, again }) {
-    const answer = await pending(button, 'Saving…', () => change('link_set_project', { matter, project: project.id }));
+    const from = now.state === 'linked' ? now.link.id : NO_LINK;
+    const answer = await pending(button, 'Saving…', () => change('link_set_project', { matter, project: project.id, from }));
     if (ended(answer)) {
       return;
     }
