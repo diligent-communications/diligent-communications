@@ -9,7 +9,7 @@ import { isAccountAddress } from '../../../contracts/account.ts';
 import { SOURCE_LIMITS, isProviderId } from '../../../contracts/source-message.ts';
 import type { MessageWords } from '../../../contracts/source-message.ts';
 import { DraftAgentView } from './draft-view.ts';
-import { ATTACHMENT_ID, PART_WALK, attachmentPartsOf, cutText, decodeEntities, decodedLength, headerOf, headersSeen, readingOf, READING_LIMITS, subjectText, wordsOfFull, wordsOfHeaders } from './mail-words.ts';
+import { ATTACHMENT_ID_LIMIT, PART_WALK, attachmentPartsOf, cutText, decodeEntities, decodedLength, headerOf, headersSeen, readingOf, READING_LIMITS, subjectText, wordsOfFull, wordsOfHeaders } from './mail-words.ts';
 import type { AttachmentPart, Reading } from './mail-words.ts';
 
 // Google's sign-in page, where the person allows the permission, and the
@@ -170,6 +170,18 @@ function partFields(data: boolean): string {
   let fields = own;
   for (let depth = 1; depth < PART_WALK.depth; depth += 1) fields = `${own},parts(${fields})`;
   return `id,payload(${fields})`;
+}
+
+// A value as one part of an address's path, escaped, or null when it cannot
+// be one: empty, a dot or two dots, which an address reads as a step and not
+// a name, or text that cannot be escaped, such as half a surrogate pair.
+function pathSegment(value: string): string | null {
+  if (value === '' || value === '.' || value === '..') return null;
+  try {
+    return encodeURIComponent(value);
+  } catch {
+    return null;
+  }
 }
 
 // The most labels one change adds or removes: Gmail's page on `modify` says
@@ -518,8 +530,11 @@ export function gmailAddress(request: GmailCall): URL | null {
     query.set('format', 'full');
     query.set('fields', partFields(request.data));
   } else if (request.call === 'attachment') {
-    if (!MESSAGE_ID.test(request.message) || !ATTACHMENT_ID.test(request.id)) return null;
-    path = `messages/${encodeURIComponent(request.message)}/attachments/${encodeURIComponent(request.id)}`;
+    // The attachment ID is Gmail's own, from its answer for this message, and
+    // Gmail gives it no form: it is sent back as one escaped part of the path.
+    const id = request.id.length <= ATTACHMENT_ID_LIMIT ? pathSegment(request.id) : null;
+    if (!MESSAGE_ID.test(request.message) || id === null) return null;
+    path = `messages/${encodeURIComponent(request.message)}/attachments/${id}`;
     // MessagePartBody's `size` and `data`, and nothing else of the answer.
     query.set('fields', 'size,data');
   } else if (request.call === 'labels') {
@@ -596,7 +611,9 @@ export function gmailAddress(request: GmailCall): URL | null {
     return null;
   }
   const url = new URL(path, base);
-  if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname)) {
+  // The address is exactly the mailbox's address and the path written above:
+  // nothing in a value moved it, dropped a part of it or added one.
+  if (url.origin !== base.origin || url.pathname !== `${base.pathname}${path}`) {
     return null;
   }
   url.search = query.toString();

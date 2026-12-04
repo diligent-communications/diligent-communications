@@ -3,6 +3,7 @@
 // applied to the parts and the character sets Gmail reports: nothing in a mail
 // changes where a request goes or makes the program fetch anything more. The
 // rule is the connections contract's, step 10.
+import { SOURCE_LIMITS } from '../../../contracts/source-message.ts';
 import type { MessageWords } from '../../../contracts/source-message.ts';
 
 // The most of each word that is handed on, counted as the rest of the program
@@ -313,12 +314,29 @@ export type AttachmentSeen = { name: string; type: string; size: number | null }
 // for the same message in the same mailbox, never from a caller.
 export type AttachmentPart = AttachmentSeen & { part: string | null; attachment: string | null; data: string | null };
 
-// A part ID as Gmail writes them: empty for the message itself, else numbers
-// joined by dots, no deeper than the walk goes.
-export const PART_ID = new RegExp(`^(?:[0-9]{1,4}(?:\\.[0-9]{1,4}){0,${PART_WALK.depth - 1}})?$`);
-// An attachment ID: letters, digits, dashes and underscores only, so that it
-// is one part of an address. Gmail's pages give no length; this is a bound.
-export const ATTACHMENT_ID = /^[A-Za-z0-9_-]{1,4096}$/;
+// Gmail's reference gives a part's ID and an attachment's ID as strings, and
+// no form for either: MessagePart's `partId` is "The immutable ID of the
+// message part.", and MessagePartBody's `attachmentId` "the ID of an external
+// attachment that can be retrieved in a separate messages.attachments.get
+// request". So neither is held to an alphabet. A part ID is only ever
+// compared, whole, with the one a caller names, and an attachment ID is only
+// ever sent back to Gmail as one escaped part of an address (google.ts). Each
+// has a length bound of Diligent's own, so no answer makes a reference or an
+// address of open length: a part ID has the bound every provider ID a caller
+// gives has, and an attachment ID a bound on the address. One over its bound
+// is treated as not there.
+export const PART_ID_LIMIT = SOURCE_LIMITS.provider_id;
+export const ATTACHMENT_ID_LIMIT = 4_096;
+
+// A part ID as a caller may name one: text no longer than the bound. The
+// empty text is the message itself, as Gmail's own answers write it.
+export function isPartId(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= PART_ID_LIMIT;
+}
+
+function isAttachmentId(value: unknown): value is string {
+  return typeof value === 'string' && value.length >= 1 && value.length <= ATTACHMENT_ID_LIMIT;
+}
 // How many bytes base64url data stands for, by the rule textOf reads it with,
 // or null when it is not base64url. Nothing is decoded to count them.
 export function decodedLength(data: string): number | null {
@@ -352,8 +370,8 @@ export function attachmentPartsOf(payload: unknown): AttachmentPart[] {
           name: cutText(part.filename, READING_LIMITS.name),
           type: cutText(type, READING_LIMITS.type),
           size,
-          part: typeof part.partId === 'string' && PART_ID.test(part.partId) ? part.partId : null,
-          attachment: typeof body.attachmentId === 'string' && ATTACHMENT_ID.test(body.attachmentId) ? body.attachmentId : null,
+          part: isPartId(part.partId) ? part.partId : null,
+          attachment: isAttachmentId(body.attachmentId) ? body.attachmentId : null,
           data: typeof body.data === 'string' && decodedLength(body.data) !== null ? body.data : null,
         });
       }

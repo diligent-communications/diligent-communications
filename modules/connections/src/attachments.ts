@@ -2,14 +2,15 @@
 // names the message by Gmail's ID and the attachment by its part ID, the
 // lasting reference; the attachment ID Gmail needs is found again, each time,
 // in an answer for that message from that mailbox, and never taken from the
-// caller. A message from another mailbox, or a part that names no file, is
+// caller. The message ID is held to the form every message request holds it
+// to; the part ID is only compared with Gmail's own. A message from another mailbox, or a part that names no file, is
 // gone, and nothing is asked for its data. The data is handed to the caller
 // as base64url, for this call only: nothing here keeps, logs or counts it.
 // Which callers may ask, and how the file reaches the person, is the
 // operation's to decide: see the contract, under Attachments.
 import { ATTACHMENT_FILE_LIMIT, MESSAGE_ID } from './google.ts';
 import type { AttachmentCall, MailAnswer } from './google.ts';
-import { PART_ID, decodedLength } from './mail-words.ts';
+import { decodedLength, isPartId } from './mail-words.ts';
 import type { AttachmentPart } from './mail-words.ts';
 
 // What reading one attachment came to. `attachment` is the file: its name,
@@ -60,7 +61,7 @@ function isRead(value: AttachmentPart | AttachmentRead): value is AttachmentRead
 }
 
 export async function readAttachment(mailbox: Asks, message: string, part: string): Promise<AttachmentRead> {
-  if (!MESSAGE_ID.test(message) || !PART_ID.test(part)) return { kind: 'invalid' };
+  if (!MESSAGE_ID.test(message) || !isPartId(part)) return { kind: 'invalid' };
   const found = partOf(await mailbox.ask({ call: 'parts', id: message, data: false }), part);
   if (isRead(found)) return found;
   if (found.size !== null && found.size > ATTACHMENT_FILE_LIMIT) return { kind: 'too_large' };

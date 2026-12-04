@@ -19,7 +19,7 @@ import { googleSignIn } from '../src/google.ts';
 import type { AttachmentCall, Send } from '../src/google.ts';
 import { attachmentPartsOf, readingOf } from '../src/mail-words.ts';
 import { readKey } from '../src/seal.ts';
-import { FILE_MARK, PRETEND_FILE_SIZE, WORDS, pretendFileBytes, pretendGmail } from './helpers/pretend-gmail.ts';
+import { FILE_MARK, PRETEND_FILE_SIZE, WORDS, pretendAttachmentId, pretendFileBytes, pretendGmail } from './helpers/pretend-gmail.ts';
 import type { SeenRequest } from './helpers/pretend-gmail.ts';
 import { PRETEND_ACCOUNTS, pretendAllow, pretendGoogle, pretendSetup } from './helpers/pretend-google.ts';
 
@@ -107,7 +107,10 @@ test('an attachment is read by its part, from the mailbox that holds its message
   const fields = asked[0]!.searchParams.get('fields')!;
   assert.ok(fields.startsWith('id,payload(partId,filename,mimeType,body(attachmentId,size),parts('), fields);
   assert.ok(!/data|headers|snippet|raw/.test(fields), fields);
-  assert.equal(asked[1]!.href, `${GMAIL}messages/pw-file-0001/attachments/pretend-attachment-pw-file-0001?fields=size%2Cdata`);
+  // Gmail's ID is opaque, with dots, a slash and marks of its own: it goes
+  // back as one escaped part of the path, exactly as Gmail gave it.
+  assert.equal(pretendAttachmentId('pw-file-0001'), 'ANGjdJ.pretend/pw-file-0001.v1+=~');
+  assert.equal(asked[1]!.href, `${GMAIL}messages/pw-file-0001/attachments/ANGjdJ.pretend%2Fpw-file-0001.v1%2B%3D~?fields=size%2Cdata`);
 
   // The same name, type and size the Mail tab already shows for it.
   const shown = await work.ask({ call: 'body', id: 'pw-file-0001' });
@@ -121,7 +124,9 @@ test('an attachment is read by its part, from the mailbox that holds its message
 
   // A part that is not a file, or not there, is gone, and no file is asked for.
   const before = gmail.calls.length;
-  for (const part of ['0', '0.0', '0.1', '', '7', '1.1']) {
+  // A part ID is only compared with Gmail's own, so any text a caller names
+  // within the bound is looked for, and one that names no file is gone.
+  for (const part of ['0', '0.0', '0.1', '', '7', '1.1', 'a', '1.', '../1', 'ANGjdJ.pretend/pw-file-0001.v1+=~']) {
     assert.deepEqual(await readAttachment(work, 'pw-file-0001', part), { kind: 'gone' }, `part ${JSON.stringify(part)}`);
   }
   assert.deepEqual(await readAttachment(work, 'pw-nofile-0001', '1'), { kind: 'gone' });
@@ -130,7 +135,7 @@ test('an attachment is read by its part, from the mailbox that holds its message
 
   // An ID not of its form is refused before anything is sent.
   const sent = gmail.calls.length;
-  for (const [message, part] of [['pw/file', '1'], ['', '1'], ['pw-file-0001', 'a'], ['pw-file-0001', '1.'], ['pw-file-0001', '../1'], ['x'.repeat(201), '1']] as const) {
+  for (const [message, part] of [['pw/file', '1'], ['', '1'], ['pw.file', '1'], ['x'.repeat(201), '1'], ['pw-file-0001', 'x'.repeat(201)]] as const) {
     assert.deepEqual(await readAttachment(work, message, part), { kind: 'invalid' });
   }
   assert.equal(gmail.calls.length, sent);
@@ -182,10 +187,10 @@ test("Gmail's refusals of an attachment read as they do for a message, and an an
       { kind: 'attachment', name: 'site-plan.pdf', type: 'application/pdf', size: 6, data: base64url(SIX) }],
   ];
   for (const [name, reply, expected] of cases) {
-    const { mailbox, urls } = mailboxAnswering((url) => (url.pathname.includes('/attachments/') ? reply.clone() : partsAnswer({ body: { attachmentId: 'file-token_1', size: 6 } })));
+    const { mailbox, urls } = mailboxAnswering((url) => (url.pathname.includes('/attachments/') ? reply.clone() : partsAnswer({ body: { attachmentId: 'file.token_1', size: 6 } })));
     assert.deepEqual(await readAttachment(mailbox, 'm1', '1'), expected, name);
     assert.equal(urls.length, 2, name);
-    assert.equal(urls[1]!.pathname, '/gmail/v1/users/me/messages/m1/attachments/file-token_1');
+    assert.equal(urls[1]!.pathname, '/gmail/v1/users/me/messages/m1/attachments/file.token_1');
   }
 });
 
@@ -228,16 +233,42 @@ test("a file Gmail put inside its part is read from the parts again, and must st
 });
 
 test('the parts walked for attachments are the ones the Mail tab names, in the same order', () => {
-  const file = (partId: string, name: string, extra: Record<string, unknown> = {}) => ({ partId, mimeType: 'Application/PDF', filename: name, body: { attachmentId: `id-${partId.replace('.', '_')}`, size: 10 }, ...extra });
+  const file = (partId: string, name: string, extra: Record<string, unknown> = {}) => ({ partId, mimeType: 'Application/PDF', filename: name, body: { attachmentId: `id-${partId}`, size: 10 }, ...extra });
   const payload = { partId: '', mimeType: 'multipart/mixed', filename: '', parts: [
     { partId: '0', mimeType: 'multipart/alternative', filename: '', parts: [{ partId: '0.0', mimeType: 'text/plain', filename: '', body: { data: 'aGk' } }] },
     file('1', 'first.pdf', { parts: [file('1.0', 'inside-a-file.pdf')] }),
     { partId: '2', mimeType: 'image/png', filename: '', body: { attachmentId: 'inline-picture', size: 3 } },
     { partId: '3', mimeType: 'multipart/mixed', filename: '', parts: [file('3.0', 'second.pdf'), file('3.1', 'x'.repeat(300))] },
-    file('4', 'bad-id.pdf', { body: { attachmentId: 'has spaces', size: 1 } }),
-    file('nine', 'bad-part.pdf'),
+    file('4', 'long-id.pdf', { body: { attachmentId: 'x'.repeat(4_097), size: 1 } }),
+    file('nine', 'named-part.pdf'),
+    file('p'.repeat(201), 'long-part.pdf'),
+    file('5', 'empty-id.pdf', { body: { attachmentId: '', size: 1 } }),
   ] };
   const found = attachmentPartsOf(payload);
   assert.deepEqual(found.map(({ name, type, size }) => ({ name, type, size })), readingOf(payload).attachments);
-  assert.deepEqual(found.map(({ part, attachment }) => [part, attachment]), [['1', 'id-1'], ['3.0', 'id-3_0'], ['3.1', 'id-3_1'], ['4', null], [null, 'id-nine']]);
+  // Gmail's IDs are kept as given, dots and all; only one over its bound, or
+  // an empty attachment ID, is not there.
+  assert.deepEqual(found.map(({ part, attachment }) => [part, attachment]), [['1', 'id-1'], ['3.0', 'id-3.0'], ['3.1', 'id-3.1'], ['4', null], ['nine', 'id-nine'], [null, `id-${'p'.repeat(201)}`], ['5', null]]);
+});
+
+test("an attachment ID Gmail gives is sent back as one escaped part of the path, and one that cannot be is never sent", async () => {
+  for (const [id, segment] of [['ANGjdJ.v1', 'ANGjdJ.v1'], ['a/b?c#d', 'a%2Fb%3Fc%23d'], ['%2e%2e', '%252e%252e'], ['x'.repeat(4_096), 'x'.repeat(4_096)]] as const) {
+    const { mailbox, urls } = mailboxAnswering((url) => (url.pathname.includes('/attachments/') ? json(200, { size: 6, data: base64url(SIX) }) : partsAnswer({ body: { attachmentId: id, size: 6 } })));
+    assert.equal((await readAttachment(mailbox, 'm1', '1')).kind, 'attachment', id.slice(0, 20));
+    assert.equal(urls[1]!.pathname, `/gmail/v1/users/me/messages/m1/attachments/${segment}`);
+  }
+  // A dot or two, which an address reads as a step, and half a surrogate
+  // pair, which cannot be escaped: the address is refused and nothing is sent.
+  for (const id of ['.', '..', 'a\ud800b']) {
+    const { mailbox, urls } = mailboxAnswering(() => partsAnswer({ body: { attachmentId: id, size: 6 } }));
+    assert.deepEqual(await readAttachment(mailbox, 'm1', '1'), { kind: 'refused_address' }, JSON.stringify(id));
+    assert.equal(urls.length, 1);
+  }
+  // Over the bound, or empty: no ID, so no file asked for; with no data in the
+  // part either, the file is not reachable.
+  for (const id of ['x'.repeat(4_097), '']) {
+    const { mailbox, urls } = mailboxAnswering(() => partsAnswer({ body: { attachmentId: id, size: 6 } }));
+    assert.deepEqual(await readAttachment(mailbox, 'm1', '1'), { kind: 'not_reachable' });
+    assert.ok(urls.every((url) => !url.pathname.includes('/attachments/')));
+  }
 });
