@@ -6,7 +6,9 @@
 // ID of that add for the version it was pressed on, so pressing again, or the
 // screen sending again when the install did not answer, is the same request.
 // An add whose outcome is not known is checked by reading the calendar, never
-// by writing it again.
+// by writing it again. An add that found a different event where this one
+// would go is a conflict: it is never written, the event found is left alone,
+// and the owner's Dismiss closes the proposal here and keeps its record.
 //
 // Nothing here talks to the install by itself. The shell hands in its own
 // `call` (a read, or a change that carries its request ID), `el`, its notice
@@ -15,7 +17,12 @@
 
 const NO_INVITES = 'No invitations will be sent.';
 
-export const CALENDAR_STATE_WORDS = { pending: 'Pending', adding: 'Not confirmed', added: 'Added' };
+export const CALENDAR_STATE_WORDS = { pending: 'Pending', adding: 'Not confirmed', conflict: 'Conflict', added: 'Added', closed: 'Closed' };
+
+// The colour a state is drawn in: a conflict waits on the owner, as a
+// pending proposal does.
+const LOOK = { pending: 'pending', adding: 'adding', conflict: 'pending', added: 'added', closed: 'closed' };
+const look = (state) => `cal-${LOOK[state] ?? state}`;
 
 // What to do about a result here, where the shell's advice says nothing or
 // says something these views do not mean.
@@ -26,6 +33,7 @@ export const CALENDAR_ADVICE = {
   cannot_apply: 'Clear the guests in Edit, then add it.',
   calendar_unavailable: 'Mailboxes says whether the account needs a sign-in.',
   refused: 'Check the details, then try again.',
+  conflict: 'Dismiss closes the proposal here. The event on your calendar stays as it is.',
   unavailable: 'Whether it changed is not known. It is shown again as it is now; check it before trying again.',
 };
 
@@ -98,6 +106,12 @@ export function receiptWords(receipt, at = (iso) => new Date(iso).toLocaleString
   return `Added ${at(receipt.added_at)}, ${how}. Version ${receipt.version}. Nobody was invited.`;
 }
 
+// The words of a conflict: what was found and what was left alone.
+export function conflictWords(conflict, closed, at = (iso) => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })) {
+  const found = `Your calendar already had a different event where this one would go, found ${at(conflict.found_at)}. Diligent did not add version ${conflict.version} and will not write it again. That event was left alone.`;
+  return closed ? `Closed. ${found}` : found;
+}
+
 export function calendarOnMatter({ el, call, notice, advice = {}, ended, accountName = (id) => id }) {
   const help = { ...advice, ...CALENDAR_ADVICE };
   // The request ID of each add, by proposal and the version it was pressed on.
@@ -148,7 +162,7 @@ export function calendarOnMatter({ el, call, notice, advice = {}, ended, account
     box.replaceChildren(
       heading(),
       el('div', { class: 'cal-line' },
-        el('span', { class: `badge cal-badge cal-${got.state}`, text: CALENDAR_STATE_WORDS[got.state] }),
+        el('span', { class: `badge cal-badge ${look(got.state)}`, text: CALENDAR_STATE_WORDS[got.state] }),
         el('span', { class: 'cal-line-words' },
           el('span', { class: 'cal-line-title', text: got.title }),
           el('span', { class: 'muted', text: `${when.day} · ${when.times} ${when.zone}` })),
@@ -189,7 +203,7 @@ export function calendarOnMatter({ el, call, notice, advice = {}, ended, account
       return;
     }
     const state = el('p', { class: 'cal-state' }, got.state === 'added' ? 'Calendar event · ' : 'Calendar proposal · ',
-      el('span', { class: `cal-state-word cal-${got.state}`, text: CALENDAR_STATE_WORDS[got.state] }));
+      el('span', { class: `cal-state-word ${look(got.state)}`, text: CALENDAR_STATE_WORDS[got.state] }));
     const parts = [top, title, state];
     if (got.state === 'pending' && editing === got.proposal) {
       parts.push(editForm(box, at, got, again));
@@ -218,8 +232,23 @@ export function calendarOnMatter({ el, call, notice, advice = {}, ended, account
   }
 
   // What follows the details in each state: the buttons while it waits, the
-  // check of an add whose outcome is not known, or the receipt.
+  // check of an add whose outcome is not known, the receipt, or a conflict and
+  // the owner's way to close it.
   function stateParts(box, at, got, again) {
+    if (got.state === 'conflict' || got.state === 'closed') {
+      const record = [
+        el('p', { class: `cal-note ${got.state === 'conflict' ? 'cal-unresolved' : ''}`.trim(), text: conflictWords(got.conflict, got.state === 'closed') }),
+        el('p', { class: 'cal-sub cal-event-id', text: `Event ${got.conflict.event}` }),
+      ];
+      if (got.state === 'closed') return record;
+      const dismiss = el('button', { type: 'button', class: 'button button-main', text: 'Dismiss' });
+      dismiss.addEventListener('click', () => void dismissIt(dismiss, at, got, again));
+      return [
+        ...record,
+        el('p', { class: 'cal-note', text: 'Dismiss closes this proposal here and keeps its record. Nothing is written to your calendar.' }),
+        el('div', { class: 'cal-actions' }, dismiss),
+      ];
+    }
     if (got.state === 'added') {
       return [
         el('p', { class: 'cal-note' }, el('span', { class: 'cal-ok', text: 'On your calendar. ' }), receiptWords(got.receipt)),
@@ -235,7 +264,8 @@ export function calendarOnMatter({ el, call, notice, advice = {}, ended, account
         const answer = await call('event_status', { proposal: got.proposal });
         if (ended(answer)) return;
         if (answer?.result === 'added') notice('The event is on your calendar, exactly as you added it. Nothing was written again.');
-        void again(answer?.result === 'added' ? '' : answerWords(answer, help));
+        // A conflict is drawn as its own state, which says what was found.
+        void again(answer?.result === 'added' || answer?.result === 'conflict' ? '' : answerWords(answer, help));
       });
       return [
         el('p', { class: 'cal-note cal-unresolved' },
@@ -267,8 +297,8 @@ export function calendarOnMatter({ el, call, notice, advice = {}, ended, account
     if (answer?.result === 'added') {
       notice('Added to your calendar. Nobody was invited.');
       void again();
-    } else if (answer?.result === 'add_unknown') {
-      // The unresolved state says it all, with Check calendar under it.
+    } else if (answer?.result === 'add_unknown' || answer?.result === 'conflict') {
+      // The unresolved or conflict state says it all, with what can be done under it.
       void again();
     } else if (answer?.result === 'changed_since') {
       void again(answerWords(answer, help));
@@ -284,7 +314,9 @@ export function calendarOnMatter({ el, call, notice, advice = {}, ended, account
     const answer = await change('event_dismiss', { proposal: got.proposal, request_id: crypto.randomUUID() });
     if (ended(answer)) return;
     if (answer?.result === 'dismissed') {
-      notice('The proposal was dismissed. Nothing was written to a calendar.');
+      notice(answer.state === 'closed'
+        ? 'The proposal was closed. Nothing was written to your calendar, and the event already there was left alone.'
+        : 'The proposal was dismissed. Nothing was written to a calendar.');
       location.hash = at.back;
       return;
     }

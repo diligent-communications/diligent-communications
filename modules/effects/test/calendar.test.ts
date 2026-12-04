@@ -320,7 +320,7 @@ test('the selected time zone holds across a clock change', async () => {
   now = new Date('2027-03-01T15:00:00.000Z');
 });
 
-test('a lost answer is read back: a match is added, a missing or different event stays unresolved and is never written again', async () => {
+test('a lost answer is read back: a match is added, a missing or unreadable one stays unresolved and is only read again', async () => {
   // Lost after the calendar applied it: the read back matches.
   const landed = await propose();
   calendar.mode = 'lose_after_apply';
@@ -342,8 +342,19 @@ test('a lost answer is read back: a match is added, a missing or different event
   assert.equal((await add(lost)).result, 'add_unknown');
   assert.equal((await run(owner, 'event_status', { proposal: lost })).result, 'add_unknown');
   assert.equal((await run(owner, 'event_edit', { request_id: requestId(), proposal: lost, version: 1, title: 'x' })).result, 'not_pending');
+  // Nothing found is no refusal and no conflict: the add may yet land, so it
+  // cannot be dismissed, and each check only reads.
+  const undismissable = await run(owner, 'event_dismiss', { request_id: requestId(), proposal: lost });
+  assert.deepEqual([undismissable.result, undismissable.state], ['not_pending', 'adding']);
+  const reads = calendar.reads;
+  for (let check = 0; check < 3; check += 1) {
+    const status = await run(owner, 'event_status', { proposal: lost });
+    assert.deepEqual([status.result, status.readback], ['add_unknown', 'missing']);
+  }
+  assert.equal(calendar.reads, reads + 3);
   assert.equal(calendar.inserts.length, 1);
   assert.equal((await claims(lost))[0]!.state, 'open');
+  assert.equal((await run(owner, 'event_get', { proposal: lost })).state, 'adding');
 
   // An unreadable calendar or a thrown write is unresolved too.
   const thrown = await propose();
@@ -351,15 +362,17 @@ test('a lost answer is read back: a match is added, a missing or different event
   calendar.readMode = 'unknown';
   const unreadable = await add(thrown);
   assert.deepEqual([unreadable.result, unreadable.readback], ['add_unknown', 'unreadable']);
+  assert.deepEqual([(await run(owner, 'event_status', { proposal: thrown })).readback, (await claims(thrown))[0]!.state], ['unreadable', 'open']);
   calendar.readMode = 'answer';
 
-  // Lost, and what the calendar holds differs from what was proposed.
+  // Lost, and what the calendar holds at the ID differs from what was
+  // proposed: a conflict, never added and never written again.
   const changed = await propose();
   calendar.mode = 'apply_different';
   const mismatch = await add(changed);
-  assert.deepEqual([mismatch.result, mismatch.readback], ['add_unknown', 'mismatch']);
-  assert.equal((await run(owner, 'event_status', { proposal: changed })).readback, 'mismatch');
-  assert.equal((await claims(changed))[0]!.state, 'open');
+  assert.equal(mismatch.result, 'conflict');
+  assert.equal((await run(owner, 'event_status', { proposal: changed })).result, 'conflict');
+  assert.equal((await claims(changed))[0]!.state, 'conflict');
   assert.equal(calendar.inserts.length, 3);
 
   // A later check that finds the exact event closes the claim with a receipt.
@@ -399,4 +412,86 @@ test('a plain refusal read back as missing lets the claim go; the stable event I
   const exists = await add(taken);
   assert.deepEqual([exists.result, exists.readback], ['add_unknown', 'missing']);
   assert.equal(calendar.events.size, 2);
+});
+
+test('a different event at the claimed ID is a conflict: never added or written again, left alone, and closed only by the owner', async () => {
+  const matter = newMatter();
+  const proposal = await propose({}, matter);
+  const event = await eventIdOf(proposal);
+  // Another event already holds the ID this proposal's add will claim.
+  const key = `${ACCOUNT}/primary/${event}`;
+  const theirs = { kind: 'calendar#event', status: 'confirmed', id: event, summary: 'Their own meeting',
+    start: { dateTime: '2027-03-10T14:00:00.000Z', timeZone: 'America/New_York' }, end: { dateTime: '2027-03-10T15:00:00.000Z', timeZone: 'America/New_York' } };
+  calendar.events.set(key, structuredClone(theirs));
+  const request_id = requestId();
+  const first = await add(proposal, 1, request_id);
+  assert.equal(first.result, 'conflict', first.description);
+  assert.deepEqual([first.proposal, first.account, first.calendar, first.event, first.version], [proposal, ACCOUNT, 'primary', event, 1]);
+  assert.match(String(first.payload), /^[0-9a-f]{64}$/);
+  assert.equal(first.found_at, now.toISOString());
+  // The one claimed insert was answered "exists"; one read found the other event.
+  assert.deepEqual([calendar.inserts.length, calendar.reads], [1, 1]);
+
+  // From here on, nothing reaches the calendar and its event never changes.
+  const provider = () => ({ inserts: calendar.inserts.length, reads: calendar.reads, events: calendar.events.size, theirs: calendar.events.get(key) });
+  const frozen = provider();
+  assert.deepEqual(frozen.theirs, theirs);
+  assert.deepEqual(await add(proposal, 1, request_id), first, 'an exact replay gets the kept answer');
+  const fresh = await add(proposal);
+  assert.deepEqual({ ...fresh, description: '' }, { ...first, description: '' }, 'a fresh confirm answers from the claim');
+  for (let check = 0; check < 2; check += 1) assert.equal((await run(owner, 'event_status', { proposal })).result, 'conflict');
+  const shown = await run(preparer, 'event_get', { proposal });
+  assert.deepEqual([shown.state, (shown.conflict as Record<string, unknown>).event, shown.receipt], ['conflict', event, undefined]);
+  const listed = await run(reader, 'event_list', { matter });
+  assert.deepEqual(listed.waiting, [{ proposal, matter, state: 'conflict' }]);
+  assert.equal((await run(owner, 'event_edit', { request_id: requestId(), proposal, version: 1, title: 'x' })).result, 'not_pending');
+  assert.equal((await run(preparer, 'event_propose', proposalInput(matter))).result, 'already_proposed', 'the conflict still waits on the owner');
+  // Closing it is the owner's alone.
+  for (const caller of [preparer, actor]) assert.equal((await run(caller, 'event_dismiss', { request_id: requestId(), proposal })).result, 'not_allowed');
+  assert.deepEqual(provider(), frozen);
+
+  const dismissed = await run(owner, 'event_dismiss', { request_id: requestId(), proposal });
+  assert.deepEqual([dismissed.result, dismissed.state, dismissed.event], ['dismissed', 'closed', event]);
+  assert.match(String(dismissed.description), /left alone/);
+  assert.deepEqual([(await run(owner, 'event_dismiss', { request_id: requestId(), proposal })).result], ['not_pending']);
+  // The record stays: the proposal, closed, and its claim with the event ID it took.
+  const closed = await run(owner, 'event_get', { proposal });
+  assert.deepEqual([closed.state, (closed.conflict as Record<string, unknown>).event, closed.version], ['closed', event, 1]);
+  const [claim] = await claims(proposal);
+  assert.deepEqual([claim!.state, claim!.event, claim!.version, claim!.request_id, claim!.payload, claim!.via], ['conflict', event, 1, request_id, first.payload, null]);
+  // Retries of the closed proposal still write nothing.
+  assert.equal((await add(proposal)).result, 'conflict');
+  assert.deepEqual(await add(proposal, 1, request_id), first);
+  assert.equal((await run(owner, 'event_status', { proposal })).result, 'conflict');
+  assert.deepEqual((await run(reader, 'event_list', { matter })).waiting, []);
+  assert.deepEqual(provider(), frozen, 'checks, dismissal and retries asked nothing of the calendar');
+
+  // A later proposal for the matter has its own ID and event ID, and waits for its own Add.
+  const next = await propose({ title: 'Site walk, moved' }, matter);
+  assert.notEqual(next, proposal);
+  assert.notEqual(await eventIdOf(next), event);
+  assert.equal((await run(owner, 'event_get', { proposal: next })).state, 'pending');
+  assert.deepEqual(provider(), frozen);
+  const added = await add(next);
+  assert.deepEqual([added.result, added.event, added.via], ['added', await eventIdOf(next), 'response']);
+  assert.equal(calendar.inserts.length, frozen.inserts + 1);
+  assert.deepEqual(calendar.events.get(key), theirs, 'the other event is left alone');
+});
+
+test('an unresolved add read later as a different event becomes a conflict, and a found event in another calendar stays unresolved', async () => {
+  const proposal = await propose();
+  calendar.mode = 'lose_before_apply';
+  assert.deepEqual((await add(proposal)).readback, 'missing');
+  const { target } = calendar.inserts[0]!;
+  // A read that answers from another calendar says nothing of this one.
+  const realRead = calendar.read.bind(calendar);
+  calendar.read = async (asked) => ({ kind: 'found', calendar: 'elsewhere@group.calendar.google.com', event: { id: asked.event, summary: 'x' } });
+  const elsewhere = await run(owner, 'event_status', { proposal });
+  assert.deepEqual([elsewhere.result, elsewhere.readback], ['add_unknown', 'unreadable']);
+  calendar.read = realRead;
+  // Later the ID holds something else: the check settles it as a conflict.
+  calendar.events.set(PretendCalendar.key(target), { id: target.event, summary: 'Not this one', status: 'confirmed', start: { dateTime: '2027-03-10T14:00:00.000Z', timeZone: 'America/New_York' }, end: { dateTime: '2027-03-10T15:00:00.000Z', timeZone: 'America/New_York' } });
+  assert.equal((await run(owner, 'event_status', { proposal })).result, 'conflict');
+  assert.equal((await run(owner, 'event_get', { proposal })).state, 'conflict');
+  assert.equal(calendar.inserts.length, 1);
 });

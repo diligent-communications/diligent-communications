@@ -297,8 +297,8 @@ test('the levels, request IDs and named results are the ones the operations tabl
     event_get: ['prepare', false, 'proposal unknown_proposal'],
     event_edit: ['you', true, 'edited not_pending unknown_proposal'],
     event_dismiss: ['you', true, 'dismissed not_pending unknown_proposal'],
-    event_add: ['you', true, 'add_unknown added calendar_unavailable cannot_apply refused unknown_proposal'],
-    event_status: ['you', false, 'add_unknown added pending unknown_proposal'],
+    event_add: ['you', true, 'add_unknown added calendar_unavailable cannot_apply conflict refused unknown_proposal'],
+    event_status: ['you', false, 'add_unknown added conflict pending unknown_proposal'],
     // The one operation that makes mail leave: the person's alone, with a
     // request ID. What came of a send is a read that may write the claim's
     // outcome: no request ID, no kept answer, no line. A withdrawal is the

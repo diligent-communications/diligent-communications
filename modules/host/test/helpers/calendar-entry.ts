@@ -6,8 +6,9 @@
 // connections tests does, so a pretend agent can sort it into the Brief.
 //
 // The pretend calendar keeps its events in this entry's memory, keeps every
-// insert asked of it, and can lose an answer, so a check can see what the
-// calendar holds and how many inserts it was sent. Its two test addresses,
+// insert asked of it, can lose an answer, and can already hold another event
+// at the ID an add claims, so a check can see what the calendar holds and how
+// many inserts it was sent. Its two test addresses,
 // under `/__test/calendar`, exist on this entry alone. The calendar writes
 // only for a mailbox eligible for prepared replies, checked again when the
 // claim lands, as a real calendar connection would be.
@@ -26,10 +27,12 @@ import { PRETEND_ACCOUNTS, PRETEND_PAGE, pretendGoogle, pretendPage } from '../.
 import type { CalendarProvider, CalendarTarget, EventPayload, InsertAnswer, ReadAnswer } from '../../../effects/src/calendar.ts';
 
 // What the next insert does: lands and answers; lands and its answer is lost
-// on the way back; or lands, its answer is lost and the read just after it
-// cannot be made either, so the add is left unresolved until a later check.
-type InsertMode = 'apply' | 'lose_after_apply' | 'lose_answer_and_read';
-const MODES: readonly InsertMode[] = ['apply', 'lose_after_apply', 'lose_answer_and_read'];
+// on the way back; lands, its answer is lost and the read just after it
+// cannot be made either, so the add is left unresolved until a later check;
+// is lost before it lands, so every read finds nothing; or finds a different
+// event already at the ID, put there by someone else, and is refused as taken.
+type InsertMode = 'apply' | 'lose_after_apply' | 'lose_answer_and_read' | 'lose_before_apply' | 'another_event_at_id';
+const MODES: readonly InsertMode[] = ['apply', 'lose_after_apply', 'lose_answer_and_read', 'lose_before_apply', 'another_event_at_id'];
 
 // The entry exports only its handler: the runtime takes every export as one.
 const CALENDAR_TEST_PATH = '/__test/calendar';
@@ -50,17 +53,22 @@ class PretendCalendar implements CalendarProvider {
   async insert(target: CalendarTarget, event: EventPayload, options: { sendUpdates: 'none' }): Promise<InsertAnswer> {
     this.inserts.push({ target, event: structuredClone(event), options });
     const key = PretendCalendar.key(target);
-    if (this.events.has(key)) return { kind: 'exists' };
+    // Each mode holds for one insert: the next one lands and answers again.
+    const mode = this.mode;
+    this.mode = 'apply';
     // Google gives times back in its own form: here, as UTC. It keeps no
     // reminders of its own on the event, so the calendar's own apply.
     const utc = (time: EventPayload['start']) => ({ dateTime: new Date(time.dateTime).toISOString(), timeZone: time.timeZone });
+    if (mode === 'another_event_at_id' && !this.events.has(key)) {
+      this.events.set(key, { kind: 'calendar#event', status: 'confirmed', id: event.id, summary: 'Someone else\'s event',
+        start: utc(event.start), end: utc(event.end), attendees: [], reminders: { useDefault: true } });
+    }
+    if (this.events.has(key)) return { kind: 'exists' };
+    if (mode === 'lose_before_apply') return { kind: 'unknown' };
     const stored = { kind: 'calendar#event', status: 'confirmed', id: event.id, summary: event.summary,
       ...(event.location === undefined ? {} : { location: event.location }),
       start: utc(event.start), end: utc(event.end), attendees: [], reminders: { useDefault: true } };
     this.events.set(key, stored);
-    const mode = this.mode;
-    // A lost answer is lost once: the next insert answers again.
-    this.mode = 'apply';
     if (mode === 'lose_answer_and_read') this.unreadable = 1;
     return mode === 'apply' ? { kind: 'created', event: structuredClone(stored) } : { kind: 'unknown' };
   }

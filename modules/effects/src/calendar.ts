@@ -16,13 +16,21 @@
 //      attendees and `sendUpdates: none`.
 //   7. What came of it lands by itself at once. A lost, ambiguous or
 //      conflicting answer is read back by calendar and event ID, and only an
-//      exact match of the payload closes the claim as added.
+//      exact match of the payload closes the claim as added. A read that finds
+//      a different event at that ID closes it as a conflict: never added, never
+//      written again, and the event found is left alone. A read that finds
+//      nothing, or cannot be made, leaves the claim open, to be read again.
 //
 // A claim is never taken twice: its key is the proposal, and the calendar and
 // event ID are unique too. A refusal the calendar states plainly, read back
 // as missing, lets the claim go so the owner may try again with a fresh
 // request; the event ID stays the same, so a refused write that did land
 // anyway is found by its ID, never written a second time.
+//
+// A conflict waits on the owner, who may dismiss it. That closes the proposal
+// and keeps it and its claim, with the event ID, version and payload hash, as
+// the record of what happened; a later proposal for the matter has an ID, and
+// so an event ID, of its own, and needs its own Add.
 //
 // The calendar itself is behind `CalendarProvider`, handed in. This file
 // never holds a sign-in and never calls Google.
@@ -60,11 +68,11 @@ export const calendarStep = [
     time_zone TEXT NOT NULL CHECK (length(time_zone) BETWEEN 1 AND 64),
     place TEXT CHECK (place IS NULL OR length(place) BETWEEN 1 AND 300),
     guests TEXT CHECK (guests IS NULL OR length(guests) BETWEEN 1 AND 25600),
-    state TEXT NOT NULL CHECK (state IN ('pending', 'claimed', 'added')),
+    state TEXT NOT NULL CHECK (state IN ('pending', 'claimed', 'added', 'conflict', 'closed')),
     version INTEGER NOT NULL CHECK (version >= 1),
     who TEXT NOT NULL, made_at TEXT NOT NULL, changed_at TEXT NOT NULL
   ) STRICT`,
-  "CREATE UNIQUE INDEX effects_calendar_one_waiting ON effects_calendar_proposals (matter) WHERE state IN ('pending', 'claimed')",
+  "CREATE UNIQUE INDEX effects_calendar_one_waiting ON effects_calendar_proposals (matter) WHERE state IN ('pending', 'claimed', 'conflict')",
   `CREATE TABLE effects_calendar_claims (
     proposal TEXT PRIMARY KEY CHECK (length(proposal) = 32 AND proposal NOT GLOB '*[^0-9a-f]*'),
     account TEXT NOT NULL CHECK (length(account) = 16 AND account NOT GLOB '*[^0-9a-f]*'),
@@ -73,11 +81,12 @@ export const calendarStep = [
     version INTEGER NOT NULL CHECK (version >= 1),
     payload TEXT NOT NULL CHECK (length(payload) = 64 AND payload NOT GLOB '*[^0-9a-f]*'),
     request_id TEXT NOT NULL CHECK (length(request_id) BETWEEN 8 AND 100),
-    state TEXT NOT NULL CHECK (state IN ('open', 'added')),
+    state TEXT NOT NULL CHECK (state IN ('open', 'added', 'conflict')),
     via TEXT CHECK (via IS NULL OR via IN ('response', 'readback')),
     claimed_at TEXT NOT NULL, closed_at TEXT,
     UNIQUE (account, calendar, event),
-    CHECK ((state = 'added') = (via IS NOT NULL AND closed_at IS NOT NULL))
+    CHECK ((state = 'added') = (via IS NOT NULL)),
+    CHECK ((state = 'open') = (closed_at IS NULL))
   ) STRICT`,
 ] as const;
 
@@ -134,11 +143,12 @@ const results = {
   proposal: 'An event proposal and its state.',
   unknown_proposal: 'No event proposal has that ID.',
   edited: 'The proposal was changed and has a new version. Nothing was written to a calendar.',
-  dismissed: 'The proposal was erased. Nothing was written to a calendar.',
+  dismissed: 'The proposal was dismissed. Nothing was written to a calendar, and an event already on it was left alone.',
   not_pending: 'The owner already asked to add this event, so it can no longer be changed or dismissed.',
   cannot_apply: 'Adding writes only to the primary calendar and invites nobody. Nothing was written; the proposal is still waiting.',
   added: 'The calendar holds this event, checked against what was proposed. Nobody was invited.',
   add_unknown: 'Diligent could not tell whether the calendar took this event. It has not been written again.',
+  conflict: 'The calendar holds a different event at this event\'s ID, so this one was not added and will not be written again. The event on the calendar was left alone. Dismiss the proposal to close it.',
   refused: 'The calendar refused this event and it was not found there. The proposal is waiting again.',
   pending: 'The proposal is waiting for the owner.',
 } as const;
@@ -189,7 +199,7 @@ export const calendarOperations: readonly Operation[] = [
   },
   {
     name: 'event_dismiss', part: 'effects', level: 'you', changes: true, request_id: true,
-    meaning: 'Erase a waiting event proposal without writing a calendar.',
+    meaning: 'Dismiss an event proposal without writing a calendar: erase one still waiting, or close one whose add found a different event, keeping its record.',
     input: { proposal: proposalField },
     results: pick('dismissed', 'unknown_proposal', 'not_pending'),
   },
@@ -197,7 +207,7 @@ export const calendarOperations: readonly Operation[] = [
     name: 'event_add', part: 'effects', level: 'you', changes: true, request_id: true,
     meaning: 'Add to calendar: write the exact version the owner saw to the primary calendar, once, inviting nobody.',
     input: { proposal: proposalField, version: versionField },
-    results: pick('added', 'add_unknown', 'refused', 'cannot_apply', 'unknown_proposal', 'calendar_unavailable'),
+    results: pick('added', 'add_unknown', 'conflict', 'refused', 'cannot_apply', 'unknown_proposal', 'calendar_unavailable'),
     // Each says this run wrote nothing new, so the same request ID runs again.
     not_kept: ['add_unknown', 'calendar_unavailable'],
   },
@@ -205,7 +215,7 @@ export const calendarOperations: readonly Operation[] = [
     name: 'event_status', part: 'effects', level: 'you', changes: false, request_id: false, bookkeeping: true,
     meaning: 'What came of adding a proposal. An unresolved add is read back from the calendar, never written again.',
     input: { proposal: proposalField },
-    results: pick('pending', 'added', 'add_unknown', 'unknown_proposal'),
+    results: pick('pending', 'added', 'add_unknown', 'conflict', 'unknown_proposal'),
   },
 ];
 
@@ -289,13 +299,20 @@ export function resolveLocal(local: string, zone: string): Resolved | null {
 
 type ProposalRow = {
   id: string; matter: string; account: string; calendar: string; title: string; starts: string; ends: string;
-  time_zone: string; place: string | null; guests: string | null; state: 'pending' | 'claimed' | 'added';
+  time_zone: string; place: string | null; guests: string | null; state: 'pending' | 'claimed' | 'added' | 'conflict' | 'closed';
   version: number; who: string; made_at: string; changed_at: string;
 };
 type ClaimRow = {
   proposal: string; account: string; calendar: string; event: string; version: number; payload: string;
-  request_id: string; state: 'open' | 'added'; via: 'response' | 'readback' | null; claimed_at: string; closed_at: string | null;
+  request_id: string; state: 'open' | 'added' | 'conflict'; via: 'response' | 'readback' | null; claimed_at: string; closed_at: string | null;
 };
+
+// A proposal's state in the words the operations give: a claimed one is
+// still being added.
+const stateWord = (state: ProposalRow['state']) => (state === 'claimed' ? 'adding' : state);
+// The states that still wait on the owner: one per matter.
+const WAITING_STATES: readonly ProposalRow['state'][] = ['pending', 'claimed', 'conflict'];
+const WAITING = `(${WAITING_STATES.map((state) => `'${state}'`).join(', ')})`;
 type Fields = { title: string; starts: string; ends: string; time_zone: string; place: string | null; guests: string | null };
 
 async function proposalOf(store: Store, id: string): Promise<ProposalRow | undefined> {
@@ -374,6 +391,13 @@ function receiptOf(claim: ClaimRow): Record<string, unknown> {
     version: claim.version, payload: claim.payload, via: claim.via, added_at: claim.closed_at };
 }
 
+// What a conflict keeps: the claim as it was made and when the different
+// event was found.
+function conflictOf(claim: ClaimRow): Record<string, unknown> {
+  return { proposal: claim.proposal, account: claim.account, calendar: claim.calendar, event: claim.event,
+    version: claim.version, payload: claim.payload, claimed_at: claim.claimed_at, found_at: claim.closed_at };
+}
+
 type Readback = 'match' | 'missing' | 'mismatch' | 'unreadable';
 
 async function readBack(provider: CalendarProvider, claim: ClaimRow, wanted: EventPayload): Promise<Readback> {
@@ -384,35 +408,52 @@ async function readBack(provider: CalendarProvider, claim: ClaimRow, wanted: Eve
     return 'unreadable';
   }
   if (found.kind === 'missing') return 'missing';
-  if (found.kind !== 'found') return 'unreadable';
-  return found.calendar === claim.calendar && matchesPayload(found.event, wanted) ? 'match' : 'mismatch';
+  // An answer from another calendar says nothing of this one.
+  if (found.kind !== 'found' || found.calendar !== claim.calendar) return 'unreadable';
+  return matchesPayload(found.event, wanted) ? 'match' : 'mismatch';
 }
 
-// Closes an open claim as added, by itself. A claim another run closed first
-// stays as that run closed it, and every run answers from the row.
-async function closeAdded(store: Store, claim: ClaimRow, via: 'response' | 'readback', now: Date): Promise<ClaimRow> {
+// Closes an open claim, by itself: as added, by the calendar's answer or a
+// read; or as a conflict, when a read found a different event at its ID. A
+// conflict keeps the claim's event ID, version and hash, and its proposal
+// waits on the owner to dismiss it. A claim another run closed first stays as
+// that run closed it, and every run answers from the row.
+async function closeClaim(store: Store, claim: ClaimRow, how: { state: 'added'; via: 'response' | 'readback' } | { state: 'conflict' }, now: Date): Promise<ClaimRow> {
+  const via = how.state === 'added' ? how.via : null;
   await store.land([
-    { sql: "UPDATE effects_calendar_claims SET state = 'added', via = ?, closed_at = ? WHERE proposal = ? AND state = 'open'", values: [via, now.toISOString(), claim.proposal] },
-    { sql: "UPDATE effects_calendar_proposals SET state = 'added' WHERE id = ? AND state = 'claimed'", values: [claim.proposal] },
+    { sql: "UPDATE effects_calendar_claims SET state = ?, via = ?, closed_at = ? WHERE proposal = ? AND state = 'open'", values: [how.state, via, now.toISOString(), claim.proposal] },
+    { sql: "UPDATE effects_calendar_proposals SET state = ?, changed_at = CASE WHEN ? = 'conflict' THEN ? ELSE changed_at END WHERE id = ? AND state = 'claimed'",
+      values: [how.state, how.state, now.toISOString(), claim.proposal] },
   ]);
   return (await claimOf(store, claim.proposal))!;
 }
 
-// Settles an open claim from a read of the calendar alone. Never writes it.
-async function settleOpen(store: Store, provider: CalendarProvider, claim: ClaimRow, proposal: ProposalRow, now: Date): Promise<Outcome> {
-  const wanted = await payloadOf(proposal);
-  const readback = await readBack(provider, claim, wanted);
-  if (readback === 'match') {
-    const closed = await closeAdded(store, claim, 'readback', now);
-    return says('added', receiptOf(closed), undefined, claim.proposal);
-  }
-  return says('add_unknown', { proposal: claim.proposal, event: claim.event, readback }, undefined, claim.proposal);
-}
-
-async function fromClaim(store: Store, provider: CalendarProvider, claim: ClaimRow, proposal: ProposalRow, now: Date): Promise<Outcome> {
+// The answer a closed claim gives, from its row alone.
+function closedAnswer(claim: ClaimRow): Outcome {
   return claim.state === 'added'
     ? says('added', receiptOf(claim), undefined, claim.proposal)
-    : settleOpen(store, provider, claim, proposal, now);
+    : says('conflict', conflictOf(claim), undefined, claim.proposal);
+}
+
+// What a read of the calendar settles an open claim as. A match closes it as
+// added and a different event as a conflict; nothing found, or nothing
+// readable, leaves it open.
+async function settled(store: Store, claim: ClaimRow, readback: Readback, now: Date): Promise<Outcome | null> {
+  if (readback === 'match') return closedAnswer(await closeClaim(store, claim, { state: 'added', via: 'readback' }, now));
+  if (readback === 'mismatch') return closedAnswer(await closeClaim(store, claim, { state: 'conflict' }, now));
+  return null;
+}
+
+// Settles an open claim from a read of the calendar alone. Never writes it.
+async function settleOpen(store: Store, provider: CalendarProvider, claim: ClaimRow, proposal: ProposalRow, now: Date): Promise<Outcome> {
+  const readback = await readBack(provider, claim, await payloadOf(proposal));
+  return (await settled(store, claim, readback, now))
+    ?? says('add_unknown', { proposal: claim.proposal, event: claim.event, readback }, undefined, claim.proposal);
+}
+
+// A closed claim answers from its row and asks the calendar nothing.
+async function fromClaim(store: Store, provider: CalendarProvider, claim: ClaimRow, proposal: ProposalRow, now: Date): Promise<Outcome> {
+  return claim.state === 'open' ? settleOpen(store, provider, claim, proposal, now) : closedAnswer(claim);
 }
 
 // ---- The work ------------------------------------------------------------
@@ -435,7 +476,7 @@ export function calendarWork(store: Store, seams: CalendarSeams): Readonly<Recor
       if ((await seams.matters.matter(matter)) === undefined) return says('unknown_matter');
       const eligible = await seams.accounts();
       if (!eligible.ids.includes(account)) return says('calendar_unavailable');
-      const waiting = "FROM effects_calendar_proposals WHERE matter = ? AND state IN ('pending', 'claimed')";
+      const waiting = `FROM effects_calendar_proposals WHERE matter = ? AND state IN ${WAITING}`;
       if ((await store.rows(`SELECT 1 ${waiting}`, matter)).length > 0) return says('already_proposed');
       const id = crypto.randomUUID().replaceAll('-', '');
       const at = now.toISOString();
@@ -457,7 +498,8 @@ export function calendarWork(store: Store, seams: CalendarSeams): Readonly<Recor
         'SELECT id, matter, state FROM effects_calendar_proposals WHERE (matter = ? OR ? IS NULL) ORDER BY made_at, id', matter, matter);
       // Beside the IDs, each proposal still waiting on the owner with its
       // matter, so the Brief can mark those matters from one read.
-      const waiting = rows.filter((row) => row.state !== 'added').map((row) => ({ proposal: row.id, matter: row.matter, state: row.state === 'claimed' ? 'adding' : row.state }));
+      const waiting = rows.filter((row) => (WAITING_STATES as readonly string[]).includes(row.state))
+        .map((row) => ({ proposal: row.id, matter: row.matter, state: stateWord(row.state as ProposalRow['state']) }));
       return says('listed', { proposals: rows.map((row) => row.id), waiting });
     },
 
@@ -471,15 +513,16 @@ export function calendarWork(store: Store, seams: CalendarSeams): Readonly<Recor
         proposal: row.id, matter: row.matter, account: row.account, calendar: row.calendar, title: row.title,
         start: row.starts, end: row.ends, time_zone: row.time_zone, starts_at: new Date(start.instant).toISOString(), ends_at: new Date(end.instant).toISOString(),
         ...(row.place === null ? {} : { place: row.place }), guests: row.guests === null ? [] : row.guests.split(', '),
-        version: row.version, state: row.state === 'claimed' ? 'adding' : row.state, by: row.who, proposed_at: row.made_at,
+        version: row.version, state: stateWord(row.state), by: row.who, proposed_at: row.made_at,
         ...(claim?.state === 'added' ? { receipt: receiptOf(claim) } : {}),
+        ...(claim?.state === 'conflict' ? { conflict: conflictOf(claim) } : {}),
       });
     },
 
     async event_edit({ input, now }) {
       const row = await proposalOf(store, String(input.proposal));
       if (row === undefined) return says('unknown_proposal');
-      if (row.state !== 'pending') return says('not_pending', { proposal: row.id, state: row.state === 'claimed' ? 'adding' : 'added' });
+      if (row.state !== 'pending') return says('not_pending', { proposal: row.id, state: stateWord(row.state) });
       if (Number(input.version) !== row.version) return changedSince(row, row.version);
       const given = (name: string) => (input[name] === undefined ? undefined : String(input[name]));
       if (['title', 'start', 'end', 'time_zone', 'place', 'guests'].every((name) => input[name] === undefined)) return invalid('Give at least one field to change.');
@@ -497,10 +540,21 @@ export function calendarWork(store: Store, seams: CalendarSeams): Readonly<Recor
       ], row.id);
     },
 
-    async event_dismiss({ input }) {
+    async event_dismiss({ input, now }) {
       const row = await proposalOf(store, String(input.proposal));
       if (row === undefined) return says('unknown_proposal');
-      if (row.state !== 'pending') return says('not_pending', { proposal: row.id, state: row.state === 'claimed' ? 'adding' : 'added' });
+      // A conflict is closed, not erased: the proposal and its claim stay as
+      // the record of the event ID that was taken. Nothing is asked of the
+      // calendar, and the event found there is left alone.
+      if (row.state === 'conflict') {
+        const claim = (await claimOf(store, row.id))!;
+        return says('dismissed', { proposal: row.id, state: 'closed', event: claim.event }, [
+          stillTrue("SELECT 1 FROM effects_calendar_proposals p JOIN effects_calendar_claims c ON c.proposal = p.id WHERE p.id = ? AND p.state = 'conflict' AND c.state = 'conflict'", [row.id]),
+          { sql: "UPDATE effects_calendar_proposals SET state = 'closed', changed_at = ? WHERE id = ?", values: [now.toISOString(), row.id] },
+        ], row.id);
+      }
+      // An unresolved add may yet have landed, so it is never dismissed.
+      if (row.state !== 'pending') return says('not_pending', { proposal: row.id, state: stateWord(row.state) });
       return says('dismissed', { proposal: row.id }, [
         stillTrue("SELECT 1 FROM effects_calendar_proposals WHERE id = ? AND state = 'pending'", [row.id]),
         { sql: 'DELETE FROM effects_calendar_proposals WHERE id = ?', values: [row.id] },
@@ -549,12 +603,11 @@ export function calendarWork(store: Store, seams: CalendarSeams): Readonly<Recor
           answer = { kind: 'unknown' };
         }
         if (answer.kind === 'created' && matchesPayload(answer.event, payload)) {
-          return says('added', receiptOf(await closeAdded(store, claim, 'response', now)), undefined, row.id);
+          return closedAnswer(await closeClaim(store, claim, { state: 'added', via: 'response' }, now));
         }
         const readback = await readBack(provider, claim, payload);
-        if (readback === 'match') {
-          return says('added', receiptOf(await closeAdded(store, claim, 'readback', now)), undefined, row.id);
-        }
+        const closed = await settled(store, claim, readback, now);
+        if (closed !== null) return closed;
         // Only a plain refusal that the read shows did not land lets the
         // claim go. Anything else leaves it open, unresolved.
         if (answer.kind === 'refused' && readback === 'missing') {

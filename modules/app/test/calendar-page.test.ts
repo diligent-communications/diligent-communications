@@ -9,8 +9,11 @@
 // the proposal beside its matter, an edit that keeps it waiting, one Add of
 // the version on screen with the calendar holding exactly the receipt, guests
 // shown and never applied, a Dismiss that writes nothing, an Add the install
-// did not answer sent again with the same request ID, and an add whose answer
-// and first read were lost, settled by Check calendar without a second insert.
+// did not answer sent again with the same request ID, an add whose answer
+// and first read were lost, settled by Check calendar without a second insert,
+// an add lost before it landed that stays unresolved however often it is
+// checked, and an add that found someone else's event at its ID: a conflict,
+// never added, closed only by the owner's Dismiss, with that event left alone.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -21,6 +24,7 @@ import type { Account } from '../../../contracts/account.ts';
 import { loadMadeUpBrief } from '../../brief/test/helpers/made-up.ts';
 import { connect } from '../../connections/test/helpers/connect.ts';
 import { PRETEND_ACCOUNTS, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
+import { eventIdOf } from '../../effects/src/calendar.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { post, screen } from '../../host/test/helpers/ways.ts';
@@ -264,4 +268,107 @@ test('an add whose answer and first read were lost shows it unresolved, and Chec
     assert.equal(checked.inserts.length, unresolved.inserts.length, 'the check wrote nothing');
     assert.ok(checked.reads > unresolved.reads);
   });
+});
+
+test('an add lost before it landed stays Not confirmed: Check calendar only reads, and the proposal cannot be dismissed while it may yet land', async () => {
+  const matter = matters.sealant!;
+  const proposal = await propose(matter);
+  await nextInsert('lose_before_apply');
+
+  await withScreen(`#/matter/${matter}?calendar=${proposal}`, async (page) => {
+    await page.until(() => stateWord(page) === 'Pending', 'the proposal');
+    await button(proposalBox(page), 'Add to calendar')!.fire('click');
+    await page.until(() => stateWord(page) === 'Not confirmed', 'the unresolved add');
+    const unresolved = await seen();
+    assert.equal(button(proposalBox(page), 'Dismiss'), undefined);
+    await button(proposalBox(page), 'Check calendar')!.fire('click');
+    await page.until(() => page.document.querySelector('.cal-said')?.textContent.includes('could not tell') === true, 'the check, still unresolved');
+    assert.equal(stateWord(page), 'Not confirmed');
+    assert.ok(button(proposalBox(page), 'Check calendar') !== undefined, 'it can be checked again');
+    const checked = await seen();
+    assert.equal(checked.inserts.length, unresolved.inserts.length, 'the check wrote nothing');
+    assert.equal(checked.reads, unresolved.reads + 1, 'the check only read');
+  });
+  const refused = await person.call('event_dismiss', { request_id: crypto.randomUUID(), proposal });
+  assert.deepEqual([refused.result, refused.state], ['not_pending', 'adding']);
+  assert.equal((await person.call('event_get', { proposal })).state, 'adding');
+});
+
+test('an add that finds someone else\'s event at its ID is a conflict, never added; only the owner closes it, that event is left alone, and a new proposal needs its own Add', async () => {
+  const matter = matters.deposit!;
+  const proposal = await propose(matter);
+  const event = await eventIdOf(proposal);
+  const key = `${account}/primary/${event}`;
+  await nextInsert('another_event_at_id');
+  let request_id = '';
+
+  await withScreen(`#/matter/${matter}?calendar=${proposal}`, async (page) => {
+    await page.until(() => stateWord(page) === 'Pending', 'the proposal');
+    await button(proposalBox(page), 'Add to calendar')!.fire('click');
+    await page.until(() => stateWord(page) === 'Conflict', 'the conflict');
+    const box = proposalBox(page)!;
+    for (const words of ['Calendar proposal · Conflict', 'Your calendar already had a different event where this one would go', 'Diligent did not add version 1 and will not write it again.',
+      'That event was left alone.', `Event ${event}`, 'Dismiss closes this proposal here and keeps its record. Nothing is written to your calendar.']) {
+      assert.ok(box.textContent.includes(words), `the conflict shows ${words}`);
+    }
+    assert.deepEqual(['Add to calendar', 'Edit', 'Check calendar'].map((words) => button(box, words)), [undefined, undefined, undefined]);
+    assert.ok(button(box, 'Dismiss') !== undefined);
+    request_id = String(calls(page, 'event_add')[0]!.request_id);
+  });
+
+  // From here on, the calendar is asked nothing and its event never changes.
+  const frozen = await seen();
+  const theirs = frozen.events.find((one) => one.key === key)!.event;
+  assert.equal(theirs.summary, 'Someone else\'s event');
+  const unchanged = async (why: string) => {
+    const now = await seen();
+    assert.deepEqual([now.inserts.length, now.reads, now.events.find((one) => one.key === key)!.event], [frozen.inserts.length, frozen.reads, theirs], why);
+  };
+  // Reopened, it is still the conflict; an exact replay, a fresh confirm and a check all answer from the record.
+  await withScreen(`#/matter/${matter}?calendar=${proposal}`, async (page) => {
+    await page.until(() => stateWord(page) === 'Conflict', 'the conflict, opened again');
+    assert.equal(calls(page, 'event_add').length, 0);
+  });
+  const replay = await person.call('event_add', { request_id, proposal, version: 1 });
+  assert.deepEqual([replay.result, replay.event], ['conflict', event]);
+  assert.equal((await person.call('event_add', { request_id: crypto.randomUUID(), proposal, version: 1 })).result, 'conflict');
+  assert.equal((await person.call('event_status', { proposal })).result, 'conflict');
+  // An agent cannot close it.
+  const { answer: agentTry } = await post(install, 'event_dismiss', { request_id: crypto.randomUUID(), proposal }, { authorization: `Bearer ${token}` });
+  assert.equal(agentTry.result, 'not_allowed');
+  await unchanged('replays, checks and an agent\'s try asked nothing of the calendar');
+
+  // The owner's Dismiss closes it and keeps the record.
+  await withScreen(`#/matter/${matter}?calendar=${proposal}`, async (page) => {
+    await page.until(() => stateWord(page) === 'Conflict', 'the conflict');
+    await button(proposalBox(page), 'Dismiss')!.fire('click');
+    await page.until(() => page.document.querySelector('[data-notice-text]')?.textContent === 'The proposal was closed. Nothing was written to your calendar, and the event already there was left alone.', 'the close');
+    const dismissals = calls(page, 'event_dismiss');
+    assert.deepEqual(dismissals.map(({ proposal: id }) => id), [proposal]);
+  });
+  const closed = await person.call('event_get', { proposal });
+  assert.deepEqual([closed.state, (closed.conflict as { event: string }).event, closed.receipt], ['closed', event, undefined]);
+  assert.equal((await person.call('event_add', { request_id: crypto.randomUUID(), proposal, version: 1 })).result, 'conflict');
+  assert.deepEqual((await person.call('event_add', { request_id, proposal, version: 1 })).result, 'conflict');
+  await unchanged('the close and retries of the closed proposal asked nothing of the calendar');
+  await withScreen(`#/matter/${matter}?calendar=${proposal}`, async (page) => {
+    await page.until(() => stateWord(page) === 'Closed', 'the closed record');
+    assert.ok(proposalBox(page)!.textContent.includes('Closed. Your calendar already had a different event'));
+    assert.equal(proposalBox(page)!.querySelectorAll('button').length, 0);
+  });
+
+  // A new proposal for the matter has its own ID and event ID, and is written only by its own Add.
+  const next = await propose(matter, { title: 'Made-up boundary survey, moved' });
+  assert.notEqual(next, proposal);
+  assert.notEqual(await eventIdOf(next), event);
+  await unchanged('a new proposal writes nothing');
+  await withScreen(`#/matter/${matter}?calendar=${next}`, async (page) => {
+    await page.until(() => stateWord(page) === 'Pending', 'the new proposal');
+    await button(proposalBox(page), 'Add to calendar')!.fire('click');
+    await page.until(() => stateWord(page) === 'Added', 'the new receipt');
+  });
+  const after = await seen();
+  assert.equal(after.inserts.length, frozen.inserts.length + 1);
+  assert.equal(after.inserts.at(-1)!.target.event, await eventIdOf(next));
+  assert.deepEqual(after.events.find((one) => one.key === key)!.event, theirs, 'the other event is left alone');
 });
