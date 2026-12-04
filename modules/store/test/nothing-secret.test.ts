@@ -198,6 +198,8 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'operations_requests',
     'people',
     'people_reach',
+    'people_suggestion_reach',
+    'people_suggestions',
     'sorting_freshness',
     'sorting_history',
     'sorting_offers',
