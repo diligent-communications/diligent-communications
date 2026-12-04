@@ -267,6 +267,27 @@ export function stillOpenPlan(id: string, kind: PlanKind): Write {
   return stillTrue("SELECT 1 FROM plans WHERE id = ? AND kind = ? AND state = 'open'", [id, kind]);
 }
 
+// The project end of a matter's link to a project, as Links takes it: a
+// project read by its ID as it now is, open or closed, renamed or not. A goal
+// is never a project end. The program hands this to Links.
+export function projectEnds(store: Store): {
+  project(id: string): Promise<{ id: string; name: string; state: PlanState } | undefined>;
+  projects(ids: readonly string[]): Promise<{ id: string; name: string; state: PlanState }[]>;
+  stillOpenProject(id: string): Write;
+} {
+  const end = (plan: Plan) => ({ id: plan.id, name: plan.name, state: plan.state });
+  return {
+    async project(id) {
+      const plan = await planById(store, id);
+      return plan?.kind === 'project' ? end(plan) : undefined;
+    },
+    async projects(ids) {
+      return (await plansByIds(store, ids)).filter((plan) => plan.kind === 'project').map(end);
+    },
+    stillOpenProject: (id) => stillOpenPlan(id, 'project'),
+  };
+}
+
 export function stillStep(step: Step): Write {
   return stillTrue('SELECT 1 FROM plans_steps WHERE id = ? AND version = ?', [step.id, step.version]);
 }

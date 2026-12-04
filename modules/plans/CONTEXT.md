@@ -52,7 +52,7 @@ Operations, from the [operations table](../../map/target.md#operations). Each `p
 4. **A page the person saw.** An edit, a close, an acceptance or a decline may send the `version` the caller was shown. When the row has changed since, the answer is `changed_since` with the row as it now is, and nothing is written. Accepting a suggestion the person then reworded on another device is refused this way. An acceptance of a declined suggestion, a decline of an accepted one, and an edit or completion of a declined one answer `changed_since` too.
 5. **Two changes at once.** Each change's writes begin with [store](../store/CONTEXT.md)'s `stillTrue` on the row's version as it was read, and a new step on the plan still being open. A suggestion lands only while no step of the same title and date landed since. The [door](../operations/CONTEXT.md) runs the work once more after a clash and answers how the row now is, so an acceptance and a decline sent at once change the step once.
 6. **Repeats and who.** Every change takes a request ID. The door keeps the answer, so a repeat gives the first answer and changes nothing. Each change is recorded on `project:<id>` or `goal:<id>`, a step's change on its plan's, and an unknown ID names none.
-7. **For other parts.** `plansByIds` gives the plans with the IDs asked for, of either kind and in either state, in one query however many there are. `stillOpenPlan` makes a landing clash unless a plan is still open and of the kind named. `planWrite` and `stepWrite` refuse anything that is not exactly a plan or a step.
+7. **For other parts.** `plansByIds` gives the plans with the IDs asked for, of either kind and in either state, in one query however many there are. `stillOpenPlan` makes a landing clash unless a plan is still open and of the kind named. `planWrite` and `stepWrite` refuse anything that is not exactly a plan or a step. `projectEnds` is the project end of a matter's link to a project, which [links](../links/CONTEXT.md) keeps: a project read by its ID as it now is, open or closed, any number in one query, and a write that clashes unless it is still open. A goal's ID is no project.
 
 ### Outputs
 
@@ -76,6 +76,5 @@ Operations, from the [operations table](../../map/target.md#operations). Each `p
 
 ### Open
 
-- A project's link to a Brief matter is a [links](../links/CONTEXT.md) kind still to come. Plans offers `plansByIds` and `stillOpenPlan` for it.
 - The Project, Goal and Step shapes live in `src/plans.ts` until [contracts](../../contracts/CONTEXT.md) takes them.
 - A suggestion is kept as a row until the person accepts or declines it. The [target map](../../map/target.md#the-parts) says it "writes nothing until the person accepts"; the map is corrected when this slice is wired.

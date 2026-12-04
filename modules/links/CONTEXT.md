@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../store/CONTEXT.md", "../../contracts/CONTEXT.md#history-line", "../../contracts/CONTEXT.md#link", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["Every link, and its undo", "A person accepted on a matter, or taken off it", "The matter of a linked message"]
+produces: ["Every link, and its undo", "A person accepted on a matter, or taken off it", "The matter of a linked message", "A matter on a project, read from either end"]
 ---
 # links — What belongs to what
 
@@ -83,9 +83,56 @@ Operations, from the [operations table](../../map/target.md#operations). `link_m
 
 - The matter of a linked message
 
+## Piece 5, slice 1: a matter on a project (in review)
+
+Draft. The code and tests are written. The operations are not yet in the [operations list](../operations/CONTEXT.md), and the table is not yet among the program's parts, so nothing reaches them until a later slice wires them with [plans](../plans/CONTEXT.md).
+
+### Inputs
+
+- Working: `src/projects.ts`
+- Reference: [store](../store/CONTEXT.md)
+- Reference: [History line](../../contracts/CONTEXT.md#history-line)
+- Reference: [Operation](../../contracts/CONTEXT.md#operation)
+- Reference: [Who did it](../../contracts/CONTEXT.md#who-did-it)
+- Reference: [Work](../../contracts/CONTEXT.md#work)
+
+### Process
+
+| Operation | Input | Level | Named results |
+| --- | --- | --- | --- |
+| `link_set_project` | `request_id`, `matter`, `project` | You | `linked` with `link`, `project` and `replaced`; `already_so`; `unknown_matter`; `unknown_project`; `project_closed` |
+| `link_remove_project` | `request_id`, `link` | You | `removed` with `link`; `already_so`; `unknown_link` |
+| `link_matter_project` | `matter` | Read | `project` with `matter`, `link` and `project`; `no_project`; `unknown_matter` |
+| `link_project_matters` | `project` | Read | `matters` with `project` and `matters`, each `id`, `title` and `link`; `unknown_project` |
+
+1. **Rows.** A matter's link to a project is one row of its own table, `links_projects`, made by its own steps under the part name `links_projects`. The `links` table, its steps, its kinds and its rows are unchanged. A link is `active` or `removed`, and says who made it and when, and who removed it and when. Nothing is deleted. An index refuses a second link in force for one matter, so a matter is on one project at most; a project has any number of matters.
+2. **Ends.** Links reads no other part, so the program hands `projectLinkWork` the two ends. [brief](../brief/CONTEXT.md) gives the matter end: one matter's ID and title, any number of them in one query, and a write that clashes unless the matter is still there. [plans](../plans/CONTEXT.md)' `projectEnds` gives the project end: one project as it now is, any number in one query, and a write that clashes unless it is still open. A goal is never a project end.
+3. **Putting a matter on a project.** `link_set_project` is the person's. An unknown matter answers `unknown_matter`, and an unknown project, or a goal's ID, `unknown_project`. A matter already on that project answers `already_so`, closed or not. A closed project takes no new matter and answers `project_closed`. A matter on another project is moved: that link is marked removed by the person and kept, and the answer carries it as `replaced`. The writes land only while the matter is there, the project is open and the replaced link is still in force.
+4. **Taking it off.** `link_remove_project` marks a link removed and keeps it. One already removed answers `already_so`.
+5. **Reading both ways.** `link_matter_project` gives a matter's project as the project now is. `link_project_matters` gives the matters on a project, open or closed, oldest link first, each with its title, to open again with `matter_get` and its Source. A rename or a close of the project leaves each link and its ID as they are, and a matter marked done stays on its project.
+6. **History and who.** `projectLinkHistory` turns a matter's project links into dated [history lines](../../contracts/CONTEXT.md#history-line), each naming the project by the name it is given now. Each change is recorded on `matter:<id>`. Agents may read both ways and change nothing.
+7. **For other parts.** `projectOfMatter`, `projectsOfMatters` (any number of matters in one query, for the Brief's rows), `mattersOfProject`, `projectLinksOfMatter` and `projectLinkById` read the rows. `projectLinkWrite` refuses anything that is not exactly a project link.
+
+### Outputs
+
+- A matter on a project, read from either end
+
+### Check
+
+`npm test` passes, and each rule below has a test in `test/projects.test.ts` that fails when it is broken.
+
+| Hard rule | Test |
+| --- | --- |
+| A matter is put on a project, read from both ends, and opened again with its Source from the project, done or not | "a matter is put on a project from its row" |
+| The link keeps its ID through a rename and a close, and a closed, missing or goal project takes no new matter; no step changes | "the link keeps its ID through a rename and a close" |
+| The person replaces or takes off a project, every removed link is kept, and agents only read | "the person replaces or takes off a matter's project" |
+| A repeat answers as the first did; two changes at once leave one project in force; a link read before its project closed, or before the replaced link was taken off, does not land | "a repeat answers as the first did" |
+| The `links` table, its rows and the message and person operations are as they were | "the message and person links stay as they were" |
+| The table refuses what is not a project link, and a second link in force for one matter | "the project links table refuses" |
+
 ## Still to come in piece one (draft)
 
-Draft. `matter_merge` and `matter_split`, and project links, are later. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
+Draft. `matter_merge` and `matter_split` are later. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
 
 ### Open
 
