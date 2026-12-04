@@ -17,6 +17,11 @@ export const FIND_LIMIT = 100;
 // link to one, reads exactly as before. One person holds an identity once. A
 // phone identity belongs to one person at most, by the owner's decision; a
 // mail address may belong to several, such as a shared mailbox.
+//
+// Step 3 adds contact suggestions (contact-suggestions.ts): a suggestion
+// waiting for the owner, and which ways to reach a person each accepted one
+// added, so that an accept can later be undone. It too makes and rewrites
+// nothing. A suggestion holds its values only while it waits.
 export const peopleTables: Tables = {
   part: 'people',
   steps: [
@@ -25,6 +30,11 @@ export const peopleTables: Tables = {
       `CREATE TABLE people_reach (id TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES people (id), kind TEXT NOT NULL CHECK (kind IN ('phone', 'mail')), shown TEXT NOT NULL CHECK (length(shown) BETWEEN 1 AND 254), key TEXT NOT NULL CHECK (length(key) BETWEEN 1 AND 300), made_by TEXT NOT NULL, made_at TEXT NOT NULL, UNIQUE (person, key)) STRICT`,
       `CREATE UNIQUE INDEX people_reach_one_phone ON people_reach (key) WHERE kind = 'phone'`,
       `CREATE INDEX people_reach_by_key ON people_reach (key, person)`,
+    ],
+    [
+      `CREATE TABLE people_suggestions (id TEXT PRIMARY KEY, made_by TEXT NOT NULL, name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 100), reach TEXT NOT NULL, fingerprint TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('pending', 'accepted', 'dismissed')), person TEXT REFERENCES people (id), made_person INTEGER NOT NULL CHECK (made_person IN (0, 1)), made_at TEXT NOT NULL, decided_at TEXT, CHECK ((state = 'pending') = (decided_at IS NULL)), CHECK ((state = 'accepted') = (person IS NOT NULL))) STRICT`,
+      `CREATE UNIQUE INDEX people_suggestions_one_pending ON people_suggestions (fingerprint) WHERE state = 'pending'`,
+      `CREATE TABLE people_suggestion_reach (suggestion TEXT NOT NULL REFERENCES people_suggestions (id), reach TEXT NOT NULL, PRIMARY KEY (suggestion, reach)) STRICT`,
     ],
   ],
 };
@@ -81,6 +91,21 @@ export async function peopleByReach(store: Store, values: readonly string[]): Pr
     key,
     people: rows.filter((row) => row.key === key).map(({ id, name, confirmed }) => ({ id, name, confirmed })),
   }));
+}
+
+// The write that gives a person one way to reach them. The owner's own
+// change and an accepted suggestion both use it, `made_by` being `you`.
+export function reachWrite(reach: Reach, madeBy: string, at: Date): Write {
+  return {
+    sql: 'INSERT INTO people_reach (id, person, kind, shown, key, made_by, made_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    values: [reach.id, reach.person, reach.kind, reach.shown, reach.key, madeBy, at.toISOString()],
+  };
+}
+
+// Who holds one identity now, oldest first: a phone identity has one holder
+// at most, a mail address may have several.
+export async function holdersOf(store: Store, key: string): Promise<{ id: string; person: string; kind: ReachKind; shown: string }[]> {
+  return store.rows<{ id: string; person: string; kind: ReachKind; shown: string }>('SELECT id, person, kind, shown FROM people_reach WHERE key = ? ORDER BY made_at, id', key);
 }
 
 // A person's ways to reach them, oldest first.
@@ -236,10 +261,7 @@ export function peopleWork(store: Store): Readonly<Record<string, Work>> {
       }
       const on = `person:${person}`;
       const kind = reachKindOf(key);
-      const holders = await store.rows<{ id: string; person: string; kind: ReachKind; shown: string }>(
-        'SELECT id, person, kind, shown FROM people_reach WHERE key = ? ORDER BY made_at, id',
-        key,
-      );
+      const holders = await holdersOf(store, key);
       const own = holders.find((holder) => holder.person === person);
       if (own !== undefined) {
         return { on, answer: { result: 'already_have', description: 'This person already has this number or address.', reach: { id: own.id, person, kind: own.kind, shown: own.shown, key } } };
@@ -262,10 +284,7 @@ export function peopleWork(store: Store): Readonly<Record<string, Work>> {
         answer: { result: 'added', description: kind === 'phone' ? 'The phone number was added.' : 'The mail address was added.', reach },
         writes: [
           stillTrue('SELECT 1 FROM people WHERE id = ?', [person]),
-          {
-            sql: 'INSERT INTO people_reach (id, person, kind, shown, key, made_by, made_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-            values: [reach.id, person, kind, shown, key, 'you', now.toISOString()],
-          },
+          reachWrite(reach, 'you', now),
         ],
       };
     },

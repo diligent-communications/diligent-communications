@@ -106,6 +106,40 @@ Operations, from the [operations table](../../map/target.md#operations):
 | A database at step 1 opens with step 2 and every person, person link, `person_get` and Brief line reads as before | `test/upgrade.test.ts` |
 | The sorting guide has the agent use `person_find` and never pick one of several | `../sorting/test/guide.test.ts` |
 
+## Piece three, slice S9: contact suggestions, the core (draft)
+
+An agent or a capture device suggests a contact, and the owner accepts or dismisses it. Agents may suggest as well as the phone, by the owner's decision (Orca item 370, e13256: "Allow agent suggestions"). This core is functions only. The operations that open it through the door, the review screen, the phone's import and merging people are later pieces.
+
+### Inputs
+
+- Working: `src/contact-suggestions.ts`, `src/people.ts`
+- Reference: [Way to reach](../../contracts/CONTEXT.md#way-to-reach)
+- Reference: [Person](../../contracts/CONTEXT.md#person)
+- Reference: [store](../store/CONTEXT.md)
+
+### Process
+
+1. Step 3 of the tables adds `people_suggestions`, one row per suggestion: who made it, the name, its numbers and addresses while it waits, its state (`pending`, `accepted` or `dismissed`), the person it went to and whether accepting made that person. It also adds `people_suggestion_reach`, which ways to reach a person each accept added, so that an accept can later be undone after review. The step adds and neither rewrites nor drops anything.
+2. `suggestContact` runs each value through `reachKey`, the one normaliser, and refuses a suggestion with no name, no values, more than 20, or a value with no identity. It writes the suggestion and nothing else: no person, no way to reach anyone, no link. The same suggester suggesting the same name with the same identities while one waits gets the waiting one back, `already_suggested`, also when both arrive at once.
+3. `suggestionMatches` shows, for each value of a waiting suggestion, the people who already hold it, by `person_find`'s own query. Nothing new decides a match.
+4. `acceptSuggestion` takes a suggestion to a new person, made `confirmed: 'yes'` with the suggested name, or onto a person on record, whose name and `confirmed` it leaves as they are. It writes through `personWrite` and `reachWrite`, the writes `person_add` and `person_reach_add` use, with `made_by` `you`, and adds only the ways the person lacks. A mail address someone else holds is shared, as with `person_reach_add`. A phone number someone else holds stops the whole accept: `number_taken` names the holder, nothing changes, and the suggestion waits until the owner takes the number off them or dismisses it. The number is never moved and never given to a second person.
+5. A decision lands once. Each decision's writes are guarded on the suggestion still waiting, and the table's own rule allows one holder of a phone number. When two decisions or two claims land at once, the second clashes, is read again once, and is answered as things then stand: `already_decided` with the suggestion's state, or `number_taken`. A repeated accept or dismiss answers `already_decided` and changes nothing. An unknown suggestion is `unknown_suggestion`, and an unknown person is `unknown_person`, which leaves the suggestion waiting.
+6. `dismissSuggestion` closes a waiting suggestion and changes nothing else. A decided suggestion keeps no numbers or addresses, so a number later taken off a person is in none of people's tables. A dismissed suggestion may be made again as a new one.
+7. `reachAddedBy` lists the ways to reach a person that one accept added and that are still there, for a later, reviewed undo.
+
+### Check
+
+| Hard rule | Test |
+| --- | --- |
+| A suggestion from an agent or a phone changes no person, number or link, and is normalised; bad input writes nothing | `test/contact-suggestions.test.ts`: "a suggestion from an agent or a phone" |
+| The same suggestion while one waits, also two at once, is the waiting one | `test/contact-suggestions.test.ts`: "the same suggestion while it waits" |
+| Accepting as a new person adds a confirmed person and the numbers, records what it added, keeps no values, and touches no link | `test/contact-suggestions.test.ts`: "accepting as a new person" |
+| Accepting onto a person on record adds only what they lack, leaves their row and links, shares a mail address | `test/contact-suggestions.test.ts`: "accepting onto a person on record" |
+| A held phone number is never given to a second person, and the accept changes nothing until the owner frees it | `test/contact-suggestions.test.ts`: "a phone number someone holds" |
+| Two accepts at once never make two holders of one number | `test/contact-suggestions.test.ts`: "two accepts at once" |
+| A decision is made once; repeated, stale and conflicting decisions keep the state and say what it was | `test/contact-suggestions.test.ts`: "a decision is made once" |
+| Dismissing changes nothing and keeps no value | `test/contact-suggestions.test.ts`: "dismissing changes no person" |
+
 ## Still to come (draft)
 
-Draft. The person's page, `person_list` and `person_edit`, and contact suggestions and their review (slice S9) are later pieces. Names on the Texts and Calls rows are a later pull request. The [target map](../../map/target.md#the-parts) is the plan.
+Draft. The person's page, `person_list` and `person_edit` are later pieces. So are the rest of S9: its operations, the review screen, the phone's contacts and merging people. Names on the Texts and Calls rows are a later pull request. The [target map](../../map/target.md#the-parts) is the plan.
