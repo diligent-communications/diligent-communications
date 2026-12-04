@@ -1852,7 +1852,7 @@ test("a message's files download whole from the mailbox they were read in, under
 
           const press = async (kind: string): Promise<string> => {
             const button = q(page, `[data-mail-file="${spec.files[kind]!.part}"]`);
-            assert.equal(button.getAttribute('aria-label'), `Download ${spec.files[kind]!.name}`);
+            assert.equal(button.getAttribute('aria-label'), `Download ${kind === 'unsafe' ? '_.._CON__rota______.txt' : spec.files[kind]!.name}`);
             await button.fire('click');
             const status = button.parent!.querySelector('[data-mail-file-status]')!;
             await page.until(() => status.textContent !== '', `the status of ${kind}`);
