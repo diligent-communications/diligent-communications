@@ -6255,18 +6255,30 @@ const FILE_WORDS = {
 // asked for only when Download is pressed, from the mailbox the message was
 // read in, and saved only once it came whole. Nothing of it is kept here.
 function fileItem(account, message, file) {
-  const status = el('span', { class: 'mail-message-meta', role: 'status', 'data-mail-file-status': '' });
+  const status = el('div', { class: 'mail-message-meta', role: 'status', 'data-mail-file-status': '' });
   const can = account !== null && canDownload(file);
   const button = can ? el('button', { type: 'button', class: 'button button-quiet', 'data-mail-file': file.part, 'aria-label': `Download ${file.name}`, text: 'Download' }) : null;
   button?.addEventListener('click', () => void downloadFile(account, message, file, button, status));
   const over = Number.isSafeInteger(file.size) && file.size > MAIL_FILE_LIMIT;
+  // The name, size and what became of a download in a column that gives way,
+  // and Download held at the other side, so each file's button lines up at
+  // any width. The row and column are the shared ones Texts' rows use.
+  const size = fileSizeWords(file.size);
   return el(
     'li',
-    { class: 'mail-message-actions', 'data-mail-file-item': '' },
-    el('span', { 'data-mail-file-name': '', text: `Attachment: ${file.name}` }),
-    el('span', { text: fileSizeWords(file.size) }),
+    { class: 'texts-row-top', 'data-mail-file-item': '' },
+    el(
+      'div',
+      { class: 'texts-row-body' },
+      el(
+        'span',
+        { class: 'mail-message-from' },
+        el('span', { 'data-mail-file-name': '', text: `Attachment: ${file.name}` }),
+        size === '' ? null : el('span', { class: 'mail-message-meta', text: ` · ${size}` }),
+      ),
+      can ? status : over ? el('div', { class: 'mail-message-meta', text: FILE_WORDS.too_large }) : null,
+    ),
     button,
-    can ? status : over ? el('span', { text: FILE_WORDS.too_large }) : null,
   );
 }
 
