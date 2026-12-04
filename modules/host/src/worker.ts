@@ -1,4 +1,5 @@
 import { openAccess } from '../../access/src/access.ts';
+import { googleCalendar, googleCalendarClient } from '../../connections/src/calendar.ts';
 import { openConnections } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import { googleSignIn, noGoogleYet } from '../../connections/src/google.ts';
@@ -322,5 +323,11 @@ export function program(readerFor: ReaderFor, google: Google = noGoogleYet, cale
 
 // The real entry. Its reader reads each message from Gmail through that
 // request's connections. It reaches Google, its sign-in and its mail, with the
-// runtime's own fetch, and this is the only place that hands it one.
-export default program(gmailReader, googleSignIn((request) => fetch(request)));
+// runtime's own fetch, and this is the only place that hands it one. Its
+// calendar is the owner's primary Google Calendar, through that request's
+// calendar grants alone: an account with none, a Gmail-only one included, has
+// no calendar. This is the only place that hands the calendar client a way to
+// send.
+export default program(gmailReader, googleSignIn((request) => fetch(request)), (connections) =>
+  googleCalendar(connections.calendarGrants(), googleCalendarClient((request) => fetch(request))),
+);

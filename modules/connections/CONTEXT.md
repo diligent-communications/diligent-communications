@@ -456,7 +456,8 @@ The connection half of the approved Calendar add ([first-app design](../../map/t
    - Otherwise `ready`, with the short-lived sign-in, the permissions, and `stillGranted()`, one query, true only while this grant is still at the version renewed and its account not disconnected. It is handed over only when that holds.
    Erasing a revoked or narrowed grant lands at once, by itself, apart from any operation, as step 7's mark of a rejected sign-in does. It is Diligent's own bookkeeping, with no activity line.
 6. **Disconnect** stops the whole account: in the same landing as the mailbox's sign-in, it erases the calendar grant, and says so. Signing the mailbox in again does not bring the calendar back; it is granted again on its own.
-7. **The adapter** (`googleCalendar`) takes the grants and a client, and checks before each request that the grant is ready, names `calendar.events.owned` and still holds, as its header says. A refusal it makes before sending anything carries `sent: false`, and so does the read of that same event right after it, which asks Google nothing. That read answers `missing` so that Effects, which does not read `sent` yet, lets the claim go as a plain refusal; `sent: false` says nothing was sent, not that the calendar lacks the event.
+7. **The adapter** (`googleCalendar`) takes the grants and a client, and checks before each request that the grant is ready, names `calendar.events.owned` and still holds, as its header says. A refusal it makes before sending anything, for no usable grant or sign-in, or a target or event not of its form, carries `sent: false`, and [Effects](../effects/CONTEXT.md) lets that claim go without reading the calendar. A read only ever answers what Google said: one it cannot make, for no usable grant, another calendar or an ID not of Google's form, is `unknown`, never `missing`. The real entry in [host](../host/CONTEXT.md)'s `worker.ts` is the only code that hands `googleCalendarClient` the runtime's fetch, through `calendarGrants()`; the test entry hands it a pretend Google Calendar instead.
+8. **The account list's flag.** `account_list`, and the account in each connect, finish and disconnect answer, carries `can_calendar`: whether the account has a grant and is not disconnected, read with its row. It never carries the grant, its permissions or its sign-in. Mailboxes offers Grant calendar from it, and says when a calendar is granted.
 
 ### Writes
 
@@ -470,7 +471,7 @@ The connection half of the approved Calendar add ([first-app design](../../map/t
 
 - The owner's calendar grants, for the calendar adapter alone
 
-`account_connect_finish` answers `connected` with the account as it is, mailbox unchanged, or `refused`. The grant is in no answer, activity line, kept answer or other part's table: `account_list` does not show it yet.
+`account_connect_finish` answers `connected` with the account as it is, mailbox unchanged and `can_calendar` true, or `refused`. The grant is in no answer, activity line, kept answer or other part's table: an answer carries only the `can_calendar` flag.
 
 ### Check
 
@@ -487,12 +488,12 @@ The connection half of the approved Calendar add ([first-app design](../../map/t
 | Disconnect erases the grant, and signing in again does not restore it | `test/calendar-grant.test.ts`: "disconnect erases the calendar grant" |
 | The adapter sends only with the granted account's own sign-in; a sealed grant moved to another account does not open | `test/calendar-grant.test.ts`: "the adapter sends only with the granted account's own sign-in" |
 | No other part reads the grant; Effects, the command line and the agent connection hold no sign-in | `test/calendar-grant.test.ts`: "no other part reads the calendar grant" |
-| A refusal made before sending says so, and the read after it asks nothing | `test/calendar.test.ts`: "nothing is sent" cases |
+| A refusal made before sending says so, and a read that cannot be made is unknown, never missing | `test/calendar.test.ts`: "nothing is sent" cases |
+| `account_list` and the connect and disconnect answers carry `can_calendar`: true while granted, kept through a mailbox needing sign-in, false once revoked or disconnected, true again once granted again | `test/calendar-grant.test.ts`: "a mailbox that needs signing in again keeps its calendar", "disconnect erases the calendar grant" |
+| Only the real entry hands the real calendar client a way to send, through the grants | `test/google.test.ts`: "only the real entry file hands the real calendar client a way to send" |
 
 ### Open
 
-- **Not wired.** The program is not handed the grants yet: [host](../host/CONTEXT.md)'s `worker.ts` gives `program` no calendar, so the Calendar has no account. The Settings control, the account list's grant, and the catalog's words for `grant` come with the wiring.
-- **`sent: false` in Effects.** Effects should let a refusal marked `sent: false` go without a read; then the adapter's remembered read can go.
 - **Not tried against Google.** The provider check must confirm that a refresh answer names `scope`, what a narrowed grant's answer says, and that a Gmail consent with `prompt=consent` leaves the calendar's lasting sign-in working.
 
 ## Still to come in piece one (draft)

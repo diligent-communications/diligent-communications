@@ -3242,6 +3242,8 @@ export function mailCheckNotice(answer, labels) {
 // What one mailbox's line says, and which controls it has: Disconnect while
 // it holds a sign-in, and Sign in again when it has no working one, or when
 // its last try found its Google set-up refused or its sign-in would not open.
+// A connected mailbox whose calendar is not granted is offered Grant calendar,
+// apart from its mail; one whose calendar is granted says so.
 export function accountLine(account, check) {
   // A set-up Google refused, or one this install cannot open, would fail the
   // same way again: such a mailbox is offered its Google set-up to enter again.
@@ -3249,9 +3251,13 @@ export function accountLine(account, check) {
   // Signed in before Diligent could organise mail, or with that permission
   // not given: it reads, and is offered Sign in again to organise it too.
   const readOnly = account.state === 'connected' && account.can_change === false;
+  // The calendar is granted on its own, with the mailbox's own Google set-up,
+  // so a set-up to enter again comes first.
+  const grantCalendar = account.state === 'connected' && account.can_calendar === false && !setupAgain;
+  const last = grantCalendar ? ['grant_calendar', 'disconnect'] : ['disconnect'];
   const controls =
     {
-      connected: setupAgain ? ['enter_setup', 'disconnect'] : readOnly ? ['sign_in_again', 'disconnect'] : ['disconnect'],
+      connected: setupAgain ? ['enter_setup', 'disconnect'] : readOnly ? ['sign_in_again', ...last] : last,
       'needs-sign-in': ['sign_in_again', 'disconnect'],
       disconnected: ['sign_in_again'],
     }[account.state] ?? [];
@@ -3268,6 +3274,8 @@ export function accountLine(account, check) {
       return tried === null ? null : [`${tried.text.charAt(0).toUpperCase()}${tried.text.slice(1)}.`, MAIL_ADVICE[tried.result] ?? ''].filter(Boolean).join(' ');
     })(),
     readOnly: readOnly ? 'Signed in only to read its mail. Sign in again, and allow what Google asks, to let Diligent organise it.' : null,
+    // A disconnected mailbox has no calendar grant: Disconnect erases it.
+    calendar: account.state !== 'disconnected' && account.can_calendar === true ? 'Calendar granted: events you add go to its primary calendar.' : null,
     controls,
   };
 }
@@ -3398,7 +3406,9 @@ async function renderAccounts(params, token) {
             })
           : control === 'enter_setup'
             ? setupForm(account.id, output)
-            : el('button', { type: 'button', class: 'button button-main', text: 'Sign in again', onclick: () => void startConnect({ account: account.id }, output) }),
+            : control === 'grant_calendar'
+              ? el('button', { type: 'button', class: 'button', 'data-grant-calendar': '', text: 'Grant calendar', onclick: () => void startConnect({ grant: 'calendar', account: account.id }, output) })
+              : el('button', { type: 'button', class: 'button button-main', text: 'Sign in again', onclick: () => void startConnect({ account: account.id }, output) }),
       );
       return el(
         'li',
@@ -3409,6 +3419,7 @@ async function renderAccounts(params, token) {
           el('h3', { class: 'settings-title', text: line.title }),
           el('p', { class: 'settings-description', text: [line.address, `${line.state} since ${line.since}`].filter(Boolean).join(' · ') }),
           line.checked === null ? null : el('p', { class: 'settings-description', 'data-mail-checked': '', text: line.checked }),
+          line.calendar === null ? null : el('p', { class: 'settings-description', 'data-calendar-granted': '', text: line.calendar }),
         ),
         el('div', { class: 'settings-control account-actions' }, ...buttons),
         line.tried === null ? null : el('p', { class: 'account-try', 'data-mail-try': '', text: line.tried }),

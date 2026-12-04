@@ -112,6 +112,9 @@ type AccountRow = {
   sign_in: string | null;
   version: number;
   can_change: number;
+  // Whether the account has the owner's calendar grant: 1 or 0, read with
+  // the row, never the grant itself.
+  can_calendar: number;
 };
 
 type PendingRow = { fingerprint: string; account: string | null; label: string | null; return_to: string; nonce: string; sealed: string };
@@ -197,10 +200,23 @@ export type Connections = {
   readOnly(account: string): Promise<boolean | null>;
 };
 
-const ACCOUNT_COLUMNS = 'id, provider_id, label, address, state, state_at, setup, sign_in, version, can_change';
+// Whether an account has the owner's calendar grant, as one column of its row.
+const CAN_CALENDAR = 'EXISTS (SELECT 1 FROM connections_calendar WHERE connections_calendar.account = connections_accounts.id) AS can_calendar';
+const ACCOUNT_COLUMNS = `id, provider_id, label, address, state, state_at, setup, sign_in, version, can_change, ${CAN_CALENDAR}`;
 
-function accountOf(row: Pick<AccountRow, 'id' | 'label' | 'address' | 'state' | 'state_at' | 'can_change'>): Account {
-  return { id: row.id, label: row.label, address: row.address, state: row.state, state_at: row.state_at, can_change: row.can_change === 1 };
+// An account as it is shown. `can_calendar` is only whether the calendar may
+// be added to: never the grant, its permissions or its sign-in. A
+// disconnected account has none.
+function accountOf(row: Pick<AccountRow, 'id' | 'label' | 'address' | 'state' | 'state_at' | 'can_change' | 'can_calendar'>): Account {
+  return {
+    id: row.id,
+    label: row.label,
+    address: row.address,
+    state: row.state,
+    state_at: row.state_at,
+    can_change: row.can_change === 1,
+    can_calendar: row.state !== 'disconnected' && row.can_calendar === 1,
+  };
 }
 
 function where(table: string, row: string, column: string): string {
@@ -370,7 +386,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       answer: {
         result: 'connected',
         description: `The calendar of "${row.label}" is granted: the owner may add events to its primary calendar. The mailbox is as it was.`,
-        account: accountOf(row),
+        account: { ...accountOf(row), can_calendar: true },
       },
       as: 'you',
       on: `account:${row.id}`,
@@ -575,7 +591,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       let account: Account;
       if (byProvider === undefined) {
         const id = newId();
-        account = { id, label: pending.label!, address, state: 'connected', state_at: at, can_change: canChange === 1 };
+        account = { id, label: pending.label!, address, state: 'connected', state_at: at, can_change: canChange === 1, can_calendar: false };
         writes.push({
           // The provider's ID is unique, so two new rows for one Google account never both land.
           sql: 'INSERT INTO connections_accounts (id, provider_id, label, address, state, state_at, setup, sign_in, version, made_at, can_change) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)',
@@ -597,7 +613,8 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         // A sign-in again takes the address the new ID token gives. A mailbox
         // that was connected stays so, and its state's time stays as it was.
         const stateAt = byProvider.state === 'connected' ? byProvider.state_at : later(at, byProvider.state_at);
-        account = { id, label: pending.label ?? byProvider.label, address, state: 'connected', state_at: stateAt, can_change: canChange === 1 };
+        // A mailbox's sign-in again leaves its calendar grant as it was.
+        account = { id, label: pending.label ?? byProvider.label, address, state: 'connected', state_at: stateAt, can_change: canChange === 1, can_calendar: byProvider.can_calendar === 1 };
         writes.push(
           // Lands only while the row is as it was read.
           stillTrue('SELECT 1 FROM connections_accounts WHERE id = ? AND version = ?', [id, byProvider.version]),
@@ -627,7 +644,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
     },
 
     async account_list() {
-      const rows = await store.rows<AccountRow>('SELECT id, label, address, state, state_at, can_change FROM connections_accounts ORDER BY made_at, id');
+      const rows = await store.rows<AccountRow>(`SELECT id, label, address, state, state_at, can_change, ${CAN_CALENDAR} FROM connections_accounts ORDER BY made_at, id`);
       const accounts = rows.filter((row) => isAccountState(row.state)).map(accountOf);
       return {
         answer: {
@@ -671,7 +688,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         answer: {
           result: 'disconnected',
           description: `The sign-in of the mailbox "${row.label}" was erased.${calendarWords} The account stays, disconnected. ${kept}`,
-          account: { ...accountOf(row), state: 'disconnected', state_at: later(at, row.state_at) },
+          account: { ...accountOf(row), state: 'disconnected', state_at: later(at, row.state_at), can_calendar: false },
         },
         on: `account:${row.id}`,
         writes: [

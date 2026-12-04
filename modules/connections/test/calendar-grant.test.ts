@@ -276,10 +276,21 @@ test('same-subject reauthorization both ways: each keeps the other grant', async
   assert.equal(ready.kind === 'ready' && (await ready.stillGranted()), false);
 });
 
+// Whether `account_list` shows the account with its calendar granted: the
+// flag alone, never the grant.
+async function listedCalendar(on: Harness, account: string): Promise<unknown> {
+  const listed = await on.run(YOU, 'account_list', {});
+  return (listed.accounts as { id: string; can_calendar: unknown }[]).find((one) => one.id === account)?.can_calendar;
+}
+
 test('a mailbox that needs signing in again keeps its calendar, and a calendar revoked keeps the mailbox', async () => {
   const on = harness();
   const work = await connectMail(on, PRETEND_ACCOUNTS.work);
-  assert.equal((await grantCalendar(on, work, PRETEND_ACCOUNTS.work)).result, 'connected');
+  assert.equal(await listedCalendar(on, work), false);
+  const granted = await grantCalendar(on, work, PRETEND_ACCOUNTS.work);
+  assert.equal(granted.result, 'connected');
+  assert.equal((granted.account as { can_calendar: unknown }).can_calendar, true);
+  assert.equal(await listedCalendar(on, work), true);
   const grant = await calendarRaw(work);
 
   // Learn the calendar's lasting sign-in from its renewal, then have Google
@@ -291,6 +302,7 @@ test('a mailbox that needs signing in again keeps its calendar, and a calendar r
   assert.equal((await rejecting.connections.signIn(work)).kind, 'needs_sign_in');
   assert.equal((await accountRaw(work))!.state, 'needs-sign-in');
   assert.deepEqual(await calendarRaw(work), grant);
+  assert.equal(await listedCalendar(on, work), true);
   assert.deepEqual((await rejecting.connections.calendarGrants().accounts()).ids, [work]);
   assert.equal((await rejecting.connections.calendarGrants().signIn(work)).kind, 'ready');
 
@@ -301,12 +313,13 @@ test('a mailbox that needs signing in again keeps its calendar, and a calendar r
   const client = recordingClient();
   const side = googleCalendar(revoked.connections.calendarGrants(), client);
   assert.deepEqual(await side.provider.insert(targetOf(work), EVENT, { sendUpdates: 'none' }), { kind: 'refused', reason: 'forbidden', sent: false });
-  assert.deepEqual(await side.provider.read(targetOf(work)), { kind: 'missing', sent: false });
+  assert.deepEqual(await side.provider.read(targetOf(work)), { kind: 'unknown' });
   assert.deepEqual(client.bearers, []);
   assert.equal(await calendarRaw(work), undefined);
   assert.deepEqual(await accountRaw(work), mailbox);
   assert.equal((await revoked.connections.signIn(work)).kind, 'ready');
   assert.deepEqual((await revoked.connections.calendarGrants().accounts()).ids, []);
+  assert.equal(await listedCalendar(on, work), false);
 });
 
 test('a declined, narrowed or unstated grant at the return keeps nothing', async () => {
@@ -471,7 +484,9 @@ test('disconnect erases the calendar grant with the mailbox sign-in, and signing
   const answer = await on.run(YOU, 'account_disconnect', { account: work, request_id: crypto.randomUUID() });
   assert.equal(answer.result, 'disconnected');
   assert.match(String(answer.description), /calendar permission was erased too/);
+  assert.equal((answer.account as { can_calendar: unknown }).can_calendar, false);
   assert.equal(await calendarRaw(work), undefined);
+  assert.equal(await listedCalendar(on, work), false);
   assert.equal(ready.kind === 'ready' && (await ready.stillGranted()), false);
   assert.equal(await store.land([check]), 'clash');
   assert.deepEqual((await on.connections.calendarGrants().accounts()).ids, []);
@@ -484,6 +499,7 @@ test('disconnect erases the calendar grant with the mailbox sign-in, and signing
   // The calendar is granted again on its own.
   assert.equal((await grantCalendar(on, work, PRETEND_ACCOUNTS.work)).result, 'connected');
   assert.deepEqual((await on.connections.calendarGrants().accounts()).ids, [work]);
+  assert.equal(await listedCalendar(on, work), true);
 });
 
 test('the adapter sends only with the granted account\'s own sign-in, and a grant moved to another account does not open', async () => {

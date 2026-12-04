@@ -184,10 +184,10 @@ Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **
 | access | `capture_pair_start` | Begin pairing a capture device: a new one, a phone or a feeder, under a name, or one there already is, which is how a lost token is replaced. Makes the device's line if it has none and returns the line ID with a one-time code, shown once, good for ten minutes and used once | You | `pair_this`, `name_taken`, `unknown_device`, `device_off` |
 | access | `capture_pair_finish` | The device presents the code and is given its token and line ID. It takes no request ID and keeps no answer. See the access rules | — | `paired`, `refused` |
 | access | `capture_list`, `capture_set`, `capture_remove` | The capture devices, each with its name, kind, doors, on or off, when it was made and last seen. Rename one, switch it or its doors on or off, or remove it | You | `listed`, `changed`, `removed`, `unknown_device`, `name_taken` |
-| connections | `account_connect_start` | Begin connecting a mailbox. Returns an address to open in a browser | You | `open_this`, `no_google_setup`, `no_key` |
+| connections | `account_connect_start` | Begin connecting a mailbox, or, with `grant: calendar` and the account, granting its primary calendar apart from its mail. Returns an address to open in a browser | You | `open_this`, `no_google_setup`, `no_key` |
 | connections | `account_connect_finish` | Receive Google's return, and only with the one-time value `account_connect_start` made | — | `connected`, `refused` |
-| connections | `account_list` | Connected accounts and their state, and whether each may be organised | Read | `listed` |
-| connections | `account_disconnect` | Erase the sign-in. The account row stays | You | `disconnected`, `unknown_account` |
+| connections | `account_list` | Connected accounts and their state, whether each may be organised, and whether its calendar is granted | Read | `listed` |
+| connections | `account_disconnect` | Erase the sign-in, and the calendar grant with it. The account row stays | You | `disconnected`, `unknown_account` |
 | sources | `mail_check` | Look for new mail in one account or all. `checked` has one entry for each account it looked at, each with its own result: `checked`, `needs_sign_in`, `setup_refused`, `unreadable`, `not_reachable`, `refused_address`, `rate_limited`, `domain_policy`, `already_checking`, `later` or `disconnected` | You | `checked`, `unknown_account` |
 | sources | `source_open` | Where to open the original. A text has an address inside Diligent while its words can be returned, and mail is checked live. A message found gone is marked so. Calls wait for their slice | Read | `open_this`, `gone`, `not_reachable`, `unknown_message`, `reference_level` |
 | sources | `mail_labels`, `mail_changes` | The Mail tab's folders and labels with their counts, and what changed since a change number. Live from Gmail, nothing kept. An agent at `reference` is answered `reference_level`, and nothing is asked of Google | Read | `labels`, `start`, `changes`, `too_old`, `page_refused`, and what a mailbox that cannot be read answers |
@@ -249,7 +249,7 @@ Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **
 | store | `export_make`, `export_restore` | A backup file of the Brief data, and putting one back into an empty install. `not_empty` writes nothing | You | `made`, `restored`, `not_empty` |
 | store | `cleanup_run` | Remove what has passed its kept period, the words of texts and calls first. Built in piece three. The schedule runs it once a day, as it runs the mail check, and it is outside the operations list the door serves, so no caller can call it. The clean-out slice may add an operation at the level You to run it by hand | — | `cleaned` |
 
-Signing in to Google happens on Google's own page in a browser. That step cannot be done from a command line or by an agent. `account_connect_start` and `account_disconnect` need the person's level, so on the agent connection they answer `not_allowed`. `account_list` is Read, so an agent may see the state.
+Signing in to Google happens on Google's own page in a browser, and so does granting a calendar. That step cannot be done from a command line or by an agent. `account_connect_start` and `account_disconnect` need the person's level, so on the agent connection they answer `not_allowed`. `account_list` is Read, so an agent may see the state, and whether a calendar is granted, never the grant itself.
 
 ## Rules that belong to one part
 

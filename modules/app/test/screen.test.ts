@@ -43,7 +43,7 @@ type ScreenScript = {
   SOURCE_WORDS: Record<string, string>;
   RETURN_PATH: string;
   RETURNED_LINES: Record<string, string>;
-  accountLine(account: Record<string, unknown>, check?: Record<string, unknown>): { title: string; address: string; state: string; since: string; checked: string | null; tried: string | null; readOnly: string | null; controls: string[] };
+  accountLine(account: Record<string, unknown>, check?: Record<string, unknown>): { title: string; address: string; state: string; since: string; checked: string | null; tried: string | null; readOnly: string | null; calendar: string | null; controls: string[] };
   mailLines(status: Record<string, unknown>, mailboxes: Record<string, unknown>[] | null): { kind: string; text: string; id: string; label: string; short: string }[];
   statusItems(status: Record<string, unknown>, mailboxes: Record<string, unknown>[] | null, agents: Map<string, string> | null, labels?: Map<string, string>): StatusItem[];
   statusTitle(item: StatusItem): string;
@@ -216,7 +216,10 @@ test('five notice rows are visible before the Google controls in Mailboxes and t
   assert.equal(view.includes('data-operation="account_connect_start"'), true);
   const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
   assert.equal(source.match(/call\('account_connect_start'/g)?.length, 1);
-  assert.equal(source.match(/startConnect\(/g)?.length, 4);
+  assert.equal(source.match(/startConnect\(/g)?.length, 5);
+  // Grant calendar is one of those controls: it names the calendar grant and
+  // the mailbox, and nothing else.
+  assert.equal(source.match(/startConnect\(\{ grant: 'calendar', account: account\.id \}, output\)/g)?.length, 1);
 });
 
 test('a mailbox line shows its state and offers only what fits it', () => {
@@ -235,6 +238,39 @@ test('a mailbox line shows its state and offers only what fits it', () => {
   assert.match(narrow.readOnly ?? '', /^Signed in only to read its mail\. Sign in again/);
   assert.equal(script.accountLine({ id: 'a1', label: 'Work', state: 'connected', state_at: at, can_change: true }).readOnly, null);
   assert.deepEqual(script.accountLine({ id: 'a1', label: 'Work', state: 'disconnected', state_at: at, can_change: false }).controls, ['sign_in_again']);
+});
+
+test('a mailbox line offers Grant calendar while its calendar is not granted, and says when it is', () => {
+  const at = '2026-11-20T09:15:00.000Z';
+  const line = (account: Record<string, unknown>, check?: Record<string, unknown>) => script.accountLine({ id: 'a1', label: 'Work', state_at: at, ...account }, check);
+  // A Gmail-only mailbox: its mail controls as before, and Grant calendar
+  // before Disconnect.
+  const gmailOnly = line({ state: 'connected', can_change: true, can_calendar: false });
+  assert.deepEqual(gmailOnly.controls, ['grant_calendar', 'disconnect']);
+  assert.equal(gmailOnly.calendar, null);
+  assert.equal(gmailOnly.readOnly, null);
+  // Signed in only to read: Sign in again stays first.
+  assert.deepEqual(line({ state: 'connected', can_change: false, can_calendar: false }).controls, ['sign_in_again', 'grant_calendar', 'disconnect']);
+  // Granted: no Grant calendar, and a line that says so.
+  const granted = line({ state: 'connected', can_change: true, can_calendar: true });
+  assert.deepEqual(granted.controls, ['disconnect']);
+  assert.equal(granted.calendar, 'Calendar granted: events you add go to its primary calendar.');
+  assert.deepEqual(line({ state: 'connected', can_change: false, can_calendar: true }).controls, ['sign_in_again', 'disconnect']);
+  // A mailbox that needs signing in keeps its grant, and is not offered one
+  // until its sign-in works; a disconnected mailbox has none.
+  const needs = line({ state: 'needs-sign-in', can_change: true, can_calendar: true });
+  assert.deepEqual(needs.controls, ['sign_in_again', 'disconnect']);
+  assert.match(needs.calendar ?? '', /^Calendar granted/);
+  assert.deepEqual(line({ state: 'needs-sign-in', can_change: true, can_calendar: false }).controls, ['sign_in_again', 'disconnect']);
+  const gone = line({ state: 'disconnected', can_change: true, can_calendar: false });
+  assert.deepEqual(gone.controls, ['sign_in_again']);
+  assert.equal(gone.calendar, null);
+  // A set-up to enter again comes first: the grant uses that same set-up.
+  const refused = line({ state: 'connected', can_change: true, can_calendar: false }, { account: 'a1', waiting: 0, held: 0, last_mail_check: null, last_mail_attempt: { at, result: 'setup_refused', complete: false } });
+  assert.deepEqual(refused.controls, ['enter_setup', 'disconnect']);
+  // An account from an install that does not say: no calendar control or line.
+  assert.deepEqual(line({ state: 'connected', can_change: true }).controls, ['disconnect']);
+  assert.equal(line({ state: 'connected', can_change: true }).calendar, null);
 });
 
 test('a mailbox that cannot be checked says why on the Mailboxes screen, with the advice beside it, and the Brief says when mail was last checked', () => {

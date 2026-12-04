@@ -101,8 +101,10 @@ export type EventPayload = { id: string; summary: string; location?: string; sta
 export type CalendarTarget = { account: string; calendar: string; event: string };
 export type InsertAnswer =
   | { kind: 'created'; event: unknown }
-  // A refusal the calendar stated plainly. It is still read back.
-  | { kind: 'refused'; reason: 'refused' | 'forbidden' | 'rate_limited' }
+  // A refusal the calendar stated plainly. It is still read back. With
+  // `sent: false` the connection refused it before sending anything: nothing
+  // reached the calendar, so it is let go without a read.
+  | { kind: 'refused'; reason: 'refused' | 'forbidden' | 'rate_limited'; sent?: false }
   // The event ID is already taken.
   | { kind: 'exists' }
   // No usable answer: lost, timed out, a 5xx, a body that does not read.
@@ -475,6 +477,24 @@ const UNKNOWN_WORDS = {
   unacknowledged: 'Diligent could not tell whether the calendar took this event. It has not been written again.',
 } as const;
 
+// What a refusal made before anything was sent says, by its reason.
+const UNSENT_WORDS = {
+  forbidden: "Nothing was sent to the calendar: this account's calendar permission could not be used. Grant its calendar in Mailboxes, then add it again. The proposal is waiting again.",
+  refused: 'Nothing was sent to the calendar: it could not be asked just now. The proposal is waiting again.',
+  rate_limited: 'Nothing was sent to the calendar: it asked for a pause. The proposal is waiting again.',
+} as const;
+
+// Lets this request's own open claim go, by itself: only while it is still
+// open, made by this request ID and never acknowledged. The proposal waits
+// again.
+async function releaseClaim(store: Store, proposal: string, requestId: string): Promise<'landed' | 'clash'> {
+  return store.land([
+    stillTrue("SELECT 1 FROM effects_calendar_claims WHERE proposal = ? AND state = 'open' AND request_id = ? AND acknowledged_at IS NULL", [proposal, requestId]),
+    { sql: 'DELETE FROM effects_calendar_claims WHERE proposal = ?', values: [proposal] },
+    { sql: "UPDATE effects_calendar_proposals SET state = 'pending' WHERE id = ? AND state = 'claimed'", values: [proposal] },
+  ]);
+}
+
 function unknownAnswer(proposal: string, event: string, readback: Readback, acknowledged: boolean): Outcome {
   return says('add_unknown', { proposal, event, readback, acknowledged }, undefined, proposal,
     UNKNOWN_WORDS[acknowledged ? 'acknowledged' : 'unacknowledged']);
@@ -655,17 +675,22 @@ export function calendarWork(store: Store, seams: CalendarSeams): Readonly<Recor
           return closedAnswer(await landClaim(store, claim, { acknowledged: true, close: { state: 'added', via: 'response' } }, now));
         }
         if (acknowledged) await landClaim(store, claim, { acknowledged: true }, now);
+        // Refused before anything was sent: this request's own claim is let
+        // go, and the calendar is not read, since nothing of this attempt can
+        // be there. The proposal waits again for the owner.
+        if (answer.kind === 'refused' && answer.sent === false) {
+          const released = await releaseClaim(store, row.id, requestId);
+          if (released === 'landed') {
+            return says('refused', { proposal: row.id, version: row.version, reason: answer.reason, sent: false }, undefined, row.id, UNSENT_WORDS[answer.reason]);
+          }
+        }
         const readback = await readBack(provider, claim, payload);
         const closed = await settled(store, claim, readback, now);
         if (closed !== null) return closed;
         // Only a plain refusal that the read shows did not land lets the
         // claim go. Anything else leaves it open, unresolved.
         if (answer.kind === 'refused' && readback === 'missing') {
-          const released = await store.land([
-            stillTrue("SELECT 1 FROM effects_calendar_claims WHERE proposal = ? AND state = 'open' AND request_id = ? AND acknowledged_at IS NULL", [row.id, requestId]),
-            { sql: 'DELETE FROM effects_calendar_claims WHERE proposal = ?', values: [row.id] },
-            { sql: "UPDATE effects_calendar_proposals SET state = 'pending' WHERE id = ? AND state = 'claimed'", values: [row.id] },
-          ]);
+          const released = await releaseClaim(store, row.id, requestId);
           if (released === 'landed') return says('refused', { proposal: row.id, version: row.version, reason: answer.reason }, undefined, row.id);
         }
         return unknownAnswer(row.id, claim.event, readback, acknowledged);

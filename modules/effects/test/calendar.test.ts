@@ -25,7 +25,7 @@ const TITLE = 'CalendarTitleMarker site walk';
 const PLACE = 'PlaceMarker 12 Main St';
 const GUEST = 'guest-marker@example.test';
 
-type Mode = 'apply' | 'lose_after_apply' | 'lose_before_apply' | 'apply_different' | 'created_different' | 'refuse' | 'refuse_but_apply' | 'exists' | 'throw';
+type Mode = 'apply' | 'lose_after_apply' | 'lose_before_apply' | 'apply_different' | 'created_different' | 'refuse' | 'refuse_but_apply' | 'exists' | 'throw' | 'unsent';
 
 // The pretend calendar: events by account, calendar and event ID. It keeps
 // every insert asked of it, and can lose, refuse, alter or hold one.
@@ -54,6 +54,8 @@ class PretendCalendar implements CalendarProvider {
     const key = PretendCalendar.key(target);
     if (this.mode === 'exists' || this.events.has(key)) return { kind: 'exists' };
     if (this.mode === 'refuse') return { kind: 'refused', reason: 'refused' };
+    // The connection refused it before sending anything.
+    if (this.mode === 'unsent') return { kind: 'refused', reason: 'forbidden', sent: false };
     if (this.mode === 'lose_before_apply') return { kind: 'unknown' };
     if (this.mode === 'throw') throw new Error('connection reset');
     const changed = this.mode === 'apply_different' || this.mode === 'created_different';
@@ -419,6 +421,41 @@ test('a plain refusal read back as missing lets the claim go; the stable event I
   const exists = await add(taken);
   assert.deepEqual([exists.result, exists.readback], ['add_unknown', 'missing']);
   assert.equal(calendar.events.size, 2);
+});
+
+test('a refusal made before anything was sent lets only its own claim go, reads nothing, never says missing, and the owner may add again', async () => {
+  const proposal = await propose();
+  calendar.mode = 'unsent';
+  const request_id = requestId();
+  const refused = await add(proposal, 1, request_id);
+  assert.deepEqual([refused.result, refused.reason, refused.sent], ['refused', 'forbidden', false]);
+  assert.match(String(refused.description), /^Nothing was sent to the calendar/);
+  assert.equal(String(refused.description).includes('not found'), false, 'it never says the calendar lacks the event');
+  assert.equal('readback' in refused, false);
+  // The calendar was asked to insert once, by the connection, and read never.
+  assert.deepEqual([calendar.inserts.length, calendar.reads, calendar.events.size], [1, 0, 0]);
+  assert.equal((await run(owner, 'event_get', { proposal })).state, 'pending');
+  assert.deepEqual(await claims(proposal), []);
+  // The same request ID gets its kept answer and asks nothing more.
+  const replay = await add(proposal, 1, request_id);
+  assert.deepEqual([replay.result, replay.sent], ['refused', false]);
+  assert.deepEqual([calendar.inserts.length, calendar.reads], [1, 0]);
+  // Checking it asks nothing: there is no claim.
+  assert.equal((await run(owner, 'event_status', { proposal })).result, 'pending');
+  assert.equal(calendar.reads, 0);
+  // The owner's own fresh Add tries again, at the same event ID, and lands once.
+  calendar.mode = 'apply';
+  const retried = await add(proposal);
+  assert.deepEqual([retried.result, retried.via], ['added', 'response']);
+  assert.deepEqual(calendar.inserts.map(({ target }) => target.event), [retried.event, retried.event]);
+  assert.equal(calendar.reads, 0);
+
+  // A refusal the calendar itself stated is still read back before it is let go.
+  const stated = await propose();
+  calendar.mode = 'refuse';
+  const plain = await add(stated);
+  assert.deepEqual([plain.result, plain.sent], ['refused', undefined]);
+  assert.equal(calendar.reads, 1, 'a sent refusal is read back');
 });
 
 test('a different event at the claimed ID is a conflict: never added or written again, left alone, and closed only by the owner', async () => {

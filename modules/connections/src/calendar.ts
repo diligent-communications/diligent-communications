@@ -51,17 +51,15 @@ const EVENT_ID = /^[a-v0-9]{5,1024}$/;
 export type CalendarTime = { dateTime: string; timeZone: string };
 export type CalendarEvent = { id: string; summary: string; location?: string; start: CalendarTime; end: CalendarTime; attendees: [] };
 export type CalendarTarget = { account: string; calendar: string; event: string };
-// `sent: false` marks an answer this adapter gave without asking Google:
-// a refusal made before anything was sent, and the read of that same event
-// right after it. It says nothing was sent, not that Google said the event is
-// not there. Effects does not read it yet, so the read keeps answering missing
-// as before, which lets the claim go as a plain refusal.
+// `sent: false` marks a refusal this adapter made before anything was sent:
+// nothing reached Google, so Effects lets the claim go without asking the
+// calendar anything. It never says the calendar lacks the event.
 export type CalendarInsertAnswer =
   | { kind: 'created'; event: unknown }
   | { kind: 'refused'; reason: 'refused' | 'forbidden' | 'rate_limited'; sent?: false }
   | { kind: 'exists' }
   | { kind: 'unknown' };
-export type CalendarReadAnswer = { kind: 'found'; calendar: string; event: unknown } | { kind: 'missing'; sent?: false } | { kind: 'unknown' };
+export type CalendarReadAnswer = { kind: 'found'; calendar: string; event: unknown } | { kind: 'missing' } | { kind: 'unknown' };
 export type CalendarSide = {
   provider: {
     insert(target: CalendarTarget, event: CalendarEvent, options: { sendUpdates: 'none' }): Promise<CalendarInsertAnswer>;
@@ -286,18 +284,11 @@ export function readAnswerOf(asked: CalendarAsked, id: string): CalendarReadAnsw
 // The calendar side the program is handed: the owner's granted accounts, and
 // the provider that writes to their primary calendar only.
 //
-// An insert this adapter refused before sending anything (no grant, no
+// An insert this adapter refuses before sending anything (no grant, no
 // usable sign-in, or a target or event not of its form) answers with
-// `sent: false`, and is remembered for the life of this adapter, which is one
-// request's. The read Effects makes right after it answers missing with
-// `sent: false` too, without asking Google: nothing was sent for that event by
-// this attempt, and Effects lets the claim go as a plain refusal instead of
-// leaving it unresolved. It is never Google's word on what the calendar holds.
-// Any later send for that event forgets it. When Effects releases a refusal
-// marked `sent: false` without a read, this remembered read can go.
+// `sent: false`, and Effects lets that claim go without a read. A read is
+// only ever Google's own answer, or unknown when it cannot be asked.
 export function googleCalendar(grants: CalendarGrants, client: CalendarClient): CalendarSide {
-  const unsent = new Set<string>();
-  const keyOf = (target: CalendarTarget) => `${target.account}/${target.calendar}/${target.event}`;
 
   // One renewal, and every check, before a request is sent.
   async function signedIn(account: string): Promise<{ bearer: string } | { why: 'forbidden' | 'refused' }> {
@@ -322,21 +313,16 @@ export function googleCalendar(grants: CalendarGrants, client: CalendarClient): 
     accounts: () => grants.accounts(),
     provider: {
       async insert(target, event, options) {
-        const key = keyOf(target);
         if (target.calendar !== PRIMARY || target.event !== event.id || options?.sendUpdates !== 'none' || insertBody(event) === null) {
-          unsent.add(key);
           return { kind: 'refused', reason: 'refused', sent: false };
         }
         const ready = await signedIn(target.account);
         if (!('bearer' in ready)) {
-          unsent.add(key);
           return { kind: 'refused', reason: ready.why, sent: false };
         }
-        unsent.delete(key);
         return insertAnswerOf(await client.insert(ready.bearer, event), event.id);
       },
       async read(target) {
-        if (unsent.has(keyOf(target))) return { kind: 'missing', sent: false };
         if (target.calendar !== PRIMARY || !EVENT_ID.test(target.event)) return { kind: 'unknown' };
         const ready = await signedIn(target.account);
         if (!('bearer' in ready)) return { kind: 'unknown' };

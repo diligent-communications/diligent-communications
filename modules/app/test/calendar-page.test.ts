@@ -24,8 +24,8 @@ import { pathToFileURL } from 'node:url';
 import { after, before, test } from 'node:test';
 import type { Account } from '../../../contracts/account.ts';
 import { loadMadeUpBrief } from '../../brief/test/helpers/made-up.ts';
-import { connect } from '../../connections/test/helpers/connect.ts';
-import { PRETEND_ACCOUNTS, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
+import { connect, returnFromGoogle } from '../../connections/test/helpers/connect.ts';
+import { PRETEND_ACCOUNTS, pretendAllow, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
 import { eventIdOf } from '../../effects/src/calendar.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
@@ -50,7 +50,7 @@ const password = madeUp('password');
 type Seen = {
   mode: string;
   reads: number;
-  inserts: { target: { account: string; calendar: string; event: string }; event: Record<string, unknown>; options: { sendUpdates: string } }[];
+  inserts: { target: { subject: string; calendar: string; event: string }; event: Record<string, unknown>; options: { sendUpdates: string } }[];
   events: { key: string; event: Record<string, unknown> }[];
 };
 
@@ -61,6 +61,10 @@ before(async () => {
   assert.equal((await person.call('password_set', { code: install.setupCode, password })).result, 'set');
   await connect(install, person, { label: 'Personal', ...pretendSetup('calendar') }, PRETEND_ACCOUNTS.work);
   account = ((await person.call('account_list')).accounts as Account[]).find((one) => one.label === 'Personal')!.id;
+  // The owner grants its calendar, apart from its mail, on the pretend Google page.
+  const grant = await person.call('account_connect_start', { grant: 'calendar', account });
+  assert.equal((await returnFromGoogle(install, pretendAllow(String(grant.address), { as: PRETEND_ACCOUNTS.work }))).location, '/#/accounts?returned=connected');
+  assert.equal(((await person.call('account_list')).accounts as Account[]).find((one) => one.id === account)!.can_calendar, true);
   const made = await person.call('agent_create', { name: 'planner', level: 'prepare' });
   token = String(made.token);
   matters = (await loadMadeUpBrief(await install.database(), 'you')).matters;
@@ -182,7 +186,8 @@ test('the owner sees the proposal beside its matter, edits it and stays pending,
   const insert = after.inserts.at(-1)!;
   const got = await person.call('event_get', { proposal });
   const receipt = got.receipt as { event: string; account: string; calendar: string; payload: string; version: number; via: string };
-  assert.deepEqual(insert.target, { account, calendar: 'primary', event: receipt.event });
+  // To the primary calendar of the Google account the grant is for, and no other.
+  assert.deepEqual(insert.target, { subject: PRETEND_ACCOUNTS.work, calendar: 'primary', event: receipt.event });
   assert.deepEqual(insert.options, { sendUpdates: 'none' });
   assert.deepEqual(insert.event, {
     id: receipt.event, summary: 'Made-up boundary survey, north line', location: 'Cedar Lane',
@@ -192,7 +197,7 @@ test('the owner sees the proposal beside its matter, edits it and stays pending,
   });
   assert.equal(receipt.payload, createHash('sha256').update(JSON.stringify(insert.event)).digest('hex'));
   assert.deepEqual([receipt.version, receipt.via, receipt.account, receipt.calendar], [2, 'response', account, 'primary']);
-  const stored = after.events.find(({ key }) => key === `${account}/primary/${receipt.event}`)!.event;
+  const stored = after.events.find(({ key }) => key === `${PRETEND_ACCOUNTS.work}/primary/${receipt.event}`)!.event;
   assert.deepEqual([stored.summary, stored.attendees, stored.reminders], ['Made-up boundary survey, north line', [], { useDefault: true }]);
 
   // Opened again, it shows the receipt.
@@ -303,7 +308,7 @@ test('an add that finds someone else\'s event at its ID is a conflict, never add
   const matter = matters.deposit!;
   const proposal = await propose(matter);
   const event = await eventIdOf(proposal);
-  const key = `${account}/primary/${event}`;
+  const key = `${PRETEND_ACCOUNTS.work}/primary/${event}`;
   await nextInsert('another_event_at_id');
   let request_id = '';
 
@@ -385,7 +390,7 @@ test('an add the calendar answered as created, whose event differs, is a conflic
     const matter = matters[label]!;
     const proposal = await propose(matter);
     const event = await eventIdOf(proposal);
-    const key = `${account}/primary/${event}`;
+    const key = `${PRETEND_ACCOUNTS.work}/primary/${event}`;
     await nextInsert(mode);
     let request_id = '';
 
@@ -439,4 +444,66 @@ test('an add the calendar answered as created, whose event differs, is a conflic
     const after = await seen();
     assert.deepEqual([after.inserts.length, after.reads, after.events.find((one) => one.key === key)!.event], [frozen.inserts.length, frozen.reads, held], `${mode}: replays, checks and the close asked nothing of the calendar, and the event stays`);
   }
+});
+
+test('a refusal made before anything was sent asks the calendar nothing and never says missing; Mailboxes then offers Grant calendar, and once it is granted again the owner adds the same proposal', async () => {
+  const requests = async (): Promise<number> => ((await (await install.fetch(CALENDAR_TEST_PATH)).json()) as { requests: unknown[] }).requests.length;
+  const proposal = await propose(matters.lumber!, { title: 'Made-up decking walk-through' });
+  // Google answers the next renewal of the calendar grant as revoked.
+  const revoke = await install.fetch(CALENDAR_TEST_PATH, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ renewal: 'revoke' }) });
+  assert.equal(revoke.status, 200);
+  await revoke.body?.cancel();
+  const before = await requests();
+  await withScreen(`#/matter/${matters.lumber}?calendar=${proposal}`, async (page) => {
+    await page.until(() => button(proposalBox(page), 'Add to calendar') !== undefined, 'the pending proposal');
+    await button(proposalBox(page), 'Add to calendar')!.fire('click');
+    // The refusal's own words, under the proposal, waiting again.
+    await page.until(() => proposalBox(page)?.textContent.includes("Nothing was sent to the calendar: this account's calendar permission could not be used.") === true, 'the refusal');
+    assert.equal(stateWord(page), 'Pending');
+    assert.ok(!proposalBox(page)!.textContent.includes('not found there'), 'it never says the calendar lacks the event');
+    assert.equal(calls(page, 'event_add').length, 1);
+    assert.notEqual(button(proposalBox(page), 'Add to calendar'), undefined, 'the owner may add it again');
+  });
+  assert.equal(await requests(), before, 'nothing was asked of the calendar: no insert and no read');
+  const status = await person.call('event_status', { proposal });
+  assert.equal(status.result, 'pending');
+  assert.equal(await requests(), before);
+  const listed = ((await person.call('account_list')).accounts as Account[]).find((one) => one.id === account)!;
+  assert.deepEqual([listed.state, listed.can_change, listed.can_calendar], ['connected', true, false]);
+
+  // Mailboxes: the grant is gone, the mailbox is as it was.
+  await withScreen('#/accounts', async (page) => {
+    await page.until(() => page.document.querySelectorAll('[data-accounts] li').length > 0, 'the mailboxes');
+    const row = page.document.querySelectorAll('[data-accounts] li').find((li) => li.querySelector('h3')?.textContent === 'Personal')!;
+    assert.deepEqual(row.querySelectorAll('button').map((one) => one.textContent.trim()), ['Grant calendar', 'Disconnect']);
+    assert.equal(row.querySelector('[data-calendar-granted]'), null);
+  });
+
+  // Granted again on the pretend Google page: Mailboxes says so, and the
+  // owner's next Add of the same proposal is the one insert.
+  const grant = await person.call('account_connect_start', { grant: 'calendar', account });
+  assert.equal((await returnFromGoogle(install, pretendAllow(String(grant.address), { as: PRETEND_ACCOUNTS.work }))).location, '/#/accounts?returned=connected');
+  await withScreen('#/accounts?returned=connected', async (page) => {
+    await page.until(() => page.document.querySelector('[data-calendar-granted]') !== null, 'the granted line');
+    const row = page.document.querySelectorAll('[data-accounts] li').find((li) => li.querySelector('h3')?.textContent === 'Personal')!;
+    assert.equal(row.querySelector('[data-calendar-granted]')!.textContent, 'Calendar granted: events you add go to its primary calendar.');
+    assert.deepEqual(row.querySelectorAll('button').map((one) => one.textContent.trim()), ['Disconnect']);
+  });
+  const inserts = (await seen()).inserts.length;
+  const added = await person.call('event_add', { request_id: crypto.randomUUID(), proposal, version: 1 });
+  assert.equal(added.result, 'added');
+  const after = await seen();
+  assert.equal(after.inserts.length, inserts + 1);
+  assert.deepEqual([after.inserts.at(-1)!.options.sendUpdates, after.inserts.at(-1)!.event.attendees], ['none', []]);
+});
+
+test('a refusal the calendar itself gave is read back once before the proposal waits again', async () => {
+  const proposal = await propose(matters.water!, { title: 'Made-up meter reading' });
+  await nextInsert('forbid');
+  const before = await seen();
+  const answer = await person.call('event_add', { request_id: crypto.randomUUID(), proposal, version: 1 });
+  assert.deepEqual([answer.result, answer.reason, answer.sent], ['refused', 'forbidden', undefined]);
+  const after = await seen();
+  assert.deepEqual([after.inserts.length - before.inserts.length, after.reads - before.reads], [1, 1]);
+  assert.equal((await person.call('event_status', { proposal })).result, 'pending');
 });

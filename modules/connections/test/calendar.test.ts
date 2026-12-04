@@ -287,13 +287,12 @@ test('nothing is sent unless the selected account is still connected with its ca
     set(grants);
     const side = googleCalendar(grants, googleCalendarClient(calendar.send));
     assert.deepEqual(await side.provider.insert(...args), wanted, what);
-    // The read Effects makes right after says nothing was sent, and asks
-    // Google nothing: it is not Google's word that the event is not there.
-    assert.deepEqual(await side.provider.read(args[0]), { kind: 'missing', sent: false }, what);
     assert.equal(calendar.sent.length, 0, what);
-    // A read on its own, with no grant, asks nothing and is never missing.
-    if (!['another calendar', 'an event ID that is not the target', 'an event ID not of Google\'s form', 'a guest', 'notifications'].includes(what)) {
-      assert.deepEqual(await googleCalendar(grants, googleCalendarClient(calendar.send)).provider.read(args[0]), { kind: 'unknown' }, what);
+    // The adapter keeps nothing of a refusal, so it never answers a read for
+    // Google: one with no usable grant, of another calendar, or of an ID not
+    // of Google's form asks nothing and is unknown, never missing.
+    if (!['an event ID that is not the target', 'a guest', 'notifications'].includes(what)) {
+      assert.deepEqual(await side.provider.read(args[0]), { kind: 'unknown' }, what);
       assert.equal(calendar.sent.length, 0, what);
     }
   }

@@ -135,6 +135,12 @@ function shortFor(sub: string): string {
 // Google's do. A lasting sign-in none gave renews as Gmail reading only.
 const lastingScopes = new Map<string, string>();
 
+// What a lasting sign-in the pretend Google gave was granted, or null for one
+// it did not give: for a test entry that answers one kind of renewal its own way.
+export function pretendLastingScope(lasting: string): string | null {
+  return lastingScopes.get(lasting) ?? null;
+}
+
 // The pretend Google. Its sign-in page is the pretend page on the install the
 // return address names. `behave` decides each answer of its token address: by
 // default every request is answered. Mail requests go to `gmail`, a pretend
