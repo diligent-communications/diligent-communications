@@ -582,7 +582,11 @@ export function projectsView({
 // ---------------------------------------------------------------------------
 // The picker on a Brief matter's page: which project the matter is on, and a
 // way to put it on an existing open project, move it to another, or take it off.
-// `draw(box, matter)` fills the box the matter's page gives it.
+// `draw(box, matter)` fills the box the matter's page gives it, and makes that
+// box and matter the one shown. Every write names the matter its draw was for,
+// never the one shown now. An answer, a Close or an Undo that arrives after
+// another matter is shown changes only its own matter: it draws nothing and
+// leaves the shown matter's choosing alone.
 
 export function projectPicker({
   el,
@@ -593,28 +597,51 @@ export function projectPicker({
   ended = sessionEnded,
 }) {
   const open = { matter: null, choosing: false, moving: null };
+  // The box and matter the page shows now.
+  let shown = { box: null, matter: null };
   let drawn = 0;
 
   function forget() {
     Object.assign(open, { matter: null, choosing: false, moving: null });
+    shown = { box: null, matter: null };
     drawn += 1;
   }
 
-  async function draw(box, matter, { said = '' } = {}) {
+  // Whether this box and matter are still the ones shown.
+  const showing = (box, matter) => shown.box === box && shown.matter === matter;
+
+  // The picker's state, changed only while its own matter is shown.
+  function settle(box, matter, state) {
+    if (showing(box, matter)) {
+      Object.assign(open, state);
+    }
+  }
+
+  function draw(box, matter, { said = '' } = {}) {
+    shown = { box, matter };
     if (open.matter !== matter) {
       Object.assign(open, { matter, choosing: false, moving: null });
     }
+    return render(box, matter, said);
+  }
+
+  async function render(box, matter, said) {
     const token = ++drawn;
     const [linkAnswer, listAnswer] = await Promise.all([
       call('link_matter_project', { matter }),
       open.choosing ? call('project_list', { closed_too: false }) : null,
     ]);
-    if (token !== drawn || ended(linkAnswer) || (listAnswer !== null && ended(listAnswer))) {
+    if (token !== drawn || !showing(box, matter) || ended(linkAnswer) || (listAnswer !== null && ended(listAnswer))) {
       return;
     }
     const now = pickerState(linkAnswer);
     const line = el('p', { class: 'state-line pick-said', role: 'status', hidden: said === '' }, said);
-    const again = (words = '') => draw(box, matter, { said: words });
+    // Drawn again only while this matter is the one shown in this box.
+    const again = async (words = '') => {
+      if (showing(box, matter)) {
+        await render(box, matter, words);
+      }
+    };
 
     const row = el('div', { class: 'pick-row' }, el('span', { class: 'pick-label', text: 'Project' }));
     if (now.state === 'unavailable') {
@@ -641,7 +668,7 @@ export function projectPicker({
       text: now.state === 'linked' ? 'Change project' : 'Put on a project',
       'aria-expanded': String(open.choosing),
       onclick: () => {
-        Object.assign(open, { choosing: !open.choosing, moving: null });
+        settle(box, matter, { choosing: !open.choosing, moving: null });
         void again();
       },
     });
@@ -671,7 +698,7 @@ export function projectPicker({
 
     const parts = [row];
     if (open.choosing) {
-      parts.push(chooser(now, listAnswer, again));
+      parts.push(chooser({ box, matter, now, listAnswer, again }));
     }
     parts.push(line);
     box.replaceChildren(el('section', { class: 'pick', 'aria-label': 'Project' }, ...parts));
@@ -680,8 +707,9 @@ export function projectPicker({
 
   // The open projects to choose from. Choosing one when the matter is on
   // another asks first, because it moves the matter.
-  function chooser(now, listAnswer, again) {
-    const close = el('button', { type: 'button', class: 'button button-plain', text: 'Close', onclick: () => { Object.assign(open, { choosing: false, moving: null }); void again(); } });
+  function chooser(drawnFor) {
+    const { box, matter, now, listAnswer, again } = drawnFor;
+    const close = el('button', { type: 'button', class: 'button button-plain', text: 'Close', onclick: () => { settle(box, matter, { choosing: false, moving: null }); void again(); } });
     if (listAnswer?.result !== 'listed') {
       return el('div', { class: 'pick-choose' },
         el('p', { class: 'muted', text: `The projects could not be loaded. ${answerWords(listAnswer, advice, { read: true })}` }),
@@ -694,14 +722,14 @@ export function projectPicker({
       const to = projects.find((project) => project.id === open.moving);
       if (to !== undefined) {
         const move = el('button', { type: 'button', class: 'button button-main', text: `Move to "${to.name}"`, 'data-pick-first': true });
-        move.addEventListener('click', () => void put(move, to, now, again));
+        move.addEventListener('click', () => void put(move, to, drawnFor));
         return el('div', { class: 'pick-choose', role: 'group', 'aria-label': 'Move the matter' },
           el('p', { text: `Move this matter from "${now.project.name}" to "${to.name}"? It leaves "${now.project.name}"; that link is kept in its history.` }),
           el('div', { class: 'field-actions' },
             move,
-            el('button', { type: 'button', class: 'button button-plain', text: 'Keep it where it is', onclick: () => { open.moving = null; void again(); } })));
+            el('button', { type: 'button', class: 'button button-plain', text: 'Keep it where it is', onclick: () => { settle(box, matter, { moving: null }); void again(); } })));
       }
-      open.moving = null;
+      settle(box, matter, { moving: null });
     }
 
     if (projects.length === 0) {
@@ -727,10 +755,10 @@ export function projectPicker({
         }
         button.addEventListener('click', () => {
           if (current !== null) {
-            open.moving = project.id;
+            settle(box, matter, { moving: project.id });
             void again();
           } else {
-            void put(button, project, now, again);
+            void put(button, project, drawnFor);
           }
         });
         return el('li', {}, button);
@@ -738,20 +766,21 @@ export function projectPicker({
       el('div', { class: 'field-actions' }, close));
   }
 
-  async function put(button, project, now, again) {
-    const answer = await pending(button, 'Saving…', () => change('link_set_project', { matter: open.matter, project: project.id }));
+  // Puts the matter this chooser was drawn for on `project`.
+  async function put(button, project, { box, matter, now, again }) {
+    const answer = await pending(button, 'Saving…', () => change('link_set_project', { matter, project: project.id }));
     if (ended(answer)) {
       return;
     }
     if (answer.result === 'project_set' || answer.result === 'already_so') {
       const left = answer.replaced && now.state === 'linked' ? ` It left "${now.project.name}".` : '';
       notice(`${answer.description}${left}`);
-      Object.assign(open, { choosing: false, moving: null });
+      settle(box, matter, { choosing: false, moving: null });
       void again();
       return;
     }
     // Closed or gone since the list was read: the list is read again.
-    open.moving = null;
+    settle(box, matter, { moving: null });
     void again(answerWords(answer, advice));
   }
 
