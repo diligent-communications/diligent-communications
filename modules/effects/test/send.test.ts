@@ -2370,16 +2370,18 @@ test("Gmail's own word that it took the mail stands over anything written meanwh
 
   // A withdrawal that read the claim as open, while Gmail's 200 lands and the
   // mail cannot be found in Sent by its Message-ID, does not write over sent.
-  const two = await drafted();
-  it.gmailBehaves((request) => (isSend(request) ? 'no_answer' : 'answer'));
-  assert.equal((await it.run(you, 'mail_send', two.send)).result, 'outcome_unknown');
-  it.gmailBehaves(async (request): Promise<GmailBehaviour> => {
+  // On `slow`, so the write made meanwhile fits inside the wait for the delete.
+  const two = await drafted({}, slow);
+  t.after(() => slow.gmailBehaves(() => 'answer'));
+  slow.gmailBehaves((request) => (isSend(request) ? 'no_answer' : 'answer'));
+  assert.equal((await slow.run(you, 'mail_send', two.send)).result, 'outcome_unknown');
+  slow.gmailBehaves(async (request): Promise<GmailBehaviour> => {
     if (request.method === 'DELETE') {
-      await it.database.prepare("UPDATE effects_send_claims SET state = 'sent', closed_at = ?, sent_message = 'm-landed-meanwhile' WHERE account = ? AND draft = ?").bind(new Date().toISOString(), two.account, two.draft).run();
+      await slow.database.prepare("UPDATE effects_send_claims SET state = 'sent', closed_at = ?, sent_message = 'm-landed-meanwhile' WHERE account = ? AND draft = ?").bind(new Date().toISOString(), two.account, two.draft).run();
     }
     return 'answer';
   });
-  const withdrawn = await it.run(you, 'send_withdraw', two.where);
+  const withdrawn = await slow.run(you, 'send_withdraw', two.where);
   assert.deepEqual([withdrawn.result, withdrawn.message], ['sent', 'm-landed-meanwhile']);
   assert.deepEqual((await rows(two)).map((row) => [row.state, row.sent_message]), [['sent', 'm-landed-meanwhile']]);
 });
