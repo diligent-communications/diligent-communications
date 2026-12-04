@@ -3,7 +3,7 @@
 // open the door themselves.
 import type { Access } from '../../access/src/access.ts';
 import { accessTables } from '../../access/src/access.ts';
-import { briefTables, briefWork } from '../../brief/src/brief.ts';
+import { briefTables, briefWork, callMatters } from '../../brief/src/brief.ts';
 import { connectionsTables, openConnections } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import { noGoogleYet } from '../../connections/src/google.ts';
@@ -16,6 +16,7 @@ import { operationsTables } from '../../operations/src/door.ts';
 import { peopleTables, peopleWork } from '../../people/src/people.ts';
 import { sortingTables, sortingWork, transcriptChangedWrites } from '../../sorting/src/sorting.ts';
 import { callIntakeWork, callKeptChecks } from '../../sources/src/call-add.ts';
+import { callReadWork } from '../../sources/src/call-read.ts';
 import { captureHealthWork } from '../../sources/src/capture-health.ts';
 import { captureLines } from '../../sources/src/lines.ts';
 import { sourcesWork } from '../../sources/src/operations.ts';
@@ -63,6 +64,7 @@ export function partsWork(
     ...connections.work,
     ...sourcesWork(store, connections),
     ...callIntakeWork(store, transcriptChangedWrites),
+    ...callReadWork(store, (ids) => callMatters(store, ids)),
     ...captureHealthWork(store, access.captureHealth),
     ...draftsWork(store, connections),
     ...sendWork(store, connections, seeSentMessageId),

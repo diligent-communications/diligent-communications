@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, open, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { REQUEST_ID_FIELD, isAnswer } from '../../../contracts/operation.ts';
 import type { InputField, Operation } from '../../../contracts/operation.ts';
@@ -64,6 +64,7 @@ function usage(): string {
     'Usage: diligent [--install <address>] <operation> [--<input> <value> ...]',
     '',
     'A secret is never typed as an argument. Name it without a value, such as --code, and it is asked for.',
+    'For call_add, --words-file <path> reads a local UTF-8 transcript instead of --words.',
     '',
     "The local bridge an agent starts, which keeps that agent's own sign-in:",
     "  diligent [--install <address>] mcp --token   Ask for an agent's token and keep it for the bridge.",
@@ -146,7 +147,12 @@ async function inputFor(operation: Operation, given: Map<string, string | null>,
   const input: Record<string, unknown> = {};
   for (const [name, value] of given) {
     const field = operation.input[name];
-    if (name === REQUEST_ID_FIELD && operation.request_id && value !== null) {
+    if (operation.name === 'call_add' && name === 'words-file') {
+      if (value === null || given.has('words')) return 'Give either --words or --words-file <path>.';
+      const words = await transcriptFile(value);
+      if (words === null) return 'Choose a readable UTF-8 transcript file up to 20,000 characters.';
+      input.words = words;
+    } else if (name === REQUEST_ID_FIELD && operation.request_id && value !== null) {
       input[name] = value;
     } else if (field === undefined) {
       return `An input given is not one \`${operation.name}\` takes. Run diligent --help for the list.`;
@@ -169,6 +175,32 @@ async function inputFor(operation: Operation, given: Map<string, string | null>,
     input[REQUEST_ID_FIELD] = crypto.randomUUID();
   }
   return input;
+}
+
+async function transcriptFile(filename: string): Promise<string | null> {
+  // A valid UTF-8 transcript takes at most three bytes per UTF-16 unit.
+  // Leave room for the BOM and one byte to detect a file over the limit.
+  const bytes = Buffer.alloc(60_004);
+  try {
+    const file = await open(filename, 'r');
+    try {
+      if (!(await file.stat()).isFile()) return null;
+      let length = 0;
+      while (length < bytes.length) {
+        const { bytesRead } = await file.read(bytes, length, bytes.length - length, length);
+        if (bytesRead === 0) {
+          const words = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(0, length)).replaceAll('\r\n', '\n');
+          return words.length <= 20_000 ? words : null;
+        }
+        length += bytesRead;
+      }
+      return null;
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return null;
+  }
 }
 
 // The session a response begins or ends, from its cookie. Nothing when the

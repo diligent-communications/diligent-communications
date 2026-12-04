@@ -1,5 +1,5 @@
-import { DIRECTIONS } from '../../../contracts/kept-words.ts';
-import { DOOR_OFF } from '../../../contracts/operation.ts';
+import { CALL_DIRECTIONS } from '../../../contracts/kept-words.ts';
+import { DOOR_OFF, REQUEST_ID_FIELD } from '../../../contracts/operation.ts';
 import type { Answer, KeptAnswerCheck, Operation, Outcome, Work, Write } from '../../../contracts/operation.ts';
 import { isUtcTime } from '../../../contracts/record-fields.ts';
 import { isProviderId } from '../../../contracts/source-message.ts';
@@ -14,6 +14,7 @@ const PART_DEADLINE = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+7 days')";
 const MAX_WORDS = 20_000;
 const MAX_PARTS = 8;
 const MAX_REVISION = 2_147_483_647;
+const MANUAL_LINE = 'manualcalls';
 
 export const callSteps = [
   `CREATE TABLE sources_calls (
@@ -33,6 +34,27 @@ export const callSteps = [
   'CREATE INDEX sources_call_parts_expiry ON sources_call_parts (expires_at, message)',
 ] as const;
 
+// The shipped words table has a two-direction constraint. Enlarge it in
+// the store's atomic upgrade, carrying every existing value across intact.
+export const callV2Steps = [
+  `CREATE TABLE sources_words_v2 (
+    message TEXT PRIMARY KEY REFERENCES sources_messages(id),
+    "with" TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    direction TEXT NOT NULL CHECK (direction IN ('in', 'out', 'unknown')),
+    words TEXT NOT NULL,
+    attachments INTEGER NOT NULL CHECK (attachments BETWEEN 0 AND 999),
+    words_by TEXT NOT NULL,
+    by TEXT NOT NULL,
+    remove_after TEXT NOT NULL
+  ) STRICT`,
+  'INSERT INTO sources_words_v2 SELECT message, "with", sender, direction, words, attachments, words_by, by, remove_after FROM sources_words',
+  'DROP TABLE sources_words',
+  'ALTER TABLE sources_words_v2 RENAME TO sources_words',
+  'ALTER TABLE sources_calls ADD COLUMN duration_seconds INTEGER CHECK (duration_seconds >= 0)',
+  "CREATE INDEX sources_calls_newest ON sources_messages (happened_at DESC, id DESC) WHERE kind = 'call'",
+] as const;
+
 const lineInput = { kind: 'text', meaning: 'The ID of the line.', required: true, max: 64 } as const;
 const providerInput = { kind: 'text', meaning: "The producer's stable ID for this call on the line.", required: true, max: 200 } as const;
 const producerInput = { kind: 'text', meaning: 'What made the transcript.', required: false, max: 200 } as const;
@@ -48,12 +70,14 @@ export const callAddOperation = {
   not_kept: ['unknown_line', 'dated_ahead'],
   refusals: ['unknown_line', 'too_old', 'dated_ahead', 'id_in_use'],
   input: {
-    line: lineInput,
-    provider_id: providerInput,
+    line: { ...lineInput, required: false, meaning: 'The ID of the line. Omit with provider_id for a manual transcript.' },
+    provider_id: { ...providerInput, required: false },
     happened_at: { kind: 'text', meaning: 'When the call happened, as a UTC time.', required: true, max: 24 },
-    direction: { kind: 'choice', meaning: 'Whether the call was received or made.', required: true, choices: DIRECTIONS },
+    direction: { kind: 'choice', meaning: 'Whether the call was received, made or unknown. Omit if unknown.', required: false, choices: CALL_DIRECTIONS },
     via: { kind: 'choice', meaning: 'Whether this was a missed call or voicemail, when applicable.', required: false, choices: ['missed', 'voicemail'] },
     with: { kind: 'text', meaning: 'Who the call was with, when known.', required: false, max: 500 },
+    number: { kind: 'text', meaning: 'The other party’s reported number, when known.', required: false, max: 40 },
+    duration_seconds: { kind: 'count', meaning: 'The reported duration, in seconds, when known.', required: false, min: 0, max: 2_147_483_647 },
     words: wordsInput,
     words_by: producerInput,
   },
@@ -117,8 +141,9 @@ type Transcript = {
 
 const OWN_LINE = 'SELECT 1 FROM sources_lines WHERE id = ? AND (? IS NULL OR device = ?)';
 const CALL_FROM = `FROM (SELECT ? AS line, ? AS device, ? AS provider) AS incoming
-  JOIN sources_lines AS line ON line.id = incoming.line AND (incoming.device IS NULL OR line.device = incoming.device)
-  JOIN sources_messages AS m ON m.kind = 'call' AND m.account = line.id AND m.provider_id = incoming.provider
+  LEFT JOIN sources_lines AS line ON line.id = incoming.line AND (incoming.device IS NULL OR line.device = incoming.device)
+  JOIN sources_messages AS m ON m.kind = 'call' AND m.account = incoming.line AND m.provider_id = incoming.provider
+    AND (line.id IS NOT NULL OR (incoming.line = '${MANUAL_LINE}' AND incoming.device IS NULL))
   JOIN sources_calls AS c ON c.message = m.id
   JOIN sources_words AS w ON w.message = m.id
     AND (incoming.device IS NULL OR w.by = 'device:' || incoming.device)`;
@@ -163,11 +188,13 @@ export function callIntakeWork(store: Store, transcriptChanged: (message: string
   return {
     async call_add({ caller, input }) {
       const op = callAddOperation;
-      const key = identity(input, caller);
+      const manual = caller.kind === 'you' && input.line === undefined && input.provider_id === undefined;
+      const key: CallIdentity | undefined = manual ? [MANUAL_LINE, null, `manual:${String(input[REQUEST_ID_FIELD])}`] : identity(input, caller);
       if (key === undefined) return invalid(op, 'line and provider_id must be IDs');
       if (!isUtcTime(input.happened_at)) return invalid(op, 'happened_at must be a UTC time');
       const words = String(input.words ?? '');
-      const producer = String(input.words_by ?? '');
+      if (manual && words.trim() === '') return invalid(op, 'give the transcript words for a manual import');
+      const producer = String(input.words_by ?? (manual ? 'Manual transcript' : ''));
       if ((words.trim() === '') !== (producer === '') || (words !== '' && words.trim() === '')) {
         return invalid(op, 'a nonblank transcript and words_by must be given together');
       }
@@ -175,16 +202,22 @@ export function callIntakeWork(store: Store, transcriptChanged: (message: string
       const [line, device, provider] = key;
       const by = device === null ? 'you' : `device:${device}`;
       const party = String(input.with ?? '');
+      const number = String(input.number ?? '');
+      const duration = (input.duration_seconds as number | undefined) ?? null;
+      const direction = input.direction ?? 'unknown';
       const happened = new Date(input.happened_at).toISOString();
-      const hints = JSON.stringify(input.via === undefined ? [input.direction] : [input.direction, input.via]);
-      const added = `SELECT line.id IS NOT NULL AS owns_line, incoming.at <= ${OLDEST} AS old, incoming.at > ${NEWEST} AS ahead,
+      const hints = JSON.stringify(input.via === undefined ? [direction] : [direction, input.via]);
+      const added = `SELECT (line.id IS NOT NULL OR ?) AS owns_line, incoming.at <= ${OLDEST} AS old, incoming.at > ${NEWEST} AS ahead,
           m.id AS message, COALESCE(w.remove_after > ${CALL_NOW} AND (? IS NULL OR w.by = ?) AND m.happened_at = incoming.at
-            AND m.hints = ? AND w."with" = ? AND (? = '' OR (w.words = ? AND w.words_by = ?)), 0) AS same
+            AND m.hints = ? AND w."with" = ? AND w.sender = ? AND c.duration_seconds IS ?
+            AND (? = '' OR (w.words = ? AND w.words_by = ?)), 0) AS same
         FROM (SELECT ? AS line, ? AS device, ? AS provider, ? AS at) AS incoming
         LEFT JOIN sources_lines AS line ON line.id = incoming.line AND (incoming.device IS NULL OR line.device = incoming.device)
-        LEFT JOIN sources_messages AS m ON m.kind = 'call' AND m.account = line.id AND m.provider_id = incoming.provider
-        LEFT JOIN sources_words AS w ON w.message = m.id`;
-      const values = [device, by, hints, party, words, words, producer, ...key, happened];
+        LEFT JOIN sources_messages AS m ON m.kind = 'call' AND m.account = incoming.line AND m.provider_id = incoming.provider
+          AND (line.id IS NOT NULL OR (incoming.line = '${MANUAL_LINE}' AND incoming.device IS NULL))
+        LEFT JOIN sources_words AS w ON w.message = m.id
+        LEFT JOIN sources_calls AS c ON c.message = m.id`;
+      const values = [Number(manual), device, by, hints, party, number, duration, words, words, producer, ...key, happened];
       const found = (await store.rows<Added>(added, ...values))[0]!;
       const hold = (condition: string, extra: (string | number)[] = []) =>
         stillTrue(`SELECT 1 FROM (${added}) WHERE ${condition}`, [...values, ...extra]);
@@ -209,15 +242,15 @@ export function callIntakeWork(store: Store, transcriptChanged: (message: string
             values: [message, line, provider, happened, hints],
           },
           {
-            sql: `INSERT INTO sources_calls (message, revision, remove_after)
-              SELECT id, ?, strftime('%Y-%m-%dT%H:%M:%fZ', min(happened_at, noticed_at), '+365 days')
+            sql: `INSERT INTO sources_calls (message, revision, remove_after, duration_seconds)
+              SELECT id, ?, strftime('%Y-%m-%dT%H:%M:%fZ', min(happened_at, noticed_at), '+365 days'), ?
               FROM sources_messages WHERE id = ?`,
-            values: [words === '' ? 0 : 1, message],
+            values: [words === '' ? 0 : 1, duration, message],
           },
           {
             sql: `INSERT INTO sources_words (message, "with", sender, direction, words, attachments, words_by, by, remove_after)
-              SELECT message, ?, '', ?, ?, 0, ?, ?, remove_after FROM sources_calls WHERE message = ?`,
-            values: [party, String(input.direction), words, producer, by, message],
+              SELECT message, ?, ?, ?, ?, 0, ?, ?, remove_after FROM sources_calls WHERE message = ?`,
+            values: [party, number, String(direction), words, producer, by, message],
           },
         ],
         finalCheck: stillTrue(`SELECT 1 FROM sources_calls WHERE message = ? AND remove_after > ${CALL_NOW}`, [message]),

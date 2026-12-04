@@ -6,7 +6,7 @@ import { isId, isWho } from '../../../contracts/who.ts';
 import type { Who } from '../../../contracts/who.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
-import { callSteps } from './call-add.ts';
+import { callSteps, callV2Steps } from './call-add.ts';
 import { captureHealthSteps } from './capture-health.ts';
 import { linesStep } from './lines.ts';
 import { textSteps } from './text-add.ts';
@@ -106,6 +106,7 @@ export const sourcesTables: Tables = {
     // line's conversations, without sorting every text of the line.
     "CREATE INDEX sources_text_threads ON sources_messages (account, thread, happened_at, id) WHERE kind = 'text'",
     ...callSteps,
+    ...callV2Steps,
   ],
 };
 
@@ -206,7 +207,7 @@ export function stillReturnableTexts(ids: readonly string[]): Write {
   );
 }
 
-const LIVE_CALL = `m.kind = 'call' AND m.reachable <> 'gone' AND w.remove_after > ${DATABASE_NOW}`;
+export const LIVE_CALL = `m.kind = 'call' AND m.reachable <> 'gone' AND w.remove_after > ${DATABASE_NOW}`;
 const HAS_CALL = `EXISTS (SELECT 1 FROM sources_words AS w WHERE w.message = m.id AND ${LIVE_CALL})`;
 
 export type CallHandover = Pick<KeptWords, 'with' | 'direction' | 'words' | 'words_by'> & { revision: number };
@@ -222,7 +223,7 @@ export async function callHandovers(store: Store, ids: readonly string[]): Promi
   return new Map(rows.map(({ message, ...call }) => [message, call]));
 }
 
-export function stillReturnableCalls(calls: ReadonlyMap<string, CallHandover>, texts: readonly string[] = []): Write {
+export function stillReturnableCalls(calls: ReadonlyMap<string, Pick<CallHandover, 'revision'>>, texts: readonly string[] = []): Write {
   const textCheck = texts.length === 0 ? '' : `AND (SELECT COUNT(*) FROM sources_messages AS m JOIN sources_words AS w ON w.message = m.id
       WHERE m.id IN (SELECT value FROM json_each(?)) AND ${LIVE_TEXT}) = ?`;
   return stillTrue(
@@ -232,6 +233,10 @@ export function stillReturnableCalls(calls: ReadonlyMap<string, CallHandover>, t
     [JSON.stringify(Object.fromEntries([...calls].map(([id, call]) => [id, call.revision]))), calls.size,
       ...(texts.length === 0 ? [] : [JSON.stringify(texts), texts.length])],
   );
+}
+
+export function stillAvailableCall(id: string): Write {
+  return stillTrue(`SELECT 1 FROM sources_messages AS m WHERE m.id = ? AND ${HAS_CALL}`, [id]);
 }
 
 export function stillCallRevision(message: string, revision: number): Write {
