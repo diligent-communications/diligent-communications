@@ -9,8 +9,8 @@ import { isAccountAddress } from '../../../contracts/account.ts';
 import { SOURCE_LIMITS, isProviderId } from '../../../contracts/source-message.ts';
 import type { MessageWords } from '../../../contracts/source-message.ts';
 import { DraftAgentView } from './draft-view.ts';
-import { cutText, decodeEntities, headerOf, headersSeen, readingOf, READING_LIMITS, subjectText, wordsOfFull, wordsOfHeaders } from './mail-words.ts';
-import type { Reading } from './mail-words.ts';
+import { ATTACHMENT_ID, PART_WALK, attachmentPartsOf, cutText, decodeEntities, decodedLength, headerOf, headersSeen, readingOf, READING_LIMITS, subjectText, wordsOfFull, wordsOfHeaders } from './mail-words.ts';
+import type { AttachmentPart, Reading } from './mail-words.ts';
 
 // Google's sign-in page, where the person allows the permission, and the
 // address a sign-in is fetched and renewed at.
@@ -143,7 +143,34 @@ export type DraftCall = { call: 'reply_parent'; id: string }
   | { call: 'draft_send'; id: string }
   | { call: 'sent_header'; id: string; expected: string }
   | { call: 'sent_find'; message_id: string };
-type GmailCall = MailCall | DraftCall;
+
+// The two requests that read one attachment, each alone. `parts` is one
+// message's parts in the `full` format, by their IDs, names, types, sizes and
+// attachment IDs only; with `data`, the parts' own data too, for a file Gmail
+// put inside its part. `attachment` is `messages.attachments.get`: one
+// attachment of one message, by the attachment ID Gmail gave in an answer for
+// that message. Both work under `gmail.readonly`, which every connection holds.
+export type AttachmentCall =
+  | { call: 'parts'; id: string; data: boolean }
+  | { call: 'attachment'; message: string; id: string };
+type GmailCall = MailCall | DraftCall | AttachmentCall;
+
+// The largest file read: 25 MB, the limit Gmail's help page gives for
+// personal Gmail accounts ("For personal Gmail accounts, the limit is 25 MB").
+// A proposal the owner decides with the rest of the attachment limits.
+export const ATTACHMENT_FILE_LIMIT = 25 * 1024 * 1024;
+// The most of Gmail's answer read for one attachment: the file as base64url,
+// with room for the answer's own fields.
+export const ATTACHMENT_ANSWER_LIMIT = Math.ceil(ATTACHMENT_FILE_LIMIT / 3) * 4 + 1_024;
+
+// The fields of a message's parts asked for to find its attachments, nested
+// as deep as the walk goes. With `data`, the parts' data too.
+function partFields(data: boolean): string {
+  const own = `partId,filename,mimeType,body(attachmentId,size${data ? ',data' : ''})`;
+  let fields = own;
+  for (let depth = 1; depth < PART_WALK.depth; depth += 1) fields = `${own},parts(${fields})`;
+  return `id,payload(${fields})`;
+}
 
 // The most labels one change adds or removes: Gmail's page on `modify` says
 // "You can add up to 100 labels with each update", and the same of removing.
@@ -254,6 +281,10 @@ export type MailAnswer =
   | { kind: 'estimate'; estimate: number | null }
   | { kind: 'thread'; id: string; history_id: string | null; messages: ThreadMessage[] }
   | { kind: 'reading'; id: string; labels: string[]; happened_at: number | null; reading: Reading }
+  // A message's attachments by their parts, and one attachment's data as
+  // base64url, held for the call that asked and kept by nobody.
+  | { kind: 'parts'; id: string; attachments: AttachmentPart[] }
+  | { kind: 'attachment_data'; size: number; data: string }
   | { kind: 'labels'; labels: LabelSeen[] }
   | { kind: 'label'; id: string; threads: number | null; unread: number | null }
   | { kind: 'changes'; threads: string[]; labels: string[]; unplaced: boolean; next: string | null; history_id: string }
@@ -481,6 +512,16 @@ export function gmailAddress(request: GmailCall): URL | null {
     if (request.call === 'draft_get') query.set('format', request.format);
     const format = request.call === 'draft_get' ? request.format : 'minimal';
     query.set('fields', format === 'full' ? 'id,message(id,threadId,payload)' : format === 'metadata' ? 'id,message(id,threadId,payload/headers)' : 'id,message(id,threadId)');
+  } else if (request.call === 'parts') {
+    if (!MESSAGE_ID.test(request.id)) return null;
+    path = `messages/${encodeURIComponent(request.id)}`;
+    query.set('format', 'full');
+    query.set('fields', partFields(request.data));
+  } else if (request.call === 'attachment') {
+    if (!MESSAGE_ID.test(request.message) || !ATTACHMENT_ID.test(request.id)) return null;
+    path = `messages/${encodeURIComponent(request.message)}/attachments/${encodeURIComponent(request.id)}`;
+    // MessagePartBody's `size` and `data`, and nothing else of the answer.
+    query.set('fields', 'size,data');
   } else if (request.call === 'labels') {
     path = 'labels';
     query.set('fields', 'labels(id,name,type,labelListVisibility)');
@@ -687,7 +728,7 @@ export function waitOf(header: string | null): number | null {
 const HISTORY_ID = /^[0-9]{1,30}$/;
 // A Gmail message ID: letters, digits, dashes and underscores, so that it is
 // one part of an address and nothing more.
-const MESSAGE_ID = /^[A-Za-z0-9_-]{1,200}$/;
+export const MESSAGE_ID = /^[A-Za-z0-9_-]{1,200}$/;
 // A page token: printable, with no space, and not longer than this.
 const PAGE_TOKEN = /^[\x21-\x7e]{1,512}$/;
 export const PAGE_TOKEN_LIMIT = 512;
@@ -762,6 +803,17 @@ function draftMessageId(headers: unknown): string | null {
 // its form, or null when any is missing or not of its form. Nothing else of
 // Gmail's answer is handed on.
 function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): MailAnswer | null {
+  if (request.call === 'parts') {
+    return fields.id === request.id && isFields(fields.payload) ? { kind: 'parts', id: request.id, attachments: attachmentPartsOf(fields.payload) } : null;
+  }
+  if (request.call === 'attachment') {
+    // MessagePartBody: `size` is "Number of bytes for the message part data
+    // (encoding notwithstanding)", and `data` that data as base64url. Both
+    // must be there and agree, or the answer is not reachable.
+    const { size, data } = fields;
+    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0 || size > ATTACHMENT_FILE_LIMIT || typeof data !== 'string') return null;
+    return decodedLength(data) === size ? { kind: 'attachment_data', size, data } : null;
+  }
   if (request.call === 'sent_header') {
     if (fields.id !== request.id || !isFields(fields.payload)) return null;
     const id = headerOf(fields.payload.headers, 'message-id').trim();
@@ -1100,7 +1152,7 @@ function mailAnswerOf(request: GmailCall, asked: Asked): MailAnswer {
       // A good answer with one message in the `full` format can be too large
       // to read, and so can a page of a list or of the history, which can be
       // asked for smaller. Any other good answer over its limit is not reachable.
-      if (request.call === 'full' || request.call === 'body' || (request.call === 'draft_get' && request.format === 'full')) {
+      if (request.call === 'full' || request.call === 'body' || request.call === 'parts' || request.call === 'attachment' || (request.call === 'draft_get' && request.format === 'full')) {
         return { kind: 'too_large' };
       }
       return request.call === 'list' || request.call === 'history' || request.call === 'threads' || request.call === 'changes' ? { kind: 'too_large_page' } : { kind: 'not_reachable' };
@@ -1136,10 +1188,15 @@ function mailAnswerOf(request: GmailCall, asked: Asked): MailAnswer {
       request.call === 'reply_parent' ||
       request.call === 'draft_get' ||
       request.call === 'draft_delete' ||
-      request.call === 'draft_update')
+      request.call === 'draft_update' ||
+      request.call === 'parts' ||
+      request.call === 'attachment')
   ) {
     return { kind: 'gone' };
   }
+  // Gmail's page on errors does not say how it refuses an attachment ID it no
+  // longer knows; a 400 for one is read as the attachment not there.
+  if (status === 400 && request.call === 'attachment') return { kind: 'gone' };
   if (status === 404 && (request.call === 'history' || request.call === 'changes')) {
     return { kind: 'too_old' };
   }
@@ -1171,6 +1228,8 @@ export function originalAddress(mailbox: string, id: string): string | null {
 
 // The most of Gmail's answer to one request that is read.
 function limitOf(request: GmailCall): number {
+  if (request.call === 'attachment') return ATTACHMENT_ANSWER_LIMIT;
+  if (request.call === 'parts') return request.data ? GMAIL_BODY_LIMIT : GMAIL_THREAD_LIMIT;
   if (request.call === 'full') {
     return GMAIL_FULL_LIMIT;
   }
@@ -1433,7 +1492,9 @@ function googleClient(send: Send, waitMs: number, tally?: GoogleTally): Google {
         method: methodOf(request),
         headers: { authorization: `Bearer ${bearer}`, accept: 'application/json', ...(json === null ? {} : { 'content-type': 'application/json' }) },
         ...(json === null ? {} : { body: json }),
-      }, read, tallyReply(tally, request.call, 'direct', request));
+      // The attachment reads are not among the calls the trial tallies count:
+      // adding them is the host contract's to do, with its list of calls.
+      }, read, request.call === 'parts' || request.call === 'attachment' ? undefined : tallyReply(tally, request.call, 'direct', request));
       return mailAnswerOf(request, asked);
     },
     batch: (bearer, requests) => sendBundle(send, waitMs, bearer, requests, tally),

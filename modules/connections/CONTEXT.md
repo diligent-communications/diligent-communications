@@ -196,7 +196,7 @@ This slice adds the requests to Gmail that [sources](../sources/CONTEXT.md)' rea
       - Its headers.
       - Its text: the first plain part, else the start of the first HTML part, up to 262,144 letters of its data, turned into text by step 11's rule; `text_cut` says when the HTML was longer.
       - Its first HTML part as Gmail sent it, base64url, with the character set the part names, not decoded, because decoding a large page is most of the processing of reading it (see Open). [MessagePartBody](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments): `data` is "The body data of a MIME message part as a base64url encoded string".
-      - Each attachment by its name, type and size only. A part with a `filename`, which the message's page says is "Only present if this message part represents an attachment", is an attachment. A part with an `attachmentId` and no name, such as a picture sent inside the mail, is passed over. Nothing is ever asked for an attachment.
+      - Each attachment by its name, type and size only. A part with a `filename`, which the message's page says is "Only present if this message part represents an attachment", is an attachment. A part with an `attachmentId` and no name, such as a picture sent inside the mail, is passed over. Reading a message never asks for an attachment: only `readAttachment` does ([Mail slice 4](#mail-slice-4-reading-one-attachment-local-candidate)).
     - The labels: each label's ID, name, `system` or `user`, and whether it is shown. No page states how long a name may be, so none is dropped for its length; it is cut at 500 characters (a proposal).
     - A label's counts: two whole numbers, or none.
     - The changes: the IDs of the conversations changed, the labels added or removed, and `unplaced` when any change named no thread.
@@ -381,6 +381,45 @@ Gmail facts checked 2026-12-01:
 - Nothing here has been tried against Gmail. The trial must confirm that the send takes a body of the ID alone and honours `fields`, that a draft's `metadata` answer lists its Bcc header, that the search finds a sent mail by the Message-ID its draft carried, with the angle brackets the method page shows, that a search that finds nothing answers with `resultSizeEstimate` 0 and either no `messages` member or `messages` as an empty array, and no token, and that a refusal's body names its status as the page's samples do. Gmail's search help writes the same search word without the angle brackets.
 - No page says that Gmail keeps the Message-ID it is given, or what a send of a draft already sent answers. [Effects](../effects/CONTEXT.md#open-1) says how its rules cope.
 - A draft whose headers are over the 65,536-byte cap is not reachable, and so is not sent.
+
+## Mail slice 4: reading one attachment (local candidate)
+
+The provider half of the approved download path ([Mail plan](../../map/target.md), slice 4): one attachment of one message, read from the mailbox that holds it. No operation, route, screen, agent tool or tally calls it yet; that binding is [sources](../sources/CONTEXT.md)' and [host](../host/CONTEXT.md)'s to add.
+
+### Inputs
+
+- Working: `src/attachments.ts`, `src/google.ts`, `src/mail-words.ts`, `src/connections.ts`
+- Tests: `test/attachments.test.ts`, `test/helpers/pretend-gmail.ts`
+
+### Process
+
+1. **The reference.** A caller names the message by Gmail's ID, of the form step 13 requires, and the attachment by its part ID, which the [message page](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages) calls "The immutable ID of the message part": empty for the message itself, else numbers joined by dots, no deeper than the walk. Either not of its form is `invalid`, and nothing is sent. The attachment ID Gmail needs is never taken from a caller.
+2. **Two requests, each alone**, written in `gmailAddress` and sent through `askGoogle` with an open mailbox's short-lived sign-in, which the caller never sees:
+   - `parts`: the message in the `full` format, with `fields` naming only each part's ID, file name, type, body size and attachment ID, nested as deep as the walk goes. No header, snippet or text is asked for. Its answer is read up to 256 KB.
+   - `attachment`: [`messages.attachments.get`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments/get) for that message, by the attachment ID the `parts` answer gave, with `fields=size,data`. The page lists `gmail.readonly` among its scopes, so every connection can make it. Its answer is read up to 25 MB as base64url plus 1 KB.
+3. **Finding the part.** The `parts` answer is walked by the rule `readingOf` names attachments with (step 14): the same parts, in the same order, with the same name, type and size. A part with a file name at the part ID asked is the attachment. None is `gone`; two with one ID is not reachable. A message the mailbox does not hold is a 404, `gone`, so Home can never read Work's file, and no file is asked for. A file the message says is over 25 MB, the limit [Gmail's help](https://support.google.com/mail/answer/6584) gives personal accounts (a proposal), is `too_large` and is not asked for.
+4. **The answer.** [MessagePartBody](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments): `size` must be a whole number no more than 25 MB, `data` must be base64url, padding read exactly, and the bytes it stands for, counted without decoding, must be `size` and the size the part gave. Anything else is not reachable. A 404 or a 400 is `gone`. Other refusals read as step 8's. An answer over its limit is `too_large`. A file Gmail put inside its part, with data and no attachment ID, is read by asking for the parts again with their data, and must still be the same name, type and size at that part.
+5. **What is handed on.** `attachment`, with the name, type, size and the data as base64url, for that call only. Nothing is stored, logged or counted: the trial tallies do not count these two requests, because [host](../host/CONTEXT.md)'s list of calls names every call it counts.
+
+### Outputs
+
+- `readAttachment(mailbox, message, part)`: `attachment`, `invalid`, `gone`, `too_large`, `rate_limited`, `domain_policy`, `not_reachable` or `refused_address`.
+
+### Check
+
+| Hard rule | Test |
+| --- | --- |
+| An attachment is read by its part from the mailbox that holds its message, in exactly two requests that ask for no words; another mailbox, a part that is not a file, and a message not there are gone with no file asked for; an ID not of its form sends nothing; nothing is kept | `test/attachments.test.ts`: "an attachment is read by its part" |
+| Refusals read as for a message; a size that disagrees with the data or the part, data not base64url, and no size are not reachable; more than asked is not handed on | `test/attachments.test.ts`: "Gmail's refusals of an attachment" |
+| A file over 25 MB is not asked for; an answer over its limit stops being read | `test/attachments.test.ts`: "a file over 25 MB" |
+| A file inside its part is read from the parts again and must be unchanged; two parts with one ID are not reachable | `test/attachments.test.ts`: "a file Gmail put inside its part" |
+| The walk names the same attachments as the Mail tab, in order | `test/attachments.test.ts`: "the parts walked for attachments" |
+
+### Open
+
+- Not tried against Gmail. The trial must confirm that nested `fields` cut the `parts` answer as written, that part IDs are as the page describes, that a stale attachment ID answers 400 or 404, and whether attachment IDs change between answers, which this design does not rest on.
+- A 25 MB file is about 34 MB of base64url, read whole into one string. Neither the processor time nor the memory was measured on Cloudflare (Free plan: 10 ms, 128 MB). Streaming it instead is the next design step if the measurement, after a candidate and under its own authority, says so.
+- Which callers may read a file, how the reference reaches the screen, and how the file is saved belong to the operation: the owner's screen and the command line are the plan's. Whether an agent may read a file at all is the owner's decision, still open; an agent at the reference level reads no file, as for words.
 
 ## Still to come in piece one (draft)
 

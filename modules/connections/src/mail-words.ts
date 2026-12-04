@@ -300,9 +300,77 @@ export function wordsOfHeaders(payload: unknown, snippet: unknown): MessageWords
 // and a bound on the work for one that is not.
 export const READING_LIMITS = { header: 1_000, text: 200_000, attachments: 50, name: 200, type: 100, from_html: 262_144, charset: 40 } as const;
 
-// One attachment of a message, by its name, type and size only. Its data is
-// never asked for in this slice.
+// One attachment of a message, by its name, type and size only. Reading a
+// message never asks for its data; only readAttachment, in attachments.ts, does.
 export type AttachmentSeen = { name: string; type: string; size: number | null };
+
+// One attachment of a message as the walk finds it again, to read its data:
+// the same name, type and size as AttachmentSeen, in the same order, with
+// Gmail's part ID for it, the attachment ID Gmail gave it in this answer, and
+// its data when Gmail put the data in the part itself. The part ID is the
+// lasting reference: Gmail's message page gives it as "The immutable ID of
+// the message part", and the attachment ID is only ever taken from an answer
+// for the same message in the same mailbox, never from a caller.
+export type AttachmentPart = AttachmentSeen & { part: string | null; attachment: string | null; data: string | null };
+
+// A part ID as Gmail writes them: empty for the message itself, else numbers
+// joined by dots, no deeper than the walk goes.
+export const PART_ID = new RegExp(`^(?:[0-9]{1,4}(?:\\.[0-9]{1,4}){0,${PART_WALK.depth - 1}})?$`);
+// An attachment ID: letters, digits, dashes and underscores only, so that it
+// is one part of an address. Gmail's pages give no length; this is a bound.
+export const ATTACHMENT_ID = /^[A-Za-z0-9_-]{1,4096}$/;
+// How many bytes base64url data stands for, by the rule textOf reads it with,
+// or null when it is not base64url. Nothing is decoded to count them.
+export function decodedLength(data: string): number | null {
+  const parts = BASE64URL.exec(data);
+  if (parts === null) return null;
+  const [, letters, padding] = parts as unknown as [string, string, string];
+  const needs = (4 - (letters.length % 4)) % 4;
+  if (letters.length % 4 === 1 || (padding !== '' && padding.length !== needs)) return null;
+  return Math.floor((letters.length * 3) / 4);
+}
+
+// The attachments of a message in the `full` format, by the walk readingOf
+// uses for them: the same parts in the same order, so the n-th here is the
+// n-th AttachmentSeen. An ID or data not of its form is null.
+export function attachmentPartsOf(payload: unknown): AttachmentPart[] {
+  const found: AttachmentPart[] = [];
+  const stack: { part: unknown; depth: number }[] = [{ part: payload, depth: 1 }];
+  let looked = 0;
+  while (stack.length > 0 && looked < PART_WALK.parts) {
+    const { part, depth } = stack.pop()!;
+    looked += 1;
+    if (!isFields(part)) {
+      continue;
+    }
+    const body = isFields(part.body) ? part.body : {};
+    if (typeof part.filename === 'string' && part.filename !== '') {
+      if (found.length < READING_LIMITS.attachments) {
+        const type = typeof part.mimeType === 'string' ? part.mimeType.toLowerCase() : '';
+        const size = typeof body.size === 'number' && Number.isSafeInteger(body.size) && body.size >= 0 ? body.size : null;
+        found.push({
+          name: cutText(part.filename, READING_LIMITS.name),
+          type: cutText(type, READING_LIMITS.type),
+          size,
+          part: typeof part.partId === 'string' && PART_ID.test(part.partId) ? part.partId : null,
+          attachment: typeof body.attachmentId === 'string' && ATTACHMENT_ID.test(body.attachmentId) ? body.attachmentId : null,
+          data: typeof body.data === 'string' && decodedLength(body.data) !== null ? body.data : null,
+        });
+      }
+      continue;
+    }
+    if (body.attachmentId !== undefined) {
+      continue;
+    }
+    if (Array.isArray(part.parts) && depth < PART_WALK.depth) {
+      const room = Math.min(part.parts.length, PART_WALK.parts - looked);
+      for (let index = room - 1; index >= 0; index -= 1) {
+        stack.push({ part: part.parts[index], depth: depth + 1 });
+      }
+    }
+  }
+  return found;
+}
 
 // A message as the Mail tab reads it: its headers, its text, its HTML when it
 // has an HTML part, and the names of its attachments. `text` is the first
