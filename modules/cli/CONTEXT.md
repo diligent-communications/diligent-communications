@@ -30,6 +30,8 @@ It never holds a Google sign-in, it never writes the database, and it never keep
 
 A command is an operation: `diligent <operation> --<input> <value>`. Run it from the repository root as `node modules/cli/src/bin.ts`, or as `diligent` after `npm link`.
 
+For a manual call transcript, use `diligent call_add --happened_at <UTC-time> --words-file <path>`. The CLI reads one UTF-8 text file, normalizes CRLF and sends its words as `words`, without sending the filename. The file option is exclusive with `--words` and uses the same 20,000 UTF-16-unit limit. `call_list` and `call_get --message <id>` use the same Prepare access as the other ways in.
+
 1. The operation's name and inputs come from the [operations list](../operations/CONTEXT.md). An unknown operation or input is refused here and nothing is sent. What was typed is never said or printed back where it could be a secret typed in the wrong place: not an input's value, not a name the list does not hold, and not an address that is refused. One typed thing is said back: an address the command line accepted, which is a scheme, name and port and nothing more, when the install there does not answer.
 2. A secret input is never a command-line argument. It is asked for without being shown, or read as one line from a pipe. One given as an argument is refused and nothing is sent. An optional secret is asked for when it is named without a value, such as `--code` or `--current`.
 3. For an operation that takes a request ID, one is made up unless `--request_id` gives one. Give the same one again to send a change again: [rule 5](../../map/target.md#rules-every-part-keeps).

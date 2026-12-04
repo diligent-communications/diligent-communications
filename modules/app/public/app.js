@@ -6,11 +6,13 @@
 
 import { FRAME_PAGES, FRAME_SANDBOX, MAIL_KEEP_MS, bodiesAhead, rowFromThread, changeLine, changeTurns, changedRow, deviceBackend, followChanges, frameReport, isPlaceKey, joinThread, labelChoices, leavesPlace, mailActions, mailCache, mailCost, mailRowWords, mailWhen, oppositeChange, orderPutBack, pacer, placeInput, placeIsStale, placeList, placeName, rowsItChanged, stampThread, threadReadAt, tooOld, warmOrder, wipeDevice } from './mail.js';
 import { mailWriter } from './mail-write.js';
+import { callDirection, callOriginal, makeCallsView } from './calls.js';
 import { CAPTURE_DOOR_WORDS, CAPTURE_KIND_WORDS, CAPTURE_STATE_LABELS, TEXT_GRID_COLUMNS, TEXT_RETENTION_NOTE, TEXT_SEARCH_NOTE, TEXT_VIEWS, captureCodeLifetimeMs, captureDeviceSummary, captureHealthSummary, captureLineInfo, captureStatusItems, conversationKey, parseTextsRoute, textBubbleGroups, textDefaultView, textGridValues, textOriginal, textRowWords, textsHref } from './texts.js';
 
 export { TEXT_RETENTION_NOTE, captureCodeLifetimeMs, captureHealthSummary, captureLineInfo, captureStatusItems, parseTextsRoute, textBubbleGroups, textOriginal, textRowWords, textsHref };
 
 export const OPERATION_PATH = '/api/';
+let callsPage;
 
 // The request the screen sends for one operation. The session travels as a
 // cookie the browser keeps, which this script cannot read.
@@ -689,6 +691,7 @@ function latest(token) {
 function forgetSession() {
   drawn.latest += 1;
   drawn.session += 1;
+  callsPage?.clear();
   Object.assign(view, { lanes: [], picked: [], walkAgent: null, agents: null, filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), lineLabels: new Map(), views: null, fields: [], from: null });
   view.drafts.clear();
   moreFor = null;
@@ -2744,6 +2747,7 @@ async function renderMatter(id, params, box, state, token) {
         'li',
         { class: 'message' },
         el('p', { class: 'message-head' }, el('span', { class: 'message-sender', text: message.sender }), el('time', { datetime: message.sent_at, text: whenName(message.sent_at) })),
+        message.call === undefined ? null : el('p', { class: 'muted message-call-direction', text: `Call · ${callDirection(message.call.direction)}` }),
         el('blockquote', { text: message.quote }),
         messageSource(message, matter),
       );
@@ -2831,8 +2835,8 @@ function fieldControl(field, value) {
 // longer has says so, in the screen's own words. Any other has Source, which
 // asks `source_open` at the moment it is pressed: the source is checked live.
 // The answer is used only while the session is the same and the box still
-// shows this matter. An address is opened only when it is Gmail's own address
-// for an original message, as a link the person follows, never a pop-up.
+// shows this matter. A link leads to Gmail's own message, a kept text or the
+// call for this source ID, as a link the person follows, never a pop-up.
 function messageSource(message, matter) {
   if (message.reachable === 'gone') {
     return el('p', { class: 'message-source muted', 'data-message-source': message.link, text: SOURCE_WORDS.gone });
@@ -2845,6 +2849,10 @@ function messageSource(message, matter) {
   }
   if (state?.kind === 'open-text') {
     place.append(el('a', { class: 'button button-quiet', href: state.address, text: 'Open in Texts' }));
+    return place;
+  }
+  if (state?.kind === 'open-call') {
+    place.append(el('a', { class: 'button button-quiet', href: state.address, text: 'Open in Calls' }));
     return place;
   }
   const checking = state?.kind === 'checking';
@@ -2885,20 +2893,22 @@ function messageSource(message, matter) {
       const session = drawn.session;
       await rerender();
       if (session === drawn.session && matterBoxes(matter.id).length > 0) {
-        showNotice(SOURCE_WORDS.gone_now);
+        showNotice(message.call === undefined ? SOURCE_WORDS.gone_now
+          : 'This call is no longer available. The matter keeps its summary, quote and history.');
       }
       return;
     }
     if (answer.result === 'open_this') {
       const address = gmailOriginal(answer.address);
       const localText = address === null ? textOriginal(answer.address) : null;
+      const localCall = address === null && localText === null ? callOriginal(answer.address, message.message) : null;
       sources.states.set(
         message.link,
         address !== null
           ? { kind: 'open', address }
           : localText !== null
             ? { kind: 'open-text', address: localText.href }
-            : { kind: 'line', words: SOURCE_WORDS.not_gmail },
+            : localCall !== null ? { kind: 'open-call', address: localCall } : { kind: 'line', words: SOURCE_WORDS.not_gmail },
       );
     } else if (answer.result === 'unknown_message') {
       sources.states.set(message.link, { kind: 'line', words: SOURCE_WORDS.unknown_message, again: true });
@@ -7555,6 +7565,7 @@ export function viewsFor(path, beside) {
     matter: matter && !beside,
     mail: path === '/mail' || path.startsWith('/mail/thread/'),
     texts: path === '/texts' || path.startsWith('/texts/'),
+    calls: path === '/calls' || path.startsWith('/calls/'),
     search: path === '/search',
     held: path === '/held',
     accounts: path === '/accounts',
@@ -7620,6 +7631,7 @@ function navFor(path, params) {
   if (path === '/texts' || path.startsWith('/texts/')) {
     return 'texts';
   }
+  if (path === '/calls' || path.startsWith('/calls/')) return 'calls';
   // Every step of the walk belongs to its one entry, Set-up steps.
   return path.startsWith('/start') ? 'start' : path.slice(1);
 }
@@ -7652,6 +7664,7 @@ async function rerender() {
   if (!views.mail) {
     mailLeft();
   }
+  if (!views.calls) callsPage?.clear();
   const here = navFor(path, params);
   for (const link of document.querySelectorAll('[data-nav]')) {
     link.setAttribute('aria-current', link.getAttribute('data-nav') === here ? 'page' : 'false');
@@ -7702,6 +7715,9 @@ async function rerender() {
     }
   } else if (views.texts) {
     await renderTexts(path, params, token);
+  } else if (views.calls) {
+    callsPage ??= makeCallsView({ root: document.querySelector('[data-view="calls"]'), el, call, whenName, rerender });
+    await callsPage.render(path);
   } else if (views.matter) {
     view.open = null;
     document.querySelector('[data-matter-back]')?.setAttribute('href', params.get('show') === 'waiting' ? '#/?show=waiting' : '#/');
