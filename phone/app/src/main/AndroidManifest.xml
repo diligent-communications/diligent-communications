@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- P1 check-in-only permissions: network for HTTPS calls and notifications for immediate refusal alerts. -->
-    <!-- No SMS, contacts, call log, microphone, camera, or phone role permissions are declared in P1. -->
+    <!-- Network for HTTPS calls and notifications for immediate refusal alerts. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- P2 texts: READ_SMS only, to read finished received and sent SMS from the Telephony provider
+         after the person turns texts capture on in the app. A hard-restricted permission:
+         https://developer.android.com/reference/android/Manifest.permission#READ_SMS
+         Nothing to receive or send SMS or MMS, and no contacts, call log, microphone, camera, or phone role. -->
+    <uses-permission android:name="android.permission.READ_SMS" />
 
     <application
         android:name=".DiligentPhoneApplication"
@@ -30,6 +34,11 @@
 
         <service
             android:name=".checkin.CheckInJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <service
+            android:name=".texts.TextChangeJobService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
     </application>

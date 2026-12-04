@@ -1,0 +1,93 @@
+package com.diligentcommunications.phone.ui
+
+import com.diligentcommunications.phone.texts.TextCaptureState
+import com.diligentcommunications.phone.texts.TextRunState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class TextsPresenterTest {
+    private val on = TextCaptureState(consent = true, consentAtMs = 1_764_777_600_000L, lineId = "1122334455667788")
+
+    private fun summary(state: TextCaptureState, canRead: Boolean = true, running: Boolean = false, door: Boolean? = true, paired: Boolean = true) =
+        TextsPresenter.summarize(TextsView(state, canRead, running), paired, door)
+
+    @Test
+    fun consentAndPairingComeFirst() {
+        assertEquals(TextsAction.NONE, summary(TextCaptureState(), paired = false).action)
+        val off = summary(TextCaptureState())
+        assertEquals(TextsAction.TURN_ON, off.action)
+        assertEquals(StatusTone.NEUTRAL, off.tone)
+        val newLine = summary(TextCaptureState(lastRun = TextRunState.NEW_LINE))
+        assertEquals(TextsAction.TURN_ON, newLine.action)
+        assertEquals(StatusTone.ATTENTION, newLine.tone)
+    }
+
+    @Test
+    fun missingSmsAccessIsBlockedAndExplainsRestrictedSettings() {
+        val blocked = summary(on, canRead = false)
+        assertEquals(TextsAction.ALLOW_SMS, blocked.action)
+        assertEquals(StatusTone.DANGER, blocked.tone)
+        assertTrue(blocked.detail.contains("Allow restricted settings"))
+    }
+
+    @Test
+    fun everyBlockedStateIsVisibleWithItsQueue() {
+        val waiting = on.copy(pending = 3, oldestPendingMs = 1_764_777_700_000L)
+        val offline = summary(waiting.copy(lastRun = TextRunState.WAITING))
+        assertEquals("Offline — 3 texts waiting", offline.headline)
+        assertTrue(offline.detail.contains("2025-12-03T16:01:40.000Z"))
+        assertEquals(TextsAction.SEND_NOW, offline.action)
+
+        for ((result, headline) in listOf(
+            "door_off" to "Texts are off in Diligent",
+            "limit_reached" to "Today's text limit reached",
+            "dated_ahead" to "A text is dated ahead",
+        )) {
+            val held = summary(waiting.copy(lastRun = TextRunState.HELD, lastRunResult = result))
+            assertEquals(headline, held.headline)
+            assertEquals(StatusTone.ATTENTION, held.tone)
+        }
+        assertEquals(
+            TextsAction.REPAIR,
+            summary(waiting.copy(lastRun = TextRunState.HELD, lastRunResult = "unknown_line")).action,
+        )
+        val refused = summary(waiting.copy(lastRun = TextRunState.SIGN_IN_REFUSED))
+        assertEquals(StatusTone.DANGER, refused.tone)
+        assertEquals(TextsAction.REPAIR, refused.action)
+        assertEquals(StatusTone.DANGER, summary(waiting.copy(lastRun = TextRunState.REJECTED, lastRunResult = "invalid_input")).tone)
+        assertEquals("3 texts · oldest 2025-12-03T16:01:40.000Z", TextsPresenter.waitingLabel(waiting))
+    }
+
+    @Test
+    fun capturingIsFreshOnlyWithNothingWaitingAndTheDoorOn() {
+        val capturing = summary(on.copy(lastRun = TextRunState.CAPTURING))
+        assertEquals(StatusTone.FRESH, capturing.tone)
+        assertEquals("Texts are off in Diligent", summary(on.copy(lastRun = TextRunState.CAPTURING), door = false).headline)
+        assertEquals(
+            "1 text waiting to send",
+            summary(on.copy(lastRun = TextRunState.CAPTURING, pending = 1, oldestPendingMs = 1L)).headline,
+        )
+        assertEquals("Sending texts", summary(on, running = true).headline)
+        assertEquals("None", TextsPresenter.waitingLabel(on))
+    }
+
+    @Test
+    fun screensNeverHandleTextContent() {
+        val ui = listOf("CaptureScreens.kt", "TextsPresenter.kt", "CaptureUiState.kt").map { name ->
+            listOf(
+                File("src/main/kotlin/com/diligentcommunications/phone/ui/$name"),
+                File("app/src/main/kotlin/com/diligentcommunications/phone/ui/$name"),
+                File("phone/app/src/main/kotlin/com/diligentcommunications/phone/ui/$name"),
+            ).first { it.exists() }.readText()
+        }
+        for (source in ui) {
+            assertFalse(source.contains("SmsRow"))
+            assertFalse(Regex("""\.body\b""").containsMatchIn(source))
+            assertFalse(Regex("""\.address\b""").containsMatchIn(source))
+            assertFalse(source.contains("handledIds"))
+        }
+    }
+}

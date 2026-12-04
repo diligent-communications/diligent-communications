@@ -73,11 +73,26 @@ fun DiligentPhoneApp(
     onUnpair: () -> Unit,
     onRequestNotifications: () -> Unit,
     onOpenBatterySettings: () -> Unit,
+    texts: TextsView = TextsView(),
+    onTextsTurnOn: () -> Unit = {},
+    onTextsTurnOff: () -> Unit = {},
+    onAllowSms: () -> Unit = {},
+    onSendTextsNow: () -> Unit = {},
 ) {
     val hasStoredRecord = snapshot.pairing !is PairingStatus.Unpaired
     var selectedTab by rememberSaveable { mutableStateOf(AppDestination.STATUS) }
     val activeDestination = if (!hasStoredRecord) AppDestination.PAIR else selectedTab
     var confirmUnpairOpen by rememberSaveable { mutableStateOf(false) }
+    var confirmTextsOpen by rememberSaveable { mutableStateOf(false) }
+    val onTextsAction: (TextsAction) -> Unit = { action ->
+        when (action) {
+            TextsAction.TURN_ON -> confirmTextsOpen = true
+            TextsAction.ALLOW_SMS -> onAllowSms()
+            TextsAction.SEND_NOW -> onSendTextsNow()
+            TextsAction.REPAIR -> selectedTab = AppDestination.PAIR
+            TextsAction.NONE -> Unit
+        }
+    }
 
     BackHandler(enabled = hasStoredRecord && activeDestination != AppDestination.STATUS) {
         selectedTab = AppDestination.STATUS
@@ -147,6 +162,9 @@ fun DiligentPhoneApp(
             when (activeDestination) {
                 AppDestination.STATUS -> StatusScreen(
                     snapshot = snapshot,
+                    texts = texts,
+                    onTextsAction = onTextsAction,
+                    onTextsTurnOff = onTextsTurnOff,
                     onCheckInNow = onCheckInNow,
                     onCheckInCancel = onCheckInCancel,
                     onOpenRepair = { selectedTab = AppDestination.PAIR },
@@ -154,6 +172,9 @@ fun DiligentPhoneApp(
                 )
                 AppDestination.SETUP -> SetupChecklistScreen(
                     snapshot = snapshot,
+                    texts = texts,
+                    onTextsTurnOn = { onTextsAction(TextsAction.TURN_ON) },
+                    onAllowSms = onAllowSms,
                     onCheckInNow = {
                         selectedTab = AppDestination.STATUS
                         onCheckInNow()
@@ -177,6 +198,40 @@ fun DiligentPhoneApp(
             }
             Spacer(modifier = Modifier.height(12.dp))
         }
+    }
+
+    if (confirmTextsOpen) {
+        AlertDialog(
+            onDismissRequest = { confirmTextsOpen = false },
+            title = { Text("Turn on texts capture?") },
+            text = {
+                Text(
+                    "From now on, Diligent Capture reads each SMS this phone receives or sends once it has finished: " +
+                        "the other number, the time and the words. It sends each one to your Diligent install. " +
+                        "Texts already on this phone are not sent, and MMS and RCS are not read. " +
+                        "Android then asks you to allow SMS access. You can turn this off here at any time.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmTextsOpen = false
+                        onTextsTurnOn()
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Turn on")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { confirmTextsOpen = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Not now")
+                }
+            },
+        )
     }
 
     if (confirmUnpairOpen) {
@@ -376,8 +431,10 @@ private fun PairScreen(
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-                text = "P1 pairs with your Diligent install and sends periodic health check-ins only. " +
-                    "It does not ask for SMS, contacts, call log, microphone, camera, or phone roles. " +
+                text = "This app pairs with your Diligent install and sends periodic health check-ins. " +
+                    "Only after you turn on texts capture does it read new SMS this phone receives and sends, " +
+                    "and send each to Diligent. It never sends or receives SMS itself, and does not ask for " +
+                    "contacts, call log, microphone, camera, or phone roles. " +
                     "Your device token is sealed with Android KeyStore and excluded from backups.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -389,6 +446,9 @@ private fun PairScreen(
 @Composable
 private fun StatusScreen(
     snapshot: CaptureSnapshot,
+    texts: TextsView,
+    onTextsAction: (TextsAction) -> Unit,
+    onTextsTurnOff: () -> Unit,
     onCheckInNow: () -> Unit,
     onCheckInCancel: () -> Unit,
     onOpenRepair: () -> Unit,
@@ -472,9 +532,17 @@ private fun StatusScreen(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             KeyValueRow(
                 label = "Pending queue",
-                value = "0 items (P1 check-in only)",
+                value = if (texts.state.consent) TextsPresenter.waitingLabel(texts.state) else "None (texts capture off)",
             )
         }
+
+        TextsPanel(
+            texts = texts,
+            paired = snapshot.pairing is PairingStatus.Paired,
+            textsDoorOn = state.doors?.texts,
+            onTextsAction = onTextsAction,
+            onTextsTurnOff = onTextsTurnOff,
+        )
 
         SectionPanel(title = "Install & device") {
             KeyValueRow(label = "Install address", value = state.installOrigin, monospace = true)
@@ -499,11 +567,11 @@ private fun StatusScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                KeyValueRow(label = "Texts", value = if (doors.texts) "On in Diligent (inactive in P1)" else "Off")
+                KeyValueRow(label = "Texts", value = if (doors.texts) "On in Diligent" else "Off")
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                KeyValueRow(label = "Calls", value = if (doors.calls) "On in Diligent (inactive in P1)" else "Off")
+                KeyValueRow(label = "Calls", value = if (doors.calls) "On in Diligent (not captured yet)" else "Off")
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                KeyValueRow(label = "Contacts", value = if (doors.contactsIn) "On in Diligent (inactive in P1)" else "Off")
+                KeyValueRow(label = "Contacts", value = if (doors.contactsIn) "On in Diligent (not captured yet)" else "Off")
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 KeyValueRow(label = "People out", value = "Reserved (off)")
             }
@@ -523,12 +591,15 @@ private fun StatusScreen(
 @Composable
 private fun SetupChecklistScreen(
     snapshot: CaptureSnapshot,
+    texts: TextsView,
+    onTextsTurnOn: () -> Unit,
+    onAllowSms: () -> Unit,
     onCheckInNow: () -> Unit,
     onOpenRepair: () -> Unit,
     onRequestNotifications: () -> Unit,
     onOpenBatterySettings: () -> Unit,
 ) {
-    val items = remember(snapshot) { CapturePresenter.buildChecklist(snapshot) }
+    val items = remember(snapshot, texts) { CapturePresenter.buildChecklist(snapshot, texts) }
     Text(
         text = "Each item below is checked live on this phone and reported on every check-in so capture cannot stop quietly.",
         style = MaterialTheme.typography.bodyMedium,
@@ -573,12 +644,92 @@ private fun SetupChecklistScreen(
                                 ChecklistAction.REPAIR -> onOpenRepair()
                                 ChecklistAction.OPEN_NOTIFICATIONS -> onRequestNotifications()
                                 ChecklistAction.OPEN_BATTERY_SETTINGS -> onOpenBatterySettings()
+                                ChecklistAction.TEXTS_TURN_ON -> onTextsTurnOn()
+                                ChecklistAction.TEXTS_ALLOW_SMS -> onAllowSms()
                                 ChecklistAction.NONE -> Unit
                             }
                         },
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Text(item.actionLabel)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TextsPanel(
+    texts: TextsView,
+    paired: Boolean,
+    textsDoorOn: Boolean?,
+    onTextsAction: (TextsAction) -> Unit,
+    onTextsTurnOff: () -> Unit,
+) {
+    val summary = remember(texts, paired, textsDoorOn) { TextsPresenter.summarize(texts, paired, textsDoorOn) }
+    val state = texts.state
+    SectionPanel(title = "Texts") {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = summary.headline,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                StatusBadge(label = summary.badge, tone = summary.tone)
+            }
+            Text(
+                text = summary.detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (state.consent) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            KeyValueRow(label = "Waiting to send", value = TextsPresenter.waitingLabel(state))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            KeyValueRow(label = "Sent to Diligent", value = "${state.acknowledgedTotal}")
+            state.consentAtMs?.let {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                KeyValueRow(label = "Turned on", value = UtcTime.format(it), monospace = true)
+            }
+        }
+        if (summary.action != TextsAction.NONE || state.consent) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (summary.action != TextsAction.NONE && summary.actionLabel != null) {
+                    OutlinedButton(
+                        onClick = { onTextsAction(summary.action) },
+                        enabled = !texts.running,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text(summary.actionLabel)
+                    }
+                }
+                if (state.consent) {
+                    TextButton(
+                        onClick = onTextsTurnOff,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("Turn off texts")
                     }
                 }
             }

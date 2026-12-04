@@ -1,0 +1,632 @@
+package com.diligentcommunications.phone.texts
+
+import com.diligentcommunications.phone.checkin.CaptureAlertSink
+import com.diligentcommunications.phone.checkin.CaptureCoordinator
+import com.diligentcommunications.phone.checkin.CheckInScheduleControl
+import com.diligentcommunications.phone.checkin.CheckInTrigger
+import com.diligentcommunications.phone.health.DeviceHealthReader
+import com.diligentcommunications.phone.health.DeviceHealthSnapshot
+import com.diligentcommunications.phone.storage.AppPrivateStore
+import com.diligentcommunications.phone.storage.PersistedCaptureState
+import com.diligentcommunications.phone.storage.RefusalKind
+import com.diligentcommunications.phone.storage.SecretKeyTokenCipher
+import com.diligentcommunications.phone.wire.JsonCodec
+import com.diligentcommunications.phone.wire.JsonValue
+import com.diligentcommunications.phone.wire.OkHttpCaptureTransport
+import com.diligentcommunications.phone.wire.UtcTime
+import com.diligentcommunications.phone.wire.boolOrNull
+import com.diligentcommunications.phone.wire.longOrNull
+import com.diligentcommunications.phone.wire.stringOrNull
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketException
+import java.nio.file.Files
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import javax.crypto.KeyGenerator
+
+/**
+ * Text capture end to end over loopback HTTP: the real engine, OkHttp transport and sealed
+ * pairing store against an in-process install that follows modules/sources/src/text-add.ts
+ * (kept answers by request ID; `already_have` or `id_in_use` by provider ID). The SMS store is
+ * an in-memory fake. Every row, number and word is invented.
+ */
+class TextCaptureSyntheticTest {
+
+    /** An in-memory SMS store making the same selections as [AndroidSmsSource]. */
+    private class FakeSmsSource : SmsSource {
+        private val rows = LinkedHashMap<Long, SmsRow>()
+
+        @Volatile var readable = true
+
+        @Synchronized fun put(row: SmsRow) { rows[row.id] = row }
+        @Synchronized private fun all(): List<SmsRow> = rows.values.toList()
+
+        override fun canRead(): Boolean = readable
+
+        override fun lateRows(marks: SmsMarks, sinceMs: Long, limit: Int): List<SmsRow> =
+            all().filter { it.isFinished && marks.isLate(it) && it.dateMs >= sinceMs }.sortedBy { it.id }.take(limit)
+
+        override fun newRows(marks: SmsMarks, limit: Int): List<SmsRow> =
+            all().filter { it.isFinished && marks.isNew(it) }
+                .sortedWith(compareBy<SmsRow> { it.dateMs }.thenBy { it.id })
+                .take(limit)
+
+        override fun lowestNewId(marks: SmsMarks): Long? =
+            all().filter { it.isFinished && marks.isNew(it) }.minOfOrNull { it.id }
+
+        override fun backlog(marks: SmsMarks, sinceMs: Long): SmsBacklog {
+            val waiting = all().filter { it.isFinished && (marks.isNew(it) || (marks.isLate(it) && it.dateMs >= sinceMs)) }
+            return SmsBacklog(waiting.size.toLong(), waiting.minOfOrNull { it.dateMs }, waiting.maxOfOrNull { it.dateMs })
+        }
+
+        override fun lowestUnsettledIdSince(sinceMs: Long): Long? =
+            all().filter { it.isUnsettled && it.dateMs >= sinceMs }.minOfOrNull { it.id }
+
+        override fun highestIdAtOrBefore(atMs: Long): Long =
+            all().filter { it.dateMs <= atMs }.maxOfOrNull { it.id } ?: 0L
+    }
+
+    private data class Request(val path: String, val auth: String?, val body: String)
+
+    /** The install side of `text_add` and `capture_report`, kept in memory. */
+    private class SyntheticInstall : AutoCloseable {
+        private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        private val executor = Executors.newCachedThreadPool()
+
+        @Volatile private var running = true
+
+        val origin: String get() = "http://127.0.0.1:${socket.localPort}"
+        val token = "dld_invented_texts_token_0001"
+
+        /** Texts the install holds, by provider ID: their content without request ID. */
+        val held = ConcurrentHashMap<String, String>()
+
+        /** Kept answers by request ID: the body and the answer. */
+        private val kept = ConcurrentHashMap<String, Pair<String, String>>()
+        val textBodies = CopyOnWriteArrayList<String>()
+        val reports = CopyOnWriteArrayList<String>()
+
+        /** normal | http503 | land_then_drop | door_off | limit_reached | dated_ahead | not_signed_in | invalid_input */
+        @Volatile var mode = "normal"
+
+        /** When set, [mode] applies only to texts whose provider ID starts with it. */
+        @Volatile var modeFor: String? = null
+
+        /** When set, [mode] goes back to normal after it applies once. */
+        @Volatile var modeOnce = false
+        @Volatile var arrived: CountDownLatch? = null
+        @Volatile var release: CountDownLatch? = null
+        @Volatile var delayMs = 0L
+        @Volatile var onText: ((String) -> Unit)? = null
+
+        init {
+            executor.submit { acceptLoop() }
+        }
+
+        fun providerIdsSent(): List<String> =
+            textBodies.map { JsonCodec.parseObject(it).stringOrNull("provider_id")!! }
+
+        fun requestIdsFor(providerPrefix: String): Set<String> = textBodies
+            .map { JsonCodec.parseObject(it) }
+            .filter { it.stringOrNull("provider_id")!!.startsWith(providerPrefix) }
+            .map { it.stringOrNull("request_id")!! }
+            .toSet()
+
+        private fun acceptLoop() {
+            while (running) {
+                val client = try {
+                    socket.accept()
+                } catch (_: SocketException) {
+                    break
+                }
+                executor.submit { handle(client) }
+            }
+        }
+
+        private fun handle(client: Socket) {
+            client.use { conn ->
+                conn.soTimeout = 10_000
+                val req = read(conn) ?: return
+                when (req.path) {
+                    "/api/text_add" -> textAdd(conn, req)
+                    "/api/capture_report" -> {
+                        reports.add(req.body)
+                        val now = UtcTime.format(1_764_777_600_000L)
+                        respond(
+                            conn,
+                            200,
+                            """{"result":"noted","description":"Noted.","now":"$now","kept_days":365,""" +
+                                """"doors":{"texts":true,"calls":false,"contacts_in":false,"people_out":false}}""",
+                        )
+                    }
+                    else -> respond(conn, 404, "Not found.")
+                }
+            }
+        }
+
+        private fun textAdd(conn: Socket, req: Request) {
+            arrived?.countDown()
+            release?.await(10, TimeUnit.SECONDS)
+            if (delayMs > 0) Thread.sleep(delayMs)
+            textBodies.add(req.body)
+            onText?.invoke(req.body)
+            if (req.auth != "Bearer $token") {
+                respond(conn, 200, answer("not_signed_in"))
+                return
+            }
+            val body = JsonCodec.parseObject(req.body)
+            val requestId = body.stringOrNull("request_id")!!
+            val providerId = body.stringOrNull("provider_id")!!
+            kept[requestId]?.let { (keptBody, keptAnswer) ->
+                respond(conn, 200, if (keptBody == req.body) keptAnswer else answer("request_id_reused"))
+                return
+            }
+            val applies = modeFor?.let { providerId.startsWith(it) } ?: true
+            val active = if (applies) mode else "normal"
+            if (applies && modeOnce && active != "normal") mode = "normal"
+            when (active) {
+                "http503" -> {
+                    respond(conn, 503, "")
+                    return
+                }
+                "door_off", "limit_reached", "dated_ahead", "not_signed_in", "invalid_input" -> {
+                    respond(conn, 200, answer(active))
+                    return
+                }
+            }
+            if ((body.fields["words"] as JsonValue.Str).value.isEmpty()) {
+                respond(conn, 200, answer("invalid_input"))
+                return
+            }
+            val content = JsonCodec.encode(JsonValue.Obj(body.fields - "request_id"))
+            val prior = held.putIfAbsent(providerId, content)
+            val result = when {
+                prior == null -> "added"
+                prior == content -> "already_have"
+                else -> "id_in_use"
+            }
+            val reply = answer(result)
+            kept[requestId] = req.body to reply
+            if (active == "land_then_drop") return // Landed, but the answer is lost.
+            respond(conn, 200, reply)
+        }
+
+        private fun answer(result: String) = """{"result":"$result","description":"Invented answer."}"""
+
+        private fun read(conn: Socket): Request? {
+            val input = BufferedInputStream(conn.getInputStream())
+            val head = ByteArrayOutputStream()
+            var tail = 0
+            while (tail != 0x0d0a0d0a) {
+                val b = input.read()
+                if (b == -1) return null
+                head.write(b)
+                tail = (tail shl 8) or b
+            }
+            val lines = head.toString(Charsets.ISO_8859_1.name()).split("\r\n").filter { it.isNotEmpty() }
+            val headers = lines.drop(1).associate {
+                it.substringBefore(':').trim().lowercase() to it.substringAfter(':').trim()
+            }
+            val length = headers["content-length"]?.toIntOrNull() ?: 0
+            val bytes = ByteArray(length)
+            var at = 0
+            while (at < length) {
+                val n = input.read(bytes, at, length - at)
+                if (n <= 0) break
+                at += n
+            }
+            return Request(lines[0].split(" ")[1], headers["authorization"], String(bytes, 0, at, Charsets.UTF_8))
+        }
+
+        private fun respond(conn: Socket, status: Int, body: String) {
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            val head = "HTTP/1.1 $status X\r\nContent-Type: application/json; charset=utf-8\r\n" +
+                "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+            try {
+                conn.getOutputStream().apply {
+                    write(head.toByteArray(Charsets.ISO_8859_1))
+                    write(bytes)
+                    flush()
+                }
+            } catch (_: Exception) {
+                // The phone gave up first.
+            }
+        }
+
+        override fun close() {
+            running = false
+            socket.close()
+            executor.shutdownNow()
+        }
+    }
+
+    private val base = 1_764_777_600_000L
+    private val line = "1122334455667788"
+    private lateinit var dir: File
+    private lateinit var install: SyntheticInstall
+    private lateinit var pairing: AppPrivateStore
+    private val source = FakeSmsSource()
+    private val clock = AtomicLong(base)
+
+    @Before
+    fun setUp() {
+        dir = Files.createTempDirectory("diligent-texts").toFile()
+        install = SyntheticInstall()
+        pairing = AppPrivateStore(dir, SecretKeyTokenCipher(KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()))
+        pair(line)
+    }
+
+    @After
+    fun tearDown() {
+        install.close()
+        dir.deleteRecursively()
+    }
+
+    private fun pair(lineId: String, token: String = install.token) {
+        pairing.savePairing(
+            PersistedCaptureState(
+                installOrigin = install.origin,
+                deviceId = "a1b2c3d4e5f60708",
+                lineId = lineId,
+                pairedAtEpochMs = clock.get(),
+            ),
+            token,
+        )
+    }
+
+    private fun engine(batchSize: Int = 2) = TextCaptureEngine(
+        pairingStore = pairing,
+        store = TextCaptureStore(dir),
+        source = source,
+        transport = OkHttpCaptureTransport(),
+        clock = { clock.get() },
+        allowLoopbackHttp = true,
+        batchSize = batchSize,
+    )
+
+    private fun row(id: Long, at: Long, type: Int = SmsRow.TYPE_INBOX, words: String? = "Invented text $id") =
+        SmsRow(id = id, threadId = 3, address = "+1555010$id", dateMs = base + at, type = type, body = words)
+
+    private fun sentIds(): List<Long> = install.providerIdsSent().map { it.substringBefore('.').toLong() }
+
+    @Test
+    fun nothingIsReadBeforeConsentAndNothingFromBeforeItIsSent() = runBlocking {
+        source.put(row(1, -5_000))
+        source.put(row(2, -1_000, SmsRow.TYPE_SENT))
+        val texts = engine()
+        assertEquals(TextRunState.CONSENT_OFF, texts.sync().lastRun)
+        assertTrue(install.textBodies.isEmpty())
+
+        clock.set(base)
+        assertTrue(texts.turnOn())
+        source.put(row(3, 1_000))
+        source.put(row(4, 2_000, SmsRow.TYPE_SENT))
+        source.put(row(5, 3_000, SmsRow.TYPE_DRAFT))
+        source.put(row(6, 4_000, SmsRow.TYPE_OUTBOX))
+        source.put(row(7, 5_000, SmsRow.TYPE_FAILED))
+        source.put(row(8, 6_000, SmsRow.TYPE_QUEUED))
+        clock.set(base + 10_000)
+
+        val state = texts.sync()
+        assertEquals(listOf(3L, 4L), sentIds())
+        val directions = install.textBodies.map { JsonCodec.parseObject(it).stringOrNull("direction") }
+        assertEquals(listOf("in", "out"), directions)
+        assertEquals(TextRunState.CAPTURING, state.lastRun)
+        assertEquals(0L, state.pending)
+        assertEquals(2L, state.acknowledgedTotal)
+        assertEquals(TextReportFields(0L, null, base + 2_000), texts.reportFields())
+
+        // The saved state holds no words or numbers.
+        val saved = File(dir, TextCaptureStore.FILE_NAME).readText()
+        assertFalse(saved.contains("Invented"))
+        assertFalse(saved.contains("+1555"))
+
+        // A second run with nothing new sends nothing.
+        texts.sync()
+        assertEquals(2, install.textBodies.size)
+    }
+
+    @Test
+    fun noPairingOrNoSmsAccessBlocksVisiblyAndAccessComingBackCatchesUp() = runBlocking {
+        pairing.clear()
+        val texts = engine()
+        assertFalse("capture cannot be turned on without a pairing", texts.turnOn())
+        pair(line)
+        source.readable = false
+        assertTrue(texts.turnOn())
+        source.put(row(1, 1_000))
+        assertEquals(TextRunState.NO_PERMISSION, texts.sync().lastRun)
+        assertTrue(install.textBodies.isEmpty())
+
+        source.readable = true
+        assertEquals(TextRunState.CAPTURING, texts.sync().lastRun)
+        assertEquals(listOf(1L), sentIds())
+
+        // Revoked later: texts that arrive meanwhile are sent once access is back.
+        source.readable = false
+        source.put(row(2, 2_000))
+        assertEquals(TextRunState.NO_PERMISSION, texts.sync().lastRun)
+        source.readable = true
+        texts.sync()
+        assertEquals(listOf(1L, 2L), sentIds())
+
+        // The pairing is lost: nothing is sent, and the block is visible.
+        pairing.clear()
+        source.put(row(3, 3_000))
+        assertEquals(TextRunState.NOT_PAIRED, texts.sync().lastRun)
+        assertEquals(2, install.textBodies.size)
+    }
+
+    @Test
+    fun aSendThatFinishesKeepingItsOldTimeAndALateRowAreStillSentOnce() = runBlocking {
+        val texts = engine()
+        texts.turnOn()
+        source.put(row(10, 1_000, SmsRow.TYPE_OUTBOX))
+        source.put(row(11, 2_000))
+        clock.set(base + 5_000)
+        texts.sync()
+        assertEquals(listOf(11L), sentIds())
+        // The row bookmark stays under the send still going out.
+        assertTrue(texts.state.value.marks!!.rowMark < 10L)
+
+        source.put(row(10, 1_000, SmsRow.TYPE_SENT))
+        source.put(row(12, 1_500)) // Added late with a time already passed.
+        texts.sync()
+        assertEquals(listOf(11L, 10L, 12L), sentIds())
+        texts.sync()
+        assertEquals(3, install.textBodies.size)
+        assertEquals(12L, texts.state.value.marks!!.rowMark)
+    }
+
+    @Test
+    fun aRowAddedLateWhileABatchIsSentIsNotPassedOver() = runBlocking {
+        val texts = engine(batchSize = 5)
+        texts.turnOn()
+        source.put(row(20, 2_000))
+        source.put(row(21, 3_000))
+        // While text 20 is out, the store gains a row dated before it, then a newer one.
+        install.onText = { body ->
+            if (JsonCodec.parseObject(body).stringOrNull("provider_id")!!.startsWith("20.")) {
+                source.put(row(22, 1_000))
+                source.put(row(23, 4_000))
+            }
+        }
+        texts.sync()
+        install.onText = null
+        texts.sync()
+        assertEquals(setOf(20L, 21L, 22L, 23L), sentIds().toSet())
+        assertEquals(4, install.textBodies.size)
+    }
+
+    @Test
+    fun transientFailuresNeverSkipAndTextsOfTheSameMomentKeepTheirOrder() = runBlocking {
+        val texts = engine()
+        texts.turnOn()
+        source.put(row(30, 1_000))
+        source.put(row(31, 1_000))
+        source.put(row(32, 1_000))
+        install.mode = "http503"
+        install.modeFor = "31."
+        clock.set(base + 2_000)
+
+        val waiting = texts.sync()
+        assertEquals(TextRunState.WAITING, waiting.lastRun)
+        assertEquals(2L, waiting.pending)
+        assertEquals(base + 1_000, waiting.oldestPendingMs)
+        assertEquals(TextReportFields(2L, base + 1_000, base + 1_000), texts.reportFields())
+
+        // Offline altogether: still nothing skipped.
+        install.mode = "normal"
+        install.close()
+        assertEquals(TextRunState.WAITING, texts.sync().lastRun)
+        assertEquals(2L, texts.state.value.pending)
+        val before = install.requestIdsFor("31.")
+
+        install = SyntheticInstall()
+        pair(line)
+        texts.sync()
+        assertEquals(listOf(31L, 32L), sentIds())
+        assertEquals("a retry sends the same request", before, install.requestIdsFor("31."))
+        assertEquals(TextRunState.CAPTURING, texts.state.value.lastRun)
+        assertEquals(0L, texts.state.value.pending)
+    }
+
+    @Test
+    fun aLostAnswerIsResentWithTheSameRequestAndTheInstallKeepsOneCopy() = runBlocking {
+        val texts = engine()
+        texts.turnOn()
+        source.put(row(40, 1_000))
+        install.mode = "land_then_drop"
+        install.modeOnce = true
+        texts.sync()
+        if (texts.state.value.lastRun == TextRunState.WAITING) texts.sync()
+
+        assertEquals(TextRunState.CAPTURING, texts.state.value.lastRun)
+        assertEquals(1, install.held.size)
+        assertEquals(1, install.requestIdsFor("40.").size)
+        assertEquals(1L, texts.state.value.acknowledgedTotal)
+    }
+
+    @Test
+    fun aSendInterruptedMidRequestIsFinishedAfterARestart() = runBlocking {
+        val first = engine()
+        first.turnOn()
+        source.put(row(50, 1_000))
+        source.put(row(51, 2_000))
+        install.arrived = CountDownLatch(1)
+        install.release = CountDownLatch(1)
+        val run = launch(Dispatchers.IO) { first.sync() }
+        assertTrue(install.arrived!!.await(10, TimeUnit.SECONDS))
+        run.cancel()
+        run.join()
+        install.release!!.countDown()
+        install.release = null
+        install.arrived = null
+
+        // The app restarts with a fresh engine over the same saved state.
+        val restarted = engine()
+        assertEquals(TextRunState.CAPTURING, restarted.sync().lastRun)
+        assertEquals(setOf(50L, 51L), install.held.keys.map { it.substringBefore('.').toLong() }.toSet())
+        assertEquals(1, install.requestIdsFor("50.").size)
+        assertEquals(0L, restarted.state.value.pending)
+    }
+
+    @Test
+    fun overlappingTriggersSendEachTextOnceAndCatchTextsArrivingMidRun() = runBlocking {
+        val texts = engine()
+        texts.turnOn()
+        for (id in 60L..65L) source.put(row(id, id * 10))
+        install.delayMs = 30
+        install.onText = { body ->
+            if (JsonCodec.parseObject(body).stringOrNull("provider_id")!!.startsWith("62.")) source.put(row(66, 2_000))
+        }
+        (1..6).map { async(Dispatchers.IO) { texts.sync() } }.awaitAll()
+        assertEquals((60L..66L).toList(), sentIds().sorted())
+        assertEquals(7, install.textBodies.size)
+        assertEquals(0L, texts.state.value.pending)
+        assertFalse(texts.running.value)
+    }
+
+    @Test
+    fun heldAndRefusedAnswersStopWithoutSkippingAndRecover() = runBlocking {
+        val texts = engine()
+        texts.turnOn()
+        source.put(row(70, 1_000))
+        source.put(row(71, 2_000))
+
+        for (held in listOf("door_off", "limit_reached", "dated_ahead")) {
+            install.mode = held
+            val state = texts.sync()
+            assertEquals(held, TextRunState.HELD, state.lastRun)
+            assertEquals(held, state.lastRunResult)
+            assertEquals(2L, state.pending)
+        }
+        install.mode = "not_signed_in"
+        assertEquals(TextRunState.SIGN_IN_REFUSED, texts.sync().lastRun)
+        install.mode = "invalid_input"
+        val rejected = texts.sync()
+        assertEquals(TextRunState.REJECTED, rejected.lastRun)
+        assertEquals(2L, rejected.pending)
+        assertTrue(install.held.isEmpty())
+
+        install.mode = "normal"
+        assertEquals(TextRunState.CAPTURING, texts.sync().lastRun)
+        assertEquals(listOf(70L, 71L), install.held.keys.map { it.substringBefore('.').toLong() }.sorted())
+    }
+
+    @Test
+    fun aDefiniteDeclineAdvancesAndAnEmptySmsIsSkippedWithoutACall() = runBlocking {
+        val texts = engine()
+        texts.turnOn()
+        val taken = row(80, 1_000)
+        install.held[TextIdentity.providerId(taken)] = "a different text under the same ID"
+        source.put(taken)
+        source.put(row(81, 2_000, words = ""))
+        source.put(row(82, 3_000, words = null))
+        source.put(row(83, 4_000))
+        val state = texts.sync()
+        assertEquals(TextRunState.CAPTURING, state.lastRun)
+        assertEquals(listOf(80L, 83L), sentIds())
+        assertEquals(1L, state.declinedTotal)
+        assertEquals("id_in_use", state.lastDeclined)
+        assertEquals(2L, state.skippedEmptyTotal)
+        assertEquals(0L, state.pending)
+    }
+
+    @Test
+    fun turningOffForgetsTheBookmarksAndANewLineNeedsConsentAgain() = runBlocking {
+        val texts = engine()
+        texts.turnOn()
+        source.put(row(90, 1_000))
+        texts.sync()
+
+        texts.turnOff()
+        assertFalse(texts.state.value.consent)
+        assertNull(texts.state.value.marks)
+        source.put(row(91, 2_000)) // Arrives while off: never sent.
+        texts.sync()
+        clock.set(base + 3_000)
+        texts.turnOn()
+        source.put(row(92, 4_000))
+        texts.sync()
+        assertEquals(listOf(90L, 92L), sentIds())
+
+        // Paired again to the same line: capture carries on.
+        pair(line)
+        source.put(row(93, 5_000))
+        texts.sync()
+        assertEquals(listOf(90L, 92L, 93L), sentIds())
+
+        // Paired to a different line: capture stops until turned on for it.
+        pair("9988776655443322")
+        source.put(row(94, 6_000))
+        assertEquals(TextRunState.NEW_LINE, texts.sync().lastRun)
+        assertFalse(texts.state.value.consent)
+        assertEquals(3, install.textBodies.size)
+    }
+
+    @Test
+    fun checkInReportsTheTextQueueAndUnpairingForgetsTextCapture() = runBlocking {
+        val texts = engine()
+        val health = DeviceHealthSnapshot(appVersion = "0.2.0-test", smsPermission = true)
+        val coordinator = CaptureCoordinator(
+            store = pairing,
+            transport = OkHttpCaptureTransport(),
+            healthReader = object : DeviceHealthReader {
+                override fun read() = health
+            },
+            alertSink = object : CaptureAlertSink {
+                override fun notifyRefusal(kind: RefusalKind, detail: String) = Unit
+                override fun clearRefusal() = Unit
+            },
+            scheduler = object : CheckInScheduleControl {
+                override fun ensureScheduled() = Unit
+                override fun cancelScheduled() = Unit
+            },
+            clock = { clock.get() },
+            ioDispatcher = Dispatchers.IO,
+            allowLoopbackHttp = true,
+            textReport = { texts.reportFields() },
+            onPairingRemoved = { texts.forget() },
+        )
+        texts.turnOn()
+        source.put(row(100, 1_000))
+        source.put(row(101, 2_000))
+        install.mode = "http503"
+        install.modeFor = "101."
+        texts.sync()
+        coordinator.checkIn(CheckInTrigger.SCHEDULED)
+
+        val report = JsonCodec.parseObject(install.reports.last())
+        assertEquals(1L, report.longOrNull("queue"))
+        assertEquals(UtcTime.format(base + 2_000), report.stringOrNull("oldest_unsent_at"))
+        assertEquals(UtcTime.format(base + 2_000), report.stringOrNull("newest_text_at"))
+        assertEquals(true, report.boolOrNull("sms_permission"))
+
+        coordinator.unpair()
+        assertFalse(File(dir, TextCaptureStore.FILE_NAME).exists())
+        assertFalse(texts.state.value.consent)
+        assertEquals(TextReportFields(0L, null, null), texts.reportFields())
+    }
+}

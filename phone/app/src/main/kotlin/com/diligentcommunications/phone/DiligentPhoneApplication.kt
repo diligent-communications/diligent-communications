@@ -7,10 +7,21 @@ import com.diligentcommunications.phone.checkin.CaptureCoordinator
 import com.diligentcommunications.phone.health.AndroidDeviceHealthReader
 import com.diligentcommunications.phone.storage.AndroidKeyStoreTokenCipher
 import com.diligentcommunications.phone.storage.AppPrivateStore
+import com.diligentcommunications.phone.texts.AndroidSmsSource
+import com.diligentcommunications.phone.texts.AndroidTextWatch
+import com.diligentcommunications.phone.texts.TextCaptureEngine
+import com.diligentcommunications.phone.texts.TextCaptureStore
+import com.diligentcommunications.phone.texts.TextWatchControl
 import com.diligentcommunications.phone.wire.OkHttpCaptureTransport
 
 class DiligentPhoneApplication : Application() {
     lateinit var coordinator: CaptureCoordinator
+        private set
+
+    lateinit var texts: TextCaptureEngine
+        private set
+
+    lateinit var textWatch: TextWatchControl
         private set
 
     override fun onCreate() {
@@ -19,13 +30,27 @@ class DiligentPhoneApplication : Application() {
             directory = noBackupFilesDir,
             cipher = AndroidKeyStoreTokenCipher(),
         )
+        val transport = OkHttpCaptureTransport()
+        textWatch = AndroidTextWatch(this)
+        texts = TextCaptureEngine(
+            pairingStore = store,
+            store = TextCaptureStore(noBackupFilesDir),
+            source = AndroidSmsSource(this),
+            transport = transport,
+        )
         coordinator = CaptureCoordinator(
             store = store,
-            transport = OkHttpCaptureTransport(),
+            transport = transport,
             healthReader = AndroidDeviceHealthReader(this),
             alertSink = AndroidRefusalNotifier(this),
             scheduler = AndroidCheckInScheduler(this),
             allowLoopbackHttp = false,
+            textReport = { texts.reportFields() },
+            onPairingRemoved = {
+                textWatch.stopWatching()
+                texts.forget()
+            },
         )
+        if (texts.state.value.consent && texts.canRead()) textWatch.watch()
     }
 }

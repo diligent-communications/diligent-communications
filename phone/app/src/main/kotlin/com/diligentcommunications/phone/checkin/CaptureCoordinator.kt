@@ -6,6 +6,7 @@ import com.diligentcommunications.phone.storage.AppPrivateStore
 import com.diligentcommunications.phone.storage.LoadedPairing
 import com.diligentcommunications.phone.storage.PersistedCaptureState
 import com.diligentcommunications.phone.storage.RefusalKind
+import com.diligentcommunications.phone.texts.TextReportFields
 import com.diligentcommunications.phone.wire.CaptureContractLimits
 import com.diligentcommunications.phone.wire.CaptureReportPayload
 import com.diligentcommunications.phone.wire.CaptureReportResult
@@ -85,6 +86,10 @@ class CaptureCoordinator(
     private val clock: () -> Long = System::currentTimeMillis,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val allowLoopbackHttp: Boolean = false,
+    /** What text capture has to report: its queue, oldest unsent and newest text. */
+    private val textReport: (() -> TextReportFields)? = null,
+    /** Called when the pairing is removed from this phone, so text capture forgets its state. */
+    private val onPairingRemoved: () -> Unit = {},
 ) {
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val pairingGeneration = AtomicLong(0L)
@@ -417,10 +422,14 @@ class CaptureCoordinator(
             checkInNotice = null,
         )
 
+        // Text capture's own figures, unless the caller gave a queue.
+        val texts = if (queueCount == 0L && oldestUnsentAtUtc == null) textReport?.invoke() else null
+        val queue = texts?.queue ?: queueCount
         val payload = CaptureReportPayload(
             appVersion = health.appVersion,
-            queue = queueCount,
-            oldestUnsentAtUtc = oldestUnsentAtUtc,
+            queue = queue,
+            oldestUnsentAtUtc = texts?.oldestUnsentMs?.let { UtcTime.format(it) } ?: oldestUnsentAtUtc,
+            newestTextAtUtc = texts?.newestTextMs?.let { UtcTime.format(it) },
             smsPermission = health.smsPermission,
             callLogPermission = health.callLogPermission,
             battery = health.battery,
@@ -463,8 +472,8 @@ class CaptureCoordinator(
                     !pairingOutAtSend && !_snapshot.value.pairingInFlight
                 val nextState = record { current ->
                     current.copy(
-                        lastCheckInAtEpochMs = if (queueCount == 0L) serverEpoch else current.lastCheckInAtEpochMs,
-                        lastCheckInServerNowUtc = if (queueCount == 0L) result.serverNowUtc else current.lastCheckInServerNowUtc,
+                        lastCheckInAtEpochMs = if (queue == 0L) serverEpoch else current.lastCheckInAtEpochMs,
+                        lastCheckInServerNowUtc = if (queue == 0L) result.serverNowUtc else current.lastCheckInServerNowUtc,
                         lastAttemptAtEpochMs = completedAt,
                         lastAttemptResult = "noted",
                         lastAttemptDetail = result.description,
@@ -597,6 +606,7 @@ class CaptureCoordinator(
         scheduler.cancelScheduled()
         alertSink.clearRefusal()
         store.clear()
+        onPairingRemoved()
         _snapshot.value = CaptureSnapshot(
             pairing = PairingStatus.Unpaired,
             health = healthReader.read(),

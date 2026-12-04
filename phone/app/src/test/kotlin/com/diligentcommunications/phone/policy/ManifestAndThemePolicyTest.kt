@@ -6,6 +6,7 @@ import com.diligentcommunications.phone.checkin.PairingStatus
 import com.diligentcommunications.phone.health.DeviceHealthSnapshot
 import com.diligentcommunications.phone.storage.PersistedCaptureState
 import com.diligentcommunications.phone.ui.CapturePresenter
+import com.diligentcommunications.phone.ui.ChecklistAction
 import com.diligentcommunications.phone.ui.DiligentPalette
 import com.diligentcommunications.phone.ui.StatusTone
 import com.diligentcommunications.phone.wire.BatterySetting
@@ -21,7 +22,7 @@ import kotlin.math.pow
 class ManifestAndThemePolicyTest {
 
     @Test
-    fun sourceManifestRequestsOnlyP1CheckInPermissionsAndNoForbiddenRoles() {
+    fun sourceManifestRequestsOnlyCheckInAndReadSmsPermissionsAndNoForbiddenRoles() {
         val manifest = locateFile("src/main/AndroidManifest.xml")
         val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(manifest)
         val permNodes = doc.getElementsByTagName("uses-permission")
@@ -34,13 +35,18 @@ class ManifestAndThemePolicyTest {
         val allowed = setOf(
             "android.permission.INTERNET",
             "android.permission.POST_NOTIFICATIONS",
+            "android.permission.READ_SMS",
         )
-        assertEquals("P1 manifest must declare only INTERNET and POST_NOTIFICATIONS", allowed, permissions)
+        assertEquals("Manifest must declare only INTERNET, POST_NOTIFICATIONS and READ_SMS", allowed, permissions)
 
         val rawText = manifest.readText(Charsets.UTF_8)
+        // READ_SMS is the only SMS permission. Texts are read from the store, never received,
+        // sent or taken over as the default SMS app.
         val forbiddenTokens = listOf(
-            "READ_SMS",
             "RECEIVE_SMS",
+            "RECEIVE_WAP_PUSH",
+            "BROADCAST_SMS",
+            "WRITE_SMS",
             "SEND_SMS",
             "RECEIVE_MMS",
             "READ_CONTACTS",
@@ -54,6 +60,9 @@ class ManifestAndThemePolicyTest {
             "CALL_PHONE",
             "CAMERA",
             "SMS_DELIVER",
+            "SMS_RECEIVED",
+            "RESPOND_VIA_MESSAGE",
+            "ROLE_SMS",
             "ACTION_DIAL",
             "InCallService",
             "CallScreeningService",
@@ -61,7 +70,7 @@ class ManifestAndThemePolicyTest {
             "AccessibilityService",
         )
         for (token in forbiddenTokens) {
-            assertFalse("Manifest must not reference $token in P1", rawText.contains(token))
+            assertFalse("Manifest must not reference $token", rawText.contains(token))
         }
         assertTrue("Manifest must disable backups", rawText.contains("""android:allowBackup="false""""))
         assertTrue("Manifest must configure network security", rawText.contains("network_security_config"))
@@ -78,6 +87,7 @@ class ManifestAndThemePolicyTest {
             val allowedMerged = setOf(
                 "android.permission.INTERNET",
                 "android.permission.POST_NOTIFICATIONS",
+                "android.permission.READ_SMS",
                 "com.diligentcommunications.phone.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
             )
             assertTrue(
@@ -86,7 +96,7 @@ class ManifestAndThemePolicyTest {
             )
             val mergedText = mergedManifest.readText(Charsets.UTF_8)
             for (token in forbiddenTokens) {
-                assertFalse("Merged manifest must not reference $token in P1", mergedText.contains(token))
+                assertFalse("Merged manifest must not reference $token", mergedText.contains(token))
             }
         }
     }
@@ -126,7 +136,7 @@ class ManifestAndThemePolicyTest {
     }
 
     @Test
-    fun setupChecklistReflectsBatteryNotificationsAndP1CheckInOnlyScope() {
+    fun setupChecklistReflectsBatteryNotificationsAndTextsCapture() {
         val snapshot = CaptureSnapshot(
             pairing = PairingStatus.Paired(
                 PersistedCaptureState(
@@ -158,7 +168,9 @@ class ManifestAndThemePolicyTest {
         assertEquals(StatusTone.FRESH, checklist.first { it.id == "sign_in" }.tone)
         assertEquals(StatusTone.ATTENTION, checklist.first { it.id == "notifications" }.tone)
         assertEquals(StatusTone.ATTENTION, checklist.first { it.id == "battery" }.tone)
-        assertTrue(checklist.first { it.id == "p1_scope" }.summary.contains("RCS is not promised"))
+        val textsItem = checklist.first { it.id == "texts" }
+        assertTrue(textsItem.summary.contains("MMS and RCS are not captured"))
+        assertEquals(ChecklistAction.TEXTS_TURN_ON, textsItem.action)
     }
 
     @Test

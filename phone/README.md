@@ -1,6 +1,6 @@
-# Diligent Capture (Android — Slice P1)
+# Diligent Capture (Android — Slices P1 and P2)
 
-Minimal Android capture companion app for [Diligent Communications](../README.md), implementing slice P1 (pairing and capture health check-ins only).
+Minimal Android capture companion app for [Diligent Communications](../README.md), implementing slice P1 (pairing and capture health check-ins) and slice P2 (SMS capture).
 
 ## Scope in P1
 
@@ -8,8 +8,15 @@ Minimal Android capture companion app for [Diligent Communications](../README.md
 - **Sealed token storage:** Device tokens (`dld_...`) are sealed with an Android KeyStore AES-256-GCM key inside `noBackupFilesDir`, excluded from cloud backup and device transfer (`allowBackup="false"`).
 - **Check-in health:** Periodic 15-minute `JobScheduler` floor and manual **Check in now** calling `POST /api/capture_report` with `Authorization: Bearer <token>`, no redirects followed, and truthful P1 health readings (`sms_permission: false`, `call_log_permission: false`, live battery setting and standby bucket).
 - **Visible failure:** Immediate local notification on `switched_off` or `not_signed_in` refusal, stale warning after 3 hours without a noted check-in, offline retry state, clock-skew warning, and in-flight cancellation.
-- **Minimal permissions:** Declares only `android.permission.INTERNET` and `android.permission.POST_NOTIFICATIONS`. Does not request SMS, contacts, call log, microphone, camera, or default SMS/dialer/call-screening roles.
-- **Future text capture note:** Later text-capture slices target plain texts (SMS) and picture messages (MMS) only. Chat (RCS) messages are not promised.
+- **Minimal permissions:** Declares `android.permission.INTERNET`, `android.permission.POST_NOTIFICATIONS` and, for P2, `android.permission.READ_SMS`. Does not request any other SMS or MMS permission, contacts, call log, microphone, camera, or default SMS/dialer/call-screening roles.
+
+## Scope in P2
+
+- **Texts capture (SMS):** After the person turns texts capture on in the app and Android grants [`READ_SMS`](https://developer.android.com/reference/android/Manifest.permission#READ_SMS), new finished received and sent texts are read from [`Telephony.Sms`](https://developer.android.com/reference/android/provider/Telephony.Sms) and each is sent once through `POST /api/text_add`. Texts already on the phone are not sent. No [`RECEIVE_SMS`](https://developer.android.com/reference/android/Manifest.permission#RECEIVE_SMS): a content trigger on the SMS store catches both directions.
+- **Restricted permission:** `READ_SMS` is hard restricted. Installer allowlisting ([`setWhitelistedRestrictedPermissions`](https://developer.android.com/reference/android/content/pm/PackageInstaller.SessionParams#setWhitelistedRestrictedPermissions(java.util.Set))), the person's consent in the app and Android's runtime grant are separate; the app works around none of them and sends the person to App info when Android will not ask.
+- **Not in P2:** picture messages (MMS) and the daily count (P3), chat (RCS), calls, people, sending texts and the default SMS role.
+
+See [CONTEXT.md](CONTEXT.md) for the bookmark, retry and state rules.
 
 ## Building and testing locally
 
@@ -20,7 +27,7 @@ cd phone
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-All unit and synthetic HTTP integration tests run on the local JVM with invented tokens and an in-process loopback HTTP server (`com.sun.net.httpserver.HttpServer`). No real phone, live install, or signing key is used.
+All unit and synthetic HTTP integration tests run on the local JVM with invented tokens and an in-process loopback HTTP server (`com.sun.net.httpserver.HttpServer`). The text tests also use an in-memory SMS store with invented rows. No real phone, real messages, live install, or signing key is used.
 
 ## Documented contract gaps
 
