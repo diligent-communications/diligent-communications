@@ -374,20 +374,25 @@ export function goneMarkWrite(id: string): Write {
   return { sql: "UPDATE sources_messages SET reachable = 'gone' WHERE id = ? AND reachable <> 'gone'", values: [id] };
 }
 
-// Whether each of these messages can still be found at its source, `yes` or
-// `gone`, by Diligent's own ID. One query however many there are: the IDs go
-// as one value. A message the list does not have is left out.
-export async function reachableOf(store: Store, ids: readonly string[]): Promise<Map<string, Reachable>> {
+// Read availability and, for a caller allowed to see kept words, the current
+// call. The IDs go as one value and availability takes one query either way.
+export async function linkedSources(store: Store, ids: readonly string[], includeCall = false): Promise<Map<string, { reachable: Reachable; call?: CallHandover }>> {
   if (ids.length === 0) {
     return new Map();
   }
-  const rows = await store.rows<{ id: string; reachable: Reachable }>(
-    `SELECT id, CASE WHEN kind = 'text' THEN CASE WHEN ${HAS_TEXT} THEN 'yes' ELSE 'gone' END
-      WHEN kind = 'call' THEN CASE WHEN ${HAS_CALL} THEN 'yes' ELSE 'gone' END ELSE reachable END AS reachable
-     FROM sources_messages AS m WHERE id IN (SELECT value FROM json_each(?))`,
+  type Row = { id: string; reachable: Reachable } & (CallHandover | { revision: null });
+  const callAvailable = includeCall ? 'c.revision IS NOT NULL' : HAS_CALL;
+  const callFields = includeCall ? 'w."with", w.direction, w.words, w.words_by, c.revision' : 'NULL AS revision';
+  const callJoin = includeCall ? `LEFT JOIN sources_words AS w ON w.message = m.id AND ${LIVE_CALL}
+     LEFT JOIN sources_calls AS c ON c.message = w.message` : '';
+  const rows = await store.rows<Row>(
+    `SELECT m.id, CASE WHEN m.kind = 'text' THEN CASE WHEN ${HAS_TEXT} THEN 'yes' ELSE 'gone' END
+      WHEN m.kind = 'call' THEN CASE WHEN ${callAvailable} THEN 'yes' ELSE 'gone' END ELSE m.reachable END AS reachable,
+      ${callFields}
+     FROM sources_messages AS m ${callJoin} WHERE m.id IN (SELECT value FROM json_each(?))`,
     JSON.stringify(ids),
   );
-  return new Map(rows.map((row) => [row.id, row.reachable]));
+  return new Map(rows.map(({ id, reachable, ...call }) => [id, call.revision === null ? { reachable } : { reachable, call }]));
 }
 
 // The mail of one account in these conversations, by Diligent's own ID and

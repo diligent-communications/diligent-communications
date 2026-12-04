@@ -5,7 +5,7 @@ import type { Store } from '../../store/src/store.ts';
 import { callAddOperation, callWordsOperation } from './call-add.ts';
 import { captureHealthOperations } from './capture-health.ts';
 import { checkMail } from './mail-check.ts';
-import { goneMarkWrite, messageById, reachableOf, stillReturnableTexts } from './sources.ts';
+import { goneMarkWrite, linkedSources, messageById, stillReturnableTexts } from './sources.ts';
 import type { Entry, EntryResult } from './mail-check.ts';
 import { mailChangeOperations, mailChangeWork } from './mail-change.ts';
 import { mailReadOperations, mailReadWork } from './mail-read.ts';
@@ -122,7 +122,7 @@ export function sourcesWork(store: Store, connections: Connections): Readonly<Re
         return gone;
       }
       if (message.kind === 'text') {
-        if ((await reachableOf(store, [message.id])).get(message.id) !== 'yes') {
+        if ((await linkedSources(store, [message.id])).get(message.id)?.reachable !== 'yes') {
           return { ...gone, writes: [goneMarkWrite(message.id)] };
         }
         return {

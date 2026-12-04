@@ -118,7 +118,9 @@ test('every operation for the screen has a caller, and each form takes inputs it
   const withoutScreenEntry = new Set([
     // An agent proposes a reply. The screen can read and discard it.
     'action_prepare',
-    // Device-side calls: finishing pairing, reporting device health, and adding texts.
+    // Capture operations with a server entry only.
+    'call_add',
+    'call_words_add',
     'capture_pair_finish',
     'capture_report',
     'text_add',

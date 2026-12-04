@@ -2,7 +2,7 @@ import { MAIN_ACTIONS, MATTER_KINDS, isDate, isHistoryLine, isLane, isMatter } f
 import type { HistoryLine, MainAction, Matter, MatterKind, MatterState, PersonField } from '../../../contracts/matter.ts';
 import type { Answer, Outcome, Work, Write } from '../../../contracts/operation.ts';
 import { isUtcTime } from '../../../contracts/record-fields.ts';
-import { whoOf } from '../../../contracts/who.ts';
+import { levelOf, levelReaches, whoOf } from '../../../contracts/who.ts';
 import type { Who } from '../../../contracts/who.ts';
 import type { BriefLine, BriefLinePerson } from '../../../contracts/brief-line.ts';
 import type { Field } from '../../../contracts/field.ts';
@@ -10,7 +10,8 @@ import type { Link } from '../../../contracts/link.ts';
 import { linkById, linkHistory, linksInForceOf, linksOfMatter, mattersOfMessages, moveWrites, newLinkId } from '../../links/src/links.ts';
 import { peopleByIds } from '../../people/src/people.ts';
 import { originOf } from '../../sources/src/origin.ts';
-import { callHandovers, mailOfThreads, reachableOf, stillReturnableCalls } from '../../sources/src/sources.ts';
+import { linkedSources, mailOfThreads, stillReturnableCalls } from '../../sources/src/sources.ts';
+import type { CallHandover } from '../../sources/src/sources.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 import { SEARCH_LIMIT, THREADS_LIMIT } from './operations.ts';
@@ -313,7 +314,7 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
       };
     },
 
-    async matter_get({ input }) {
+    async matter_get({ caller, input }) {
       // The matter, and its values in the person's fields in use, in one read.
       const found = await matterAndValues(store, String(input.matter));
       if (found === undefined) {
@@ -332,12 +333,15 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
       // Whether each can still be found at its source, as sources keeps it.
       // Only a message its source said it no longer has is gone.
       const ids = inForce.map((link) => link.message!);
-      const reachable = await reachableOf(store, ids);
-      const calls = await callHandovers(store, ids);
+      const level = levelOf(caller);
+      const sources = await linkedSources(store, ids, level !== null && levelReaches(level, 'prepare'));
+      const calls = new Map<string, CallHandover>();
       const messages = inForce.map(({ id, message, quote, sender, sent_at }) => {
-        const call = calls.get(message!);
+        const source = sources.get(message!);
+        const call = source?.call;
+        if (call !== undefined) calls.set(message!, call);
         return {
-          link: id, message, quote, sender, sent_at, reachable: reachable.get(message!) === 'gone' ? 'gone' : 'yes',
+          link: id, message, quote, sender, sent_at, reachable: source?.reachable === 'gone' ? 'gone' : 'yes',
           ...(call === undefined ? {} : { call }),
         };
       });

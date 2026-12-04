@@ -71,6 +71,16 @@ test('a paired feeder sends a synthetic voicemail through Calls to an MCP sort a
   const brief = await f.person.call('brief_list');
   assert.ok(JSON.stringify(brief.lines).includes(matter));
   assert.deepEqual(offered(await f.person.call('matter_get', { matter }))[0]?.call, offered(next)[0]?.call);
+  assert.deepEqual(offered(await f.sorter.call('matter_get', { matter }))[0]?.call, offered(next)[0]?.call);
+  const readAgent = await f.person.call('agent_create', { name: 'Fixture reader', level: 'read' });
+  assert.equal(readAgent.result, 'created');
+  const reader = await agentConnection(f.install, String(readAgent.token));
+  t.after(() => reader.close());
+  const read = await reader.call('matter_get', { matter });
+  assert.equal(read.result, 'matter');
+  assert.deepEqual(read.messages, [{ link: linked.link, message: added.message, quote: 'Fixture quote', sender: 'Fixture voice',
+    sent_at: payload.happened_at, reachable: 'yes' }]);
+  for (const marker of [talk, party, producer]) assert.equal(JSON.stringify(read).includes(marker), false);
 
   const other = await f.pair('Other fixture feeder');
   const later = f.part(payload.provider_id, { last: true, revision: 2 });
