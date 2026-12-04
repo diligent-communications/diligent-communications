@@ -256,6 +256,9 @@ test('an add whose answer and first read were lost shows it unresolved, and Chec
     await page.until(() => stateWord(page) === 'Not confirmed', 'the unresolved add');
     const box = proposalBox(page)!;
     assert.ok(box.textContent.includes('It has not been written again.'));
+    // No created answer came back: whether the calendar took it is unknown.
+    assert.ok(box.textContent.includes('Diligent could not tell whether the calendar took this event.'));
+    assert.ok(!box.textContent.includes('unverified'));
     assert.equal(button(box, 'Add to calendar'), undefined);
     assert.equal(button(box, 'Edit'), undefined);
     const unresolved = await seen();
@@ -394,6 +397,12 @@ test('an add the calendar answered as created, whose event differs, is a conflic
         // be made: unresolved, and settled only by reading.
         await page.until(() => stateWord(page) === 'Not confirmed', 'the unresolved add');
         assert.equal(button(proposalBox(page), 'Dismiss'), undefined);
+        // The calendar answered created: only the contents are unverified.
+        const waiting = proposalBox(page)!.textContent;
+        assert.ok(waiting.includes('Your calendar answered this add as created'), 'the unresolved add says the calendar answered');
+        assert.ok(waiting.includes('so its contents remain unverified. It has not been written again.'));
+        assert.ok(!waiting.includes('could not tell'), 'the unresolved add does not say the outcome is unknown');
+        assert.deepEqual(['Add to calendar', 'Edit'].map((words) => button(proposalBox(page), words)), [undefined, undefined]);
         await button(proposalBox(page), 'Check calendar')!.fire('click');
       }
       await page.until(() => stateWord(page) === 'Conflict', `${mode}: the conflict`);

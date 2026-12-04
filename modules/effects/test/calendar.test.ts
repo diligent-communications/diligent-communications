@@ -337,7 +337,11 @@ test('a lost answer is read back: a match is added, a missing or unreadable one 
   calendar.mode = 'lose_before_apply';
   const request_id = requestId();
   const unknown = await add(lost, 1, request_id);
-  assert.deepEqual([unknown.result, unknown.readback], ['add_unknown', 'missing']);
+  assert.deepEqual([unknown.result, unknown.readback, unknown.acknowledged], ['add_unknown', 'missing', false]);
+  // No created answer: whether the calendar took it is what is unknown.
+  assert.match(String(unknown.description), /could not tell whether the calendar took this event/);
+  assert.doesNotMatch(String(unknown.description), /unverified/);
+  assert.deepEqual((await run(owner, 'event_get', { proposal: lost })).unresolved, { event: await eventIdOf(lost), acknowledged: false, acknowledged_at: null });
   assert.equal((await claims(lost))[0]!.state, 'open');
   // Neither a repeat nor a fresh confirm nor a check writes it again.
   calendar.mode = 'apply';
@@ -550,11 +554,18 @@ test('an acknowledgement survives a read that cannot be made, and a later differ
   const acknowledgedAt = now.toISOString();
   const unresolved = await add(proposal);
   assert.deepEqual([unresolved.result, unresolved.readback, unresolved.acknowledged], ['add_unknown', 'unreadable', true], unresolved.description);
+  // The calendar took it: only its contents are unverified, and the answer
+  // and the proposal say so rather than that the outcome is unknown.
+  assert.match(String(unresolved.description), /contents remain unverified/);
+  assert.doesNotMatch(String(unresolved.description), /could not tell/);
+  const opened = await run(owner, 'event_get', { proposal });
+  assert.deepEqual([opened.state, opened.unresolved], ['adding', { event: await eventIdOf(proposal), acknowledged: true, acknowledged_at: acknowledgedAt }]);
   assert.deepEqual([(await claims(proposal))[0]!.state, (await claims(proposal))[0]!.acknowledged_at], ['open', acknowledgedAt]);
   // An unresolved add still cannot be dismissed, and checks only read.
   assert.deepEqual((await run(owner, 'event_dismiss', { request_id: requestId(), proposal })).result, 'not_pending');
   const again = await run(owner, 'event_status', { proposal });
   assert.deepEqual([again.result, again.acknowledged], ['add_unknown', true]);
+  assert.match(String(again.description), /contents remain unverified/);
   // Later the read is made and shows the difference: a conflict that keeps
   // the acknowledgement from the add, found at the later time.
   now = new Date(now.getTime() + 60_000);

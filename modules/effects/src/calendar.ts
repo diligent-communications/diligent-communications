@@ -152,7 +152,7 @@ const results = {
   not_pending: 'The owner already asked to add this event, so it can no longer be changed or dismissed.',
   cannot_apply: 'Adding writes only to the primary calendar and invites nobody. Nothing was written; the proposal is still waiting.',
   added: 'The calendar holds this event, checked against what was proposed. Nobody was invited.',
-  add_unknown: 'Diligent could not tell whether the calendar took this event. It has not been written again.',
+  add_unknown: 'The calendar has not been read back as holding this exact event. Either Diligent could not tell whether the calendar took it, or the calendar answered it as created and its contents remain unverified; `acknowledged` says which. It has not been written again.',
   conflict: 'The calendar holds an event at this proposal\'s event ID that differs from the version the owner confirmed. It is not recorded as added, and Diligent will not write this proposal again. The event was left in place. `acknowledged` says whether the calendar answered this add as created; the read alone does not tell where the event came from. Dismiss the proposal to close it.',
   refused: 'The calendar refused this event and it was not found there. The proposal is waiting again.',
   pending: 'The proposal is waiting for the owner.',
@@ -228,9 +228,9 @@ function pick(...names: Result[]): Record<string, string> {
   return Object.fromEntries(names.map((name) => [name, results[name]]));
 }
 
-function says(result: Result, fields: Record<string, unknown> = {}, writes?: Write[], on?: string): Outcome {
+function says(result: Result, fields: Record<string, unknown> = {}, writes?: Write[], on?: string, description: string = results[result]): Outcome {
   return {
-    answer: { ...fields, result, description: results[result] },
+    answer: { ...fields, result, description },
     ...(writes === undefined ? {} : { writes }),
     ...(on === undefined ? {} : { on: `event:${on}` }),
   };
@@ -467,11 +467,30 @@ async function settled(store: Store, claim: ClaimRow, readback: Readback, now: D
   return null;
 }
 
+// What an unresolved add says. One the calendar answered as created is not
+// in doubt as to whether the calendar took it: only its contents are, until a
+// read matches them. One without that answer may or may not have landed.
+const UNKNOWN_WORDS = {
+  acknowledged: 'The calendar answered this add as created, but it has not yet been read back, so its contents remain unverified. It has not been written again.',
+  unacknowledged: 'Diligent could not tell whether the calendar took this event. It has not been written again.',
+} as const;
+
+function unknownAnswer(proposal: string, event: string, readback: Readback, acknowledged: boolean): Outcome {
+  return says('add_unknown', { proposal, event, readback, acknowledged }, undefined, proposal,
+    UNKNOWN_WORDS[acknowledged ? 'acknowledged' : 'unacknowledged']);
+}
+
+// What an open claim shows while it waits to be read back: its event ID and
+// whether, and when, the calendar answered its insert as created.
+function unresolvedOf(claim: ClaimRow): Record<string, unknown> {
+  return { event: claim.event, acknowledged: claim.acknowledged_at !== null, acknowledged_at: claim.acknowledged_at };
+}
+
 // Settles an open claim from a read of the calendar alone. Never writes it.
 async function settleOpen(store: Store, provider: CalendarProvider, claim: ClaimRow, proposal: ProposalRow, now: Date): Promise<Outcome> {
   const readback = await readBack(provider, claim, await payloadOf(proposal));
   return (await settled(store, claim, readback, now))
-    ?? says('add_unknown', { proposal: claim.proposal, event: claim.event, readback, acknowledged: claim.acknowledged_at !== null }, undefined, claim.proposal);
+    ?? unknownAnswer(claim.proposal, claim.event, readback, claim.acknowledged_at !== null);
 }
 
 // A closed claim answers from its row and asks the calendar nothing.
@@ -539,6 +558,7 @@ export function calendarWork(store: Store, seams: CalendarSeams): Readonly<Recor
         version: row.version, state: stateWord(row.state), by: row.who, proposed_at: row.made_at,
         ...(claim?.state === 'added' ? { receipt: receiptOf(claim) } : {}),
         ...(claim?.state === 'conflict' ? { conflict: conflictOf(claim) } : {}),
+        ...(claim?.state === 'open' ? { unresolved: unresolvedOf(claim) } : {}),
       });
     },
 
@@ -648,7 +668,7 @@ export function calendarWork(store: Store, seams: CalendarSeams): Readonly<Recor
           ]);
           if (released === 'landed') return says('refused', { proposal: row.id, version: row.version, reason: answer.reason }, undefined, row.id);
         }
-        return says('add_unknown', { proposal: row.id, event: claim.event, readback, acknowledged: acknowledged }, undefined, row.id);
+        return unknownAnswer(row.id, claim.event, readback, acknowledged);
       }
       // Two clashes in a row: answer from whatever stands now.
       const row = await proposalOf(store, String(input.proposal));

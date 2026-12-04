@@ -108,6 +108,15 @@ export function receiptWords(receipt, at = (iso) => new Date(iso).toLocaleString
   return `Added ${at(receipt.added_at)}, ${how}. Version ${receipt.version}. Nobody was invited.`;
 }
 
+// The words of an add not yet confirmed. One the calendar answered as created
+// is not in doubt as to whether it was taken, only as to what it holds.
+export function unresolvedWords(unresolved, at = (iso) => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })) {
+  const what = unresolved?.acknowledged
+    ? `Your calendar answered this add as created ${at(unresolved.acknowledged_at)}, but Diligent has not yet read it back, so its contents remain unverified.`
+    : 'Diligent could not tell whether the calendar took this event.';
+  return `${what} It has not been written again. Check calendar reads the calendar for it, and writes nothing.`;
+}
+
 // The words of a conflict: what the calendar answered, what the read found,
 // and what was left in place. A read shows only that the event differs, not
 // where it came from.
@@ -275,8 +284,7 @@ export function calendarOnMatter({ el, call, notice, advice = {}, ended, account
         void again(answer?.result === 'added' || answer?.result === 'conflict' ? '' : answerWords(answer, help));
       });
       return [
-        el('p', { class: 'cal-note cal-unresolved' },
-          'Diligent could not tell whether the calendar took this event. It has not been written again. Check calendar reads the calendar for it, and writes nothing.'),
+        el('p', { class: 'cal-note cal-unresolved', text: unresolvedWords(got.unresolved) }),
         el('div', { class: 'cal-actions' }, check),
       ];
     }
