@@ -85,7 +85,7 @@ Operations, from the [operations table](../../map/target.md#operations). `link_m
 
 ## Piece 5, slice 1: a matter on a project (in review)
 
-Draft. The code and tests are written. The operations are not yet in the [operations list](../operations/CONTEXT.md), and the table is not yet among the program's parts, so nothing reaches them until a later slice wires them with [plans](../plans/CONTEXT.md).
+Draft. The operations are in the [operations list](../operations/CONTEXT.md) and the table among the program's parts, wired with [plans](../plans/CONTEXT.md). The screen reaches them from a matter's Details and from a project's linked matters.
 
 ### Inputs
 

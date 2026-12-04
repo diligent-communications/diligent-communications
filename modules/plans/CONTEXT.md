@@ -18,7 +18,7 @@ It never keeps an estimate, a cost or a bill: those stay in the person's other a
 
 ## Piece 5, slice 1: projects, goals and dated steps (in review)
 
-Draft. The part's own code and tests are written. The operations are not yet in the [operations list](../operations/CONTEXT.md), so no screen, command or agent reaches them until a later slice adds them there and the tables to the program's parts.
+Draft. The operations are in the [operations list](../operations/CONTEXT.md) and the tables among the program's parts, so the screen's Projects & Goals, the command line and the agent connection reach the same records.
 
 ### Inputs
 
@@ -77,4 +77,4 @@ Operations, from the [operations table](../../map/target.md#operations). Each `p
 ### Open
 
 - The Project, Goal and Step shapes live in `src/plans.ts` until [contracts](../../contracts/CONTEXT.md) takes them.
-- A suggestion is kept as a row until the person accepts or declines it. The [target map](../../map/target.md#the-parts) says it "writes nothing until the person accepts"; the map is corrected when this slice is wired.
+- A suggestion is kept as a row until the person accepts or declines it, as the [target map](../../map/target.md#the-parts) now says.
