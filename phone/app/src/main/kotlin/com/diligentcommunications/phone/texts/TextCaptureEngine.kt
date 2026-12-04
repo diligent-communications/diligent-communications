@@ -72,9 +72,14 @@ data class TextReportFields(
  *   for this exact pairing said the door is on ([textsDoor]). A door switched off after that
  *   check-in is learnt from the first text refused `door_off`; the run stops there, and the
  *   saved reading turns off until the next noted check-in.
- * - Every send and every saved checkpoint is bound to the pairing record the run started with.
- *   A re-pair during a run ends it; a text already out cannot be called back, and its answer
- *   is not recorded, so the next run sends it again with the same request ID.
+ * - A run is bound to the consent, the line and the exact pairing record it started with, and
+ *   needs an affirmative Texts door for that pairing. The binding is checked again before
+ *   every query of the SMS store, before every row (already handled or not) and so before
+ *   every send, and inside every saved checkpoint. Once it fails (a noted shutoff, capture
+ *   turned off, a re-pair) the run reads nothing more, sends nothing more and its later writes
+ *   are refused. A query or send already under way when that happens is not called back: it
+ *   finishes, and an answer that comes back afterwards is not recorded, so the next allowed
+ *   run sends that text again with the same request ID.
  * - Rows are read by two bookmarks ([SmsMarks]). A bookmark moves past a text only once the
  *   install has acknowledged that exact text (`added` or `already_have`) or definitely
  *   declined it (`id_in_use`, `too_old`). Any other answer, or none, stops the run at that text
@@ -251,6 +256,10 @@ class TextCaptureEngine(
         }
         val consentAt = start.consentAtMs ?: now
         val run = RunKey(consentAt, line, paired.state)
+        // The run's binding is checked again before every query of the SMS store, every send and
+        // every saved checkpoint: the same consent, line and pairing, and still an affirmative
+        // Texts door for that pairing ([guard]).
+        guard(run)?.let { return endRun(run, it, 0) }
         val baseline = start.marks ?: baselineAt(consentAt)
         val bound = saveIfSameRun(run) {
             it.copy(
@@ -260,7 +269,7 @@ class TextCaptureEngine(
                 marks = it.marks ?: baseline,
             )
         }
-        if (!bound) return endUnbound()
+        if (!bound) return endRun(run, guard(run) ?: Unbound, 0)
 
         var saved = baseline
         var local = baseline
@@ -270,8 +279,10 @@ class TextCaptureEngine(
 
         // Late rows first, by row order, so the row bookmark moves past each one handled.
         lateRows@ while (true) {
+            guard(run)?.let { stop = it; break@lateRows }
             val rows = source.lateRows(local, consentAt, batchSize)
             if (rows.isEmpty()) break
+            guard(run)?.let { stop = it; break@lateRows }
             val hold = holdBelow(now)
             for (row in rows) {
                 val outcome = handler.handle(row, store.load().handledIds)
@@ -279,18 +290,23 @@ class TextCaptureEngine(
                     stop = outcome
                     break@lateRows
                 }
-                handledThisRun += row.id
                 local = local.copy(rowMark = maxOf(local.rowMark, row.id))
                 saved = saved.copy(rowMark = maxOf(saved.rowMark, minOf(local.rowMark, hold - 1)))
-                if (!recordHandled(run, saved, row, outcome as Handled)) return endUnbound()
+                if (!recordHandled(run, saved, row, outcome as Handled)) {
+                    stop = guard(run) ?: Unbound
+                    break@lateRows
+                }
+                handledThisRun += row.id
             }
         }
 
         // New rows by time, ties by row order.
         if (stop == null) {
             newRows@ while (true) {
+                guard(run)?.let { stop = it; break@newRows }
                 val rows = source.newRows(local, batchSize)
                 if (rows.isEmpty()) break
+                guard(run)?.let { stop = it; break@newRows }
                 val hold = holdBelow(now)
                 var highestHandled = Long.MIN_VALUE
                 for (row in rows) {
@@ -299,18 +315,27 @@ class TextCaptureEngine(
                         stop = outcome
                         break
                     }
-                    handledThisRun += row.id
                     local = local.copy(dateMark = row.dateMs, dateMarkId = row.id)
                     saved = saved.copy(dateMark = row.dateMs, dateMarkId = row.id)
+                    if (!recordHandled(run, saved, row, outcome as Handled)) {
+                        stop = guard(run) ?: Unbound
+                        break
+                    }
+                    handledThisRun += row.id
                     highestHandled = maxOf(highestHandled, row.id)
-                    if (!recordHandled(run, saved, row, outcome as Handled)) return endUnbound()
                 }
                 // The row bookmark may pass a row ID only when every finished row up to it is
                 // handled: below every row still new, and below any row that arrived late with
                 // a time already passed while this batch was sent.
                 if (highestHandled != Long.MIN_VALUE && !shut(stop)) {
+                    val blockedNow = guard(run)
+                    if (blockedNow != null) {
+                        stop = blockedNow
+                        break@newRows
+                    }
                     var ceiling = highestHandled
                     source.lowestNewId(local)?.let { ceiling = minOf(ceiling, it - 1) }
+                    guard(run)?.let { stop = it; break@newRows }
                     val late = source.lateRows(local, consentAt, batchSize + 1)
                     val unhandledLate = late.firstOrNull { it.id !in handledThisRun }
                     if (unhandledLate != null) {
@@ -320,34 +345,51 @@ class TextCaptureEngine(
                     }
                     local = local.copy(rowMark = maxOf(local.rowMark, ceiling))
                     saved = saved.copy(rowMark = maxOf(saved.rowMark, minOf(local.rowMark, hold - 1)))
-                    if (!saveIfSameRun(run) { it.copy(marks = saved) }) return endUnbound()
+                    if (!saveIfSameRun(run) { it.copy(marks = saved) }) {
+                        stop = guard(run) ?: Unbound
+                        break@newRows
+                    }
                 }
                 if (stop != null) break@newRows
             }
         }
 
-        val blocked = stop
-        if (blocked == Superseded) {
-            // Re-paired during the run: nothing more is recorded for the old pairing. Go round
-            // again under the new one, which waits for its own check-in.
+        endRun(run, stop, handledThisRun.size, local)
+    }
+
+    /**
+     * Ends a run and saves its status. A run ended because its binding no longer holds goes
+     * round again under what is saved now; one ended by a shut door or a refused sign-in reads
+     * nothing more from the SMS store, not even the waiting count.
+     */
+    private fun endRun(run: RunKey, ending: Ending?, handledCount: Int, local: SmsMarks? = null) {
+        if (ending == Unbound) {
             rerun.set(true)
             return
         }
-        if (blocked is Stop && blocked.state == TextRunState.HELD && blocked.result == "door_off") {
+        if (ending is Stop && ending.state == TextRunState.HELD && ending.result == "door_off") {
             // The install is authoritative: hold every later run without reading until a noted
             // check-in says the door is on again.
             pairingStore.modifyState { current ->
                 if (current.isSamePairingAs(run.pairing)) current.copy(doors = current.doors?.copy(texts = false)) else null
             }
         }
-        val held = blocked as Stop?
-        // Once the door is shut or the sign-in refused, not even the waiting count is read from
-        // the SMS store: the saved count stays, less the texts this run handled.
+        var held = ending as Stop?
+        if (!shut(held)) {
+            when (val blocked = guard(run)) {
+                null -> Unit
+                Unbound -> {
+                    rerun.set(true)
+                    return
+                }
+                is Stop -> held = blocked
+            }
+        }
         val shut = shut(held)
-        val backlog = if (shut) null else source.backlog(local, consentAt)
-        saveIfSameRun(run) {
+        val backlog = if (shut || local == null) null else source.backlog(local, run.consentAtMs)
+        val status: (TextCaptureState) -> TextCaptureState = {
             it.copy(
-                pending = backlog?.count ?: maxOf(0L, it.pending - handledThisRun.size),
+                pending = backlog?.count ?: maxOf(0L, it.pending - handledCount),
                 oldestPendingMs = if (backlog != null) backlog.oldestMs else it.oldestPendingMs,
                 newestPendingMs = if (backlog != null) backlog.newestMs else it.newestPendingMs,
                 lastRunAtMs = clock(),
@@ -357,14 +399,36 @@ class TextCaptureEngine(
                 permissionRefused = false,
             )
         }
+        // A status that needs the door on is written only while it is still on; a shut-door or
+        // refused status needs only the same consent, line and pairing.
+        if (saveIfSameRun(run, needsDoor = !shut, change = status)) return
+        when (val blocked = guard(run)) {
+            is Stop -> if (shut(blocked)) endRun(run, blocked, handledCount)
+            else -> rerun.set(true)
+        }
     }
 
     /**
-     * The run ended because the pairing changed, the Texts door is shut or the sign-in was
-     * refused: the SMS store is not queried again in this run.
+     * Null while the run's binding still holds: capture on for the same consent and line, the
+     * same pairing record, and an affirmative Texts door for it. Otherwise how the run ends:
+     * [Unbound] for consent, line or pairing, or the door's or refusal's [Stop].
+     */
+    private fun guard(run: RunKey): Ending? {
+        val text = store.load()
+        if (!text.consent || text.consentAtMs != run.consentAtMs || (text.lineId != null && text.lineId != run.lineId)) {
+            return Unbound
+        }
+        val pairing = pairingStore.loadState() ?: return Unbound
+        if (!pairing.isSamePairingAs(run.pairing) || pairing.lineId != run.lineId) return Unbound
+        return textsDoor(pairing)?.let { (state, result) -> Stop(state, result, null) }
+    }
+
+    /**
+     * The run ended because its binding no longer holds, the Texts door is shut or the sign-in
+     * was refused: the SMS store is not queried again in this run.
      */
     private fun shut(stop: Ending?): Boolean = when (stop) {
-        Superseded -> true
+        Unbound -> true
         is Stop -> stop.result in DOOR_RESULTS || stop.state == TextRunState.SIGN_IN_REFUSED
         null -> false
     }
@@ -420,30 +484,34 @@ class TextCaptureEngine(
         _state.value = store.modify(change)
     }
 
-    /** Saves only while capture is still on for the same consent and line; false when it is not. */
-    private fun saveIfSameRun(run: RunKey, change: (TextCaptureState) -> TextCaptureState): Boolean {
+    /**
+     * Saves only while the run's binding holds: capture on for the same consent and line, the
+     * same pairing record and, when [needsDoor], an affirmative Texts door for it. False when
+     * it does not, and nothing is written: a write from before a shutoff, a turn-off or a
+     * re-pair is refused.
+     */
+    private fun saveIfSameRun(
+        run: RunKey,
+        needsDoor: Boolean = true,
+        change: (TextCaptureState) -> TextCaptureState,
+    ): Boolean {
         var same = false
         val next = store.modify { current ->
             same = current.consent && current.consentAtMs == run.consentAtMs &&
                 (current.lineId == null || current.lineId == run.lineId) &&
-                pairingStillCurrent(run)
+                pairingHolds(run, needsDoor)
             if (same) change(current) else current
         }
         _state.value = next
         return same
     }
 
-    /**
-     * Consent or the pairing changed under a run: it records nothing more and goes round again
-     * under what is saved now.
-     */
-    private fun endUnbound() {
-        rerun.set(true)
+    /** The exact pairing record and line the run started with, and, when asked, its door on. */
+    private fun pairingHolds(run: RunKey, needsDoor: Boolean): Boolean {
+        val pairing = pairingStore.loadState() ?: return false
+        if (!pairing.isSamePairingAs(run.pairing) || pairing.lineId != run.lineId) return false
+        return !needsDoor || textsDoor(pairing) == null
     }
-
-    /** The exact pairing record a run started with is still the saved one. */
-    private fun pairingStillCurrent(run: RunKey): Boolean =
-        pairingStore.loadState()?.isSamePairingAs(run.pairing) == true
 
     private data class RunKey(val consentAtMs: Long, val lineId: String, val pairing: PersistedCaptureState)
 
@@ -463,8 +531,11 @@ class TextCaptureEngine(
 
     private data class Stop(val state: TextRunState, val result: String, val detail: String?) : Ending
 
-    /** The pairing changed during the run: nothing more is sent or recorded for the old one. */
-    private data object Superseded : Ending
+    /**
+     * Consent, the line or the pairing changed during the run: nothing more is read, sent or
+     * recorded under the old binding, and the run goes round again under what is saved now.
+     */
+    private data object Unbound : Ending
 
     private inner class RowHandler(
         private val origin: InstallOrigin,
@@ -473,12 +544,10 @@ class TextCaptureEngine(
         private val run: RunKey,
     ) {
         suspend fun handle(row: SmsRow, handledIds: List<String>): Outcome {
+            // Before every row, already handled or not: the run's whole binding, door included.
+            guard(run)?.let { return it }
             val providerId = TextIdentity.providerId(row)
             if (providerId in handledIds) return Handled(providerId, HandledKind.KNOWN)
-            // Before each send: the same pairing, and still an affirmative Texts door for it.
-            val current = pairingStore.loadState()
-            if (current?.isSamePairingAs(run.pairing) != true) return Superseded
-            textsDoor(current)?.let { (state, result) -> return Stop(state, result, null) }
             // `text_add` needs words or an attachment; an SMS with neither has nothing to show.
             if (row.body.isNullOrEmpty()) return Handled(providerId, HandledKind.EMPTY)
             val request = TextAddRequest.from(row, lineId)

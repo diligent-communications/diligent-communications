@@ -64,10 +64,14 @@ class TextCaptureSyntheticTest {
         /** Every query of the store, content or count alike. */
         val queries = AtomicInteger()
 
+        /** Runs inside each query, with the query's count so far: a change landing mid-query. */
+        @Volatile var onQuery: ((Int) -> Unit)? = null
+
         @Synchronized fun put(row: SmsRow) { rows[row.id] = row }
-        @Synchronized private fun all(): List<SmsRow> {
-            queries.incrementAndGet()
-            return rows.values.toList()
+        private fun all(): List<SmsRow> {
+            val n = queries.incrementAndGet()
+            onQuery?.invoke(n)
+            return synchronized(this) { rows.values.toList() }
         }
 
         override fun canRead(): Boolean = readable
@@ -790,13 +794,14 @@ class TextCaptureSyntheticTest {
         assertEquals(TextRunState.HELD, stopped.lastRun)
         assertEquals("door_off", stopped.lastRunResult)
         assertEquals(listOf(1L), sentIds())
-        assertEquals(1L, stopped.acknowledgedTotal)
+        assertEquals("the answer after the shutoff is not recorded", 0L, stopped.acknowledgedTotal)
         assertEquals("nothing is read after the door shut", queriesAfterCheckIn, source.queries.get())
 
         install.textsDoor = true
         coordinator().checkIn(CheckInTrigger.SCHEDULED)
         texts.sync()
-        assertEquals(listOf(1L, 2L, 3L), sentIds())
+        assertEquals("text 1 is sent again with the same request", listOf(1L, 1L, 2L, 3L), sentIds())
+        assertEquals(1, install.requestIdsFor("1.").size)
         assertEquals(listOf(1L, 2L, 3L), heldIds())
     }
 
@@ -877,5 +882,167 @@ class TextCaptureSyntheticTest {
         } finally {
             other.close()
         }
+    }
+
+    /**
+     * A check-in noting the door off lands while the text with [shutWhileSending] is out, in
+     * batches of [batch]. Nothing more is read or sent in that run, the text's late answer is
+     * not recorded, and a door-on check-in resumes without loss or duplicates.
+     */
+    private fun aShutoffWhileSending(batch: Int, shutWhileSending: Long, rows: LongRange = 1L..3L) = runBlocking {
+        val texts = engine(batchSize = batch)
+        texts.turnOn()
+        for (id in rows) source.put(row(id, id * 1_000))
+        clock.set(base + 10_000)
+        install.textsDoor = false
+        var queriesAtShutoff = -1
+        install.onText = { body ->
+            if (JsonCodec.parseObject(body).stringOrNull("provider_id")!!.startsWith("$shutWhileSending.")) {
+                runBlocking { coordinator().checkIn(CheckInTrigger.SCHEDULED) }
+                queriesAtShutoff = source.queries.get()
+            }
+        }
+        val stopped = texts.sync()
+        install.onText = null
+        assertEquals(false, savedTextsDoor())
+        assertEquals("no query after the shutoff", queriesAtShutoff, source.queries.get())
+        assertEquals((rows.first..shutWhileSending).toList(), sentIds())
+        assertEquals(TextRunState.HELD, stopped.lastRun)
+        assertEquals("door_off", stopped.lastRunResult)
+        assertEquals("the answer that came back after the shutoff is not recorded", shutWhileSending - rows.first, stopped.acknowledgedTotal)
+        texts.sync()
+        assertEquals(queriesAtShutoff, source.queries.get())
+
+        install.textsDoor = true
+        coordinator().checkIn(CheckInTrigger.SCHEDULED)
+        val resumed = texts.sync()
+        assertEquals(TextRunState.CAPTURING, resumed.lastRun)
+        assertEquals(rows.toList(), heldIds())
+        assertEquals("sent again with the same request", 1, install.requestIdsFor("$shutWhileSending.").size)
+        assertEquals(rows.count().toLong(), resumed.acknowledgedTotal)
+        assertEquals(0L, resumed.pending)
+    }
+
+    @Test
+    fun aShutoffOnTheOnlyTextOfABatchReadsNothingMore() = aShutoffWhileSending(batch = 1, shutWhileSending = 1)
+
+    @Test
+    fun aShutoffOnTheLastTextOfABatchReadsNothingAtTheBoundary() = aShutoffWhileSending(batch = 2, shutWhileSending = 2)
+
+    @Test
+    fun aShutoffOnTheLastTextOfTheRunReadsNoWaitingCount() = aShutoffWhileSending(batch = 5, shutWhileSending = 3)
+
+    @Test
+    fun aShutoffWithTheRestOfTheBatchAlreadyHandledReadsNothingMore() = runBlocking {
+        val texts = engine(batchSize = 5)
+        texts.turnOn()
+        // A send still going out keeps the row bookmark below it, so text 11, sent now, is
+        // read again (already handled) once text 10 finishes with its old time.
+        source.put(row(10, 1_000, SmsRow.TYPE_OUTBOX))
+        source.put(row(11, 2_000))
+        clock.set(base + 5_000)
+        texts.sync()
+        assertEquals(listOf(11L), sentIds())
+
+        source.put(row(10, 1_000, SmsRow.TYPE_SENT))
+        install.textsDoor = false
+        var queriesAtShutoff = -1
+        install.onText = { body ->
+            if (JsonCodec.parseObject(body).stringOrNull("provider_id")!!.startsWith("10.")) {
+                runBlocking { coordinator().checkIn(CheckInTrigger.SCHEDULED) }
+                queriesAtShutoff = source.queries.get()
+            }
+        }
+        val stopped = texts.sync()
+        install.onText = null
+        assertEquals(listOf(11L, 10L), sentIds())
+        assertEquals("no query after the shutoff, past the handled row too", queriesAtShutoff, source.queries.get())
+        assertEquals("door_off", stopped.lastRunResult)
+
+        install.textsDoor = true
+        coordinator().checkIn(CheckInTrigger.SCHEDULED)
+        assertEquals(TextRunState.CAPTURING, texts.sync().lastRun)
+        assertEquals(listOf(10L, 11L), heldIds())
+        assertEquals(1, install.requestIdsFor("10.").size)
+    }
+
+    @Test
+    fun turningTextsOffBeforeTheNextSubmissionSendsAndReadsNothingMore() = runBlocking {
+        val texts = engine(batchSize = 5)
+        texts.turnOn()
+        for (id in 1L..3L) source.put(row(id, id * 1_000))
+        clock.set(base + 5_000)
+        // Turned off while text 1 is out: its answer, the next send and every later query are refused.
+        var queriesAtTurnOff = -1
+        install.onText = { body ->
+            if (JsonCodec.parseObject(body).stringOrNull("provider_id")!!.startsWith("1.")) {
+                texts.turnOff()
+                queriesAtTurnOff = source.queries.get()
+            }
+        }
+        val after = texts.sync()
+        install.onText = null
+        assertEquals(listOf(1L), sentIds())
+        assertEquals(queriesAtTurnOff, source.queries.get())
+        assertFalse(after.consent)
+        assertEquals(TextRunState.CONSENT_OFF, after.lastRun)
+        assertNull("the late answer was not saved under the old consent", after.marks)
+        assertEquals(0L, after.acknowledgedTotal)
+        texts.sync()
+        assertEquals(1, install.textBodies.size)
+        assertEquals(queriesAtTurnOff, source.queries.get())
+    }
+
+    @Test
+    fun turningTextsOffDuringABatchQuerySendsNothing() = runBlocking {
+        val texts = engine(batchSize = 5)
+        texts.turnOn()
+        for (id in 1L..3L) source.put(row(id, id * 1_000))
+        clock.set(base + 5_000)
+        val queriesBefore = source.queries.get()
+        var queriesAtTurnOff = -1
+        source.onQuery = { n ->
+            // The first query of the run (late rows) is answered, but capture is off by then.
+            if (queriesAtTurnOff < 0 && n == queriesBefore + 1) {
+                texts.turnOff()
+                queriesAtTurnOff = n
+            }
+        }
+        val after = texts.sync()
+        source.onQuery = null
+        assertTrue(install.textBodies.isEmpty())
+        assertEquals("nothing is read after the query under way", queriesAtTurnOff, source.queries.get())
+        assertEquals(TextRunState.CONSENT_OFF, after.lastRun)
+    }
+
+    @Test
+    fun aShutoffNotedDuringABoundaryQueryEndsTheRunThere() = runBlocking {
+        val texts = engine(batchSize = 2)
+        texts.turnOn()
+        for (id in 1L..4L) source.put(row(id, id * 1_000))
+        clock.set(base + 5_000)
+        install.textsDoor = false
+        var sentBefore = -1
+        var queriesAtShutoff = -1
+        source.onQuery = { n ->
+            // After the first batch is sent, the next query is the boundary's lowest-new-ID query.
+            if (queriesAtShutoff < 0 && install.textBodies.size == 2) {
+                sentBefore = install.textBodies.size
+                runBlocking { coordinator().checkIn(CheckInTrigger.SCHEDULED) }
+                queriesAtShutoff = n
+            }
+        }
+        val stopped = texts.sync()
+        source.onQuery = null
+        assertEquals(2, sentBefore)
+        assertEquals(listOf(1L, 2L), sentIds())
+        assertEquals(queriesAtShutoff, source.queries.get())
+        assertEquals("door_off", stopped.lastRunResult)
+
+        install.textsDoor = true
+        coordinator().checkIn(CheckInTrigger.SCHEDULED)
+        texts.sync()
+        assertEquals(listOf(1L, 2L, 3L, 4L), heldIds())
+        assertEquals(4, install.textBodies.size)
     }
 }
