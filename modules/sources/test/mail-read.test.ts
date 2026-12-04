@@ -296,6 +296,49 @@ test('a name to save a file under keeps what it can of the name the message give
   assert.equal([...safeFileName('é'.repeat(300))].length, 200);
 });
 
+test('a file whose name hides its extension is shown and saved under one name, ending in the extension it is saved with, and its bytes and part are unchanged', async () => {
+  // Gmail is made to name pa2's file `invoice` + RIGHT-TO-LEFT OVERRIDE +
+  // `fdp.exe`, which shows as `invoiceexe.pdf`. Only the name changes.
+  const given = `quote-${WORDS.attachment}.pdf`;
+  const spoof = `invoice${String.fromCharCode(0x202e)}fdp.exe`;
+  let inner = false;
+  it.gmailBehaves(async (one, url) => {
+    if (inner || one.method !== 'GET' || !url.pathname.endsWith('/messages/pa2')) return 'answer';
+    inner = true;
+    try {
+      const real = await it.gmail.send(new Request(one.url, { headers: one.authorization === null ? {} : { authorization: one.authorization } }));
+      const text = await real.text();
+      return { status: real.status, body: JSON.parse(text.replaceAll(given, JSON.stringify(spoof).slice(1, -1))) };
+    } finally {
+      inner = false;
+    }
+  });
+  try {
+    const thread = await read(you, 'thread_get', { thread: 'tPrimary', open: 'pa2' });
+    const message = (thread.messages as { id: string; attachments?: { name: string; part: string | null; size: number | null; type: string }[] }[]).find((one) => one.id === 'pa2')!;
+    assert.equal(message.attachments!.length, 1);
+    const shown = message.attachments![0]!;
+    assert.equal(shown.name, 'invoicefdp.exe');
+    assert.ok(shown.name.endsWith('.exe'));
+    assert.equal(shown.part, '1');
+    assert.equal(shown.type, 'application/pdf');
+    const file = await read(you, 'attachment_get', { message: 'pa2', part: shown.part! });
+    assert.equal(file.result, 'file');
+    assert.equal(file.name, spoof);
+    assert.equal(file.save_as, shown.name);
+    const letters = fileOf(file)!;
+    assert.deepEqual(bytesOfLetters(new TextDecoder().decode(await new Response(letters.letters).arrayBuffer())), pretendFileBytes('pa2'));
+    // An agent is shown the same name.
+    const agents = await read(sorter, 'thread_get', { thread: 'tPrimary', open: 'pa2' });
+    assert.equal((agents.messages as { id: string; attachments?: { name: string }[] }[]).find((one) => one.id === 'pa2')!.attachments![0]!.name, 'invoicefdp.exe');
+  } finally {
+    it.gmailBehaves(() => 'answer');
+  }
+  // An ordinary name is shown as the message gives it.
+  const plain = await read(you, 'thread_get', { thread: 'tPrimary', open: 'pa2' });
+  assert.equal((plain.messages as { id: string; attachments?: { name: string }[] }[]).find((one) => one.id === 'pa2')!.attachments![0]!.name, given);
+});
+
 test('a name to save a file under drops every hidden mark, so the name a person sees ends in the extension it is saved with', () => {
   // `invoice` + RIGHT-TO-LEFT OVERRIDE + `fdp.exe` shows as `invoiceexe.pdf`.
   const spoof = 'invoice\u202efdp.exe';

@@ -617,7 +617,11 @@ export function mailReadWork(store: Store, connections: Connections): Readonly<R
             const state = answer.kind === 'too_large' ? 'too_large' : answer.kind === 'gone' ? 'gone' : 'not_read';
             return { ...seen, read: state };
           }
-          const attachments: AttachmentShown[] = answer.reading.attachments;
+          // Each file is named by the name it will be saved under, the one
+          // attachment_get gives as save_as, so no hidden mark can make the
+          // name shown end in another extension than the file saved. The
+          // part, the file's only reference, is as the walk found it.
+          const attachments: AttachmentShown[] = answer.reading.attachments.map((one) => ({ ...one, name: safeFileName(one.name) }));
           return { ...seen, read: 'read', text: answer.reading.text, text_cut: answer.reading.text_cut, ...(html ? { html: answer.reading.html } : {}), attachments };
         }),
       });
