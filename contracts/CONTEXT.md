@@ -170,7 +170,7 @@ The source of a text or a call is the install's own [kept words](#kept-words). S
 `kept-words.ts`. The words of one text, or of one call's transcript, as Diligent keeps them.
 
 - `message`: the ID of the [source message](#source-message) they belong to.
-- `with`, who the text or call was with, and `sender`, who sent it: each one line, as reported at intake, or empty. `direction`: `in` or `out`.
+- `with`, who the text or call was with, and `sender`, who sent a text or the reported number of a call. Each is one line, as reported at intake, or empty. `direction` is `in` or `out` for texts. A call without a reported direction keeps `unknown`.
 - `words`: the text of a text, or the transcript of a call, which is empty for a call that has none. `attachments`: how many pictures or files came with it, as a count. `words_by`: what made a transcript, one line, empty for a text.
 - `by`: who brought the text or transcript in, `you` or `device:<id>`, as the activity record writes a caller. It does not change.
 - `remove_after`: the UTC time at and after which none of it may be returned.

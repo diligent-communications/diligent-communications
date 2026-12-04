@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../store/CONTEXT.md", "../connections/CONTEXT.md", "../access/CONTEXT.md", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#line", "../../contracts/CONTEXT.md#kept-words", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "`attachment_get`", "The mail of one account in a list of conversations", "`mail_change`", "Capture lines, `line_list` and `line_set`", "Kept text words and per-device daily text counts", "`text_add` and guarded text hand-overs", "`capture_report`, `capture_status` and line freshness", "`text_threads` and `text_thread`", "`call_add`, `call_words_add` and guarded call hand-overs"]
+produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "`attachment_get`", "The mail of one account in a list of conversations", "`mail_change`", "Capture lines, `line_list` and `line_set`", "Kept text words and per-device daily text counts", "`text_add` and guarded text hand-overs", "`capture_report`, `capture_status` and line freshness", "`text_threads` and `text_thread`", "`call_add`, `call_words_add` and guarded call hand-overs", "`call_list` and `call_get`"]
 ---
 # sources — What exists at each source
 
@@ -83,6 +83,27 @@ This is V1 in [the approved slices](https://github.com/diligent-communications/d
 ### Check
 
 [Running-install Calls tests](../sorting/test/calls.test.ts) exercise the Calls door, sequential parts, retries, expiry, the sorting agent's hand-over and its linked matter.
+
+## Calls slice V2: read the original
+
+### Inputs
+
+- Working: `src/call-add.ts`, `src/call-read.ts`, `src/operations.ts`
+- Reference: [Kept words](../../contracts/CONTEXT.md#kept-words)
+
+### Process
+
+1. A call keeps its reported direction when it has one. `call_add` uses `unknown` when direction is absent. The optional reported number and length are kept for the call view. An owner importing a transcript may omit both line and provider ID. The owner supplies words, an event time and a request ID. The request ID identifies this call on the reserved manual line, and that line has no Capture or Texts entry. The same receipt, expiry, sorting and transcript revision rules apply. A paired device still supplies its own line and a provider ID.
+2. `call_list` (Prepare) returns 30 retained calls at a time in descending event-time and source-ID order, with a preview of at most 200 characters. `call_get` (Prepare) reads the requested call by its exact source ID, with the whole current transcript and what produced it. Both can show an existing linked Brief matter. The retained revision and expiry must still hold at the end of the read.
+3. `source_open` (Read) answers with `/#/calls/<message>` only while the exact call remains available. It gives no words. It returns `gone` if the call's kept data have expired and preserves the existing link and Brief summary or quote. `call_get` independently checks access and expiry when that address opens.
+
+### Outputs
+
+- `call_list` and `call_get`
+
+### Check
+
+[Running-install Calls tests](../sorting/test/calls.test.ts) check direction, retention, the Brief link, access, manual transcripts and upgrades from V1.
 
 ## Capture health (S5)
 
@@ -591,7 +612,7 @@ This slice lets the person organise mail in Gmail ([issue 71](https://github.com
 
 ## Still to come in piece one (draft)
 
-Draft. The Calls tab and opening a call in it are later pieces. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
+The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
 
 ### Open
 

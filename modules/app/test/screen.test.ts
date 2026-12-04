@@ -74,7 +74,8 @@ function formsOf(html: string): Form[] {
   for (const [, attributes, body] of html.matchAll(/<form([^>]*)>([\s\S]*?)<\/form>/g)) {
     const operation = /data-operation="([^"]+)"/.exec(attributes!)?.[1];
     assert.ok(operation, 'every form names its operation');
-    const fields = Array.from(body!.matchAll(/<(?:input|select)\s([^>]*)>/g), ([, field]) => ({
+    const entries = Array.from(body!.matchAll(/<(?:input|select|textarea)\s([^>]*)>/g), ([, field]) => field!);
+    const fields = entries.filter((field) => operation !== 'call_add' || !/\bdata-calls-file\b/.test(field)).map((field) => ({
       name: /name="([^"]+)"/.exec(field!)?.[1] ?? '',
       kind: /data-kind="([^"]+)"/.exec(field!)?.[1] ?? 'text',
       required: /\srequired/.test(` ${field}`),
@@ -109,8 +110,8 @@ test('every operation for the screen has a caller, and each form takes inputs it
   const forms = formsOf(page);
   const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
   const mainCalls = calledByScript(source);
-  const mailScripts = await Promise.all(['mail-write.js', 'mail-send.js'].map((file) => readFile(path.join(publicFolder, file), 'utf8')));
-  const called = new Set([...mainCalls, ...mailScripts.flatMap((file) => [...calledByScript(file)])]);
+  const viewScripts = await Promise.all(['mail-write.js', 'mail-send.js', 'calls.js'].map((file) => readFile(path.join(publicFolder, file), 'utf8')));
+  const called = new Set([...mainCalls, ...viewScripts.flatMap((file) => [...calledByScript(file)])]);
   // Google's return reaches account_connect_finish: the browser is sent back
   // to the return address, which the screen shows the person to give Google.
   assert.equal(script.RETURN_PATH, RETURN_PATH);
@@ -119,7 +120,6 @@ test('every operation for the screen has a caller, and each form takes inputs it
     // An agent proposes a reply. The screen can read and discard it.
     'action_prepare',
     // Capture operations with a server entry only.
-    'call_add',
     'call_words_add',
     'capture_pair_finish',
     'capture_report',
@@ -400,17 +400,27 @@ test("a message's original is accepted exactly when it is an address the install
   assert.ok(built > 20);
 });
 
-test("a message's Source opens only what gmailOriginal or textOriginal accepted, as a link, and never a window", async () => {
+test("a message's Source opens only a validated Gmail, Texts or matching Calls address, in a link", async () => {
   const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
   const messageSource = source.slice(source.indexOf('function messageSource('), source.indexOf('export const SOURCE_WORDS'));
-  // The answer's address is checked through gmailOriginal and textOriginal only, and links are made only from what they gave.
-  assert.deepEqual(Array.from(messageSource.matchAll(/answer\.address/g), ([found]) => found), ['answer.address', 'answer.address']);
+  assert.equal(Array.from(messageSource.matchAll(/answer\.address/g)).length, 3);
   assert.ok(messageSource.includes('const address = gmailOriginal(answer.address);\n      const localText = address === null ? textOriginal(answer.address) : null;'));
+  assert.ok(messageSource.includes('callOriginal(answer.address, message.message)'));
   assert.deepEqual(Array.from(messageSource.matchAll(/kind: 'open'/g)).length, 1, 'an external Gmail address to open is set in one place');
   assert.deepEqual(Array.from(messageSource.matchAll(/kind: 'open-text'/g)).length, 1, 'a local text address to open is set in one place');
-  assert.deepEqual(Array.from(messageSource.matchAll(/href: ([a-z.]+)/g), ([, value]) => value), ['state.address', 'state.address']);
+  assert.deepEqual(Array.from(messageSource.matchAll(/kind: 'open-call'/g)).length, 1);
+  assert.deepEqual(Array.from(messageSource.matchAll(/href: ([a-z.]+)/g), ([, value]) => value), ['state.address', 'state.address', 'state.address']);
   assert.ok(messageSource.includes("target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer'"));
   assert.equal(/window\.open\b|location\.(assign|href|replace)/.test(messageSource), false);
+});
+
+test('a Calls original must be the exact internal address of the current source', async () => {
+  const { callOriginal } = await import(pathToFileURL(path.join(publicFolder, 'calls.js')).href);
+  assert.equal(callOriginal('/#/calls/currentcall', 'currentcall'), '#/calls/currentcall');
+  for (const address of ['/#/calls/othercall', '/#/calls/currentcall?x=1', 'https://example.test/#/calls/currentcall',
+    '/#/calls/currentcall/extra', '/#/texts/line/currentcall', '/#/calls/%63urrentcall', undefined]) {
+    assert.equal(callOriginal(address, 'currentcall'), null);
+  }
 });
 
 test('only Google\'s own permission page, or a page of this install, is opened', () => {
@@ -1072,7 +1082,7 @@ test("every entry of the navigation has a name a screen reader says, on a phone 
   // On a phone the Brief's long name is not shown, and its short one is.
   assert.ok(css.includes('.nav-link:has(.nav-short) .nav-name {\n    display: none;\n  }') || css.includes('.nav-link:has(.nav-short) .nav-name {\r\n    display: none;\r\n  }'));
   const links = Array.from(page.matchAll(/<a class="nav-link[^"]*"[^>]*>([\s\S]*?)<\/a>/g), ([, inner]) => inner!);
-  assert.equal(links.length, 9);
+  assert.equal(links.length, 10);
   for (const inner of links) {
     // Each has a name as words, and no name is hidden from a screen reader.
     assert.match(inner, /<span class="nav-name">[^<]+<\/span>/);
