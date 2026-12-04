@@ -10,6 +10,7 @@
     <link rel="stylesheet" href="/grid/tabulator.min.css">
     <link rel="stylesheet" href="/grid/dilli-grid.css">
     <link rel="stylesheet" href="/app.css">
+    <link rel="stylesheet" href="/calls.css">
     <link rel="stylesheet" href="/projects.css">
     <!-- The grid component, a pinned copy, then the screen's script. They run in this order, after the page is read. -->
     <script defer src="/grid/tabulator.min.js"></script>
@@ -25,6 +26,7 @@
         <a class="nav-link" href="#/?show=waiting" data-nav="waiting"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.75V8l2.25 1.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="nav-name">Waiting</span> <span class="count" data-nav-count="waiting"></span></a>
         <a class="nav-link" href="#/mail" data-nav="mail"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 9.5h3l1 1.5h3l1-1.5h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.5 9.5 4 3.5h8l1.5 6v3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="nav-name">Mail</span></a>
         <a class="nav-link" href="#/texts" data-nav="texts"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.25a1 1 0 0 1-1 1H6.25L3 14v-2.25h-.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="nav-name">Texts</span></a>
+        <a class="nav-link" href="#/calls" data-nav="calls"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.1 2.5H2.8c-.5 0-.8.4-.8.8 0 5.9 4.8 10.7 10.7 10.7.5 0 .8-.4.8-.8v-1.5l-3.4-1.5-1.2 1.2a9.7 9.7 0 0 1-4.2-4.2L6 5.9 4.7 2.8a.6.6 0 0 0-.6-.3Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg><span class="nav-name">Calls</span></a>
         <a class="nav-link nav-wide" href="#/projects" data-nav="projects"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h7.5M2.5 12h4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="m10.5 11.75 1.25 1.25 2.25-2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="nav-name">Projects &amp; Goals</span></a>
         <a class="nav-link" href="#/search" data-nav="search"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.25 10.25 3.25 3.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span class="nav-name">Search</span></a>
         <a class="nav-link nav-wide" href="#/held" data-nav="held"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="3.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 6.5v5.5a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V6.5M6.5 9h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="nav-name">Held</span></a>
@@ -204,6 +206,44 @@
             <div class="texts-messages" data-texts-messages></div>
             <p class="texts-foot muted" data-texts-reading-foot></p>
           </article>
+        </div>
+      </section>
+
+      <section data-view="calls" class="calls" aria-labelledby="calls-title" hidden>
+        <header class="view-head">
+          <h1 id="calls-title">Calls</h1>
+          <button type="button" class="button head-link" data-calls-import>Bring in a transcript</button>
+        </header>
+        <div class="view-body" data-scroll="page" tabindex="-1">
+          <p class="state-line" data-calls-state role="status" hidden></p>
+          <button type="button" class="button" data-calls-retry hidden>Try again</button>
+          <form class="calls-form" data-calls-form data-operation="call_add" data-request-id aria-labelledby="calls-import-title" hidden>
+            <h2 id="calls-import-title">Bring in a transcript</h2>
+            <fieldset>
+              <div class="calls-intake-fields">
+                <label>Who <input name="with" type="text" maxlength="500" autocomplete="off"></label>
+                <label>When <input name="happened_at" type="datetime-local" required></label>
+                <label>Direction <select name="direction"><option value="unknown">Unknown</option><option value="in">In</option><option value="out">Out</option></select></label>
+              </div>
+              <label>Paste transcript<textarea name="words" rows="6" maxlength="20000"></textarea></label>
+              <label>Or choose a text file <input type="file" data-calls-file accept=".txt,text/plain"></label>
+              <div class="calls-form-actions">
+                <button type="submit" class="button button-main">Add transcript</button>
+                <button type="button" class="button" data-calls-cancel>Cancel</button>
+              </div>
+            </fieldset>
+            <p data-calls-save-state role="status" class="state-line"></p>
+          </form>
+          <div data-calls-list>
+            <p class="muted calls-freshness" data-calls-freshness hidden></p>
+            <div class="calls-grid" data-calls-grid hidden>
+              <div data-grid-toolbar></div>
+              <div data-grid-host="calls"></div>
+            </div>
+            <ul class="calls-rows" data-calls-rows aria-label="Calls" hidden></ul>
+            <button type="button" class="button button-quiet" data-calls-more hidden>Show more</button>
+          </div>
+          <article class="calls-detail" data-calls-detail aria-label="Call transcript" hidden></article>
         </div>
       </section>
 

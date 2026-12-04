@@ -253,6 +253,20 @@ async function briefLines(store: Store, shown: readonly { id: string; since: str
   return lines;
 }
 
+export async function callMatters(store: Store, messages: readonly string[]): Promise<Map<string, { id: string; title: string }>> {
+  const links = await mattersOfMessages(store, messages);
+  if (links.length === 0) return new Map();
+  const ids = [...new Set(links.map(({ matter }) => matter))];
+  const matters = await store.rows<{ id: string; title: string }>(
+    'SELECT id, title FROM brief_matters WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(ids),
+  );
+  const byId = new Map(matters.map((matter) => [matter.id, matter]));
+  return new Map(links.flatMap(({ message, matter }) => {
+    const found = byId.get(matter);
+    return found === undefined ? [] : [[message, found]];
+  }));
+}
+
 // What the program may hand Brief to read for a matter's history beyond its
 // own rows and its message and person links: the dated lines of the matter's
 // project links. Without it a matter's history has none.

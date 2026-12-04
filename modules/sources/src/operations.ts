@@ -5,7 +5,8 @@ import type { Store } from '../../store/src/store.ts';
 import { callAddOperation, callWordsOperation } from './call-add.ts';
 import { captureHealthOperations } from './capture-health.ts';
 import { checkMail } from './mail-check.ts';
-import { goneMarkWrite, linkedSources, messageById, stillReturnableTexts } from './sources.ts';
+import { goneMarkWrite, linkedSources, messageById, stillAvailableCall, stillReturnableTexts } from './sources.ts';
+import { callReadOperations } from './call-read.ts';
 import type { Entry, EntryResult } from './mail-check.ts';
 import { mailChangeOperations, mailChangeWork } from './mail-change.ts';
 import { mailReadOperations, mailReadWork } from './mail-read.ts';
@@ -17,6 +18,7 @@ import { textReadOperations, textReadWork } from './text-read.ts';
 export const sourcesOperations: readonly Operation[] = [
   callAddOperation,
   callWordsOperation,
+  ...callReadOperations,
   {
     name: 'mail_check',
     part: 'sources',
@@ -134,10 +136,16 @@ export function sourcesWork(store: Store, connections: Connections): Readonly<Re
           finalCheck: stillReturnableTexts([message.id]),
         };
       }
-      const notReachable = { answer: { result: 'not_reachable', description: `The source of the message ${message.id} could not be asked about it now.` } };
-      if (message.kind !== 'mail') {
-        return notReachable;
+      if (message.kind === 'call') {
+        if ((await linkedSources(store, [message.id])).get(message.id)?.reachable !== 'yes') {
+          return { ...gone, writes: [goneMarkWrite(message.id)] };
+        }
+        return {
+          answer: { result: 'open_this', description: 'The call is available in Calls.', address: `/#/calls/${message.id}` },
+          finalCheck: stillAvailableCall(message.id),
+        };
       }
+      const notReachable = { answer: { result: 'not_reachable', description: `The source of the message ${message.id} could not be asked about it now.` } };
       const refused = await referenceRefusal(store, caller, message.account);
       if (refused) return refused;
       const opened = await connections.openMailbox(message.account);

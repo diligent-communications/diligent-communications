@@ -1591,6 +1591,8 @@ const PROBES: readonly Probe[] = [
     changes: false,
   },
   { operation: 'call_add', own: true, input: callOnFixtureLine, result: 'added', changes: false },
+  { operation: 'call_list', caller: sorter, result: 'listed', changes: false },
+  { operation: 'call_get', caller: sorter, input: () => ({ message: 'unknown' }), result: 'unknown_call', changes: false },
   {
     operation: 'call_words_add',
     why: 'the first transcript arrives after no action',

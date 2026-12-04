@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
+import { rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { Answer } from '../../../contracts/operation.ts';
 import { signedInScreen } from '../../connections/test/helpers/connect.ts';
-import { startInstall } from '../../host/test/helpers/local-install.ts';
-import { agentConnection, post } from '../../host/test/helpers/ways.ts';
+import { PART_TABLES } from '../../host/src/parts.ts';
+import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
+import { agentConnection, commandLine, post, screen } from '../../host/test/helpers/ways.ts';
+import { callV2Steps } from '../../sources/src/call-add.ts';
+import { sourcesTables } from '../../sources/src/sources.ts';
+import { openStore } from '../../store/src/store.ts';
 
 const id = () => crypto.randomUUID();
 const talk = 'Fixture transcript QCALLWORDS';
@@ -219,4 +225,106 @@ test('expiry hides words before scheduled cleanup and discards stale parts witho
   assert.deepEqual((await f.query('SELECT words FROM sources_words WHERE message = ?', added.message).all()).results, []);
   assert.deepEqual((await f.query('SELECT parts FROM sources_call_parts WHERE message = ?', staged.message).all()).results, []);
   assert.deepEqual((await f.query('SELECT id FROM sources_messages WHERE id = ?', added.message).all()).results, [{ id: added.message }]);
+});
+
+test('Calls reads and Brief Source use the same retained call and current words', async (t) => {
+  const f = await fixture(t);
+  const original = await f.send('call_add', f.input({ direction: undefined, via: undefined, number: '+12025550105',
+    duration_seconds: 93, words: talk, words_by: producer }));
+  const voicemail = await f.send('call_add', f.input());
+  assert.equal(original.result, 'added');
+  assert.equal(voicemail.result, 'added');
+  const message = String(original.message);
+  const run = runOf(await f.sorter.call('sort_start'));
+  assert.deepEqual(offered(await f.sorter.call('sort_next', { run })).find((row) => row.id === message)?.hints, ['unknown']);
+  const linked = await f.sorter.call('sort_record', { run, message, call_revision: 1, outcome: 'linked',
+    title: 'Synthetic survey follow-up', kind: 'do', lane: 'work', quote: 'Fixture quote', sender: 'Fixture caller' });
+  assert.equal(linked.result, 'recorded');
+  const matter = (linked.matter as { id: string }).id;
+  const linkedMatter = { id: matter, title: 'Synthetic survey follow-up' };
+  const list = await f.sorter.call('call_list');
+  assert.equal(list.result, 'listed');
+  const calls = list.calls as { message: string; direction: string; via: string | null; preview: string; matter: unknown }[];
+  const ordinary = calls.find((row) => row.message === message);
+  assert.deepEqual([ordinary?.direction, ordinary?.via, ordinary?.preview, ordinary?.matter], ['unknown', null, talk, linkedMatter]);
+  assert.equal(Object.hasOwn(ordinary!, 'words'), false);
+  const inbound = calls.find((row) => row.message === voicemail.message);
+  assert.deepEqual([inbound?.direction, inbound?.via, inbound?.preview], ['in', 'voicemail', '']);
+  const read = await f.sorter.call('call_get', { message });
+  const detail = read.call as Record<string, unknown>;
+  assert.deepEqual([read.result, detail.words, detail.words_by, detail.number, detail.duration_seconds, detail.matter],
+    ['call', talk, producer, '+12025550105', 93, linkedMatter]);
+  assert.equal((offered(await f.person.call('matter_get', { matter }))[0]?.call as unknown as { direction: string }).direction, 'unknown');
+  const open = await f.person.call('source_open', { message });
+  assert.deepEqual([open.result, open.address], ['open_this', '/#/calls/' + message]);
+  assert.equal(JSON.stringify(open).includes(talk), false);
+
+  const readAgent = await f.person.call('agent_create', { name: 'Fixture reader', level: 'read' });
+  const reader = await agentConnection(f.install, String(readAgent.token));
+  t.after(() => reader.close());
+  assert.equal((await reader.call('call_list')).result, 'not_allowed');
+  assert.equal((await reader.call('call_get', { message })).result, 'not_allowed');
+  assert.equal((await reader.call('source_open', { message })).address, open.address);
+  assert.equal((await f.send('call_get', { message })).result, 'not_allowed');
+  assert.equal((await f.person.call('call_get', { message: 'absentcall' })).result, 'unknown_call');
+  await f.query("UPDATE sources_words SET remove_after = '2000-01-01T00:00:00.000Z' WHERE message = ?", message).run();
+  assert.equal((await f.person.call('call_get', { message })).result, 'gone');
+  assert.equal((await f.person.call('source_open', { message })).result, 'gone');
+  assert.equal(JSON.stringify(await f.person.call('call_list')).includes(message), false);
+});
+
+test('manual paste and CLI UTF-8 file use one call receipt per request without a capture line', async (t) => {
+  const install = await startInstall();
+  t.after(() => install.close());
+  const owner = screen(install);
+  const password = madeUp('password');
+  assert.equal((await owner.call('password_set', { code: install.setupCode, password })).result, 'set');
+  const cli = commandLine(install);
+  t.after(() => rm(cli.home, { recursive: true, force: true }));
+  assert.equal((await cli.call('sign_in', { password })).result, 'signed_in');
+  const filename = join(cli.home, 'synthetic transcript.txt');
+  await writeFile(filename, 'Caller: Fixture file words\r\nOther: Fixture answer');
+  const input = { request_id: id(), happened_at: new Date().toISOString(), 'words-file': filename };
+  const receipt = await cli.call('call_add', input);
+  assert.equal(receipt.result, 'added');
+  assert.deepEqual(await cli.call('call_add', input), receipt);
+  const read = await cli.call('call_get', { message: receipt.message });
+  const call = read.call as Record<string, unknown>;
+  assert.deepEqual([read.result, call.direction, call.words, call.words_by],
+    ['call', 'unknown', 'Caller: Fixture file words\nOther: Fixture answer', 'Manual transcript']);
+  assert.equal(JSON.stringify(read).includes(filename), false);
+  assert.equal((await cli.call('call_words_add', { line: call.line, provider_id: call.provider_id, request_id: id(),
+    revision: 2, part: 1, last: true, words: 'An updated fixture file', words_by: 'Fixture author' })).result, 'words_replaced');
+
+  const pasted = await owner.call('call_add', { request_id: id(), happened_at: input.happened_at,
+    with: 'Fixture paste caller', direction: 'out', words: 'Spoken fixture words' });
+  assert.equal(pasted.result, 'added');
+  const listed = await cli.call('call_list');
+  assert.equal((listed.calls as unknown[]).length, 2);
+  assert.equal((await owner.call('line_list')).lines instanceof Array, true);
+  assert.deepEqual((await owner.call('line_list')).lines, []);
+});
+
+test('upgrading the V1 words table preserves existing calls and texts', async (t) => {
+  const install = await startInstall();
+  t.after(() => install.close());
+  const database = (await install.database()) as unknown as D1Database;
+  const beforeV2 = PART_TABLES.map((tables) => tables === sourcesTables
+    ? { ...tables, steps: tables.steps.slice(0, -callV2Steps.length) } : tables);
+  const old = await openStore(database, beforeV2);
+  const at = new Date().toISOString();
+  const ends = new Date(Date.now() + 86_400_000).toISOString();
+  for (const [kind, direction] of [['text', 'out'], ['call', 'in']]) {
+    assert.equal(await old.land([
+      { sql: "INSERT INTO sources_messages (id, kind, account, provider_id, happened_at, noticed_at, hints, reachable) VALUES (?, ?, 'fixtureline', ?, ?, ?, '[]', 'yes')",
+        values: [kind, kind, kind, at, at] },
+      { sql: 'INSERT INTO sources_words VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)',
+        values: [kind, party, 'Fixture sender', direction, talk, producer, 'you', ends] },
+    ]), 'landed');
+  }
+  assert.equal(await old.land([{ sql: "INSERT INTO sources_calls VALUES ('call', 1, ?)", values: [ends] }]), 'landed');
+  const before = await old.rows('SELECT * FROM sources_words ORDER BY message');
+  const upgraded = await openStore(database, PART_TABLES);
+  assert.deepEqual(await upgraded.rows('SELECT * FROM sources_words ORDER BY message'), before);
+  assert.deepEqual(await upgraded.rows('SELECT * FROM sources_calls'), [{ message: 'call', revision: 1, remove_after: ends, duration_seconds: null }]);
 });
