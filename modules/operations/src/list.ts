@@ -1,6 +1,7 @@
 import { accessOperations } from '../../access/src/operations.ts';
 import { briefOperations } from '../../brief/src/operations.ts';
 import { connectionsOperations } from '../../connections/src/operations.ts';
+import { calendarOperations } from '../../effects/src/calendar.ts';
 import { draftOperations } from '../../effects/src/drafts.ts';
 import { preparedOperations } from '../../effects/src/prepared.ts';
 import { sendOperations } from '../../effects/src/send.ts';
@@ -30,6 +31,7 @@ export const operationList: readonly Operation[] = [
   ...draftOperations,
   ...sendOperations,
   ...preparedOperations,
+  ...calendarOperations,
 ];
 
 export function findOperation(name: string): Operation | undefined {

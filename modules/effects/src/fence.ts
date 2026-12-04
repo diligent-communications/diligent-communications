@@ -16,6 +16,7 @@ import { stillTrue } from '../../store/src/store.ts';
 import type { Write } from '../../../contracts/operation.ts';
 import { GMAIL_MESSAGE_ID_LOCAL, GMAIL_MESSAGE_ID_MAX, GMAIL_MESSAGE_ID_SUFFIX } from '../../connections/src/google.ts';
 import { preparedStep } from './prepared.ts';
+import { calendarStep } from './calendar.ts';
 
 export const HOLD_LAPSE_MS = 60_000;
 
@@ -108,6 +109,8 @@ export const effectsTables: Tables = {
     // The copy, swap and upgrade record share the existing transaction.
     [rebuildWithCancel(claimColumns(`(${LEGACY_MESSAGE_ID_CHECK}) OR (${GMAIL_MESSAGE_ID_CHECK})`)), ...SWAP_CLAIM_TABLE],
     preparedStep,
+    // Calendar proposals and their claims: two new tables, no row of another changes.
+    calendarStep,
   ],
 };
 

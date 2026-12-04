@@ -31,7 +31,7 @@ import type { Operation, Outcome, Work, Write } from '../../../contracts/operati
 import { isRecord } from '../../../contracts/record-fields.ts';
 import { isId, whoOf } from '../../../contracts/who.ts';
 import { stillTrue } from '../../store/src/store.ts';
-import type { Store, Tables } from '../../store/src/store.ts';
+import type { Store } from '../../store/src/store.ts';
 import { DRAFT_LIMITS, draftAddresses } from './message.ts';
 
 // The one calendar the approved write reaches: the account's primary one.
@@ -81,10 +81,6 @@ export const calendarStep = [
   ) STRICT`,
 ] as const;
 
-// The isolated part this slice is tested under. Wiring folds `calendarStep`
-// into `effectsTables` as its next step instead.
-export const calendarTables: Tables = { part: 'effects_calendar', steps: [calendarStep] };
-
 // What the calendar is asked to write, as Google's Events resource takes it.
 export type EventTime = { dateTime: string; timeZone: string };
 export type EventPayload = { id: string; summary: string; location?: string; start: EventTime; end: EventTime; attendees: [] };
@@ -105,13 +101,28 @@ export interface CalendarProvider {
   read(target: CalendarTarget): Promise<ReadAnswer>;
 }
 
-export type CalendarSeams = {
+// The calendar side, as an entry hands it in through connections: the one
+// provider and the accounts whose calendar it may write, with a guard that
+// an account is still so when a landing lands.
+export type CalendarConnection = {
   provider: CalendarProvider;
-  // The accounts whose calendar may be written, and a guard that the
-  // account is still so when a landing lands.
   accounts(): Promise<{ ids: readonly string[]; check(account: string): Write }>;
-  // Whether the Brief has a matter by that ID.
-  matterKnown(matter: string): Promise<boolean>;
+};
+
+// What a program with no calendar has: no account, so no proposal can be
+// made and no add can reach a provider. A normal install has this until
+// connections holds a calendar authorization of its own.
+export const noCalendarYet: CalendarConnection = {
+  provider: {
+    insert: async () => ({ kind: 'unknown' }),
+    read: async () => ({ kind: 'unknown' }),
+  },
+  accounts: async () => ({ ids: [], check: () => stillTrue('SELECT 1 WHERE 0', []) }),
+};
+
+export type CalendarSeams = CalendarConnection & {
+  // The Brief's matters: one by ID, and a guard that it is still there.
+  matters: { matter(id: string): Promise<{ id: string } | undefined>; stillMatter(id: string): Write };
 };
 
 const results = {
@@ -421,7 +432,7 @@ export function calendarWork(store: Store, seams: CalendarSeams): Readonly<Recor
       };
       const checked = checkFields(fields);
       if (typeof checked === 'string') return invalid(checked);
-      if (!(await seams.matterKnown(matter))) return says('unknown_matter');
+      if ((await seams.matters.matter(matter)) === undefined) return says('unknown_matter');
       const eligible = await seams.accounts();
       if (!eligible.ids.includes(account)) return says('calendar_unavailable');
       const waiting = "FROM effects_calendar_proposals WHERE matter = ? AND state IN ('pending', 'claimed')";
@@ -432,6 +443,7 @@ export function calendarWork(store: Store, seams: CalendarSeams): Readonly<Recor
       // index; the door reads again and this answers `already_proposed`.
       return says('proposed', { proposal: id, version: 1 }, [
         eligible.check(account),
+        seams.matters.stillMatter(matter),
         { sql: `INSERT INTO effects_calendar_proposals (id, matter, account, calendar, title, starts, ends, time_zone, place, guests, state, version, who, made_at, changed_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1, ?, ?, ?)`,
           values: [id, matter, account, calendar, fields.title, fields.starts, fields.ends, fields.time_zone, fields.place, guestsOf(fields.guests), whoOf(caller), at, at] },

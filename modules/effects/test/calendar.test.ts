@@ -9,7 +9,8 @@ import type { Door } from '../../operations/src/door.ts';
 import { storeTables } from '../../store/src/activity.ts';
 import { openStore, stillTrue } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
-import { calendarOperations, calendarTables, calendarWork, eventIdOf, resolveLocal } from '../src/calendar.ts';
+import { calendarOperations, calendarWork, eventIdOf, resolveLocal } from '../src/calendar.ts';
+import { effectsTables } from '../src/fence.ts';
 import type { CalendarProvider, CalendarTarget, EventPayload, InsertAnswer, ReadAnswer } from '../src/calendar.ts';
 
 // Every test here writes only to a pretend calendar held in this process.
@@ -79,7 +80,7 @@ const matters = new Set<string>();
 before(async () => {
   install = await startInstall();
   database = (await install.database()) as unknown as D1Database;
-  store = await openStore(database, [storeTables, operationsTables, calendarTables]);
+  store = await openStore(database, [storeTables, operationsTables, effectsTables]);
 });
 
 after(async () => {
@@ -93,7 +94,10 @@ beforeEach(() => {
     work: calendarWork(store, {
       provider: calendar,
       accounts: async () => ({ ids: [ACCOUNT], check: () => stillTrue('SELECT 1', []) }),
-      matterKnown: async (matter) => matters.has(matter),
+      matters: {
+        matter: async (id: string) => (matters.has(id) ? { id } : undefined),
+        stillMatter: () => stillTrue('SELECT 1', []),
+      },
     }),
   });
 });

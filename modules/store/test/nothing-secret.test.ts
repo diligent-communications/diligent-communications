@@ -191,6 +191,8 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'brief_views',
     'connections_accounts',
     'connections_pending',
+    'effects_calendar_claims',
+    'effects_calendar_proposals',
     'effects_prepared_replies',
     'effects_send_claims',
     'links',

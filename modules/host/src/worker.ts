@@ -20,7 +20,8 @@ import type { Answer, FileLetters } from '../../../contracts/operation.ts';
 import type { Reader } from '../../../contracts/source-message.ts';
 import { OPERATION_PATH, RETURN_PATH, SESSION_COOKIE, THIS_PC } from './addresses.ts';
 import { BODY_LIMIT, readBody } from './body.ts';
-import { PART_TABLES, partsKeptChecks, partsWork } from './parts.ts';
+import { PART_TABLES, noCalendarFor, partsKeptChecks, partsWork } from './parts.ts';
+import type { CalendarFor } from './parts.ts';
 import { trialTallies } from './trial-tallies.ts';
 
 // The session cookie outlives the session's own idle limit, which access
@@ -119,7 +120,7 @@ function returned(result: string): Response {
   });
 }
 
-async function answer(request: Request, env: Env, ctx: ExecutionContext, readerFor: ReaderFor, google: Google, seeOperation: (name: string) => void, seeSentMessageId?: (agrees: boolean) => void): Promise<Response> {
+async function answer(request: Request, env: Env, ctx: ExecutionContext, readerFor: ReaderFor, google: Google, calendarFor: CalendarFor, seeOperation: (name: string) => void, seeSentMessageId?: (agrees: boolean) => void): Promise<Response> {
   const url = new URL(request.url);
   const isAgentConnection = url.pathname === AGENT_CONNECTION_PATH;
   // Google's return is a page Google's own site sends the browser to, so it
@@ -144,7 +145,7 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, readerF
   const store = await openStore(env.DB, PART_TABLES);
   const access = openAccess({ store, setupCode: env.SETUP_CODE });
   const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google, returnTo: `${url.origin}${RETURN_PATH}` });
-  const door = openDoor({ store, work: partsWork(store, access, readerFor(connections), connections, seeSentMessageId), keptChecks: partsKeptChecks(store) });
+  const door = openDoor({ store, work: partsWork(store, access, readerFor(connections), connections, seeSentMessageId, calendarFor(connections)), keptChecks: partsKeptChecks(store) });
 
   if (isReturn) {
     // The return carries no session: the session cookie is never sent with a
@@ -264,8 +265,9 @@ export type ReaderFor = (connections: Connections) => Reader | CallReader;
 // mail. Which reader and which Google a running install has is decided here in
 // code, by the entry file its settings name, and by nothing an install can be
 // given: no setting, variable or header chooses them. An entry that names no
-// Google has none.
-export function program(readerFor: ReaderFor, google: Google = noGoogleYet): ExportedHandler<Env> {
+// Google has none, and one that names no calendar has none: no account, so no
+// calendar write.
+export function program(readerFor: ReaderFor, google: Google = noGoogleYet, calendarFor: CalendarFor = noCalendarFor): ExportedHandler<Env> {
   return {
     async fetch(request, env, ctx): Promise<Response> {
       // Cloudflare attaches the full request address to custom log rows.
@@ -276,7 +278,7 @@ export function program(readerFor: ReaderFor, google: Google = noGoogleYet): Exp
       };
       let streaming = false;
       try {
-        const response = await answer(request, env, ctx, readerFor, google.observe?.(tally.google) ?? google, tally.operation, log ? tally.sentMessageId : undefined);
+        const response = await answer(request, env, ctx, readerFor, google.observe?.(tally.google) ?? google, calendarFor, tally.operation, log ? tally.sentMessageId : undefined);
         // The agent connection can send its headers before its tool finishes.
         if (log && response.body !== null && response.headers.get('content-type')?.includes('text/event-stream')) {
           const { writable, readable } = new TransformStream<Uint8Array, Uint8Array>();
