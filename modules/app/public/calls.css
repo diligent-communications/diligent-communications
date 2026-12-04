@@ -116,6 +116,10 @@ main > section.calls[data-view="calls"] {
 .calls-form-actions { display: flex; gap: var(--base-size-8); }
 .message-call-direction { margin: 0 0 var(--base-size-4); font-size: var(--base-text-size-xs); }
 
+@media (min-width: 1024px) {
+  .calls [data-scroll="page"] { padding-right: var(--base-size-16); }
+}
+
 @media (max-width: 600px) {
   .calls-intake-fields { grid-template-columns: minmax(0, 1fr); }
   .calls-row-matter { max-width: 28%; }
