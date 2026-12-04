@@ -20,6 +20,33 @@ The trial is kept apart from your own Diligent. Use the commands it prints, not 
 
 Skip the Google console in step 3. When the trial stops, its folders go with it. Stop it with Ctrl+C.
 
+### Try Texts in the trial
+
+Texts come in on a line. A paired capture device can add texts to its own line, and the signed-in person can add a text to any line. The capture app is a separate part of the project, and installing it on a real phone is a later step, so in the trial you make a line and add a made-up text to it yourself. First set the password, connect the pretend mailbox, make the agent and pick lanes, as the steps below say. Use only the trial's address and its command-line folder.
+
+1. On the screen, open Settings, Capture, and choose **Pair a device**. Give it a name such as `Synthetic line`, leave the kind as Phone app, and choose **Create pairing code**. That makes the device and its line together. The code is for a capture app, and this exercise does not use it, so choose **Done** without copying it. The line says "Waiting to pair" from then on, because nothing finishes pairing.
+2. Under the device, untick **Calls**. Nothing is changed until you choose **Save**: before that, the line above the switches still says Calls is on. After Save it reads "Doors on: Texts, Contacts". Check it at the command line before you add a text. `capture_list` shows `"calls": false` for the device:
+
+   ```sh
+   node modules/cli/src/bin.ts --install <address> capture_list
+   ```
+
+3. `line_list` shows each line with its `id` and label. The new line is there even though pairing was never finished:
+
+   ```sh
+   node modules/cli/src/bin.ts --install <address> line_list
+   ```
+
+4. Add one made-up text on that line. For `<UTC time>`, give a time from earlier today in the form `2026-12-03T16:45:00.000Z`. It must be within the last year and no more than five minutes ahead of now:
+
+   ```sh
+   node modules/cli/src/bin.ts --install <address> text_add --line <line ID> --via sms --provider_id made-up-0001 --direction in --with "Dana Whitcombe +1 555 0142" --sender "Dana Whitcombe" --happened_at <UTC time> --words "The tiler can come Thursday at 8 if someone can let him in. Can you confirm by tomorrow?" --attachments 0
+   ```
+
+   It answers `added`. A text dated a year ago or earlier is refused as too old, and one dated further ahead is refused until the clock catches up.
+5. Ask your agent to sort, as [Sorting](#7-sorting) says. The text is handed over whole, beside the made-up mail.
+6. On the Brief, the text's matter says Text under From. Choose the row's **Source**. On the matter's page, choose Source beside the text, then **Open in Texts**. The Texts tab opens on that conversation with the text marked. On a narrow screen the rows have no Source, so open the matter first and choose Source beside the text there.
+
 ## 1. The install
 
 [Run it on a PC](../README.md#run-it-on-a-pc) says how to start an install on your own PC, and how to make its set-up code and the key mailbox sign-ins are kept with. Running it in your own Cloudflare account comes with the trial.
