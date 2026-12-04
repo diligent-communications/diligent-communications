@@ -28,7 +28,7 @@ Diligent stores what you write in a record, so write only what the record needs.
 
 You need a sign-in at the level `prepare`. Call `whoami` to check your level.
 
-With it you may read: `brief_list`, `matter_get`, `matter_search`, `person_get`, `sort_status`, `sort_receipt`, `held_list`, `settings_get`.
+With it you may read: `brief_list`, `matter_get`, `matter_search`, `person_get`, `person_find`, `sort_status`, `sort_receipt`, `held_list`, `settings_get`.
 
 And you may sort: `sort_start`, `sort_next`, `sort_record`, `sort_finish`, and `sort_stop` for your own run.
 
@@ -99,7 +99,12 @@ Give `call_revision` from `call.revision` when you record a call. A call you rec
 2. If the matter exists, give its `id` as `matter`, and give only the fields this message changes. `latest_update` is what this message added.
 3. If it does not, leave `matter` out. A new matter needs `title`, `kind` and `lane`. `kind` is `money`, `do` or `reply`. For `lane`, call `settings_get` and use one of the `lanes` in its answer when one fits: those are the lanes the person picked, offered as suggestions. Otherwise use one of the `lanes` in the answer of `brief_list`, which are the lanes in use, and otherwise a short tag of your own.
 4. Give `quote` and `sender`. For mail, quote one line and use the sender's name. For a text, follow the advice above.
-5. To suggest who the matter is with, give `person_name`, or `person` when you know the ID of that person's record, from the people in an answer of `matter_get`. The person sees your suggestion as unconfirmed and accepts it or removes it.
+5. To suggest who the matter is with, first look the party up. For a text, call `person_find` with its `with` and, when it is not empty, its `sender`, one to a line. For a call, use its `with`. For a mail, you may give the sender's address. A line matches only a person who holds that whole number or address; nothing is matched by its last digits.
+   - Exactly one person for the party: give `person` with that person's ID.
+   - No one: give `person_name`, the name the message gives, or leave both out.
+   - Several people, which happens only for a shared mail address: give `person` only when the words settle which one; otherwise give neither. Never pick one from the match alone.
+
+   You may also give `person` when you know the ID of that person's record from the people in an answer of `matter_get`. A match is a reported detail, like the names and numbers it came from, and proves no one's identity. The person sees your suggestion as unconfirmed and accepts it or removes it. Giving a person a number is the person's, not yours.
 6. Give `close` as true only when this message shows the matter is finished.
 
 **`held`.** You cannot tell what the message is about, or which matter it belongs to. Give the `reason` in one line. The person sees the held messages and may send one back to be sorted.

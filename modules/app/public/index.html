@@ -401,6 +401,7 @@
             <button type="button" class="part-link" data-goto="agents">Agents</button>
             <button type="button" class="part-link" data-goto="sorting">Sorting</button>
             <button type="button" class="part-link" data-goto="views-fields">Views and fields</button>
+            <button type="button" class="part-link" data-goto="people">People</button>
             <button type="button" class="part-link" data-goto="activity">Activity</button>
           </nav>
 
@@ -1466,6 +1467,124 @@
                     </div>
                   </div>
                   <div class="settings-actions"><button type="submit" class="button">Set the value</button></div>
+                  <output></output>
+                </form>
+              </details>
+            </section>
+
+            <section aria-labelledby="people">
+              <h2 class="settings-group-title" id="people">People</h2>
+              <p class="settings-section-note">Give the people on your matters their phone numbers and mail addresses, so a text, a call or a mail from one finds them. A phone number belongs to one person. Agents can find who holds a number they were given, but cannot list or change anyone’s numbers.</p>
+
+              <form data-operation="person_find">
+                <div class="settings-row">
+                  <div class="settings-label">
+                    <label class="settings-title" for="person-find-reach">Find by number or address</label>
+                    <p class="settings-description" id="person-find-reach-help">Only the whole number matches, written any way. Nothing is matched by its last digits.</p>
+                  </div>
+                  <div class="settings-control">
+                    <input id="person-find-reach" aria-describedby="person-find-reach-help" name="reach" type="text" autocomplete="off" maxlength="254" required>
+                    <button type="submit" class="button">Find</button>
+                  </div>
+                </div>
+                <output></output>
+              </form>
+
+              <h3 class="settings-form-title">People operations</h3>
+              <details class="op">
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Add a person</span><span class="settings-description">Add someone by name. A person you add is confirmed.</span></span>
+                  <span class="settings-control"><code>person_add</code></span>
+                </summary>
+                <form data-operation="person_add" data-request-id>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="person-add-name">Name</label>
+                      <p class="settings-description" id="person-add-name-help">Enter the name to show on matters.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="person-add-name" aria-describedby="person-add-name-help" name="name" type="text" autocomplete="off" maxlength="100" required>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Add the person</button></div>
+                  <output></output>
+                </form>
+              </details>
+
+              <details class="op">
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">A person’s numbers and addresses</span><span class="settings-description">List the ways to reach one person, with the ID of each.</span></span>
+                  <span class="settings-control"><code>person_reach_list</code></span>
+                </summary>
+                <form data-operation="person_reach_list">
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="person-reach-list-person">Person ID</label>
+                      <p class="settings-description" id="person-reach-list-person-help">Enter the person’s ID from a matter or from Find.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="person-reach-list-person" aria-describedby="person-reach-list-person-help" name="person" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">List</button></div>
+                  <output></output>
+                </form>
+              </details>
+
+              <details class="op">
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Add a number or address</span><span class="settings-description">Give a person a phone number or a mail address.</span></span>
+                  <span class="settings-control"><code>person_reach_add</code></span>
+                </summary>
+                <form data-operation="person_reach_add">
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="person-reach-add-person">Person ID</label>
+                      <p class="settings-description" id="person-reach-add-person-help">Enter the person’s ID from a matter or from Find.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="person-reach-add-person" aria-describedby="person-reach-add-person-help" name="person" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="person-reach-add-value">Number or address</label>
+                      <p class="settings-description" id="person-reach-add-value-help">Write it any way. A number another person has is refused with their name.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="person-reach-add-value" aria-describedby="person-reach-add-value-help" name="value" type="text" autocomplete="off" maxlength="254" required>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Add it</button></div>
+                  <output></output>
+                </form>
+              </details>
+
+              <details class="op">
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Remove a number or address</span><span class="settings-description">Take a number or address off a person by its ID.</span></span>
+                  <span class="settings-control"><code>person_reach_remove</code></span>
+                </summary>
+                <form data-operation="person_reach_remove" data-request-id>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="person-reach-remove-person">Person ID</label>
+                      <p class="settings-description" id="person-reach-remove-person-help">Enter the person’s ID.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="person-reach-remove-person" aria-describedby="person-reach-remove-person-help" name="person" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="person-reach-remove-reach">Number or address ID</label>
+                      <p class="settings-description" id="person-reach-remove-reach-help">Enter the ID the person’s list shows for it.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="person-reach-remove-reach" aria-describedby="person-reach-remove-reach-help" name="reach" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Remove it</button></div>
                   <output></output>
                 </form>
               </details>

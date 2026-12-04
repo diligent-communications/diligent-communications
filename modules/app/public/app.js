@@ -3453,7 +3453,7 @@ async function renderSettings(token, params = new URLSearchParams()) {
   drawAgents(agents);
   drawCapture(devices, capture, linesList);
   const part = params.get('part');
-  if (part && ['set-up', 'mailboxes', 'capture', 'agents', 'sorting', 'views-fields', 'activity'].includes(part)) {
+  if (part && ['set-up', 'mailboxes', 'capture', 'agents', 'sorting', 'views-fields', 'people', 'activity'].includes(part)) {
     scrollToSettingsPart(part);
   }
 }

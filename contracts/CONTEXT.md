@@ -110,7 +110,33 @@ The limits here, with how many fields there may be, were chosen while building a
 
 ### Person
 
-`person.ts`. As much of a person as a matter needs: `id`, `name` (at most 100 characters) and `confirmed`, `yes` or `no`. The person's page and ways to reach them are added in a later piece.
+`person.ts`. As much of a person as a matter needs: `id`, `name` (at most 100 characters) and `confirmed`, `yes` or `no`. Ways to reach a person are a shape of their own, [below](#way-to-reach). The person's page is a later piece.
+
+### Way to reach
+
+`reach.ts`. One way to reach a person: `id`; `person`, the person's ID; `kind`, `phone` or `mail`; `shown`, the value as the person typed it, one line of at most 254 characters; and `key`, its identity. A phone number, a short code and a lettered sender are `phone`, a mail address `mail`. The limit was chosen while building and is a proposal, one constant in `reach.ts`.
+
+`reachKey` is the one normaliser. It turns a number or an address, as typed or as a phone or a mailbox reported it, into one opaque key. It is pure: no clock, no database, no setting. It never throws. Blank input has no identity and gives an empty key. Two values are the same way to reach someone only when their whole keys are equal. No rule compares endings, so `+443605550142` and `+13605550142` never match. The phone rules are those of the owner's earlier app, carried over unchanged; mail addresses are added:
+
+| Given, after a `tel:` start and an MMS `/TYPE=` ending are taken off | Key | Example |
+| --- | --- | --- |
+| A mail address: one `@`, no space, a dot after the `@` | `mail:` and the address in lower case | `Dana@Example.com` gives `mail:dana@example.com` |
+| Anything else with a letter, or with no digit | `sender:` and the value in lower case | `CedarBank` gives `sender:cedarbank` |
+| One to six digits | `short:` and the digits, leading zeros kept | `22395` gives `short:22395` |
+| `+`, `011` or `00`, then 8 to 15 digits not starting with 0 | `e164:+` and the digits after the prefix | `011 44 20 7946 0958` gives `e164:+442079460958` |
+| Ten digits | `e164:+1` and the digits | `(360) 555-0142` gives `e164:+13605550142` |
+| Eleven digits starting with 1 | `e164:+` and the digits | `1-360-555-0142` gives `e164:+13605550142` |
+| Eleven to fifteen digits not starting with 0 | `e164:+` and the digits | `442079460958` gives `e164:+442079460958` |
+| Anything else: seven to nine digits, a leading 0, too many digits | `dial:` and the digits | `555-0142` gives `dial:5550142` |
+
+What it supports, and what it leaves out:
+
+- The home numbering plan is North American. A bare ten-digit number is read as one, which is a stated limit for anyone outside it. A number from any other country is recognized only with its country code: after `+`, `011` or `00`, or as all its digits.
+- A local number of seven to nine digits, a number with a leading 0 and no country code, and a malformed long dial string match only the same digits. No area code or country is guessed.
+- A short code and a lettered sender match only themselves, in any case. A number spelled with letters, or with an extension written in words, is a lettered sender. Marks are taken out of digits, so an extension written with a mark such as `;` joins the digits and is no longer the bare number.
+- A mail address is folded to lower case only. Dots and `+tags` are not folded.
+
+`reachKindOf` gives the kind of a key: `mail` for a `mail:` key, `phone` for any other. `isReach` checks a way to reach: its key must be `reachKey` of what is shown, and its kind that key's kind. The screen's files cannot import it and never normalise. [people](../modules/people/CONTEXT.md) does, on the install.
 
 ### Source message
 
