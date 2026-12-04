@@ -12,8 +12,10 @@
 // did not answer sent again with the same request ID, an add whose answer
 // and first read were lost, settled by Check calendar without a second insert,
 // an add lost before it landed that stays unresolved however often it is
-// checked, and an add that found someone else's event at its ID: a conflict,
-// never added, closed only by the owner's Dismiss, with that event left alone.
+// checked, and an add whose read found a differing event at its ID: a
+// conflict, never Added, closed only by the owner's Dismiss with that event
+// left in place, saying whether the calendar answered the add as created and
+// never that nothing was written.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -307,10 +309,12 @@ test('an add that finds someone else\'s event at its ID is a conflict, never add
     await button(proposalBox(page), 'Add to calendar')!.fire('click');
     await page.until(() => stateWord(page) === 'Conflict', 'the conflict');
     const box = proposalBox(page)!;
-    for (const words of ['Calendar proposal · Conflict', 'Your calendar already had a different event where this one would go', 'Diligent did not add version 1 and will not write it again.',
-      'That event was left alone.', `Event ${event}`, 'Dismiss closes this proposal here and keeps its record. Nothing is written to your calendar.']) {
+    for (const words of ['Calendar proposal · Conflict', 'The event your calendar holds at this ID differs from version 1', 'Whether it came from this add is not known.',
+      'It is not marked Added, and Diligent will not write this proposal again.', 'The event was left in place.', `Event ${event}`,
+      'Dismiss closes this proposal here and keeps its record. Dismissing writes nothing to your calendar.']) {
       assert.ok(box.textContent.includes(words), `the conflict shows ${words}`);
     }
+    for (const words of ['already had', 'did not add', 'Nothing was written']) assert.ok(!box.textContent.includes(words), `the conflict does not say ${words}`);
     assert.deepEqual(['Add to calendar', 'Edit', 'Check calendar'].map((words) => button(box, words)), [undefined, undefined, undefined]);
     assert.ok(button(box, 'Dismiss') !== undefined);
     request_id = String(calls(page, 'event_add')[0]!.request_id);
@@ -342,7 +346,7 @@ test('an add that finds someone else\'s event at its ID is a conflict, never add
   await withScreen(`#/matter/${matter}?calendar=${proposal}`, async (page) => {
     await page.until(() => stateWord(page) === 'Conflict', 'the conflict');
     await button(proposalBox(page), 'Dismiss')!.fire('click');
-    await page.until(() => page.document.querySelector('[data-notice-text]')?.textContent === 'The proposal was closed. Nothing was written to your calendar, and the event already there was left alone.', 'the close');
+    await page.until(() => page.document.querySelector('[data-notice-text]')?.textContent === 'The proposal was closed. Dismissing wrote nothing to your calendar, and the event there was left in place.', 'the close');
     const dismissals = calls(page, 'event_dismiss');
     assert.deepEqual(dismissals.map(({ proposal: id }) => id), [proposal]);
   });
@@ -353,7 +357,7 @@ test('an add that finds someone else\'s event at its ID is a conflict, never add
   await unchanged('the close and retries of the closed proposal asked nothing of the calendar');
   await withScreen(`#/matter/${matter}?calendar=${proposal}`, async (page) => {
     await page.until(() => stateWord(page) === 'Closed', 'the closed record');
-    assert.ok(proposalBox(page)!.textContent.includes('Closed. Your calendar already had a different event'));
+    assert.ok(proposalBox(page)!.textContent.includes('Closed. The event your calendar holds at this ID differs from version 1'));
     assert.equal(proposalBox(page)!.querySelectorAll('button').length, 0);
   });
 
@@ -371,4 +375,59 @@ test('an add that finds someone else\'s event at its ID is a conflict, never add
   assert.equal(after.inserts.length, frozen.inserts.length + 1);
   assert.equal(after.inserts.at(-1)!.target.event, await eventIdOf(next));
   assert.deepEqual(after.events.find((one) => one.key === key)!.event, theirs, 'the other event is left alone');
+});
+
+test('an add the calendar answered as created, whose event differs, is a conflict that says so: never Added, never that nothing was written, kept through an unreadable first read', async () => {
+  for (const [label, mode] of [['refund', 'created_changed'], ['pickup', 'created_changed_unreadable']] as const) {
+    const matter = matters[label]!;
+    const proposal = await propose(matter);
+    const event = await eventIdOf(proposal);
+    const key = `${account}/primary/${event}`;
+    await nextInsert(mode);
+    let request_id = '';
+
+    await withScreen(`#/matter/${matter}?calendar=${proposal}`, async (page) => {
+      await page.until(() => stateWord(page) === 'Pending', 'the proposal');
+      await button(proposalBox(page), 'Add to calendar')!.fire('click');
+      if (mode === 'created_changed_unreadable') {
+        // The calendar acknowledged the add, and the read just after could not
+        // be made: unresolved, and settled only by reading.
+        await page.until(() => stateWord(page) === 'Not confirmed', 'the unresolved add');
+        assert.equal(button(proposalBox(page), 'Dismiss'), undefined);
+        await button(proposalBox(page), 'Check calendar')!.fire('click');
+      }
+      await page.until(() => stateWord(page) === 'Conflict', `${mode}: the conflict`);
+      const box = proposalBox(page)!;
+      for (const words of ['Your calendar answered the add of version 1 as created', 'but the event it holds at this ID differs from that version',
+        'It is not marked Added, and Diligent will not write this proposal again.', 'The event was left in place.', `Event ${event}`]) {
+        assert.ok(box.textContent.includes(words), `${mode}: the conflict shows ${words}`);
+      }
+      for (const words of ['already had', 'did not add', 'Nothing was written', 'On your calendar']) assert.ok(!box.textContent.includes(words), `${mode}: the conflict does not say ${words}`);
+      assert.deepEqual(['Add to calendar', 'Edit', 'Check calendar'].map((words) => button(box, words)), [undefined, undefined, undefined]);
+      request_id = String(calls(page, 'event_add')[0]!.request_id);
+    });
+
+    const frozen = await seen();
+    const held = frozen.events.find((one) => one.key === key)!.event;
+    assert.equal(held.summary, 'Made-up boundary survey (changed by the calendar)');
+    assert.equal(frozen.inserts.filter(({ target }) => target.event === event).length, 1);
+    const kept = await person.call('event_status', { proposal });
+    assert.deepEqual([kept.result, kept.acknowledged], ['conflict', true]);
+    const replay = await person.call('event_add', { request_id, proposal, version: 1 });
+    assert.deepEqual([replay.result, replay.acknowledged], ['conflict', true]);
+    assert.equal((await person.call('event_add', { request_id: crypto.randomUUID(), proposal, version: 1 })).result, 'conflict');
+
+    await withScreen(`#/matter/${matter}?calendar=${proposal}`, async (page) => {
+      await page.until(() => stateWord(page) === 'Conflict', 'the conflict, opened again');
+      await button(proposalBox(page), 'Dismiss')!.fire('click');
+      await page.until(() => page.document.querySelector('[data-notice-text]')?.textContent === 'The proposal was closed. Dismissing wrote nothing to your calendar, and the event there was left in place.', 'the close');
+    });
+    await withScreen(`#/matter/${matter}?calendar=${proposal}`, async (page) => {
+      await page.until(() => stateWord(page) === 'Closed', 'the closed record');
+      assert.ok(proposalBox(page)!.textContent.includes('Closed. Your calendar answered the add of version 1 as created'));
+      assert.equal(proposalBox(page)!.querySelectorAll('button').length, 0);
+    });
+    const after = await seen();
+    assert.deepEqual([after.inserts.length, after.reads, after.events.find((one) => one.key === key)!.event], [frozen.inserts.length, frozen.reads, held], `${mode}: replays, checks and the close asked nothing of the calendar, and the event stays`);
+  }
 });

@@ -6,9 +6,11 @@
 // ID of that add for the version it was pressed on, so pressing again, or the
 // screen sending again when the install did not answer, is the same request.
 // An add whose outcome is not known is checked by reading the calendar, never
-// by writing it again. An add that found a different event where this one
-// would go is a conflict: it is never written, the event found is left alone,
-// and the owner's Dismiss closes the proposal here and keeps its record.
+// by writing it again. An add whose read found an event at its ID that differs
+// from the confirmed version is a conflict: it is not marked Added, never
+// written again, the event there is left in place, and the owner's Dismiss
+// closes the proposal here and keeps its record. It says whether the calendar
+// answered the add as created, and never that nothing was written.
 //
 // Nothing here talks to the install by itself. The shell hands in its own
 // `call` (a read, or a change that carries its request ID), `el`, its notice
@@ -106,10 +108,15 @@ export function receiptWords(receipt, at = (iso) => new Date(iso).toLocaleString
   return `Added ${at(receipt.added_at)}, ${how}. Version ${receipt.version}. Nobody was invited.`;
 }
 
-// The words of a conflict: what was found and what was left alone.
+// The words of a conflict: what the calendar answered, what the read found,
+// and what was left in place. A read shows only that the event differs, not
+// where it came from.
 export function conflictWords(conflict, closed, at = (iso) => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })) {
-  const found = `Your calendar already had a different event where this one would go, found ${at(conflict.found_at)}. Diligent did not add version ${conflict.version} and will not write it again. That event was left alone.`;
-  return closed ? `Closed. ${found}` : found;
+  const found = conflict.acknowledged
+    ? `Your calendar answered the add of version ${conflict.version} as created ${at(conflict.acknowledged_at)}, but the event it holds at this ID differs from that version, found ${at(conflict.found_at)}.`
+    : `The event your calendar holds at this ID differs from version ${conflict.version}, found ${at(conflict.found_at)}. Whether it came from this add is not known.`;
+  const kept = `${found} It is not marked Added, and Diligent will not write this proposal again. The event was left in place.`;
+  return closed ? `Closed. ${kept}` : kept;
 }
 
 export function calendarOnMatter({ el, call, notice, advice = {}, ended, accountName = (id) => id }) {
@@ -245,7 +252,7 @@ export function calendarOnMatter({ el, call, notice, advice = {}, ended, account
       dismiss.addEventListener('click', () => void dismissIt(dismiss, at, got, again));
       return [
         ...record,
-        el('p', { class: 'cal-note', text: 'Dismiss closes this proposal here and keeps its record. Nothing is written to your calendar.' }),
+        el('p', { class: 'cal-note', text: 'Dismiss closes this proposal here and keeps its record. Dismissing writes nothing to your calendar.' }),
         el('div', { class: 'cal-actions' }, dismiss),
       ];
     }
@@ -315,7 +322,7 @@ export function calendarOnMatter({ el, call, notice, advice = {}, ended, account
     if (ended(answer)) return;
     if (answer?.result === 'dismissed') {
       notice(answer.state === 'closed'
-        ? 'The proposal was closed. Nothing was written to your calendar, and the event already there was left alone.'
+        ? 'The proposal was closed. Dismissing wrote nothing to your calendar, and the event there was left in place.'
         : 'The proposal was dismissed. Nothing was written to a calendar.');
       location.hash = at.back;
       return;

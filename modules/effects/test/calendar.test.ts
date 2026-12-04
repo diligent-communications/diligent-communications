@@ -25,7 +25,7 @@ const TITLE = 'CalendarTitleMarker site walk';
 const PLACE = 'PlaceMarker 12 Main St';
 const GUEST = 'guest-marker@example.test';
 
-type Mode = 'apply' | 'lose_after_apply' | 'lose_before_apply' | 'apply_different' | 'refuse' | 'refuse_but_apply' | 'exists' | 'throw';
+type Mode = 'apply' | 'lose_after_apply' | 'lose_before_apply' | 'apply_different' | 'created_different' | 'refuse' | 'refuse_but_apply' | 'exists' | 'throw';
 
 // The pretend calendar: events by account, calendar and event ID. It keeps
 // every insert asked of it, and can lose, refuse, alter or hold one.
@@ -56,7 +56,10 @@ class PretendCalendar implements CalendarProvider {
     if (this.mode === 'refuse') return { kind: 'refused', reason: 'refused' };
     if (this.mode === 'lose_before_apply') return { kind: 'unknown' };
     if (this.mode === 'throw') throw new Error('connection reset');
-    this.events.set(key, this.stored(event, this.mode === 'apply_different' ? `${event.summary} (changed)` : event.summary));
+    const changed = this.mode === 'apply_different' || this.mode === 'created_different';
+    this.events.set(key, this.stored(event, changed ? `${event.summary} (changed)` : event.summary));
+    // The calendar took it and answered created, with fields that differ.
+    if (this.mode === 'created_different') return { kind: 'created', event: structuredClone(this.events.get(key)) };
     if (this.mode === 'refuse_but_apply') return { kind: 'refused', reason: 'refused' };
     return this.mode === 'apply' ? { kind: 'created', event: this.events.get(key) } : { kind: 'unknown' };
   }
@@ -429,6 +432,10 @@ test('a different event at the claimed ID is a conflict: never added or written 
   assert.deepEqual([first.proposal, first.account, first.calendar, first.event, first.version], [proposal, ACCOUNT, 'primary', event, 1]);
   assert.match(String(first.payload), /^[0-9a-f]{64}$/);
   assert.equal(first.found_at, now.toISOString());
+  // An `exists` answer is no acknowledgement of this add, and the answer
+  // claims nothing of where the event came from.
+  assert.deepEqual([first.acknowledged, first.acknowledged_at], [false, null]);
+  assert.doesNotMatch(String(first.description), /was not added|did not add|Nothing was written/);
   // The one claimed insert was answered "exists"; one read found the other event.
   assert.deepEqual([calendar.inserts.length, calendar.reads], [1, 1]);
 
@@ -452,7 +459,8 @@ test('a different event at the claimed ID is a conflict: never added or written 
 
   const dismissed = await run(owner, 'event_dismiss', { request_id: requestId(), proposal });
   assert.deepEqual([dismissed.result, dismissed.state, dismissed.event], ['dismissed', 'closed', event]);
-  assert.match(String(dismissed.description), /left alone/);
+  assert.match(String(dismissed.description), /left in place/);
+  assert.doesNotMatch(String(dismissed.description), /Nothing was written/);
   assert.deepEqual([(await run(owner, 'event_dismiss', { request_id: requestId(), proposal })).result], ['not_pending']);
   // The record stays: the proposal, closed, and its claim with the event ID it took.
   const closed = await run(owner, 'event_get', { proposal });
@@ -494,4 +502,97 @@ test('an unresolved add read later as a different event becomes a conflict, and 
   assert.equal((await run(owner, 'event_status', { proposal })).result, 'conflict');
   assert.equal((await run(owner, 'event_get', { proposal })).state, 'conflict');
   assert.equal(calendar.inserts.length, 1);
+});
+
+test('an add the calendar answered as created, whose event differs, is a conflict that keeps the acknowledgement and never says nothing was written', async () => {
+  const matter = newMatter();
+  const proposal = await propose({}, matter);
+  const event = await eventIdOf(proposal);
+  const key = `${ACCOUNT}/primary/${event}`;
+  calendar.mode = 'created_different';
+  const request_id = requestId();
+  const first = await add(proposal, 1, request_id);
+  assert.equal(first.result, 'conflict', first.description);
+  // The calendar acknowledged this add, and the read showed a difference:
+  // the answer says both, and does not claim the event was never written.
+  assert.deepEqual([first.acknowledged, first.acknowledged_at, first.found_at], [true, now.toISOString(), now.toISOString()]);
+  assert.doesNotMatch(String(first.description), /was not added|did not add|Nothing was written|already had/);
+  assert.match(String(first.description), /differs from the version the owner confirmed/);
+  assert.match(String(first.description), /will not write this proposal again/);
+  assert.deepEqual([calendar.inserts.length, calendar.reads], [1, 1]);
+  const [claim] = await claims(proposal);
+  assert.deepEqual([claim!.state, claim!.via, claim!.acknowledged_at, claim!.request_id], ['conflict', null, now.toISOString(), request_id]);
+
+  // Replay, a fresh Add, checks and the owner's Dismiss write nothing, and
+  // the event the calendar holds stays as it is.
+  const theirs = structuredClone(calendar.events.get(key));
+  const frozen = { inserts: calendar.inserts.length, reads: calendar.reads };
+  assert.deepEqual(await add(proposal, 1, request_id), first);
+  assert.deepEqual({ ...(await add(proposal)), description: '' }, { ...first, description: '' });
+  assert.equal((await run(owner, 'event_status', { proposal })).acknowledged, true);
+  const dismissed = await run(owner, 'event_dismiss', { request_id: requestId(), proposal });
+  assert.deepEqual([dismissed.result, dismissed.state], ['dismissed', 'closed']);
+  assert.doesNotMatch(String(dismissed.description), /Nothing was written/);
+  const closed = await run(owner, 'event_get', { proposal });
+  assert.deepEqual([closed.state, (closed.conflict as Record<string, unknown>).acknowledged, (closed.conflict as Record<string, unknown>).acknowledged_at], ['closed', true, now.toISOString()]);
+  assert.equal((await add(proposal)).acknowledged, true);
+  assert.deepEqual({ inserts: calendar.inserts.length, reads: calendar.reads }, frozen);
+  assert.deepEqual(calendar.events.get(key), theirs, 'the event stays in place after the close');
+  assert.equal(calendar.events.size, 1);
+});
+
+test('an acknowledgement survives a read that cannot be made, and a later differing read keeps it; an unclear or exists answer is none', async () => {
+  // Created and acknowledged, then the read cannot be made: still unresolved,
+  // with the acknowledgement kept.
+  const proposal = await propose();
+  calendar.mode = 'created_different';
+  calendar.readMode = 'unknown';
+  const acknowledgedAt = now.toISOString();
+  const unresolved = await add(proposal);
+  assert.deepEqual([unresolved.result, unresolved.readback, unresolved.acknowledged], ['add_unknown', 'unreadable', true], unresolved.description);
+  assert.deepEqual([(await claims(proposal))[0]!.state, (await claims(proposal))[0]!.acknowledged_at], ['open', acknowledgedAt]);
+  // An unresolved add still cannot be dismissed, and checks only read.
+  assert.deepEqual((await run(owner, 'event_dismiss', { request_id: requestId(), proposal })).result, 'not_pending');
+  const again = await run(owner, 'event_status', { proposal });
+  assert.deepEqual([again.result, again.acknowledged], ['add_unknown', true]);
+  // Later the read is made and shows the difference: a conflict that keeps
+  // the acknowledgement from the add, found at the later time.
+  now = new Date(now.getTime() + 60_000);
+  calendar.readMode = 'answer';
+  const conflict = await run(owner, 'event_status', { proposal });
+  assert.deepEqual([conflict.result, conflict.acknowledged, conflict.acknowledged_at, conflict.found_at], ['conflict', true, acknowledgedAt, now.toISOString()]);
+  assert.equal(calendar.inserts.length, 1);
+
+  // A lost answer followed by a differing read: no acknowledgement, and the
+  // answer does not say where the event came from.
+  const ambiguous = await propose();
+  calendar.mode = 'apply_different';
+  const unclear = await add(ambiguous);
+  assert.deepEqual([unclear.result, unclear.acknowledged, unclear.acknowledged_at], ['conflict', false, null]);
+  assert.doesNotMatch(String(unclear.description), /was not added|did not add|Nothing was written|already had/);
+  assert.equal((await claims(ambiguous))[0]!.acknowledged_at, null);
+
+  // Two confirmations at once, with different request IDs: one claim, one
+  // insert, and the acknowledgement is the claim's own request's.
+  const raced = await propose();
+  calendar.mode = 'created_different';
+  let open!: () => void;
+  calendar.gate = new Promise((resolve) => { open = resolve; });
+  const [one, two] = [requestId(), requestId()];
+  const both = Promise.all([add(raced, 1, one), add(raced, 1, two)]);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  open();
+  calendar.gate = null;
+  const answers = await both;
+  const [row] = await claims(raced);
+  assert.ok([one, two].includes(String(row!.request_id)));
+  assert.equal(row!.acknowledged_at, now.toISOString());
+  assert.equal(calendar.inserts.filter(({ target }) => target.event === row!.event).length, 1);
+  for (const answer of answers) assert.ok(['conflict', 'add_unknown'].includes(String(answer.result)), String(answer.result));
+
+  // A claim closed as added by the calendar's own answer always holds its
+  // acknowledgement: the table refuses one without.
+  assert.equal(await store.land([{ sql: `INSERT INTO effects_calendar_claims (proposal, account, calendar, event, version, payload, request_id, state, via, claimed_at, closed_at)
+    VALUES (?, ?, 'primary', ?, 1, ?, 'req-schema-check', 'added', 'response', ?, ?)`, values: ['f'.repeat(32), ACCOUNT, `dc${'f'.repeat(40)}`, 'a'.repeat(64), now.toISOString(), now.toISOString()] }]), 'clash');
+  assert.deepEqual(await claims('f'.repeat(32)), []);
 });

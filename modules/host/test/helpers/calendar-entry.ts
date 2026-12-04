@@ -29,10 +29,13 @@ import type { CalendarProvider, CalendarTarget, EventPayload, InsertAnswer, Read
 // What the next insert does: lands and answers; lands and its answer is lost
 // on the way back; lands, its answer is lost and the read just after it
 // cannot be made either, so the add is left unresolved until a later check;
-// is lost before it lands, so every read finds nothing; or finds a different
-// event already at the ID, put there by someone else, and is refused as taken.
-type InsertMode = 'apply' | 'lose_after_apply' | 'lose_answer_and_read' | 'lose_before_apply' | 'another_event_at_id';
-const MODES: readonly InsertMode[] = ['apply', 'lose_after_apply', 'lose_answer_and_read', 'lose_before_apply', 'another_event_at_id'];
+// is lost before it lands, so every read finds nothing; finds a different
+// event already at the ID, put there by someone else, and is refused as taken;
+// or lands and answers created, but with a title that differs from what was
+// sent, as a calendar that changes an event on its way in would, with the read
+// just after it made or, in the second, not made.
+type InsertMode = 'apply' | 'lose_after_apply' | 'lose_answer_and_read' | 'lose_before_apply' | 'another_event_at_id' | 'created_changed' | 'created_changed_unreadable';
+const MODES: readonly InsertMode[] = ['apply', 'lose_after_apply', 'lose_answer_and_read', 'lose_before_apply', 'another_event_at_id', 'created_changed', 'created_changed_unreadable'];
 
 // The entry exports only its handler: the runtime takes every export as one.
 const CALENDAR_TEST_PATH = '/__test/calendar';
@@ -65,12 +68,13 @@ class PretendCalendar implements CalendarProvider {
     }
     if (this.events.has(key)) return { kind: 'exists' };
     if (mode === 'lose_before_apply') return { kind: 'unknown' };
-    const stored = { kind: 'calendar#event', status: 'confirmed', id: event.id, summary: event.summary,
+    const changed = mode === 'created_changed' || mode === 'created_changed_unreadable';
+    const stored = { kind: 'calendar#event', status: 'confirmed', id: event.id, summary: changed ? `${event.summary} (changed by the calendar)` : event.summary,
       ...(event.location === undefined ? {} : { location: event.location }),
       start: utc(event.start), end: utc(event.end), attendees: [], reminders: { useDefault: true } };
     this.events.set(key, stored);
-    if (mode === 'lose_answer_and_read') this.unreadable = 1;
-    return mode === 'apply' ? { kind: 'created', event: structuredClone(stored) } : { kind: 'unknown' };
+    if (mode === 'lose_answer_and_read' || mode === 'created_changed_unreadable') this.unreadable = 1;
+    return mode === 'apply' || changed ? { kind: 'created', event: structuredClone(stored) } : { kind: 'unknown' };
   }
 
   async read(target: CalendarTarget): Promise<ReadAnswer> {
