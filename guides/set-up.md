@@ -22,7 +22,22 @@ Skip the Google console in step 3. When the trial stops, its folders go with it.
 
 ### Try Texts in the trial
 
-Texts come in on a line. A paired capture device can add texts to its own line, and the signed-in person can add a text to any line. The capture app is a separate part of the project, and installing it on a real phone is a later step, so in the trial you make a line and add a made-up text to it yourself. First set the password, connect the pretend mailbox, make the agent and pick lanes, as the steps below say. Use only the trial's address and its command-line folder.
+Texts come in on a line. A paired capture device can add texts to its own line, and the signed-in person can add a text to any line. The capture app is a separate part of the project, and installing it on a real phone is a later step, so in the trial you make a line and add a made-up text to it yourself.
+
+First, on the screen, set the password with the trial's set-up code, connect the pretend mailbox and pick lanes, as the steps below say. Then, at a command line, set `DILIGENT_HOME` to the trial's own folder as the trial prints it, and start every command as it prints them, with the trial's address after `--install`. The commands below are written as they run from the repository root, with `<address>` for the trial's address.
+
+Signing in on the screen signs in only that browser, so sign in at the command line too. Name `--password` without a value: it is asked for, and the typing is not shown.
+
+```sh
+node modules/cli/src/bin.ts --install <address> sign_in --password
+```
+
+Then make the agent that sorts, at the level `prepare`, under the name the trial's bridge starts, `try-sorter`, and keep its token for the bridge. These are the two commands the trial prints. `agent_create` shows the token once, and `mcp --token` asks for it:
+
+```sh
+node modules/cli/src/bin.ts --install <address> agent_create --name try-sorter --level prepare
+node modules/cli/src/bin.ts --install <address> mcp --token
+```
 
 1. On the screen, open Settings, Capture, and choose **Pair a device**. Give it a name such as `Synthetic line`, leave the kind as Phone app, and choose **Create pairing code**. That makes the device and its line together. The code is for a capture app, and this exercise does not use it, so choose **Done** without copying it. The line says "Waiting to pair" from then on, because nothing finishes pairing.
 2. Under the device, untick **Calls**. Nothing is changed until you choose **Save**: before that, the line above the switches still says Calls is on. After Save it reads "Doors on: Texts, Contacts". Check it at the command line before you add a text. `capture_list` shows `"calls": false` for the device:
@@ -44,8 +59,10 @@ Texts come in on a line. A paired capture device can add texts to its own line, 
    ```
 
    It answers `added`. A text dated a year ago or earlier is refused as too old, and one dated further ahead is refused until the clock catches up.
-5. Ask your agent to sort, as [Sorting](#7-sorting) says. The text is handed over whole, beside the made-up mail.
+5. Ask your agent to sort, as [Sorting](#7-sorting) says. It connects through the bridge the trial prints for Claude Code or Codex, as `try-sorter`. The text is handed over whole, beside the made-up mail.
 6. On the Brief, the text's matter says Text under From. Choose the row's **Source**. On the matter's page, choose Source beside the text, then **Open in Texts**. The Texts tab opens on that conversation with the text marked. On a narrow screen the rows have no Source, so open the matter first and choose Source beside the text there.
+
+What this exercise was tried with: a fresh trial and made-up data only. A small client driven by hand spoke to the trial's own bridge as `try-sorter` and did the sorting, in place of Claude Code or Codex. The original's Source was opened at a desktop width and at 390 pixels wide in a browser's phone emulation, not on a phone. Pairing was never finished, and no capture device sent anything.
 
 ## 1. The install
 
