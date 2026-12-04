@@ -7,6 +7,7 @@
 import { FRAME_PAGES, FRAME_SANDBOX, MAIL_KEEP_MS, bodiesAhead, rowFromThread, changeLine, changeTurns, changedRow, deviceBackend, followChanges, frameReport, isPlaceKey, joinThread, labelChoices, leavesPlace, mailActions, mailCache, mailCost, mailRowWords, mailWhen, oppositeChange, orderPutBack, pacer, placeInput, placeIsStale, placeList, placeName, rowsItChanged, stampThread, threadReadAt, tooOld, warmOrder, wipeDevice } from './mail.js';
 import { mailWriter } from './mail-write.js';
 import { callDirection, callOriginal, makeCallsView } from './calls.js';
+import { parseProjectsRoute, projectPicker, projectsView } from './projects.js';
 import { CAPTURE_DOOR_WORDS, CAPTURE_KIND_WORDS, CAPTURE_STATE_LABELS, TEXT_GRID_COLUMNS, TEXT_RETENTION_NOTE, TEXT_SEARCH_NOTE, TEXT_VIEWS, captureCodeLifetimeMs, captureDeviceSummary, captureHealthSummary, captureLineInfo, captureStatusItems, conversationKey, parseTextsRoute, textBubbleGroups, textDefaultView, textGridValues, textOriginal, textRowWords, textsHref } from './texts.js';
 
 export { TEXT_RETENTION_NOTE, captureCodeLifetimeMs, captureHealthSummary, captureLineInfo, captureStatusItems, parseTextsRoute, textBubbleGroups, textOriginal, textRowWords, textsHref };
@@ -780,6 +781,11 @@ function forgetSession() {
   // Every mail this device kept, the Mail tab's screen, and the Texts tab's screen.
   forgetMail();
   forgetTexts();
+  // Projects & Goals and the project picker: what each held open, and what
+  // the view showed.
+  projects.forget();
+  projectOnMatter.forget();
+  document.querySelector('[data-view="projects"]').replaceChildren();
 }
 
 // An answer that no one is signed in here sends the person to sign in, with
@@ -2671,6 +2677,9 @@ async function renderMatter(id, params, box, state, token) {
     save: (value, sent) => save('notes', value.trim(), sent),
   });
 
+  // The project the matter is on, which projects.js draws once the page is up.
+  const projectBox = el('div', { 'data-matter-project': true });
+
   // The person's own fields, one row each, edited in place like the others.
   const values = got.values !== null && typeof got.values === 'object' ? got.values : {};
   const own = (Array.isArray(got.fields) ? got.fields : []).map((field) =>
@@ -2793,7 +2802,7 @@ async function renderMatter(id, params, box, state, token) {
     later === undefined ? null : el('p', { class: 'later muted', text: later }),
     stateRow,
     el('section', { class: 'part', 'aria-labelledby': 'summary' }, el('h2', { id: 'summary', text: 'Summary' }), el('p', { text: matter.summary || 'No summary yet.' }), matter.latest_update === '' ? null : el('p', { class: 'latest' }, el('span', { class: 'field-label', text: 'Latest ' }), el('span', { text: matter.latest_update }))),
-    el('section', { class: 'part fields', 'aria-label': 'Details' }, kind, lane, due, notes, ...own),
+    el('section', { class: 'part fields', 'aria-label': 'Details' }, kind, lane, due, notes, projectBox, ...own),
     el('section', { class: 'part', 'aria-labelledby': 'with' }, el('h2', { id: 'with', text: 'With' }), people.length === 0 ? el('p', { class: 'muted', text: 'No one is on this matter yet.' }) : whoList),
     el('section', { class: 'part', id: 'messages', 'aria-labelledby': 'messages-title' }, el('h2', { id: 'messages-title', text: 'Messages' }), got.messages.length === 0 ? el('p', { class: 'muted', text: 'No messages are behind this matter now.' }) : messages),
     el('section', { class: 'part', 'aria-labelledby': 'history-title' }, el('h2', { id: 'history-title', text: 'History' }), history),
@@ -2802,6 +2811,7 @@ async function renderMatter(id, params, box, state, token) {
   box.replaceChildren(...parts.filter((part) => part !== null));
   box.setAttribute('data-shows', matter.id);
   state.hidden = true;
+  void projectOnMatter.draw(projectBox, matter.id);
   if (params.get('at') === 'messages') {
     document.getElementById('messages').scrollIntoView();
   }
@@ -4622,6 +4632,13 @@ const writer = mailWriter({ el, icon, call, notice: showNotice, scope: writeMail
   readOnly: writeMailReadOnly, updated: writeMailUpdated,
   draftsHref: (account) => mailHref({ account, place: 'drafts' }),
   returnToMail: (account, thread) => { location.hash = mailHref({ account, place: 'primary' }, thread); } });
+
+// Projects & Goals, and the project on a matter's Details, drawn by
+// projects.js through this screen's own call, change and notice. A linked
+// matter opens on its own address, where its Source is.
+const projects = projectsView({ el, icon, call, change, notice: showNotice, advice: ADVICE, ended: endedAnswer,
+  openMatter: (matter) => { location.hash = `#/matter/${encodeURIComponent(matter)}`; } });
+const projectOnMatter = projectPicker({ el, call, change, notice: showNotice, advice: ADVICE, ended: endedAnswer });
 
 function writeMailScope() {
   const box = mailboxShown();
@@ -7571,6 +7588,8 @@ export function viewsFor(path, beside) {
     accounts: path === '/accounts',
     settings: path === '/settings',
     start: path === '/start' || path.startsWith('/start/'),
+    projects: parseProjectsRoute(path) !== null,
+    more: path === '/more',
   };
 }
 
@@ -7620,6 +7639,9 @@ export function scrollOwnerFor(views, reading) {
   return 'page';
 }
 
+// The views the navigation shows only on a wide screen, which More lists.
+const MORE_VIEWS = ['projects', 'held', 'accounts', 'start'];
+
 // The navigation entry an address belongs to.
 function navFor(path, params) {
   if (path === '/' || path.startsWith('/matter/')) {
@@ -7632,6 +7654,9 @@ function navFor(path, params) {
     return 'texts';
   }
   if (path === '/calls' || path.startsWith('/calls/')) return 'calls';
+  if (path === '/projects' || path.startsWith('/projects/')) {
+    return 'projects';
+  }
   // Every step of the walk belongs to its one entry, Set-up steps.
   return path.startsWith('/start') ? 'start' : path.slice(1);
 }
@@ -7668,6 +7693,11 @@ async function rerender() {
   const here = navFor(path, params);
   for (const link of document.querySelectorAll('[data-nav]')) {
     link.setAttribute('aria-current', link.getAttribute('data-nav') === here ? 'page' : 'false');
+  }
+  // More, where the navigation has no room for them, holds the views shown
+  // only on a wide screen: it is the entry shown while one of them is open.
+  if (MORE_VIEWS.includes(here)) {
+    document.querySelector('[data-nav="more"]').setAttribute('aria-current', 'page');
   }
   const open = path.startsWith('/matter/') ? path.slice('/matter/'.length) : null;
   if (open !== sources.matter) {
@@ -7730,6 +7760,10 @@ async function rerender() {
     await renderAccounts(params, token);
   } else if (views.start) {
     await renderStart(path, params, token);
+  } else if (views.projects) {
+    await projects.draw(document.querySelector('[data-view="projects"]'), path);
+  } else if (views.more) {
+    // More is a list of links, drawn once with the page.
   } else {
     const state = document.querySelector('[data-settings-state]');
     state.textContent = params.get('signin') === '1' ? 'Sign in to see the Brief.' : '';
