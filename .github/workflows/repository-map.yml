@@ -30,6 +30,61 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts
       - run: npm test
+        if: ${{ matrix.os != 'ubuntu-latest' }}
+      # Diagnostic, on all three Ubuntu entries (Windows keeps `npm test`): the
+      # same test files as `npm test`, in named groups run one after another,
+      # so the step a lost runner was on survives in the job's step list when
+      # its log does not. Files still run
+      # in parallel within a group, but no longer across groups, so this
+      # changes concurrency; a green run here does not identify the cause of
+      # the earlier losses. The first two steps are npm's pretest guard and a
+      # check that the groups cover exactly the `npm test` files, each once.
+      - name: Check that test files are found
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: npm run pretest
+      - name: Check the test groups cover the npm test files, each once
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: |
+          node --input-type=module <<'CHECK'
+          import fs from 'node:fs';
+          const quoted = (text) => [...text.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+          const files = (patterns) => patterns.flatMap((pattern) => fs.globSync(pattern)).map((file) => file.split('\\').join('/'));
+          const npmTest = files(quoted(JSON.parse(fs.readFileSync('package.json', 'utf8')).scripts.test));
+          const workflow = fs.readFileSync('.github/workflows/repository-map.yml', 'utf8');
+          const groups = [...workflow.matchAll(/^ +run: node --test (.+)$/gm)].map((match) => files(quoted(match[1])));
+          const grouped = groups.flat();
+          const problems = [];
+          if (groups.length === 0 || groups.some((group) => group.length === 0)) problems.push('a group has no files');
+          if (new Set(grouped).size !== grouped.length) problems.push('a file is in more than one group');
+          for (const file of npmTest) if (!grouped.includes(file)) problems.push(`not in a group: ${file}`);
+          for (const file of grouped) if (!npmTest.includes(file)) problems.push(`not an npm test file: ${file}`);
+          console.log(`npm test files: ${npmTest.length}; groups: ${groups.map((group) => group.length).join(' + ')} = ${grouped.length}`);
+          if (problems.length > 0) {
+            console.error(problems.join('\n'));
+            process.exit(1);
+          }
+          CHECK
+      - name: Test group 1 of 7, contracts and grid
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: node --test "contracts/test/**/*.test.ts" "packages/grid/test/*.test.mjs"
+      - name: Test group 2 of 7, app
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: node --test "modules/app/test/**/*.test.ts"
+      - name: Test group 3 of 7, sources
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: node --test "modules/sources/test/**/*.test.ts"
+      - name: Test group 4 of 7, brief and sorting
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: node --test "modules/brief/test/**/*.test.ts" "modules/sorting/test/**/*.test.ts"
+      - name: Test group 5 of 7, connections and effects
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: node --test "modules/connections/test/**/*.test.ts" "modules/effects/test/**/*.test.ts"
+      - name: Test group 6 of 7, access, operations, host, cli and mcp
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: node --test "modules/access/test/**/*.test.ts" "modules/operations/test/**/*.test.ts" "modules/host/test/**/*.test.ts" "modules/cli/test/**/*.test.ts" "modules/mcp/test/**/*.test.ts"
+      - name: Test group 7 of 7, people, store and links
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: node --test "modules/people/test/**/*.test.ts" "modules/store/test/**/*.test.ts" "modules/links/test/**/*.test.ts"
       - run: npm run typecheck
       - run: python -I _tools/links.py
       - run: python -I _tools/map.py --check
