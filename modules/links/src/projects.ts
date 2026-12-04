@@ -162,6 +162,24 @@ export function projectLinkHistory(links: readonly ProjectLink[], names: Readonl
   return lines;
 }
 
+// What a matter's history reads of its project links: every link the matter
+// has had, removed ones included, each project by the name it has now, or as
+// "a project" when no project has that ID. One query for the links and one for
+// their projects. Brief takes this from the program, so it reads no Links or
+// Plans table of its own.
+export type ProjectHistoryOf = (matter: string) => Promise<HistoryLine[]>;
+
+export function projectLinkHistoryOf(store: Store, projects: Pick<ProjectEnds, 'projects'>): ProjectHistoryOf {
+  return async (matter) => {
+    const links = await projectLinksOfMatter(store, matter);
+    if (links.length === 0) {
+      return [];
+    }
+    const named = await projects.projects([...new Set(links.map((link) => link.project))]);
+    return projectLinkHistory(links, new Map(named.map((project) => [project.id, project.name])));
+  };
+}
+
 const matterField = { kind: 'text', meaning: 'The ID of the matter.', required: true, max: 64 } as const;
 const projectField = { kind: 'text', meaning: 'The ID of the project.', required: true, max: 64 } as const;
 

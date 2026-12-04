@@ -206,6 +206,81 @@ test('the person replaces or takes off a matter\'s project, every removed link i
   assert.equal(projectLinkHistory([a], new Map())[0]!.what, 'This matter was linked to a project.');
 });
 
+test("a matter's History, through matter_get, dates each project link and its removal, by the project's name as it now is, beside its own and its message and person lines", async () => {
+  type Line = { at: string; who: string; what: string };
+  const matter = brief.matters.gutters!;
+  const historyOf = async (caller: Caller): Promise<Line[]> => {
+    const got = await call(caller, 'matter_get', { matter });
+    assert.equal(got.result, 'matter');
+    return got.history as Line[];
+  };
+  const onProjects = (lines: Line[]) => lines.filter((line) => / (?:linked to|taken off) (?:the project "|a project\.)/.test(line.what) && line.what.startsWith('This matter was'));
+  const others = (lines: Line[]) => lines.filter((line) => !onProjects(lines).includes(line));
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+  const before = await historyOf(you);
+  assert.ok(before.length > 0);
+  assert.deepEqual(onProjects(before), []);
+
+  const first = await newProject('Made-up history first project');
+  const second = await newProject('Made-up history second project');
+  await tick();
+  assert.equal((await call(you, 'link_set_project', { matter, project: first.id })).result, 'project_set');
+  let lines = await historyOf(you);
+  assert.equal(lines[0]!.what, 'This matter was linked to the project "Made-up history first project".');
+  assert.equal(lines[0]!.who, 'you');
+
+  // Moved: the new link and the old one's removal, at the one time, the new link first.
+  await tick();
+  const moved = await call(you, 'link_set_project', { matter, project: second.id });
+  assert.equal(moved.result, 'project_set');
+  lines = await historyOf(you);
+  assert.deepEqual(lines.slice(0, 3).map((line) => line.what), [
+    'This matter was linked to the project "Made-up history second project".',
+    'This matter was taken off the project "Made-up history first project".',
+    'This matter was linked to the project "Made-up history first project".',
+  ]);
+  assert.equal(lines[0]!.at, lines[1]!.at);
+  assert.equal(lines[0]!.at, (moved.link as ProjectLink).made_at);
+
+  // Taken off, then the projects renamed and closed: every line reads the name each has now.
+  await tick();
+  const [inForce] = (await rowsOf(matter)).filter((link) => link.state === 'active');
+  assert.equal((await call(you, 'link_remove_project', { link: inForce!.id })).result, 'removed');
+  assert.equal((await call(you, 'project_edit', { project: first.id, name: 'Made-up history first project, renamed', version: first.version })).result, 'changed');
+  assert.equal((await call(you, 'project_close', { project: second.id, version: second.version })).result, 'closed');
+  assert.equal((await call(you, 'matter_set_state', { matter, to: 'done' })).result, 'changed');
+  lines = await historyOf(you);
+  assert.deepEqual(onProjects(lines).map((line) => [line.who, line.what]), [
+    ['you', 'This matter was taken off the project "Made-up history second project".'],
+    ['you', 'This matter was linked to the project "Made-up history second project".'],
+    ['you', 'This matter was taken off the project "Made-up history first project, renamed".'],
+    ['you', 'This matter was linked to the project "Made-up history first project, renamed".'],
+  ]);
+  // The dates are the links' own, and the whole History stays newest first.
+  const rows = await rowsOf(matter);
+  assert.deepEqual(
+    onProjects(lines).map((line) => line.at).sort(),
+    rows.flatMap((link) => [link.made_at, link.removed_at!]).sort(),
+  );
+  assert.deepEqual(lines.map((line) => line.at), [...lines.map((line) => line.at)].sort().reverse());
+  // The matter's own lines and its message and person lines are as they were, with the Done after them.
+  assert.deepEqual(others(lines).slice(1), before);
+  assert.match(others(lines)[0]!.what, /done/i);
+
+  // Who may read the matter reads the same History; no agent may change a link.
+  assert.deepEqual(await historyOf(reader), lines);
+  assert.deepEqual(await historyOf(planner), lines);
+  assert.equal((await call(planner, 'link_set_project', { matter, project: first.id })).result, 'not_allowed');
+  assert.deepEqual(await historyOf(you), lines);
+
+  // A link whose project no project has reads as "a project".
+  const lost = brief.matters.permit!;
+  const at = new Date().toISOString();
+  assert.equal(await store.land([projectLinkWrite({ id: newProjectLinkId(), matter: lost, project: 'eeee5555eeee5555', state: 'active', made_by: 'you', made_at: at, removed_by: null, removed_at: null })]), 'landed');
+  const lostLines = ((await call(reader, 'matter_get', { matter: lost })).history as Line[]);
+  assert.deepEqual(onProjects(lostLines).map((line) => [line.at, line.what]), [[at, 'This matter was linked to a project.']]);
+});
+
 test('a repeat answers as the first did, and two changes at once leave one project in force on a matter', async () => {
   const one = await newProject('Made-up repeat project');
   const two = await newProject('Made-up racing project');

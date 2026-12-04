@@ -12,7 +12,7 @@ import { effectsTables } from '../../effects/src/fence.ts';
 import { preparedWork } from '../../effects/src/prepared.ts';
 import { sendWork } from '../../effects/src/send.ts';
 import { linksTables, linksWork } from '../../links/src/links.ts';
-import { projectLinkWork, projectLinksTables } from '../../links/src/projects.ts';
+import { projectLinkHistoryOf, projectLinkWork, projectLinksTables } from '../../links/src/projects.ts';
 import { operationsTables } from '../../operations/src/door.ts';
 import { peopleTables, peopleWork } from '../../people/src/people.ts';
 import { plansWork } from '../../plans/src/operations.ts';
@@ -59,7 +59,7 @@ export function partsWork(
     ...access.work,
     ...access.capture(captureLines(store)),
     ...storeWork(store),
-    ...briefWork(store),
+    ...briefWork(store, { projectHistory: projectLinkHistoryOf(store, projectEnds(store)) }),
     ...linksWork(store),
     ...peopleWork(store),
     ...plansWork(store),

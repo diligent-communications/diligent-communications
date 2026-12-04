@@ -253,7 +253,12 @@ async function briefLines(store: Store, shown: readonly { id: string; since: str
   return lines;
 }
 
-export function briefWork(store: Store): Readonly<Record<string, Work>> {
+// What the program may hand Brief to read for a matter's history beyond its
+// own rows and its message and person links: the dated lines of the matter's
+// project links. Without it a matter's history has none.
+export type BriefReads = { projectHistory?: (matter: string) => Promise<HistoryLine[]> };
+
+export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record<string, Work>> {
   return {
     ...viewsWork(store, { matterAt: async (id) => matterAndValues(store, id), stillAt, historyWrite }),
     async brief_list({ input, now }) {
@@ -323,9 +328,10 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
       const { matter, fields, values } = found;
       const links = await linksOfMatter(store, matter.id);
       const own = await store.rows<HistoryLine>('SELECT at, who, what FROM brief_history WHERE matter = ? ORDER BY id', matter.id);
+      const onProjects = (await reads.projectHistory?.(matter.id)) ?? [];
       // Oldest first, with the matter's own line before a link's at the same
       // time, then turned round: newest first.
-      const history = [...own, ...linkHistory(links)].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)).reverse();
+      const history = [...own, ...linkHistory(links), ...onProjects].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)).reverse();
       // The messages, newest first.
       const inForce = links
         .filter((link) => link.kind === 'message' && link.state !== 'removed')
