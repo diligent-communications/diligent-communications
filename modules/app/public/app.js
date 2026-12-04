@@ -6283,11 +6283,16 @@ function fileItem(account, message, file) {
 }
 
 async function downloadFile(account, message, file, button, status) {
-  button.disabled = true;
+  // Marked busy rather than disabled, so a keyboard keeps its place on the
+  // button; a second press while it is busy does nothing.
+  if (button.getAttribute('aria-disabled') === 'true') {
+    return;
+  }
+  button.setAttribute('aria-disabled', 'true');
   button.textContent = 'Downloading…';
   status.textContent = '';
   const answer = await call('attachment_get', { account, message, part: file.part });
-  button.disabled = false;
+  button.setAttribute('aria-disabled', 'false');
   button.textContent = 'Download';
   if (endedAnswer(answer)) {
     return;

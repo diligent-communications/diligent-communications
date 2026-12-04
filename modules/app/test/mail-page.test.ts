@@ -1836,7 +1836,7 @@ test("a message's files download whole from the mailbox they were read in, under
         // What the page saves, as a browser would be handed it: the link it
         // pressed, and the bytes behind the link's address.
         const saved: { name: string | null; href: string | null }[] = [];
-        const proto = Object.getPrototypeOf(page.document.body) as { click?: () => void };
+        const proto = Object.getPrototypeOf(page.document.querySelector('body')!) as { click?: () => void };
         proto.click = function (this: PageNode) {
           saved.push({ name: this.getAttribute('download'), href: this.getAttribute('href') });
         };
