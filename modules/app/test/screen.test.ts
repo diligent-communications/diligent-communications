@@ -127,6 +127,9 @@ test('every operation for the screen has a caller, and each form takes inputs it
     // An agent proposes a calendar event. The person edits, dismisses or adds
     // it on the matter, with event_edit, event_dismiss and event_add.
     'event_propose',
+    // An agent suggests a contact. The person accepts or dismisses it under
+    // Settings > People, with contact_suggestion_accept and _dismiss.
+    'contact_suggest',
     // Capture operations with a server entry only.
     'call_words_add',
     'capture_pair_finish',

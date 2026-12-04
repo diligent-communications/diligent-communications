@@ -10,19 +10,35 @@ import { startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { openStore } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
+import type { Write } from '../../../contracts/operation.ts';
+import type { Who } from '../../../contracts/who.ts';
 import {
   SUGGESTION_VALUE_LIMIT,
-  acceptSuggestion,
-  dismissSuggestion,
   pendingSuggestions,
   planAccept,
+  planDismiss,
+  planSuggest,
   reachAddedBy,
-  suggestContact,
   suggestionById,
   suggestionMatches,
 } from '../src/contact-suggestions.ts';
-import type { Suggestion } from '../src/contact-suggestions.ts';
+import type { AcceptTo, Receipt, Suggestion } from '../src/contact-suggestions.ts';
 import { holdersOf, newPersonId, peopleWork, personWrite } from '../src/people.ts';
+
+// The door lands a plan and, after a clash, runs it once more, reading again.
+// These do the same for the core's plans, without an activity line.
+async function landPlan(plan: () => Promise<{ receipt: Receipt; writes: Write[] }>): Promise<Receipt> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const planned = await plan();
+    if (planned.writes.length === 0 || (await store.land(planned.writes)) === 'landed') {
+      return planned.receipt;
+    }
+  }
+  return { result: 'unavailable', description: 'It could not be saved just now. Nothing changed.' };
+}
+const suggestContact = (_store: Store, input: { by: Who; name: string; values: readonly string[] }, now: Date) => landPlan(() => planSuggest(store, input, now));
+const acceptSuggestion = (_store: Store, id: string, to: AcceptTo, now: Date) => landPlan(() => planAccept(store, id, to, now));
+const dismissSuggestion = (_store: Store, id: string, now: Date) => landPlan(() => planDismiss(store, id, now));
 
 let install: Install;
 let store: Store;

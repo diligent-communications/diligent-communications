@@ -106,9 +106,9 @@ Operations, from the [operations table](../../map/target.md#operations):
 | A database at step 1 opens with step 2 and every person, person link, `person_get` and Brief line reads as before | `test/upgrade.test.ts` |
 | The sorting guide has the agent use `person_find` and never pick one of several | `../sorting/test/guide.test.ts` |
 
-## Piece three, slice S9: contact suggestions, the core (draft)
+## Piece three, slice S9: contact suggestions (draft)
 
-An agent or a capture device suggests a contact, and the owner accepts or dismisses it. Agents may suggest as well as the phone, by the owner's decision (Orca item 370, e13256: "Allow agent suggestions"). This core is functions only. The operations that open it through the door, the review screen, the phone's import and merging people are later pieces.
+An agent or a capture device suggests a contact, and the owner accepts or dismisses it. Agents may suggest as well as the phone, by the owner's decision (Orca item 370, e13256: "Allow agent suggestions"). The core is the functions below; the operations open them through the door, and Settings > People is the review screen the owner approved (Orca item 481, e13923: "Build as shown"). The phone's import, undoing an accept and merging people are later pieces.
 
 ### Inputs
 
@@ -127,6 +127,19 @@ An agent or a capture device suggests a contact, and the owner accepts or dismis
 6. `dismissSuggestion` closes a waiting suggestion and changes nothing else. A decided suggestion keeps no numbers or addresses, so a number later taken off a person is in none of people's tables. A dismissed suggestion may be made again as a new one.
 7. `reachAddedBy` lists the ways to reach a person that one accept added and that are still there, for a later, reviewed undo.
 
+Operations, from the [operations table](../../map/target.md#operations):
+
+| Operation | Input | Level | Named results |
+| --- | --- | --- | --- |
+| `contact_suggest` | `name`, `reach`: 1 to 20 numbers or addresses, one to a line | Prepare | `suggested` or `already_suggested`, with the suggestion's ID, maker, name and state |
+| `contact_suggestion_list` | none | You | `listed` with `suggestions`, oldest first: each one's ID, maker, name, when, and each value as suggested with the people who hold it |
+| `contact_suggestion_accept` | `suggestion`, `to`: `new_person` or `person`, and `person` with `person` | You | `accepted` with the `person` and the IDs `added`; `number_taken` with the `holders`; `already_decided`; `unknown_suggestion`; `unknown_person` |
+| `contact_suggestion_dismiss` | `suggestion` | You | `dismissed`; `already_decided`; `unknown_suggestion` |
+
+8. The work hands the door its writes, so a decision and its activity line land together, and a clash is run again by the door, as for `person_reach_add`. `contact_suggest` takes no request ID, so the values are in no kept answer; accept and dismiss take one, and `number_taken` keeps none, so the same request runs afresh once the number is freed. No answer of a change, no kept answer and no line holds a suggestion's values: an answer names the suggestion without them, and a line names `suggestion:<id>`. Only the owner's list shows them, while the suggestion waits.
+9. `to` is said, never guessed: `person` without a person, or a person with `new_person`, is `invalid_input`.
+10. Settings > People shows the waiting suggestions first: the source (the agent by its name), the proposed name and values, and where Accept goes. New person is chosen when no number in it is held. A number someone holds shows that holder as the current holder and chooses nothing, so Accept is off until the owner picks the holder. Accepting to the holder keeps their name and numbers and adds only what they lack. Dismiss changes nothing in People. The answer's result and words are shown, and the list is read again. On a phone, one suggestion is open at a time.
+
 ### Check
 
 | Hard rule | Test |
@@ -139,7 +152,11 @@ An agent or a capture device suggests a contact, and the owner accepts or dismis
 | Two accepts at once never make two holders of one number | `test/contact-suggestions.test.ts`: "two accepts at once" |
 | A decision is made once; repeated, stale and conflicting decisions keep the state and say what it was | `test/contact-suggestions.test.ts`: "a decision is made once" |
 | Dismissing changes nothing and keeps no value | `test/contact-suggestions.test.ts`: "dismissing changes no person" |
+| An agent at Prepare suggests and changes nothing; an agent at Read, a device and a caller with no sign-in are refused; only the person lists, accepts and dismisses, from the screen and the command line; no line or kept answer holds a value | `test/suggestion-review.test.ts`: "an agent at Prepare suggests a contact" |
+| A held number is never moved: accept as a new person is refused naming the holder, and accepting to the holder keeps them as they are | `test/suggestion-review.test.ts`: "a number someone holds is never moved" |
+| The target is said, never guessed; dismissing over the door changes nothing | `test/suggestion-review.test.ts`: "dismissing changes no person" |
+| The four operations, their levels and results, a tool each, and the screen's callers | `../operations/test/door.test.ts`, `../operations/test/levels.test.ts`, `../operations/test/three-ways.test.ts`, `../app/test/screen.test.ts` |
 
 ## Still to come (draft)
 
-Draft. The person's page, `person_list` and `person_edit` are later pieces. So are the rest of S9: its operations, the review screen, the phone's contacts and merging people. Names on the Texts and Calls rows are a later pull request. The [target map](../../map/target.md#the-parts) is the plan.
+Draft. The person's page, `person_list` and `person_edit` are later pieces. So are the rest of S9: the phone's contacts, undoing an accept and merging people. Names on the Texts and Calls rows are a later pull request. The [target map](../../map/target.md#the-parts) is the plan.

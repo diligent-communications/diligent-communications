@@ -1714,6 +1714,28 @@ const PROBES: readonly Probe[] = [
     result: 'removed',
     changes: false,
   },
+  // Contact suggestions write people's own rows only: an agent suggests, and
+  // the person accepts or dismisses.
+  { operation: 'contact_suggest', caller: sorter, input: () => ({ name: 'Made-up Jordan Fixture', reach: '(360) 555-0161\njordan@example.com' }), result: 'suggested', changes: false },
+  { operation: 'contact_suggestion_list', result: 'listed', changes: false },
+  {
+    operation: 'contact_suggestion_accept',
+    input: async (it) => {
+      const made = await run(it.setup.door, sorter, 'contact_suggest', { name: 'Made-up Riley Fixture', reach: '(360) 555-0162' });
+      return { suggestion: (made.suggestion as { id: string }).id, to: 'new_person' };
+    },
+    result: 'accepted',
+    changes: false,
+  },
+  {
+    operation: 'contact_suggestion_dismiss',
+    input: async (it) => {
+      const made = await run(it.setup.door, sorter, 'contact_suggest', { name: 'Made-up Casey Fixture', reach: '(360) 555-0163' });
+      return { suggestion: (made.suggestion as { id: string }).id };
+    },
+    result: 'dismissed',
+    changes: false,
+  },
   ...PLAN_PROBES,
   { operation: 'password_set', caller: nobody, input: (it) => ({ code: it.setup.setupCode, password: (it.made.password = madeUp('password')) }), result: 'set', changes: false },
   { operation: 'sign_in', caller: nobody, input: (it) => ({ password: it.made.password }), result: 'signed_in', changes: false },

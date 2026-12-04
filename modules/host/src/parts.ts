@@ -16,6 +16,7 @@ import { sendWork } from '../../effects/src/send.ts';
 import { linksTables, linksWork } from '../../links/src/links.ts';
 import { projectLinkHistoryOf, projectLinkWork, projectLinksTables } from '../../links/src/projects.ts';
 import { operationsTables } from '../../operations/src/door.ts';
+import { suggestionWork } from '../../people/src/contact-suggestions.ts';
 import { peopleTables, peopleWork } from '../../people/src/people.ts';
 import { plansWork } from '../../plans/src/operations.ts';
 import { plansTables, projectEnds } from '../../plans/src/plans.ts';
@@ -72,6 +73,7 @@ export function partsWork(
     ...briefWork(store, { projectHistory: projectLinkHistoryOf(store, projectEnds(store)) }),
     ...linksWork(store),
     ...peopleWork(store),
+    ...suggestionWork(store),
     ...plansWork(store),
     ...projectLinkWork(store, { matters: briefMatterEnds(store), projects: projectEnds(store) }),
     ...sorting,

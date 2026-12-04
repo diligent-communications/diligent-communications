@@ -111,6 +111,10 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'links.link_remove_person',
     'links.link_remove_project',
     'links.link_set_project',
+    'people.contact_suggest',
+    'people.contact_suggestion_accept',
+    'people.contact_suggestion_dismiss',
+    'people.contact_suggestion_list',
     'people.person_add',
     'people.person_find',
     'people.person_get',
@@ -220,6 +224,14 @@ test('the levels, request IDs and named results are the ones the operations tabl
     person_reach_list: ['you', false, 'listed unknown_person'],
     person_reach_add: ['you', false, 'added already_have number_taken unknown_person'],
     person_reach_remove: ['you', true, 'removed unknown_reach'],
+    // Contact suggestions: an agent at Prepare suggests, with no request ID,
+    // so the values are in no kept answer. Only the person lists what waits,
+    // and accepts or dismisses it. A held number keeps no answer: once the
+    // number is freed, the same request runs afresh.
+    contact_suggest: ['prepare', false, 'already_suggested suggested'],
+    contact_suggestion_list: ['you', false, 'listed'],
+    contact_suggestion_accept: ['you', true, 'accepted already_decided number_taken unknown_person unknown_suggestion'],
+    contact_suggestion_dismiss: ['you', true, 'already_decided dismissed unknown_suggestion'],
     link_set_project: ['you', true, 'already_so project_closed project_set unknown_matter unknown_project'],
     link_remove_project: ['you', true, 'already_so removed unknown_link'],
     link_matter_project: ['read', false, 'no_project project unknown_matter'],
@@ -1049,13 +1061,15 @@ test('a change whose writes clash twice answers unavailable and still leaves its
 });
 
 test('a result an operation names as not kept leaves its line and no kept answer, so the same request ID runs afresh; no other result is named', async () => {
-  // Text intake, the three draft and send operations and the calendar add name unkept results.
+  // Accepting a contact suggestion, text intake, the three draft and send
+  // operations and the calendar add name unkept results.
   const draftUnkept = ['draft_busy', 'needs_wider_permission', 'unknown_account', 'disconnected', 'needs_sign_in', 'setup_refused', 'unreadable'];
   const saveUnkept = [...draftUnkept, 'prepared_unavailable', 'prepared_preflight_failed', 'prepared_create_unknown'];
   const sendUnkept = [...draftUnkept, 'not_reachable', 'refused_address'];
   assert.deepEqual(
     operationList.filter((operation) => operation.not_kept !== undefined).map((operation) => [operation.name, operation.not_kept]),
     [
+      ['contact_suggestion_accept', ['number_taken']],
       ['call_add', ['unknown_line', 'dated_ahead']], ['call_words_add', ['unknown_call', 'out_of_order', 'too_long']],
       ['text_add', ['unknown_line', 'dated_ahead', 'limit_reached']], ['draft_save', saveUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept],
       ['event_add', ['add_unknown', 'calendar_unavailable']],
