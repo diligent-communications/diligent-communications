@@ -58,7 +58,9 @@ flowchart TD
     folder2 --> folder15
     folder2 --> folder16
     folder3 --> folder11
+    folder3 --> folder13
     folder3 --> folder8
+    folder3 --> folder9
     folder4 --> folder12
     folder4 --> folder15
     folder4 --> folder16
@@ -88,7 +90,7 @@ flowchart TD
 | --- | --- | --- | --- | --- |
 | [guides](../guides/CONTEXT.md) | — | Draft | The sorting guide, A recipe for each agent, The set-up guide | — |
 | [modules/access](../modules/access/CONTEXT.md) | 1 (draft) | Draft | The caller of a request, The person's sign-in and the agent sign-ins, The capture devices and their sign-ins | — |
-| [modules/app](../modules/app/CONTEXT.md) | 1 (draft) | Draft | The screen: the Brief, a matter, Mail, search, the held list, mailboxes, settings and the first-run walk | — |
+| [modules/app](../modules/app/CONTEXT.md) | 1 (draft) | Draft | The screen: the Brief, a matter, Mail, Texts, Projects & Goals, search, the held list, mailboxes, settings and the first-run walk | — |
 | [modules/brief](../modules/brief/CONTEXT.md) | 1 (draft) | Draft | The Brief, a matter and a search, A matter's changes: edit in place and its state, A message moved to another matter, What a sort writes on a matter, Saved views, The person's own fields and their values, The matter of a mail conversation | — |
 | [modules/cli](../modules/cli/CONTEXT.md) | 1 (draft) | Draft | The `diligent` command: one operation per command, The local bridge, `diligent mcp`, which keeps an agent's own sign-in | — |
 | [modules/connections](../modules/connections/CONTEXT.md) | 1 (draft) | Draft | The accounts and their states, A usable Google sign-in for an account, for connections' own requests, A mailbox open for one call, for another part's requests to Gmail, One message's words, read through an open mailbox, Where to open one message in Gmail's own web mail, Requests for the Mail tab, through an open mailbox, alone or in a bundle, The permission to organise mail, and whether each mailbox has it, Three changes through an open mailbox, alone or in a bundle, Draft and parent-header requests through an open mailbox, The send of one draft by its ID, and the Sent search, through an open mailbox | — |

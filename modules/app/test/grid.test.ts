@@ -608,20 +608,20 @@ test('what is kept for a device is its layout only: no row, no word an operation
 });
 
 test('a matter opens beside the grid on a wide screen, and on its own page otherwise', () => {
-  assert.deepEqual(script.viewsFor('/matter/m1', true), { brief: true, matter: false, mail: false, texts: false, search: false, held: false, accounts: false, settings: false, start: false });
-  assert.deepEqual(script.viewsFor('/matter/m1', false), { brief: false, matter: true, mail: false, texts: false, search: false, held: false, accounts: false, settings: false, start: false });
-  assert.deepEqual(script.viewsFor('/', false), { brief: true, matter: false, mail: false, texts: false, search: false, held: false, accounts: false, settings: false, start: false });
+  assert.deepEqual(script.viewsFor('/matter/m1', true), { brief: true, matter: false, mail: false, texts: false, search: false, held: false, accounts: false, settings: false, start: false, projects: false, more: false });
+  assert.deepEqual(script.viewsFor('/matter/m1', false), { brief: false, matter: true, mail: false, texts: false, search: false, held: false, accounts: false, settings: false, start: false, projects: false, more: false });
+  assert.deepEqual(script.viewsFor('/', false), { brief: true, matter: false, mail: false, texts: false, search: false, held: false, accounts: false, settings: false, start: false, projects: false, more: false });
   // Mail is a view of its own, with a conversation open in it or not.
   for (const address of ['/mail', '/mail/thread/t1']) {
-    assert.deepEqual(script.viewsFor(address, true), { brief: false, matter: false, mail: true, texts: false, search: false, held: false, accounts: false, settings: false, start: false }, address);
+    assert.deepEqual(script.viewsFor(address, true), { brief: false, matter: false, mail: true, texts: false, search: false, held: false, accounts: false, settings: false, start: false, projects: false, more: false }, address);
   }
   // Texts is a view of its own, with a conversation open in it or not.
   for (const address of ['/texts', '/texts/line-1/m1', '/texts/line-1/thread/t1']) {
-    assert.deepEqual(script.viewsFor(address, true), { brief: false, matter: false, mail: false, texts: true, search: false, held: false, accounts: false, settings: false, start: false }, address);
+    assert.deepEqual(script.viewsFor(address, true), { brief: false, matter: false, mail: false, texts: true, search: false, held: false, accounts: false, settings: false, start: false, projects: false, more: false }, address);
   }
   // The walk is a view of its own, at each of its steps.
   for (const step of ['/start', '/start/mailbox', '/start/agent', '/start/lanes']) {
-    assert.deepEqual(script.viewsFor(step, true), { brief: false, matter: false, mail: false, texts: false, search: false, held: false, accounts: false, settings: false, start: true }, step);
+    assert.deepEqual(script.viewsFor(step, true), { brief: false, matter: false, mail: false, texts: false, search: false, held: false, accounts: false, settings: false, start: true, projects: false, more: false }, step);
   }
   assert.equal(Object.values(script.viewsFor('/elsewhere', true)).some(Boolean), false);
   // Both are drawn by the one function, into the box it is given.
@@ -649,7 +649,7 @@ test("the page's rules do not loosen: _headers is as it was but for the one fram
   );
   const page = await readFile(path.join(publicFolder, 'index.html'), 'utf8');
   const loaded = Array.from(page.matchAll(/<(?:script|link)\s[^>]*(?:src|href)="([^"]+)"/g), ([, address]) => address);
-  assert.deepEqual(loaded, ['/grid/tabulator.min.css', '/grid/dilli-grid.css', '/app.css', '/grid/tabulator.min.js', '/grid/dilli-grid.browser.js', '/app.js']);
+  assert.deepEqual(loaded, ['/grid/tabulator.min.css', '/grid/dilli-grid.css', '/app.css', '/projects.css', '/grid/tabulator.min.js', '/grid/dilli-grid.browser.js', '/app.js']);
   assert.equal(/<style|\sstyle=/.test(page), false);
   const mailSource = await readFile(path.join(publicFolder, 'mail.js'), 'utf8');
   const frameSource = await readFile(path.join(publicFolder, 'mail-frame.js'), 'utf8');

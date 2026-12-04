@@ -154,6 +154,11 @@
   .plans-link[aria-current="page"] {
     background: transparent;
   }
+
+  /* Back from a project or goal comes to its row, marked as the one just open. */
+  .plans-link[data-plans-last] {
+    color: var(--fgColor-accent);
+  }
 }
 
 @media (min-width: 1000px) and (pointer: fine) {
@@ -446,5 +451,13 @@
   .pick-row,
   .pick-option {
     min-height: var(--control-medium-size);
+  }
+}
+
+/* More, in the navigation wherever the views shown only on a wide screen are
+   hidden, and gone where they are shown. */
+@media (min-width: 1000px) {
+  .nav-more {
+    display: none;
   }
 }

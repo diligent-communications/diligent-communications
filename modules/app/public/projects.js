@@ -201,12 +201,12 @@ export function projectsView({
   };
 
   // What the screen shows open; never a copy of a record.
-  const open = { closedToo: false, creating: null, renaming: false, closing: false, adding: false, editing: null, reviewing: null };
+  const open = { closedToo: false, creating: null, renaming: false, closing: false, adding: false, editing: null, reviewing: null, last: null };
   let drawn = 0;
   let shown = { root: null, path: null };
 
   function forget() {
-    Object.assign(open, { closedToo: false, creating: null, renaming: false, closing: false, adding: false, editing: null, reviewing: null });
+    Object.assign(open, { closedToo: false, creating: null, renaming: false, closing: false, adding: false, editing: null, reviewing: null, last: null });
     drawn += 1;
     shown = { root: null, path: null };
   }
@@ -268,17 +268,24 @@ export function projectsView({
 
     const said = el('p', { class: 'state-line plans-said', role: 'status', hidden: keepSaid === '' }, keepSaid);
     const isOpen = route.id !== null;
+    // The project or goal last open, so that Back on a phone comes to its row.
+    const cameFrom = open.last;
+    if (isOpen) {
+      open.last = { kind: route.kind, id: route.id };
+    }
     root.replaceChildren(
       head(isOpen),
       el('div', { class: 'view-body', 'data-scroll': 'page', tabindex: '-1' },
         said,
         open.creating === null ? null : createForm(said),
         el('div', { class: 'plans', 'data-plans-open': isOpen ? 'yes' : 'no' },
-          list(projects, goals, route, said),
+          list(projects, goals, route, said, cameFrom),
           detail(route, plan, matters, said))),
     );
     if (moved && !keepFocus && isOpen) {
       root.querySelector('[data-plans-title]')?.focus({ preventScroll: true });
+    } else if (moved && !keepFocus) {
+      root.querySelector('[data-plans-last]')?.focus();
     }
   }
 
@@ -321,7 +328,7 @@ export function projectsView({
   }
 
   // The list column: projects, then goals, each a ruled row that opens it.
-  function list(projects, goals, route, said) {
+  function list(projects, goals, route, said, cameFrom) {
     const group = (kind, answer) => {
       const title = kind === 'project' ? 'Projects' : 'Goals';
       if (answer.result !== 'listed') {
@@ -339,6 +346,7 @@ export function projectsView({
               class: 'plans-link',
               href: projectsHref(kind, plan.id),
               'aria-current': route.kind === kind && route.id === plan.id ? 'page' : false,
+              'data-plans-last': route.id === null && cameFrom?.kind === kind && cameFrom?.id === plan.id,
             },
             el('span', { class: 'plans-link-name', text: plan.name }),
             plan.state === 'closed' ? el('span', { class: 'plans-link-state', text: 'Closed' }) : null)))));
