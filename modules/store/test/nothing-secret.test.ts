@@ -190,6 +190,7 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'brief_matters',
     'brief_views',
     'connections_accounts',
+    'connections_calendar',
     'connections_pending',
     'effects_calendar_claims',
     'effects_calendar_proposals',
