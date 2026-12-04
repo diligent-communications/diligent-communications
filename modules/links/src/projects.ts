@@ -182,6 +182,17 @@ export function projectLinkHistoryOf(store: Store, projects: Pick<ProjectEnds, '
 
 const matterField = { kind: 'text', meaning: 'The ID of the matter.', required: true, max: 64 } as const;
 const projectField = { kind: 'text', meaning: 'The ID of the project.', required: true, max: 64 } as const;
+// The link the caller last read the matter on, so a choice made on an old
+// reading moves nothing. Left out, the matter is put on the project whatever
+// it is on now.
+const fromField = {
+  kind: 'text',
+  meaning: 'The ID of the project link in force when the matter was read, or none when it was on no project. When the matter is otherwise now, nothing changes and the answer is changed_since with the link in force now.',
+  required: false,
+  min: 1,
+  max: 64,
+} as const;
+const NO_LINK = 'none';
 
 // The operations of a matter's project link, as the operations list will show
 // them. The person links and takes off; anyone who may read reads.
@@ -193,7 +204,7 @@ export const projectLinkOperations: readonly Operation[] = [
     level: 'you',
     changes: true,
     request_id: true,
-    input: { matter: matterField, project: projectField },
+    input: { matter: matterField, project: projectField, from: fromField },
     results: {
       project_set: 'The matter is on the project.',
       already_so: 'The matter was already on that project.',
@@ -261,6 +272,17 @@ export function projectLinkWork(store: Store, ends: { matters: MatterEnds; proje
         return { ...unknownProject, on };
       }
       const current = await projectOfMatter(store, matter.id);
+      // Read on another link, or on none: nothing changes, and the caller is
+      // given the link in force now. The landing below holds the same reading,
+      // so a link changed after this read refuses it, and the door reads again.
+      if (input.from !== undefined && String(input.from) !== (current?.id ?? NO_LINK)) {
+        const fresh = current === undefined ? undefined : await ends.projects.project(current.project);
+        const where = current === undefined ? 'on no project' : fresh === undefined ? 'on a project' : `on the project "${fresh.name}"`;
+        return {
+          on,
+          answer: { result: 'changed_since', description: `Someone changed this first. The matter "${matter.title}" is now ${where}.`, link: current ?? null, project: fresh ?? null },
+        };
+      }
       if (current?.project === project.id) {
         return { on, answer: { result: 'already_so', description: `The matter "${matter.title}" is already on the project "${project.name}".`, link: current, project } };
       }

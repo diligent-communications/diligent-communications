@@ -326,6 +326,130 @@ test('a repeat answers as the first did, and two changes at once leave one proje
   assert.deepEqual((await rowsOf(refund)).map((link) => link.state), ['removed']);
 });
 
+test('a change made on an old reading moves nothing: from names the link read, or none, and the caller is given the link in force now', async () => {
+  const x = await newProject('Made-up stale reading X');
+  const y = await newProject('Made-up stale reading Y');
+  const matter = brief.matters.water!;
+  const active = async () => (await rowsOf(matter)).filter((link) => link.state === 'active').map((link) => [link.id, link.project]);
+
+  // Read on no project, then put on X elsewhere: a choice of Y made on that reading moves nothing.
+  const onX = (await call(you, 'link_set_project', { matter, project: x.id })).link as ProjectLink;
+  const late = await call(you, 'link_set_project', { matter, project: y.id, from: 'none' });
+  assert.equal(late.result, 'changed_since');
+  assert.equal(late.description, `Someone changed this first. The matter "${((await call(reader, 'matter_get', { matter })).matter as { title: string }).title}" is now on the project "Made-up stale reading X".`);
+  assert.equal((late.link as ProjectLink).id, onX.id);
+  assert.equal((late.project as Plan).id, x.id);
+  assert.deepEqual(await active(), [[onX.id, x.id]]);
+  assert.equal((await rowsOf(matter)).length, 1);
+
+  // Read on X, the move confirmed: X is replaced as before.
+  const moved = await call(you, 'link_set_project', { matter, project: y.id, from: onX.id });
+  assert.equal(moved.result, 'project_set');
+  assert.equal((moved.replaced as ProjectLink).id, onX.id);
+  const onY = moved.link as ProjectLink;
+
+  // The removed X link, or none, is an old reading now: X is not put back, and the removed link stays removed.
+  for (const from of [onX.id, 'none']) {
+    const stale = await call(you, 'link_set_project', { matter, project: x.id, from });
+    assert.equal(stale.result, 'changed_since', from);
+    assert.equal((stale.link as ProjectLink).id, onY.id);
+  }
+  assert.deepEqual(await active(), [[onY.id, y.id]]);
+  assert.deepEqual((await rowsOf(matter)).map((link) => [link.id, link.state]), [[onX.id, 'removed'], [onY.id, 'active']]);
+  // Read on Y, asked for Y: already so, as before.
+  assert.equal((await call(you, 'link_set_project', { matter, project: y.id, from: onY.id })).result, 'already_so');
+
+  // Taken off, then put back on X on the reading of none: the Undo of a Take off.
+  assert.equal((await call(you, 'link_remove_project', { link: onY.id })).result, 'removed');
+  const back = await call(you, 'link_set_project', { matter, project: x.id, from: 'none' });
+  assert.equal(back.result, 'project_set');
+  assert.equal(back.replaced, null);
+  const none = await call(you, 'link_set_project', { matter, project: y.id, from: onY.id });
+  assert.equal(none.result, 'changed_since');
+  assert.equal((none.link as ProjectLink).id, (back.link as ProjectLink).id);
+
+  // Left out, the matter goes on the project whatever it is on now, as callers have always had it.
+  const unguarded = await call(you, 'link_set_project', { matter, project: y.id });
+  assert.equal(unguarded.result, 'project_set');
+  assert.equal((unguarded.replaced as ProjectLink).id, (back.link as ProjectLink).id);
+  // On no project, the answer says so; an empty reading is no reading.
+  const glass = brief.matters.glass!;
+  const nothing = await call(you, 'link_set_project', { matter: glass, project: y.id, from: onY.id });
+  assert.equal(nothing.result, 'changed_since');
+  assert.equal(nothing.link, null);
+  assert.equal(nothing.project, null);
+  assert.match(String(nothing.description), /is now on no project\.$/);
+  assert.equal((await call(you, 'link_set_project', { matter: glass, project: y.id, from: '' })).result, 'invalid_input');
+  assert.deepEqual(await rowsOf(glass), []);
+  // Agents still change nothing, reading or not.
+  assert.equal((await call(planner, 'link_set_project', { matter: glass, project: y.id, from: 'none' })).result, 'not_allowed');
+  assert.deepEqual(await rowsOf(glass), []);
+});
+
+test('a link changed between the read and the landing refuses the guarded change, a repeat answers as the first did, and no old link comes back', async () => {
+  const x = await newProject('Made-up landing race X');
+  const y = await newProject('Made-up landing race Y');
+  const z = await newProject('Made-up landing race Z');
+  // On no project now, with the links it had kept removed.
+  const matter = brief.matters.registration!;
+  const kept = (await rowsOf(matter)).length;
+  assert.ok((await rowsOf(matter)).every((link) => link.state === 'removed'));
+  const since = async () => (await rowsOf(matter)).slice(kept);
+
+  // Read on none; another link lands before this one: the landing is refused.
+  const onNone = await linkWork(store).link_set_project!({ caller: you, input: { matter, project: x.id, from: 'none' }, now: new Date() });
+  assert.equal(onNone.answer.result, 'project_set');
+  const first = (await call(you, 'link_set_project', { matter, project: y.id })).link as ProjectLink;
+  assert.equal(await store.land(onNone.writes!), 'clash');
+  // Read on the Y link; Y is replaced by Z before the landing: refused.
+  const onFirst = await linkWork(store).link_set_project!({ caller: you, input: { matter, project: x.id, from: first.id }, now: new Date() });
+  assert.equal(onFirst.answer.result, 'project_set');
+  const second = (await call(you, 'link_set_project', { matter, project: z.id })).link as ProjectLink;
+  assert.equal(await store.land(onFirst.writes!), 'clash');
+  assert.deepEqual((await since()).map((link) => [link.id, link.project, link.state]), [[first.id, y.id, 'removed'], [second.id, z.id, 'active']]);
+
+  // Through the door: another change lands after the work has read; the door reads again and answers changed_since.
+  let racer: ProjectLink | undefined;
+  const real = linkWork(store);
+  const racing = openDoor({
+    store,
+    operations,
+    work: {
+      ...partsWork(store, openAccess({ store, setupCode: undefined }), noReaderYet),
+      ...plansWork(store),
+      ...real,
+      async link_set_project(args) {
+        const outcome = await real.link_set_project!(args);
+        if (racer === undefined) {
+          racer = (await call(you, 'link_set_project', { matter, project: y.id })).link as ProjectLink;
+        }
+        return outcome;
+      },
+    },
+  });
+  const raced = (await racing.run(you, 'link_set_project', { request_id: madeUp('request'), matter, project: x.id, from: second.id })).answer;
+  assert.equal(raced.result, 'changed_since');
+  assert.equal((raced.link as ProjectLink).id, racer!.id);
+  assert.deepEqual((await rowsOf(matter)).filter((link) => link.state === 'active').map((link) => [link.id, link.project]), [[racer!.id, y.id]]);
+  assert.equal((await since()).filter((link) => link.project === x.id).length, 0, 'X never landed');
+
+  // A repeat answers as the first did, after the matter has moved on, and puts nothing back.
+  const other = brief.matters.newsletter!;
+  const request = { request_id: madeUp('request'), matter: other, project: x.id, from: 'none' };
+  const put = await call(you, 'link_set_project', request);
+  assert.equal(put.result, 'project_set');
+  const after = (await call(you, 'link_set_project', { matter: other, project: z.id, from: (put.link as ProjectLink).id })).link as ProjectLink;
+  assert.deepEqual(await call(you, 'link_set_project', request), put);
+  assert.equal((await call(you, 'link_set_project', { ...request, from: after.id })).result, 'request_id_reused');
+  const refusedRequest = { request_id: madeUp('request'), matter: other, project: y.id, from: (put.link as ProjectLink).id };
+  const refused = await call(you, 'link_set_project', refusedRequest);
+  assert.equal(refused.result, 'changed_since');
+  assert.deepEqual(await call(you, 'link_set_project', refusedRequest), refused);
+  assert.deepEqual((await rowsOf(other)).map((link) => [link.project, link.state]), [[x.id, 'removed'], [z.id, 'active']]);
+  const lines = await store.rows<{ result: string }>("SELECT result FROM activity WHERE operation = 'link_set_project' AND on_what = ? ORDER BY rowid", `matter:${other}`);
+  assert.deepEqual(lines.map((line) => line.result), ['project_set', 'project_set', 'changed_since']);
+});
+
 test('the message and person links stay as they were: their table, their rows and their operations', async () => {
   // The links table's own steps are unchanged; project links are a table of their own.
   assert.equal(linksTables.steps.length, 4);
