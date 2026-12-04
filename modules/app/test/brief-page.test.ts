@@ -1512,30 +1512,69 @@ test('a newer set of rows replaces one still on its way: a set replaced before i
   await it.atCommandLine.call('matter_set_state', { matter: deposit, to: 'open' });
 });
 
-test('signing out while one grid draw is under way and another is queued leaves no grid and no row: the queued draw never mounts or draws', async () => {
-  const own = await startBriefInstall();
-  try {
-    const first = gate();
-    const grid = heldGrid({ now: first });
-    await withPage('#/', { wide: true, grid, on: own }, async (page) => {
-      await page.until(() => stubTitles(page).length > 0, 'the first rows');
-      const filter = q(page, '[data-filter]');
-      filter.value = 'Pellworth';
-      await filter.fire('input');
-      await page.until(() => grid.made.rendered === 2, 'a draw under way');
-      filter.value = 'Water';
-      await filter.fire('input');
-      const form = q(page, 'form[data-operation="sign_out"]');
-      await form.fire('submit');
-      await page.until(() => form.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out answered');
-      first.open();
-      await page.idle();
-      gridGone(page);
-      assert.equal(page.document.querySelectorAll('.stub-row').length, 0, 'no row of the grid');
-      assert.deepEqual([grid.made.created, grid.made.rendered, grid.made.destroyed], [1, 2, 1], 'the queued draw made no grid and drew nothing');
+test('signing out while one grid draw is under way and another is queued leaves no grid and no row: the queued draw never mounts or draws', async (t) => {
+  for (const firstAnswer of ['sign_out', 'account_list']) {
+    await t.test(`${firstAnswer} answers first`, async () => {
+      const own = await startBriefInstall();
+      try {
+        const draw = gate();
+        const grid = heldGrid({ now: draw });
+        await withPage('#/', { wide: true, grid, on: own }, async (page) => {
+          const signedOut = () => page.document.querySelector('[data-signed-out]') !== null;
+          const location = (globalThis as typeof globalThis & { location: { hash: string } }).location;
+          const atSignIn = () => location.hash === SIGN_IN_STEP && inWalk(page, 'signin');
+          await page.until(() => stubTitles(page).length > 0, 'the signed-in Brief rows');
+          await page.idle();
+          assert.equal(signedOut(), false, 'the page starts signed in');
+
+          const filter = q(page, '[data-filter]');
+          filter.value = 'Pellworth';
+          await filter.fire('input');
+          await page.until(() => grid.made.rendered === 2, 'a draw under way');
+          filter.value = 'Water';
+          await filter.fire('input');
+
+          const form = q(page, 'form[data-operation="sign_out"]');
+          const signOut = page.hold('sign_out');
+          try {
+            await form.fire('submit');
+            await signOut.reached;
+            assert.equal(signedOut(), false, 'the server ended the session while its reply is held');
+            assert.deepEqual([grid.made.created, grid.made.rendered, grid.made.destroyed], [1, 2, 0]);
+            if (firstAnswer === 'sign_out') {
+              signOut.release();
+              await page.until(() => signedOut() && form.getAttribute('aria-busy') === 'false', 'the sign-out reply ends the session');
+            }
+
+            // The Accounts page asks for both reads. Hold the sorting reply
+            // so the real account_list refusal is what opens the sign-in step.
+            const sorting = page.hold('sort_status');
+            try {
+              page.go('#/accounts');
+              await sorting.reached;
+              await page.until(() => signedOut() && atSignIn(), 'the signed-out status and sign-in route');
+              if (firstAnswer === 'account_list') {
+                assert.equal(form.getAttribute('aria-busy'), 'true', 'the explicit sign-out reply is still held');
+              }
+            } finally {
+              sorting.release();
+            }
+            signOut.release();
+            draw.open();
+            await page.idle();
+            assert.ok(signedOut() && atSignIn(), 'the page stays signed out at sign-in');
+            gridGone(page);
+            assert.equal(page.document.querySelectorAll('.stub-row').length, 0, 'no row of the grid');
+            assert.deepEqual([grid.made.created, grid.made.rendered, grid.made.destroyed], [1, 2, 1], 'the queued draw made no grid and drew nothing');
+          } finally {
+            signOut.release();
+            draw.open();
+          }
+        });
+      } finally {
+        await own.close();
+      }
     });
-  } finally {
-    await own.close();
   }
 });
 
