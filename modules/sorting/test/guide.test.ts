@@ -174,6 +174,11 @@ test('the sorting guide says what to do and predicts no answer: a named result a
       if (!results.has(word)) {
         continue;
       }
+      // `proposed` is also what the answer's `person` says of a suggested
+      // person: on that line it names the person's link, not a call's result.
+      if (word === 'proposed' && /`person` says [^.]*`proposed`/.test(text)) {
+        continue;
+      }
       seen.add(word);
       const before = text.slice(0, match.index);
       const heads = /^\s*- (`[a-z_]+` or )*$/.test(before);

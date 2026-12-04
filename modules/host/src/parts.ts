@@ -37,7 +37,7 @@ export const PART_TABLES: readonly Tables[] = [storeTables, operationsTables, ac
 
 // What gives one request its calendar, from that request's connections. An
 // entry that names none has `noCalendarYet`: no account, so no proposal and
-// no provider write. Only a test entry hands in a pretend calendar.
+// no provider write. Only a test entry hands in a stand-in calendar.
 export type CalendarFor = (connections: Connections) => CalendarConnection;
 export const noCalendarFor: CalendarFor = () => noCalendarYet;
 
