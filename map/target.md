@@ -101,7 +101,7 @@ operations writes its activity rows through store, because only store talks to t
 
 **links.** What belongs to what: a message to a matter, a matter to a person, later a matter to a project. It owns every link, who made it, who accepted it, and the undo. A link is never deleted, only marked removed.
 
-**people.** The light record of people: one page per person with what was said, their open matters and their projects. It owns person records. Google Contacts stays the address book. A match, in piece 6, is done through connections. From piece three a capture device may suggest a contact, and nothing becomes a person without the person's tap. No pipelines, no marketing.
+**people.** The light record of people: one page per person with what was said, their open matters and their projects. It owns person records and their ways to reach them: Diligent holds the people record, the phone app is its doorway, and syncing out to Google Contacts is not chosen. A phone number belongs to one person, and a mail address may be shared. From piece three a capture device may suggest a contact, and nothing becomes a person without the person's tap. No pipelines, no marketing.
 
 **plans.** Projects and goals. Both are standalone and both are built from one block: steps with dates. A project and a goal each have their own ID. It owns projects, goals and steps. It holds the conversation side only. Estimates, costs and bills stay in the person's other apps, linked. Prepare may suggest a step. That suggestion writes nothing until the person accepts, and it does not create, edit or close one.
 
@@ -223,7 +223,10 @@ Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **
 | links | `link_accept_person`, `link_remove_person` | Accept or remove a person on a matter | You | `accepted`, `removed`, `already_so`, `unknown_link` |
 | links | `matter_merge`, `matter_split` | Join two matters, or part one | You | `merged`, `split` |
 | people | `contact_suggest` | A capture device suggests a contact: a name with its numbers and mail addresses. Nothing becomes a person by it | You, or a device | `suggested`, `already_have`, `door_off` |
-| people | `person_list`, `person_get`, `person_edit` | The people and one person's page. Piece 1 has `person_get` only, with a person's name and whether the record is confirmed | Read, and You for the edit | `listed`, `person`, `unknown_person`, `changed` |
+| people | `person_list`, `person_get`, `person_edit` | The people and one person's page. Piece 1 has `person_get` only, with a person's name and whether the record is confirmed. It says nothing of a person's numbers or addresses | Read, and You for the edit | `listed`, `person`, `unknown_person`, `changed` |
+| people | `person_find` | Which people hold each of up to 100 numbers or addresses, one to a line, by their whole identity. Never by last digits, and never one picked from several | Read | `found` |
+| people | `person_add` | The person adds someone by name, confirmed | You | `added` |
+| people | `person_reach_list`, `person_reach_add`, `person_reach_remove` | One person's numbers and mail addresses: list, add or remove. A phone number belongs to one person; a mail address may be shared. Adding takes no request ID, so the value is in no kept answer | You | `listed`, `added`, `already_have`, `number_taken`, `removed`, `unknown_person`, `unknown_reach` |
 | plans | `project_*`, `goal_*`, `step_*` | Make, list, edit and close projects, goals and steps. Prepare may suggest steps | Read or You | `listed`, `changed`, `suggested` |
 | effects | `draft_save`, `draft_discard` | Create, replace on a version or permanently discard one unsent Gmail draft. No draft words are kept in Diligent | You | `saved`, `discarded`, `draft_changed`, `gone`, `refused`, `too_long`, `draft_busy`, `send_open`, `send_closed`, `needs_wider_permission` and mailbox failures |
 | effects | `draft_get` | Read an unsent draft from Gmail. See the [effects contract](../modules/effects/CONTEXT.md#mail-slice-3-unsent-drafts-complete) for what the caller is given | Prepare | `draft`, `gone`, `too_long`, `needs_wider_permission`, `reference_level` and mailbox failures |
@@ -258,7 +261,7 @@ Until a piece writes code, the shapes below are the plan in this map. That piece
 
 - **Matter.** Written in [contracts](../contracts/CONTEXT.md#matter), with its history line. `version` goes up with every change. `kind` is `money`, `do` or `reply`. `lane` is a short tag: the lanes the person picked are offered first, and any other is still a lane. The line is `title`, `next_action`, `owed_by`, `summary`, `latest_update` and `timing`. `owed_by` is the person, the other party, or a name. `state` is `open`, `waiting`, `snoozed` (until `snoozed_until`), `done` or `dismissed`. `main_action` is `reply`, `schedule`, `contact` or `none`. `notes` and `due` are the person's only. `set_by_you` lists the fields the person has edited.
 - **Source message.** Written in [contracts](../contracts/CONTEXT.md#source-message). `id` is Diligent's own ID for the message. `kind` is `mail`, `text` or `call`. `account` is this install's ID for the mailbox, or for the line of a text or a call, and `provider_id` is the provider's own ID. `thread`, the UTC times `happened_at` and `noticed_at`, and `hints`, which are label IDs from the mail client for a mail, and for a text or a call what the capture device said of it. `reachable` is `yes`, `gone` or `not_reachable`. `outcome` is none yet, `no_action`, `linked`, or `held` with a `reason`. `outcome_by`, `outcome_at` and `run` say who recorded it, when, and in which run. No subject, no sender, no body.
-- **Person.** Identity, name, ways to reach them, and `confirmed` (`yes` or `no`). The ID, name and `confirmed` are written in [contracts](../contracts/CONTEXT.md#person); ways to reach them come with the person's page.
+- **Person.** Identity, name, ways to reach them, and `confirmed` (`yes` or `no`). The ID, name and `confirmed` are written in [contracts](../contracts/CONTEXT.md#person), and ways to reach them, with the one normaliser, in [contracts](../contracts/CONTEXT.md#way-to-reach).
 - **Link.** Written in [contracts](../contracts/CONTEXT.md#link). The two ends. `kind` is a message to a matter, a matter to a person, or later a matter to a project. `state` is `proposed`, `active` or `removed`. It records who made it and when, who accepted it and when, and who removed it and when. A message link also carries a short quote, the sender's name and the date.
 - **Agent.** Name, level (`read`, `prepare` or `act`), on or off, and when it was made and last used.
 - **Sort run.** Written in [contracts](../contracts/CONTEXT.md#sort-run), with its [receipt](../contracts/CONTEXT.md#receipt). Who owns it, the times, and how it ended: `finished`, `stopped` or `timed_out`. The receipt counts, per account, offered, no action, linked, held, gone, left waiting and not offered, and says `complete` or `partial`.
@@ -290,6 +293,7 @@ Until a piece writes code, the shapes below are the plan in this map. That piece
 | The person's fields and values | Each field's name, type and choices, and what each matter holds in it, as the person typed it | With the matter. A removed field is kept with its values. The export file should include them |
 | Links | The link fields, including a quote of at most 300 characters | With the matter |
 | People, projects, goals, steps | As the parts describe | Until the person deletes them |
+| A person's numbers and mail addresses | Each as the person typed it, with its identity from the one normaliser, and who added it | Until the person removes it. Removing it leaves no copy in people's tables, a kept answer or an activity line; a text or call keeps its party as it was reported. The export file should include them |
 | Prepared replies | New words, source IDs, kind, attribution, time and optional forward addresses. The kept save answer holds the returned draft IDs | Words and forward addresses are erased on first save, discard or after 30 days |
 | Agents, the person's signed-in devices, sessions | Names, levels, and hashes of the password, agent tokens and sessions. A fingerprint of each used set-up code, and the count of wrong password tries | Until removed. A session ends by itself when it is not used. The export file holds none of those sign-ins |
 | Sort runs, what each was handed, receipts and each message's outcome history | IDs, times, counts, the names of outcomes and their one-line reasons | One year |
@@ -314,7 +318,7 @@ No backup holds a sign-in is a rule about the file `export_make` makes. That fil
 | sorting | First | | same rules | same rules | | |
 | brief | First | | | | | |
 | links | First, including `link_move_message` and `link_remove_person` | | | | adds project links | |
-| people | First, a name on the line | | adds numbers and contact suggestions | | the page | Google Contacts |
+| people | First, a name on the line | | adds numbers and contact suggestions | | the page | |
 | effects | | First, unsent drafts | | | | adds events and contacts |
 | plans | | | | | First | |
 | guides | First, the sorting guide and the recipes | | | | | |
