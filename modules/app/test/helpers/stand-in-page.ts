@@ -257,7 +257,10 @@ export class PageNode {
     if (parent === null) {
       return;
     }
-    const nodes = items.filter((item): item is PageNode => typeof item !== 'string');
+    // As a browser moves each node as it gathers the items, a node given more
+    // than once ends up only where it was given last. Words are each kept.
+    const placed = items.filter((item, index) => typeof item === 'string' || items.lastIndexOf(item) === index);
+    const nodes = placed.filter((item): item is PageNode => typeof item !== 'string');
     const moving = (child: PageNode | string) => typeof child !== 'string' && nodes.includes(child);
     let next = parent.children.indexOf(this) + 1;
     while (next < parent.children.length && moving(parent.children[next]!)) {
@@ -268,7 +271,7 @@ export class PageNode {
     for (const node of nodes) {
       node.remove();
     }
-    parent.children.splice(at, 0, ...items);
+    parent.children.splice(at, 0, ...placed);
     for (const node of nodes) {
       node.parent = parent;
     }
