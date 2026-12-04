@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../store/CONTEXT.md", "../../contracts/CONTEXT.md#account", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#work"]
-produces: ["The accounts and their states", "A usable Google sign-in for an account, for connections' own requests", "A mailbox open for one call, for another part's requests to Gmail", "One message's words, read through an open mailbox", "Where to open one message in Gmail's own web mail", "Requests for the Mail tab, through an open mailbox, alone or in a bundle", "The permission to organise mail, and whether each mailbox has it", "Three changes through an open mailbox, alone or in a bundle", "Draft and parent-header requests through an open mailbox", "The send of one draft by its ID, and the Sent search, through an open mailbox"]
+produces: ["The accounts and their states", "A usable Google sign-in for an account, for connections' own requests", "A mailbox open for one call, for another part's requests to Gmail", "One message's words, read through an open mailbox", "Where to open one message in Gmail's own web mail", "Requests for the Mail tab, through an open mailbox, alone or in a bundle", "The permission to organise mail, and whether each mailbox has it", "Three changes through an open mailbox, alone or in a bundle", "Draft and parent-header requests through an open mailbox", "The send of one draft by its ID, and the Sent search, through an open mailbox", "One attachment of a message, read by its part through an open mailbox"]
 ---
 # connections — Sign-ins to outside accounts
 
@@ -196,7 +196,7 @@ This slice adds the requests to Gmail that [sources](../sources/CONTEXT.md)' rea
       - Its headers.
       - Its text: the first plain part, else the start of the first HTML part, up to 262,144 letters of its data, turned into text by step 11's rule; `text_cut` says when the HTML was longer.
       - Its first HTML part as Gmail sent it, base64url, with the character set the part names, not decoded, because decoding a large page is most of the processing of reading it (see Open). [MessagePartBody](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments): `data` is "The body data of a MIME message part as a base64url encoded string".
-      - Each attachment by its name, type and size only. A part with a `filename`, which the message's page says is "Only present if this message part represents an attachment", is an attachment. A part with an `attachmentId` and no name, such as a picture sent inside the mail, is passed over. Reading a message never asks for an attachment: only `readAttachment` does ([Mail slice 4](#mail-slice-4-reading-one-attachment-local-candidate)).
+      - Each attachment by its name, type and size only. The `body` answer the Mail tab reads (`ReadingWithParts`) also gives each one's `part`, the part ID `readAttachment` takes, or null when the walk of step 3 finds none at its place. A part with a `filename`, which the message's page says is "Only present if this message part represents an attachment", is an attachment. A part with an `attachmentId` and no name, such as a picture sent inside the mail, is passed over. Reading a message never asks for an attachment: only `readAttachment` does ([Mail slice 4](#mail-slice-4-reading-one-attachment-local-candidate)).
     - The labels: each label's ID, name, `system` or `user`, and whether it is shown. No page states how long a name may be, so none is dropped for its length; it is cut at 500 characters (a proposal).
     - A label's counts: two whole numbers, or none.
     - The changes: the IDs of the conversations changed, the labels added or removed, and `unplaced` when any change named no thread.
@@ -384,7 +384,7 @@ Gmail facts checked 2026-12-01:
 
 ## Mail slice 4: reading one attachment (local candidate)
 
-The provider half of the approved download path ([Mail plan](../../map/target.md), slice 4): one attachment of one message, read from the mailbox that holds it. No operation, route, screen, agent tool or tally calls it yet; that binding is [sources](../sources/CONTEXT.md)' and [host](../host/CONTEXT.md)'s to add.
+The provider half of the approved download path ([Mail plan](../../map/target.md), slice 4): one attachment of one message, read from the mailbox that holds it. [Sources](../sources/CONTEXT.md)' `attachment_get` calls it for the person alone, and the [host](../host/CONTEXT.md) hands the letters on as a [file frame](../../contracts/CONTEXT.md#file-frame). No agent tool or tally calls it.
 
 ### Inputs
 
@@ -409,7 +409,9 @@ The provider half of the approved download path ([Mail plan](../../map/target.md
 
 ### Outputs
 
-- `readAttachment(mailbox, message, part)`: `attachment`, `invalid`, `gone`, `too_large`, `rate_limited`, `domain_policy`, `not_reachable` or `refused_address`.
+- One attachment of a message, read by its part through an open mailbox
+
+`readAttachment(mailbox, message, part)` answers `attachment`, `invalid`, `gone`, `too_large`, `rate_limited`, `domain_policy`, `not_reachable` or `refused_address`.
 
 ### Check
 
@@ -427,7 +429,7 @@ The provider half of the approved download path ([Mail plan](../../map/target.md
 
 - Not tried against Gmail. The trial must confirm that nested `fields` cut the `parts` answer as written, that part IDs are as the page describes, that a stale attachment ID answers 400 or 404, and whether attachment IDs change between answers, which this design does not rest on.
 - A 25 MB file is about 34 MB of base64url. Read whole, as an earlier candidate did, it held 92 to 103 MB of heap in Node on a PC. Streamed, read to its end in 534 chunks of 64 KB, the heap peaked at about 15 MB, and about 18 MB with buffers, from 8 MB at the start. The processor time stayed 170 to 200 ms, the synthetic answer's own making included. These are Node figures, not Cloudflare's. Cloudflare allows 128 MB per isolate and, on the Free plan, 10 ms of processor time a request. Whether the stream fits either on Cloudflare is measured after a candidate, on a deployed preview, under its own authority.
-- The letters are handed on before Gmail's answer has been read to its end. A reader that hands them on as they come, such as a host answering a download, must treat an errored stream as an incomplete file: answering with a fixed length, so the browser sees a short body as a failed download, is the host's to do.
+- The letters are handed on before Gmail's answer has been read to its end. A reader that hands them on as they come, such as a host answering a download, must treat an errored stream as an incomplete file. The host's file frame does: it declares its whole length and adds the answer only after the stream closes as complete, so an errored stream leaves the frame short and no caller saves it.
 - Which callers may read a file, how the reference reaches the screen, and how the file is saved belong to the operation: the owner's screen and the command line are the plan's. Whether an agent may read a file at all is the owner's decision, still open; an agent at the reference level reads no file, as for words.
 
 ## Still to come in piece one (draft)

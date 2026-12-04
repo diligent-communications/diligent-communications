@@ -4,13 +4,17 @@
 // and nothing of what Gmail answers is kept: these are reads, so the door keeps
 // no answer and writes no line, and this file hands the door no write. The
 // rules are the sources contract's, slice "reading mail for the Mail tab".
+import { FILE_RESULT, withFile } from '../../../contracts/operation.ts';
 import type { Answer, Operation, Outcome, Work } from '../../../contracts/operation.ts';
 import type { Caller } from '../../../contracts/who.ts';
 import { REFERENCE_LEVEL_DESCRIPTION, referenceRefusal } from '../../connections/src/connections.ts';
 import type { Connections, Mailbox } from '../../connections/src/connections.ts';
 import { BATCH_PARTS, LABEL_ID, PAGE_TOKEN_LIMIT, QUERY_LIMIT, THREAD_PAGE_SIZE } from '../../connections/src/google.ts';
 import type { LabelSeen, ListedThread, MailAnswer, MailCall, ThreadMessage } from '../../connections/src/google.ts';
-import type { AttachmentSeen } from '../../connections/src/mail-words.ts';
+import { readAttachment } from '../../connections/src/attachments.ts';
+import { ATTACHMENT_FILE_LIMIT } from '../../connections/src/google.ts';
+import type { AttachmentShown } from '../../connections/src/google.ts';
+import { PART_ID_LIMIT } from '../../connections/src/mail-words.ts';
 import type { Store } from '../../store/src/store.ts';
 
 // The bounds of one call (proposals made while building).
@@ -166,7 +170,42 @@ export const mailReadOperations: readonly Operation[] = [
     },
     results: { thread: 'The conversation, with the messages asked for read whole.', gone: 'Gmail no longer has the conversation.', ...COMMON_RESULTS },
   },
+  {
+    name: 'attachment_get',
+    part: 'sources',
+    meaning: `One file attached to a message, by the part thread_get names it with, to save. Read live from Gmail, in the mailbox named, and handed on as it comes; nothing is kept. The person's alone: an agent is given a file's name, type and size by thread_get, and never the file. At most ${ATTACHMENT_FILE_LIMIT / 1024 / 1024} MB.`,
+    level: 'you',
+    changes: false,
+    request_id: false,
+    file: true,
+    input: {
+      account,
+      message: { kind: 'text', meaning: "The message's ID, as thread_get gives it.", required: true, max: 200 },
+      part: { kind: 'text', meaning: "The file's part, as thread_get gives it beside the file.", required: true, min: 0, max: PART_ID_LIMIT },
+    },
+    results: {
+      [FILE_RESULT]: "The file: its name as the message gives it, save_as, a name safe to save it under, its type as the message says and its size. The command line and the screen are given its data with it, as a file frame; an agent never is.",
+      gone: 'The mailbox does not hold the message, or that part of it is not a file.',
+      too_large: `The file is over ${ATTACHMENT_FILE_LIMIT / 1024 / 1024} MB, so it was not asked for.`,
+      // No agent reaches it, so no reference_level.
+      ...Object.fromEntries(Object.entries(COMMON_RESULTS).filter(([name]) => name !== 'reference_level')),
+    },
+  },
 ];
+
+// A name to save a file under on any common system, from the name a message
+// gives it: no folder, no character a system refuses or reads as a command,
+// no dot or space at either end, no name Windows keeps for a device, and at
+// most 200 characters. A name with nothing left is `attachment`.
+const UNSAFE_IN_NAME = /[\u0000-\u001f\u007f<>:"/\\|?*]/g;
+const DEVICE_NAMES = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i;
+
+export function safeFileName(name: string): string {
+  let safe = name.normalize('NFC').replace(UNSAFE_IN_NAME, '_').replace(/^[\s.]+|[\s.]+$/g, '');
+  if (DEVICE_NAMES.test(safe)) safe = `_${safe}`;
+  safe = [...safe].slice(0, 200).join('').replace(/[\s.]+$/, '');
+  return safe === '' ? 'attachment' : safe;
+}
 
 export type Failure = Exclude<keyof typeof COMMON_RESULTS, 'reference_level'>;
 
@@ -568,10 +607,53 @@ export function mailReadWork(store: Store, connections: Connections): Readonly<R
             const state = answer.kind === 'too_large' ? 'too_large' : answer.kind === 'gone' ? 'gone' : 'not_read';
             return { ...seen, read: state };
           }
-          const attachments: AttachmentSeen[] = answer.reading.attachments;
+          const attachments: AttachmentShown[] = answer.reading.attachments;
           return { ...seen, read: 'read', text: answer.reading.text, text_cut: answer.reading.text_cut, ...(html ? { html: answer.reading.html } : {}), attachments };
         }),
       });
+    },
+
+    // The door lets only the person reach this. The file is found again in
+    // the mailbox named, by its message and part, each time, and its data is
+    // handed on beside the answer, as connections reads it from Gmail.
+    async attachment_get({ caller, input }) {
+      const id = String(input.account);
+      const message = String(input.message);
+      const part = String(input.part);
+      if (!MAIL_ID.test(message)) {
+        return invalid("message must be a message's ID, as thread_get gives it.");
+      }
+      const open = await opened(store, connections, caller, id);
+      if ('outcome' in open) {
+        return open.outcome;
+      }
+      const read = await readAttachment(open.mailbox, message, part);
+      switch (read.kind) {
+        case 'attachment': {
+          const answer = says(FILE_RESULT, `The file ${message}/${part} of the mailbox ${id}: ${read.size} bytes.`, {
+            account: id,
+            message,
+            part,
+            name: read.name,
+            save_as: safeFileName(read.name),
+            type: read.type,
+            size: read.size,
+          }).answer;
+          return { answer: withFile(answer, { length: read.length, letters: read.letters }) };
+        }
+        case 'invalid':
+          return invalid("part must be a file's part, as thread_get gives it.");
+        case 'gone':
+          return says('gone', `The mailbox ${id} does not hold a file at ${message}/${part}.`);
+        case 'too_large':
+          return says('too_large', `The file ${message}/${part} of the mailbox ${id} is over ${ATTACHMENT_FILE_LIMIT / 1024 / 1024} MB, so it was not asked for.`);
+        case 'rate_limited':
+          return failed('rate_limited', id, read.wait_seconds);
+        case 'domain_policy':
+        case 'refused_address':
+        case 'not_reachable':
+          return failed(read.kind, id);
+      }
     },
   };
 }

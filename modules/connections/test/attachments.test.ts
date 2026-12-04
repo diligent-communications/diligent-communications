@@ -128,10 +128,11 @@ test('an attachment is read by its part, from the mailbox that holds its message
   assert.equal(pretendAttachmentId('pw-file-0001'), 'ANGjdJ.pretend/pw-file-0001.v1+=~');
   assert.equal(asked[1]!.href, `${GMAIL}messages/pw-file-0001/attachments/ANGjdJ.pretend%2Fpw-file-0001.v1%2B%3D~?fields=data&prettyPrint=false`);
 
-  // The same name, type and size the Mail tab already shows for it.
+  // The same name, type and size the Mail tab already shows for it, and the
+  // part it is downloaded by.
   const shown = await work.ask({ call: 'body', id: 'pw-file-0001' });
   assert.equal(shown.kind, 'reading');
-  assert.deepEqual((shown as Extract<typeof shown, { kind: 'reading' }>).reading.attachments, [{ name: file.name, type: file.type, size: file.size }]);
+  assert.deepEqual((shown as Extract<typeof shown, { kind: 'reading' }>).reading.attachments, [{ name: file.name, type: file.type, size: file.size, part: '1' }]);
 
   // Home does not hold Work's message: gone, and nothing asked for a file.
   assert.deepEqual(await readAttachment(home, 'pw-file-0001', '1'), { kind: 'gone' });

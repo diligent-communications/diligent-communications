@@ -4,14 +4,15 @@
 // pretend Gmail. Nothing is sent anywhere: both are functions.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { bytesOfLetters, fileOf, lettersFor } from '../../../contracts/operation.ts';
 import type { Answer } from '../../../contracts/operation.ts';
 import type { Matter } from '../../../contracts/matter.ts';
 import type { Link } from '../../../contracts/link.ts';
 import { newMatterId, newMatterWrites } from '../../brief/src/brief.ts';
-import { WORDS } from '../../connections/test/helpers/pretend-gmail.ts';
+import { WORDS, pretendFileBytes } from '../../connections/test/helpers/pretend-gmail.ts';
 import type { PretendMailbox } from '../../connections/test/helpers/pretend-gmail.ts';
 import { linkWrite, newLinkId } from '../../links/src/links.ts';
-import { MAIL_READ_LIMITS } from '../src/mail-read.ts';
+import { MAIL_READ_LIMITS, safeFileName } from '../src/mail-read.ts';
 import { newMessageId, noticeWrite } from '../src/sources.ts';
 import { hoursAgo, mailSetUp, newSub, reader, sorter, you } from './helpers/mail-install.ts';
 import type { MailSetup } from './helpers/mail-install.ts';
@@ -244,7 +245,7 @@ test('one conversation: every message by its headers, the newest and the unread 
   const html = messages[1]!.html as { data: string; charset: string };
   assert.equal(html.charset, 'UTF-8');
   assert.match(Buffer.from(html.data, 'base64url').toString('utf8'), new RegExp(WORDS.html));
-  assert.deepEqual(messages[1]!.attachments, [{ name: `quote-${WORDS.attachment}.pdf`, type: 'application/pdf', size: 48_213 }]);
+  assert.deepEqual(messages[1]!.attachments, [{ name: `quote-${WORDS.attachment}.pdf`, type: 'application/pdf', size: 48_213, part: '1' }]);
   // The messages asked for, and only those of this conversation.
   const callsBefore = it.gmail.calls.length;
   const asked = await read(you, 'thread_get', { thread: 'tPrimary', open: 'pa1,pp1' });
@@ -261,6 +262,38 @@ test('one conversation: every message by its headers, the newest and the unread 
   assert.equal(agentRead.text, `Second note. ${WORDS.body}`);
   assert.equal('html' in agentRead, false);
   assert.equal((await read(you, 'thread_get', { thread: 'tNothing' })).result, 'gone');
+});
+
+test("a file of a message is the person's alone: handed over with a name safe to save it under, its letters never in the answer an agent or a log could see", async () => {
+  const file = await read(you, 'attachment_get', { message: 'pa2', part: '1' });
+  assert.equal(file.result, 'file');
+  const { description: _description, ...fields } = JSON.parse(JSON.stringify(file)) as Answer;
+  assert.deepEqual(fields, { result: 'file', account, message: 'pa2', part: '1', name: `quote-${WORDS.attachment}.pdf`, save_as: `quote-${WORDS.attachment}.pdf`, type: 'application/pdf', size: 48_213 });
+  const letters = fileOf(file)!;
+  assert.equal(letters.length, lettersFor(48_213));
+  const bytes = bytesOfLetters(new TextDecoder().decode(await new Response(letters.letters).arrayBuffer()));
+  assert.deepEqual(bytes, pretendFileBytes('pa2'));
+  // The letters travel beside the answer, never in it.
+  assert.equal(JSON.stringify(file).includes('data'), false);
+  assert.equal((await read(you, 'attachment_get', { message: 'pa2', part: '0' })).result, 'gone');
+  assert.equal((await read(you, 'attachment_get', { message: 'no-such', part: '1' })).result, 'gone');
+  assert.equal((await read(you, 'attachment_get', { message: 'a/b', part: '1' })).result, 'invalid_input');
+  // An agent is never given the file, at any level, and Gmail is not asked.
+  const before = it.gmail.requests.length;
+  assert.equal((await read(sorter, 'attachment_get', { message: 'pa2', part: '1' })).result, 'not_allowed');
+  assert.equal((await read(reader, 'attachment_get', { message: 'pa2', part: '1' })).result, 'not_allowed');
+  assert.equal(it.gmail.requests.length, before);
+});
+
+test('a name to save a file under keeps what it can of the name the message gives, and no folder, device or mark a system refuses', () => {
+  assert.equal(safeFileName('site-plan.pdf'), 'site-plan.pdf');
+  assert.equal(safeFileName('..\\..\\CON<"rota">:|?*.txt. '), '_.._CON__rota______.txt');
+  assert.equal(safeFileName('../../etc/passwd'), '_.._etc_passwd');
+  assert.equal(safeFileName('nul.txt'), '_nul.txt');
+  assert.equal(safeFileName('\u0000\u001f'), '__');
+  assert.equal(safeFileName(' . '), 'attachment');
+  assert.equal(safeFileName(''), 'attachment');
+  assert.equal([...safeFileName('é'.repeat(300))].length, 200);
 });
 
 test('the two reads that carry a mail\'s words are refused to an agent at Read; the counts and the changes are not', async () => {

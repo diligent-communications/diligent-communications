@@ -10,7 +10,7 @@ import { SOURCE_LIMITS, isProviderId } from '../../../contracts/source-message.t
 import type { MessageWords } from '../../../contracts/source-message.ts';
 import { DraftAgentView } from './draft-view.ts';
 import { ATTACHMENT_ID_LIMIT, PART_WALK, attachmentPartsOf, cutText, decodeEntities, headerOf, headersSeen, readingOf, READING_LIMITS, subjectText, wordsOfFull, wordsOfHeaders } from './mail-words.ts';
-import type { AttachmentPart, Reading } from './mail-words.ts';
+import type { AttachmentPart, AttachmentSeen, Reading } from './mail-words.ts';
 
 // Google's sign-in page, where the person allows the permission, and the
 // address a sign-in is fetched and renewed at.
@@ -155,6 +155,19 @@ export type AttachmentCall =
   | { call: 'attachment'; message: string; id: string; size: number };
 type GmailCall = MailCall | DraftCall | AttachmentCall;
 
+// A message as the Mail tab reads it, with each attachment's part ID beside
+// it: the lasting reference readAttachment takes. Null when Gmail gave none,
+// or one over its bound; such a file can be named but not read.
+export type AttachmentShown = AttachmentSeen & { part: string | null };
+export type ReadingWithParts = Omit<Reading, 'attachments'> & { attachments: AttachmentShown[] };
+
+// The reading of a whole message, with the part IDs the same walk finds.
+function readingWithParts(payload: unknown): ReadingWithParts {
+  const reading = readingOf(payload);
+  const parts = attachmentPartsOf(payload);
+  return { ...reading, attachments: reading.attachments.map((one, index) => ({ ...one, part: parts[index]?.part ?? null })) };
+}
+
 // The largest file read: 25 MB, the limit Gmail's help page gives for
 // personal Gmail accounts ("For personal Gmail accounts, the limit is 25 MB").
 // A proposal the owner decides with the rest of the attachment limits.
@@ -297,7 +310,7 @@ export type MailAnswer =
   | { kind: 'threads'; threads: ListedThread[]; next: string | null; estimate: number | null }
   | { kind: 'estimate'; estimate: number | null }
   | { kind: 'thread'; id: string; history_id: string | null; messages: ThreadMessage[] }
-  | { kind: 'reading'; id: string; labels: string[]; happened_at: number | null; reading: Reading }
+  | { kind: 'reading'; id: string; labels: string[]; happened_at: number | null; reading: ReadingWithParts }
   // A message's attachments by their parts, and one attachment's data as
   // base64url, held for the call that asked and kept by nobody.
   | { kind: 'parts'; id: string; attachments: AttachmentPart[] }
@@ -1023,7 +1036,7 @@ function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): Ma
     if (fields.id !== request.id || labels === null) {
       return null;
     }
-    return { kind: 'reading', id: request.id, labels, happened_at: internalOf(fields.internalDate), reading: readingOf(fields.payload) };
+    return { kind: 'reading', id: request.id, labels, happened_at: internalOf(fields.internalDate), reading: readingWithParts(fields.payload) };
   }
   if (request.call === 'labels') {
     const raw = fields.labels ?? [];

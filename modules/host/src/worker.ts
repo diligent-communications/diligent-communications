@@ -15,7 +15,8 @@ import { prunePreparedReplies } from '../../effects/src/prepared.ts';
 import { gmailReader } from '../../sources/src/reader.ts';
 import type { CallReader } from '../../sources/src/reader.ts';
 import { openStore } from '../../store/src/store.ts';
-import type { Answer } from '../../../contracts/operation.ts';
+import { FILE_FRAME_TYPE, fileFrameEnd, fileOf } from '../../../contracts/operation.ts';
+import type { Answer, FileLetters } from '../../../contracts/operation.ts';
 import type { Reader } from '../../../contracts/source-message.ts';
 import { OPERATION_PATH, RETURN_PATH, SESSION_COOKIE, THIS_PC } from './addresses.ts';
 import { BODY_LIMIT, readBody } from './body.ts';
@@ -213,7 +214,45 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, readerF
   }
   const { caller, seen, standing } = await access.identify({ session: sessionCookie(request), token: bearer(request) });
   const ran = await door.run(caller, name, input, seen, standing);
+  const file = fileOf(ran.answer);
+  if (file !== undefined) {
+    return fileFrame(ran.answer, file);
+  }
   return json(200, ran.answer, ran.session === undefined ? {} : { 'set-cookie': cookieHeader(ran.session, url) });
+}
+
+// A file answered as a file frame (contracts, Operation): its letters as they
+// come, then, only once they have all come and their source has read as
+// complete, a line break and the answer. The whole length is declared, so a
+// frame that stops short, because the source failed after its last letter or
+// at any point before, is a broken answer the caller can tell from a whole
+// one. Nothing of the file is kept or logged here: each chunk is handed on
+// as it comes, and a caller that goes away lets the source go. The answer
+// is sent as text that is never shown or run, and is saved by the page that
+// asked for it, never opened as a page.
+function fileFrame(answer: Answer, file: FileLetters): Response {
+  const end = fileFrameEnd(answer);
+  // The end is added only when the letters close as complete: a source that
+  // fails errors the frame instead, and a caller that goes away cancels the
+  // source through the pipe.
+  const frame = file.letters.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      flush(stream) {
+        stream.enqueue(end);
+      },
+    }),
+  );
+  return new Response(frame.pipeThrough(new FixedLengthStream(file.length + end.byteLength)), {
+    status: 200,
+    headers: {
+      'content-type': FILE_FRAME_TYPE,
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'no-store',
+      'content-security-policy': "default-src 'none'; sandbox",
+      'content-disposition': 'attachment',
+      'referrer-policy': 'no-referrer',
+    },
+  });
 }
 
 // What makes the reader for one request, from that request's connections:

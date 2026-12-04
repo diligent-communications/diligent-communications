@@ -1,6 +1,6 @@
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { REQUEST_ID_FIELD, isAnswer } from '../../../contracts/operation.ts';
+import { FILE_FRAME_TYPE, REQUEST_ID_FIELD, bytesOfLetters, isAnswer, readFileFrame } from '../../../contracts/operation.ts';
 import type { InputField, Operation } from '../../../contracts/operation.ts';
 import { OPERATION_PATH, SESSION_COOKIE, THIS_PC } from '../../host/src/addresses.ts';
 import { findOperation, operationList } from '../../operations/src/list.ts';
@@ -65,6 +65,8 @@ function usage(): string {
     '',
     'A secret is never typed as an argument. Name it without a value, such as --code, and it is asked for.',
     '',
+    'An operation that hands over a file, such as attachment_get, saves it with --save <file>, a file not there yet. It is saved only when it came whole.',
+    '',
     "The local bridge an agent starts, which keeps that agent's own sign-in:",
     "  diligent [--install <address>] mcp --token   Ask for an agent's token and keep it for the bridge.",
     '  diligent mcp [--agent <name>]                Speak the agent protocol on standard input and output, as that agent.',
@@ -86,7 +88,10 @@ function valueOf(field: InputField, text: string): unknown {
   return text;
 }
 
-type Parsed = { install?: string; operation?: string; given: Map<string, string | null> };
+type Parsed = { install?: string; save?: string | null; operation?: string; given: Map<string, string | null> };
+
+// The longest file frame read: a 25 MB file's letters and its answer, with room.
+const FILE_FRAME_LIMIT = 36 * 1024 * 1024;
 
 const NOT_AN_ADDRESS = '--install needs the address of the install, such as https://diligent.example or http://localhost:8787.';
 
@@ -134,6 +139,10 @@ function parse(args: readonly string[]): Parsed | string {
         return NOT_AN_ADDRESS;
       }
       parsed.install = value;
+    } else if (name === 'save' && parsed.operation !== undefined && findOperation(parsed.operation)?.file === true) {
+      // Where a file an operation hands over is saved. It is the command
+      // line's own, so it is taken only after an operation that hands one over.
+      parsed.save = value;
     } else {
       parsed.given.set(name!, value);
     }
@@ -230,6 +239,20 @@ export async function run(surroundings: Surroundings): Promise<number> {
     }
     kept = { install };
   }
+  // A file is saved to a new file, named before anything is sent: one that is
+  // already there is never written over.
+  let saveTo: string | undefined;
+  if (operation.file === true) {
+    if (parsed.save === undefined || parsed.save === null) {
+      surroundings.say(`\`${operation.name}\` hands over a file. Say where to save it with --save <file>.`);
+      return 1;
+    }
+    saveTo = path.resolve(parsed.save);
+    if (await exists(saveTo)) {
+      surroundings.say('A file is already there. Nothing was asked for or saved; give a new name with --save.');
+      return 1;
+    }
+  }
   const input = await inputFor(operation, parsed.given, surroundings);
   if (typeof input === 'string') {
     surroundings.say(input);
@@ -238,6 +261,7 @@ export async function run(surroundings: Surroundings): Promise<number> {
 
   let response: Response;
   let answer: unknown;
+  let file: Uint8Array | undefined;
   try {
     response = await surroundings.fetch(`${install}${OPERATION_PATH}${operation.name}`, {
       method: 'POST',
@@ -250,8 +274,25 @@ export async function run(surroundings: Surroundings): Promise<number> {
       // address. It is an error, never followed.
       redirect: 'error',
     });
-    answer = await response.json();
+    if (saveTo !== undefined && response.headers.get('content-type') === FILE_FRAME_TYPE) {
+      // A file frame: whole, or no file at all. A frame that stopped short
+      // or does not end in its answer was broken on its way, even when every
+      // letter of the file came, so nothing of it is saved.
+      const frame = response.status === 200 ? readFileFrame(await readAtMost(response, FILE_FRAME_LIMIT)) : null;
+      if (frame === null) {
+        surroundings.say('The file did not arrive whole, so nothing was saved. Ask for it again.');
+        return 1;
+      }
+      answer = frame.answer;
+      file = bytesOfLetters(frame.letters);
+    } else {
+      answer = await response.json();
+    }
   } catch {
+    if (saveTo !== undefined) {
+      surroundings.say(`The install at ${install} did not answer whole, so nothing was saved.`);
+      return 1;
+    }
     surroundings.say(`The install at ${install} did not answer.`);
     return 1;
   }
@@ -271,9 +312,55 @@ export async function run(surroundings: Surroundings): Promise<number> {
     await writeKept(surroundings.home, next);
   }
 
+  if (saveTo !== undefined && file !== undefined) {
+    try {
+      // `wx`: made new, never written over, even by one made since the check.
+      await writeFile(saveTo, file, { flag: 'wx' });
+    } catch {
+      surroundings.say('The file came whole but could not be saved there. Nothing was written over.');
+      return 1;
+    }
+    surroundings.say(`The file was saved, ${file.byteLength} bytes.`);
+  }
+
   // It prints what the operation returned and adds nothing of its own.
   surroundings.print(JSON.stringify(answer, null, 2));
   return 0;
+}
+
+async function exists(file: string): Promise<boolean> {
+  try {
+    await stat(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// A response's whole body, or an error when it is longer than `limit` or
+// stops before the length it declared.
+async function readAtMost(response: Response, limit: number): Promise<Uint8Array> {
+  if (response.body === null) return new Uint8Array();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.byteLength;
+    if (length > limit) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error('The answer is too long.');
+    }
+    chunks.push(value);
+  }
+  const whole = new Uint8Array(length);
+  let at = 0;
+  for (const chunk of chunks) {
+    whole.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return whole;
 }
 
 // `diligent mcp`, with `--token`, `--forget <name>`, or `--agent <name>`.

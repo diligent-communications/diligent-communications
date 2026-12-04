@@ -115,6 +115,7 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'sorting.sort_start',
     'sorting.sort_status',
     'sorting.sort_stop',
+    'sources.attachment_get',
     'sources.call_add',
     'sources.call_words_add',
     'sources.capture_report',
@@ -224,6 +225,9 @@ test('the levels, request IDs and named results are the ones the operations tabl
     mail_changes: ['read', false, mailRead('changes', 'page_refused', 'start', 'too_old')],
     mail_list: ['prepare', false, mailRead('listed', 'page_refused')],
     thread_get: ['prepare', false, mailRead('gone', 'thread')],
+    // A file to save: the person's alone, a read with no request ID. No agent
+    // reaches it, so no reference_level.
+    attachment_get: ['you', false, mailRead('file', 'gone', 'too_large').split(' ').filter((name) => name !== 'reference_level').join(' ')],
     // Organising mail: the person's alone, a change with a request ID and a
     // kept answer. No agent reaches it, so no reference_level.
     mail_change: ['you', true, mailRead('changed', 'needs_wider_permission').split(' ').filter((name) => name !== 'reference_level').join(' ')],
