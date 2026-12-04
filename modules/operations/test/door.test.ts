@@ -110,6 +110,8 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'sorting.sort_start',
     'sorting.sort_status',
     'sorting.sort_stop',
+    'sources.call_add',
+    'sources.call_words_add',
     'sources.capture_report',
     'sources.capture_status',
     'sources.line_list',
@@ -181,7 +183,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
     sort_start: ['prepare', true, 'nothing_waiting resumed run_open_elsewhere started'],
     // A read: it takes no request ID, so no answer of it is ever kept.
     sort_next: ['prepare', false, 'messages none_left run_ended'],
-    sort_record: ['prepare', true, 'matter_dismissed not_in_run owner_field recorded run_ended too_long unknown_matter unknown_person'],
+    sort_record: ['prepare', true, 'call_changed matter_dismissed not_in_run owner_field recorded run_ended too_long unknown_matter unknown_person'],
     sort_finish: ['prepare', true, 'receipt run_ended'],
     sort_stop: ['prepare', true, 'receipt run_ended'],
     sort_receipt: ['read', false, 'receipt unknown_run'],
@@ -191,6 +193,8 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // No request ID: each account's check lands by itself, so no answer is kept.
     mail_check: ['you', false, 'checked unknown_account'],
     line_list: ['read', false, 'listed'],
+    call_add: ['you', true, 'added already_have dated_ahead door_off id_in_use too_old unknown_line'],
+    call_words_add: ['you', true, 'already_have door_off out_of_order part_kept too_long unknown_call words_added words_replaced'],
     capture_report: ['you', false, 'noted unknown_device'],
     capture_status: ['read', false, 'status'],
     line_set: ['you', true, 'changed unknown_line'],
@@ -370,7 +374,8 @@ function standingAs(again: Caller = device): Standing {
 }
 
 test('a device may call only an operation that carries the device mark: unmarked operations refuse it, whatever their level, and nothing runs', async () => {
-  assert.deepEqual(operationList.filter((operation) => operation.device === true).map((operation) => [operation.name, operation.door]), [['capture_report', 'none'], ['text_add', 'texts']]);
+  assert.deepEqual(operationList.filter((operation) => operation.device === true).map((operation) => [operation.name, operation.door]),
+    [['call_add', 'calls'], ['call_words_add', 'calls'], ['capture_report', 'none'], ['text_add', 'texts']]);
   const closed = operationList.filter((operation) => !operation.device);
   // Every work fails the test if it runs.
   const never: Record<string, Work> = {};
@@ -971,7 +976,10 @@ test('a result an operation names as not kept leaves its line and no kept answer
   const sendUnkept = [...draftUnkept, 'not_reachable', 'refused_address'];
   assert.deepEqual(
     operationList.filter((operation) => operation.not_kept !== undefined).map((operation) => [operation.name, operation.not_kept]),
-    [['text_add', ['unknown_line', 'dated_ahead', 'limit_reached']], ['draft_save', saveUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept]],
+    [
+      ['call_add', ['unknown_line', 'dated_ahead']], ['call_words_add', ['unknown_call', 'out_of_order', 'too_long']],
+      ['text_add', ['unknown_line', 'dated_ahead', 'limit_reached']], ['draft_save', saveUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept],
+    ],
   );
   const store = standIn();
   const at = new Date('2026-01-02T03:04:05.006Z');
@@ -1140,6 +1148,7 @@ test('outside the door, a landing is made only at the points listed in the contr
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',
     'sorting/src/sorting.ts: land',
+    'sources/src/call-add.ts: land',
     'sources/src/mail-check.ts: land',
     'sources/src/mail-check.ts: landOne',
     'sources/src/mail-check.ts: landOne',
@@ -1268,7 +1277,10 @@ test("a kept refusal whose room is taken while it lands is landed again without 
   // The results the operations name as refusals, beside the shared ones.
   assert.deepEqual(
     operationList.filter((operation) => operation.refusals !== undefined).map((operation) => [operation.name, operation.refusals]),
-    [['capture_report', ['unknown_device']], ['text_add', ['unknown_line', 'too_old', 'dated_ahead', 'id_in_use', 'limit_reached']]],
+    [
+      ['call_add', ['unknown_line', 'too_old', 'dated_ahead', 'id_in_use']], ['call_words_add', ['unknown_call', 'out_of_order', 'too_long']],
+      ['capture_report', ['unknown_device']], ['text_add', ['unknown_line', 'too_old', 'dated_ahead', 'id_in_use', 'limit_reached']],
+    ],
   );
   // The day's count reads one below the bound, and then, after another
   // refusal took the last room, at the bound.

@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../store/CONTEXT.md", "../connections/CONTEXT.md", "../access/CONTEXT.md", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#line", "../../contracts/CONTEXT.md#kept-words", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "The mail of one account in a list of conversations", "`mail_change`", "Capture lines, `line_list` and `line_set`", "Kept text words and per-device daily text counts", "`text_add` and guarded text hand-overs", "`capture_report`, `capture_status` and line freshness", "`text_threads` and `text_thread`"]
+produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "The mail of one account in a list of conversations", "`mail_change`", "Capture lines, `line_list` and `line_set`", "Kept text words and per-device daily text counts", "`text_add` and guarded text hand-overs", "`capture_report`, `capture_status` and line freshness", "`text_threads` and `text_thread`", "`call_add`, `call_words_add` and guarded call hand-overs"]
 ---
 # sources — What exists at each source
 
@@ -10,12 +10,12 @@ One job: say what exists at each source.
 
 ## What it owns
 
-The list of source messages, each account's mail check, capture lines, kept text words and daily capture counts.
+The list of source messages, each account's mail check, capture lines, kept text and call words, staged transcript parts and daily text counts.
 It also keeps each line's latest capture report and last complete check-in.
 
 ## What it never does
 
-It never holds a Google sign-in, and it never decides an outcome. Its source message table has no place for words. The words of a text are in their own table with a one-year return deadline.
+It never holds a Google sign-in, and it never decides an outcome. Its source message table has no place for words. Kept words are in their own table with a one-year return deadline.
 
 ## Texts and calls slice S3a: a text comes in
 
@@ -53,11 +53,36 @@ If the host reports `unavailable`, the add may already have landed. Retry with t
 - `waitingMessages` skips texts the run already holds unrecorded when their words are unavailable. The skip happens before the batch limit. `textHandovers` reads one batch in one query with the database clock. It gives sorting `with`, `sender`, `direction`, `words` and `attachments` only. The last statement of the hand-over holds every text it gives as still available, with `remove_after` strictly later than the database clock. A clash retries through the door.
 - `source_open` at Read can give `open_this` with `/#/texts/<line>/<message>` from a landing that holds the same final guard. When the text's words have expired or are missing, it answers `gone` and marks it gone once. This changes no offer or outcome. An unknown message still answers `unknown_message`. The Gmail handover setting applies to mail.
 - `reachableOf` gives `yes` or `gone` in one query. For a text it checks the words and the database clock, as well as the gone mark. A matter can say its source is gone before anyone presses Source.
-- [Sorting's running-install tests](../sorting/test/texts.test.ts) exercise the wire answer, first offer, expiry, the late record and the full request count. The log has no text content. Calls wait for their slice.
+- [Sorting's running-install tests](../sorting/test/texts.test.ts) exercise the wire answer, first offer, expiry, the late record and the full request count. The log has no text content.
 
 ### Outputs
 
 - `text_add` and guarded text hand-overs
+
+## Calls slice V1: a call comes in
+
+### Inputs
+
+- Working: `src/call-add.ts`, `src/sources.ts`
+- Reference: [Kept words](../../contracts/CONTEXT.md#kept-words)
+
+This is V1 in [the approved slices](https://github.com/diligent-communications/diligent-communications/issues/105).
+
+### Process
+
+1. `call_add` takes a request ID, line, provider ID, UTC event time and direction. `via` can mark a missed call or voicemail. `with` can name the reported other party. `words` and `words_by` can supply a complete transcript together. A call is identified by its line and provider ID, apart from texts and mail. The [capture door](../operations/CONTEXT.md) accepts the signed-in person or a paired device with Calls on. A device can act on its own line only and cannot update a call the person added. The person's access spans all lines. The intake accepts no audio or attachments.
+2. A new call starts waiting with one source ID and its reported metadata in the kept-words row. An inline transcript starts at revision 1. A call without words starts at revision 0. An add against an existing unexpired ID answers `already_have` if the available fields agree, including the current transcript if supplied, or `id_in_use` if they differ or are unavailable. A call at least 365 days old is refused, as is one more than five minutes ahead of the database clock. The expiry is 365 days after the earlier of event time and storage. No transcript update extends it.
+3. `call_words_add` takes the same line and provider ID, a request ID, the next revision number, a part number from 1 to 8, `last`, `words` and `words_by`. The first part starts at 1. The caller and `words_by` stay the same within a staged revision. Parts are joined directly, including any whitespace sent at the join, up to 20,000 UTF-16 units after input normalization. Incomplete parts are unavailable to every read. The last part publishes the whole revision, replaces the previous words when there were any, and clears the stage in the same landing. The [sorting contract](../sorting/CONTEXT.md) describes what a completed revision changes on the Brief path.
+4. A same-request replay returns the original receipt, subject to current access. Receipts contain IDs and result fields. An identical staged part on a fresh request is `already_have`, as is a revision number that is already current. An earlier or skipped revision, different part under the same staged part number, or gap answers `out_of_order`. The same request can be retried after an order refusal. If a stage expires, restart at part 1 with fresh request IDs from that revision. A retained receipt for a staged part only confirms the original landing.
+5. Staged parts expire at the earlier of seven days from part 1 and the call's expiry. Each read of the whole call holds both the revision and unexpired words in the last statement of its landing. The existing schedule removes expired call words and stages in batches of up to 100 each. After expiry the call's source ID, deduplication identity, revision and sorting history stay. The current operation catalog names the inputs and results.
+
+### Outputs
+
+- `call_add`, `call_words_add` and guarded call hand-overs
+
+### Check
+
+[Running-install Calls tests](../sorting/test/calls.test.ts) exercise the Calls door, sequential parts, retries, expiry, the sorting agent's hand-over and its linked matter.
 
 ## Capture health (S5)
 
@@ -563,7 +588,7 @@ This slice lets the person organise mail in Gmail ([issue 71](https://github.com
 
 ## Still to come in piece one (draft)
 
-Draft. Calls are a later piece. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
+Draft. The Calls tab and opening a call in it are later pieces. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
 
 ### Open
 

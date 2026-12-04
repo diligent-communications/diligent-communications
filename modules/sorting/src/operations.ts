@@ -80,7 +80,7 @@ export const sortingOperations: readonly Operation[] = [
   {
     name: 'sort_next',
     part: 'sorting',
-    meaning: `The oldest messages that still have no outcome, at most ${BATCH}, for the sort run named. Mail comes with its words at full and its IDs at reference. A text comes whole at either level while its words are available. A text already handed over can still be recorded once its words expire.`,
+    meaning: `The oldest messages that still have no outcome, at most ${BATCH}, for the sort run named. Mail comes with its words at full and its IDs at reference. Texts and calls come whole at either level while available. A call includes its transcript revision, zero before it has words. An offer can still be recorded once its words expire.`,
     level: 'prepare',
     changes: false,
     bookkeeping: true,
@@ -103,6 +103,7 @@ export const sortingOperations: readonly Operation[] = [
     input: {
       run,
       message: { kind: 'text', meaning: 'The ID of the message, as sort_next gave it.', required: true, max: 64 },
+      call_revision: { kind: 'count', meaning: 'For a call only: its revision as given by sort_next.', required: false, min: 0, max: 2_147_483_647 },
       outcome: { kind: 'choice', meaning: 'no_action, linked to a matter, or held for the person with a reason.', required: true, choices: OUTCOMES },
       reason: limited('reason', 'Why, in one line. Needed with held, allowed with no_action.', 1),
       matter: { kind: 'text', meaning: 'With linked: the ID of the matter the message belongs to. Left out, a new matter is made, which needs title, kind and lane.', required: false, max: 64 },
@@ -125,6 +126,7 @@ export const sortingOperations: readonly Operation[] = [
       recorded: "The message's outcome was recorded.",
       owner_field: "The message's outcome was recorded. A field the person had set was left as it was.",
       not_in_run: "That message is not waiting in the caller's sort run: the run was not handed it, or it already has its outcome.",
+      call_changed: 'Ask sort_next and record the revision of the call it hands over.',
       run_ended: noRun,
       unknown_matter: 'No matter has that ID. Nothing was recorded.',
       matter_dismissed: 'The person dismissed that matter. Nothing was recorded.',

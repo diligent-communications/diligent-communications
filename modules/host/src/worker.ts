@@ -10,6 +10,7 @@ import { toolsCalledIn } from '../../mcp/src/tools.ts';
 import { openDoor, refusal } from '../../operations/src/door.ts';
 import type { Ran } from '../../operations/src/door.ts';
 import { scheduledMailCheck } from '../../sources/src/mail-check.ts';
+import { pruneCalls } from '../../sources/src/call-add.ts';
 import { prunePreparedReplies } from '../../effects/src/prepared.ts';
 import { gmailReader } from '../../sources/src/reader.ts';
 import type { CallReader } from '../../sources/src/reader.ts';
@@ -266,6 +267,7 @@ export function program(readerFor: ReaderFor, google: Google = noGoogleYet): Exp
       try {
         const store = await openStore(env.DB, PART_TABLES);
         await prunePreparedReplies(store, new Date(controller.scheduledTime));
+        await pruneCalls(store, new Date(controller.scheduledTime));
         const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google: google.observe?.(tally.google) ?? google, returnTo: null });
         await scheduledMailCheck(store, connections, new Date(controller.scheduledTime), tally.schedule);
       } catch {

@@ -47,7 +47,7 @@ Operations, from the [operations table](../../map/target.md#operations). Each ca
 | `sort_status` | none | Read | `status` with `accounts`, `run` and `lines` |
 | `sort_start` | `request_id` | Prepare | `started` with `run`, the [sort run](../../contracts/CONTEXT.md#sort-run), and `waiting`; `resumed` with `run`; `run_open_elsewhere` with `run`; `nothing_waiting` |
 | `sort_next` | `run` | Prepare | `messages` with `run`, the run's ID, `handover_level`, `messages`, `gone` and `left`; `none_left` with `run` and `unread_accounts`; `run_ended` |
-| `sort_record` | `request_id`, `run`, `message`, `outcome`, and what step 4 lists | Prepare | `recorded`; `owner_field`; `not_in_run`; `run_ended`; `unknown_matter`; `matter_dismissed`; `unknown_person`; `too_long` with `field` and `limit` |
+| `sort_record` | `request_id`, `run`, `message`, `outcome`, and what step 4 lists | Prepare | `recorded`; `owner_field`; `not_in_run`; `call_changed`; `run_ended`; `unknown_matter`; `matter_dismissed`; `unknown_person`; `too_long` with `field` and `limit` |
 | `sort_finish` | `request_id`, `run` | Prepare | `receipt` with `receipt`; `run_ended` |
 | `sort_stop` | `request_id`, `run` | Prepare, and step 6 | `receipt` with `receipt`; `run_ended` |
 | `sort_receipt` | `run` | Read | `receipt` with `receipt`; `unknown_run` |
@@ -63,14 +63,16 @@ The person holds every level, so the person can sort by hand with the same opera
 3. **Handing over.** `sort_next` asks [sources](../sources/CONTEXT.md) for the oldest messages that have no outcome, at most 10, and offers them to the run named: each is handed over to be sorted, or found gone, or left because it could not be read. A message handed over before and still unrecorded is handed over again while it is available. A mail account the run could not read stays out. An expired text the run already holds is skipped before the batch limit. The run keeps its unrecorded offer and can still record it while open. When no message is left to offer, the answer is `none_left`. The [handover level](../../contracts/CONTEXT.md#handover-level) is read from [store](../store/CONTEXT.md)'s settings on every call, so a change of it holds from the next call, even inside an open run.
    - Each handed message has `id`, `kind`, `account`, `provider_id`, `thread`, `happened_at` and `hints`. At `reference`, mail comes with these fields only and no request goes to Gmail.
    - At `full`, the reader reads each mail in the batch and one that was read is handed over with its `words`. The words go to the caller. What the program keeps of a mail, and what it does not, is [rule 2](../../map/target.md#rules-every-part-keeps).
-   - A text comes whole at either level. Its `account` is the line and its `hints` give direction and how it travelled. It carries `text` with `with`, `sender`, `direction`, `words` and `attachments`. The top-level `words` field belongs to mail. The description identifies the text as reported at intake. Calls wait for their slice.
-   - Diligent records a mail the provider no longer has or an unavailable text the run has never held as no action with the reason "gone before sorting". It marks the source gone and names its ID in `gone`. An expired text with an unrecorded offer appears in none of `messages`, `gone` and `left`. A text read failure fails the call as `unavailable` without dropping the line from the run.
+   - A text comes whole at either level. Its `account` is the line and its `hints` give direction and how it travelled. It carries `text` with `with`, `sender`, `direction`, `words` and `attachments`. The top-level `words` field belongs to mail. The description identifies the text as reported at intake.
+   - A call comes whole at either level. It carries `call` with `with`, `direction`, `words`, `words_by` and `revision`. Revision zero has no transcript. The run's offer records the revision it handed over.
+   - Diligent records a mail the provider no longer has or an unavailable text or call the run has never held as no action with the reason "gone before sorting". It marks the source gone and names its ID in `gone`. An expired text or call with an unrecorded offer appears in none of `messages`, `gone` and `left`. The run can still record it using the offer it already holds. A failed kept-words read answers `unavailable` without dropping its offer.
    - A mail that could not be read is left waiting and named in `left`, with its account and why. Not reachable is never gone. A reader that fails, or returns something that is not a [reading](../../contracts/CONTEXT.md#reading), could not read it. It was offered and not handed over, so it cannot be recorded in this run. The run is offered no more messages of that account, ones it was handed earlier included: they stay waiting, and `none_left` names the account in `unread_accounts`.
 
    `sort_next` is a read, and the [door](../operations/CONTEXT.md) treats it as it treats any read: no request ID, no kept answer, no activity line. What it does write is in step 9.
 
 4. **Recording.** `sort_record` records the outcome of one message that the run named was handed and that still has none. Any other message answers `not_in_run`: one the run was never offered, one it was told it could not read, one found gone, and one that already has its outcome. Its inputs:
    - `message` and `outcome`: `no_action`, `held` or `linked`.
+   - `call_revision` comes with a call only. Give the revision from its current offer. `call_changed` asks the sorter to fetch the call again.
    - `reason`, one line of at most 200 characters: needed with `held`, allowed with `no_action`.
    - With `linked` only: `matter`, the ID of an existing matter, or none, which makes a new matter and needs `title`, `kind` and `lane`; the sorted fields `title`, `next_action`, `owed_by`, `summary`, `latest_update`, `timing`, `kind`, `lane` and `main_action`; `quote` and `sender`, both needed; `close`, true when the message shows the matter is finished; and `person`, the ID of a person on record, or `person_name`, the name of one who is not, to propose for the matter.
 
@@ -224,6 +226,10 @@ The person holds every level, so the person can sort by hand with the same opera
 | | | No run is read | None is needed. The two writes that touch a run name whichever run is open when they land |
 
 A call that answers with no write lands nothing of this part: `run_open_elsewhere`, `nothing_waiting`, `run_ended`, `not_in_run`, `unknown_matter`, `matter_dismissed`, `unknown_person`, `too_long`, `not_held`, and the reads `sort_status`, `sort_receipt` and `held_list`.
+
+## Calls slice V1: completed transcripts
+
+When a call's first transcript arrives after `no_action`, the completion gives it no current outcome and records `released` by `diligent` in its history. A completed revision removes a stale waiting offer from the open run, so the sorter fetches the new revision before recording. A released held call also needs a fresh offer. Completed transcripts leave linked and held outcomes in force. Ended run receipts keep the outcomes they counted. An open run's floor and change count move when a transcript changes its pending work, without counting it as the sorter using the run.
 
 ## Still to come in piece one (draft)
 

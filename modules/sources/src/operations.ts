@@ -2,6 +2,7 @@ import type { Operation, Work } from '../../../contracts/operation.ts';
 import { REFERENCE_LEVEL_DESCRIPTION, referenceRefusal } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import type { Store } from '../../store/src/store.ts';
+import { callAddOperation, callWordsOperation } from './call-add.ts';
 import { captureHealthOperations } from './capture-health.ts';
 import { checkMail } from './mail-check.ts';
 import { goneMarkWrite, messageById, reachableOf, stillReturnableTexts } from './sources.ts';
@@ -14,6 +15,8 @@ import { textReadOperations, textReadWork } from './text-read.ts';
 
 // The operations sources offers in this slice, as the operations list shows them.
 export const sourcesOperations: readonly Operation[] = [
+  callAddOperation,
+  callWordsOperation,
   {
     name: 'mail_check',
     part: 'sources',

@@ -10,7 +10,7 @@ import type { Link } from '../../../contracts/link.ts';
 import { linkById, linkHistory, linksInForceOf, linksOfMatter, mattersOfMessages, moveWrites, newLinkId } from '../../links/src/links.ts';
 import { peopleByIds } from '../../people/src/people.ts';
 import { originOf } from '../../sources/src/origin.ts';
-import { mailOfThreads, reachableOf } from '../../sources/src/sources.ts';
+import { callHandovers, mailOfThreads, reachableOf, stillReturnableCalls } from '../../sources/src/sources.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 import { SEARCH_LIMIT, THREADS_LIMIT } from './operations.ts';
@@ -331,13 +331,22 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
         .sort((a, b) => (a.sent_at! < b.sent_at! ? 1 : a.sent_at! > b.sent_at! ? -1 : 0));
       // Whether each can still be found at its source, as sources keeps it.
       // Only a message its source said it no longer has is gone.
-      const reachable = await reachableOf(store, inForce.map((link) => link.message!));
-      const messages = inForce.map(({ id, message, quote, sender, sent_at }) => ({ link: id, message, quote, sender, sent_at, reachable: reachable.get(message!) === 'gone' ? 'gone' : 'yes' }));
+      const ids = inForce.map((link) => link.message!);
+      const reachable = await reachableOf(store, ids);
+      const calls = await callHandovers(store, ids);
+      const messages = inForce.map(({ id, message, quote, sender, sent_at }) => {
+        const call = calls.get(message!);
+        return {
+          link: id, message, quote, sender, sent_at, reachable: reachable.get(message!) === 'gone' ? 'gone' : 'yes',
+          ...(call === undefined ? {} : { call }),
+        };
+      });
       const people = links
         .filter((link) => link.kind === 'person' && link.state !== 'removed')
         .map(({ id, person, state }) => ({ link: id, person, state }));
       return {
         answer: { result: 'matter', description: `The matter "${matter.title}".`, matter, messages, people, history, fields, values },
+        ...(calls.size === 0 ? {} : { finalCheck: stillReturnableCalls(calls) }),
       };
     },
 
