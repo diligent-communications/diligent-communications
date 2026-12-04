@@ -342,15 +342,18 @@
   border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
 }
 
+/* The actions sit at the end of the line while the name has room beside them,
+   and go under it where it has not, as in the matter's narrow panel. */
 .pick-row {
-  display: grid;
-  grid-template-columns: calc(var(--base-size-32) * 2) minmax(0, 1fr) auto;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--base-size-4) var(--base-size-8);
   min-height: var(--base-size-44);
 }
 
 .pick-label {
+  flex: 0 0 calc(var(--base-size-32) * 2);
   color: var(--fgColor-muted);
   font-size: var(--base-text-size-xs);
   font-weight: var(--base-text-weight-semibold);
@@ -358,6 +361,7 @@
 
 .pick-value {
   display: flex;
+  flex: 1 1 12rem;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--base-size-8);
@@ -370,6 +374,7 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--base-size-4);
+  margin-left: auto;
 }
 
 .pick-choose {
@@ -431,12 +436,11 @@
    its actions under them. */
 @media (max-width: 600px) {
   .pick-row {
-    grid-template-columns: calc(var(--base-size-32) * 2) minmax(0, 1fr);
     padding-block: var(--base-size-4);
   }
 
   .pick-actions {
-    grid-column: 1 / -1;
+    flex-basis: 100%;
     justify-content: flex-start;
   }
 
