@@ -290,13 +290,15 @@ test('a request released after the close timed out fails that page, and the next
   const origin = `http://127.0.0.1:${port}`;
   const html = await readFile(path.join(publicFolder, 'index.html'), 'utf8');
   const script = pathToFileURL(path.join(publicFolder, 'app.js'));
-  const first = await openPage({ html, script, hash: '#/settings', origin, headers: () => ({ origin }) });
+  // Settings asks the screen's width, as a browser answers it: a wide screen.
+  const wide = (query: string) => query.startsWith('(min-width');
+  const first = await openPage({ html, script, hash: '#/settings', origin, headers: () => ({ origin }), media: wide });
   let second: StandInPage | undefined;
   try {
     await first.until(() => first.sent() >= 2, 'settings was asked for');
     await assert.rejects(first.close(50), /waited 50 milliseconds, when it was closed, for \d+ requests? still in the air/);
     answerNow = true;
-    second = await openPage({ html, script, hash: '#/settings', origin, headers: () => ({ origin }) });
+    second = await openPage({ html, script, hash: '#/settings', origin, headers: () => ({ origin }), media: wide });
     await second.until(() => second!.document.textContent.includes('every 45 minutes'), 'the second page drawn');
     await second.idle();
     const text = second.document.textContent;
