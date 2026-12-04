@@ -14,7 +14,8 @@ import { sendWork } from '../../effects/src/send.ts';
 import { linksTables, linksWork } from '../../links/src/links.ts';
 import { operationsTables } from '../../operations/src/door.ts';
 import { peopleTables, peopleWork } from '../../people/src/people.ts';
-import { sortingTables, sortingWork } from '../../sorting/src/sorting.ts';
+import { sortingTables, sortingWork, transcriptChangedWrites } from '../../sorting/src/sorting.ts';
+import { callIntakeWork, callKeptChecks } from '../../sources/src/call-add.ts';
 import { captureHealthWork } from '../../sources/src/capture-health.ts';
 import { captureLines } from '../../sources/src/lines.ts';
 import { sourcesWork } from '../../sources/src/operations.ts';
@@ -29,7 +30,7 @@ import type { Reader } from '../../../contracts/source-message.ts';
 export const PART_TABLES: readonly Tables[] = [storeTables, operationsTables, accessTables, briefTables, linksTables, peopleTables, sourcesTables, sortingTables, connectionsTables, effectsTables];
 
 export function partsKeptChecks(store: Store): Readonly<Record<string, KeptAnswerCheck>> {
-  return { text_add: textIntake(store).keptCheck };
+  return { text_add: textIntake(store).keptCheck, ...callKeptChecks(store) };
 }
 
 // The work of every listed operation, with access's own as given. `reader`
@@ -61,6 +62,7 @@ export function partsWork(
     ...sorting,
     ...connections.work,
     ...sourcesWork(store, connections),
+    ...callIntakeWork(store, transcriptChangedWrites),
     ...captureHealthWork(store, access.captureHealth),
     ...draftsWork(store, connections),
     ...sendWork(store, connections, seeSentMessageId),

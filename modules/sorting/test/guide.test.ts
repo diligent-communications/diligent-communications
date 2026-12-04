@@ -19,7 +19,7 @@ const named = [...new Set(Array.from(guide.matchAll(/`([a-z][a-z0-9_]*)`/g), ([,
 // Fields of the answers and of a handed-over message that the guide names.
 const ANSWER_FIELDS = [
   'words', 'sender', 'subject', 'body', 'id', 'account', 'provider_id', 'thread', 'happened_at', 'hints', 'handover_level', 'messages', 'gone', 'left',
-  'lanes', 'closed', 'reopened', 'field', 'limit', 'complete', 'request_id', 'state', 'run',
+  'lanes', 'closed', 'reopened', 'field', 'limit', 'complete', 'request_id', 'state', 'run', 'call',
 ];
 
 // What the answer's `person` can say to an agent.

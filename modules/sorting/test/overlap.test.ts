@@ -1384,6 +1384,29 @@ async function agentSwitchOff(it: Standing): Promise<Record<string, unknown>> {
   return { agent: agent.id, on: false };
 }
 
+async function callOnFixtureLine(it: Standing): Promise<{ line: string; provider_id: string; direction: string; happened_at: string }> {
+  const pairing = await run(it.setup.door, you, 'capture_pair_start', { name: 'Fixture feeder', kind: 'feeder' });
+  assert.equal(pairing.result, 'pair_this');
+  return { line: String(pairing.line), provider_id: 'fixture-call', direction: 'in', happened_at: new Date().toISOString() };
+}
+
+async function sortFixtureCall(it: Standing, outcome: 'no_action' | 'linked'): Promise<void> {
+  const fields = await callOnFixtureLine(it);
+  it.made.callLine = fields.line;
+  const added = await run(it.setup.door, you, 'call_add', fields);
+  assert.equal(added.result, 'added');
+  assert.equal((await run(it.setup.door, sorter, 'sort_next')).result, 'messages');
+  const recorded = await run(it.setup.door, sorter, 'sort_record', {
+    message: added.message, outcome, call_revision: 0,
+    ...(outcome === 'linked' ? { matter: it.fence, quote: 'Fixture quote', sender: 'Fixture caller' } : {}),
+  });
+  assert.equal(recorded.result, 'recorded');
+}
+
+function firstTranscript(it: Standing): Record<string, unknown> {
+  return { line: it.made.callLine, provider_id: 'fixture-call', revision: 1, part: 1, last: true, words: 'Fixture words', words_by: 'Fixture source' };
+}
+
 const PROBES: readonly Probe[] = [
   // What is not sorting's, one after another on one standing sort.
   { operation: 'whoami', result: 'you', changes: false },
@@ -1433,6 +1456,25 @@ const PROBES: readonly Probe[] = [
       with: 'Fixture sender', words: 'Fixture text', attachments: 0,
     }),
     result: 'added',
+    changes: false,
+  },
+  { operation: 'call_add', own: true, input: callOnFixtureLine, result: 'added', changes: false },
+  {
+    operation: 'call_words_add',
+    why: 'the first transcript arrives after no action',
+    own: true,
+    first: (it) => sortFixtureCall(it, 'no_action'),
+    input: firstTranscript,
+    result: 'words_added',
+    changes: true,
+  },
+  {
+    operation: 'call_words_add',
+    why: 'the first transcript arrives on a linked call',
+    own: true,
+    first: (it) => sortFixtureCall(it, 'linked'),
+    input: firstTranscript,
+    result: 'words_added',
     changes: false,
   },
   // Reading texts back reads kept words only: no offer and no outcome moves.
@@ -1680,7 +1722,7 @@ test('every operation that changes what a run was offered, or the outcome of a m
     }
   }
   // The operations that change those rows today.
-  assert.deepEqual([...changers].sort(), ['held_release', 'sort_next', 'sort_record']);
+  assert.deepEqual([...changers].sort(), ['call_words_add', 'held_release', 'sort_next', 'sort_record']);
 });
 
 test('one write notes a change to an open run: its count of changes, the floor of its end and when it was last used are written nowhere else', async () => {

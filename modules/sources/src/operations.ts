@@ -2,9 +2,10 @@ import type { Operation, Work } from '../../../contracts/operation.ts';
 import { REFERENCE_LEVEL_DESCRIPTION, referenceRefusal } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import type { Store } from '../../store/src/store.ts';
+import { callAddOperation, callWordsOperation } from './call-add.ts';
 import { captureHealthOperations } from './capture-health.ts';
 import { checkMail } from './mail-check.ts';
-import { goneMarkWrite, messageById, reachableOf, stillReturnableTexts } from './sources.ts';
+import { goneMarkWrite, linkedSources, messageById, stillReturnableTexts } from './sources.ts';
 import type { Entry, EntryResult } from './mail-check.ts';
 import { mailChangeOperations, mailChangeWork } from './mail-change.ts';
 import { mailReadOperations, mailReadWork } from './mail-read.ts';
@@ -14,6 +15,8 @@ import { textReadOperations, textReadWork } from './text-read.ts';
 
 // The operations sources offers in this slice, as the operations list shows them.
 export const sourcesOperations: readonly Operation[] = [
+  callAddOperation,
+  callWordsOperation,
   {
     name: 'mail_check',
     part: 'sources',
@@ -119,7 +122,7 @@ export function sourcesWork(store: Store, connections: Connections): Readonly<Re
         return gone;
       }
       if (message.kind === 'text') {
-        if ((await reachableOf(store, [message.id])).get(message.id) !== 'yes') {
+        if ((await linkedSources(store, [message.id])).get(message.id)?.reachable !== 'yes') {
           return { ...gone, writes: [goneMarkWrite(message.id)] };
         }
         return {

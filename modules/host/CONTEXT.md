@@ -116,7 +116,7 @@ For each request:
 
 ## Still to come in piece one (draft)
 
-Draft. The schedule runs the mail check and expires prepared replies. The general `cleanup_run` and store clean-out are still on the [target map](../../map/target.md#the-parts).
+Draft. The schedule runs the mail check, expires prepared replies and prunes expired [call words and staged parts](../sources/CONTEXT.md#calls-slice-v1-a-call-comes-in). The general `cleanup_run` and store clean-out are still on the [target map](../../map/target.md#the-parts).
 
 ### Open
 

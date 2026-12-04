@@ -6,6 +6,7 @@ import { isId, isWho } from '../../../contracts/who.ts';
 import type { Who } from '../../../contracts/who.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
+import { callSteps } from './call-add.ts';
 import { captureHealthSteps } from './capture-health.ts';
 import { linesStep } from './lines.ts';
 import { textSteps } from './text-add.ts';
@@ -104,6 +105,7 @@ export const sourcesTables: Tables = {
     // Reading texts back (S6): a conversation's texts newest first, and each
     // line's conversations, without sorting every text of the line.
     "CREATE INDEX sources_text_threads ON sources_messages (account, thread, happened_at, id) WHERE kind = 'text'",
+    ...callSteps,
   ],
 };
 
@@ -169,7 +171,7 @@ export async function waitingMessages(store: Store, limit: number, except: reado
     throw new RangeError(`At most ${ACCOUNTS_AT_MOST} accounts can be left out.`);
   }
   const leftOut = except.length === 0 ? '' : ` AND account NOT IN (${except.map(() => '?').join(', ')})`;
-  const skipped = offered.length === 0 ? '' : ` AND (kind <> 'text' OR id NOT IN (SELECT value FROM json_each(?)) OR ${HAS_TEXT})`;
+  const skipped = offered.length === 0 ? '' : ` AND (kind = 'mail' OR id NOT IN (SELECT value FROM json_each(?)) OR ${HAS_TEXT} OR ${HAS_CALL})`;
   const rows = await store.rows<Row>(
     `SELECT ${COLUMNS} FROM sources_messages AS m WHERE outcome IS NULL${leftOut}${skipped} ORDER BY happened_at, id LIMIT ?`,
     ...except,
@@ -202,6 +204,48 @@ export function stillReturnableTexts(ids: readonly string[]): Write {
       WHERE m.id IN (SELECT value FROM json_each(?)) AND ${LIVE_TEXT}) = ?`,
     [JSON.stringify(ids), ids.length],
   );
+}
+
+const LIVE_CALL = `m.kind = 'call' AND m.reachable <> 'gone' AND w.remove_after > ${DATABASE_NOW}`;
+const HAS_CALL = `EXISTS (SELECT 1 FROM sources_words AS w WHERE w.message = m.id AND ${LIVE_CALL})`;
+
+export type CallHandover = Pick<KeptWords, 'with' | 'direction' | 'words' | 'words_by'> & { revision: number };
+
+export async function callHandovers(store: Store, ids: readonly string[]): Promise<Map<string, CallHandover>> {
+  if (ids.length === 0) return new Map();
+  const rows = await store.rows<CallHandover & { message: string }>(
+    `SELECT w.message, w."with", w.direction, w.words, w.words_by, c.revision
+     FROM sources_messages AS m JOIN sources_words AS w ON w.message = m.id JOIN sources_calls AS c ON c.message = m.id
+     WHERE m.id IN (SELECT value FROM json_each(?)) AND ${LIVE_CALL}`,
+    JSON.stringify(ids),
+  );
+  return new Map(rows.map(({ message, ...call }) => [message, call]));
+}
+
+export function stillReturnableCalls(calls: ReadonlyMap<string, CallHandover>, texts: readonly string[] = []): Write {
+  const textCheck = texts.length === 0 ? '' : `AND (SELECT COUNT(*) FROM sources_messages AS m JOIN sources_words AS w ON w.message = m.id
+      WHERE m.id IN (SELECT value FROM json_each(?)) AND ${LIVE_TEXT}) = ?`;
+  return stillTrue(
+    `SELECT 1 WHERE (SELECT COUNT(*) FROM json_each(?) AS offered
+      JOIN sources_messages AS m ON m.id = offered.key JOIN sources_words AS w ON w.message = m.id
+      JOIN sources_calls AS c ON c.message = m.id AND c.revision = offered.value WHERE ${LIVE_CALL}) = ? ${textCheck}`,
+    [JSON.stringify(Object.fromEntries([...calls].map(([id, call]) => [id, call.revision]))), calls.size,
+      ...(texts.length === 0 ? [] : [JSON.stringify(texts), texts.length])],
+  );
+}
+
+export function stillCallRevision(message: string, revision: number): Write {
+  return stillTrue('SELECT 1 FROM sources_calls WHERE message = ? AND revision = ?', [message, revision]);
+}
+
+// Sources holds the outcome. Sorting writes its history and offer changes in
+// the same landing, before this clears a no-action outcome at revision zero.
+export function waitForFirstCallWords(message: string): Write {
+  return {
+    sql: `UPDATE sources_messages SET outcome = NULL, reason = NULL, outcome_by = NULL, outcome_at = NULL, run = NULL
+      WHERE id = ? AND outcome = 'no_action' AND EXISTS (SELECT 1 FROM sources_calls WHERE message = ? AND revision = 0)`,
+    values: [message, message],
+  };
 }
 
 export type AccountCounts = { account: string; waiting: number; held: number };
@@ -330,19 +374,25 @@ export function goneMarkWrite(id: string): Write {
   return { sql: "UPDATE sources_messages SET reachable = 'gone' WHERE id = ? AND reachable <> 'gone'", values: [id] };
 }
 
-// Whether each of these messages can still be found at its source, `yes` or
-// `gone`, by Diligent's own ID. One query however many there are: the IDs go
-// as one value. A message the list does not have is left out.
-export async function reachableOf(store: Store, ids: readonly string[]): Promise<Map<string, Reachable>> {
+// Read availability and, for a caller allowed to see kept words, the current
+// call. The IDs go as one value and availability takes one query either way.
+export async function linkedSources(store: Store, ids: readonly string[], includeCall = false): Promise<Map<string, { reachable: Reachable; call?: CallHandover }>> {
   if (ids.length === 0) {
     return new Map();
   }
-  const rows = await store.rows<{ id: string; reachable: Reachable }>(
-    `SELECT id, CASE WHEN kind = 'text' THEN CASE WHEN ${HAS_TEXT} THEN 'yes' ELSE 'gone' END ELSE reachable END AS reachable
-     FROM sources_messages AS m WHERE id IN (SELECT value FROM json_each(?))`,
+  type Row = { id: string; reachable: Reachable } & (CallHandover | { revision: null });
+  const callAvailable = includeCall ? 'c.revision IS NOT NULL' : HAS_CALL;
+  const callFields = includeCall ? 'w."with", w.direction, w.words, w.words_by, c.revision' : 'NULL AS revision';
+  const callJoin = includeCall ? `LEFT JOIN sources_words AS w ON w.message = m.id AND ${LIVE_CALL}
+     LEFT JOIN sources_calls AS c ON c.message = w.message` : '';
+  const rows = await store.rows<Row>(
+    `SELECT m.id, CASE WHEN m.kind = 'text' THEN CASE WHEN ${HAS_TEXT} THEN 'yes' ELSE 'gone' END
+      WHEN m.kind = 'call' THEN CASE WHEN ${callAvailable} THEN 'yes' ELSE 'gone' END ELSE m.reachable END AS reachable,
+      ${callFields}
+     FROM sources_messages AS m ${callJoin} WHERE m.id IN (SELECT value FROM json_each(?))`,
     JSON.stringify(ids),
   );
-  return new Map(rows.map((row) => [row.id, row.reachable]));
+  return new Map(rows.map(({ id, reachable, ...call }) => [id, call.revision === null ? { reachable } : { reachable, call }]));
 }
 
 // The mail of one account in these conversations, by Diligent's own ID and

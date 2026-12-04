@@ -201,6 +201,8 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'sorting_history',
     'sorting_offers',
     'sorting_runs',
+    'sources_call_parts',
+    'sources_calls',
     'sources_capture_health',
     'sources_lines',
     'sources_mail_checks',
