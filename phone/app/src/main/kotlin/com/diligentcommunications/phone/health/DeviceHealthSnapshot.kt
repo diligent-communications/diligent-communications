@@ -1,8 +1,10 @@
 package com.diligentcommunications.phone.health
 
+import android.Manifest
 import android.app.ActivityManager
 import android.app.usage.UsageStatsManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.PowerManager
 import androidx.core.app.NotificationManagerCompat
 import com.diligentcommunications.phone.BuildConfig
@@ -10,8 +12,8 @@ import com.diligentcommunications.phone.wire.BatterySetting
 import com.diligentcommunications.phone.wire.StandbyBucket
 
 /**
- * Local device health observed on the phone without requesting SMS, call log, contacts,
- * microphone, or usage-stats permissions.
+ * Local device health observed on the phone. It reads whether READ_SMS is granted; it never
+ * requests call log, contacts, microphone, or usage-stats permissions.
  */
 data class DeviceHealthSnapshot(
     val appVersion: String,
@@ -50,8 +52,9 @@ class AndroidDeviceHealthReader(
 
         return DeviceHealthSnapshot(
             appVersion = appVersion,
-            // P1 is check-in only: SMS and call log permissions are never requested or held.
-            smsPermission = false,
+            // Whether Android grants READ_SMS now. Call log is not requested before Calls.
+            smsPermission = context.checkSelfPermission(Manifest.permission.READ_SMS) ==
+                PackageManager.PERMISSION_GRANTED,
             callLogPermission = false,
             notificationsAllowed = notificationsAllowed,
             battery = battery,

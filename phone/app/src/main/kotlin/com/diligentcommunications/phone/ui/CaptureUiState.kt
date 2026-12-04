@@ -30,6 +30,8 @@ enum class ChecklistAction {
     REPAIR,
     OPEN_NOTIFICATIONS,
     OPEN_BATTERY_SETTINGS,
+    TEXTS_TURN_ON,
+    TEXTS_ALLOW_SMS,
 }
 
 data class SetupChecklistItem(
@@ -163,7 +165,7 @@ object CapturePresenter {
         )
     }
 
-    fun buildChecklist(snapshot: CaptureSnapshot): List<SetupChecklistItem> {
+    fun buildChecklist(snapshot: CaptureSnapshot, texts: TextsView = TextsView()): List<SetupChecklistItem> {
         val signInItem = when (val pairing = snapshot.pairing) {
             PairingStatus.Unpaired -> SetupChecklistItem(
                 id = "sign_in",
@@ -275,13 +277,9 @@ object CapturePresenter {
             )
         }
 
-        val scopeItem = SetupChecklistItem(
-            id = "p1_scope",
-            title = "Capture doors (P1 check-in only)",
-            summary = "SMS, call log, contacts, microphone, and phone roles are not requested in P1. Future text capture targets SMS and MMS only; RCS is not promised.",
-            statusLabel = "Check-in only",
-            tone = StatusTone.NEUTRAL,
-        )
+        val paired = snapshot.pairing is PairingStatus.Paired
+        val textsDoorOn = (snapshot.pairing as? PairingStatus.Paired)?.state?.doors?.texts
+        val textsItem = TextsPresenter.checklistItem(texts, paired, textsDoorOn)
 
         val versionItem = SetupChecklistItem(
             id = "updates",
@@ -291,7 +289,7 @@ object CapturePresenter {
             tone = StatusTone.NEUTRAL,
         )
 
-        return listOf(signInItem, notifItem, batteryItem, scopeItem, versionItem)
+        return listOf(signInItem, notifItem, batteryItem, textsItem, versionItem)
     }
 
     fun formatClockSkewWarning(skewMs: Long?): String? {

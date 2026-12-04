@@ -21,8 +21,8 @@ interface CheckInScheduleControl {
 
 /**
  * Schedules the 15-minute periodic check-in floor through Android's JobScheduler.
- * Does not set setPersisted(true) in P1 so RECEIVE_BOOT_COMPLETED is not requested yet;
- * boot/update re-registration belongs to P4.
+ * Each run sends waiting texts first, then checks in. Does not set setPersisted(true), so
+ * RECEIVE_BOOT_COMPLETED is not requested yet; boot/update re-registration belongs to P4.
  */
 class AndroidCheckInScheduler(
     private val context: Context,
@@ -59,6 +59,9 @@ class CheckInJobService : JobService() {
         val app = applicationContext as? DiligentPhoneApplication ?: return false
         activeJob?.cancel()
         activeJob = serviceScope.launch {
+            // Texts first, so the check-in reports what is still waiting.
+            val texts = app.texts.sync()
+            if (texts.consent && app.texts.canRead()) app.textWatch.watch()
             val outcome = app.coordinator.checkIn(CheckInTrigger.SCHEDULED)
             val needsReschedule = outcome == CheckInRunOutcome.TRANSIENT_FAILURE
             jobFinished(params, needsReschedule)
