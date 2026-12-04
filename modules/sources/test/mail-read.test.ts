@@ -4,14 +4,15 @@
 // pretend Gmail. Nothing is sent anywhere: both are functions.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { bytesOfLetters, fileOf, lettersFor } from '../../../contracts/operation.ts';
 import type { Answer } from '../../../contracts/operation.ts';
 import type { Matter } from '../../../contracts/matter.ts';
 import type { Link } from '../../../contracts/link.ts';
 import { newMatterId, newMatterWrites } from '../../brief/src/brief.ts';
-import { WORDS } from '../../connections/test/helpers/pretend-gmail.ts';
+import { WORDS, pretendFileBytes } from '../../connections/test/helpers/pretend-gmail.ts';
 import type { PretendMailbox } from '../../connections/test/helpers/pretend-gmail.ts';
 import { linkWrite, newLinkId } from '../../links/src/links.ts';
-import { MAIL_READ_LIMITS } from '../src/mail-read.ts';
+import { MAIL_READ_LIMITS, safeFileName } from '../src/mail-read.ts';
 import { newMessageId, noticeWrite } from '../src/sources.ts';
 import { hoursAgo, mailSetUp, newSub, reader, sorter, you } from './helpers/mail-install.ts';
 import type { MailSetup } from './helpers/mail-install.ts';
@@ -244,7 +245,7 @@ test('one conversation: every message by its headers, the newest and the unread 
   const html = messages[1]!.html as { data: string; charset: string };
   assert.equal(html.charset, 'UTF-8');
   assert.match(Buffer.from(html.data, 'base64url').toString('utf8'), new RegExp(WORDS.html));
-  assert.deepEqual(messages[1]!.attachments, [{ name: `quote-${WORDS.attachment}.pdf`, type: 'application/pdf', size: 48_213 }]);
+  assert.deepEqual(messages[1]!.attachments, [{ name: `quote-${WORDS.attachment}.pdf`, type: 'application/pdf', size: 48_213, part: '1' }]);
   // The messages asked for, and only those of this conversation.
   const callsBefore = it.gmail.calls.length;
   const asked = await read(you, 'thread_get', { thread: 'tPrimary', open: 'pa1,pp1' });
@@ -261,6 +262,107 @@ test('one conversation: every message by its headers, the newest and the unread 
   assert.equal(agentRead.text, `Second note. ${WORDS.body}`);
   assert.equal('html' in agentRead, false);
   assert.equal((await read(you, 'thread_get', { thread: 'tNothing' })).result, 'gone');
+});
+
+test("a file of a message is the person's alone: handed over with a name safe to save it under, its letters never in the answer an agent or a log could see", async () => {
+  const file = await read(you, 'attachment_get', { message: 'pa2', part: '1' });
+  assert.equal(file.result, 'file');
+  const { description: _description, ...fields } = JSON.parse(JSON.stringify(file)) as Answer;
+  assert.deepEqual(fields, { result: 'file', account, message: 'pa2', part: '1', name: `quote-${WORDS.attachment}.pdf`, save_as: `quote-${WORDS.attachment}.pdf`, type: 'application/pdf', size: 48_213 });
+  const letters = fileOf(file)!;
+  assert.equal(letters.length, lettersFor(48_213));
+  const bytes = bytesOfLetters(new TextDecoder().decode(await new Response(letters.letters).arrayBuffer()));
+  assert.deepEqual(bytes, pretendFileBytes('pa2'));
+  // The letters travel beside the answer, never in it.
+  assert.equal(JSON.stringify(file).includes('data'), false);
+  assert.equal((await read(you, 'attachment_get', { message: 'pa2', part: '0' })).result, 'gone');
+  assert.equal((await read(you, 'attachment_get', { message: 'no-such', part: '1' })).result, 'gone');
+  assert.equal((await read(you, 'attachment_get', { message: 'a/b', part: '1' })).result, 'invalid_input');
+  // An agent is never given the file, at any level, and Gmail is not asked.
+  const before = it.gmail.requests.length;
+  assert.equal((await read(sorter, 'attachment_get', { message: 'pa2', part: '1' })).result, 'not_allowed');
+  assert.equal((await read(reader, 'attachment_get', { message: 'pa2', part: '1' })).result, 'not_allowed');
+  assert.equal(it.gmail.requests.length, before);
+});
+
+test('a name to save a file under keeps what it can of the name the message gives, and no folder, device or mark a system refuses', () => {
+  assert.equal(safeFileName('site-plan.pdf'), 'site-plan.pdf');
+  assert.equal(safeFileName('..\\..\\CON<"rota">:|?*.txt. '), '_.._CON__rota______.txt');
+  assert.equal(safeFileName('../../etc/passwd'), '_.._etc_passwd');
+  assert.equal(safeFileName('nul.txt'), '_nul.txt');
+  assert.equal(safeFileName('\u0000\u001f'), '__');
+  assert.equal(safeFileName(' . '), 'attachment');
+  assert.equal(safeFileName(''), 'attachment');
+  assert.equal([...safeFileName('é'.repeat(300))].length, 200);
+});
+
+test('a file whose name hides its extension is shown and saved under one name, ending in the extension it is saved with, and its bytes and part are unchanged', async () => {
+  // Gmail is made to name pa2's file `invoice` + RIGHT-TO-LEFT OVERRIDE +
+  // `fdp.exe`, which shows as `invoiceexe.pdf`. Only the name changes.
+  const given = `quote-${WORDS.attachment}.pdf`;
+  const spoof = `invoice${String.fromCharCode(0x202e)}fdp.exe`;
+  let inner = false;
+  it.gmailBehaves(async (one, url) => {
+    if (inner || one.method !== 'GET' || !url.pathname.endsWith('/messages/pa2')) return 'answer';
+    inner = true;
+    try {
+      const real = await it.gmail.send(new Request(one.url, { headers: one.authorization === null ? {} : { authorization: one.authorization } }));
+      const text = await real.text();
+      return { status: real.status, body: JSON.parse(text.replaceAll(given, JSON.stringify(spoof).slice(1, -1))) };
+    } finally {
+      inner = false;
+    }
+  });
+  try {
+    const thread = await read(you, 'thread_get', { thread: 'tPrimary', open: 'pa2' });
+    const message = (thread.messages as { id: string; attachments?: { name: string; part: string | null; size: number | null; type: string }[] }[]).find((one) => one.id === 'pa2')!;
+    assert.equal(message.attachments!.length, 1);
+    const shown = message.attachments![0]!;
+    assert.equal(shown.name, 'invoicefdp.exe');
+    assert.ok(shown.name.endsWith('.exe'));
+    assert.equal(shown.part, '1');
+    assert.equal(shown.type, 'application/pdf');
+    const file = await read(you, 'attachment_get', { message: 'pa2', part: shown.part! });
+    assert.equal(file.result, 'file');
+    assert.equal(file.name, spoof);
+    assert.equal(file.save_as, shown.name);
+    const letters = fileOf(file)!;
+    assert.deepEqual(bytesOfLetters(new TextDecoder().decode(await new Response(letters.letters).arrayBuffer())), pretendFileBytes('pa2'));
+    // An agent is shown the same name.
+    const agents = await read(sorter, 'thread_get', { thread: 'tPrimary', open: 'pa2' });
+    assert.equal((agents.messages as { id: string; attachments?: { name: string }[] }[]).find((one) => one.id === 'pa2')!.attachments![0]!.name, 'invoicefdp.exe');
+  } finally {
+    it.gmailBehaves(() => 'answer');
+  }
+  // An ordinary name is shown as the message gives it.
+  const plain = await read(you, 'thread_get', { thread: 'tPrimary', open: 'pa2' });
+  assert.equal((plain.messages as { id: string; attachments?: { name: string }[] }[]).find((one) => one.id === 'pa2')!.attachments![0]!.name, given);
+});
+
+test('a name to save a file under drops every hidden mark, so the name a person sees ends in the extension it is saved with', () => {
+  // `invoice` + RIGHT-TO-LEFT OVERRIDE + `fdp.exe` shows as `invoiceexe.pdf`.
+  const spoof = 'invoice\u202efdp.exe';
+  const saved = safeFileName(spoof);
+  assert.equal(saved, 'invoicefdp.exe');
+  assert.ok(saved.endsWith('.exe'));
+  // Every direction mark, override and isolate, the other invisible format
+  // marks, the C1 controls and the line and paragraph separators.
+  const hidden = ['\u061c', '\u200b', '\u200e', '\u200f', '\u202a', '\u202b', '\u202c', '\u202d', '\u202e', '\u2066', '\u2067', '\u2068', '\u2069', '\u2060', '\u00ad', '\ufeff', '\u0080', '\u0085', '\u009f', '\u2028', '\u2029'];
+  for (const mark of hidden) {
+    const name = safeFileName(`photo${mark}gpj.${mark}scr${mark}`);
+    assert.equal(name, 'photogpj.scr', `U+${mark.codePointAt(0)!.toString(16)}`);
+    assert.doesNotMatch(name, /[\u0080-\u009f\u2028\u2029\p{Cf}]/u);
+  }
+  // A name of hidden marks only falls back, and one in front cannot hide a device name.
+  assert.equal(safeFileName('\u202e\u2066\u0085'), 'attachment');
+  assert.equal(safeFileName('\u200bcon.txt'), '_con.txt');
+  // International names stay as they are, joiners where a script or emoji needs them included.
+  assert.equal(safeFileName('Préstamo – 2026.pdf'), 'Préstamo – 2026.pdf');
+  assert.equal(safeFileName('تقرير السنة.pdf'), 'تقرير السنة.pdf');
+  assert.equal(safeFileName('می\u200cخواهم.docx'), 'می\u200cخواهم.docx');
+  assert.equal(safeFileName('\u{1f468}\u200d\u{1f469}.png'), '\u{1f468}\u200d\u{1f469}.png');
+  assert.equal(safeFileName('見積書.xlsx'), '見積書.xlsx');
+  assert.equal(safeFileName('a\u200d.exe'), 'a.exe');
 });
 
 test('the two reads that carry a mail\'s words are refused to an agent at Read; the counts and the changes are not', async () => {

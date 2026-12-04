@@ -310,6 +310,20 @@ function draftMime(raw: string): { payload: PretendDraft['payload']; text: strin
   }
 }
 
+// The size of every pretend attachment, and its bytes: made up, and the same
+// for one message each time, with a marker a test can search the database for.
+export const PRETEND_FILE_SIZE = 48_213;
+// Gmail gives an attachment's ID as a string with no stated form. The pretend
+// one is opaque and carries dots, a slash and other marks an address must escape.
+export function pretendAttachmentId(message: string): string {
+  return `ANGjdJ.pretend/${message}.v1+=~`;
+}
+export const FILE_MARK = 'pretend-file-bytes';
+export function pretendFileBytes(message: string): Uint8Array {
+  const pattern = new TextEncoder().encode(`${FILE_MARK} of ${message}. `);
+  return Uint8Array.from({ length: PRETEND_FILE_SIZE }, (_, index) => pattern[index % pattern.length]!);
+}
+
 // The parts of a message in the `full` format, by its body's shape, with an
 // attachment whose data is not in the answer.
 function partsOf(message: PretendMessage, body: string, full: boolean): Record<string, unknown>[] {
@@ -327,7 +341,7 @@ function partsOf(message: PretendMessage, body: string, full: boolean): Record<s
       { name: 'Content-Type', value: `${type}; name="${name}"` },
       { name: 'Content-Disposition', value: `attachment; filename="${name}"` },
     ],
-    body: { attachmentId: `pretend-attachment-${message.id}`, size: 48_213 },
+    body: { attachmentId: pretendAttachmentId(message.id), size: PRETEND_FILE_SIZE },
   });
   const attachment = file(`quote-${WORDS.attachment}.pdf`, 'application/pdf');
   const alternative = (extra: readonly string[]) => ({ partId: '0', mimeType: 'multipart/alternative', filename: '', headers: [{ name: 'Content-Type', value: 'multipart/alternative; boundary="pretend-b2"' }], body: { size: 0 }, parts: [plain, html(extra)] });
@@ -882,6 +896,15 @@ export function pretendGmail(
       const threads = new Set(live.filter((message) => message.labels.includes(found.id)).map((message) => message.thread));
       const unread = new Set(live.filter((message) => message.labels.includes(found.id) && message.labels.includes('UNREAD')).map((message) => message.thread));
       return { ...found, messagesTotal: live.filter((message) => message.labels.includes(found.id)).length, threadsTotal: threads.size, threadsUnread: unread.size };
+    }
+    // `messages.attachments.get`: MessagePartBody, its size and its data as
+    // base64url, for an attachment of a message this mailbox holds.
+    const file = /^messages\/([A-Za-z0-9_-]+)\/attachments\/([^/]+)$/.exec(path);
+    if (file !== null) {
+      const message = box.messages.find((candidate) => candidate.id === file[1] && !candidate.deleted);
+      if (message === undefined) return error(404, 'notFound', 'Requested entity was not found.');
+      if (decodeURIComponent(file[2]!) !== pretendAttachmentId(message.id) || message.body === 'pictures') return error(400, 'invalidArgument', 'Invalid attachment token');
+      return { attachmentId: pretendAttachmentId(message.id), size: PRETEND_FILE_SIZE, data: bytesBase64url(pretendFileBytes(message.id)) };
     }
     const one = /^messages\/([A-Za-z0-9_-]+)$/.exec(path);
     if (one !== null) {

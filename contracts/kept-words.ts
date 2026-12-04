@@ -4,6 +4,8 @@ import { isId } from './who.ts';
 // Which way a text or a call went: in to the person, or out from them.
 export const DIRECTIONS = ['in', 'out'] as const;
 export type Direction = (typeof DIRECTIONS)[number];
+export const CALL_DIRECTIONS = [...DIRECTIONS, 'unknown'] as const;
+export type CallDirection = (typeof CALL_DIRECTIONS)[number];
 
 // The words of one text or one call's transcript, as Diligent keeps them.
 // Once whole, they are kept in this shape and in no other: a source message,
@@ -20,7 +22,7 @@ export type KeptWords = {
   message: string;
   with: string;
   sender: string;
-  direction: Direction;
+  direction: CallDirection;
   words: string;
   attachments: number;
   words_by: string;
@@ -47,7 +49,7 @@ export function isKeptWords(value: unknown): value is KeptWords {
     isId(value.message) &&
     isOneLine(value.with) &&
     isOneLine(value.sender) &&
-    DIRECTIONS.some((direction) => direction === value.direction) &&
+    CALL_DIRECTIONS.some((direction) => direction === value.direction) &&
     typeof value.words === 'string' &&
     value.words.isWellFormed() &&
     !CONTROL_BUT_TEXT_SPACE.test(value.words) &&

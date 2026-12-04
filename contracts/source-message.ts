@@ -99,7 +99,8 @@ export function isSourceMessage(value: unknown): value is SourceMessage {
     isUtcTime(value.noticed_at) &&
     Array.isArray(value.hints) &&
     value.hints.length <= SOURCE_LIMITS.hints &&
-    value.hints.every((hint) => (value.kind === 'mail' ? isProviderId(hint, SOURCE_LIMITS.hint) : oneOf(CAPTURE_HINTS, hint))) &&
+    value.hints.every((hint) => (value.kind === 'mail' ? isProviderId(hint, SOURCE_LIMITS.hint)
+      : oneOf(CAPTURE_HINTS, hint) || (value.kind === 'call' && hint === 'unknown'))) &&
     oneOf(REACHABLE, value.reachable);
   if (!identity) {
     return false;

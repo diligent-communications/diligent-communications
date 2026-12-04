@@ -3,7 +3,7 @@
 // open the door themselves.
 import type { Access } from '../../access/src/access.ts';
 import { accessTables } from '../../access/src/access.ts';
-import { briefTables, briefWork } from '../../brief/src/brief.ts';
+import { briefMatterEnds, briefTables, briefWork, callMatters } from '../../brief/src/brief.ts';
 import { connectionsTables, openConnections } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import { noGoogleYet } from '../../connections/src/google.ts';
@@ -12,10 +12,14 @@ import { effectsTables } from '../../effects/src/fence.ts';
 import { preparedWork } from '../../effects/src/prepared.ts';
 import { sendWork } from '../../effects/src/send.ts';
 import { linksTables, linksWork } from '../../links/src/links.ts';
+import { projectLinkHistoryOf, projectLinkWork, projectLinksTables } from '../../links/src/projects.ts';
 import { operationsTables } from '../../operations/src/door.ts';
 import { peopleTables, peopleWork } from '../../people/src/people.ts';
+import { plansWork } from '../../plans/src/operations.ts';
+import { plansTables, projectEnds } from '../../plans/src/plans.ts';
 import { sortingTables, sortingWork, transcriptChangedWrites } from '../../sorting/src/sorting.ts';
 import { callIntakeWork, callKeptChecks } from '../../sources/src/call-add.ts';
+import { callReadWork } from '../../sources/src/call-read.ts';
 import { captureHealthWork } from '../../sources/src/capture-health.ts';
 import { captureLines } from '../../sources/src/lines.ts';
 import { sourcesWork } from '../../sources/src/operations.ts';
@@ -27,7 +31,7 @@ import type { Store, Tables } from '../../store/src/store.ts';
 import type { KeptAnswerCheck, Work } from '../../../contracts/operation.ts';
 import type { Reader } from '../../../contracts/source-message.ts';
 
-export const PART_TABLES: readonly Tables[] = [storeTables, operationsTables, accessTables, briefTables, linksTables, peopleTables, sourcesTables, sortingTables, connectionsTables, effectsTables];
+export const PART_TABLES: readonly Tables[] = [storeTables, operationsTables, accessTables, briefTables, linksTables, peopleTables, sourcesTables, sortingTables, connectionsTables, effectsTables, plansTables, projectLinksTables];
 
 export function partsKeptChecks(store: Store): Readonly<Record<string, KeptAnswerCheck>> {
   return { text_add: textIntake(store).keptCheck, ...callKeptChecks(store) };
@@ -56,13 +60,16 @@ export function partsWork(
     ...access.work,
     ...access.capture(captureLines(store)),
     ...storeWork(store),
-    ...briefWork(store),
+    ...briefWork(store, { projectHistory: projectLinkHistoryOf(store, projectEnds(store)) }),
     ...linksWork(store),
     ...peopleWork(store),
+    ...plansWork(store),
+    ...projectLinkWork(store, { matters: briefMatterEnds(store), projects: projectEnds(store) }),
     ...sorting,
     ...connections.work,
     ...sourcesWork(store, connections),
     ...callIntakeWork(store, transcriptChangedWrites),
+    ...callReadWork(store, (ids) => callMatters(store, ids)),
     ...captureHealthWork(store, access.captureHealth),
     ...draftsWork(store, connections),
     ...sendWork(store, connections, seeSentMessageId),
