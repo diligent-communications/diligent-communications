@@ -1407,6 +1407,138 @@ function firstTranscript(it: Standing): Record<string, unknown> {
   return { line: it.made.callLine, provider_id: 'fixture-call', revision: 1, part: 1, last: true, words: 'Fixture words', words_by: 'Fixture source' };
 }
 
+// Projects, goals and their dated steps, and a matter put on a project, write
+// plans' and links' own rows only: never what a run was offered, a message's
+// outcome or the open run. Each is called as its level allows: the person for
+// a change, a Read agent for a read, and a Prepare agent for a suggestion.
+type PlanKind = 'project' | 'goal';
+type Listed = { id: string; version: number; name: string; state: string };
+type StepRow = { id: string; version: number; title: string; state: string };
+
+// The open project or goal of that kind, as the list gives it.
+async function onlyPlan(it: Standing, kind: PlanKind): Promise<Listed> {
+  const listed = await run(it.setup.door, reader, `${kind}_list`);
+  assert.equal(listed.result, 'listed');
+  const [plan] = listed[`${kind}s`] as Listed[];
+  assert.ok(plan, `an open ${kind}`);
+  return plan;
+}
+
+// The project's step in that state, as project_get gives it.
+async function stepIn(it: Standing, state: string): Promise<StepRow> {
+  const project = await onlyPlan(it, 'project');
+  const got = await run(it.setup.door, reader, 'project_get', { project: project.id });
+  const step = (got.steps as StepRow[]).find((one) => one.state === state);
+  assert.ok(step, `a ${state} step`);
+  return step;
+}
+
+const PLAN_PROBES: readonly Probe[] = [
+  { operation: 'project_create', input: () => ({ name: 'Harbor Street fit-out' }), result: 'created', changes: false },
+  { operation: 'project_list', caller: reader, result: 'listed', changes: false },
+  { operation: 'project_get', caller: reader, input: async (it) => ({ project: (await onlyPlan(it, 'project')).id }), result: 'project', changes: false },
+  {
+    operation: 'project_edit',
+    input: async (it) => {
+      const { id, version } = await onlyPlan(it, 'project');
+      return { project: id, name: 'Harbor Street fit-out, phase two', version };
+    },
+    result: 'changed',
+    changes: false,
+  },
+  { operation: 'goal_create', input: () => ({ name: 'Close the quarter tidy' }), result: 'created', changes: false },
+  { operation: 'goal_list', caller: reader, result: 'listed', changes: false },
+  { operation: 'goal_get', caller: reader, input: async (it) => ({ goal: (await onlyPlan(it, 'goal')).id }), result: 'goal', changes: false },
+  {
+    operation: 'goal_edit',
+    input: async (it) => {
+      const { id, version } = await onlyPlan(it, 'goal');
+      return { goal: id, name: 'Close the quarter neatly', version };
+    },
+    result: 'changed',
+    changes: false,
+  },
+  {
+    operation: 'step_add',
+    input: async (it) => ({ plan: (await onlyPlan(it, 'project')).id, title: 'Order the counter tops', due: '2026-12-14' }),
+    result: 'added',
+    changes: false,
+  },
+  {
+    operation: 'step_edit',
+    input: async (it) => {
+      const { id, version } = await stepIn(it, 'open');
+      return { step: id, title: 'Order the quartz counter tops', due: '2026-12-15', version };
+    },
+    result: 'changed',
+    changes: false,
+  },
+  { operation: 'step_complete', input: async (it) => ({ step: (await stepIn(it, 'open')).id }), result: 'done', changes: false },
+  {
+    operation: 'step_suggest',
+    caller: sorter,
+    input: async (it) => ({ plan: (await onlyPlan(it, 'project')).id, title: 'Confirm the delivery window', due: '2026-12-10' }),
+    result: 'suggested',
+    changes: false,
+  },
+  {
+    operation: 'step_accept',
+    input: async (it) => {
+      const { id, version } = await stepIn(it, 'suggested');
+      return { step: id, version };
+    },
+    result: 'accepted',
+    changes: false,
+  },
+  {
+    operation: 'step_suggest',
+    why: 'a second suggestion, which the person declines',
+    caller: sorter,
+    input: async (it) => ({ plan: (await onlyPlan(it, 'project')).id, title: 'Check the sink cut-out', due: '2026-12-12' }),
+    result: 'suggested',
+    changes: false,
+  },
+  {
+    operation: 'step_decline',
+    input: async (it) => {
+      const { id, version } = await stepIn(it, 'suggested');
+      return { step: id, version };
+    },
+    result: 'declined',
+    changes: false,
+  },
+  { operation: 'link_set_project', input: async (it) => ({ matter: it.fence, project: (await onlyPlan(it, 'project')).id }), result: 'project_set', changes: false },
+  { operation: 'link_matter_project', caller: reader, input: (it) => ({ matter: it.fence }), result: 'project', changes: false },
+  { operation: 'link_project_matters', caller: reader, input: async (it) => ({ project: (await onlyPlan(it, 'project')).id }), result: 'matters', changes: false },
+  {
+    operation: 'link_remove_project',
+    input: async (it) => {
+      const linked = await run(it.setup.door, reader, 'link_matter_project', { matter: it.fence });
+      return { link: (linked.link as { id: string }).id };
+    },
+    result: 'removed',
+    changes: false,
+  },
+  {
+    operation: 'project_close',
+    input: async (it) => {
+      const { id, version } = await onlyPlan(it, 'project');
+      return { project: id, version };
+    },
+    result: 'closed',
+    changes: false,
+  },
+  {
+    operation: 'goal_close',
+    input: async (it) => {
+      const { id, version } = await onlyPlan(it, 'goal');
+      return { goal: id, version };
+    },
+    result: 'closed',
+    changes: false,
+  },
+];
+
 const PROBES: readonly Probe[] = [
   // What is not sorting's, one after another on one standing sort.
   { operation: 'whoami', result: 'you', changes: false },
@@ -1565,6 +1697,7 @@ const PROBES: readonly Probe[] = [
     result: 'removed',
     changes: false,
   },
+  ...PLAN_PROBES,
   { operation: 'password_set', caller: nobody, input: (it) => ({ code: it.setup.setupCode, password: (it.made.password = madeUp('password')) }), result: 'set', changes: false },
   { operation: 'sign_in', caller: nobody, input: (it) => ({ password: it.made.password }), result: 'signed_in', changes: false },
   {
@@ -1740,6 +1873,27 @@ test('every operation that changes what a run was offered, or the outcome of a m
   }
   // The operations that change those rows today.
   assert.deepEqual([...changers].sort(), ['call_words_add', 'held_release', 'sort_next', 'sort_record']);
+});
+
+test('projects, goals, their steps and a matter put on a project leave the open run, its offers and every outcome as they were', async () => {
+  const it = await standing();
+  const before = await offeredState(it.setup);
+  assert.ok(before.run !== undefined, 'a run is open');
+  for (const probe of PLAN_PROBES) {
+    const caller = typeof probe.caller === 'function' ? await probe.caller(it) : probe.caller ?? you;
+    minutes(it.setup, 1);
+    const answer = await run(it.setup.door, caller, probe.operation, (await probe.input?.(it)) ?? {});
+    assert.equal(answer.result, probe.result, probe.why === undefined ? probe.operation : `${probe.operation}, ${probe.why}`);
+  }
+  const after = await offeredState(it.setup);
+  assert.deepEqual(touchedBetween(before, after), []);
+  // The open run's count of changes, the floor of its end and when it was last used.
+  assert.deepEqual(after.run, before.run);
+  // Plans and links kept what was done: a closed project and goal, three steps,
+  // one declined, and the matter's project link kept as removed.
+  assert.deepEqual((await rows<{ state: string }>(it.setup, 'SELECT state FROM plans ORDER BY kind')).map((row) => row.state), ['closed', 'closed']);
+  assert.deepEqual((await rows<{ state: string }>(it.setup, 'SELECT state FROM plans_steps ORDER BY title')).map((row) => row.state), ['declined', 'open', 'done']);
+  assert.deepEqual((await rows<{ state: string }>(it.setup, 'SELECT state FROM links_projects WHERE matter = ?', it.fence)).map((row) => row.state), ['removed']);
 });
 
 test('one write notes a change to an open run: its count of changes, the floor of its end and when it was last used are written nowhere else', async () => {

@@ -82,11 +82,21 @@ test('a batch of seven reads of a full Brief, or of one matter, from an agent ne
   const some = await freshBatches(matter);
   // The fields and their values cost no read of their own, whether there are any or not.
   assert.deepEqual(some, none);
-  // Opening the tables, identifying the agent, noting it was seen once, and seven reads of six.
-  assert.deepEqual(none, { list: 45, get: 31, stale: 45 });
+  // Opening the tables, identifying the agent, noting it was seen once, and
+  // seven reads: six of a full Brief, or of one matter five of its own and
+  // one of its project links for its History.
+  assert.deepEqual(none, { list: 45, get: 38, stale: 45 });
   for (const count of Object.values(none)) {
     assert.ok(count <= INVOCATION_QUERIES, JSON.stringify(none));
   }
+  // A matter on a project reads its project's name as well, once a read, and
+  // still stays inside.
+  const project = (await it.onScreen.call('project_create', { name: 'Made-up counted project' })).project as { id: string };
+  assert.equal((await it.onScreen.call('link_set_project', { matter, project: project.id })).result, 'project_set');
+  const linked = await freshBatches(matter);
+  console.log(`seven reads of a matter on a project: ${linked.get} queries`);
+  assert.deepEqual({ list: linked.list, stale: linked.stale }, { list: 45, stale: 45 });
+  assert.ok(linked.get <= INVOCATION_QUERIES, JSON.stringify(linked));
 });
 
 test("no cell of a read of the Brief holds more than one matter's values: the largest stays the same however many matters hold the longest values", async () => {
