@@ -7,7 +7,7 @@ import type { Operation, Standing, Work, Write } from '../../../contracts/operat
 import type { Caller } from '../../../contracts/who.ts';
 import { activityWrite } from '../../store/src/activity.ts';
 import type { Store } from '../../store/src/store.ts';
-import { REFUSAL_ACTIVITY_PER_DAY, REFUSAL_SEEN_PER_DAY, openDoor } from '../src/door.ts';
+import { ANSWER_KEPT_FIELD, REFUSAL_ACTIVITY_PER_DAY, REFUSAL_SEEN_PER_DAY, notKept, openDoor } from '../src/door.ts';
 import { operationList } from '../src/list.ts';
 
 // A stand-in store that keeps what it was asked to land. The door's own rules
@@ -1262,4 +1262,50 @@ test("past an agent's daily refusal bound, a work's own warning and the door's u
   });
   assert.equal((await twice.run(agent, 'probe_warn', { request_id: 'request-0009' })).answer.result, 'unavailable');
   assert.deepEqual(clashing.landed.at(-1), [activityWrite({ at: at.toISOString(), who: 'agent:4f2a', operation: 'probe_warn', on: null, result: 'unavailable' })]);
+});
+
+test("a kept refusal whose room is taken while it lands is landed again without its kept answer, and says it was not kept", async () => {
+  // The results the operations name as refusals, beside the shared ones.
+  assert.deepEqual(
+    operationList.filter((operation) => operation.refusals !== undefined).map((operation) => [operation.name, operation.refusals]),
+    [['capture_report', ['unknown_device']], ['text_add', ['unknown_line', 'too_old', 'dated_ahead', 'id_in_use', 'limit_reached']]],
+  );
+  // The day's count reads one below the bound, and then, after another
+  // refusal took the last room, at the bound.
+  const reads = [REFUSAL_ACTIVITY_PER_DAY - 1, REFUSAL_ACTIVITY_PER_DAY];
+  const landed: Write[][] = [];
+  const keeps = (writes: readonly Write[]) => writes.some((write) => write.sql.startsWith('INSERT INTO operations_requests'));
+  const store: Store = {
+    async rows<Row>(sql: string) {
+      return (sql.includes('operations_refusal_day') ? [{ recorded: reads.length > 1 ? reads.shift()! : reads[0]!, seen: 0 }] : []) as Row[];
+    },
+    async land(writes) {
+      landed.push([...writes]);
+      // The guard on the kept answer finds no room: the whole landing clashes.
+      return keeps(writes) ? 'clash' : 'landed';
+    },
+    async landOne() {
+      return [];
+    },
+  };
+  const at = new Date('2026-01-02T03:04:05.006Z');
+  const door = openDoor({
+    store,
+    now: () => at,
+    operations: [...operationList, ...probes],
+    work: workFor({ ...probesWork, probe_add: async () => ({ answer: { result: 'invalid_input', description: 'A stand-in refusal.' }, writes: [{ sql: 'CHECK probe', values: [] }] }) }),
+  });
+  const ran = await door.run(device, 'probe_add', { request_id: 'request-0001' }, [], standingAs());
+  assert.deepEqual(ran.answer, notKept({ result: 'invalid_input', description: 'A stand-in refusal.' }));
+  assert.equal(ran.answer[ANSWER_KEPT_FIELD], false);
+  // Two landings: the first with the kept answer and its guard, which
+  // clashed, and the second without them. Both carry the standing check and
+  // the check the work handed back.
+  assert.equal(landed.length, 2);
+  assert.equal(keeps(landed[0]!), true);
+  assert.equal(keeps(landed[1]!), false);
+  for (const writes of landed) {
+    assert.equal(writes[0]!.sql, CHECK);
+    assert.ok(writes.some((write) => write.sql === 'CHECK probe'));
+  }
 });

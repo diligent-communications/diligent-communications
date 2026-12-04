@@ -14,6 +14,8 @@ import { noReaderYet } from '../../sources/src/sources.ts';
 import { openStore } from '../../store/src/store.ts';
 import type { Store, Value } from '../../store/src/store.ts';
 import {
+  ANSWER_KEPT_FIELD,
+  NOT_KEPT_WORDS,
   REFUSAL_ACTIVITY_PER_DAY,
   REFUSAL_LIMIT_OPERATION,
   REFUSAL_LIMIT_RESULT,
@@ -197,7 +199,7 @@ test('near-boundary seeded state records up to the bound, writes one threshold l
   ]);
   assert.deepEqual(await budgetRows(agent.actor), [{ day: DAY_ONE, recorded: REFUSAL_ACTIVITY_PER_DAY + 1, seen: 2 }]);
 
-  // 202nd+ refusals (including stale last_used_at): identical answer, ZERO write batches, ZERO rows written, counter unchanged.
+  // The 202nd refusal and later ones, with a stale last_used_at too: the same answer, no landing, no rows written, and the count unchanged.
   await exec('UPDATE access_agents SET last_used_at = NULL WHERE id = ?', agent.id);
   const batchesBefore = m.landedBatches.length;
   const writesBefore = m.writesReported.length;
@@ -240,7 +242,7 @@ test('refused-call last-seen bookkeeping is bounded separately for reads and unk
   assert.deepEqual(await budgetRows(agent.actor), [{ day: DAY_ONE, recorded: 0, seen: REFUSAL_SEEN_PER_DAY }]);
   assert.deepEqual(await activityOf(agent.actor), []);
 
-  // Next refused read / unknown op with stale last_used_at writes ZERO rows.
+  // The next refused read or unknown name, with a stale last_used_at, writes no rows.
   await exec('UPDATE access_agents SET last_used_at = NULL WHERE id = ?', agent.id);
   const batchesBefore = m.landedBatches.length;
   assert.equal((await m.call(agent.token, 'no_such_operation')).result, 'invalid_input');
@@ -253,7 +255,7 @@ test('refused-call last-seen bookkeeping is bounded separately for reads and unk
   assert.deepEqual(await rows('SELECT last_used_at FROM access_agents WHERE id = ?', agent.id), [{ last_used_at: null }]);
   assert.deepEqual(await budgetRows(agent.actor), [{ day: DAY_ONE, recorded: 1, seen: REFUSAL_SEEN_PER_DAY }]);
 
-  // Even after the refusal activity bound is completely exhausted, legitimate accepted calls STILL write seen and legitimate activity.
+  // Past the refusal bound, accepted calls still write their last-seen note and their line.
   await seedBudget(agent.actor, DAY_ONE, REFUSAL_ACTIVITY_PER_DAY + 1, REFUSAL_SEEN_PER_DAY);
   await exec('UPDATE access_agents SET last_used_at = NULL WHERE id = ?', agent.id);
   assert.equal((await m.call(agent.token, 'whoami')).result, 'agent');
@@ -298,11 +300,11 @@ test('refuseSwitchedOff batches cap at remaining room plus one threshold line, t
   assert.deepEqual(await rows('SELECT last_used_at FROM access_agents WHERE id = ?', agent.id), [{ last_used_at: null }]);
 });
 
-test('work-level refusals on text_add and capture_report respect the budget while preserving receipts, standing, and accepted work', async () => {
+test('work-level refusals on text_add and capture_report respect the budget; past it a refusal keeps no answer, while standing checks and accepted work are unchanged', async () => {
   const device = await makeDevice('work-refusal-phone', 'phone');
   const m = await openMeasured();
 
-  // Seed at 199: #200 work-level invalid_input keeps its receipt and records activity.
+  // Seeded at 199, the 200th refusal, a work-level invalid_input, keeps its answer and leaves its line.
   const beforeWork = (await activityOf(device.actor)).length;
   await seedBudget(device.actor, DAY_ONE, REFUSAL_ACTIVITY_PER_DAY - 1, 0);
   const badWorkInput = textFields(device.line, { words: '', attachments: 0 });
@@ -310,12 +312,12 @@ test('work-level refusals on text_add and capture_report respect the budget whil
   assert.equal((await rows('SELECT 1 FROM operations_requests WHERE request_id = ?', `device:${device.id}/${String(badWorkInput.request_id)}`)).length, 1);
   assert.deepEqual((await activityOf(device.actor)).slice(beforeWork).map(({ operation, result }) => [operation, result]), [['text_add', 'invalid_input']]);
 
-  // #201 unkept work-level refusal (unknown_line) writes the ONE threshold line.
+  // The 201st, an unkept work-level refusal (unknown_line), writes the one threshold line instead of its own.
   const wrongLine = textFields('missingline');
   assert.equal((await m.call(device.token, 'text_add', wrongLine)).result, 'unknown_line');
   assert.deepEqual((await activityOf(device.actor)).slice(-1).map(({ operation, result }) => [operation, result]), [[REFUSAL_LIMIT_OPERATION, REFUSAL_LIMIT_RESULT]]);
 
-  // #202+ work-level refusals (unknown_line, dated_ahead, work-level invalid_input, capture_report invalid_input) write ZERO D1 rows.
+  // Later work-level refusals (unknown_line, dated_ahead, invalid_input, capture_report's invalid_input) write no rows.
   await exec('UPDATE access_devices SET last_seen_at = NULL WHERE id = ?', device.id);
   const writesStart = m.writesReported.length;
   assert.equal((await m.call(device.token, 'text_add', textFields('missingline'))).result, 'unknown_line');
@@ -323,14 +325,14 @@ test('work-level refusals on text_add and capture_report respect the budget whil
   const overBudgetInvalid = textFields(device.line, { words: '', attachments: 0 });
   assert.equal((await m.call(device.token, 'text_add', overBudgetInvalid)).result, 'invalid_input');
   assert.equal((await m.call(device.token, 'capture_report', { app_version: '1.0', queue: 1, repaired: 0 })).result, 'invalid_input');
-  // Every statement executed in those landings was a standing/finalCheck guard with 0 rows written!
+  // Each landing sent for them held only standing and final checks, which wrote no rows.
   const writtenCounts = m.writesReported.slice(writesStart).flat();
   assert.ok(writtenCounts.length > 0);
   assert.equal(writtenCounts.reduce((sum, count) => sum + count, 0), 0);
   assert.equal((await rows('SELECT 1 FROM operations_requests WHERE request_id = ?', `device:${device.id}/${String(overBudgetInvalid.request_id)}`)).length, 0);
   assert.deepEqual(await rows('SELECT last_seen_at FROM access_devices WHERE id = ?', device.id), [{ last_seen_at: null }]);
 
-  // Legitimate text_add and capture_report STILL succeed, keep receipts, record activity, and update last_seen_at!
+  // An accepted text_add still lands, keeps its answer, leaves its line and updates last_seen_at.
   const valid = textFields(device.line);
   const added = await m.call(device.token, 'text_add', valid);
   assert.equal(added.result, 'added');
@@ -457,4 +459,116 @@ test('upgrading a pre-budget database preserves existing rows and adds operation
   } finally {
     await legacy.close();
   }
+});
+
+async function keptAnswer(device: { id: string }, fields: Record<string, unknown>): Promise<Answer | undefined> {
+  const [row] = await rows<{ answer: string }>('SELECT answer FROM operations_requests WHERE request_id = ?', `device:${device.id}/${String(fields.request_id)}`);
+  return row === undefined ? undefined : (JSON.parse(row.answer) as Answer);
+}
+
+const LONG_AGO = '2025-01-01T00:00:00.000Z';
+
+test('a kept refusal keeps its answer below the bound; at the bound it is answered as not kept, and the same request ID is evaluated again', async () => {
+  const device = await makeDevice('kept-refusal-phone', 'phone');
+  const m = await openMeasured();
+  const providerId = requestId();
+  assert.equal((await m.call(device.token, 'text_add', textFields(device.line, { provider_id: providerId }))).result, 'added');
+
+  // Two refusals of text_add's own, below the bound: each keeps its answer and
+  // leaves its line, and neither says anything about being kept. Neither one's
+  // work writes a row: too_old hands back only a check of the line.
+  await seedBudget(device.actor, DAY_ONE, REFUSAL_ACTIVITY_PER_DAY - 2, 0);
+  const tooOld = textFields(device.line, { happened_at: LONG_AGO });
+  const oldAnswer = await m.call(device.token, 'text_add', tooOld);
+  assert.equal(oldAnswer.result, 'too_old');
+  assert.equal(Object.hasOwn(oldAnswer, ANSWER_KEPT_FIELD), false);
+  assert.deepEqual(await keptAnswer(device, tooOld), oldAnswer);
+  const inUse = textFields(device.line, { provider_id: providerId, words: madeUp('other words') });
+  const inUseAnswer = await m.call(device.token, 'text_add', inUse);
+  assert.equal(inUseAnswer.result, 'id_in_use');
+  assert.equal(Object.hasOwn(inUseAnswer, ANSWER_KEPT_FIELD), false);
+  assert.deepEqual(await keptAnswer(device, inUse), inUseAnswer);
+  assert.deepEqual((await activityOf(device.actor)).slice(-2).map(({ result }) => result), ['too_old', 'id_in_use']);
+  assert.deepEqual(await budgetRows(device.actor), [{ day: DAY_ONE, recorded: REFUSAL_ACTIVITY_PER_DAY, seen: 0 }]);
+
+  // At the bound: the same refusal reason, marked as not kept, with the
+  // threshold line in place of its own line, and no kept answer.
+  const later = textFields(device.line, { happened_at: LONG_AGO });
+  const unsaved = await m.call(device.token, 'text_add', later);
+  assert.equal(unsaved.result, 'too_old');
+  assert.equal(unsaved[ANSWER_KEPT_FIELD], false);
+  assert.equal(unsaved.description, `${oldAnswer.description} ${NOT_KEPT_WORDS}`);
+  assert.equal(await keptAnswer(device, later), undefined);
+  assert.deepEqual((await activityOf(device.actor)).slice(-1).map(({ operation, result }) => [operation, result]), [[REFUSAL_LIMIT_OPERATION, REFUSAL_LIMIT_RESULT]]);
+
+  // Sent again, the same request is evaluated again: the same answer, still
+  // not kept, and nothing written but the checks it lands with.
+  const writesStart = m.writesReported.length;
+  assert.deepEqual(await m.call(device.token, 'text_add', later), unsaved);
+  assert.equal(m.writesReported.slice(writesStart).flat().reduce((sum, count) => sum + count, 0), 0);
+  assert.equal(await keptAnswer(device, later), undefined);
+  // The same request ID with other input is not request_id_reused: it runs
+  // afresh, and an accepted text keeps its answer as always.
+  const fixed = { ...later, happened_at: AT_DAY_ONE };
+  const added = await m.call(device.token, 'text_add', fixed);
+  assert.equal(added.result, 'added');
+  assert.equal(Object.hasOwn(added, ANSWER_KEPT_FIELD), false);
+  assert.deepEqual(await keptAnswer(device, fixed), added);
+
+  // Answers kept before the bound are still given again, unmarked, and a
+  // kept request ID with other input is still request_id_reused.
+  assert.deepEqual(await m.call(device.token, 'text_add', tooOld), oldAnswer);
+  assert.deepEqual(await m.call(device.token, 'text_add', inUse), inUseAnswer);
+  assert.equal((await m.call(device.token, 'text_add', { ...tooOld, happened_at: AT_DAY_ONE })).result, 'request_id_reused');
+
+  // The person is never bounded: the same refusal keeps its answer.
+  const yours = textFields(device.line, { happened_at: LONG_AGO });
+  const yourAnswer = await m.call(null, 'text_add', yours, true);
+  assert.equal(yourAnswer.result, 'too_old');
+  assert.equal(Object.hasOwn(yourAnswer, ANSWER_KEPT_FIELD), false);
+  const [yourRow] = await rows<{ answer: string }>('SELECT answer FROM operations_requests WHERE request_id = ?', String(yours.request_id));
+  assert.deepEqual(JSON.parse(yourRow!.answer), yourAnswer);
+});
+
+test('a refusal not kept on one UTC day keeps its answer again on the next', async () => {
+  const device = await makeDevice('kept-rollover-phone', 'phone');
+  const m = await openMeasured();
+  await seedBudget(device.actor, DAY_ONE, REFUSAL_ACTIVITY_PER_DAY + 1, 0);
+  const first = textFields(device.line, { happened_at: LONG_AGO });
+  assert.equal((await m.call(device.token, 'text_add', first))[ANSWER_KEPT_FIELD], false);
+  assert.equal(await keptAnswer(device, first), undefined);
+
+  m.clock.at = AT_DAY_TWO;
+  const kept = await m.call(device.token, 'text_add', first);
+  assert.equal(kept.result, 'too_old');
+  assert.equal(Object.hasOwn(kept, ANSWER_KEPT_FIELD), false);
+  assert.deepEqual(await keptAnswer(device, first), kept);
+  assert.deepEqual((await budgetRows(device.actor)).map(({ day, recorded }) => [day, recorded]), [
+    [DAY_ONE, REFUSAL_ACTIVITY_PER_DAY + 1],
+    [DAY_TWO, 1],
+  ]);
+});
+
+test('kept refusals at the bound at the same time: one keeps its answer, and every other says it was not kept', async () => {
+  const device = await makeDevice('kept-concurrent-phone', 'phone');
+  const m = await openMeasured();
+  await seedBudget(device.actor, DAY_ONE, REFUSAL_ACTIVITY_PER_DAY - 1, 0);
+  const sent = Array.from({ length: 6 }, () => textFields(device.line, { happened_at: LONG_AGO }));
+  const answers = await Promise.all(sent.map((fields) => m.call(device.token, 'text_add', fields)));
+  for (const answer of answers) {
+    assert.equal(answer.result, 'too_old');
+  }
+  const keptOnes = answers.filter((answer) => !Object.hasOwn(answer, ANSWER_KEPT_FIELD));
+  assert.equal(keptOnes.length, 1);
+  assert.equal(answers.filter((answer) => answer[ANSWER_KEPT_FIELD] === false).length, sent.length - 1);
+  // Each answer says truly whether it was kept.
+  for (let index = 0; index < sent.length; index += 1) {
+    const saved = await keptAnswer(device, sent[index]!);
+    assert.equal(saved !== undefined, !Object.hasOwn(answers[index]!, ANSWER_KEPT_FIELD), String(index));
+  }
+  assert.deepEqual((await activityOf(device.actor)).filter(({ operation }) => operation !== 'capture_pair_finish').map(({ operation, result }) => [operation, result]), [
+    ['text_add', 'too_old'],
+    [REFUSAL_LIMIT_OPERATION, REFUSAL_LIMIT_RESULT],
+  ]);
+  assert.equal((await budgetRows(device.actor))[0]!.recorded, REFUSAL_ACTIVITY_PER_DAY + 1);
 });

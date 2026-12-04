@@ -56,6 +56,8 @@ export const textAddOperation = {
   changes: true,
   request_id: true,
   not_kept: ['unknown_line', 'dated_ahead', 'limit_reached'],
+  // Results that store nothing: a device's are held to its daily refusal bound.
+  refusals: ['unknown_line', 'too_old', 'dated_ahead', 'id_in_use', 'limit_reached'],
   input: {
     line: { kind: 'text', meaning: 'The ID of the line.', required: true, max: 64 },
     via: { kind: 'choice', meaning: 'How the text travelled.', required: true, choices: textKinds },

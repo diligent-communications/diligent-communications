@@ -25,6 +25,8 @@ export const REFUSAL_LIMIT_OPERATION = 'refusal_limit';
 export const REFUSAL_LIMIT_RESULT = 'reached';
 
 const DATABASE_DAY = "strftime('%Y-%m-%d', 'now')";
+// The day's count of a token caller's recorded refusals, its actor bound once.
+const RECORDED_TODAY = `coalesce((SELECT recorded FROM operations_refusal_day WHERE actor = ? AND day = ${DATABASE_DAY}), 0)`;
 // The shared results a work hands back to refuse a call.
 const WORK_REFUSALS: ReadonlySet<string> = new Set<AnyOperationResult>(['invalid_input', 'request_id_reused', 'not_allowed', 'switched_off', 'not_signed_in']);
 const BUDGET_RETRIES = 4;
@@ -71,6 +73,15 @@ export type Door = {
   // for the same call. A read, or a name that is no operation, leaves none.
   refuseSwitchedOff(caller: Caller, names: readonly string[], seen?: readonly Write[]): Promise<Answer>;
 };
+
+// The field and words a token caller's refusal carries when its answer would
+// have been kept and was not, because the day's refusal bound was reached.
+export const ANSWER_KEPT_FIELD = 'answer_kept';
+export const NOT_KEPT_WORDS = "Today's limit on kept refusals was reached, so this answer was not kept: the same request ID sent again is evaluated again.";
+
+export function notKept(answer: Answer): Answer {
+  return { ...answer, description: `${answer.description} ${NOT_KEPT_WORDS}`, [ANSWER_KEPT_FIELD]: false };
+}
 
 export function refusal(result: AnyOperationResult, about?: string): Answer {
   const meaning = ANY_OPERATION_RESULTS[result];
@@ -197,7 +208,7 @@ export function openDoor(options: {
     if (!isActivityEntry(threshold)) {
       throw new TypeError('An activity line must be exactly: at, who, operation, on, result.');
     }
-    const currentRecorded = `coalesce((SELECT recorded FROM operations_refusal_day WHERE actor = ? AND day = ${DATABASE_DAY}), 0)`;
+    const currentRecorded = RECORDED_TODAY;
     const writes: Write[] = [];
     if (entries.length === 1) {
       // One line keeps the activity line's own five values first, as an
@@ -280,17 +291,20 @@ export function openDoor(options: {
     finalCheck?: Write;
   };
 
-  // Lands a token caller's refusal audit and last-seen bookkeeping inside its
-  // per-UTC-day bound. Once `recorded` passes `REFUSAL_ACTIVITY_PER_DAY` (after
-  // the single threshold line lands), subsequent refusals write zero rows.
-  async function landBoundedRefusal(plan: BoundedRefusal): Promise<'landed' | 'clash'> {
+  // Lands a token caller's refusal audit, last-seen bookkeeping and kept
+  // answer inside its per-UTC-day bound. Once `recorded` passes
+  // `REFUSAL_ACTIVITY_PER_DAY` (after the single threshold line lands), later
+  // refusals write zero rows. `kept` says whether the refusal's answer was
+  // kept: it is kept only while its line is, and a guard in the same landing
+  // makes that exact when refusals land at the same time.
+  async function landBoundedRefusal(plan: BoundedRefusal): Promise<{ landed: 'landed' | 'clash'; kept: boolean }> {
     const { actor, at, entries, takeSeen, returnSeen, leadingChecks = [], kept, finalCheck } = plan;
-    const hasExternalChecks = leadingChecks.length > 0 || finalCheck !== undefined;
+    const checks = [...leadingChecks, ...(finalCheck === undefined ? [] : [finalCheck])];
 
     const peeked = takeSeen();
     returnSeen(peeked);
-    if (entries.length === 0 && peeked.length === 0 && !hasExternalChecks && kept === undefined) {
-      return 'landed';
+    if (entries.length === 0 && peeked.length === 0 && checks.length === 0 && kept === undefined) {
+      return { landed: 'landed', kept: false };
     }
     // Read the day's counts first, so that a refusal past the bound sends no
     // write at all, not even statements that would write nothing.
@@ -301,16 +315,15 @@ export function openDoor(options: {
       const exhausted = state.recorded > REFUSAL_ACTIVITY_PER_DAY;
       const writeActivity = !exhausted && entries.length > 0;
       const writeSeen = !exhausted && taken.length > 0 && state.seen < REFUSAL_SEEN_PER_DAY;
-      const writeKept = !exhausted && kept !== undefined && state.recorded < REFUSAL_ACTIVITY_PER_DAY;
+      const writeKept = kept !== undefined && state.recorded < REFUSAL_ACTIVITY_PER_DAY;
       const changingBudget = writeActivity || writeSeen;
 
-      const keptWrite: Write[] = writeKept
+      const keptWrites: Write[] = writeKept
         ? [
+            stillTrue(`SELECT 1 WHERE ${RECORDED_TODAY} < ?`, [actor, REFUSAL_ACTIVITY_PER_DAY]),
             {
-              sql: `INSERT INTO operations_requests (request_id, fingerprint, answer, kept_at)
-                SELECT ?, ?, ?, ?
-                WHERE coalesce((SELECT recorded FROM operations_refusal_day WHERE actor = ? AND day = ${DATABASE_DAY}), 0) < ?`,
-              values: [kept.requestKey, kept.fingerprint, kept.answerJson, kept.keptAt, actor, REFUSAL_ACTIVITY_PER_DAY],
+              sql: 'INSERT INTO operations_requests (request_id, fingerprint, answer, kept_at) VALUES (?, ?, ?, ?)',
+              values: [kept.requestKey, kept.fingerprint, kept.answerJson, kept.keptAt],
             },
           ]
         : [];
@@ -318,8 +331,8 @@ export function openDoor(options: {
       const writes: Write[] = [
         ...leadingChecks,
         ...(writeSeen ? [budgetSeenGuard(actor)] : []),
+        ...keptWrites,
         ...(writeActivity ? boundedActivityWrites(actor, at, entries) : []),
-        ...keptWrite,
         ...(changingBudget ? [budgetUpsert(actor, writeActivity ? entries.length : 0, writeSeen ? 1 : 0)] : []),
         ...(writeSeen ? taken : []),
         ...(finalCheck === undefined ? [] : [finalCheck]),
@@ -327,7 +340,7 @@ export function openDoor(options: {
 
       if (writes.length === 0) {
         returnSeen(taken);
-        return 'landed';
+        return { landed: 'landed', kept: false };
       }
 
       let landed: 'landed' | 'clash' = 'clash';
@@ -339,23 +352,23 @@ export function openDoor(options: {
         }
       }
       if (landed === 'landed') {
-        return 'landed';
+        return { landed, kept: writeKept };
       }
-      if (!writeSeen) {
-        return 'clash';
+      if (!writeSeen && !writeKept) {
+        return { landed, kept: false };
       }
+      // The clash may be a budget guard: read the counts again and land
+      // without what no longer fits. Any other clash is the caller's.
       const next = await readRefusalBudget(actor);
-      const seenGateClosed = next.recorded > REFUSAL_ACTIVITY_PER_DAY || next.seen >= REFUSAL_SEEN_PER_DAY;
-      if (!seenGateClosed) {
-        return 'clash';
+      const seenClosed = writeSeen && (next.recorded > REFUSAL_ACTIVITY_PER_DAY || next.seen >= REFUSAL_SEEN_PER_DAY);
+      const keptClosed = writeKept && next.recorded >= REFUSAL_ACTIVITY_PER_DAY;
+      if (!seenClosed && !keptClosed) {
+        return { landed, kept: false };
       }
       state = next;
     }
 
-    if (hasExternalChecks) {
-      return store.land([...leadingChecks, ...(finalCheck === undefined ? [] : [finalCheck])]);
-    }
-    return 'landed';
+    return { landed: checks.length > 0 ? await store.land(checks) : 'landed', kept: false };
   }
 
   // A request's landings. What access noted of the caller being seen goes
@@ -696,32 +709,33 @@ export function openDoor(options: {
         }
         keptEntry = { requestKey, fingerprint, answerJson: JSON.stringify(kept), keptAt: at.toISOString() };
       }
-      // Work-level refusals from a token caller that write no part rows share
-      // the same daily refusal write bound: a shared refusal such as
-      // `invalid_input`, and a capture device's refusal on its own operation,
-      // which is a result that operation does not keep (`text_add`'s
-      // `unknown_line`, `dated_ahead` and `limit_reached`) or `unknown_device`.
-      // Any other result, such as `changed_since`, `unavailable` or an
-      // effect's unkept warning, keeps its line unbounded.
-      const isWorkRefusal =
-        actor !== null &&
-        (outcome.writes === undefined || outcome.writes.length === 0) &&
-        (WORK_REFUSALS.has(answer.result) ||
-          (reader.kind === 'device' && operation.device === true && (isUnkept || answer.result === 'unknown_device')));
+      // A token caller's work-level refusal shares the daily refusal bound: a
+      // result any operation can return that refuses a call, such as
+      // `invalid_input`, or one the operation names among its refusals, such
+      // as `text_add`'s `too_old` or `id_in_use`. Any writes the work hands
+      // back with it are only checks, and they land with it, past the bound
+      // too. Any other result, such as `changed_since`, `unavailable`, an
+      // effect's unkept warning or `text_add`'s `already_have`, keeps its line
+      // unbounded.
+      const isWorkRefusal = actor !== null && (WORK_REFUSALS.has(answer.result) || (operation.refusals ?? []).includes(answer.result));
       if (isWorkRefusal) {
-        const landed = await landBoundedRefusal({
+        const landing = await landBoundedRefusal({
           actor,
           at,
           entries: recordEntry(operation, outcome.as ?? who, at, answer.result, outcome.on),
           takeSeen,
           returnSeen,
-          leadingChecks: standingNow(),
+          leadingChecks: [...standingNow(), ...(outcome.writes ?? [])],
           kept: keptEntry,
           finalCheck: outcome.finalCheck,
         });
-        if (landed === 'landed') {
+        if (landing.landed === 'landed') {
           skipSeenFallback();
-          return outcome.session === undefined ? { answer } : { answer, session: outcome.session };
+          // A refusal whose answer would be kept but was not, because the
+          // day's bound was reached, says so: the same request ID sent again
+          // is evaluated again.
+          const given = keptEntry !== undefined && !landing.kept ? notKept(answer) : answer;
+          return outcome.session === undefined ? { answer: given } : { answer: given, session: outcome.session };
         }
       } else {
         const keptWrite: Write[] = keptEntry === undefined

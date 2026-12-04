@@ -69,6 +69,7 @@ export const captureHealthOperations: readonly Operation[] = [
       repaired: { kind: 'count', meaning: 'The number of missed items the device recovered.', required: true, min: 0, max: Number.MAX_SAFE_INTEGER },
     },
     results: { noted: 'The check-in was noted.', unknown_device: 'There is no capture device and line for that ID.' },
+    refusals: ['unknown_device'],
   },
   {
     name: 'capture_status',
