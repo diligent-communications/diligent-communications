@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { isAnswer } from '../../../contracts/operation.ts';
+import { FILE_FRAME_TYPE, bytesOfLetters, isAnswer, readFileFrame } from '../../../contracts/operation.ts';
+import type { Answer } from '../../../contracts/operation.ts';
+import { connect } from '../../connections/test/helpers/connect.ts';
+import { pretendFileBytes } from '../../connections/test/helpers/pretend-gmail.ts';
+import { PRETEND_ACCOUNTS, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
 import { AGENT_CONNECTION_PATH } from '../../mcp/src/address.ts';
 import { OPERATION_PATH, SESSION_COOKIE } from '../src/addresses.ts';
 import { readdirSync } from 'node:fs';
@@ -339,5 +343,138 @@ test('no test sends a request with a fetch of its own, except the files listed w
   }
   for (const not of ['install.fetch(path)', 'fetch: (url, init) => sendHere(url, init),', 'fetch?: typeof fetch', '// fetch(url)', "'fetch(url)'", 'async fetch(request, env) {', "headers: { 'sec-fetch-site': 'none' }", "const said = /fetch('x')/.test(text);", 'const text = `${install.fetch(path)}`;', "install['fetch'](path)", "headers.get('fetch')", "const name = 'fetch';"]) {
     assert.deepEqual(runtimeFetches(not), [], not);
+  }
+});
+
+// Downloading an attachment, on an install with the real Gmail reader and the
+// pretend Google, whose test entry adds a message in the work account with
+// the files a download must cope with (helpers/file-entry.ts).
+const FILE_ENTRY = 'modules/host/test/helpers/file-entry.ts';
+
+type FileSpec = { part: string; name: string; size: number; answer: string; sha256: string };
+type FilesSpec = { message: string; thread: string; files: Record<string, FileSpec> };
+
+async function sha256(bytes: Uint8Array): Promise<string> {
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+test('the owner downloads a file of a message as a whole frame, from the mailbox named only, and a frame cut short or never ended is no file', async () => {
+  const files = await startInstall({ pretendGoogle: true, testEntry: FILE_ENTRY });
+  try {
+    const person = screen(files);
+    await person.call('password_set', { code: files.setupCode, password: madeUp('password') });
+    await connect(files, person, { label: 'Work', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.work);
+    await connect(files, person, { label: 'Home', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.home);
+    const accounts = (await person.call('account_list')).accounts as { id: string; label: string }[];
+    const work = accounts.find((one) => one.label === 'Work')!.id;
+    const home = accounts.find((one) => one.label === 'Home')!.id;
+    const spec = (await (await files.fetch('/__test/files')).json()) as FilesSpec;
+    const cookie = (): string => Array.from(person.cookies, ([name, value]) => `${name}=${value}`).join('; ');
+    const ask = (input: Record<string, unknown>, init: RequestInit = {}): Promise<Response> =>
+      files.fetch('/api/attachment_get', { method: 'POST', headers: { 'content-type': 'application/json', origin: files.origin, cookie: cookie() }, body: JSON.stringify(input), ...init });
+    const asJson = async (response: Response): Promise<Answer> => {
+      assert.ok((response.headers.get('content-type') ?? '').startsWith('application/json'));
+      return (await response.json()) as Answer;
+    };
+
+    // The conversation names each file with its part; nothing of its data.
+    const thread = await person.call('thread_get', { account: work, thread: spec.thread });
+    const shown = (thread.messages as { attachments: Record<string, unknown>[] }[])[0]!.attachments;
+    assert.deepEqual(shown.map((one) => Object.keys(one).sort().join(' ')), Object.values(spec.files).map(() => 'name part size type'));
+    assert.deepEqual(shown.map((one) => one.part), Object.values(spec.files).map((one) => one.part));
+
+    // Each whole file comes back as a whole frame, its bytes the file's own.
+    const saved: Record<string, string> = {};
+    for (const kind of ['ordinary', 'empty', 'unsafe', 'largest']) {
+      const file = spec.files[kind]!;
+      const response = await ask({ account: work, message: spec.message, part: file.part });
+      assert.equal(response.status, 200, kind);
+      assert.equal(response.headers.get('content-type'), FILE_FRAME_TYPE);
+      assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.equal(response.headers.get('content-security-policy'), "default-src 'none'; sandbox");
+      assert.equal(response.headers.get('content-disposition'), 'attachment');
+      const frame = readFileFrame(new Uint8Array(await response.arrayBuffer()));
+      assert.ok(frame !== null, kind);
+      assert.equal(frame.answer.result, 'file');
+      assert.equal(frame.answer.size, file.size);
+      assert.equal(frame.answer.name, file.name);
+      assert.equal(await sha256(bytesOfLetters(frame.letters)), file.sha256, kind);
+      saved[kind] = String(frame.answer.save_as);
+      if (kind === 'ordinary') saved.letters = frame.letters.slice(0, 64);
+    }
+    assert.equal(saved.unsafe, '_.._CON__rota______.txt');
+    assert.equal(saved.empty, 'empty.txt');
+
+    // Over the 25 MB is not asked for at all.
+    assert.equal((await asJson(await ask({ account: work, message: spec.message, part: spec.files.over!.part }))).result, 'too_large');
+
+    // A source that fails after its last letter, with more after the data or
+    // its end cut off, gives no frame: the body is not one, so no caller
+    // takes it for a file. One that never ends stops short of the declared
+    // length, so the body fails before a frame is whole.
+    for (const kind of ['more_after', 'cut_short']) {
+      const response = await ask({ account: work, message: spec.message, part: spec.files[kind]!.part });
+      assert.notEqual(response.headers.get('content-type'), FILE_FRAME_TYPE, kind);
+      assert.equal(readFileFrame(new Uint8Array(await response.arrayBuffer())), null, kind);
+    }
+    const never = await ask({ account: work, message: spec.message, part: spec.files.no_end!.part });
+    await assert.rejects(never.arrayBuffer());
+
+    // A caller that goes away part of the way lets the file go, and the
+    // next download is whole.
+    const leaving = new AbortController();
+    const large = await ask({ account: work, message: spec.message, part: spec.files.largest!.part }, { signal: leaving.signal });
+    const reader = large.body!.getReader();
+    assert.equal((await reader.read()).done, false);
+    leaving.abort();
+    await assert.rejects(reader.read());
+    const again = await ask({ account: work, message: spec.message, part: spec.files.ordinary!.part });
+    assert.ok(readFileFrame(new Uint8Array(await again.arrayBuffer())) !== null);
+
+    // The mailbox named is the one read: a message of the work account is
+    // gone in the home account, and each account's own message gives its own
+    // file.
+    assert.equal((await asJson(await ask({ account: home, message: spec.message, part: '1' }))).result, 'gone');
+    assert.equal((await asJson(await ask({ account: home, message: 'pm-work-0001', part: '1' }))).result, 'gone');
+    assert.equal((await asJson(await ask({ account: work, message: 'pm-home-0001', part: '1' }))).result, 'gone');
+    for (const [account, message] of [[work, 'pm-work-0001'], [home, 'pm-home-0001']] as const) {
+      const frame = readFileFrame(new Uint8Array(await (await ask({ account, message, part: '1' })).arrayBuffer()));
+      assert.ok(frame !== null, message);
+      assert.equal(await sha256(bytesOfLetters(frame.letters)), await sha256(pretendFileBytes(message)), message);
+    }
+    // A part that is not a file, and input that is not an ID, are refused.
+    assert.equal((await asJson(await ask({ account: work, message: spec.message, part: '0' }))).result, 'gone');
+    assert.equal((await asJson(await ask({ account: work, message: '../x', part: '1' }))).result, 'invalid_input');
+
+    // Gmail was asked once for each file read, and never for the file over
+    // the limit.
+    const asked = (await (await files.fetch('/__test/file-requests')).json()) as { files_message: { attachments: Record<string, number> } };
+    assert.equal(asked.files_message.attachments.over, undefined);
+
+    // Nothing of a file is kept: no row of any table holds its data.
+    const database = await files.database();
+    const tables = (await database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").all<{ name: string }>()).results.map((row) => row.name);
+    for (const table of tables) {
+      const rows = JSON.stringify((await database.prepare(`SELECT * FROM "${table}"`).all()).results);
+      assert.equal(rows.includes(saved.letters!), false, table);
+    }
+
+    // An agent is given a file's name, type and size, and never the file: at
+    // any level it is answered not_allowed, though the tool is listed.
+    const token = String((await person.call('agent_create', { name: 'files', level: 'prepare' })).token);
+    const agent = await agentConnection(files, token);
+    try {
+      assert.ok((await agent.toolNames()).includes('attachment_get'));
+      const seen = await agent.call('thread_get', { account: work, thread: spec.thread });
+      assert.equal(JSON.stringify(seen).includes(saved.letters!), false);
+      assert.equal((await agent.call('attachment_get', { account: work, message: spec.message, part: '1' })).result, 'not_allowed');
+      const onAddress = await post(files, 'attachment_get', { account: work, message: spec.message, part: '1' }, { authorization: `Bearer ${token}` });
+      assert.equal(onAddress.answer.result, 'not_allowed');
+    } finally {
+      await agent.close();
+    }
+  } finally {
+    await files.close();
   }
 });

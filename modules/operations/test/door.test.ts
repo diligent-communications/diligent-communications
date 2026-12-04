@@ -94,18 +94,45 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'effects.draft_discard',
     'effects.draft_get',
     'effects.draft_save',
+    'effects.event_add',
+    'effects.event_dismiss',
+    'effects.event_edit',
+    'effects.event_get',
+    'effects.event_list',
+    'effects.event_propose',
+    'effects.event_status',
     'effects.mail_send',
     'effects.send_cancel',
     'effects.send_status',
     'effects.send_withdraw',
     'links.link_accept_person',
+    'links.link_matter_project',
+    'links.link_project_matters',
     'links.link_remove_person',
+    'links.link_remove_project',
+    'links.link_set_project',
     'people.person_add',
     'people.person_find',
     'people.person_get',
     'people.person_reach_add',
     'people.person_reach_list',
     'people.person_reach_remove',
+    'plans.goal_close',
+    'plans.goal_create',
+    'plans.goal_edit',
+    'plans.goal_get',
+    'plans.goal_list',
+    'plans.project_close',
+    'plans.project_create',
+    'plans.project_edit',
+    'plans.project_get',
+    'plans.project_list',
+    'plans.step_accept',
+    'plans.step_add',
+    'plans.step_complete',
+    'plans.step_decline',
+    'plans.step_edit',
+    'plans.step_suggest',
     'sorting.held_list',
     'sorting.held_release',
     'sorting.sort_finish',
@@ -115,6 +142,7 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'sorting.sort_start',
     'sorting.sort_status',
     'sorting.sort_stop',
+    'sources.attachment_get',
     'sources.call_add',
     'sources.call_get',
     'sources.call_list',
@@ -192,6 +220,26 @@ test('the levels, request IDs and named results are the ones the operations tabl
     person_reach_list: ['you', false, 'listed unknown_person'],
     person_reach_add: ['you', false, 'added already_have number_taken unknown_person'],
     person_reach_remove: ['you', true, 'removed unknown_reach'],
+    link_set_project: ['you', true, 'already_so project_closed project_set unknown_matter unknown_project'],
+    link_remove_project: ['you', true, 'already_so removed unknown_link'],
+    link_matter_project: ['read', false, 'no_project project unknown_matter'],
+    link_project_matters: ['read', false, 'matters unknown_project'],
+    project_create: ['you', true, 'created'],
+    project_list: ['read', false, 'listed'],
+    project_get: ['read', false, 'project unknown_project'],
+    project_edit: ['you', true, 'already_so changed unknown_project'],
+    project_close: ['you', true, 'already_so closed unknown_project'],
+    goal_create: ['you', true, 'created'],
+    goal_list: ['read', false, 'listed'],
+    goal_get: ['read', false, 'goal unknown_goal'],
+    goal_edit: ['you', true, 'already_so changed unknown_goal'],
+    goal_close: ['you', true, 'already_so closed unknown_goal'],
+    step_add: ['you', true, 'added plan_closed unknown_plan'],
+    step_edit: ['you', true, 'already_so changed unknown_step'],
+    step_complete: ['you', true, 'already_so done not_accepted unknown_step'],
+    step_suggest: ['prepare', true, 'already_so plan_closed suggested unknown_plan'],
+    step_accept: ['you', true, 'accepted already_so plan_closed unknown_step'],
+    step_decline: ['you', true, 'already_so declined unknown_step'],
     settings_get: ['read', false, 'settings'],
     settings_set: ['you', true, 'already_so changed'],
     sort_status: ['read', false, 'status'],
@@ -228,6 +276,9 @@ test('the levels, request IDs and named results are the ones the operations tabl
     mail_changes: ['read', false, mailRead('changes', 'page_refused', 'start', 'too_old')],
     mail_list: ['prepare', false, mailRead('listed', 'page_refused')],
     thread_get: ['prepare', false, mailRead('gone', 'thread')],
+    // A file to save: the person's alone, a read with no request ID. No agent
+    // reaches it, so no reference_level.
+    attachment_get: ['you', false, mailRead('file', 'gone', 'too_large').split(' ').filter((name) => name !== 'reference_level').join(' ')],
     // Organising mail: the person's alone, a change with a request ID and a
     // kept answer. No agent reaches it, so no reference_level.
     mail_change: ['you', true, mailRead('changed', 'needs_wider_permission').split(' ').filter((name) => name !== 'reference_level').join(' ')],
@@ -238,6 +289,16 @@ test('the levels, request IDs and named results are the ones the operations tabl
     action_list: ['read', false, 'listed'],
     action_get: ['prepare', false, 'action unknown_action'],
     action_discard: ['you', true, 'discarded unknown_action'],
+    // Calendar proposals: an agent at Prepare proposes and reads; the owner
+    // edits, dismisses and adds the version they saw. What came of an add is a
+    // read that may close its claim from a readback: no request ID, no line.
+    event_propose: ['prepare', true, 'already_proposed calendar_unavailable proposed unknown_matter'],
+    event_list: ['read', false, 'listed'],
+    event_get: ['prepare', false, 'proposal unknown_proposal'],
+    event_edit: ['you', true, 'edited not_pending unknown_proposal'],
+    event_dismiss: ['you', true, 'dismissed not_pending unknown_proposal'],
+    event_add: ['you', true, 'add_unknown added calendar_unavailable cannot_apply conflict refused unknown_proposal'],
+    event_status: ['you', false, 'add_unknown added conflict pending unknown_proposal'],
     // The one operation that makes mail leave: the person's alone, with a
     // request ID. What came of a send is a read that may write the claim's
     // outcome: no request ID, no kept answer, no line. A withdrawal is the
@@ -258,7 +319,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
   const next = operationList.find((operation) => operation.name === 'sort_next')!;
   assert.deepEqual([next.changes, next.request_id], [false, false]);
   // The reads that say they may cause bookkeeping to be written are sorting's
-  // four, source_open, capture_report, draft_get and send_status.
+  // four, source_open, capture_report, draft_get, send_status and event_status.
   assert.deepEqual(
     operationList.filter((operation) => operation.bookkeeping === true).map((operation) => [operation.part, operation.name, operation.changes]),
     [
@@ -270,6 +331,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
       ['sources', 'capture_report', false],
       ['effects', 'draft_get', false],
       ['effects', 'send_status', false],
+      ['effects', 'event_status', false],
     ],
   );
   // The three sign-in operations, the two that connect a mailbox, and the
@@ -290,17 +352,17 @@ test("the door's contract names every read that may write bookkeeping, as the op
   const marked = operationList.filter((operation) => operation.bookkeeping === true);
   const sorting = marked.filter((operation) => operation.part === 'sorting');
   const others = marked.filter((operation) => operation.part !== 'sorting');
-  assert.deepEqual(others.map((operation) => operation.name), ['source_open', 'capture_report', 'draft_get', 'send_status']);
+  assert.deepEqual(others.map((operation) => operation.name), ['source_open', 'capture_report', 'draft_get', 'send_status', 'event_status']);
   const words = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
   // The sentence that says which reads they are, and its count, from the list.
   assert.ok(
-    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [sources](../sources/CONTEXT.md)' \`source_open\` and \`capture_report\`, and [effects](../effects/CONTEXT.md)' \`draft_get\` and \`send_status\``),
+    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [sources](../sources/CONTEXT.md)' \`source_open\` and \`capture_report\`, and [effects](../effects/CONTEXT.md)' \`draft_get\`, \`send_status\` and \`event_status\``),
     'the sentence on reads that write bookkeeping',
   );
   // And the check row that names them.
-  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`source_open\`, \`capture_report\`, \`draft_get\` and \`send_status\` |`), 'the check row');
+  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`source_open\`, \`capture_report\`, \`draft_get\`, \`send_status\` and \`event_status\` |`), 'the check row');
   // No other count of them is left behind.
-  assert.equal(/The (four|five|six|seven) that say so are|are sorting's four \|/.test(contract), false);
+  assert.equal(/The (four|five|six|seven|eight) that say so are|are sorting's four \|/.test(contract), false);
 });
 
 test('the door opens only when every listed operation has its work and no work is unlisted', () => {
@@ -987,7 +1049,7 @@ test('a change whose writes clash twice answers unavailable and still leaves its
 });
 
 test('a result an operation names as not kept leaves its line and no kept answer, so the same request ID runs afresh; no other result is named', async () => {
-  // Text intake and the three draft and send operations name unkept results.
+  // Text intake, the three draft and send operations and the calendar add name unkept results.
   const draftUnkept = ['draft_busy', 'needs_wider_permission', 'unknown_account', 'disconnected', 'needs_sign_in', 'setup_refused', 'unreadable'];
   const saveUnkept = [...draftUnkept, 'prepared_unavailable', 'prepared_preflight_failed', 'prepared_create_unknown'];
   const sendUnkept = [...draftUnkept, 'not_reachable', 'refused_address'];
@@ -996,6 +1058,7 @@ test('a result an operation names as not kept leaves its line and no kept answer
     [
       ['call_add', ['unknown_line', 'dated_ahead']], ['call_words_add', ['unknown_call', 'out_of_order', 'too_long']],
       ['text_add', ['unknown_line', 'dated_ahead', 'limit_reached']], ['draft_save', saveUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept],
+      ['event_add', ['add_unknown', 'calendar_unavailable']],
     ],
   );
   const store = standIn();
@@ -1145,7 +1208,8 @@ test('outside the door, a landing is made only at the points listed in the contr
   // same counting store first, then its own: the claim, letting a claim go
   // (twice), and the landing of one account's check. In effects, the fence:
   // taking a hold, saying it is still one's own, and letting it go. For
-  // prepared replies, reserving a create and sweeping expired proposals.
+  // prepared replies, reserving a create and sweeping expired proposals. For
+  // a calendar add, its claim, its close as added, and letting a refused claim go.
   // Then the send: a close as sent, a close as not sent or withdrawn, the claim, the
   // mark that a withdrawal has started, and the mark that Gmail confirmed
   // a withdrawal's delete.
@@ -1154,6 +1218,9 @@ test('outside the door, a landing is made only at the points listed in the contr
     'connections/src/connections.ts: landOne',
     'connections/src/connections.ts: land',
     'connections/src/connections.ts: landOne',
+    'effects/src/calendar.ts: land',
+    'effects/src/calendar.ts: land',
+    'effects/src/calendar.ts: land',
     'effects/src/fence.ts: landOne',
     'effects/src/fence.ts: landOne',
     'effects/src/fence.ts: landOne',

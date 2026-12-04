@@ -7,7 +7,7 @@ import { settingsOf } from '../../store/src/settings.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 import { originalAddress } from './google.ts';
-import type { DraftCall, Google, MailAnswer, MailCall } from './google.ts';
+import type { AttachmentCall, DraftCall, Google, MailAnswer, MailCall } from './google.ts';
 import { randomValue, seal, sha256, unseal } from './seal.ts';
 
 export const REFERENCE_LEVEL_DESCRIPTION =
@@ -124,7 +124,7 @@ export type SignIn =
 export type Mailbox = {
   // The mailbox's own From address, as Google gave it.
   address: string;
-  ask(request: MailCall | DraftCall): Promise<MailAnswer>;
+  ask(request: MailCall | DraftCall | AttachmentCall): Promise<MailAnswer>;
   // Up to BATCH_PARTS requests in one bundle, each answered in the order given.
   askAll(requests: readonly MailCall[]): Promise<MailAnswer[]>;
   stillConnected: Write;

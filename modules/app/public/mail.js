@@ -1088,3 +1088,54 @@ export function orderPutBack(current, before, back) {
   const wanted = new Set([...current, ...back]);
   return [...before.filter((thread) => wanted.has(thread)), ...current.filter((thread) => !before.includes(thread))];
 }
+
+// ---------------------------------------------------------------------------
+// Files.
+
+// The largest file the install hands over, and the type of its file frame.
+export const MAIL_FILE_LIMIT = 25 * 1024 * 1024;
+export const FILE_FRAME_TYPE = 'text/plain; charset=us-ascii';
+// What a file's bytes are carried under, beside its answer.
+export const FILE_BYTES = Symbol('file bytes');
+
+// Whether a file named in a message can be downloaded: it has a part to ask
+// for it by, and a size within the limit.
+export function canDownload(file) {
+  return typeof file?.part === 'string' && Number.isSafeInteger(file.size) && file.size >= 0 && file.size <= MAIL_FILE_LIMIT;
+}
+
+// A file's size in words, as a person reads it.
+export function fileSizeWords(size) {
+  if (!Number.isSafeInteger(size) || size < 0) return '';
+  if (size < 1024) return `${size} ${size === 1 ? 'byte' : 'bytes'}`;
+  if (size < 1024 * 1024) return `${Math.max(1, Math.round(size / 1024))} KB`;
+  return `${(size / 1024 / 1024).toFixed(1).replace(/\.0$/, '')} MB`;
+}
+
+// The answer and bytes of a whole file frame, or null when it is not one: the
+// file's base64url letters, one line break, then the answer, which names the
+// file's size, so the letters must be exactly as many as that size needs. A
+// frame that stopped short, or does not end in that answer, is no file.
+const LETTERS = /^[A-Za-z0-9_-]*$/;
+
+export function fileFrameOf(frame) {
+  const end = frame.indexOf(0x0a);
+  if (end < 0) return null;
+  let letters;
+  let answer;
+  try {
+    const strict = new TextDecoder('utf-8', { fatal: true });
+    letters = strict.decode(frame.subarray(0, end));
+    answer = JSON.parse(strict.decode(frame.subarray(end + 1)));
+  } catch {
+    return null;
+  }
+  if (typeof answer !== 'object' || answer === null || answer.result !== 'file' || typeof answer.description !== 'string' || !LETTERS.test(letters)) return null;
+  if (!Number.isSafeInteger(answer.size) || answer.size < 0 || letters.length !== Math.ceil((answer.size * 4) / 3)) return null;
+  const plain = letters.replaceAll('-', '+').replaceAll('_', '/');
+  const binary = atob(plain + '='.repeat((4 - (plain.length % 4)) % 4));
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  if (bytes.length !== answer.size) return null;
+  return { answer, bytes };
+}

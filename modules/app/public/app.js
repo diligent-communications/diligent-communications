@@ -4,9 +4,11 @@
 // operation returns is ever written into the page as HTML: every word is set
 // as text.
 
-import { FRAME_PAGES, FRAME_SANDBOX, MAIL_KEEP_MS, bodiesAhead, rowFromThread, changeLine, changeTurns, changedRow, deviceBackend, followChanges, frameReport, isPlaceKey, joinThread, labelChoices, leavesPlace, mailActions, mailCache, mailCost, mailRowWords, mailWhen, oppositeChange, orderPutBack, pacer, placeInput, placeIsStale, placeList, placeName, rowsItChanged, stampThread, threadReadAt, tooOld, warmOrder, wipeDevice } from './mail.js';
+import { FILE_BYTES, FILE_FRAME_TYPE, FRAME_PAGES, FRAME_SANDBOX, MAIL_FILE_LIMIT, MAIL_KEEP_MS, canDownload, fileFrameOf, fileSizeWords, bodiesAhead, rowFromThread, changeLine, changeTurns, changedRow, deviceBackend, followChanges, frameReport, isPlaceKey, joinThread, labelChoices, leavesPlace, mailActions, mailCache, mailCost, mailRowWords, mailWhen, oppositeChange, orderPutBack, pacer, placeInput, placeIsStale, placeList, placeName, rowsItChanged, stampThread, threadReadAt, tooOld, warmOrder, wipeDevice } from './mail.js';
 import { mailWriter } from './mail-write.js';
 import { callDirection, callOriginal, makeCallsView } from './calls.js';
+import { parseProjectsRoute, projectPicker, projectsView } from './projects.js';
+import { calendarOnMatter, calendarOpened, waitingByMatter } from './calendar.js';
 import { CAPTURE_DOOR_WORDS, CAPTURE_KIND_WORDS, CAPTURE_STATE_LABELS, TEXT_GRID_COLUMNS, TEXT_RETENTION_NOTE, TEXT_SEARCH_NOTE, TEXT_VIEWS, captureCodeLifetimeMs, captureDeviceSummary, captureHealthSummary, captureLineInfo, captureStatusItems, conversationKey, parseTextsRoute, textBubbleGroups, textDefaultView, textGridValues, textOriginal, textRowWords, textsHref } from './texts.js';
 
 export { TEXT_RETENTION_NOTE, captureCodeLifetimeMs, captureHealthSummary, captureLineInfo, captureStatusItems, parseTextsRoute, textBubbleGroups, textOriginal, textRowWords, textsHref };
@@ -216,6 +218,8 @@ export function rowWords(matter, line = null, seen = {}) {
     lane,
     narrow: [wait, withWho, lane, fromWords(line?.from ?? null, seen.labels, lane)].filter((part) => part !== '').join(' · '),
     main: Object.hasOwn(MAIN_ACTION_NAMES, matter.main_action) ? matter.main_action : null,
+    // The event proposal waiting on this matter, when an agent made one.
+    ...(seen.calendar?.has(matter.id) ? { calendar: seen.calendar.get(matter.id) } : {}),
     // The matter's values in the person's fields, by column key: the words
     // shown, and what the column sorts and groups by.
     fields: Object.fromEntries((seen.fields ?? []).map((field) => [fieldKey(field), { words: fieldWords(field, own[field.id] ?? ''), value: fieldSortValue(field, own[field.id] ?? '') }])),
@@ -296,11 +300,15 @@ export const NO_CHOICE = 'No value';
 
 // The controls of one row, the same on every row: the main action when the
 // matter has one, then Done and Source. A narrow row shows only Done, at its
-// right end; the main action and Source are on the matter's page.
+// right end; the main action and Source are on the matter's page. A matter
+// with an event proposal waiting on it has Calendar as its main action, which
+// opens the proposal beside the matter.
 export function rowControls(words) {
   const page = `#/matter/${words.id}`;
   return {
-    main: words.main === null ? null : { text: MAIN_ACTION_NAMES[words.main], href: `${page}?from=${words.main}` },
+    main: words.calendar !== undefined
+      ? { text: 'Calendar', href: `${page}?calendar=${words.calendar}` }
+      : words.main === null ? null : { text: MAIN_ACTION_NAMES[words.main], href: `${page}?from=${words.main}` },
     done: { text: 'Done', label: `Done: ${words.title}` },
     source: { text: 'Source', label: `Source: ${words.title}`, href: `${page}?at=messages` },
   };
@@ -487,6 +495,10 @@ function endedAnswer(answer) {
 // should. Whether anything changed is not known.
 const NO_ANSWER = Object.freeze({ result: 'unavailable', description: 'The install did not answer.' });
 
+// What a file that did not arrive whole comes back as: a frame cut short, or
+// one that does not end in the file's answer. Nothing of it is saved.
+const FILE_BROKEN = Object.freeze({ result: 'file_broken', description: 'The file did not arrive whole.' });
+
 // Whether an answer gave this device a new session in place of any it had:
 // a sign-in, or the password set with the set-up code, which signs the
 // device in.
@@ -508,11 +520,20 @@ async function send(operation, input) {
   const session = drawn.session;
   const { path, init } = requestFor(operation, input);
   let answer;
+  let framed = false;
   try {
     const response = await fetch(path, init);
-    answer = await response.json();
+    // A file comes as a file frame: whole, or not a file. Its bytes travel
+    // beside the answer, under a name no answer field can have.
+    if (response.headers.get('content-type') === FILE_FRAME_TYPE) {
+      framed = true;
+      const frame = response.ok ? fileFrameOf(new Uint8Array(await response.arrayBuffer())) : null;
+      answer = frame === null ? FILE_BROKEN : { ...frame.answer, [FILE_BYTES]: frame.bytes };
+    } else {
+      answer = await response.json();
+    }
   } catch {
-    answer = NO_ANSWER;
+    answer = framed ? FILE_BROKEN : NO_ANSWER;
   }
   if (session !== drawn.session) {
     return SESSION_ENDED;
@@ -780,6 +801,12 @@ function forgetSession() {
   // Every mail this device kept, the Mail tab's screen, and the Texts tab's screen.
   forgetMail();
   forgetTexts();
+  // Projects & Goals and the project picker: what each held open, and what
+  // the view showed.
+  projects.forget();
+  projectOnMatter.forget();
+  calendarOnMatterView.forget();
+  document.querySelector('[data-view="projects"]').replaceChildren();
 }
 
 // An answer that no one is signed in here sends the person to sign in, with
@@ -2095,7 +2122,7 @@ function openFields() {
 async function renderBrief(token) {
   const state = document.querySelector('[data-brief-state]');
   const retry = document.querySelector('[data-retry]');
-  const [answer, listed, settings] = await Promise.all([call('brief_list', view.waiting ? { show: 'waiting' } : {}), call('view_list'), call('settings_get')]);
+  const [answer, listed, settings, events] = await Promise.all([call('brief_list', view.waiting ? { show: 'waiting' } : {}), call('view_list'), call('settings_get'), call('event_list')]);
   if (!latest(token)) {
     return;
   }
@@ -2122,7 +2149,7 @@ async function renderBrief(token) {
   if (!latest(token)) {
     return;
   }
-  view.brief = briefRows(answer, { now: new Date(), labels: view.labels, fields: view.fields, values: answer.values ?? {} });
+  view.brief = briefRows(answer, { now: new Date(), labels: view.labels, fields: view.fields, values: answer.values ?? {}, calendar: waitingByMatter(events) });
   view.matters = new Map(answer.groups.flatMap((group) => group.matters).map((matter) => [matter.id, matter]));
   await drawBrief();
 }
@@ -2516,6 +2543,16 @@ async function renderMatter(id, params, box, state, token) {
     return;
   }
   const { matter } = got;
+  // An event proposal opened on the matter takes the matter's place, with
+  // Back to matter above it.
+  const proposal = calendarOpened(params);
+  if (proposal !== null) {
+    closeMore();
+    state.hidden = true;
+    const back = `#/matter/${matter.id}${params.get('show') === 'waiting' ? '?show=waiting' : ''}`;
+    await calendarOnMatterView.page(box, { matter, proposal, back });
+    return;
+  }
   // A message no longer on the matter, or now gone, keeps nothing of a Source check.
   const checkable = new Set(got.messages.filter((message) => message.reachable !== 'gone').map((message) => message.link));
   for (const link of [...sources.states.keys()]) {
@@ -2671,6 +2708,10 @@ async function renderMatter(id, params, box, state, token) {
     save: (value, sent) => save('notes', value.trim(), sent),
   });
 
+  // The project the matter is on, which projects.js draws once the page is up.
+  const projectBox = el('div', { 'data-matter-project': true });
+  const calendarBox = el('section', { class: 'part cal-part', 'aria-labelledby': 'calendar-title', 'data-matter-calendar': true, hidden: true });
+
   // The person's own fields, one row each, edited in place like the others.
   const values = got.values !== null && typeof got.values === 'object' ? got.values : {};
   const own = (Array.isArray(got.fields) ? got.fields : []).map((field) =>
@@ -2793,7 +2834,8 @@ async function renderMatter(id, params, box, state, token) {
     later === undefined ? null : el('p', { class: 'later muted', text: later }),
     stateRow,
     el('section', { class: 'part', 'aria-labelledby': 'summary' }, el('h2', { id: 'summary', text: 'Summary' }), el('p', { text: matter.summary || 'No summary yet.' }), matter.latest_update === '' ? null : el('p', { class: 'latest' }, el('span', { class: 'field-label', text: 'Latest ' }), el('span', { text: matter.latest_update }))),
-    el('section', { class: 'part fields', 'aria-label': 'Details' }, kind, lane, due, notes, ...own),
+    calendarBox,
+    el('section', { class: 'part fields', 'aria-label': 'Details' }, kind, lane, due, notes, projectBox, ...own),
     el('section', { class: 'part', 'aria-labelledby': 'with' }, el('h2', { id: 'with', text: 'With' }), people.length === 0 ? el('p', { class: 'muted', text: 'No one is on this matter yet.' }) : whoList),
     el('section', { class: 'part', id: 'messages', 'aria-labelledby': 'messages-title' }, el('h2', { id: 'messages-title', text: 'Messages' }), got.messages.length === 0 ? el('p', { class: 'muted', text: 'No messages are behind this matter now.' }) : messages),
     el('section', { class: 'part', 'aria-labelledby': 'history-title' }, el('h2', { id: 'history-title', text: 'History' }), history),
@@ -2802,6 +2844,8 @@ async function renderMatter(id, params, box, state, token) {
   box.replaceChildren(...parts.filter((part) => part !== null));
   box.setAttribute('data-shows', matter.id);
   state.hidden = true;
+  void projectOnMatter.draw(projectBox, matter.id);
+  void calendarOnMatterView.summary(calendarBox, matter.id);
   if (params.get('at') === 'messages') {
     document.getElementById('messages').scrollIntoView();
   }
@@ -4623,6 +4667,15 @@ const writer = mailWriter({ el, icon, call, notice: showNotice, scope: writeMail
   draftsHref: (account) => mailHref({ account, place: 'drafts' }),
   returnToMail: (account, thread) => { location.hash = mailHref({ account, place: 'primary' }, thread); } });
 
+// Projects & Goals, and the project on a matter's Details, drawn by
+// projects.js through this screen's own call, change and notice. A linked
+// matter opens on its own address, where its Source is.
+const projects = projectsView({ el, icon, call, change, notice: showNotice, advice: ADVICE, ended: endedAnswer,
+  openMatter: (matter) => { location.hash = `#/matter/${encodeURIComponent(matter)}`; } });
+const projectOnMatter = projectPicker({ el, call, change, notice: showNotice, advice: ADVICE, ended: endedAnswer });
+const calendarOnMatterView = calendarOnMatter({ el, call, notice: showNotice, advice: ADVICE, ended: endedAnswer,
+  accountName: (account) => view.labels.get(account) ?? 'Your account' });
+
 function writeMailScope() {
   const box = mailboxShown();
   if (box === null) return null;
@@ -6228,9 +6281,86 @@ function messageBody(message) {
     parts.push(el('p', { class: 'mail-text', text: message.text ?? '' }));
   }
   if (Array.isArray(message.attachments) && message.attachments.length > 0) {
-    parts.push(el('ul', { class: 'mail-attachments' }, ...message.attachments.map((one) => el('li', { text: `Attachment: ${one.name}` }))));
+    const account = mail.account;
+    parts.push(el('ul', { class: 'mail-attachments', 'aria-label': 'Files' }, ...message.attachments.map((one) => fileItem(account, message.id, one))));
   }
   return parts;
+}
+
+// What a file's download came to, when it is not the file, in plain words.
+// An install that did not answer as it should, as when Gmail failed before
+// the first letter, leaves no file either.
+const FILE_NOT_WHOLE = 'The file did not arrive whole, so nothing was saved. Try again.';
+const FILE_WORDS = {
+  file_broken: FILE_NOT_WHOLE,
+  unavailable: FILE_NOT_WHOLE,
+  gone: 'Gmail no longer has this file.',
+  too_large: 'Over 25 MB: open it in Gmail.',
+  rate_limited: 'Gmail asked for a wait. Try again shortly.',
+  needs_sign_in: 'This mailbox needs signing in again. Mailboxes says how.',
+  disconnected: 'This mailbox is disconnected.',
+};
+
+// A file named in a message: its name, its size, and Download. The file is
+// asked for only when Download is pressed, from the mailbox the message was
+// read in, and saved only once it came whole. Nothing of it is kept here.
+function fileItem(account, message, file) {
+  const status = el('div', { class: 'mail-message-meta', role: 'status', 'data-mail-file-status': '' });
+  const can = account !== null && canDownload(file);
+  const button = can ? el('button', { type: 'button', class: 'button button-quiet', 'data-mail-file': file.part, 'aria-label': `Download ${file.name}`, text: 'Download' }) : null;
+  button?.addEventListener('click', () => void downloadFile(account, message, file, button, status));
+  const over = Number.isSafeInteger(file.size) && file.size > MAIL_FILE_LIMIT;
+  // The name, size and what became of a download in a column that gives way,
+  // and Download held at the other side, so each file's button lines up at
+  // any width. The row and column are the shared ones Texts' rows use.
+  const size = fileSizeWords(file.size);
+  return el(
+    'li',
+    { class: 'texts-row-top', 'data-mail-file-item': '' },
+    el(
+      'div',
+      { class: 'texts-row-body' },
+      el(
+        'span',
+        { class: 'mail-message-from' },
+        el('span', { 'data-mail-file-name': '', text: `Attachment: ${file.name}` }),
+        size === '' ? null : el('span', { class: 'mail-message-meta', text: ` · ${size}` }),
+      ),
+      can ? status : over ? el('div', { class: 'mail-message-meta', text: FILE_WORDS.too_large }) : null,
+    ),
+    button,
+  );
+}
+
+async function downloadFile(account, message, file, button, status) {
+  // Marked busy rather than disabled, so a keyboard keeps its place on the
+  // button; a second press while it is busy does nothing.
+  if (button.getAttribute('aria-disabled') === 'true') {
+    return;
+  }
+  button.setAttribute('aria-disabled', 'true');
+  button.textContent = 'Downloading…';
+  status.textContent = '';
+  const answer = await call('attachment_get', { account, message, part: file.part });
+  button.setAttribute('aria-disabled', 'false');
+  button.textContent = 'Download';
+  if (endedAnswer(answer)) {
+    return;
+  }
+  const bytes = answer[FILE_BYTES];
+  if (answer.result !== 'file' || !(bytes instanceof Uint8Array)) {
+    status.textContent = FILE_WORDS[answer.result] ?? 'Gmail could not be reached for this file now. Try again.';
+    return;
+  }
+  // Saved as plain bytes, under the name the install made safe: never opened
+  // or shown in this page.
+  const href = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+  const link = el('a', { href, download: answer.save_as, hidden: true });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 60_000);
+  status.textContent = `Downloaded, ${fileSizeWords(bytes.length)}.`;
 }
 
 // A frame's document loaded. The first is the frame page; a second is
@@ -7571,6 +7701,8 @@ export function viewsFor(path, beside) {
     accounts: path === '/accounts',
     settings: path === '/settings',
     start: path === '/start' || path.startsWith('/start/'),
+    projects: parseProjectsRoute(path) !== null,
+    more: path === '/more',
   };
 }
 
@@ -7620,6 +7752,9 @@ export function scrollOwnerFor(views, reading) {
   return 'page';
 }
 
+// The views the navigation shows only on a wide screen, which More lists.
+const MORE_VIEWS = ['projects', 'held', 'accounts', 'start'];
+
 // The navigation entry an address belongs to.
 function navFor(path, params) {
   if (path === '/' || path.startsWith('/matter/')) {
@@ -7632,6 +7767,9 @@ function navFor(path, params) {
     return 'texts';
   }
   if (path === '/calls' || path.startsWith('/calls/')) return 'calls';
+  if (path === '/projects' || path.startsWith('/projects/')) {
+    return 'projects';
+  }
   // Every step of the walk belongs to its one entry, Set-up steps.
   return path.startsWith('/start') ? 'start' : path.slice(1);
 }
@@ -7668,6 +7806,11 @@ async function rerender() {
   const here = navFor(path, params);
   for (const link of document.querySelectorAll('[data-nav]')) {
     link.setAttribute('aria-current', link.getAttribute('data-nav') === here ? 'page' : 'false');
+  }
+  // More, where the navigation has no room for them, holds the views shown
+  // only on a wide screen: it is the entry shown while one of them is open.
+  if (MORE_VIEWS.includes(here)) {
+    document.querySelector('[data-nav="more"]').setAttribute('aria-current', 'page');
   }
   const open = path.startsWith('/matter/') ? path.slice('/matter/'.length) : null;
   if (open !== sources.matter) {
@@ -7730,6 +7873,10 @@ async function rerender() {
     await renderAccounts(params, token);
   } else if (views.start) {
     await renderStart(path, params, token);
+  } else if (views.projects) {
+    await projects.draw(document.querySelector('[data-view="projects"]'), path);
+  } else if (views.more) {
+    // More is a list of links, drawn once with the page.
   } else {
     const state = document.querySelector('[data-settings-state]');
     state.textContent = params.get('signin') === '1' ? 'Sign in to see the Brief.' : '';

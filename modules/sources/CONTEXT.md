@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../store/CONTEXT.md", "../connections/CONTEXT.md", "../access/CONTEXT.md", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#line", "../../contracts/CONTEXT.md#kept-words", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "The mail of one account in a list of conversations", "`mail_change`", "Capture lines, `line_list` and `line_set`", "Kept text words and per-device daily text counts", "`text_add` and guarded text hand-overs", "`capture_report`, `capture_status` and line freshness", "`text_threads` and `text_thread`", "`call_add`, `call_words_add` and guarded call hand-overs", "`call_list` and `call_get`"]
+produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "`attachment_get`", "The mail of one account in a list of conversations", "`mail_change`", "Capture lines, `line_list` and `line_set`", "Kept text words and per-device daily text counts", "`text_add` and guarded text hand-overs", "`capture_report`, `capture_status` and line freshness", "`text_threads` and `text_thread`", "`call_add`, `call_words_add` and guarded call hand-overs", "`call_list` and `call_get`"]
 ---
 # sources — What exists at each source
 
@@ -452,11 +452,12 @@ This slice gives the Mail tab its server side ([issue 67](https://github.com/dil
 5. **`thread_get`** (Prepare), for `account`, `thread`, `open` and `formatted`.
    - **Messages.** It gives every message of the conversation by its headers, oldest first, with `reply_to` as text when the message has a Reply-To header value. `read` says whether the message was read whole: `read`, `not_asked`, `too_large`, `gone` or `not_read`.
    - **What is read whole.** The messages named in `open`, up to 10, those of this conversation only; else the newest and the unread, newest first, up to 5.
-   - **What a message read whole carries.** Its text, `text_cut`, and its attachments by name. With `formatted`, also its HTML as Gmail sent it, base64url, with its character set, for the screen to decode and show in its locked frame.
+   - **What a message read whole carries.** Its text, `text_cut`, and its attachments by name, type, size and `part`, the part `attachment_get` takes; never a file's data. With `formatted`, also its HTML as Gmail sent it, base64url, with its character set, for the screen to decode and show in its locked frame.
    - **Agents.** An agent is never given HTML, whatever it asks for.
    - **Gone.** A conversation Gmail no longer has is `gone`.
+5a. **`attachment_get`** (You), for `account`, `message` and `part`, as `thread_get` names them. It opens the mailbox named and calls connections' `readAttachment`, so the provider's attachment ID is found inside that mailbox and never taken from a caller; a message another mailbox holds is `gone`. Its answer, `file`, gives the `name`, `type` and `size` the message gives, and `save_as`, a name safe to save under on any common system: no folder, no control character or `<>:"/\|?*`, no dot or space at either end, no Windows device name, at most 200 characters, and `attachment` when nothing is left. The file's letters travel beside the answer as the [contract](../../contracts/CONTEXT.md#operation) says, never in it. It is marked `file`, takes no request ID, and is answered `gone`, `too_large` (over 25 MB, not asked for), `invalid_input`, or what a read could not do (step 8). It is never answered `reference_level`: no agent reaches it. Nothing of a file is stored, counted or logged.
 6. **The handover level.** The [handover rule](../../map/target.md#one-outside-rule) applies before any of these four reads or `source_open` opens a mailbox. `matter_by_thread` asks Google nothing, so it is the same at both levels.
-7. **Levels.** `mail_list` and `thread_get` carry a mail's words, so they are at Prepare, as `sort_next` is: an agent at Read is answered `not_allowed`. The counts and the changes carry IDs, names of labels and numbers, and are at Read.
+7. **Levels.** `mail_list` and `thread_get` carry a mail's words, so they are at Prepare, as `sort_next` is: an agent at Read is answered `not_allowed`. The counts and the changes carry IDs, names of labels and numbers, and are at Read. `attachment_get` is the person's alone, at You.
 8. **What a read could not do** is one of the results `mail_check` names: `unknown_account`, `disconnected`, `needs_sign_in`, `setup_refused`, `unreadable`, `not_reachable`, `refused_address`, `rate_limited` with `wait_seconds`, or `domain_policy`. A refused page is `page_refused`. Each description names the mailbox.
 9. **Bounds of one call.**
 
@@ -472,6 +473,7 @@ This slice gives the Mail tab its server side ([issue 67](https://github.com/dil
 ### Outputs
 
 - `mail_labels`, `mail_changes`, `mail_list` and `thread_get`
+- `attachment_get`
 - The mail of one account in a list of conversations
 
 ### Check
@@ -486,6 +488,7 @@ This slice gives the Mail tab its server side ([issue 67](https://github.com/dil
 | The labels in their order with their counts, a hidden one not counted, and the tabs' estimates | `test/mail-read.test.ts`: "the labels" |
 | One conversation: its messages by their headers, the newest and the unread read whole, the HTML for the person only, never for an agent | `test/mail-read.test.ts`: "one conversation"; `test/mail-read-ways.test.ts`: "the screen, the command line and an agent at full" |
 | `mail_list` and `thread_get` refused to an agent at Read; the counts and changes not | `test/mail-read.test.ts`: "the two reads that carry a mail's words"; `test/mail-read-ways.test.ts`: "the screen, the command line and an agent at full" |
+| `attachment_get` hands the person the file's bytes beside the answer, never in it, with a name safe to save; a part that is not a file, a message not there and an ID not of its form are refused; an agent at any level is answered `not_allowed` and Google is not asked; the safe name drops folders, devices and refused marks | `test/mail-read.test.ts`: "a file of a message is the person's alone", "a name to save a file under"; [host](../host/CONTEXT.md)'s `test/routes.test.ts`: "the owner downloads a file of a message as a whole frame" |
 | At `reference`, an agent is answered `reference_level` and no request goes to Google; the person is answered as before | `test/mail-read.test.ts`: "at reference"; `test/mail-read-ways.test.ts`: "at reference" |
 | Answers in a bundle matched by Content-ID whatever their order | `test/mail-read.test.ts`: "answers inside a bundle are matched" |
 | A conversation Gmail could not answer is named not read, with its wait; a bundle refused whole; the page refused is `rate_limited` | `test/mail-read.test.ts`: "a conversation Gmail could not answer" |

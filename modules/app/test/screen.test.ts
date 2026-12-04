@@ -110,7 +110,9 @@ test('every operation for the screen has a caller, and each form takes inputs it
   const forms = formsOf(page);
   const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
   const mainCalls = calledByScript(source);
-  const viewScripts = await Promise.all(['mail-write.js', 'mail-send.js', 'calls.js'].map((file) => readFile(path.join(publicFolder, file), 'utf8')));
+  // Calls is drawn by calls.js, Projects & Goals and a matter's project by
+  // projects.js, and a matter's event proposal by calendar.js.
+  const viewScripts = await Promise.all(['mail-write.js', 'mail-send.js', 'calls.js', 'projects.js', 'calendar.js'].map((file) => readFile(path.join(publicFolder, file), 'utf8')));
   const called = new Set([...mainCalls, ...viewScripts.flatMap((file) => [...calledByScript(file)])]);
   // Google's return reaches account_connect_finish: the browser is sent back
   // to the return address, which the screen shows the person to give Google.
@@ -119,6 +121,12 @@ test('every operation for the screen has a caller, and each form takes inputs it
   const withoutScreenEntry = new Set([
     // An agent proposes a reply. The screen can read and discard it.
     'action_prepare',
+    // An agent suggests a dated step. The person accepts or declines it on
+    // the project or goal, with step_accept and step_decline.
+    'step_suggest',
+    // An agent proposes a calendar event. The person edits, dismisses or adds
+    // it on the matter, with event_edit, event_dismiss and event_add.
+    'event_propose',
     // Capture operations with a server entry only.
     'call_words_add',
     'capture_pair_finish',
@@ -1082,7 +1090,8 @@ test("every entry of the navigation has a name a screen reader says, on a phone 
   // On a phone the Brief's long name is not shown, and its short one is.
   assert.ok(css.includes('.nav-link:has(.nav-short) .nav-name {\n    display: none;\n  }') || css.includes('.nav-link:has(.nav-short) .nav-name {\r\n    display: none;\r\n  }'));
   const links = Array.from(page.matchAll(/<a class="nav-link[^"]*"[^>]*>([\s\S]*?)<\/a>/g), ([, inner]) => inner!);
-  assert.equal(links.length, 10);
+  // The nine views, Calls, Projects & Goals, and More, which a phone shows in their stead.
+  assert.equal(links.length, 12);
   for (const inner of links) {
     // Each has a name as words, and no name is hidden from a screen reader.
     assert.match(inner, /<span class="nav-name">[^<]+<\/span>/);

@@ -29,7 +29,7 @@ type Words = {
 };
 type Line = { since: string; from: { kind: string; account: string } | null; person: { id: string; name: string; state: string; more: number } | null };
 type Field = { id: string; version: number; name: string; type: string; choices: { id: string; name: string }[]; archived: boolean };
-type Seen = { now?: Date; labels?: Map<string, string>; fields?: Field[]; values?: Record<string, Record<string, string>> };
+type Seen = { now?: Date; labels?: Map<string, string>; fields?: Field[]; values?: Record<string, Record<string, string>>; calendar?: Map<string, string> };
 type Column = { key: string; title: string; type: string; width: number; sortable?: boolean; required?: boolean; binding: { mode: string; summary: string } };
 type View = { columns: { key: string; width?: number; pin?: string; hidden?: boolean }[]; sort: unknown[]; group: string };
 
@@ -197,6 +197,14 @@ test("each row's controls: its one main action when it has one, then Done and So
   assert.deepEqual(script.rowControls(second!).main, { text: 'Contact', href: '#/matter/m2?from=contact' });
   assert.deepEqual(script.rowControls(script.briefRows(ANSWER).do![0]!).main, { text: 'Schedule', href: '#/matter/d1?from=schedule' });
   assert.equal(script.rowControls(script.briefRows(ANSWER).reply![0]!).main, null);
+  // A matter with an event proposal waiting on it has Calendar in its main
+  // action's place, which opens the proposal beside the matter. A matter with
+  // none keeps its own main action, and its words carry no proposal.
+  const proposal = 'ab'.repeat(16);
+  const proposed = script.briefRows(ANSWER, { calendar: new Map([['d1', proposal]]) });
+  assert.deepEqual(script.rowControls(proposed.do![0]!).main, { text: 'Calendar', href: `#/matter/d1?calendar=${proposal}` });
+  assert.deepEqual(script.rowControls(proposed.reply![0]!).main, null);
+  assert.equal(Object.hasOwn(script.briefRows(ANSWER).do![0]!, 'calendar'), false);
   // A main action the screen does not know is no button at all.
   assert.equal(script.rowWords(matter('x', { main_action: 'toString' })).main, null);
   // The script builds one row's cells: every control is named here, and no
@@ -608,20 +616,20 @@ test('what is kept for a device is its layout only: no row, no word an operation
 });
 
 test('a matter opens beside the grid on a wide screen, and on its own page otherwise', () => {
-  assert.deepEqual(script.viewsFor('/matter/m1', true), { brief: true, matter: false, mail: false, texts: false, calls: false, search: false, held: false, accounts: false, settings: false, start: false });
-  assert.deepEqual(script.viewsFor('/matter/m1', false), { brief: false, matter: true, mail: false, texts: false, calls: false, search: false, held: false, accounts: false, settings: false, start: false });
-  assert.deepEqual(script.viewsFor('/', false), { brief: true, matter: false, mail: false, texts: false, calls: false, search: false, held: false, accounts: false, settings: false, start: false });
+  assert.deepEqual(script.viewsFor('/matter/m1', true), { brief: true, matter: false, mail: false, texts: false, calls: false, search: false, held: false, accounts: false, settings: false, start: false, projects: false, more: false });
+  assert.deepEqual(script.viewsFor('/matter/m1', false), { brief: false, matter: true, mail: false, texts: false, calls: false, search: false, held: false, accounts: false, settings: false, start: false, projects: false, more: false });
+  assert.deepEqual(script.viewsFor('/', false), { brief: true, matter: false, mail: false, texts: false, calls: false, search: false, held: false, accounts: false, settings: false, start: false, projects: false, more: false });
   // Mail is a view of its own, with a conversation open in it or not.
   for (const address of ['/mail', '/mail/thread/t1']) {
-    assert.deepEqual(script.viewsFor(address, true), { brief: false, matter: false, mail: true, texts: false, calls: false, search: false, held: false, accounts: false, settings: false, start: false }, address);
+    assert.deepEqual(script.viewsFor(address, true), { brief: false, matter: false, mail: true, texts: false, calls: false, search: false, held: false, accounts: false, settings: false, start: false, projects: false, more: false }, address);
   }
   // Texts is a view of its own, with a conversation open in it or not.
   for (const address of ['/texts', '/texts/line-1/m1', '/texts/line-1/thread/t1']) {
-    assert.deepEqual(script.viewsFor(address, true), { brief: false, matter: false, mail: false, texts: true, calls: false, search: false, held: false, accounts: false, settings: false, start: false }, address);
+    assert.deepEqual(script.viewsFor(address, true), { brief: false, matter: false, mail: false, texts: true, calls: false, search: false, held: false, accounts: false, settings: false, start: false, projects: false, more: false }, address);
   }
   // The walk is a view of its own, at each of its steps.
   for (const step of ['/start', '/start/mailbox', '/start/agent', '/start/lanes']) {
-    assert.deepEqual(script.viewsFor(step, true), { brief: false, matter: false, mail: false, texts: false, calls: false, search: false, held: false, accounts: false, settings: false, start: true }, step);
+    assert.deepEqual(script.viewsFor(step, true), { brief: false, matter: false, mail: false, texts: false, calls: false, search: false, held: false, accounts: false, settings: false, start: true, projects: false, more: false }, step);
   }
   assert.equal(Object.values(script.viewsFor('/elsewhere', true)).some(Boolean), false);
   // Both are drawn by the one function, into the box it is given.
@@ -649,7 +657,7 @@ test("the page's rules do not loosen: _headers is as it was but for the one fram
   );
   const page = await readFile(path.join(publicFolder, 'index.html'), 'utf8');
   const loaded = Array.from(page.matchAll(/<(?:script|link)\s[^>]*(?:src|href)="([^"]+)"/g), ([, address]) => address);
-  assert.deepEqual(loaded, ['/grid/tabulator.min.css', '/grid/dilli-grid.css', '/app.css', '/calls.css', '/grid/tabulator.min.js', '/grid/dilli-grid.browser.js', '/app.js']);
+  assert.deepEqual(loaded, ['/grid/tabulator.min.css', '/grid/dilli-grid.css', '/app.css', '/calls.css', '/projects.css', '/calendar.css', '/grid/tabulator.min.js', '/grid/dilli-grid.browser.js', '/app.js']);
   assert.equal(/<style|\sstyle=/.test(page), false);
   const mailSource = await readFile(path.join(publicFolder, 'mail.js'), 'utf8');
   const callsSource = await readFile(path.join(publicFolder, 'calls.js'), 'utf8');
