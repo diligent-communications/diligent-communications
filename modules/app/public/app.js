@@ -4,7 +4,7 @@
 // operation returns is ever written into the page as HTML: every word is set
 // as text.
 
-import { FRAME_PAGES, FRAME_SANDBOX, MAIL_KEEP_MS, bodiesAhead, rowFromThread, changeLine, changeTurns, changedRow, deviceBackend, followChanges, frameReport, isPlaceKey, joinThread, labelChoices, leavesPlace, mailActions, mailCache, mailCost, mailRowWords, mailWhen, oppositeChange, orderPutBack, pacer, placeInput, placeIsStale, placeList, placeName, rowsItChanged, stampThread, threadReadAt, tooOld, warmOrder, wipeDevice } from './mail.js';
+import { FILE_BYTES, FILE_FRAME_TYPE, FRAME_PAGES, FRAME_SANDBOX, MAIL_FILE_LIMIT, MAIL_KEEP_MS, canDownload, fileFrameOf, fileSizeWords, bodiesAhead, rowFromThread, changeLine, changeTurns, changedRow, deviceBackend, followChanges, frameReport, isPlaceKey, joinThread, labelChoices, leavesPlace, mailActions, mailCache, mailCost, mailRowWords, mailWhen, oppositeChange, orderPutBack, pacer, placeInput, placeIsStale, placeList, placeName, rowsItChanged, stampThread, threadReadAt, tooOld, warmOrder, wipeDevice } from './mail.js';
 import { mailWriter } from './mail-write.js';
 import { callDirection, callOriginal, makeCallsView } from './calls.js';
 import { parseProjectsRoute, projectPicker, projectsView } from './projects.js';
@@ -488,6 +488,10 @@ function endedAnswer(answer) {
 // should. Whether anything changed is not known.
 const NO_ANSWER = Object.freeze({ result: 'unavailable', description: 'The install did not answer.' });
 
+// What a file that did not arrive whole comes back as: a frame cut short, or
+// one that does not end in the file's answer. Nothing of it is saved.
+const FILE_BROKEN = Object.freeze({ result: 'file_broken', description: 'The file did not arrive whole.' });
+
 // Whether an answer gave this device a new session in place of any it had:
 // a sign-in, or the password set with the set-up code, which signs the
 // device in.
@@ -509,11 +513,20 @@ async function send(operation, input) {
   const session = drawn.session;
   const { path, init } = requestFor(operation, input);
   let answer;
+  let framed = false;
   try {
     const response = await fetch(path, init);
-    answer = await response.json();
+    // A file comes as a file frame: whole, or not a file. Its bytes travel
+    // beside the answer, under a name no answer field can have.
+    if (response.headers.get('content-type') === FILE_FRAME_TYPE) {
+      framed = true;
+      const frame = response.ok ? fileFrameOf(new Uint8Array(await response.arrayBuffer())) : null;
+      answer = frame === null ? FILE_BROKEN : { ...frame.answer, [FILE_BYTES]: frame.bytes };
+    } else {
+      answer = await response.json();
+    }
   } catch {
-    answer = NO_ANSWER;
+    answer = framed ? FILE_BROKEN : NO_ANSWER;
   }
   if (session !== drawn.session) {
     return SESSION_ENDED;
@@ -6245,9 +6258,86 @@ function messageBody(message) {
     parts.push(el('p', { class: 'mail-text', text: message.text ?? '' }));
   }
   if (Array.isArray(message.attachments) && message.attachments.length > 0) {
-    parts.push(el('ul', { class: 'mail-attachments' }, ...message.attachments.map((one) => el('li', { text: `Attachment: ${one.name}` }))));
+    const account = mail.account;
+    parts.push(el('ul', { class: 'mail-attachments', 'aria-label': 'Files' }, ...message.attachments.map((one) => fileItem(account, message.id, one))));
   }
   return parts;
+}
+
+// What a file's download came to, when it is not the file, in plain words.
+// An install that did not answer as it should, as when Gmail failed before
+// the first letter, leaves no file either.
+const FILE_NOT_WHOLE = 'The file did not arrive whole, so nothing was saved. Try again.';
+const FILE_WORDS = {
+  file_broken: FILE_NOT_WHOLE,
+  unavailable: FILE_NOT_WHOLE,
+  gone: 'Gmail no longer has this file.',
+  too_large: 'Over 25 MB: open it in Gmail.',
+  rate_limited: 'Gmail asked for a wait. Try again shortly.',
+  needs_sign_in: 'This mailbox needs signing in again. Mailboxes says how.',
+  disconnected: 'This mailbox is disconnected.',
+};
+
+// A file named in a message: its name, its size, and Download. The file is
+// asked for only when Download is pressed, from the mailbox the message was
+// read in, and saved only once it came whole. Nothing of it is kept here.
+function fileItem(account, message, file) {
+  const status = el('div', { class: 'mail-message-meta', role: 'status', 'data-mail-file-status': '' });
+  const can = account !== null && canDownload(file);
+  const button = can ? el('button', { type: 'button', class: 'button button-quiet', 'data-mail-file': file.part, 'aria-label': `Download ${file.name}`, text: 'Download' }) : null;
+  button?.addEventListener('click', () => void downloadFile(account, message, file, button, status));
+  const over = Number.isSafeInteger(file.size) && file.size > MAIL_FILE_LIMIT;
+  // The name, size and what became of a download in a column that gives way,
+  // and Download held at the other side, so each file's button lines up at
+  // any width. The row and column are the shared ones Texts' rows use.
+  const size = fileSizeWords(file.size);
+  return el(
+    'li',
+    { class: 'texts-row-top', 'data-mail-file-item': '' },
+    el(
+      'div',
+      { class: 'texts-row-body' },
+      el(
+        'span',
+        { class: 'mail-message-from' },
+        el('span', { 'data-mail-file-name': '', text: `Attachment: ${file.name}` }),
+        size === '' ? null : el('span', { class: 'mail-message-meta', text: ` · ${size}` }),
+      ),
+      can ? status : over ? el('div', { class: 'mail-message-meta', text: FILE_WORDS.too_large }) : null,
+    ),
+    button,
+  );
+}
+
+async function downloadFile(account, message, file, button, status) {
+  // Marked busy rather than disabled, so a keyboard keeps its place on the
+  // button; a second press while it is busy does nothing.
+  if (button.getAttribute('aria-disabled') === 'true') {
+    return;
+  }
+  button.setAttribute('aria-disabled', 'true');
+  button.textContent = 'Downloading…';
+  status.textContent = '';
+  const answer = await call('attachment_get', { account, message, part: file.part });
+  button.setAttribute('aria-disabled', 'false');
+  button.textContent = 'Download';
+  if (endedAnswer(answer)) {
+    return;
+  }
+  const bytes = answer[FILE_BYTES];
+  if (answer.result !== 'file' || !(bytes instanceof Uint8Array)) {
+    status.textContent = FILE_WORDS[answer.result] ?? 'Gmail could not be reached for this file now. Try again.';
+    return;
+  }
+  // Saved as plain bytes, under the name the install made safe: never opened
+  // or shown in this page.
+  const href = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+  const link = el('a', { href, download: answer.save_as, hidden: true });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 60_000);
+  status.textContent = `Downloaded, ${fileSizeWords(bytes.length)}.`;
 }
 
 // A frame's document loaded. The first is the frame page; a second is

@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import type { Agent } from '../../../contracts/agent.ts';
+import { FILE_FRAME_TYPE, fileFrameEnd } from '../../../contracts/operation.ts';
 import { REPOSITORY, madeUp, newFolder, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { commandLine, screen } from '../../host/test/helpers/ways.ts';
@@ -444,4 +445,78 @@ test('a new address is remembered only after it answers as an install, so a mist
   await assert.rejects(readFile(path.join(fresh.home, 'session.json'), 'utf8'));
   assert.equal(await fresh.run(['whoami']), 1);
   assert.match(fresh.said.at(-1)!, /--install <address>/);
+});
+
+// A file frame, as the install sends one: the file's letters, a line break and
+// the answer, in all `length` bytes, or cut to fewer.
+function frameOf(bytes: Uint8Array, cut?: number): () => Response {
+  const answer = { result: 'file', description: 'A made-up file.', account: 'a1', message: 'm1', part: '1', name: 'plan.pdf', save_as: 'plan.pdf', type: 'application/pdf', size: bytes.byteLength };
+  const letters = Buffer.from(bytes).toString('base64url');
+  const end = fileFrameEnd(answer);
+  const whole = new Uint8Array(letters.length + end.byteLength);
+  whole.set(new TextEncoder().encode(letters));
+  whole.set(end, letters.length);
+  return () => new Response(cut === undefined ? whole : whole.subarray(0, cut), { headers: { 'content-type': FILE_FRAME_TYPE } });
+}
+
+async function signedInHome(): Promise<string> {
+  const home = newFolder('command-line-home');
+  await mkdir(home, { recursive: true });
+  await writeFile(path.join(home, 'session.json'), JSON.stringify({ install: 'https://diligent.example', session: 'dls_a-made-up-session' }));
+  return home;
+}
+
+test('a file is saved only when it came whole, to a new file named with --save, and its data is never printed', async () => {
+  const bytes = Uint8Array.from({ length: 5_000 }, (_, index) => (index * 7) & 0xff);
+  const args = ['attachment_get', '--account', 'a1', '--message', 'm1', '--part', '1'];
+
+  // Whole: saved byte for byte, and only the answer is printed.
+  const home = await signedInHome();
+  const saveTo = path.join(home, 'plan.pdf');
+  const whole = watched(home, frameOf(bytes));
+  assert.equal(await whole.run([...args, '--save', saveTo]), 0);
+  assert.deepEqual(new Uint8Array(await readFile(saveTo)), bytes);
+  assert.equal(whole.said.at(-1), 'The file was saved, 5000 bytes.');
+  assert.equal((JSON.parse(whole.printed[0]!) as { save_as: string }).save_as, 'plan.pdf');
+  assert.equal(whole.printed.join('').includes(Buffer.from(bytes).toString('base64url').slice(0, 40)), false);
+
+  // An empty file is a file.
+  const empty = path.join(home, 'empty.txt');
+  assert.equal(await watched(home, frameOf(new Uint8Array())).run([...args, '--save', empty]), 0);
+  assert.equal((await readFile(empty)).byteLength, 0);
+
+  // Cut anywhere, even after every letter of the file came, nothing is saved.
+  const letters = Buffer.from(bytes).toString('base64url').length;
+  for (const cut of [0, 100, letters, letters + 1, letters + 20]) {
+    const broken = path.join(home, `broken-${cut}.pdf`);
+    const terminal = watched(home, frameOf(bytes, cut));
+    assert.equal(await terminal.run([...args, '--save', broken]), 1, String(cut));
+    assert.match(terminal.said.at(-1)!, /did not arrive whole, so nothing was saved/);
+    assert.deepEqual(terminal.printed, []);
+    await assert.rejects(stat(broken));
+  }
+  // A body that fails on its way saves nothing either.
+  const failing = watched(home, () => new Response(new ReadableStream({ pull(stream) { stream.error(new Error('Gone.')); } }), { headers: { 'content-type': FILE_FRAME_TYPE } }));
+  assert.equal(await failing.run([...args, '--save', path.join(home, 'failing.pdf')]), 1);
+  await assert.rejects(stat(path.join(home, 'failing.pdf')));
+
+  // A file already there is never written over, and nothing is asked for.
+  const there = watched(home, frameOf(bytes));
+  assert.equal(await there.run([...args, '--save', saveTo]), 1);
+  assert.deepEqual(there.sent, []);
+  // Without --save, nothing is asked for.
+  const nowhere = watched(home, frameOf(bytes));
+  assert.equal(await nowhere.run(args), 1);
+  assert.match(nowhere.said.join(' '), /--save <file>/);
+  assert.deepEqual(nowhere.sent, []);
+  // --save belongs to an operation that hands over a file, and no other.
+  const other = watched(home, frameOf(bytes));
+  assert.equal(await other.run(['whoami', '--save', path.join(home, 'who.txt')]), 1);
+  assert.deepEqual(other.sent, []);
+
+  // An answer that is not a file is printed, and nothing is saved.
+  const gone = watched(home, () => new Response(JSON.stringify({ result: 'gone', description: 'A made-up answer.' }), { headers: { 'content-type': 'application/json' } }));
+  assert.equal(await gone.run([...args, '--save', path.join(home, 'gone.pdf')]), 0);
+  assert.equal((JSON.parse(gone.printed[0]!) as { result: string }).result, 'gone');
+  await assert.rejects(stat(path.join(home, 'gone.pdf')));
 });
