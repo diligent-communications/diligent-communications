@@ -177,7 +177,7 @@ export const projectLinkOperations: readonly Operation[] = [
     request_id: true,
     input: { matter: matterField, project: projectField },
     results: {
-      linked: 'The matter is on the project.',
+      project_set: 'The matter is on the project.',
       already_so: 'The matter was already on that project.',
       unknown_matter: 'No matter has that ID.',
       unknown_project: 'No project has that ID.',
@@ -264,7 +264,7 @@ export function projectLinkWork(store: Store, ends: { matters: MatterEnds; proje
       const replaced = current === undefined ? null : { ...current, state: 'removed' as const, removed_by: who, removed_at: at };
       return {
         on,
-        answer: { result: 'linked', description: `The matter "${matter.title}" is on the project "${project.name}".`, link, project, replaced },
+        answer: { result: 'project_set', description: `The matter "${matter.title}" is on the project "${project.name}".`, link, project, replaced },
         writes,
       };
     },

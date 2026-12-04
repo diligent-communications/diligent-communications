@@ -20,6 +20,9 @@ let database: Database;
 let store: Store;
 let door: Door;
 
+// The program's own parts, and the plans tables until the program lists them itself.
+const tables = PART_TABLES.includes(plansTables) ? PART_TABLES : [...PART_TABLES, plansTables];
+
 const you: Caller = { kind: 'you', session: 'ab12' };
 const reader: Caller = { kind: 'agent', id: 'r1ad', name: 'reader', level: 'read', on: true };
 const planner: Caller = { kind: 'agent', id: '4f2a', name: 'planner', level: 'prepare', on: true };
@@ -27,7 +30,7 @@ const planner: Caller = { kind: 'agent', id: '4f2a', name: 'planner', level: 'pr
 before(async () => {
   install = await startInstall();
   database = await install.database();
-  store = await openStore(database as unknown as D1Database, [...PART_TABLES, plansTables]);
+  store = await openStore(database as unknown as D1Database, tables);
   door = openDoor({ store, operations: plansOperations, work: plansWork(store) });
 });
 
@@ -128,7 +131,7 @@ test('a project and a goal are each made, listed, read, renamed and closed on th
   assert.equal((goalClosed.goal as Plan).id, goal.id);
 
   // What landed is in the database itself: a store opened afresh reads it.
-  const again = await openStore(database as unknown as D1Database, [...PART_TABLES, plansTables]);
+  const again = await openStore(database as unknown as D1Database, tables);
   assert.equal((await planById(again, project.id))?.name, 'Made-up fence line, east side');
   assert.equal((await planById(again, goal.id))?.state, 'closed');
 

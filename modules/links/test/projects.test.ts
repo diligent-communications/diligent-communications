@@ -45,7 +45,8 @@ const you: Caller = { kind: 'you', session: 'ab12' };
 const reader: Caller = { kind: 'agent', id: 'r1ad', name: 'reader', level: 'read', on: true };
 const planner: Caller = { kind: 'agent', id: '4f2a', name: 'planner', level: 'prepare', on: true };
 
-const operations = [...operationList, ...plansOperations, ...projectLinkOperations];
+// The operations list, and these until the list holds them itself.
+const operations = [...operationList, ...[...plansOperations, ...projectLinkOperations].filter((operation) => !operationList.includes(operation))];
 
 function linkWork(on: Store) {
   return projectLinkWork(on, { matters: briefMatterEnds(on), projects: projectEnds(on) });
@@ -54,7 +55,8 @@ function linkWork(on: Store) {
 before(async () => {
   install = await startInstall();
   database = await install.database();
-  store = await openStore(database as unknown as D1Database, [...PART_TABLES, plansTables, projectLinksTables]);
+  // The program's own parts, and these two until the program lists them itself.
+  store = await openStore(database as unknown as D1Database, [...PART_TABLES, ...[plansTables, projectLinksTables].filter((tables) => !PART_TABLES.includes(tables))]);
   door = openDoor({
     store,
     operations,
@@ -88,7 +90,7 @@ test('a matter is put on a project from its row, read both ways, and opened agai
   const matter = brief.matters.lumber!;
 
   const linked = await call(you, 'link_set_project', { matter, project: project.id });
-  assert.equal(linked.result, 'linked');
+  assert.equal(linked.result, 'project_set');
   const link = linked.link as ProjectLink;
   assert.deepEqual({ matter: link.matter, project: link.project, state: link.state, made_by: link.made_by }, { matter, project: project.id, state: 'active', made_by: 'you' });
   assert.equal(linked.replaced, null);
@@ -120,7 +122,7 @@ test('a matter is put on a project from its row, read both ways, and opened agai
 
   // The change is recorded on the matter.
   const lines = await store.rows<{ who: string; result: string }>("SELECT who, result FROM activity WHERE operation = 'link_set_project' AND on_what = ?", `matter:${matter}`);
-  assert.deepEqual(lines, [{ who: 'you', result: 'linked' }]);
+  assert.deepEqual(lines, [{ who: 'you', result: 'project_set' }]);
 });
 
 test('the link keeps its ID through a rename and a close of the project, and a closed, missing or goal project takes no new matter', async () => {
@@ -166,7 +168,7 @@ test('the person replaces or takes off a matter\'s project, every removed link i
 
   const a = (await call(you, 'link_set_project', { matter, project: first.id })).link as ProjectLink;
   const replacing = await call(you, 'link_set_project', { matter, project: second.id });
-  assert.equal(replacing.result, 'linked');
+  assert.equal(replacing.result, 'project_set');
   assert.equal((replacing.replaced as ProjectLink).id, a.id);
   assert.equal((replacing.replaced as ProjectLink).state, 'removed');
   const b = replacing.link as ProjectLink;
@@ -235,7 +237,7 @@ test('a repeat answers as the first did, and two changes at once leave one proje
   const closing = await newProject('Made-up closing project');
   const pickup = brief.matters.pickup!;
   const outcome = await linkWork(store).link_set_project!({ caller: you, input: { matter: pickup, project: closing.id }, now: new Date() });
-  assert.equal(outcome.answer.result, 'linked');
+  assert.equal(outcome.answer.result, 'project_set');
   assert.equal((await call(you, 'project_close', { project: closing.id })).result, 'closed');
   assert.equal(await store.land(outcome.writes!), 'clash');
   assert.deepEqual(await rowsOf(pickup), []);
@@ -259,7 +261,7 @@ test('the message and person links stay as they were: their table, their rows an
   const matter = brief.matters.inspection!;
   const before = await linksOfMatter(store, matter);
   const project = await newProject('Made-up inspection project');
-  assert.equal((await call(you, 'link_set_project', { matter, project: project.id })).result, 'linked');
+  assert.equal((await call(you, 'link_set_project', { matter, project: project.id })).result, 'project_set');
   assert.deepEqual(await linksOfMatter(store, matter), before, 'a project link adds no row to links');
 
   // A proposed person is still accepted, and a message still moves, beside a project link.

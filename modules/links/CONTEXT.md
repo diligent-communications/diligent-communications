@@ -100,7 +100,7 @@ Draft. The code and tests are written. The operations are not yet in the [operat
 
 | Operation | Input | Level | Named results |
 | --- | --- | --- | --- |
-| `link_set_project` | `request_id`, `matter`, `project` | You | `linked` with `link`, `project` and `replaced`; `already_so`; `unknown_matter`; `unknown_project`; `project_closed` |
+| `link_set_project` | `request_id`, `matter`, `project` | You | `project_set` with `link`, `project` and `replaced`; `already_so`; `unknown_matter`; `unknown_project`; `project_closed` |
 | `link_remove_project` | `request_id`, `link` | You | `removed` with `link`; `already_so`; `unknown_link` |
 | `link_matter_project` | `matter` | Read | `project` with `matter`, `link` and `project`; `no_project`; `unknown_matter` |
 | `link_project_matters` | `project` | Read | `matters` with `project` and `matters`, each `id`, `title` and `link`; `unknown_project` |
