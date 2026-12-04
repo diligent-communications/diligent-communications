@@ -3,6 +3,7 @@
 // 555-01xx range, and addresses are at example.com.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { isActivityEntry } from '../../../contracts/activity.ts';
 import type { ActivityEntry } from '../../../contracts/activity.ts';
 import type { Answer } from '../../../contracts/operation.ts';
 import type { Person } from '../../../contracts/person.ts';
@@ -20,6 +21,7 @@ let onScreen: Screen;
 let atCommandLine: CommandLine;
 let reader: AgentConnection;
 let sorter: AgentConnection;
+let agentsWho: { reader: string; sorter: string };
 let phone: { line: string; token: string };
 let store: Store;
 
@@ -37,6 +39,29 @@ async function activity(): Promise<ActivityEntry[]> {
   return (await onScreen.call('activity_list', { limit: 200 })).entries as ActivityEntry[];
 }
 
+// The lines the agents' refused changes leave: each is a whole activity line,
+// exactly one per agent and change, naming the agent and the operation, on
+// nothing, and neither line nor any field of it holds the number they tried.
+// Whole lines are compared, not searched for digits, because a line's time
+// (`.555Z`) or an agent's ID (`agent:3fa5559c…`) may hold any digits.
+const REFUSED_CHANGES = ['person_add', 'person_reach_add', 'person_reach_remove'] as const;
+const TRIED = ['(360) 555-0199', '3605550199'] as const;
+
+function assertRefusalLines(lines: unknown[], agents: readonly string[]): void {
+  for (const line of lines) {
+    assert.ok(isActivityEntry(line), `a whole activity line with a UTC time: ${JSON.stringify(line)}`);
+    for (const tried of TRIED) {
+      assert.ok(!JSON.stringify(line).includes(tried), `no line holds ${tried}`);
+    }
+  }
+  const order = (one: { who: string; operation: string }, other: { who: string; operation: string }) =>
+    `${one.who} ${one.operation}`.localeCompare(`${other.who} ${other.operation}`);
+  assert.deepEqual(
+    (lines as ActivityEntry[]).map((line) => ({ ...line, at: 'a time' })).sort(order),
+    agents.flatMap((who) => REFUSED_CHANGES.map((operation) => ({ at: 'a time', who, operation, on: null, result: 'not_allowed' }))).sort(order),
+  );
+}
+
 before(async () => {
   install = await startInstall();
   onScreen = screen(install);
@@ -48,6 +73,7 @@ before(async () => {
   const sortAgent = await onScreen.call('agent_create', { name: 'Made-up sorter', level: 'prepare' });
   reader = await agentConnection(install, String(readAgent.token));
   sorter = await agentConnection(install, String(sortAgent.token));
+  agentsWho = { reader: `agent:${(readAgent.agent as { id: string }).id}`, sorter: `agent:${(sortAgent.agent as { id: string }).id}` };
   const pairing = await onScreen.call('capture_pair_start', { name: 'Made-up phone', kind: 'phone' });
   assert.equal(pairing.result, 'pair_this');
   const { answer: paired } = await post(install, 'capture_pair_finish', { code: pairing.code });
@@ -118,7 +144,26 @@ test('only the person lists or changes numbers: a device, an agent and a caller 
   await onScreen.call('person_find', { reach: 'kim@example.com' });
   const lines = (await activity()).slice(0, (await activity()).length - before);
   assert.ok(lines.every((line) => line.operation !== 'person_find'));
-  assert.ok(lines.every((line) => !JSON.stringify(line).includes('555')));
+  assertRefusalLines(lines, [agentsWho.reader, agentsWho.sorter]);
+});
+
+test('the refusal-line check takes digits in a time or an agent ID, and refuses a line holding the number or any other line', () => {
+  const agents = ['agent:3fa5559c0d1e2b47', 'agent:c53f07059fc0bc92'];
+  const line = (who: string, operation: string, at = '2026-12-04T16:13:23.117Z') => ({ at, who, operation, on: null, result: 'not_allowed' });
+  const valid = agents.flatMap((who) => REFUSED_CHANGES.map((operation) => line(who, operation, '2026-12-04T16:13:23.555Z')));
+  // Both lines a search for a bare 555 refused: a time at .555Z, and an agent ID holding 555.
+  assert.ok(valid.every((one) => JSON.stringify(one).includes('555')));
+  assertRefusalLines(valid, agents);
+  assertRefusalLines([...valid].reverse(), agents);
+  // The number in any field, written either way, is refused.
+  assert.throws(() => assertRefusalLines([...valid.slice(1), { ...valid[0]!, on: 'reach:3605550199' }], agents));
+  assert.throws(() => assertRefusalLines([...valid.slice(1), { ...valid[0]!, value: '(360) 555-0199' }], agents));
+  // A missing, extra, repeated or changed line, or one that is not a time, is refused.
+  assert.throws(() => assertRefusalLines(valid.slice(1), agents));
+  assert.throws(() => assertRefusalLines([...valid, line(agents[0]!, 'person_find')], agents));
+  assert.throws(() => assertRefusalLines([...valid.slice(1), valid[1]!], agents));
+  assert.throws(() => assertRefusalLines([...valid.slice(1), { ...valid[0]!, result: 'added' }], agents));
+  assert.throws(() => assertRefusalLines([...valid.slice(1), { ...valid[0]!, at: 'yesterday' }], agents));
 });
 
 test('a number never matches by its last digits, and a short code, a lettered sender or a local number matches only itself', async () => {
