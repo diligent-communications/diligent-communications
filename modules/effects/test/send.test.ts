@@ -95,6 +95,18 @@ async function pass(on: MailSetup, ms: number): Promise<void> {
   }
 }
 
+// Stops the clock a hold is timed by, `Date.now` in this process where the
+// parts run, until the returned function or the test's end lets it go. Until
+// then time passes for a hold only by `pass`, however slow the runner is.
+function stopClock(t: After): () => void {
+  const real = Date.now;
+  const at = real();
+  Date.now = () => at;
+  const go = () => { Date.now = real; };
+  t.after(go);
+  return go;
+}
+
 // Gmail's own error body for a status, as its page on errors shows one.
 function refusal(status: number, reason = 'badRequest', headers?: Record<string, string>): Extract<GmailBehaviour, { status: number }> {
   return { status, ...(headers === undefined ? {} : { headers }), body: { error: { code: status, message: 'SENDPROVIDERMARK', errors: [{ domain: 'global', reason, message: 'SENDPROVIDERMARK' }] } } };
@@ -962,18 +974,23 @@ test('a send that lost its hold to a save cannot claim, and a save or discard th
 test('a hold lapses after 60 seconds and not before, and a holder that lost its hold cannot claim or write', async (t) => {
   assert.equal(HOLD_LAPSE_MS, 60_000);
   // A send held at its read of the draft, as a stalled program would be.
+  // With the clock stopped, its hold is a millisecond short of 60 seconds old,
+  // then exactly 60, however long the runner takes.
   const one = await drafted({}, slow);
   const from = slow.gmail.calls.length;
   const read = holdAtGmail(t, (request) => isDraftRead(request, 'metadata'), slow);
+  const clockGoes = stopClock(t);
   const first = slow.run(you, 'mail_send', { ...one.send, request_id: 'mail-send-lapse-0001' });
   await reached(read.arrived, first, 'the first send');
-  await pass(slow, HOLD_LAPSE_MS - 5_000);
+  await pass(slow, HOLD_LAPSE_MS - 1);
   assert.equal((await slow.run(you, 'mail_send', one.send)).result, 'draft_busy');
-  await pass(slow, 10_000);
+  assert.equal(sends(from, slow), 0);
+  await pass(slow, 1);
   // Another request takes the lapsed hold over, claims and sends.
   const second = await slow.run(you, 'mail_send', { ...one.send, request_id: 'mail-send-lapse-0002' });
   assert.equal(second.result, 'sent');
   assert.equal(sends(from, slow), 1);
+  clockGoes();
   // The first is let go. Its hold is no longer its own: it takes nothing, and never sends.
   read.release();
   assert.equal((await first).result, 'sent');
@@ -1272,7 +1289,7 @@ test('a request that only found a claim, lost its answer and is replayed after t
   assert.equal(one.box.sent.length, 0);
 });
 
-test('the program stops before the hold or while holding: nothing is sent, and the draft sends once when a later request takes the lapsed hold', async () => {
+test('the program stops before the hold or while holding: nothing is sent, and the draft sends once when a later request takes the lapsed hold', async (t) => {
   const before = await drafted();
   let from = it.gmail.calls.length;
   await assert.rejects(it.runOn(stoppingAt(isHold, false))(you, 'mail_send', before.send), /The program stopped here\./);
@@ -1283,13 +1300,14 @@ test('the program stops before the hold or while holding: nothing is sent, and t
 
   const holding = await drafted();
   from = it.gmail.calls.length;
+  stopClock(t);
   await assert.rejects(it.runOn(stoppingAt(isHold, true))(you, 'mail_send', holding.send), /The program stopped here\./);
   assert.equal(sends(from), 0);
   assert.equal((await it.run(you, 'send_status', holding.where)).result, 'no_send');
   assert.equal((await it.run(you, 'send_withdraw', holding.where)).result, 'no_send');
   assert.deepEqual((await it.run(you, 'send_status', { account: holding.account })).claims, []);
-  // Leave room for the hosted runner to issue the second request before the
-  // hold expires. The separate lapse test exercises the 60-second boundary.
+  // The clock is stopped, so only `pass` ages the hold. The separate lapse
+  // test exercises the 60-second boundary.
   await pass(it, HOLD_LAPSE_MS / 2);
   assert.equal((await it.run(you, 'mail_send', holding.send)).result, 'draft_busy');
   await pass(it, HOLD_LAPSE_MS / 2 + 5_000);
@@ -2352,16 +2370,18 @@ test("Gmail's own word that it took the mail stands over anything written meanwh
 
   // A withdrawal that read the claim as open, while Gmail's 200 lands and the
   // mail cannot be found in Sent by its Message-ID, does not write over sent.
-  const two = await drafted();
-  it.gmailBehaves((request) => (isSend(request) ? 'no_answer' : 'answer'));
-  assert.equal((await it.run(you, 'mail_send', two.send)).result, 'outcome_unknown');
-  it.gmailBehaves(async (request): Promise<GmailBehaviour> => {
+  // On `slow`, so the write made meanwhile fits inside the wait for the delete.
+  const two = await drafted({}, slow);
+  t.after(() => slow.gmailBehaves(() => 'answer'));
+  slow.gmailBehaves((request) => (isSend(request) ? 'no_answer' : 'answer'));
+  assert.equal((await slow.run(you, 'mail_send', two.send)).result, 'outcome_unknown');
+  slow.gmailBehaves(async (request): Promise<GmailBehaviour> => {
     if (request.method === 'DELETE') {
-      await it.database.prepare("UPDATE effects_send_claims SET state = 'sent', closed_at = ?, sent_message = 'm-landed-meanwhile' WHERE account = ? AND draft = ?").bind(new Date().toISOString(), two.account, two.draft).run();
+      await slow.database.prepare("UPDATE effects_send_claims SET state = 'sent', closed_at = ?, sent_message = 'm-landed-meanwhile' WHERE account = ? AND draft = ?").bind(new Date().toISOString(), two.account, two.draft).run();
     }
     return 'answer';
   });
-  const withdrawn = await it.run(you, 'send_withdraw', two.where);
+  const withdrawn = await slow.run(you, 'send_withdraw', two.where);
   assert.deepEqual([withdrawn.result, withdrawn.message], ['sent', 'm-landed-meanwhile']);
   assert.deepEqual((await rows(two)).map((row) => [row.state, row.sent_message]), [['sent', 'm-landed-meanwhile']]);
 });

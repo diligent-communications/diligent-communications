@@ -1549,6 +1549,20 @@ const PROBES: readonly Probe[] = [
     changes: false,
   },
   { operation: 'person_get', input: (it) => ({ person: it.person }), result: 'person', changes: false },
+  // A person's ways to reach them are independent of a sort.
+  { operation: 'person_find', input: () => ({ reach: '(360) 555-0142' }), result: 'found', changes: false },
+  { operation: 'person_add', input: () => ({ name: 'A made-up person' }), result: 'added', changes: false },
+  { operation: 'person_reach_add', input: (it) => ({ person: it.person, value: '(360) 555-0142' }), result: 'added', changes: false },
+  { operation: 'person_reach_list', input: (it) => ({ person: it.person }), result: 'listed', changes: false },
+  {
+    operation: 'person_reach_remove',
+    input: async (it) => {
+      const [reach] = (await run(it.setup.door, you, 'person_reach_list', { person: it.person })).reach as { id: string }[];
+      return { person: it.person, reach: reach!.id };
+    },
+    result: 'removed',
+    changes: false,
+  },
   { operation: 'password_set', caller: nobody, input: (it) => ({ code: it.setup.setupCode, password: (it.made.password = madeUp('password')) }), result: 'set', changes: false },
   { operation: 'sign_in', caller: nobody, input: (it) => ({ password: it.made.password }), result: 'signed_in', changes: false },
   {

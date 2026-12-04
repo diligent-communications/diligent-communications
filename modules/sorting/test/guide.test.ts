@@ -351,3 +351,13 @@ test('the set-up guide follows the walk the screen opens on, from the password t
   const order = ['## 2. The password', '## 3. A Google set-up', '## 4. Connect the mailbox', '## 5. An agent to sort', '## 6. Lanes', '## 7. Sorting'].map((heading) => setUp.indexOf(heading));
   assert.ok(order.every((at, index) => at > 0 && (index === 0 || at > order[index - 1]!)), String(order));
 });
+
+test('the sorting guide has an agent look a party up with person_find before suggesting a person, and never pick one from several', () => {
+  const line = (start: string) => guide.split('\n').find((one) => one.startsWith(start)) ?? '';
+  assert.ok(line('With it you may read:').includes('`person_find`'));
+  assert.equal(findOperation('person_find')?.level, 'read');
+  assert.ok(guide.includes('call `person_find` with its `with`'));
+  assert.ok(guide.includes('Exactly one person for the party: give `person`'));
+  assert.ok(guide.includes('Never pick one from the match alone.'));
+  assert.ok(guide.includes('nothing is matched by its last digits'));
+});
