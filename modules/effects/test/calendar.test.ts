@@ -152,7 +152,8 @@ test('a Prepare agent leaves a pending proposal that keeps every field and write
     assert.equal(found.starts_at, '2027-03-10T14:00:00.000Z');
   }
   assert.equal((await run(reader, 'event_get', { proposal })).result, 'not_allowed');
-  assert.deepEqual((await run(reader, 'event_list', { matter })).proposals, [proposal]);
+  const listed = await run(reader, 'event_list', { matter });
+  assert.deepEqual([listed.proposals, listed.waiting], [[proposal], [{ proposal, matter, state: 'pending' }]]);
 
   // Owner operations are the owner's alone, at any agent level.
   for (const caller of [preparer, actor]) {

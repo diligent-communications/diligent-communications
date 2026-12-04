@@ -167,7 +167,7 @@ export const calendarOperations: readonly Operation[] = [
   },
   {
     name: 'event_list', part: 'effects', level: 'read', changes: false, request_id: false,
-    meaning: 'List event proposal IDs, optionally for one matter.',
+    meaning: 'List event proposal IDs, optionally for one matter, and the matter of each one still waiting.',
     input: { matter: { kind: 'text', required: false, max: 64, meaning: 'A matter ID from the Brief.' } },
     results: pick('listed'),
   },
@@ -453,9 +453,12 @@ export function calendarWork(store: Store, seams: CalendarSeams): Readonly<Recor
     async event_list({ input }) {
       const matter = input.matter === undefined ? null : String(input.matter);
       if (matter !== null && !isId(matter)) return invalid('Give a matter ID from the Brief.');
-      const rows = await store.rows<{ id: string }>(
-        'SELECT id FROM effects_calendar_proposals WHERE (matter = ? OR ? IS NULL) ORDER BY made_at, id', matter, matter);
-      return says('listed', { proposals: rows.map((row) => row.id) });
+      const rows = await store.rows<{ id: string; matter: string; state: string }>(
+        'SELECT id, matter, state FROM effects_calendar_proposals WHERE (matter = ? OR ? IS NULL) ORDER BY made_at, id', matter, matter);
+      // Beside the IDs, each proposal still waiting on the owner with its
+      // matter, so the Brief can mark those matters from one read.
+      const waiting = rows.filter((row) => row.state !== 'added').map((row) => ({ proposal: row.id, matter: row.matter, state: row.state === 'claimed' ? 'adding' : row.state }));
+      return says('listed', { proposals: rows.map((row) => row.id), waiting });
     },
 
     async event_get({ input }) {

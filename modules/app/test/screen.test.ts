@@ -110,8 +110,9 @@ test('every operation for the screen has a caller, and each form takes inputs it
   const forms = formsOf(page);
   const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
   const mainCalls = calledByScript(source);
-  // Calls is drawn by calls.js, and Projects & Goals and a matter's project by projects.js.
-  const viewScripts = await Promise.all(['mail-write.js', 'mail-send.js', 'calls.js', 'projects.js'].map((file) => readFile(path.join(publicFolder, file), 'utf8')));
+  // Calls is drawn by calls.js, Projects & Goals and a matter's project by
+  // projects.js, and a matter's event proposal by calendar.js.
+  const viewScripts = await Promise.all(['mail-write.js', 'mail-send.js', 'calls.js', 'projects.js', 'calendar.js'].map((file) => readFile(path.join(publicFolder, file), 'utf8')));
   const called = new Set([...mainCalls, ...viewScripts.flatMap((file) => [...calledByScript(file)])]);
   // Google's return reaches account_connect_finish: the browser is sent back
   // to the return address, which the screen shows the person to give Google.
@@ -123,6 +124,9 @@ test('every operation for the screen has a caller, and each form takes inputs it
     // An agent suggests a dated step. The person accepts or declines it on
     // the project or goal, with step_accept and step_decline.
     'step_suggest',
+    // An agent proposes a calendar event. The person edits, dismisses or adds
+    // it on the matter, with event_edit, event_dismiss and event_add.
+    'event_propose',
     // Capture operations with a server entry only.
     'call_words_add',
     'capture_pair_finish',

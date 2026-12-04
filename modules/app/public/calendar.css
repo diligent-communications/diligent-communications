@@ -1,0 +1,220 @@
+/*
+ * Calendar on a matter: the line on the matter's page, and the proposal
+ * itself, drawn in the matter's place beside the Brief on a wide screen and as
+ * the page on a phone. Every colour, size and line is one of app.css's tokens;
+ * buttons, badges and the status line are app.css's own classes. This sheet
+ * only lays them out.
+ */
+
+/* The line on the matter's page. */
+.cal-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--base-size-8) var(--base-size-12);
+}
+
+.cal-line-words {
+  display: grid;
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.cal-line-title {
+  font-weight: var(--base-text-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.cal-line-words .muted {
+  font-size: var(--base-text-size-sm);
+}
+
+.cal-badge.cal-pending {
+  background: var(--bgColor-attention-muted);
+  color: var(--fgColor-attention);
+}
+
+.cal-badge.cal-added {
+  background: var(--bgColor-success-muted);
+  color: var(--fgColor-success);
+}
+
+/* The proposal: Back to matter and Source, the matter, the state, then each
+   detail on a row of its own. */
+.cal-top {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--base-size-8);
+  margin-top: var(--base-size-4);
+}
+
+.cal-top a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--base-size-44);
+  color: var(--fgColor-accent);
+  text-decoration: none;
+}
+
+.cal-top a:hover {
+  text-decoration: underline;
+}
+
+.cal-matter {
+  margin: var(--base-size-8) 0 var(--base-size-4);
+  font-size: var(--base-text-size-lg);
+  font-weight: var(--base-text-weight-semibold);
+  line-height: var(--base-text-lineHeight-tight);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.cal-state {
+  margin: 0 0 var(--base-size-12);
+  color: var(--fgColor-muted);
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.cal-state-word.cal-pending {
+  color: var(--fgColor-attention);
+}
+
+.cal-state-word.cal-adding {
+  color: var(--fgColor-attention);
+}
+
+.cal-state-word.cal-added {
+  color: var(--fgColor-success);
+}
+
+.cal-rows {
+  margin: 0;
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
+}
+
+.cal-row {
+  display: grid;
+  grid-template-columns: 6rem minmax(0, 1fr);
+  gap: var(--base-size-12);
+  align-items: baseline;
+  padding: var(--base-size-12) 0;
+  border-top: var(--borderWidth-thin) solid var(--borderColor-muted);
+}
+
+.cal-row dt {
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-sm);
+}
+
+.cal-row dd {
+  display: grid;
+  gap: var(--base-size-2);
+  margin: 0;
+  min-width: 0;
+}
+
+.cal-value {
+  font-weight: var(--base-text-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.cal-value.muted {
+  font-weight: var(--base-text-weight-normal);
+}
+
+.cal-guests {
+  display: grid;
+  gap: var(--base-size-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cal-sub {
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.cal-note {
+  margin: var(--base-size-12) 0 0;
+  max-width: 65ch;
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-sm);
+}
+
+.cal-blocked,
+.cal-unresolved {
+  color: var(--fgColor-attention);
+}
+
+.cal-ok {
+  color: var(--fgColor-success);
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.cal-event-id {
+  margin: var(--base-size-4) 0 0;
+  font-family: var(--fontStack-monospace);
+}
+
+.cal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--base-size-8);
+  margin-top: var(--base-size-16);
+}
+
+/* The edit form: each field labelled above its box. */
+.cal-edit {
+  display: grid;
+  gap: var(--base-size-12);
+  max-width: 36rem;
+}
+
+.cal-field {
+  display: grid;
+  gap: var(--base-size-4);
+  min-width: 0;
+}
+
+.cal-field input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--base-size-44);
+  padding: var(--base-size-8) var(--base-size-12);
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-medium);
+  background: var(--bgColor-default);
+  color: var(--fgColor-default);
+  font: inherit;
+}
+
+.cal-when {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--base-size-12);
+}
+
+/* The date on a line of its own, the start and end side by side under it. */
+.cal-when > :first-child {
+  grid-column: 1 / -1;
+}
+
+.cal-edit .cal-sub,
+.cal-edit .cal-actions {
+  margin: 0;
+}
+
+/* With a mouse a control is one height, as app.css's own are. */
+@media (min-width: 601px) and (pointer: fine) {
+  .cal-top a,
+  .cal-field input {
+    min-height: var(--control-small-size);
+  }
+
+  .cal-field input {
+    padding-block: 0;
+  }
+}

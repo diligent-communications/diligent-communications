@@ -8,6 +8,7 @@ import { FILE_BYTES, FILE_FRAME_TYPE, FRAME_PAGES, FRAME_SANDBOX, MAIL_FILE_LIMI
 import { mailWriter } from './mail-write.js';
 import { callDirection, callOriginal, makeCallsView } from './calls.js';
 import { parseProjectsRoute, projectPicker, projectsView } from './projects.js';
+import { calendarOnMatter, calendarOpened, waitingByMatter } from './calendar.js';
 import { CAPTURE_DOOR_WORDS, CAPTURE_KIND_WORDS, CAPTURE_STATE_LABELS, TEXT_GRID_COLUMNS, TEXT_RETENTION_NOTE, TEXT_SEARCH_NOTE, TEXT_VIEWS, captureCodeLifetimeMs, captureDeviceSummary, captureHealthSummary, captureLineInfo, captureStatusItems, conversationKey, parseTextsRoute, textBubbleGroups, textDefaultView, textGridValues, textOriginal, textRowWords, textsHref } from './texts.js';
 
 export { TEXT_RETENTION_NOTE, captureCodeLifetimeMs, captureHealthSummary, captureLineInfo, captureStatusItems, parseTextsRoute, textBubbleGroups, textOriginal, textRowWords, textsHref };
@@ -217,6 +218,8 @@ export function rowWords(matter, line = null, seen = {}) {
     lane,
     narrow: [wait, withWho, lane, fromWords(line?.from ?? null, seen.labels, lane)].filter((part) => part !== '').join(' · '),
     main: Object.hasOwn(MAIN_ACTION_NAMES, matter.main_action) ? matter.main_action : null,
+    // The event proposal waiting on this matter, when an agent made one.
+    ...(seen.calendar?.has(matter.id) ? { calendar: seen.calendar.get(matter.id) } : {}),
     // The matter's values in the person's fields, by column key: the words
     // shown, and what the column sorts and groups by.
     fields: Object.fromEntries((seen.fields ?? []).map((field) => [fieldKey(field), { words: fieldWords(field, own[field.id] ?? ''), value: fieldSortValue(field, own[field.id] ?? '') }])),
@@ -297,11 +300,15 @@ export const NO_CHOICE = 'No value';
 
 // The controls of one row, the same on every row: the main action when the
 // matter has one, then Done and Source. A narrow row shows only Done, at its
-// right end; the main action and Source are on the matter's page.
+// right end; the main action and Source are on the matter's page. A matter
+// with an event proposal waiting on it has Calendar as its main action, which
+// opens the proposal beside the matter.
 export function rowControls(words) {
   const page = `#/matter/${words.id}`;
   return {
-    main: words.main === null ? null : { text: MAIN_ACTION_NAMES[words.main], href: `${page}?from=${words.main}` },
+    main: words.calendar !== undefined
+      ? { text: 'Calendar', href: `${page}?calendar=${words.calendar}` }
+      : words.main === null ? null : { text: MAIN_ACTION_NAMES[words.main], href: `${page}?from=${words.main}` },
     done: { text: 'Done', label: `Done: ${words.title}` },
     source: { text: 'Source', label: `Source: ${words.title}`, href: `${page}?at=messages` },
   };
@@ -798,6 +805,7 @@ function forgetSession() {
   // the view showed.
   projects.forget();
   projectOnMatter.forget();
+  calendarOnMatterView.forget();
   document.querySelector('[data-view="projects"]').replaceChildren();
 }
 
@@ -2114,7 +2122,7 @@ function openFields() {
 async function renderBrief(token) {
   const state = document.querySelector('[data-brief-state]');
   const retry = document.querySelector('[data-retry]');
-  const [answer, listed, settings] = await Promise.all([call('brief_list', view.waiting ? { show: 'waiting' } : {}), call('view_list'), call('settings_get')]);
+  const [answer, listed, settings, events] = await Promise.all([call('brief_list', view.waiting ? { show: 'waiting' } : {}), call('view_list'), call('settings_get'), call('event_list')]);
   if (!latest(token)) {
     return;
   }
@@ -2141,7 +2149,7 @@ async function renderBrief(token) {
   if (!latest(token)) {
     return;
   }
-  view.brief = briefRows(answer, { now: new Date(), labels: view.labels, fields: view.fields, values: answer.values ?? {} });
+  view.brief = briefRows(answer, { now: new Date(), labels: view.labels, fields: view.fields, values: answer.values ?? {}, calendar: waitingByMatter(events) });
   view.matters = new Map(answer.groups.flatMap((group) => group.matters).map((matter) => [matter.id, matter]));
   await drawBrief();
 }
@@ -2535,6 +2543,16 @@ async function renderMatter(id, params, box, state, token) {
     return;
   }
   const { matter } = got;
+  // An event proposal opened on the matter takes the matter's place, with
+  // Back to matter above it.
+  const proposal = calendarOpened(params);
+  if (proposal !== null) {
+    closeMore();
+    state.hidden = true;
+    const back = `#/matter/${matter.id}${params.get('show') === 'waiting' ? '?show=waiting' : ''}`;
+    await calendarOnMatterView.page(box, { matter, proposal, back });
+    return;
+  }
   // A message no longer on the matter, or now gone, keeps nothing of a Source check.
   const checkable = new Set(got.messages.filter((message) => message.reachable !== 'gone').map((message) => message.link));
   for (const link of [...sources.states.keys()]) {
@@ -2692,6 +2710,7 @@ async function renderMatter(id, params, box, state, token) {
 
   // The project the matter is on, which projects.js draws once the page is up.
   const projectBox = el('div', { 'data-matter-project': true });
+  const calendarBox = el('section', { class: 'part cal-part', 'aria-labelledby': 'calendar-title', 'data-matter-calendar': true, hidden: true });
 
   // The person's own fields, one row each, edited in place like the others.
   const values = got.values !== null && typeof got.values === 'object' ? got.values : {};
@@ -2815,6 +2834,7 @@ async function renderMatter(id, params, box, state, token) {
     later === undefined ? null : el('p', { class: 'later muted', text: later }),
     stateRow,
     el('section', { class: 'part', 'aria-labelledby': 'summary' }, el('h2', { id: 'summary', text: 'Summary' }), el('p', { text: matter.summary || 'No summary yet.' }), matter.latest_update === '' ? null : el('p', { class: 'latest' }, el('span', { class: 'field-label', text: 'Latest ' }), el('span', { text: matter.latest_update }))),
+    calendarBox,
     el('section', { class: 'part fields', 'aria-label': 'Details' }, kind, lane, due, notes, projectBox, ...own),
     el('section', { class: 'part', 'aria-labelledby': 'with' }, el('h2', { id: 'with', text: 'With' }), people.length === 0 ? el('p', { class: 'muted', text: 'No one is on this matter yet.' }) : whoList),
     el('section', { class: 'part', id: 'messages', 'aria-labelledby': 'messages-title' }, el('h2', { id: 'messages-title', text: 'Messages' }), got.messages.length === 0 ? el('p', { class: 'muted', text: 'No messages are behind this matter now.' }) : messages),
@@ -2825,6 +2845,7 @@ async function renderMatter(id, params, box, state, token) {
   box.setAttribute('data-shows', matter.id);
   state.hidden = true;
   void projectOnMatter.draw(projectBox, matter.id);
+  void calendarOnMatterView.summary(calendarBox, matter.id);
   if (params.get('at') === 'messages') {
     document.getElementById('messages').scrollIntoView();
   }
@@ -4652,6 +4673,8 @@ const writer = mailWriter({ el, icon, call, notice: showNotice, scope: writeMail
 const projects = projectsView({ el, icon, call, change, notice: showNotice, advice: ADVICE, ended: endedAnswer,
   openMatter: (matter) => { location.hash = `#/matter/${encodeURIComponent(matter)}`; } });
 const projectOnMatter = projectPicker({ el, call, change, notice: showNotice, advice: ADVICE, ended: endedAnswer });
+const calendarOnMatterView = calendarOnMatter({ el, call, notice: showNotice, advice: ADVICE, ended: endedAnswer,
+  accountName: (account) => view.labels.get(account) ?? 'Your account' });
 
 function writeMailScope() {
   const box = mailboxShown();
