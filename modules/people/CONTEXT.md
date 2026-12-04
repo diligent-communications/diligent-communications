@@ -108,7 +108,7 @@ Operations, from the [operations table](../../map/target.md#operations):
 
 ## Piece three, slice S9: contact suggestions (draft)
 
-An agent or a capture device suggests a contact, and the owner accepts or dismisses it. Agents may suggest as well as the phone, by the owner's decision (Orca item 370, e13256: "Allow agent suggestions"). The core is the functions below; the operations open them through the door, and Settings > People is the review screen the owner approved (Orca item 481, e13923: "Build as shown"). The phone's import, undoing an accept and merging people are later pieces.
+An agent or a capture device suggests a contact, and the owner accepts or dismisses it. Agents may suggest as well as the phone, by the owner's decision (Orca item 370, e13256: "Allow agent suggestions"). The core is the functions below; the operations open them through the door, and Settings > People is the review screen the owner approved (Orca item 481, e13923: "Build as shown"). A paired phone suggests through its `contacts_in` door with `contact_suggest_in` (P6, its server side). Undoing an accept and merging people are later pieces.
 
 ### Inputs
 
@@ -132,13 +132,15 @@ Operations, from the [operations table](../../map/target.md#operations):
 | Operation | Input | Level | Named results |
 | --- | --- | --- | --- |
 | `contact_suggest` | `name`, `reach`: 1 to 20 numbers or addresses, one to a line | Prepare | `suggested` or `already_suggested`, with the suggestion's ID, maker, name and state |
+| `contact_suggest_in` | the same as `contact_suggest` | You, or a capture device through its `contacts_in` door | the same as `contact_suggest`; `door_off` while that device's contacts door is off |
 | `contact_suggestion_list` | none | You | `listed` with `suggestions`, oldest first: each one's ID, maker, name, when, and each value as suggested with the people who hold it |
 | `contact_suggestion_accept` | `suggestion`, `to`: `new_person` or `person`, and `person` with `person` | You | `accepted` with the `person` and the IDs `added`; `number_taken` with the `holders`; `already_decided`; `unknown_suggestion`; `unknown_person` |
 | `contact_suggestion_dismiss` | `suggestion` | You | `dismissed`; `already_decided`; `unknown_suggestion` |
 
 8. The work hands the door its writes, so a decision and its activity line land together, and a clash is run again by the door, as for `person_reach_add`. `contact_suggest` takes no request ID, so the values are in no kept answer; accept and dismiss take one, and `number_taken` keeps none, so the same request runs afresh once the number is freed. No answer of a change, no kept answer and no line holds a suggestion's values: an answer names the suggestion without them, and a line names `suggestion:<id>`. Only the owner's list shows them, while the suggestion waits.
-9. `to` is said, never guessed: `person` without a person, or a person with `new_person`, is `invalid_input`.
-10. Settings > People shows the waiting suggestions first: the source (the agent by its name), the proposed name and values, and where Accept goes. New person is chosen when no number in it is held. A number someone holds shows that holder as the current holder and chooses nothing, so Accept is off until the owner picks the holder. Accepting to the holder keeps their name and numbers and adds only what they lack. Dismiss changes nothing in People. The answer's result and words are shown, and the list is read again. On a phone, one suggestion is open at a time.
+9. `contact_suggest_in` is `contact_suggest` opened to a paired phone. The device mark is only ever on an operation at the owner's level, so that no agent reaches it, and `contact_suggest` stays at Prepare for agents: the phone's is an operation of its own, with the same input and the same work. The [door](../operations/CONTEXT.md) answers `door_off` for a device whose `contacts_in` door is off, and the work does not run. A suggestion is its caller's: `made_by` is `device:<id>` for the phone, and the same caller's same name and values while one waits answer `already_suggested` with that suggestion, while another caller's same suggestion is a suggestion of its own. A device reaches no other People operation: it cannot list suggestions, read people, accept or dismiss, on the operation address or the agent connection.
+10. `to` is said, never guessed: `person` without a person, or a person with `new_person`, is `invalid_input`.
+11. Settings > People shows the waiting suggestions first: the source (the agent by its name), the proposed name and values, and where Accept goes. New person is chosen when no number in it is held. A number someone holds shows that holder as the current holder and chooses nothing, so Accept is off until the owner picks the holder. Accepting to the holder keeps their name and numbers and adds only what they lack. Dismiss changes nothing in People. The answer's result and words are shown, and the list is read again. On a phone, one suggestion is open at a time.
 
 ### Check
 
@@ -159,4 +161,4 @@ Operations, from the [operations table](../../map/target.md#operations):
 
 ## Still to come (draft)
 
-Draft. The person's page, `person_list` and `person_edit` are later pieces. So are the rest of S9: the phone's contacts, undoing an accept and merging people. Names on the Texts and Calls rows are a later pull request. The [target map](../../map/target.md#the-parts) is the plan.
+Draft. The person's page, `person_list` and `person_edit` are later pieces. So are the rest of S9: undoing an accept and merging people. Reading the phone's own contacts is the phone app's (P6). Names on the Texts and Calls rows are a later pull request. The [target map](../../map/target.md#the-parts) is the plan.

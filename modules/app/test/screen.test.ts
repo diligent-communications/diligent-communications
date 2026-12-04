@@ -134,6 +134,7 @@ test('every operation for the screen has a caller, and each form takes inputs it
     'call_words_add',
     'capture_pair_finish',
     'capture_report',
+    'contact_suggest_in',
     'text_add',
   ]);
   for (const operation of operationList) {

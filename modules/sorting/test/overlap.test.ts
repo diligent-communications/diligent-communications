@@ -1717,6 +1717,8 @@ const PROBES: readonly Probe[] = [
   // Contact suggestions write people's own rows only: an agent suggests, and
   // the person accepts or dismisses.
   { operation: 'contact_suggest', caller: sorter, input: () => ({ name: 'Made-up Jordan Fixture', reach: '(360) 555-0161\njordan@example.com' }), result: 'suggested', changes: false },
+  // A paired phone's suggestion, here made by the person, who may call it too.
+  { operation: 'contact_suggest_in', input: () => ({ name: 'Made-up Avery Fixture', reach: '(360) 555-0164' }), result: 'suggested', changes: false },
   { operation: 'contact_suggestion_list', result: 'listed', changes: false },
   {
     operation: 'contact_suggestion_accept',

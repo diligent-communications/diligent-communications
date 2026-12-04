@@ -112,6 +112,7 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'links.link_remove_project',
     'links.link_set_project',
     'people.contact_suggest',
+    'people.contact_suggest_in',
     'people.contact_suggestion_accept',
     'people.contact_suggestion_dismiss',
     'people.contact_suggestion_list',
@@ -229,6 +230,9 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // and accepts or dismisses it. A held number keeps no answer: once the
     // number is freed, the same request runs afresh.
     contact_suggest: ['prepare', false, 'already_suggested suggested'],
+    // A paired phone suggests through its contacts door: the same suggestion,
+    // at the person's level so that no agent reaches it.
+    contact_suggest_in: ['you', false, 'already_suggested door_off suggested'],
     contact_suggestion_list: ['you', false, 'listed'],
     contact_suggestion_accept: ['you', true, 'accepted already_decided number_taken unknown_person unknown_suggestion'],
     contact_suggestion_dismiss: ['you', true, 'already_decided dismissed unknown_suggestion'],
@@ -466,7 +470,7 @@ function standingAs(again: Caller = device): Standing {
 
 test('a device may call only an operation that carries the device mark: unmarked operations refuse it, whatever their level, and nothing runs', async () => {
   assert.deepEqual(operationList.filter((operation) => operation.device === true).map((operation) => [operation.name, operation.door]),
-    [['call_add', 'calls'], ['call_words_add', 'calls'], ['capture_report', 'none'], ['text_add', 'texts']]);
+    [['contact_suggest_in', 'contacts_in'], ['call_add', 'calls'], ['call_words_add', 'calls'], ['capture_report', 'none'], ['text_add', 'texts']]);
   const closed = operationList.filter((operation) => !operation.device);
   // Every work fails the test if it runs.
   const never: Record<string, Work> = {};

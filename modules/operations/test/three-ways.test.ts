@@ -138,6 +138,7 @@ test('every operation is offered as a tool on the agent connection, in either fo
     'capture_set',
     'capture_status',
     'contact_suggest',
+    'contact_suggest_in',
     'contact_suggestion_accept',
     'contact_suggestion_dismiss',
     'contact_suggestion_list',

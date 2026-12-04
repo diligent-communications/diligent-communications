@@ -10,9 +10,12 @@
 // The operations below open them through the door: an agent at Prepare
 // suggests, and only the owner lists, accepts and dismisses, on the review
 // screen under Settings > People or by the same operations from the command
-// line or an agent connection at the owner's level. The phone's import (a
-// suggest marked for `contacts_in`), undoing an accept and merging people are
-// later pieces.
+// line or an agent connection at the owner's level. A paired phone suggests
+// through `contact_suggest_in`, the same suggestion opened to a capture device
+// through its `contacts_in` door (slice P6, its server side): the device mark
+// is only ever on an operation at the owner's level, so it is an operation of
+// its own beside the agents' one, and both make the same suggestion. Undoing
+// an accept and merging people are later pieces.
 import type { Person } from '../../../contracts/person.ts';
 import { REACH_SHOWN_LIMIT, reachKey, reachKindOf } from '../../../contracts/reach.ts';
 import type { Reach, ReachKind } from '../../../contracts/reach.ts';
@@ -258,6 +261,23 @@ export async function reachAddedBy(store: Store, id: string): Promise<Reach[]> {
 
 const SUGGESTION_INPUT = { kind: 'text', meaning: 'The ID of the suggestion, from contact_suggestion_list.', required: true, max: 64 } as const;
 
+// What a suggestion is made of, the same for an agent, the owner and a device.
+const SUGGEST_INPUT = {
+  name: { kind: 'text', meaning: "The person's name, as seen.", required: true, max: 100 },
+  reach: {
+    kind: 'text',
+    meaning: `1 to ${SUGGESTION_VALUE_LIMIT} phone numbers or mail addresses, one to a line.`,
+    required: true,
+    max: SUGGESTION_VALUE_LIMIT * (REACH_SHOWN_LIMIT + 1),
+    lines: 'many',
+  },
+} as const;
+
+const SUGGEST_RESULTS = {
+  suggested: 'The suggestion waits for the owner. No person or number changed.',
+  already_suggested: 'The same suggestion is already waiting for the owner. Nothing changed.',
+} as const;
+
 export const suggestionOperations: readonly Operation[] = [
   {
     name: 'contact_suggest',
@@ -267,19 +287,23 @@ export const suggestionOperations: readonly Operation[] = [
     level: 'prepare',
     changes: true,
     request_id: false,
-    input: {
-      name: { kind: 'text', meaning: "The person's name, as seen.", required: true, max: 100 },
-      reach: {
-        kind: 'text',
-        meaning: `1 to ${SUGGESTION_VALUE_LIMIT} phone numbers or mail addresses, one to a line.`,
-        required: true,
-        max: SUGGESTION_VALUE_LIMIT * (REACH_SHOWN_LIMIT + 1),
-        lines: 'many',
-      },
-    },
+    input: SUGGEST_INPUT,
+    results: SUGGEST_RESULTS,
+  },
+  {
+    name: 'contact_suggest_in',
+    part: 'people',
+    meaning:
+      "A paired phone suggests one of its contacts for the owner to review, through the device's contacts door: a name with its phone numbers and mail addresses, one to a line. It is contact_suggest opened to a capture device: nothing changes until the owner accepts it, it takes no request ID, so the values are in no kept answer, and the same suggestion while one waits answers already_suggested.",
+    level: 'you',
+    changes: true,
+    request_id: false,
+    device: true,
+    door: 'contacts_in',
+    input: SUGGEST_INPUT,
     results: {
-      suggested: 'The suggestion waits for the owner. No person or number changed.',
-      already_suggested: 'The same suggestion is already waiting for the owner. Nothing changed.',
+      ...SUGGEST_RESULTS,
+      door_off: "This device's contacts door is off, so nothing was suggested.",
     },
   },
   {
@@ -374,18 +398,23 @@ function invalid(about: string): Outcome {
 }
 
 export function suggestionWork(store: Store): Readonly<Record<string, Work>> {
+  // An agent's, the owner's and a device's suggestion are one work: the
+  // suggestion is recorded as its caller's, so the same caller's same
+  // suggestion while it waits is the waiting one.
+  const suggest: Work = async ({ caller, input, now }) => {
+    const by = whoOf(caller);
+    if (by === null) {
+      return invalid('A suggestion must say who made it.');
+    }
+    const plan = await planSuggest(store, { by, name: String(input.name), values: String(input.reach).split('\n') }, now);
+    if (plan.receipt.result === 'invalid_input') {
+      return invalid(plan.receipt.description);
+    }
+    return { ...onSuggestion(plan.receipt), answer: answerOf(plan.receipt), writes: plan.writes };
+  };
   return {
-    async contact_suggest({ caller, input, now }) {
-      const by = whoOf(caller);
-      if (by === null) {
-        return invalid('A suggestion must say who made it.');
-      }
-      const plan = await planSuggest(store, { by, name: String(input.name), values: String(input.reach).split('\n') }, now);
-      if (plan.receipt.result === 'invalid_input') {
-        return invalid(plan.receipt.description);
-      }
-      return { ...onSuggestion(plan.receipt), answer: answerOf(plan.receipt), writes: plan.writes };
-    },
+    contact_suggest: suggest,
+    contact_suggest_in: suggest,
 
     async contact_suggestion_list() {
       const suggestions = await listedSuggestions(store);
