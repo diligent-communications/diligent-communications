@@ -197,11 +197,21 @@ export const mailReadOperations: readonly Operation[] = [
 // gives it: no folder, no character a system refuses or reads as a command,
 // no dot or space at either end, no name Windows keeps for a device, and at
 // most 200 characters. A name with nothing left is `attachment`.
+//
+// First it drops every mark that is not shown but changes what is: the
+// direction overrides and isolates that can make `report\u202efdp.exe` read as
+// `reportexe.pdf`, the other invisible format marks, the C1 controls and the
+// line and paragraph separators. So the name a person sees ends in the
+// extension the file is really saved with. Joiners stay only between two
+// letters or two emoji, where a script or an emoji needs them.
+const HIDDEN_IN_NAME = /[\u0080-\u009f\u2028\u2029]|(?![\u200c\u200d])\p{Cf}/gu;
+const JOINER_OUT_OF_PLACE = /(?<![\p{L}\p{M}\p{Extended_Pictographic}])[\u200c\u200d]|[\u200c\u200d](?![\p{L}\p{M}\p{Extended_Pictographic}])/gu;
 const UNSAFE_IN_NAME = /[\u0000-\u001f\u007f<>:"/\\|?*]/g;
 const DEVICE_NAMES = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i;
 
 export function safeFileName(name: string): string {
-  let safe = name.normalize('NFC').replace(UNSAFE_IN_NAME, '_').replace(/^[\s.]+|[\s.]+$/g, '');
+  const shown = name.normalize('NFC').replace(HIDDEN_IN_NAME, '').replace(JOINER_OUT_OF_PLACE, '');
+  let safe = shown.replace(UNSAFE_IN_NAME, '_').replace(/^[\s.]+|[\s.]+$/g, '');
   if (DEVICE_NAMES.test(safe)) safe = `_${safe}`;
   safe = [...safe].slice(0, 200).join('').replace(/[\s.]+$/, '');
   return safe === '' ? 'attachment' : safe;

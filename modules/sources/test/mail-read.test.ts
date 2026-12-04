@@ -296,6 +296,32 @@ test('a name to save a file under keeps what it can of the name the message give
   assert.equal([...safeFileName('é'.repeat(300))].length, 200);
 });
 
+test('a name to save a file under drops every hidden mark, so the name a person sees ends in the extension it is saved with', () => {
+  // `invoice` + RIGHT-TO-LEFT OVERRIDE + `fdp.exe` shows as `invoiceexe.pdf`.
+  const spoof = 'invoice\u202efdp.exe';
+  const saved = safeFileName(spoof);
+  assert.equal(saved, 'invoicefdp.exe');
+  assert.ok(saved.endsWith('.exe'));
+  // Every direction mark, override and isolate, the other invisible format
+  // marks, the C1 controls and the line and paragraph separators.
+  const hidden = ['\u061c', '\u200b', '\u200e', '\u200f', '\u202a', '\u202b', '\u202c', '\u202d', '\u202e', '\u2066', '\u2067', '\u2068', '\u2069', '\u2060', '\u00ad', '\ufeff', '\u0080', '\u0085', '\u009f', '\u2028', '\u2029'];
+  for (const mark of hidden) {
+    const name = safeFileName(`photo${mark}gpj.${mark}scr${mark}`);
+    assert.equal(name, 'photogpj.scr', `U+${mark.codePointAt(0)!.toString(16)}`);
+    assert.doesNotMatch(name, /[\u0080-\u009f\u2028\u2029\p{Cf}]/u);
+  }
+  // A name of hidden marks only falls back, and one in front cannot hide a device name.
+  assert.equal(safeFileName('\u202e\u2066\u0085'), 'attachment');
+  assert.equal(safeFileName('\u200bcon.txt'), '_con.txt');
+  // International names stay as they are, joiners where a script or emoji needs them included.
+  assert.equal(safeFileName('Préstamo – 2026.pdf'), 'Préstamo – 2026.pdf');
+  assert.equal(safeFileName('تقرير السنة.pdf'), 'تقرير السنة.pdf');
+  assert.equal(safeFileName('می\u200cخواهم.docx'), 'می\u200cخواهم.docx');
+  assert.equal(safeFileName('\u{1f468}\u200d\u{1f469}.png'), '\u{1f468}\u200d\u{1f469}.png');
+  assert.equal(safeFileName('見積書.xlsx'), '見積書.xlsx');
+  assert.equal(safeFileName('a\u200d.exe'), 'a.exe');
+});
+
 test('the two reads that carry a mail\'s words are refused to an agent at Read; the counts and the changes are not', async () => {
   assert.equal((await read(reader, 'mail_list', { place: 'primary' })).result, 'not_allowed');
   assert.equal((await read(reader, 'thread_get', { thread: 'tPrimary' })).result, 'not_allowed');
