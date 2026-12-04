@@ -5,7 +5,7 @@ export const PERSON_NAME_LIMIT = 100;
 
 // A person, as much as a matter needs to show a name. `confirmed` is `yes`
 // once the record is known to be that person, and `no` until then. The
-// person's page and ways to reach them come in a later piece.
+// person's page is a later piece; ways to reach them are in reach.ts.
 export type Person = { id: string; name: string; confirmed: 'yes' | 'no' };
 
 export const PERSON_RECORD_FIELDS = ['id', 'name', 'confirmed'] as const;
