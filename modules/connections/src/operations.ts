@@ -11,7 +11,7 @@ export const connectionsOperations: readonly Operation[] = [
     name: 'account_connect_start',
     part: 'connections',
     meaning:
-      "Begin connecting a Gmail mailbox, or signing one in again. Returns Google's own permission page. It asks which account this is and its address, and to read, organise and draft mail. Only the owner's Discard can permanently delete an unsent draft.",
+      "Begin connecting a Gmail mailbox, or signing one in again, or, with grant calendar, granting a connected account's calendar on its own. Returns Google's own permission page. For a mailbox it asks which account this is and its address, and to read, organise and draft mail. Only the owner's Discard can permanently delete an unsent draft.",
     level: 'you',
     // It keeps a one-time value. It takes no request ID, because its answer
     // carries that value and its input a secret, and a kept answer would hold
@@ -28,6 +28,12 @@ export const connectionsOperations: readonly Operation[] = [
         max: 200,
       },
       client_secret: { kind: 'text', meaning: "The client secret of the person's own Google set-up.", required: false, max: 200, secret: true },
+      grant: {
+        kind: 'choice',
+        meaning: "calendar asks, for the connected account given as account, only for permission to add events to its own calendar, apart from its mail permission. Takes no label, client_id or client_secret.",
+        required: false,
+        choices: ['calendar'],
+      },
     },
     results: {
       open_this: "An address of Google's own permission page, to open in a browser. It works once, for a short time.",

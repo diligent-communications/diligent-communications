@@ -156,7 +156,7 @@ test('the adapter is the calendar side Effects takes, and a Gmail-only install h
   // even a request handed in directly sends nothing.
   const gmailOnly = googleCalendar(noCalendarGrant, googleCalendarClient(calendar.send));
   assert.deepEqual((await gmailOnly.accounts()).ids, []);
-  assert.deepEqual(await gmailOnly.provider.insert(target(), event(ID), { sendUpdates: 'none' }), { kind: 'refused', reason: 'forbidden' });
+  assert.deepEqual(await gmailOnly.provider.insert(target(), event(ID), { sendUpdates: 'none' }), { kind: 'refused', reason: 'forbidden', sent: false });
   assert.deepEqual(await googleCalendar(noCalendarGrant, googleCalendarClient(calendar.send)).provider.read(target()), { kind: 'unknown' });
   assert.equal(calendar.sent.length, 0);
 });
@@ -268,18 +268,18 @@ test("Google's answers come to the Effects answers, and anything unclear is unkn
 
 test('nothing is sent unless the selected account is still connected with its calendar grant, to its primary calendar, with no guests and no notifications', async () => {
   const cases: [string, (grants: SyntheticGrants) => void, Parameters<ReturnType<typeof googleCalendar>['provider']['insert']>, unknown][] = [
-    ['an account with no calendar grant', () => undefined, [target({ account: OTHER }), event(ID), { sendUpdates: 'none' }], { kind: 'refused', reason: 'forbidden' }],
-    ['a grant revoked in connections', (grants) => grants.granted.clear(), [target(), event(ID), { sendUpdates: 'none' }], { kind: 'refused', reason: 'forbidden' }],
-    ['a renewal that grants Gmail only', (grants) => (grants.scopes = ['openid', 'email', GMAIL_MODIFY]), [target(), event(ID), { sendUpdates: 'none' }], { kind: 'refused', reason: 'forbidden' }],
-    ['a renewal granting read-only events', (grants) => (grants.scopes = ['openid', 'email', `${CALENDAR_EVENTS_OWNED}.readonly`]), [target(), event(ID), { sendUpdates: 'none' }], { kind: 'refused', reason: 'forbidden' }],
-    ['a disconnect or sign-in again landing after the renewal', (grants) => (grants.still = false), [target(), event(ID), { sendUpdates: 'none' }], { kind: 'refused', reason: 'forbidden' }],
-    ['a check that cannot be made', (grants) => (grants.still = 'throws'), [target(), event(ID), { sendUpdates: 'none' }], { kind: 'refused', reason: 'refused' }],
-    ['a sign-in that cannot be renewed now', (grants) => (grants.renewal = 'not_reachable'), [target(), event(ID), { sendUpdates: 'none' }], { kind: 'refused', reason: 'refused' }],
-    ['another calendar', () => undefined, [target({ calendar: 'team@group.calendar.google.com' }), event(ID), { sendUpdates: 'none' }], { kind: 'refused', reason: 'refused' }],
-    ['an event ID that is not the target', () => undefined, [target({ event: `dc${'3'.repeat(40)}` }), event(ID), { sendUpdates: 'none' }], { kind: 'refused', reason: 'refused' }],
-    ['an event ID not of Google\'s form', () => undefined, [target({ event: 'DC/../x' }), event('DC/../x'), { sendUpdates: 'none' }], { kind: 'refused', reason: 'refused' }],
-    ['a guest', () => undefined, [target(), { ...event(ID), attendees: [{ email: 'guest@example.test' }] as unknown as [] }, { sendUpdates: 'none' }], { kind: 'refused', reason: 'refused' }],
-    ['notifications', () => undefined, [target(), event(ID), { sendUpdates: 'all' as 'none' }], { kind: 'refused', reason: 'refused' }],
+    ['an account with no calendar grant', () => undefined, [target({ account: OTHER }), event(ID), { sendUpdates: 'none' }], { kind: 'refused', reason: 'forbidden', sent: false }],
+    ['a grant revoked in connections', (grants) => grants.granted.clear(), [target(), event(ID), { sendUpdates: 'none' }], { kind: 'refused', reason: 'forbidden', sent: false }],
+    ['a renewal that grants Gmail only', (grants) => (grants.scopes = ['openid', 'email', GMAIL_MODIFY]), [target(), event(ID), { sendUpdates: 'none' }], { kind: 'refused', reason: 'forbidden', sent: false }],
+    ['a renewal granting read-only events', (grants) => (grants.scopes = ['openid', 'email', `${CALENDAR_EVENTS_OWNED}.readonly`]), [target(), event(ID), { sendUpdates: 'none' }], { kind: 'refused', reason: 'forbidden', sent: false }],
+    ['a disconnect or sign-in again landing after the renewal', (grants) => (grants.still = false), [target(), event(ID), { sendUpdates: 'none' }], { kind: 'refused', reason: 'forbidden', sent: false }],
+    ['a check that cannot be made', (grants) => (grants.still = 'throws'), [target(), event(ID), { sendUpdates: 'none' }], { kind: 'refused', reason: 'refused', sent: false }],
+    ['a sign-in that cannot be renewed now', (grants) => (grants.renewal = 'not_reachable'), [target(), event(ID), { sendUpdates: 'none' }], { kind: 'refused', reason: 'refused', sent: false }],
+    ['another calendar', () => undefined, [target({ calendar: 'team@group.calendar.google.com' }), event(ID), { sendUpdates: 'none' }], { kind: 'refused', reason: 'refused', sent: false }],
+    ['an event ID that is not the target', () => undefined, [target({ event: `dc${'3'.repeat(40)}` }), event(ID), { sendUpdates: 'none' }], { kind: 'refused', reason: 'refused', sent: false }],
+    ['an event ID not of Google\'s form', () => undefined, [target({ event: 'DC/../x' }), event('DC/../x'), { sendUpdates: 'none' }], { kind: 'refused', reason: 'refused', sent: false }],
+    ['a guest', () => undefined, [target(), { ...event(ID), attendees: [{ email: 'guest@example.test' }] as unknown as [] }, { sendUpdates: 'none' }], { kind: 'refused', reason: 'refused', sent: false }],
+    ['notifications', () => undefined, [target(), event(ID), { sendUpdates: 'all' as 'none' }], { kind: 'refused', reason: 'refused', sent: false }],
   ];
   for (const [what, set, args, wanted] of cases) {
     const calendar = new SyntheticCalendar();
@@ -287,9 +287,9 @@ test('nothing is sent unless the selected account is still connected with its ca
     set(grants);
     const side = googleCalendar(grants, googleCalendarClient(calendar.send));
     assert.deepEqual(await side.provider.insert(...args), wanted, what);
-    // The read Effects makes right after answers that nothing of it can be
-    // there, since nothing was sent, and asks Google nothing.
-    assert.deepEqual(await side.provider.read(args[0]), { kind: 'missing' }, what);
+    // The read Effects makes right after says nothing was sent, and asks
+    // Google nothing: it is not Google's word that the event is not there.
+    assert.deepEqual(await side.provider.read(args[0]), { kind: 'missing', sent: false }, what);
     assert.equal(calendar.sent.length, 0, what);
     // A read on its own, with no grant, asks nothing and is never missing.
     if (!['another calendar', 'an event ID that is not the target', 'an event ID not of Google\'s form', 'a guest', 'notifications'].includes(what)) {

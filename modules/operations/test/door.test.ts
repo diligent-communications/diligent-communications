@@ -1222,7 +1222,8 @@ test('outside the door, a landing is made only at the points listed in the contr
   }
   assert.ok(files > 20);
   // In connections, the mark of a rejected sign-in, then a store that counts
-  // its queries and hands each landing on, unchanged. In the mail check, the
+  // its queries and hands each landing on, unchanged, and erasing a revoked or
+  // narrowed calendar grant. In the mail check, the
   // same counting store first, then its own: the claim, letting a claim go
   // (twice), and the landing of one account's check. In effects, the fence:
   // taking a hold, saying it is still one's own, and letting it go. For
@@ -1235,6 +1236,7 @@ test('outside the door, a landing is made only at the points listed in the contr
     'access/src/access.ts: landOne',
     'connections/src/connections.ts: landOne',
     'connections/src/connections.ts: land',
+    'connections/src/connections.ts: landOne',
     'connections/src/connections.ts: landOne',
     'effects/src/calendar.ts: land',
     'effects/src/calendar.ts: land',

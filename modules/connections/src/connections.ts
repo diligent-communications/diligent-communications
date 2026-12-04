@@ -6,6 +6,8 @@ import type { Caller } from '../../../contracts/who.ts';
 import { settingsOf } from '../../store/src/settings.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
+import { CALENDAR_EVENTS_OWNED } from './calendar.ts';
+import type { CalendarGrants, CalendarSignIn } from './calendar.ts';
 import { originalAddress } from './google.ts';
 import type { AttachmentCall, DraftCall, Google, MailAnswer, MailCall } from './google.ts';
 import { randomValue, seal, sha256, unseal } from './seal.ts';
@@ -31,6 +33,10 @@ export async function referenceRefusal(store: Store, caller: Caller, account: st
 export const GMAIL_READ = 'https://www.googleapis.com/auth/gmail.readonly';
 export const GMAIL_MODIFY = 'https://www.googleapis.com/auth/gmail.modify';
 export const SCOPES = ['openid', 'email', GMAIL_MODIFY] as const;
+// What the owner's separate calendar grant asks Google for: which account this
+// is, to check it is the account already connected, and the one calendar
+// permission. It never asks for Gmail, and a Gmail sign-in never asks for it.
+export const CALENDAR_SCOPES = ['openid', 'email', CALENDAR_EVENTS_OWNED] as const;
 
 // How long a one-time value works, in minutes (a proposal).
 export const ONE_TIME_MINUTES = 10;
@@ -80,6 +86,18 @@ export const connectionsTables: Tables = {
     // `gmail.modify`. A mailbox connected before this step reads only, until
     // it is signed in again.
     "ALTER TABLE connections_accounts ADD COLUMN can_change INTEGER NOT NULL DEFAULT 0 CHECK (can_change IN (0, 1))",
+    // The owner's calendar grant, one row per account at most, apart from the
+    // mailbox's own sign-in: its own lasting sign-in and the Google set-up it
+    // was given to, sealed together, the permissions Google's answer said it
+    // granted, and its own version. A row is there exactly while a verified
+    // calendar grant is, so an account connected before this step has none.
+    `CREATE TABLE connections_calendar (
+      account TEXT PRIMARY KEY,
+      sign_in TEXT NOT NULL CHECK (sign_in GLOB 'v1.*.*'),
+      scope TEXT NOT NULL CHECK (length(scope) BETWEEN 1 AND 4096),
+      version INTEGER NOT NULL CHECK (version >= 1),
+      granted_at TEXT NOT NULL
+    ) STRICT`,
   ],
 };
 
@@ -99,6 +117,19 @@ type AccountRow = {
 type PendingRow = { fingerprint: string; account: string | null; label: string | null; return_to: string; nonce: string; sealed: string };
 
 type Setup = { client_id: string; client_secret: string };
+
+type CalendarRow = { account: string; sign_in: string; scope: string; version: number };
+
+// What a one-time value was made for: a mailbox's sign-in, or the owner's
+// calendar grant for an account already connected. A value made before the
+// calendar grant existed carries no purpose, and is a mailbox's.
+type Purpose = 'mail' | 'calendar';
+
+// An account whose calendar the owner granted: the grant is there and the
+// account is not disconnected. The mailbox's own sign-in and state are not
+// read, so a mailbox that needs signing in again keeps its calendar.
+const CALENDAR_GRANTED =
+  "FROM connections_calendar JOIN connections_accounts ON connections_accounts.id = connections_calendar.account WHERE connections_accounts.state != 'disconnected'";
 
 // What asking for an account's sign-in came to. Only connections' own code
 // ever reads `bearer`, to make a request to Google for another part.
@@ -143,6 +174,10 @@ type MailboxForChange = MailboxOpened | { kind: 'needs_wider_permission'; querie
 
 export type Connections = {
   work: Readonly<Record<string, Work>>;
+  // The owner's calendar grants, for the calendar adapter in calendar.ts
+  // alone: an account with none, a Gmail-only one included, is not listed and
+  // has no sign-in. See the contract, step 7.
+  calendarGrants(): CalendarGrants;
   // A usable short-lived sign-in for one account, renewed from the lasting one
   // each time it is asked for, and kept by nobody. See the contract, step 7.
   signIn(account: string, now?: Date): Promise<SignIn>;
@@ -236,6 +271,16 @@ function answer(result: string, description: string, fields: Record<string, unkn
   return { answer: { result, description, ...fields } };
 }
 
+// The permissions an answer from Google's token address names, null when it
+// names none, or unreadable. Google's page on refreshing says the answer's
+// `scope` lists the permissions the token grants; an answer without it is
+// read as leaving them unchanged, never as granting or taking any away.
+function grantedIn(scope: unknown): string[] | null | 'unreadable' {
+  if (scope === undefined) return null;
+  if (typeof scope !== 'string' || scope.length > 4096) return 'unreadable';
+  return scope.split(' ').filter((one) => one !== '');
+}
+
 function invalid(about: string): Outcome {
   return answer('invalid_input', `The input is not what this operation takes. For \`account_connect_start\`, ${about}.`);
 }
@@ -259,12 +304,93 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
     return answer('refused', `The return was refused, and nothing was kept from it: ${why}.`);
   }
 
+  // The return of the owner's calendar grant. It keeps only the calendar's own
+  // sign-in, for the account the grant was started for, and changes nothing of
+  // the mailbox: its sign-in, state, address, label and permission stay.
+  async function calendarFinish(got: {
+    pending: PendingRow;
+    fingerprint: string;
+    setup: Setup;
+    lasting: unknown;
+    idToken: unknown;
+    scope: unknown;
+    now: Date;
+  }): Promise<Outcome> {
+    const { pending, fingerprint, setup, lasting, idToken, scope, now } = got;
+    // Only a grant Google's answer names is kept: an answer that does not say
+    // what it granted, or does not grant the calendar, keeps nothing.
+    const granted = grantedIn(scope);
+    if (granted === null || granted === 'unreadable') {
+      return refused("Google's answer did not say which permissions were given");
+    }
+    if (!granted.includes(CALENDAR_EVENTS_OWNED)) {
+      return refused('the permission to add to the calendar was not given');
+    }
+    if (typeof lasting !== 'string' || !GOOGLE_VALUE.test(lasting)) {
+      return refused('Google gave no lasting sign-in');
+    }
+    const named = accountInToken(idToken, setup.client_id, new Date());
+    if (named === null) {
+      return refused("Google's answer did not say which account this is");
+    }
+    if (typeof named.nonce !== 'string' || (await sha256(named.nonce)).toString('hex') !== pending.nonce) {
+      return refused("Google's answer was not for this sign-in");
+    }
+    // The account is the one the grant was started for, by Google's lasting
+    // ID alone: never its label or address, and never another account.
+    const row = pending.account === null ? undefined : await accountRow(pending.account);
+    if (row === undefined || row.provider_id !== named.sub) {
+      return refused('the Google account that signed in is not the one this sign-in was started for');
+    }
+    if (row.state === 'disconnected') {
+      return refused(`the mailbox "${row.label}" was disconnected meanwhile`);
+    }
+    const held = (await store.rows<{ version: number }>('SELECT version FROM connections_calendar WHERE account = ?', row.id))[0];
+    const at = now.toISOString();
+    const sealed = await sealedJson({ lasting, ...setup }, where('connections_calendar', row.id, 'sign_in'));
+    const writes: Write[] = [
+      stillTrue('SELECT 1 FROM connections_pending WHERE fingerprint = ?', [fingerprint]),
+      { sql: 'DELETE FROM connections_pending WHERE fingerprint = ?', values: [fingerprint] },
+      // Still this Google account, and not disconnected. The mailbox's own
+      // version is not read: its signing in again meanwhile changes nothing here.
+      stillTrue("SELECT 1 FROM connections_accounts WHERE id = ? AND provider_id = ? AND state != 'disconnected'", [row.id, row.provider_id]),
+    ];
+    if (held === undefined) {
+      writes.push(
+        stillTrue('SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM connections_calendar WHERE account = ?)', [row.id]),
+        { sql: 'INSERT INTO connections_calendar (account, sign_in, scope, version, granted_at) VALUES (?, ?, ?, 1, ?)', values: [row.id, sealed, granted.join(' '), at] },
+      );
+    } else {
+      writes.push(
+        stillTrue('SELECT 1 FROM connections_calendar WHERE account = ? AND version = ?', [row.id, held.version]),
+        { sql: 'UPDATE connections_calendar SET sign_in = ?, scope = ?, granted_at = ?, version = version + 1 WHERE account = ?', values: [sealed, granted.join(' '), at, row.id] },
+      );
+    }
+    return {
+      answer: {
+        result: 'connected',
+        description: `The calendar of "${row.label}" is granted: the owner may add events to its primary calendar. The mailbox is as it was.`,
+        account: accountOf(row),
+      },
+      as: 'you',
+      on: `account:${row.id}`,
+      writes,
+    };
+  }
+
   const work: Record<string, Work> = {
     async account_connect_start({ input, now }) {
       const label = input.label as string | undefined;
       const accountId = input.account as string | undefined;
       const clientId = input.client_id as string | undefined;
       const clientSecret = input.client_secret as string | undefined;
+      const purpose: Purpose = input.grant === 'calendar' ? 'calendar' : 'mail';
+      if (purpose === 'calendar' && accountId === undefined) {
+        return invalid('`grant` calendar needs `account`, the connected account whose calendar it is');
+      }
+      if (purpose === 'calendar' && (label !== undefined || clientId !== undefined || clientSecret !== undefined)) {
+        return invalid('`grant` calendar takes only `account`: it uses the Google set-up that account keeps');
+      }
       if ((clientId === undefined) !== (clientSecret === undefined)) {
         return invalid('give both `client_id` and `client_secret`, or neither');
       }
@@ -286,6 +412,9 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       const row = accountId === undefined ? undefined : await accountRow(accountId);
       if (accountId !== undefined && row === undefined) {
         return answer('no_google_setup', 'No account has that ID, so no Google set-up is kept for it.');
+      }
+      if (purpose === 'calendar' && row?.state === 'disconnected') {
+        return answer('no_google_setup', `The mailbox "${row.label}" is disconnected: sign it in again before granting its calendar.`);
       }
       let setup: Setup;
       if (clientId !== undefined && clientSecret !== undefined) {
@@ -310,7 +439,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         client_id: setup.client_id,
         redirect_uri: returnTo,
         response_type: 'code',
-        scope: SCOPES.join(' '),
+        scope: (purpose === 'calendar' ? CALENDAR_SCOPES : SCOPES).join(' '),
         access_type: 'offline',
         prompt: 'consent',
         state,
@@ -322,7 +451,25 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       if (address === null) {
         return answer('no_google_setup', 'This program has no way to reach Google.');
       }
-      const sealed = await sealedJson({ verifier, ...setup }, where('connections_pending', fingerprint, 'sealed'));
+      // The purpose is sealed with the verifier, so a return cannot change it.
+      const sealed = await sealedJson({ verifier, ...setup, ...(purpose === 'calendar' ? { grant: 'calendar' } : {}) }, where('connections_pending', fingerprint, 'sealed'));
+      if (purpose === 'calendar') {
+        return {
+          answer: {
+            result: 'open_this',
+            description: `Open this address in a browser. It is Google's own permission page. It asks which Google account this is, to check it is the one "${row!.label}" is connected with, and to see, create, change and delete events on the calendars it owns. Diligent adds an event to its primary calendar only when the owner adds it, with no guests and no notifications, and changes nothing else. The mailbox's own permission is not changed. It works once, for ${ONE_TIME_MINUTES} minutes.`,
+            address,
+          },
+          on: `account:${row!.id}`,
+          writes: [
+            { sql: 'DELETE FROM connections_pending WHERE made_at <= ?', values: [new Date(now.getTime() - ONE_TIME_MINUTES * 60_000).toISOString()] },
+            {
+              sql: 'INSERT INTO connections_pending (fingerprint, made_at, account, label, return_to, nonce, sealed) VALUES (?, ?, ?, ?, ?, ?, ?)',
+              values: [fingerprint, now.toISOString(), row!.id, null, returnTo, (await sha256(nonce)).toString('hex'), sealed],
+            },
+          ],
+        };
+      }
       return {
         answer: {
           result: 'open_this',
@@ -360,6 +507,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         return refused("what this sign-in was started with does not open with this install's key");
       }
       const setup: Setup = { client_id: kept.client_id, client_secret: kept.client_secret };
+      const purpose: Purpose = (kept as { grant?: unknown }).grant === 'calendar' ? 'calendar' : 'mail';
       if (typeof input.code !== 'string') {
         return refused('Google returned no code, so the permission was not given');
       }
@@ -381,6 +529,9 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         return refused("Google's answer asked to be sent somewhere else");
       }
       const { refresh_token: lasting, id_token: idToken, scope } = reply.fields;
+      if (purpose === 'calendar') {
+        return calendarFinish({ pending, fingerprint, setup, lasting, idToken, scope, now });
+      }
       // Google's page says people "may not grant your app access to all" the
       // permissions asked for, and that the answer's `scope` names those
       // granted. Reading needs either Gmail permission; changing needs
@@ -494,31 +645,43 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       }
       const kept =
         'Its Google set-up stays locked away with it, so signing it in again needs no re-typing. Google keeps its own record of the permission until it is removed in the Google account.';
+      // A disconnect stops the whole account: its calendar grant, if it had
+      // one, is erased with the mailbox's sign-in, and signing the mailbox in
+      // again does not bring it back. The calendar is granted again on its own.
+      const grant = (await store.rows<{ version: number }>('SELECT version FROM connections_calendar WHERE account = ?', row.id))[0];
+      const calendarAsRead =
+        grant === undefined
+          ? stillTrue('SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM connections_calendar WHERE account = ?)', [row.id])
+          : stillTrue('SELECT 1 FROM connections_calendar WHERE account = ? AND version = ?', [row.id, grant.version]);
+      const eraseCalendar: Write = { sql: 'DELETE FROM connections_calendar WHERE account = ?', values: [row.id] };
+      const calendarWords = grant === undefined ? '' : ' Its calendar permission was erased too.';
       // Every landing here rests on the row at the version read. If it changed
       // first, the landing clashes and the door makes the call again, so the
       // answer is always about the row it changed.
       const asRead = stillTrue('SELECT 1 FROM connections_accounts WHERE id = ? AND version = ?', [row.id, row.version]);
       if (row.state === 'disconnected') {
         return {
-          answer: { result: 'disconnected', description: `The mailbox "${row.label}" was already disconnected. ${kept}`, account: accountOf(row) },
+          answer: { result: 'disconnected', description: `The mailbox "${row.label}" was already disconnected.${calendarWords} ${kept}`, account: accountOf(row) },
           on: `account:${row.id}`,
-          writes: [asRead],
+          writes: [asRead, calendarAsRead, eraseCalendar],
         };
       }
       const at = now.toISOString();
       return {
         answer: {
           result: 'disconnected',
-          description: `The sign-in of the mailbox "${row.label}" was erased. The account stays, disconnected. ${kept}`,
+          description: `The sign-in of the mailbox "${row.label}" was erased.${calendarWords} The account stays, disconnected. ${kept}`,
           account: { ...accountOf(row), state: 'disconnected', state_at: later(at, row.state_at) },
         },
         on: `account:${row.id}`,
         writes: [
           asRead,
+          calendarAsRead,
           {
             sql: "UPDATE connections_accounts SET state = 'disconnected', state_at = MAX(state_at, ?), sign_in = NULL, version = version + 1 WHERE id = ?",
             values: [at, row.id],
           },
+          eraseCalendar,
         ],
       };
     },
@@ -654,5 +817,80 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
     return { ids: rows.map(({ id }) => id), check: (id: string) => stillTrue(`SELECT 1 ${eligible} AND id = ?`, [id]) };
   }
 
-  return { work, signIn, openMailbox, accountStates, readOnly, draftAccounts };
+  // One renewal of an account's calendar grant, for the calendar adapter alone.
+  // Google's refusal of the grant's sign-in, or an answer that names the
+  // permissions it grants without the calendar's, erases the grant, at the
+  // version read, and nothing is sent. An answer that names no permissions
+  // keeps the verified grant as it is. The mailbox's sign-in is never used.
+  async function calendarSignIn(id: string): Promise<CalendarSignIn> {
+    const notGranted: CalendarSignIn = { kind: 'unavailable', why: 'not_granted' };
+    const notReachable: CalendarSignIn = { kind: 'unavailable', why: 'not_reachable' };
+    const row = (
+      await store.rows<CalendarRow>(
+        `SELECT connections_calendar.account, connections_calendar.sign_in, connections_calendar.scope, connections_calendar.version ${CALENDAR_GRANTED} AND connections_calendar.account = ?`,
+        id,
+      )
+    )[0];
+    if (row === undefined) {
+      return notGranted;
+    }
+    const held = await openedJson(row.sign_in, where('connections_calendar', row.account, 'sign_in'));
+    const lasting = (held as { lasting?: unknown } | null)?.lasting;
+    if (!isSetup(held) || typeof lasting !== 'string') {
+      return notReachable;
+    }
+    const reply = await google.token({ grant_type: 'refresh_token', refresh_token: lasting, client_id: held.client_id, client_secret: held.client_secret });
+    const erase = async (): Promise<CalendarSignIn> => {
+      await store.landOne({ sql: 'DELETE FROM connections_calendar WHERE account = ? AND version = ? RETURNING account', values: [row.account, row.version] });
+      return notGranted;
+    };
+    if (reply.kind === 'rejected') {
+      return erase();
+    }
+    if (reply.kind !== 'answered') {
+      // Not reachable, the set-up refused, or an answer that asked to be sent
+      // elsewhere: nothing is sent and nothing changes.
+      return notReachable;
+    }
+    const { access_token: bearer, token_type: kind, expires_in: lifetime } = reply.fields;
+    if (typeof bearer !== 'string' || !GOOGLE_VALUE.test(bearer) || typeof kind !== 'string' || kind.toLowerCase() !== 'bearer') {
+      return notReachable;
+    }
+    if (typeof lifetime !== 'number' || !Number.isFinite(lifetime) || lifetime <= 0) {
+      return notReachable;
+    }
+    const said = grantedIn(reply.fields.scope);
+    if (said === 'unreadable') {
+      return notReachable;
+    }
+    if (said !== null && !said.includes(CALENDAR_EVENTS_OWNED)) {
+      return erase();
+    }
+    const granted = said ?? row.scope.split(' ');
+    // True only while this grant is still the one renewed, at its version,
+    // and its account is not disconnected.
+    const stillGranted = async () =>
+      (await store.rows(`SELECT 1 ${CALENDAR_GRANTED} AND connections_calendar.account = ? AND connections_calendar.version = ?`, row.account, row.version)).length === 1;
+    if (!(await stillGranted())) {
+      return notReachable;
+    }
+    return { kind: 'ready', bearer, granted, stillGranted };
+  }
+
+  function calendarGrants(): CalendarGrants {
+    return {
+      async accounts() {
+        const rows = await store.rows<{ account: string }>(
+          `SELECT connections_calendar.account ${CALENDAR_GRANTED} ORDER BY connections_accounts.made_at, connections_accounts.id`,
+        );
+        return {
+          ids: rows.map(({ account }) => account),
+          check: (account: string) => stillTrue(`SELECT 1 ${CALENDAR_GRANTED} AND connections_calendar.account = ?`, [account]),
+        };
+      },
+      signIn: calendarSignIn,
+    };
+  }
+
+  return { work, signIn, openMailbox, accountStates, readOnly, draftAccounts, calendarGrants };
 }

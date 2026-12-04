@@ -8,11 +8,13 @@
 // and an agent hand in an account ID and an event and get back what the
 // calendar said, never a sign-in and never a way to name another account.
 //
-// Before each request the account is checked again: still connected at the
-// sign-in it was renewed from, its owner's calendar grant still recorded, and
-// Google's renewal still granting the calendar permission. A revocation, a
-// disconnect or a sign-in again that lands first stops the request before
-// anything is sent.
+// Before each request the account is checked again: its owner's calendar
+// grant still recorded at the version it was renewed from, its account not
+// disconnected, and Google's renewal still granting the calendar permission.
+// A revocation, a narrowed grant, a disconnect or a calendar grant made again
+// that lands first stops the request before anything is sent. The calendar
+// grant is the owner's own, kept apart from the mailbox's sign-in: a Gmail
+// sign-in never carries it, and signing the mailbox in again leaves it be.
 //
 // What Google's answers mean, from its pages:
 // - https://developers.google.com/workspace/calendar/api/v3/reference/events/insert
@@ -49,12 +51,17 @@ const EVENT_ID = /^[a-v0-9]{5,1024}$/;
 export type CalendarTime = { dateTime: string; timeZone: string };
 export type CalendarEvent = { id: string; summary: string; location?: string; start: CalendarTime; end: CalendarTime; attendees: [] };
 export type CalendarTarget = { account: string; calendar: string; event: string };
+// `sent: false` marks an answer this adapter gave without asking Google:
+// a refusal made before anything was sent, and the read of that same event
+// right after it. It says nothing was sent, not that Google said the event is
+// not there. Effects does not read it yet, so the read keeps answering missing
+// as before, which lets the claim go as a plain refusal.
 export type CalendarInsertAnswer =
   | { kind: 'created'; event: unknown }
-  | { kind: 'refused'; reason: 'refused' | 'forbidden' | 'rate_limited' }
+  | { kind: 'refused'; reason: 'refused' | 'forbidden' | 'rate_limited'; sent?: false }
   | { kind: 'exists' }
   | { kind: 'unknown' };
-export type CalendarReadAnswer = { kind: 'found'; calendar: string; event: unknown } | { kind: 'missing' } | { kind: 'unknown' };
+export type CalendarReadAnswer = { kind: 'found'; calendar: string; event: unknown } | { kind: 'missing'; sent?: false } | { kind: 'unknown' };
 export type CalendarSide = {
   provider: {
     insert(target: CalendarTarget, event: CalendarEvent, options: { sendUpdates: 'none' }): Promise<CalendarInsertAnswer>;
@@ -280,12 +287,14 @@ export function readAnswerOf(asked: CalendarAsked, id: string): CalendarReadAnsw
 // the provider that writes to their primary calendar only.
 //
 // An insert this adapter refused before sending anything (no grant, no
-// usable sign-in, or a target or event not of its form) is remembered for
-// the life of this adapter, which is one request's. The read Effects makes
-// right after it answers missing without asking Google: nothing was sent for
-// that event, so nothing of it can be there, and Effects lets the claim go as
-// a plain refusal instead of leaving it unresolved. Any later send for that
-// event forgets it.
+// usable sign-in, or a target or event not of its form) answers with
+// `sent: false`, and is remembered for the life of this adapter, which is one
+// request's. The read Effects makes right after it answers missing with
+// `sent: false` too, without asking Google: nothing was sent for that event by
+// this attempt, and Effects lets the claim go as a plain refusal instead of
+// leaving it unresolved. It is never Google's word on what the calendar holds.
+// Any later send for that event forgets it. When Effects releases a refusal
+// marked `sent: false` without a read, this remembered read can go.
 export function googleCalendar(grants: CalendarGrants, client: CalendarClient): CalendarSide {
   const unsent = new Set<string>();
   const keyOf = (target: CalendarTarget) => `${target.account}/${target.calendar}/${target.event}`;
@@ -316,18 +325,18 @@ export function googleCalendar(grants: CalendarGrants, client: CalendarClient): 
         const key = keyOf(target);
         if (target.calendar !== PRIMARY || target.event !== event.id || options?.sendUpdates !== 'none' || insertBody(event) === null) {
           unsent.add(key);
-          return { kind: 'refused', reason: 'refused' };
+          return { kind: 'refused', reason: 'refused', sent: false };
         }
         const ready = await signedIn(target.account);
         if (!('bearer' in ready)) {
           unsent.add(key);
-          return { kind: 'refused', reason: ready.why };
+          return { kind: 'refused', reason: ready.why, sent: false };
         }
         unsent.delete(key);
         return insertAnswerOf(await client.insert(ready.bearer, event), event.id);
       },
       async read(target) {
-        if (unsent.has(keyOf(target))) return { kind: 'missing' };
+        if (unsent.has(keyOf(target))) return { kind: 'missing', sent: false };
         if (target.calendar !== PRIMARY || !EVENT_ID.test(target.event)) return { kind: 'unknown' };
         const ready = await signedIn(target.account);
         if (!('bearer' in ready)) return { kind: 'unknown' };

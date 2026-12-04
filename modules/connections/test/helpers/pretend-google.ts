@@ -130,6 +130,11 @@ function shortFor(sub: string): string {
   return `pretend-short.${sub}.${MARKS.short}.${randomPart()}`;
 }
 
+// What each lasting sign-in the pretend Google gave was granted, shared by
+// every pretend Google as Google is one, so its renewals answer that, as
+// Google's do. A lasting sign-in none gave renews as Gmail reading only.
+const lastingScopes = new Map<string, string>();
+
 // The pretend Google. Its sign-in page is the pretend page on the install the
 // return address names. `behave` decides each answer of its token address: by
 // default every request is answered. Mail requests go to `gmail`, a pretend
@@ -174,10 +179,12 @@ export function pretendGoogle(
       if (granted.client_id !== form.client_id || granted.redirect_uri !== form.redirect_uri || granted.challenge !== (await challengeOf(form.code_verifier ?? ''))) {
         return { kind: 'rejected' };
       }
+      const lasting = `pretend-lasting.${granted.sub}.${MARKS.lasting}.${randomPart()}`;
+      lastingScopes.set(lasting, granted.scope);
       const fields: Record<string, unknown> = {
         access_token: shortFor(granted.sub),
         expires_in: 3599,
-        refresh_token: `pretend-lasting.${granted.sub}.${MARKS.lasting}.${randomPart()}`,
+        refresh_token: lasting,
         scope: granted.scope,
         token_type: 'Bearer',
       };
@@ -188,7 +195,7 @@ export function pretendGoogle(
     }
     if (form.grant_type === 'refresh_token' && (form.refresh_token ?? '').startsWith('pretend-lasting.')) {
       const sub = (form.refresh_token ?? '').split('.')[1] ?? '';
-      return { kind: 'answered', fields: { access_token: shortFor(sub), expires_in: 3599, scope: GMAIL_READ, token_type: 'Bearer' } };
+      return { kind: 'answered', fields: { access_token: shortFor(sub), expires_in: 3599, scope: lastingScopes.get(form.refresh_token ?? '') ?? GMAIL_READ, token_type: 'Bearer' } };
     }
     return { kind: 'rejected' };
   }
