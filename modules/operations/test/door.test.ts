@@ -7,7 +7,7 @@ import type { Operation, Standing, Work, Write } from '../../../contracts/operat
 import type { Caller } from '../../../contracts/who.ts';
 import { activityWrite } from '../../store/src/activity.ts';
 import type { Store } from '../../store/src/store.ts';
-import { openDoor } from '../src/door.ts';
+import { ANSWER_KEPT_FIELD, REFUSAL_ACTIVITY_PER_DAY, REFUSAL_SEEN_PER_DAY, notKept, openDoor } from '../src/door.ts';
 import { operationList } from '../src/list.ts';
 
 // A stand-in store that keeps what it was asked to land. The door's own rules
@@ -17,7 +17,12 @@ import { operationList } from '../src/list.ts';
 // as in the real store, where only a write the work guarded can clash.
 function standIn(landing: 'landed' | 'clash' = 'landed'): Store & { landed: Write[][] } {
   const landed: Write[][] = [];
-  const bookkeeping = (write: Write): boolean => write.sql.startsWith('INSERT INTO activity ') || write.sql === 'UPDATE seen';
+  const bookkeeping = (write: Write): boolean =>
+    write.sql.startsWith('INSERT INTO activity ') ||
+    write.sql.startsWith('WITH batch(') ||
+    write.sql.includes('operations_refusal_day') ||
+    write.sql.includes("strftime('%Y-%m-%d', 'now')") ||
+    write.sql === 'UPDATE seen';
   return {
     landed,
     async rows() {
@@ -402,15 +407,19 @@ test('a device may call only an operation that carries the device mark: unmarked
   for (const operation of closed) {
     assert.equal((await door.run(device, operation.name, {})).answer.result, 'not_allowed', operation.name);
   }
-  // A refused change is a refused change by a caller with a sign-in: one line
-  // each, under the device's name. A refused read leaves none. Nothing else
-  // was written: no change and no kept answer.
+  // A refused change is a refused change by a caller with a sign-in: one
+  // bounded refusal landing each, under the device's name. A refused read
+  // leaves none. Nothing else was written: no change and no kept answer.
   const changes = closed.filter((operation) => operation.changes);
   assert.ok(changes.length > 20 && changes.length < operationList.length);
-  assert.deepEqual(
-    store.landed,
-    changes.map((operation) => [activityWrite({ at: at.toISOString(), who: 'device:9c41', operation: operation.name, on: null, result: 'not_allowed' })]),
-  );
+  assert.equal(store.landed.length, changes.length);
+  for (let index = 0; index < changes.length; index += 1) {
+    const writes = store.landed[index]!;
+    const ordinary = writes.find((write) => write.sql.startsWith('INSERT INTO activity ') && write.values[2] === changes[index]!.name);
+    assert.deepEqual(ordinary?.values.slice(0, 5), [at.toISOString(), 'device:9c41', changes[index]!.name, null, 'not_allowed']);
+    assert.ok(writes.some((write) => write.sql.startsWith('INSERT INTO operations_refusal_day ')));
+    assert.equal(writes.some((write) => write.sql.startsWith('INSERT INTO operations_requests')), false);
+  }
   // One request's several calls are refused the same way.
   const call = door.calls(device);
   assert.equal((await call('sign_in', taken[0]![1])).answer.result, 'not_allowed');
@@ -444,7 +453,8 @@ test('an operation that carries the device mark runs for a device and for the pe
   // answer, so the same request sent again once the door is on runs afresh.
   const shut = input();
   assert.deepEqual(await asDevice.door.run({ ...device, doors: { ...doors, texts: false } }, 'probe_add', shut, [], standingAs()), { answer: { result: 'door_off', description: DOOR_OFF_WORDS } });
-  assert.deepEqual(asDevice.store.landed[1], [line('device:9c41', 'door_off', null)]);
+  assert.deepEqual(asDevice.store.landed[1]!.find((write) => write.sql.startsWith('INSERT INTO activity '))?.values.slice(0, 5), [at.toISOString(), 'device:9c41', 'probe_add', null, 'door_off']);
+  assert.ok(asDevice.store.landed[1]!.some((write) => write.sql.startsWith('INSERT INTO operations_refusal_day ')));
   // Another door being off is nothing to this operation.
   assert.equal((await asDevice.door.run({ ...device, doors: { ...doors, calls: false, contacts_in: false } }, 'probe_add', input(), [], standingAs())).answer.result, 'added');
   asDevice.store.landed.pop();
@@ -464,7 +474,9 @@ test('an operation that carries the device mark runs for a device and for the pe
     const asAgent = open();
     const ran = await asAgent.door.run({ kind: 'agent', id: '4f2a', name: 'sorter', level, on: true }, 'probe_add', input());
     assert.equal(ran.answer.result, 'not_allowed', level);
-    assert.deepEqual(asAgent.store.landed, [[line('agent:4f2a', 'not_allowed', null)]], level);
+    assert.equal(asAgent.store.landed.length, 1, level);
+    assert.deepEqual(asAgent.store.landed[0]!.find((write) => write.sql.startsWith('INSERT INTO activity '))?.values.slice(0, 5), [at.toISOString(), 'agent:4f2a', 'probe_add', null, 'not_allowed'], level);
+    assert.ok(asAgent.store.landed[0]!.some((write) => write.sql.startsWith('INSERT INTO operations_refusal_day ')), level);
   }
 
   // A caller with no sign-in: nothing runs and nothing is recorded.
@@ -543,7 +555,8 @@ test("a device's landing that clashes on its standing lands nothing of the work,
   const off = failing(() => true);
   const ran = await open(off).run(device, 'probe_add', input(), [], standingAs({ ...device, on: false }));
   assert.equal(ran.answer.result, 'switched_off');
-  assert.deepEqual(off.landed.slice(1), [[line('switched_off')]]);
+  assert.equal(off.landed.slice(1).length, 1);
+  assert.deepEqual(off.landed[1]!.find((write) => write.sql.startsWith('INSERT INTO activity '))?.values.slice(0, 5), [at.toISOString(), 'device:9c41', 'probe_add', null, 'switched_off']);
   assert.equal(landedWork(off), 0);
 
   // Its door closed: read again, the door it comes through is off, which is
@@ -555,7 +568,8 @@ test("a device's landing that clashes on its standing lands nothing of the work,
   const again = await open(shut).run(device, 'probe_add', input(), [], standingAs(closed));
   assert.deepEqual(again, { answer: { result: 'door_off', description: DOOR_OFF_WORDS } });
   assert.deepEqual(seenBy, [device]);
-  assert.deepEqual(shut.landed.slice(1), [[line('door_off')]]);
+  assert.equal(shut.landed.slice(1).length, 1);
+  assert.deepEqual(shut.landed[1]!.find((write) => write.sql.startsWith('INSERT INTO activity '))?.values.slice(0, 5), [at.toISOString(), 'device:9c41', 'probe_add', null, 'door_off']);
   assert.equal(landedWork(shut), 0);
 
   // A clash that was not the device's standing: it is still read again, and
@@ -855,10 +869,13 @@ test('a device that is switched off is refused every operation, a marked one inc
     assert.deepEqual(ran, { answer: { result: 'switched_off', description: "The caller's sign-in is switched off. This capture device is switched off." } }, operation.name);
   }
   const changes = [...operationList, ...probes].filter((operation) => operation.changes);
-  assert.deepEqual(
-    store.landed,
-    changes.map((operation) => [activityWrite({ at: at.toISOString(), who: 'device:9c41', operation: operation.name, on: null, result: 'switched_off' })]),
-  );
+  assert.equal(store.landed.length, changes.length);
+  for (let index = 0; index < changes.length; index += 1) {
+    const writes = store.landed[index]!;
+    const ordinary = writes.find((write) => write.sql.startsWith('INSERT INTO activity ') && write.values[2] === changes[index]!.name);
+    assert.deepEqual(ordinary?.values.slice(0, 5), [at.toISOString(), 'device:9c41', changes[index]!.name, null, 'switched_off']);
+    assert.ok(writes.some((write) => write.sql.startsWith('INSERT INTO operations_refusal_day ')));
+  }
 });
 
 test("the door opens only when an operation that carries the device mark is at the person's level", () => {
@@ -1042,19 +1059,22 @@ test('a switched-off agent is refused several calls in one landing: one line for
 
   const answer = await door.refuseSwitchedOff(off, ['agent_set', 'whoami', 'no_such_operation', 'sign_out', 'agent_set'], seen);
   assert.deepEqual(answer, { result: 'switched_off', description: 'The caller\'s sign-in is switched off. The agent "sleeper" is switched off.' });
-  // One landing, holding the three lines and the note that the agent was seen.
+  // One landing, holding the bounded refusal batch and the note that the agent was seen.
   assert.equal(store.landed.length, 1);
-  const [lines, noted] = store.landed[0]!;
-  assert.ok(lines!.sql.startsWith('INSERT INTO activity'));
+  const writes = store.landed[0]!;
+  const lines = writes.find((write) => write.sql.includes('INSERT INTO activity'));
+  const noted = writes.at(-1);
+  assert.ok(lines !== undefined);
   const line = (operation: string): unknown[] => [at.toISOString(), 'agent:4f2a', operation, null, 'switched_off'];
-  assert.deepEqual(lines!.values, [...line('agent_set'), ...line('sign_out'), ...line('agent_set')]);
-  assert.equal(noted!.sql, 'UPDATE seen');
+  assert.deepEqual(lines.values.slice(0, 18), [0, ...line('agent_set'), 1, ...line('sign_out'), 2, ...line('agent_set')]);
+  assert.ok(writes.some((write) => write.sql.startsWith('INSERT INTO operations_refusal_day ')));
+  assert.equal(noted?.sql, 'UPDATE seen');
 
   // The same answer and the same line as the door gives for one such call.
   const single = standIn();
   const ran = await openDoor({ store: single, now: () => at, work: workFor() }).run(off, 'agent_set', {});
   assert.deepEqual(ran.answer, answer);
-  assert.deepEqual(single.landed[0]![0]!.values, line('agent_set'));
+  assert.deepEqual(single.landed[0]!.find((write) => write.sql.startsWith('INSERT INTO activity '))?.values.slice(0, 5), line('agent_set'));
 
   // Nothing that would change something leaves no line.
   const quiet = standIn();
@@ -1169,7 +1189,19 @@ test("one request's calls note that the caller was seen once, with the request's
       const noted = store.landed.flat().filter((write) => write.sql === 'UPDATE seen').length;
       assert.equal(noted, 1, `${batch.first}, ${together ? 'at the same time' : 'one after another'}`);
       if (!together) {
-        assert.deepEqual(store.landed, batch.landed, batch.first);
+        assert.equal(store.landed.length, batch.landed.length, batch.first);
+        for (let index = 0; index < batch.landed.length; index += 1) {
+          const actual = store.landed[index]!;
+          const expected = batch.landed[index]!;
+          const actualActivity = actual
+            .filter((write) => write.sql.startsWith('INSERT INTO activity ') && write.values[2] !== 'refusal_limit')
+            .map((write) => write.values.slice(0, 5));
+          const expectedActivity = expected
+            .filter((write) => write.sql.startsWith('INSERT INTO activity '))
+            .map((write) => write.values);
+          assert.deepEqual(actualActivity, expectedActivity, batch.first);
+          assert.equal(actual.some((write) => write.sql === 'UPDATE seen'), expected.some((write) => write.sql === 'UPDATE seen'), batch.first);
+        }
       }
     }
   }
@@ -1177,5 +1209,103 @@ test("one request's calls note that the caller was seen once, with the request's
   // even when its name is no operation.
   const store = standIn();
   assert.equal((await openDoor({ store, work: workFor() }).run(reader, 'no_such_operation', {}, seen)).answer.result, 'invalid_input');
-  assert.deepEqual(store.landed, [seen]);
+  assert.equal(store.landed.length, 1);
+  assert.equal(store.landed[0]!.filter((write) => write.sql === 'UPDATE seen').length, 1);
+});
+
+test("past an agent's daily refusal bound, a work's own warning and the door's unavailable still leave their line, while a work's refusal writes nothing", async () => {
+  // A day's counts that are past the bound, as the store reads them.
+  const store = standIn();
+  store.rows = async <Row>(sql: string) => (sql.includes('operations_refusal_day') ? [{ recorded: REFUSAL_ACTIVITY_PER_DAY + 1, seen: REFUSAL_SEEN_PER_DAY }] : []) as Row[];
+  const at = new Date('2026-01-02T03:04:05.006Z');
+  const answers = ['prepared_create_unknown', 'changed_since', 'unavailable', 'invalid_input'];
+  let runs = 0;
+  // An agent's operation whose work can warn, as an effect's work does.
+  const probeWarn: Operation = {
+    name: 'probe_warn', part: 'operations', level: 'prepare', changes: true, request_id: true,
+    meaning: 'A stand-in operation whose work can warn.',
+    input: {},
+    results: { done: 'Done.', prepared_create_unknown: 'Not known whether it was made.' },
+    not_kept: ['prepared_create_unknown'],
+  };
+  const door = openDoor({
+    store,
+    now: () => at,
+    operations: [...operationList, probeWarn],
+    work: workFor({
+      probe_warn: async () => ({ answer: { result: answers[runs++]!, description: 'A stand-in answer.' }, on: 'account:0123456789abcdef' }),
+    }),
+  });
+  const agent: Caller = { kind: 'agent', id: '4f2a', name: 'drafter', level: 'prepare', on: true };
+  const input = () => ({ request_id: `request-000${runs}` });
+  for (const result of answers.slice(0, 3)) {
+    assert.equal((await door.run(agent, 'probe_warn', input())).answer.result, result);
+  }
+  // Each warning lands its own line, unbounded, as before.
+  assert.deepEqual(
+    store.landed.map((writes) => writes.filter((write) => write.sql.startsWith('INSERT INTO activity ')).map((write) => write.values)),
+    answers.slice(0, 3).map((result) => [[at.toISOString(), 'agent:4f2a', 'probe_warn', 'account:0123456789abcdef', result]]),
+  );
+  assert.equal(store.landed.flat().some((write) => write.sql.includes('operations_refusal_day')), false);
+  // A work's refusal past the bound answers the same and sends no landing.
+  assert.equal((await door.run(agent, 'probe_warn', input())).answer.result, 'invalid_input');
+  assert.equal(store.landed.length, 3);
+
+  // The door's own `unavailable`, after a change clashed twice, still leaves its line.
+  const clashing = standIn('clash');
+  clashing.rows = store.rows;
+  const twice = openDoor({
+    store: clashing,
+    now: () => at,
+    operations: [...operationList, probeWarn],
+    work: workFor({ probe_warn: async () => ({ answer: { result: 'done', description: 'A stand-in answer.' }, writes: [{ sql: 'INSERT probe', values: [] }] }) }),
+  });
+  assert.equal((await twice.run(agent, 'probe_warn', { request_id: 'request-0009' })).answer.result, 'unavailable');
+  assert.deepEqual(clashing.landed.at(-1), [activityWrite({ at: at.toISOString(), who: 'agent:4f2a', operation: 'probe_warn', on: null, result: 'unavailable' })]);
+});
+
+test("a kept refusal whose room is taken while it lands is landed again without its kept answer, and says it was not kept", async () => {
+  // The results the operations name as refusals, beside the shared ones.
+  assert.deepEqual(
+    operationList.filter((operation) => operation.refusals !== undefined).map((operation) => [operation.name, operation.refusals]),
+    [['capture_report', ['unknown_device']], ['text_add', ['unknown_line', 'too_old', 'dated_ahead', 'id_in_use', 'limit_reached']]],
+  );
+  // The day's count reads one below the bound, and then, after another
+  // refusal took the last room, at the bound.
+  const reads = [REFUSAL_ACTIVITY_PER_DAY - 1, REFUSAL_ACTIVITY_PER_DAY];
+  const landed: Write[][] = [];
+  const keeps = (writes: readonly Write[]) => writes.some((write) => write.sql.startsWith('INSERT INTO operations_requests'));
+  const store: Store = {
+    async rows<Row>(sql: string) {
+      return (sql.includes('operations_refusal_day') ? [{ recorded: reads.length > 1 ? reads.shift()! : reads[0]!, seen: 0 }] : []) as Row[];
+    },
+    async land(writes) {
+      landed.push([...writes]);
+      // The guard on the kept answer finds no room: the whole landing clashes.
+      return keeps(writes) ? 'clash' : 'landed';
+    },
+    async landOne() {
+      return [];
+    },
+  };
+  const at = new Date('2026-01-02T03:04:05.006Z');
+  const door = openDoor({
+    store,
+    now: () => at,
+    operations: [...operationList, ...probes],
+    work: workFor({ ...probesWork, probe_add: async () => ({ answer: { result: 'invalid_input', description: 'A stand-in refusal.' }, writes: [{ sql: 'CHECK probe', values: [] }] }) }),
+  });
+  const ran = await door.run(device, 'probe_add', { request_id: 'request-0001' }, [], standingAs());
+  assert.deepEqual(ran.answer, notKept({ result: 'invalid_input', description: 'A stand-in refusal.' }));
+  assert.equal(ran.answer[ANSWER_KEPT_FIELD], false);
+  // Two landings: the first with the kept answer and its guard, which
+  // clashed, and the second without them. Both carry the standing check and
+  // the check the work handed back.
+  assert.equal(landed.length, 2);
+  assert.equal(keeps(landed[0]!), true);
+  assert.equal(keeps(landed[1]!), false);
+  for (const writes of landed) {
+    assert.equal(writes[0]!.sql, CHECK);
+    assert.ok(writes.some((write) => write.sql === 'CHECK probe'));
+  }
 });

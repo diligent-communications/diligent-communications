@@ -89,6 +89,12 @@ type OperationFields = {
   // `unavailable`: each says nothing was done and to ask again, so the same
   // request ID later runs afresh. The call still leaves its line.
   not_kept?: readonly string[];
+  // Named results that refuse the call: the work stores nothing for them,
+  // and any writes it hands back with one are only checks. For a caller with
+  // a token the door holds each one's line, last-seen note and kept answer to
+  // that caller's daily refusal bound, as it holds the results any operation
+  // can return that refuse a call.
+  refusals?: readonly string[];
 };
 
 export const REQUEST_ID_FIELD = 'request_id';
@@ -157,7 +163,11 @@ export function isOperation(value: unknown): value is Operation {
   // Only an operation that keeps answers can name one it does not keep, and
   // only among its own named results.
   const unkept = value.not_kept;
-  return unkept === undefined || (value.request_id && Array.isArray(unkept) && unkept.length > 0 && unkept.every((name) => results.some(([result]) => result === name)));
+  if (!(unkept === undefined || (value.request_id && Array.isArray(unkept) && unkept.length > 0 && unkept.every((name) => results.some(([result]) => result === name))))) {
+    return false;
+  }
+  const refusals = value.refusals;
+  return refusals === undefined || (Array.isArray(refusals) && refusals.length > 0 && refusals.every((name) => results.some(([result]) => result === name)));
 }
 
 function isInputField(value: unknown): value is InputField {

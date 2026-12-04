@@ -190,7 +190,7 @@ Sources can read the pairing boolean, device kind, switch and doors for capture 
 - No limit is set on how many capture devices there may be, as none is set on agents. Only the person can make one. The [sources contract](../sources/CONTEXT.md#texts-and-calls-slice-s3a-a-text-comes-in) gives the daily text limits. Call limits wait for that slice.
 - A device whose pairing was never finished stays, listed with no last-seen time, until the person starts pairing again for it or removes it. Its name is taken until then.
 - There is no screen for these operations yet: the Capture page under Settings comes with the Texts tab.
-- When a device was last seen is written again at most once a minute for a device that keeps calling, as an agent's is.
+- When a device was last seen is written again at most once a minute for a device that keeps calling, as an agent's is. Refused calls by an agent or capture device are also bounded per UTC day by the [door](../operations/CONTEXT.md)'s refusal write budget. If a capture device's token may be in the wrong hands, remove the device, or pair it again and finish pairing, so the old token becomes no sign-in at all; switching it off still recognizes and refuses its token. After a token's 60 refused-call last-seen notes in a UTC day, or once its refusal bound is passed, its last-seen time stops moving for refused calls, so a stale last-seen time does not prove a token is unused. When the refusal bound itself is reached, the activity record's `refusal_limit` line says so; refused reads and unknown operation names leave no line.
 
 ## Still to come in piece one (draft)
 

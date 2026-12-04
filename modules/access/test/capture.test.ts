@@ -153,7 +153,7 @@ async function searchForSecrets(): Promise<void> {
     }
   }
   // The search reads the tables a secret could be in, kept answers included.
-  for (const table of ['access_devices', 'access_pairings', 'activity', 'operations_requests']) {
+  for (const table of ['access_devices', 'access_pairings', 'activity', 'operations_refusal_day', 'operations_requests']) {
     assert.ok(tables.includes(table), table);
   }
   const record = JSON.stringify(await activity());

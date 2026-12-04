@@ -87,6 +87,11 @@ A lane is a tag on each matter, such as Work or Home. In the walk's step "Your l
 
 Ask your agent to sort, or set a schedule for it in your agent's own tool. Diligent never starts or wakes an agent. The top of the Brief says how fresh the sorting is, how many messages wait to be sorted, and how many are held, and the walk's "What is set up" says the same in one line.
 
+## If a token may be in the wrong hands
+
+- **Capture device:** remove the device on Settings, Capture (or with `node modules/cli/src/bin.ts --install <address> capture_remove --device <its ID>`) or pair it again (`capture_pair_start` with `--device <its ID>` and finish pairing with the new code). Removing it stops the old token at once; pairing again stops it as soon as the new code is used. From then on the old token is treated as no sign-in at all. Switching a device off stops accepted work, while its token is still recognized and refused (refusal writes are bounded per UTC day; see the [door contract](../modules/operations/CONTEXT.md)).
+- **Agent:** switch the agent off on Settings, Agents (or with `node modules/cli/src/bin.ts --install <address> agent_set --agent <its ID> --on false`), and stop any bridge from keeping the token as the agent's recipe says. Switching an agent off refuses every call at once, with refusal writes bounded per UTC day.
+
 ## Write mail
 
 In Mail, choose Compose or open a conversation and choose Reply, Reply all or Forward. Use commas between addresses in To and Cc. The editor saves a draft after three quiet seconds and on Close. The editor's bar says when Gmail saved it or what got in the way.
