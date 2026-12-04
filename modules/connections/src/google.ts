@@ -9,7 +9,7 @@ import { isAccountAddress } from '../../../contracts/account.ts';
 import { SOURCE_LIMITS, isProviderId } from '../../../contracts/source-message.ts';
 import type { MessageWords } from '../../../contracts/source-message.ts';
 import { DraftAgentView } from './draft-view.ts';
-import { ATTACHMENT_ID_LIMIT, PART_WALK, attachmentPartsOf, cutText, decodeEntities, decodedLength, headerOf, headersSeen, readingOf, READING_LIMITS, subjectText, wordsOfFull, wordsOfHeaders } from './mail-words.ts';
+import { ATTACHMENT_ID_LIMIT, PART_WALK, attachmentPartsOf, cutText, decodeEntities, headerOf, headersSeen, readingOf, READING_LIMITS, subjectText, wordsOfFull, wordsOfHeaders } from './mail-words.ts';
 import type { AttachmentPart, Reading } from './mail-words.ts';
 
 // Google's sign-in page, where the person allows the permission, and the
@@ -152,16 +152,21 @@ export type DraftCall = { call: 'reply_parent'; id: string }
 // that message. Both work under `gmail.readonly`, which every connection holds.
 export type AttachmentCall =
   | { call: 'parts'; id: string; data: boolean }
-  | { call: 'attachment'; message: string; id: string };
+  | { call: 'attachment'; message: string; id: string; size: number };
 type GmailCall = MailCall | DraftCall | AttachmentCall;
 
 // The largest file read: 25 MB, the limit Gmail's help page gives for
 // personal Gmail accounts ("For personal Gmail accounts, the limit is 25 MB").
 // A proposal the owner decides with the rest of the attachment limits.
 export const ATTACHMENT_FILE_LIMIT = 25 * 1024 * 1024;
-// The most of Gmail's answer read for one attachment: the file as base64url,
-// with room for the answer's own fields.
-export const ATTACHMENT_ANSWER_LIMIT = Math.ceil(ATTACHMENT_FILE_LIMIT / 3) * 4 + 1_024;
+// The longest one attachment's answer may take, start to end: a proposal,
+// long enough for 25 MB to reach a phone on a slow line. Between any two
+// chunks of it, the client's own wait applies, as to every request.
+export const ATTACHMENT_WAIT_MS = 300_000;
+// How many base64url letters, unpadded, `size` bytes are.
+export function lettersFor(size: number): number {
+  return Math.ceil((size * 4) / 3);
+}
 
 // The fields of a message's parts asked for to find its attachments, nested
 // as deep as the walk goes. With `data`, the parts' data too.
@@ -296,7 +301,9 @@ export type MailAnswer =
   // A message's attachments by their parts, and one attachment's data as
   // base64url, held for the call that asked and kept by nobody.
   | { kind: 'parts'; id: string; attachments: AttachmentPart[] }
-  | { kind: 'attachment_data'; size: number; data: string }
+  // One attachment's data: its base64url letters, unpadded, as Gmail sends
+  // them, `length` of them, read and checked as they pass and kept by nobody.
+  | { kind: 'attachment_letters'; length: number; letters: ReadableStream<Uint8Array> }
   | { kind: 'labels'; labels: LabelSeen[] }
   | { kind: 'label'; id: string; threads: number | null; unread: number | null }
   | { kind: 'changes'; threads: string[]; labels: string[]; unplaced: boolean; next: string | null; history_id: string }
@@ -535,8 +542,11 @@ export function gmailAddress(request: GmailCall): URL | null {
     const id = request.id.length <= ATTACHMENT_ID_LIMIT ? pathSegment(request.id) : null;
     if (!MESSAGE_ID.test(request.message) || id === null) return null;
     path = `messages/${encodeURIComponent(request.message)}/attachments/${id}`;
-    // MessagePartBody's `size` and `data`, and nothing else of the answer.
-    query.set('fields', 'size,data');
+    if (!Number.isSafeInteger(request.size) || request.size < 0 || request.size > ATTACHMENT_FILE_LIMIT) return null;
+    // MessagePartBody's `data` alone, on one line: the answer is then
+    // `{"data":"<letters>"}`, which the stream below reads as it comes.
+    query.set('fields', 'data');
+    query.set('prettyPrint', 'false');
   } else if (request.call === 'labels') {
     path = 'labels';
     query.set('fields', 'labels(id,name,type,labelListVisibility)');
@@ -822,14 +832,6 @@ function draftMessageId(headers: unknown): string | null {
 function goodMailAnswer(request: GmailCall, fields: Record<string, unknown>): MailAnswer | null {
   if (request.call === 'parts') {
     return fields.id === request.id && isFields(fields.payload) ? { kind: 'parts', id: request.id, attachments: attachmentPartsOf(fields.payload) } : null;
-  }
-  if (request.call === 'attachment') {
-    // MessagePartBody: `size` is "Number of bytes for the message part data
-    // (encoding notwithstanding)", and `data` that data as base64url. Both
-    // must be there and agree, or the answer is not reachable.
-    const { size, data } = fields;
-    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0 || size > ATTACHMENT_FILE_LIMIT || typeof data !== 'string') return null;
-    return decodedLength(data) === size ? { kind: 'attachment_data', size, data } : null;
   }
   if (request.call === 'sent_header') {
     if (fields.id !== request.id || !isFields(fields.payload)) return null;
@@ -1169,7 +1171,7 @@ function mailAnswerOf(request: GmailCall, asked: Asked): MailAnswer {
       // A good answer with one message in the `full` format can be too large
       // to read, and so can a page of a list or of the history, which can be
       // asked for smaller. Any other good answer over its limit is not reachable.
-      if (request.call === 'full' || request.call === 'body' || request.call === 'parts' || request.call === 'attachment' || (request.call === 'draft_get' && request.format === 'full')) {
+      if (request.call === 'full' || request.call === 'body' || request.call === 'parts' || (request.call === 'draft_get' && request.format === 'full')) {
         return { kind: 'too_large' };
       }
       return request.call === 'list' || request.call === 'history' || request.call === 'threads' || request.call === 'changes' ? { kind: 'too_large_page' } : { kind: 'not_reachable' };
@@ -1245,7 +1247,6 @@ export function originalAddress(mailbox: string, id: string): string | null {
 
 // The most of Gmail's answer to one request that is read.
 function limitOf(request: GmailCall): number {
-  if (request.call === 'attachment') return ATTACHMENT_ANSWER_LIMIT;
   if (request.call === 'parts') return request.data ? GMAIL_BODY_LIMIT : GMAIL_THREAD_LIMIT;
   if (request.call === 'full') {
     return GMAIL_FULL_LIMIT;
@@ -1503,6 +1504,7 @@ function googleClient(send: Send, waitMs: number, tally?: GoogleTally): Google {
       if (address === null) {
         return { kind: 'refused_address' };
       }
+      if (request.call === 'attachment') return openLetters(send, waitMs, bearer, request, address);
       const json = bodyOf(request);
       const read = request.call === 'draft_get' && request.format === 'full' && request.bcc === 'presence' ? 'agent_draft' : 'json';
       const asked = await askGoogle(send, waitMs, limitOf(request), address, {
@@ -1511,11 +1513,192 @@ function googleClient(send: Send, waitMs: number, tally?: GoogleTally): Google {
         ...(json === null ? {} : { body: json }),
       // The attachment reads are not among the calls the trial tallies count:
       // adding them is the host contract's to do, with its list of calls.
-      }, read, request.call === 'parts' || request.call === 'attachment' ? undefined : tallyReply(tally, request.call, 'direct', request));
+      }, read, request.call === 'parts' ? undefined : tallyReply(tally, request.call, 'direct', request));
       return mailAnswerOf(request, asked);
     },
     batch: (bearer, requests) => sendBundle(send, waitMs, bearer, requests, tally),
   };
+}
+
+// What Gmail's answer to one attachment request must look like whole:
+// `{"data":"` and the letters and `"}`, with JSON's white space allowed around
+// the punctuation. Anything else, `data` missing, null, a number or an object,
+// another field beside it, an escape inside the string, does not read.
+const LETTERS_HEAD = /^\s*\{\s*"data"\s*:\s*"/;
+const LETTERS_HEAD_LIMIT = 64;
+const LETTERS_TAIL = /^\s*\}\s*$/;
+const LETTERS_TAIL_LIMIT = 64;
+const LETTERS_RUN = /^([A-Za-z0-9_-]*)(=*)$/;
+
+// Asks Gmail for one attachment and, on a good answer, hands on its letters
+// as a stream that reads Gmail's answer only as it is read itself. The request
+// is made as askGoogle makes one: Gmail's own address only, the sign-in in
+// its header, a redirect refused and not followed, the client's wait for the
+// answer to begin. Any other answer is read as askGoogle reads it, capped, by
+// its status. A good answer is never read whole: see lettersOf.
+async function openLetters(send: Send, waitMs: number, bearer: string, request: Extract<AttachmentCall, { call: 'attachment' }>, address: URL): Promise<MailAnswer> {
+  const control = new AbortController();
+  const whole = setTimeout(() => control.abort(), ATTACHMENT_WAIT_MS);
+  const first = setTimeout(() => control.abort(), waitMs);
+  const stop = () => {
+    clearTimeout(whole);
+    clearTimeout(first);
+  };
+  const ranOut = new Promise<never>((_, reject) => control.signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
+  ranOut.catch(() => undefined);
+  let response: Response;
+  try {
+    const asked = new Request(address.href, { method: 'GET', headers: { authorization: `Bearer ${bearer}`, accept: 'application/json' }, redirect: 'manual', signal: control.signal });
+    response = await Promise.race([send(asked), ranOut]);
+  } catch {
+    stop();
+    return { kind: 'not_reachable' };
+  }
+  if (response.status >= 300 && response.status < 400) {
+    stop();
+    void response.body?.cancel().catch(() => undefined);
+    return { kind: 'refused_address' };
+  }
+  if (response.status !== 200 || response.body === null) {
+    const text = await Promise.race([readCapped(response, GMAIL_ANSWER_LIMIT, control.signal, false), ranOut]).catch(() => null);
+    stop();
+    if (control.signal.aborted || response.status === 200) return { kind: 'not_reachable' };
+    let fields: unknown = null;
+    try {
+      fields = typeof text === 'string' ? JSON.parse(text) : null;
+    } catch {
+      fields = null;
+    }
+    return mailAnswerOf(request, {
+      kind: 'answer', status: response.status, retry_after: waitOf(response.headers.get('retry-after')),
+      fields: isFields(fields) ? fields : null, over: text === OVER, text: null, type: response.headers.get('content-type') ?? '',
+    });
+  }
+  clearTimeout(first);
+  return { kind: 'attachment_letters', length: lettersFor(request.size), letters: lettersOf(response.body, lettersFor(request.size), control, waitMs, stop) };
+}
+
+// Gmail's good answer to one attachment request, as the stream of its
+// letters, unpadded. Each chunk is checked as it passes: the answer's opening,
+// up to LETTERS_HEAD_LIMIT bytes; each run of letters, base64url only, the
+// padding only at its end; never more letters than `length`; the closing, up
+// to LETTERS_TAIL_LIMIT bytes. The stream closes only when Gmail's answer has
+// ended and all of it read as one: exactly `length` letters, the padding
+// those call for or none, and nothing after. Anything else, or no chunk inside
+// the wait, or the whole wait run out, errors the stream and lets Gmail's
+// answer go; a reader that cancels lets it go too. Nothing is kept: each
+// chunk is handed on, or dropped, as it comes.
+function lettersOf(body: ReadableStream<Uint8Array>, length: number, control: AbortController, waitMs: number, stop: () => void): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  control.signal.addEventListener('abort', () => void reader.cancel().catch(() => undefined), { once: true });
+  // UTF-8, which every runtime's TextDecoder knows. An answer that reads as
+  // one is ASCII throughout, one byte to a letter; any other byte decodes
+  // to a letter no rule here allows, so it never reads as one.
+  const ascii = new TextDecoder();
+  const padding = (4 - (length % 4)) % 4;
+  let stage: 'head' | 'letters' | 'tail' = 'head';
+  let head = new Uint8Array(0);
+  let tail = '';
+  let sent = 0;
+  let padded = 0;
+  const end = () => {
+    stop();
+    control.abort();
+  };
+  return new ReadableStream<Uint8Array>({
+    async pull(stream) {
+      const fail = () => {
+        end();
+        stream.error(new Error('The attachment did not read as Gmail describes it.'));
+      };
+      for (;;) {
+        const idle = setTimeout(() => control.abort(), waitMs);
+        let chunk: ReadableStreamReadResult<Uint8Array>;
+        try {
+          chunk = await reader.read();
+        } catch {
+          clearTimeout(idle);
+          fail();
+          return;
+        }
+        clearTimeout(idle);
+        if (control.signal.aborted) {
+          fail();
+          return;
+        }
+        if (chunk.done) {
+          if (stage === 'tail' && LETTERS_TAIL.test(tail)) {
+            stop();
+            stream.close();
+          } else {
+            fail();
+          }
+          return;
+        }
+        let bytes = chunk.value;
+        if (stage === 'head') {
+          const joined = new Uint8Array(head.length + bytes.length);
+          joined.set(head);
+          joined.set(bytes, head.length);
+          const opening = LETTERS_HEAD.exec(ascii.decode(joined.subarray(0, LETTERS_HEAD_LIMIT)));
+          if (opening === null) {
+            if (joined.length >= LETTERS_HEAD_LIMIT) {
+              fail();
+              return;
+            }
+            head = joined;
+            continue;
+          }
+          // The opening is ASCII, one byte to a letter, so its length in
+          // letters is its length in bytes.
+          bytes = joined.subarray(opening[0].length);
+          head = new Uint8Array(0);
+          stage = 'letters';
+        }
+        if (stage === 'letters') {
+          const quote = bytes.indexOf(0x22);
+          const run = quote === -1 ? bytes : bytes.subarray(0, quote);
+          const parts = LETTERS_RUN.exec(ascii.decode(run));
+          const letters = parts?.[1]?.length ?? 0;
+          if (parts === null || (padded > 0 && letters > 0)) {
+            fail();
+            return;
+          }
+          padded += parts[2]!.length;
+          sent += letters;
+          if (sent > length || padded > padding) {
+            fail();
+            return;
+          }
+          if (quote !== -1) {
+            if (sent !== length || (padded !== 0 && padded !== padding)) {
+              fail();
+              return;
+            }
+            stage = 'tail';
+            tail = ascii.decode(bytes.subarray(quote + 1));
+            if (tail.length > LETTERS_TAIL_LIMIT) {
+              fail();
+              return;
+            }
+          }
+          if (letters > 0) {
+            stream.enqueue(run.subarray(0, letters));
+            return;
+          }
+          continue;
+        }
+        tail += ascii.decode(bytes);
+        if (tail.length > LETTERS_TAIL_LIMIT) {
+          fail();
+          return;
+        }
+      }
+    },
+    cancel() {
+      end();
+    },
+  }, { highWaterMark: 0 });
 }
 
 // The program's Google until an entry file names one: it builds no address and

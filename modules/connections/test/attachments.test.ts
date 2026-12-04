@@ -13,6 +13,7 @@ import { openDoor } from '../../operations/src/door.ts';
 import { noReaderYet } from '../../sources/src/sources.ts';
 import { openStore } from '../../store/src/store.ts';
 import { readAttachment } from '../src/attachments.ts';
+import type { AttachmentRead } from '../src/attachments.ts';
 import { openConnections } from '../src/connections.ts';
 import type { Mailbox } from '../src/connections.ts';
 import { googleSignIn } from '../src/google.ts';
@@ -88,15 +89,29 @@ async function twoMailboxes() {
   return { gmail, work: await open(work), home: await open(home), ofWork: of(PRETEND_ACCOUNTS.work), ofHome: of(PRETEND_ACCOUNTS.home), wholeDatabase };
 }
 
+// A file's letters read to their end, as a caller reads them: the text, or
+// 'errored' when the stream errored. Any other result is as it came.
+async function settled(read: AttachmentRead): Promise<unknown> {
+  if (read.kind !== 'attachment') return read;
+  const { letters, ...rest } = read;
+  try {
+    return { ...rest, letters: await new Response(letters).text() };
+  } catch {
+    return { ...rest, letters: 'errored' };
+  }
+}
+
 test('an attachment is read by its part, from the mailbox that holds its message, and from no other', async () => {
   const { gmail, work, home, ofWork, ofHome, wholeDatabase } = await twoMailboxes();
 
   const read = await readAttachment(work, 'pw-file-0001', '1');
   assert.equal(read.kind, 'attachment');
   const file = read as Extract<typeof read, { kind: 'attachment' }>;
-  assert.deepEqual(Object.keys(file).sort(), ['data', 'kind', 'name', 'size', 'type']);
-  assert.deepEqual({ name: file.name, type: file.type, size: file.size }, { name: `quote-${WORDS.attachment}.pdf`, type: 'application/pdf', size: PRETEND_FILE_SIZE });
-  assert.deepEqual(bytesOf(file.data), pretendFileBytes('pw-file-0001'));
+  assert.deepEqual(Object.keys(file).sort(), ['kind', 'length', 'letters', 'name', 'size', 'type']);
+  assert.deepEqual({ name: file.name, type: file.type, size: file.size, length: file.length }, { name: `quote-${WORDS.attachment}.pdf`, type: 'application/pdf', size: PRETEND_FILE_SIZE, length: Math.ceil((PRETEND_FILE_SIZE * 4) / 3) });
+  const letters = await new Response(file.letters).text();
+  assert.equal(letters.length, file.length);
+  assert.deepEqual(bytesOf(letters), pretendFileBytes('pw-file-0001'));
 
   // Exactly two requests: the message's parts, with no data, headers or
   // words asked for, then the one attachment, by the ID that answer gave.
@@ -108,9 +123,10 @@ test('an attachment is read by its part, from the mailbox that holds its message
   assert.ok(fields.startsWith('id,payload(partId,filename,mimeType,body(attachmentId,size),parts('), fields);
   assert.ok(!/data|headers|snippet|raw/.test(fields), fields);
   // Gmail's ID is opaque, with dots, a slash and marks of its own: it goes
-  // back as one escaped part of the path, exactly as Gmail gave it.
+  // back as one escaped part of the path, exactly as Gmail gave it. Only the
+  // data is asked for, on one line.
   assert.equal(pretendAttachmentId('pw-file-0001'), 'ANGjdJ.pretend/pw-file-0001.v1+=~');
-  assert.equal(asked[1]!.href, `${GMAIL}messages/pw-file-0001/attachments/ANGjdJ.pretend%2Fpw-file-0001.v1%2B%3D~?fields=size%2Cdata`);
+  assert.equal(asked[1]!.href, `${GMAIL}messages/pw-file-0001/attachments/ANGjdJ.pretend%2Fpw-file-0001.v1%2B%3D~?fields=data&prettyPrint=false`);
 
   // The same name, type and size the Mail tab already shows for it.
   const shown = await work.ask({ call: 'body', id: 'pw-file-0001' });
@@ -140,21 +156,22 @@ test('an attachment is read by its part, from the mailbox that holds its message
   }
   assert.equal(gmail.calls.length, sent);
 
-  // Nothing of the file, and no sign-in, is kept or handed back.
+  // Nothing of the file, and no sign-in or Gmail ID, is kept or handed back.
   const kept = await wholeDatabase();
-  assert.ok(!kept.includes(FILE_MARK) && !kept.includes(file.data.slice(0, 64)));
-  assert.ok(!JSON.stringify(read).includes('pretend-short'));
+  assert.ok(!kept.includes(FILE_MARK) && !kept.includes(letters.slice(0, 64)));
+  const handed = JSON.stringify({ ...file, letters: null });
+  assert.ok(!handed.includes('pretend-short') && !handed.includes('ANGjdJ'));
 });
 
 // A mailbox whose requests go through the real client to a way of sending
 // that answers as the test says, by the request's path.
-function mailboxAnswering(answer: (url: URL) => Response): { mailbox: { ask(request: AttachmentCall): ReturnType<Mailbox['ask']> }; urls: URL[] } {
+function mailboxAnswering(answer: (url: URL) => Response, waitMs = 60_000): { mailbox: { ask(request: AttachmentCall): ReturnType<Mailbox['ask']> }; urls: URL[] } {
   const urls: URL[] = [];
   const send: Send = async (request) => {
     urls.push(new URL(request.url));
     return answer(new URL(request.url));
   };
-  const google = googleSignIn(send, 60_000);
+  const google = googleSignIn(send, waitMs);
   return { mailbox: { ask: (request) => google.mail('short-one', request) }, urls };
 }
 
@@ -170,51 +187,150 @@ function partsAnswer(file: Record<string, unknown>, extra: Record<string, unknow
 }
 
 const SIX = new TextEncoder().encode('sixsix');
+const SIX_LETTERS = base64url(SIX);
 
-test("Gmail's refusals of an attachment read as they do for a message, and an answer that does not agree is not reachable", async () => {
-  const cases: [string, Response, unknown][] = [
-    ['404', json(404, { error: { code: 404, errors: [{ reason: 'notFound' }] } }), { kind: 'gone' }],
-    ['400', json(400, { error: { code: 400, errors: [{ reason: 'invalidArgument' }] } }), { kind: 'gone' }],
-    ['429', json(429, { error: { code: 429 } }, { 'retry-after': '7' }), { kind: 'rate_limited', wait_seconds: 7 }],
-    ['403 policy', json(403, { error: { code: 403, errors: [{ reason: 'domainPolicy' }] } }), { kind: 'domain_policy' }],
-    ['500', json(500, {}), { kind: 'not_reachable' }],
-    ['redirect', new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/' } }), { kind: 'refused_address' }],
-    ['size differs from data', json(200, { size: 7, data: base64url(SIX) }), { kind: 'not_reachable' }],
-    ['size differs from part', json(200, { size: 3, data: base64url(SIX.slice(0, 3)) }), { kind: 'not_reachable' }],
-    ['not base64url', json(200, { size: 6, data: 'c2l4c2l4+/' }), { kind: 'not_reachable' }],
-    ['no size', json(200, { data: base64url(SIX) }), { kind: 'not_reachable' }],
-    ['good, padded, with more than asked', json(200, { size: 6, data: `${base64url(SIX)}`, attachmentId: 'a', words: 'never handed on' }),
-      { kind: 'attachment', name: 'site-plan.pdf', type: 'application/pdf', size: 6, data: base64url(SIX) }],
+// An answer of these bytes, one chunk of `size` bytes at a time.
+function inChunks(text: string, size: number, cancelled?: () => void): Response {
+  const bytes = new TextEncoder().encode(text);
+  let at = 0;
+  return new Response(new ReadableStream({
+    pull(stream) {
+      if (at >= bytes.length) {
+        stream.close();
+        return;
+      }
+      stream.enqueue(bytes.slice(at, at + size));
+      at += size;
+    },
+    cancel: () => cancelled?.(),
+  }), { status: 200, headers: { 'content-type': 'application/json; charset=UTF-8' } });
+}
+
+const FILE = { kind: 'attachment', name: 'site-plan.pdf', type: 'application/pdf', size: 6, length: 8 };
+
+test("Gmail's refusals of an attachment read as they do for a message, and its whole answer must read as Gmail describes one", async () => {
+  const cases: [string, () => Response, unknown, number?][] = [
+    ['404', () => json(404, { error: { code: 404, errors: [{ reason: 'notFound' }] } }), { kind: 'gone' }],
+    ['400', () => json(400, { error: { code: 400, errors: [{ reason: 'invalidArgument' }] } }), { kind: 'gone' }],
+    ['429', () => json(429, { error: { code: 429 } }, { 'retry-after': '7' }), { kind: 'rate_limited', wait_seconds: 7 }],
+    ['403 policy', () => json(403, { error: { code: 403, errors: [{ reason: 'domainPolicy' }] } }), { kind: 'domain_policy' }],
+    ['500', () => json(500, {}), { kind: 'not_reachable' }],
+    ['redirect', () => new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/' } }), { kind: 'refused_address' }],
+    // MessagePartBody's data, whole and well formed, in any chunks.
+    ['on one line', () => json(200, { data: SIX_LETTERS }), { ...FILE, letters: SIX_LETTERS }],
+    ['laid out', () => inChunks(`{\n  "data": "${SIX_LETTERS}"\n}\n`, 4096), { ...FILE, letters: SIX_LETTERS }],
+    ['a byte at a time', () => inChunks(`{"data":"${SIX_LETTERS}"}`, 1), { ...FILE, letters: SIX_LETTERS }],
+    ['padded', () => inChunks('{"data":"c2l4c2k="}', 3), { ...FILE, size: 5, length: 7, letters: 'c2l4c2k' }, 5],
+    // Not as Gmail describes it: the stream errors and never closes.
+    ['fewer letters than the part', () => json(200, { data: base64url(SIX.slice(0, 3)) }), { ...FILE, letters: 'errored' }],
+    ['more letters than the part', () => json(200, { data: base64url(new Uint8Array(9)) }), { ...FILE, letters: 'errored' }],
+    ['data missing', () => json(200, {}), { ...FILE, letters: 'errored' }],
+    ['data null', () => json(200, { data: null }), { ...FILE, letters: 'errored' }],
+    ['data a number', () => json(200, { data: 6 }), { ...FILE, letters: 'errored' }],
+    ['another field after', () => json(200, { data: SIX_LETTERS, size: 6 }), { ...FILE, letters: 'errored' }],
+    ['another field before', () => json(200, { size: 6, data: SIX_LETTERS }), { ...FILE, letters: 'errored' }],
+    ['an escape', () => inChunks('{"data":"c2l4c2l\\u0034"}', 64), { ...FILE, letters: 'errored' }],
+    ['not base64url', () => inChunks('{"data":"c2l4c2+/"}', 64), { ...FILE, letters: 'errored' }],
+    ['padding inside', () => inChunks('{"data":"c2l4=2l4"}', 64), { ...FILE, letters: 'errored' }],
+    ['wrong padding', () => inChunks('{"data":"c2l4c2l4=="}', 64), { ...FILE, letters: 'errored' }],
+    ['cut short', () => inChunks(`{"data":"${SIX_LETTERS}`, 64), { ...FILE, letters: 'errored' }],
+    ['more after the end', () => inChunks(`{"data":"${SIX_LETTERS}"}{}`, 64), { ...FILE, letters: 'errored' }],
+    ['not ASCII', () => inChunks('{"data":"c2l4c2é4"}', 64), { ...FILE, letters: 'errored' }],
   ];
-  for (const [name, reply, expected] of cases) {
-    const { mailbox, urls } = mailboxAnswering((url) => (url.pathname.includes('/attachments/') ? reply.clone() : partsAnswer({ body: { attachmentId: 'file.token_1', size: 6 } })));
-    assert.deepEqual(await readAttachment(mailbox, 'm1', '1'), expected, name);
+  for (const [name, reply, expected, size = 6] of cases) {
+    const { mailbox, urls } = mailboxAnswering((url) => (url.pathname.includes('/attachments/') ? reply() : partsAnswer({ body: { attachmentId: 'file.token_1', size } })));
+    assert.deepEqual(await settled(await readAttachment(mailbox, 'm1', '1')), expected, name);
     assert.equal(urls.length, 2, name);
     assert.equal(urls[1]!.pathname, '/gmail/v1/users/me/messages/m1/attachments/file.token_1');
   }
 });
 
-test('a file over 25 MB is not asked for, and an answer over its limit is too large', async () => {
+test('a file over 25 MB is not asked for, and an answer longer than its file is let go as soon as it is', async () => {
   const big = mailboxAnswering(() => partsAnswer({ body: { attachmentId: 'big', size: TWENTY_FIVE_MB + 1 } }));
   assert.deepEqual(await readAttachment(big.mailbox, 'm1', '1'), { kind: 'too_large' });
   assert.equal(big.urls.length, 1);
+  // With no size, there is no bound to read to: no file is asked for.
+  const sizeless = mailboxAnswering(() => partsAnswer({ body: { attachmentId: 'sizeless' } }));
+  assert.deepEqual(await readAttachment(sizeless.mailbox, 'm1', '1'), { kind: 'not_reachable' });
+  assert.equal(sizeless.urls.length, 1);
 
-  // The part says 6 bytes; Gmail keeps sending. The read stops at its limit.
+  // The part says 6 bytes; Gmail keeps sending letters. The stream errors
+  // within the first chunk past the file, and Gmail's answer is let go.
   let given = 0;
+  let cancelled = false;
   const endless = mailboxAnswering((url) => url.pathname.includes('/attachments/')
-    ? new Response(new ReadableStream({ pull(controller) {
-      given += 1_048_576;
-      controller.enqueue(new Uint8Array(1_048_576).fill(65));
-      if (given > 40 * 1_048_576) controller.close();
-    } }), { status: 200 })
+    ? new Response(new ReadableStream({
+      start(stream) {
+        stream.enqueue(new TextEncoder().encode('{"data":"'));
+      },
+      pull(stream) {
+        given += 65_536;
+        stream.enqueue(new Uint8Array(65_536).fill(65));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    }), { status: 200 })
     : partsAnswer({ body: { attachmentId: 'endless', size: 6 } }));
-  assert.deepEqual(await readAttachment(endless.mailbox, 'm1', '1'), { kind: 'too_large' });
-  assert.ok(given < 40 * 1_048_576);
+  assert.deepEqual(await settled(await readAttachment(endless.mailbox, 'm1', '1')), { ...FILE, letters: 'errored' });
+  assert.ok(given <= 4 * 65_536, `${given}`);
+  assert.ok(cancelled);
+});
+
+test("Gmail's answer is read only as fast as the file is, and a wait or a reader that stops lets it go", async () => {
+  // Nothing more comes inside the wait: the stream errors and the answer is let go.
+  let stalledCancelled = false;
+  const stalled = mailboxAnswering((url) => url.pathname.includes('/attachments/')
+    ? new Response(new ReadableStream({
+      start(stream) {
+        stream.enqueue(new TextEncoder().encode('{"data":"c2l4'));
+      },
+      pull: () => new Promise<void>(() => {}),
+      cancel() {
+        stalledCancelled = true;
+      },
+    }), { status: 200 })
+    : partsAnswer({ body: { attachmentId: 'slow', size: 6 } }), 200);
+  const started = Date.now();
+  assert.deepEqual(await settled(await readAttachment(stalled.mailbox, 'm1', '1')), { ...FILE, letters: 'errored' });
+  assert.ok(Date.now() - started < 5_000);
+  assert.ok(stalledCancelled);
+
+  // A reader that takes one chunk and cancels: Gmail's answer is let go, and
+  // no more of it is read than the reader asked for.
+  let pulled = 0;
+  let readerCancelled = false;
+  const big = 30_000;
+  const lettersOfBig = base64url(new Uint8Array(big).fill(7));
+  const body = new TextEncoder().encode(`{"data":"${lettersOfBig}"}`);
+  const cancelling = mailboxAnswering((url) => url.pathname.includes('/attachments/')
+    ? new Response(new ReadableStream({
+      pull(stream) {
+        if (pulled * 1_000 >= body.length) {
+          stream.close();
+          return;
+        }
+        stream.enqueue(body.slice(pulled * 1_000, (pulled + 1) * 1_000));
+        pulled += 1;
+      },
+      cancel() {
+        readerCancelled = true;
+      },
+    }, { highWaterMark: 0 }), { status: 200 })
+    : partsAnswer({ body: { attachmentId: 'big', size: big } }));
+  const read = await readAttachment(cancelling.mailbox, 'm1', '1');
+  assert.equal(read.kind, 'attachment');
+  const reader = (read as Extract<typeof read, { kind: 'attachment' }>).letters.getReader();
+  const first = await reader.read();
+  assert.ok(!first.done && first.value.length > 0);
+  await reader.cancel();
+  assert.ok(readerCancelled);
+  assert.ok(pulled <= 3, `${pulled}`);
 });
 
 test("a file Gmail put inside its part is read from the parts again, and must still be the same file", async () => {
-  const inline = mailboxAnswering((url) => partsAnswer({ body: { size: 6, ...((url.searchParams.get('fields') ?? '').includes('data') ? { data: base64url(SIX) } : {}) } }));
-  assert.deepEqual(await readAttachment(inline.mailbox, 'm1', '1'), { kind: 'attachment', name: 'site-plan.pdf', type: 'application/pdf', size: 6, data: base64url(SIX) });
+  const inline = mailboxAnswering((url) => partsAnswer({ body: { size: 6, ...((url.searchParams.get('fields') ?? '').includes('data') ? { data: SIX_LETTERS } : {}) } }));
+  assert.deepEqual(await settled(await readAttachment(inline.mailbox, 'm1', '1')), { ...FILE, letters: SIX_LETTERS });
   assert.equal(inline.urls.length, 2);
   assert.ok(inline.urls.every((url) => !url.pathname.includes('/attachments/')));
   assert.ok(!inline.urls[0]!.searchParams.get('fields')!.includes('data'));
@@ -253,8 +369,8 @@ test('the parts walked for attachments are the ones the Mail tab names, in the s
 
 test("an attachment ID Gmail gives is sent back as one escaped part of the path, and one that cannot be is never sent", async () => {
   for (const [id, segment] of [['ANGjdJ.v1', 'ANGjdJ.v1'], ['a/b?c#d', 'a%2Fb%3Fc%23d'], ['%2e%2e', '%252e%252e'], ['x'.repeat(4_096), 'x'.repeat(4_096)]] as const) {
-    const { mailbox, urls } = mailboxAnswering((url) => (url.pathname.includes('/attachments/') ? json(200, { size: 6, data: base64url(SIX) }) : partsAnswer({ body: { attachmentId: id, size: 6 } })));
-    assert.equal((await readAttachment(mailbox, 'm1', '1')).kind, 'attachment', id.slice(0, 20));
+    const { mailbox, urls } = mailboxAnswering((url) => (url.pathname.includes('/attachments/') ? json(200, { data: SIX_LETTERS }) : partsAnswer({ body: { attachmentId: id, size: 6 } })));
+    assert.deepEqual(await settled(await readAttachment(mailbox, 'm1', '1')), { ...FILE, letters: SIX_LETTERS }, id.slice(0, 20));
     assert.equal(urls[1]!.pathname, `/gmail/v1/users/me/messages/m1/attachments/${segment}`);
   }
   // A dot or two, which an address reads as a step, and half a surrogate
