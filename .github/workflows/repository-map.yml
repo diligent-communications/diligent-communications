@@ -82,9 +82,9 @@ jobs:
       - name: Test group 6 of 7, access, operations, host, cli and mcp
         if: ${{ matrix.os == 'ubuntu-latest' }}
         run: node --test "modules/access/test/**/*.test.ts" "modules/operations/test/**/*.test.ts" "modules/host/test/**/*.test.ts" "modules/cli/test/**/*.test.ts" "modules/mcp/test/**/*.test.ts"
-      - name: Test group 7 of 7, people, store and links
+      - name: Test group 7 of 7, people, store, links and plans
         if: ${{ matrix.os == 'ubuntu-latest' }}
-        run: node --test "modules/people/test/**/*.test.ts" "modules/store/test/**/*.test.ts" "modules/links/test/**/*.test.ts"
+        run: node --test "modules/people/test/**/*.test.ts" "modules/store/test/**/*.test.ts" "modules/links/test/**/*.test.ts" "modules/plans/test/**/*.test.ts"
       - run: npm run typecheck
       - run: python -I _tools/links.py
       - run: python -I _tools/map.py --check
