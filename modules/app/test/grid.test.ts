@@ -18,6 +18,7 @@ type Words = {
   personName: string;
   proposed: boolean;
   from: string;
+  source: { kind: string; name: string } | null;
   wait: string;
   since: string;
   timing: string;
@@ -29,7 +30,7 @@ type Words = {
 };
 type Line = { since: string; from: { kind: string; account: string } | null; person: { id: string; name: string; state: string; more: number } | null };
 type Field = { id: string; version: number; name: string; type: string; choices: { id: string; name: string }[]; archived: boolean };
-type Seen = { now?: Date; labels?: Map<string, string>; fields?: Field[]; values?: Record<string, Record<string, string>>; calendar?: Map<string, string> };
+type Seen = { now?: Date; labels?: Map<string, string>; lineLabels?: Map<string, string>; mailboxAddresses?: Map<string, string>; fields?: Field[]; values?: Record<string, Record<string, string>>; calendar?: Map<string, string> };
 type Column = { key: string; title: string; type: string; width: number; sortable?: boolean; required?: boolean; binding: { mode: string; summary: string } };
 type View = { columns: { key: string; width?: number; pin?: string; hidden?: boolean }[]; sort: unknown[]; group: string };
 
@@ -40,7 +41,7 @@ type GridScript = {
   fromWords(from: Line['from'], labels?: Map<string, string>, lane?: string): string;
   WIDE_PINS: Record<string, string>;
   WIDE_ROOM: number;
-  rowControls(words: Words): { main: { text: string; href: string } | null; done: { text: string; label: string }; source: { text: string; label: string; href: string } };
+  rowControls(words: Words): { main: { text: string; href: string } | null; done: { text: string; label: string }; source: { kind: string; label: string; href: string } | null };
   briefRows(answer: Record<string, unknown>, seen?: Seen): Record<string, Words[]>;
   filterRows(rows: Words[], words: string): Words[];
   filterLine(shown: number, total: number): string;
@@ -59,7 +60,7 @@ type GridScript = {
   PHONE_WIDTH: number;
   fitLine(gave: string[]): string;
   toolsLine(shown: number, total: number, gave: string[]): string;
-  keptLayout(layout: unknown, columns?: Column[], groups?: { key: string; label: string; empty: string }[]): Record<string, unknown> | null;
+  keptLayout(layout: unknown, columns?: Column[], groups?: { key: string; label: string; empty: string }[], narrow?: boolean): Record<string, unknown> | null;
   viewsFor(path: string, wide: boolean): Record<string, boolean>;
   gridColumns(fields: Field[]): Column[];
   gridGroups(fields: Field[]): { key: string; label: string; empty: string }[];
@@ -77,6 +78,45 @@ const publicFolder = path.join(import.meta.dirname, '..', 'public');
 let script: GridScript;
 let source: string;
 let css: string;
+
+test('the Source icon column keeps the saved From key and its grouping', () => {
+  assert.deepEqual(script.GRID_COLUMNS.filter((column) => ['from', 'source'].includes(column.key)).map(({ key, title, width }) => ({ key, title, width })), [
+    { key: 'from', title: 'Source', width: 84 },
+  ]);
+  const layout = script.keptLayout({
+    columns: [{ key: 'from', hidden: true }, { key: 'done' }, { key: 'source', pin: 'right' }],
+    sort: [{ key: 'from', dir: 'desc' }], group: 'from',
+  });
+  assert.deepEqual(layout, { columns: [{ key: 'done' }, { key: 'from', width: 84, pin: 'right' }], sort: [{ key: 'from', dir: 'desc' }], group: 'from', filters: [] });
+  const from = { key: 'from', pin: 'left' };
+  const source = { key: 'source', width: 91, pin: 'right' };
+  const wait = { key: 'wait' };
+  const clean = (columns: View['columns'], narrow = false) => script.keptLayout({ columns }, undefined, undefined, narrow)!.columns;
+  assert.deepEqual(clean([from, wait]), [{ ...from, width: 112 }, wait]);
+  assert.deepEqual(clean([wait, source]), [wait, { ...source, key: 'from' }]);
+  assert.deepEqual(clean([from, wait, source]), [wait, { ...source, key: 'from' }]);
+  assert.deepEqual(clean([source, wait, from]), [{ ...source, key: 'from' }, wait]);
+  assert.deepEqual(clean([from, wait, { ...source, hidden: true }]), [{ ...from, width: 112 }, wait]);
+  assert.deepEqual(clean([{ ...from, hidden: true }, wait, { ...source, hidden: true }]), [wait, { ...source, key: 'from', hidden: true }]);
+  assert.deepEqual(clean([from, wait, source], true), [{ key: 'from' }, wait]);
+  assert.deepEqual(clean([source, wait, { ...from, hidden: true }], true), [{ key: 'from' }, wait]);
+  assert.deepEqual(clean([{ ...from, hidden: true }, wait, { ...source, hidden: true }], true), [{ key: 'from', hidden: true }, wait]);
+  assert.deepEqual(clean([wait]), [wait]);
+});
+
+test('Source names keep the channel, mailbox and capture line distinct', () => {
+  const who = matter('m-source');
+  const seen = {
+    labels: new Map([['acc1', 'Invoices'], ['acc2', 'Invoices']]),
+    mailboxAddresses: new Map([['acc1', 'orders@example.test'], ['acc2', 'receipts@example.test']]),
+    lineLabels: new Map([['line1', 'Dispatch']]),
+  };
+  const origin = (kind: string, account: string) => script.rowWords(who, { since: daysBefore(1), from: { kind, account }, person: null }, seen).source?.name;
+  assert.deepEqual([origin('mail', 'acc1'), origin('mail', 'acc2'), origin('text', 'line1'), origin('call', 'line1')], [
+    'Gmail, Invoices (orders@example.test)', 'Gmail, Invoices (receipts@example.test)', 'Text, Dispatch', 'Call, Dispatch',
+  ]);
+  assert.equal(script.rowControls(script.rowWords(who)).source, null);
+});
 
 before(async () => {
   script = (await import(pathToFileURL(path.join(publicFolder, 'app.js')).href)) as GridScript;
@@ -161,6 +201,7 @@ test("each row's words: the title with the next action under it, who it is with,
     personName: '',
     proposed: false,
     from: 'Mail · Work',
+    source: { kind: 'mail', name: 'Gmail, Work' },
     wait: '9 days',
     since: ANSWER.lines.m1.since,
     timing: 'by Friday',
@@ -192,7 +233,7 @@ test("each row's controls: its one main action when it has one, then Done and So
   assert.deepEqual(script.rowControls(first!), {
     main: { text: 'Reply', href: '#/matter/m1?from=reply' },
     done: { text: 'Done', label: 'Done: Brightwater Timber invoice 77' },
-    source: { text: 'Source', label: 'Source: Brightwater Timber invoice 77', href: '#/matter/m1?at=messages' },
+    source: { kind: 'mail', label: 'Source for Brightwater Timber invoice 77: Gmail, Acc1', href: '#/matter/m1?at=messages' },
   });
   assert.deepEqual(script.rowControls(second!).main, { text: 'Contact', href: '#/matter/m2?from=contact' });
   assert.deepEqual(script.rowControls(script.briefRows(ANSWER).do![0]!).main, { text: 'Schedule', href: '#/matter/d1?from=schedule' });
@@ -210,17 +251,15 @@ test("each row's controls: its one main action when it has one, then Done and So
   // The script builds one row's cells: every control is named here, and no
   // other way to act on a matter, or on several at once, is added.
   const cells = source.slice(source.indexOf('function rowNodes('), source.indexOf('function gridRow('));
-  assert.deepEqual(Array.from(cells.matchAll(/^ {4}([a-z]+): \[/gm), ([, key]) => key), ['matter', 'person', 'from', 'wait', 'lane', 'timing', 'owes', 'next', 'done', 'source']);
+  assert.deepEqual(Array.from(cells.matchAll(/^ {4}([a-z]+): \[/gm), ([, key]) => key), ['matter', 'person', 'wait', 'lane', 'timing', 'owes', 'next', 'done', 'from']);
   assert.deepEqual(Array.from(cells.matchAll(/el\('(button|a)'/g), ([, tag]) => tag), ['a', 'a', 'button', 'a']);
   assert.equal(/selectable|getSelected|selectRow/i.test(source), false, 'no row is selected for acting on several at once');
 });
 
 test('a narrow row: the matter on the first line; its wait, who it is with, the lane and where it came from on the second; Done at the right end', () => {
   const view = script.defaultView('narrow', 356);
-  // The matter and Done are shown. Every other column is named between them,
-  // not chosen, so that Done is the last column of the layout.
-  const others = ['person', 'from', 'wait', 'lane', 'timing', 'owes', 'next', 'source'];
-  assert.deepEqual(view, { columns: [{ key: 'matter', width: 356 - script.DONE_WIDTH - 2 }, ...others.map((key) => ({ key, hidden: true })), { key: 'done', width: script.DONE_WIDTH }], sort: [], group: '' });
+  const others = ['person', 'wait', 'lane', 'timing', 'owes', 'next'];
+  assert.deepEqual(view, { columns: [{ key: 'matter', width: 356 - script.DONE_WIDTH - 84 - 2 }, { key: 'from' }, ...others.map((key) => ({ key, hidden: true })), { key: 'done', width: script.DONE_WIDTH }], sort: [], group: '' });
   assert.equal(script.DONE_WIDTH, 104);
   // A very narrow screen still gives the matter its least width.
   assert.equal(script.defaultView('narrow', 200).columns[0]!.width, 128);
@@ -253,12 +292,12 @@ test('a narrow row is never wider than its grid: the screen sets every width, th
   // the component has none to add after Done, and in the order its move
   // buttons work on, Done is last.
   const rest = (...named: string[]): View['columns'] => phone.filter((column) => column.key !== 'done' && !named.includes(column.key)).map((column) => ({ key: column.key, hidden: true }));
-  assert.deepEqual(rest('matter').map((column) => column.key), ['person', 'from', 'wait', 'lane', 'timing', 'owes', 'next', 'source']);
+  assert.deepEqual(rest('matter').map((column) => column.key), ['person', 'wait', 'lane', 'timing', 'owes', 'next', 'from']);
 
   // The grid's columns on a phone: the matter and Done cannot be hidden, and
   // every other column has a phone's width. A wide screen's are as they were.
   assert.deepEqual(phone.filter((column) => column.required === true).map((column) => column.key), ['matter', 'done']);
-  assert.deepEqual(phone.filter((column) => column.required !== true).map((column) => [column.key, column.width]), [['person', 88], ['from', 88], ['wait', 80], ['lane', 88], ['timing', 88], ['owes', 88], ['next', 88], ['source', 84]]);
+  assert.deepEqual(phone.filter((column) => column.required !== true).map((column) => [column.key, column.width]), [['person', 88], ['wait', 80], ['lane', 88], ['timing', 88], ['owes', 88], ['next', 88], ['from', 84]]);
   assert.equal(script.GRID_COLUMNS.find((column) => column.key === 'person')!.width, 136);
   assert.deepEqual([script.DONE_WIDTH, script.MATTER_LEAST, script.PHONE_WIDTH], [104, 128, 88]);
 
@@ -268,7 +307,8 @@ test('a narrow row is never wider than its grid: the screen sets every width, th
     assert.equal(across(script.defaultView('narrow', room, phone)), room - 2, `the first layout fits a room of ${room} px`);
   }
   // A room a whole pixel is read for can be a fraction narrower: two pixels spare.
-  assert.equal(script.fitNarrow(script.PHONE_FIRST, 340.6, phone).columns[0]!.width, 340 - 104 - 2);
+  assert.equal(script.fitNarrow(script.PHONE_FIRST, 340.6, phone).columns[0]!.width, 340 - 104 - 84 - 2);
+  assert.deepEqual([341, 326, 311].map((room) => script.narrowFit(script.PHONE_FIRST, room, phone).gave), [[], [], ['from']]);
 
   // Person chosen: it is 88 px on a phone, and fits beside the matter and
   // Done on a phone 360 px wide. In 311 px, that phone with a scrollbar that
@@ -380,7 +420,7 @@ test("what is kept of a phone's layout is which columns are chosen and their ord
   // of the Columns menu, before the component hears of that. What it then
   // does is in `brief-page.test.ts`.
   const store = source.slice(source.indexOf('function layoutStore('), source.indexOf('function screenIs('));
-  assert.ok(store.includes('const kept = keptLayout(layout === null || !narrow ? layout : phoneKept(layout), columns, groups);'), 'every narrow layout written is the kept form');
+  assert.ok(store.includes('const kept = keptLayout(layout === null || !narrow ? layout : phoneKept(layout), columns, groups, narrow);'), 'every narrow layout written is the kept form');
   assert.ok(store.includes('return kept === null || !narrow ? kept : narrowFit(kept, room, columns).layout;'), 'a kept narrow layout is handed fitted');
   assert.ok(store.includes("store.keep(layout === null ? null : phoneKept(layout, gave, touched?.chosen === false ? touched.key : null));"), 'the first layout is kept as nothing, with nothing carried over');
   assert.ok(source.includes("new window.ResizeObserver(fitGridToRoom).observe(document.querySelector('[data-kinds]'));"), 'the room the grid has is watched');
@@ -394,14 +434,13 @@ test("the grid's columns and groups, and how it opens on a wide screen", () => {
     [
       ['matter', 'Matter', true],
       ['person', 'Person', true],
-      ['from', 'From', true],
       ['wait', 'Wait', true],
       ['lane', 'Lane', true],
       ['timing', 'Timing', false],
       ['owes', 'Owes', true],
       ['next', 'Next step', false],
       ['done', 'Done', false],
-      ['source', 'Source', false],
+      ['from', 'Source', true],
     ],
   );
   // Every column says what it shows, as the component asks.
@@ -410,11 +449,11 @@ test("the grid's columns and groups, and how it opens on a wide screen", () => {
   }
   assert.deepEqual(script.GRID_GROUPS.map((group) => [group.key, group.empty]), [['lane', 'No lane'], ['owes', 'No one'], ['person', 'No one'], ['from', 'Not recorded']]);
   const wide = script.defaultView('wide', 1200);
-  assert.deepEqual(wide.columns.map((column) => column.key), ['matter', 'person', 'from', 'wait', 'lane', 'timing', 'owes', 'next', 'done', 'source']);
+  assert.deepEqual(wide.columns.map((column) => column.key), ['matter', 'person', 'wait', 'lane', 'timing', 'owes', 'next', 'done', 'from']);
   // The matter is pinned at the left, Done and Source at the right, so with a
   // matter open beside the grid they stay whole while the rest scrolls.
-  assert.deepEqual(wide.columns.filter((column) => column.pin !== undefined).map((column) => [column.key, column.pin]), [['matter', 'left'], ['done', 'right'], ['source', 'right']]);
-  assert.deepEqual(script.WIDE_PINS, { matter: 'left', done: 'right', source: 'right' });
+  assert.deepEqual(wide.columns.filter((column) => column.pin !== undefined).map((column) => [column.key, column.pin]), [['matter', 'left'], ['done', 'right'], ['from', 'right']]);
+  assert.deepEqual(script.WIDE_PINS, { matter: 'left', done: 'right', from: 'right' });
   // With nothing open, the first widths fit the room the grid has on a
   // screen 1440 px wide, so nothing scrolls. That room is worked out from the
   // stylesheet: the screen, less the navigation column beside the grid, the
@@ -540,7 +579,7 @@ test('markup in what an operation returns is kept as words, for the cells to set
   assert.deepEqual([words.title, words.next, words.owes, words.timing], ['<b>Not bold</b>', '<i>x</i>', 'waiting on <u>Kestrel & Sons</u>', '<img>']);
   // Every word in a cell is set with `text:`, which sets textContent.
   const cells = source.slice(source.indexOf('function rowNodes('), source.indexOf('function gridRow('));
-  for (const word of ['words.title', 'words.next', 'words.narrow', 'words.person', 'words.from', 'words.wait', 'words.lane', 'words.timing', 'words.owes']) {
+  for (const word of ['words.title', 'words.next', 'words.narrow', 'words.person', 'words.wait', 'words.lane', 'words.timing', 'words.owes']) {
     assert.ok(cells.includes(`text: ${word} `) || cells.includes(`text: ${word})`) || cells.includes(`text: ${word} }`), `${word} is set as text`);
   }
   assert.ok(source.includes("if (name === 'text') {\n      node.textContent = value;"));
@@ -612,7 +651,7 @@ test('what is kept for a device is its layout only: no row, no word an operation
   // The one place the layout is kept writes nothing but what keptLayout gave,
   // under the layout's own name.
   const store = source.slice(source.indexOf('function layoutStore('), source.indexOf('function screenIs('));
-  assert.ok(store.includes('const kept = keptLayout(layout === null || !narrow ? layout : phoneKept(layout), columns, groups);'));
+  assert.ok(store.includes('const kept = keptLayout(layout === null || !narrow ? layout : phoneKept(layout), columns, groups, narrow);'));
   assert.deepEqual(Array.from(store.matchAll(/setItem\(([^)]*)\)/g), ([, args]) => args), ['LAYOUT_KEY + mode, JSON.stringify(kept']);
   assert.equal(Array.from(source.matchAll(/localStorage/g)).length, Array.from(store.matchAll(/localStorage/g)).length, 'localStorage is used only there');
 });
@@ -935,7 +974,7 @@ const CALL: Field = { id: 'aaaabbbbccccdddd', version: 1, name: 'Call back', typ
 
 test("the person's fields are columns after Owes, titled with their names, which the component escapes; a field of choices can also group", async () => {
   const columns = script.gridColumns([BUDGET, STAGE]);
-  assert.deepEqual(columns.map((column) => column.key), ['matter', 'person', 'from', 'wait', 'lane', 'timing', 'owes', 'f-0123456789abcdef', 'f-fedcba9876543210', 'next', 'done', 'source']);
+  assert.deepEqual(columns.map((column) => column.key), ['matter', 'person', 'wait', 'lane', 'timing', 'owes', 'f-0123456789abcdef', 'f-fedcba9876543210', 'next', 'done', 'from']);
   assert.deepEqual(columns.find((column) => column.key === 'f-0123456789abcdef'), { key: 'f-0123456789abcdef', title: 'Budget', type: 'text', width: script.FIELD_WIDTH, binding: { mode: 'source', summary: 'your own field, kept on the matter' } });
   assert.deepEqual(script.gridGroups([BUDGET, STAGE]).slice(-1), [{ key: 'f-fedcba9876543210', label: 'Stage', empty: script.NO_CHOICE }]);
   assert.deepEqual(script.gridColumns([]), script.GRID_COLUMNS);
@@ -1045,8 +1084,8 @@ test("a row shows each field's value as words, and sorts and groups by it: a num
 
 test("the grid's columns, sorts and groups a view may name are the ones brief allows", async () => {
   const brief = (await import(pathToFileURL(path.join(publicFolder, '..', '..', 'brief', 'src', 'views.ts')).href)) as { VIEW_COLUMNS: string[]; VIEW_SORTS: string[]; VIEW_GROUPS: string[] };
-  assert.deepEqual(script.GRID_COLUMNS.map((column) => column.key), brief.VIEW_COLUMNS);
-  assert.deepEqual(script.GRID_COLUMNS.filter((column) => column.sortable !== false).map((column) => column.key), brief.VIEW_SORTS);
+  assert.deepEqual(script.GRID_COLUMNS.map((column) => column.key).sort(), brief.VIEW_COLUMNS.filter((key) => key !== 'source').sort());
+  assert.deepEqual(script.GRID_COLUMNS.filter((column) => column.sortable !== false).map((column) => column.key).sort(), [...brief.VIEW_SORTS].sort());
   assert.deepEqual(script.GRID_GROUPS.map((group) => group.key), brief.VIEW_GROUPS);
 });
 

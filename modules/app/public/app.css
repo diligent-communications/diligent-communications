@@ -2643,9 +2643,18 @@ main > section[data-view="texts"] {
   white-space: nowrap;
 }
 
-.cell-done,
-.cell-source {
+.cell-done {
   justify-content: flex-start;
+}
+
+.cell-source {
+  justify-content: center;
+}
+
+.cell .row-source {
+  padding: 0;
+  border-color: var(--borderColor-muted);
+  border-radius: var(--borderRadius-full);
 }
 
 [data-grid-host] .tabulator-row {

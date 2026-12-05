@@ -185,6 +185,20 @@ export function fromWords(from, labels = new Map(), lane = '') {
   return label.trim().toLowerCase() === lane.trim().toLowerCase() ? kind : `${kind} · ${label}`;
 }
 
+const SOURCE_CHANNEL = { mail: 'Gmail', text: 'Text', call: 'Call' };
+
+function sourceName(origin, seen) {
+  if (!origin || !Object.hasOwn(SOURCE_CHANNEL, origin.kind)) {
+    return null;
+  }
+  const labels = origin.kind === 'mail' ? seen.labels : seen.lineLabels;
+  const label = labels?.get(origin.account) || laneName(origin.account);
+  const ambiguous = labels && [...labels].some(([id, name]) => id !== origin.account && name.toLowerCase() === label.toLowerCase());
+  const mailbox = origin.kind === 'mail' ? seen.mailboxAddresses?.get(origin.account) : undefined;
+  const qualifier = ambiguous ? ` (${mailbox ?? origin.account})` : '';
+  return { kind: origin.kind, name: `${SOURCE_CHANNEL[origin.kind]}, ${label}${qualifier}` };
+}
+
 // The words of one matter's row on the Brief: its title with the next action
 // under it, who it is with, where it came from, how long it has waited, its
 // timing (the due date when the person set one, read the way a timing is),
@@ -204,7 +218,8 @@ export function rowWords(matter, line = null, seen = {}) {
   const withWho = person === null ? '' : person.more > 0 ? `${name} +${person.more}` : name;
   const since = typeof line?.since === 'string' ? line.since : '';
   const wait = since === '' ? '' : waitWords(since, now);
-  const from = fromWords(line?.from ?? null, seen.labels);
+  const origin = line?.from ?? null;
+  const from = fromWords(origin, seen.labels);
   return {
     id: matter.id,
     title: matter.title,
@@ -213,12 +228,13 @@ export function rowWords(matter, line = null, seen = {}) {
     personName: name,
     proposed: person !== null && person.state === 'proposed',
     from,
+    source: sourceName(origin, seen),
     wait,
     since,
     timing,
     owes,
     lane,
-    narrow: [wait, withWho, lane, fromWords(line?.from ?? null, seen.labels, lane)].filter((part) => part !== '').join(' · '),
+    narrow: [wait, withWho, lane, fromWords(origin, seen.labels, lane)].filter((part) => part !== '').join(' · '),
     main: Object.hasOwn(MAIN_ACTION_NAMES, matter.main_action) ? matter.main_action : null,
     // The event proposal waiting on this matter, when an agent made one.
     ...(seen.calendar?.has(matter.id) ? { calendar: seen.calendar.get(matter.id) } : {}),
@@ -301,8 +317,8 @@ export function columnTitle(name) {
 export const NO_CHOICE = 'No value';
 
 // The controls of one row, the same on every row: the main action when the
-// matter has one, then Done and Source. A narrow row shows only Done, at its
-// right end; the main action and Source are on the matter's page. A matter
+// matter has one, then Done and Source. A narrow row keeps Done at its
+// right end and shows Source when its layout has room for it. A matter
 // with an event proposal waiting on it has Calendar as its main action, which
 // opens the proposal beside the matter.
 export function rowControls(words) {
@@ -312,7 +328,7 @@ export function rowControls(words) {
       ? { text: 'Calendar', href: `${page}?calendar=${words.calendar}` }
       : words.main === null ? null : { text: MAIN_ACTION_NAMES[words.main], href: `${page}?from=${words.main}` },
     done: { text: 'Done', label: `Done: ${words.title}` },
-    source: { text: 'Source', label: `Source: ${words.title}`, href: `${page}?at=messages` },
+    source: words.source === null ? null : { kind: words.source.kind, label: `Source for ${words.title}: ${words.source.name}`, href: `${page}?at=messages` },
   };
 }
 
@@ -597,6 +613,13 @@ function el(tag, attributes = {}, ...children) {
 
 const SVG = 'http://www.w3.org/2000/svg';
 
+// The same channel glyphs as the Mail, Texts and Calls entries in the shell.
+const SOURCE_ICONS = {
+  mail: 'M2.5 9.5h3l1 1.5h3l1-1.5h3M2.5 9.5 4 3.5h8l1.5 6v3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z',
+  text: 'M2.5 3.5h11a1 1 0 0 1 1 1v6.25a1 1 0 0 1-1 1H6.25L3 14v-2.25h-.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z',
+  call: 'M4.1 2.5H2.8c-.5 0-.8.4-.8.8 0 5.9 4.8 10.7 10.7 10.7.5 0 .8-.4.8-.8v-1.5l-3.5-1.5-1.2 1.2a9.7 9.7 0 0 1-4.2-4.2L6 5.9 4.7 2.8a.6.6 0 0 0-.6-.3Z',
+};
+
 // The screen's own icons, drawn as plain shapes: three dots for more, and
 // a check for Done.
 function icon(name, drawing) {
@@ -691,7 +714,7 @@ function showAnswer(answer) {
 // `views` are the saved views view_list gave, or null when they could not be
 // loaded; `fields` the person's fields in use; and `from` the view last chosen
 // on this page, which Update offers once the layout has changed.
-const view = { waiting: false, lanes: [], picked: [], walkAgent: null, agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), lineLabels: new Map(), views: null, fields: [], from: null };
+const view = { waiting: false, lanes: [], picked: [], walkAgent: null, agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), mailboxAddresses: new Map(), lineLabels: new Map(), views: null, fields: [], from: null };
 
 // Which draw of the screen is the latest, and which session. Each draw of a
 // view takes the next number, and so does signing out. What a draw loaded is
@@ -715,7 +738,7 @@ function forgetSession() {
   drawn.latest += 1;
   drawn.session += 1;
   callsPage?.clear();
-  Object.assign(view, { lanes: [], picked: [], walkAgent: null, agents: null, filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), lineLabels: new Map(), views: null, fields: [], from: null });
+  Object.assign(view, { lanes: [], picked: [], walkAgent: null, agents: null, filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), mailboxAddresses: new Map(), lineLabels: new Map(), views: null, fields: [], from: null });
   view.drafts.clear();
   moreFor = null;
   agentTokenQueue.length = 0;
@@ -1079,17 +1102,18 @@ export function toolsLine(shown, total, gave) {
 // The grid's columns, as the component takes them. Each says what it shows,
 // in the component's Columns menu. A column whose words are free text, and
 // the controls, do not sort.
+const SOURCE_WIDTH = 84;
+const LEGACY_FROM_WIDTH = 112;
 export const GRID_COLUMNS = [
   { key: 'matter', title: 'Matter', type: 'text', width: 260, binding: { mode: 'source', summary: "the matter's title, with its next action under it" } },
   { key: 'person', title: 'Person', type: 'text', width: 136, binding: { mode: 'source', summary: 'who the matter is with, from its people' } },
-  { key: 'from', title: 'From', type: 'text', width: 112, binding: { mode: 'source', summary: 'where its newest message came from' } },
   { key: 'wait', title: 'Wait', type: 'text', width: 80, binding: { mode: 'source', summary: 'how long it has waited, as the Brief orders it' } },
   { key: 'lane', title: 'Lane', type: 'text', width: 96, binding: { mode: 'source', summary: "the matter's lane" } },
   { key: 'timing', title: 'Timing', type: 'text', width: 112, sortable: false, binding: { mode: 'source', summary: 'its timing, or the due date you set' } },
   { key: 'owes', title: 'Owes', type: 'text', width: 128, binding: { mode: 'source', summary: 'who owes the next step' } },
   { key: 'next', title: 'Next step', type: 'action', width: 104, sortable: false, binding: { mode: 'action', summary: "the matter's one prepared action" } },
   { key: 'done', title: 'Done', type: 'action', width: 80, sortable: false, binding: { mode: 'action', summary: 'mark the matter done, with Undo' } },
-  { key: 'source', title: 'Source', type: 'action', width: 84, sortable: false, binding: { mode: 'action', summary: 'the messages behind the matter' } },
+  { key: 'from', title: 'Source', type: 'text', width: SOURCE_WIDTH, binding: { mode: 'source', summary: 'where its newest message came from, and opens its messages' } },
 ];
 
 // What the person may group the rows of each kind by, besides no grouping.
@@ -1136,12 +1160,12 @@ export const FIELD_WIDTH = 120;
 // sideways, and Done is never cut in half at the edge. With nothing open, the
 // first widths fit a screen 1440 px wide whole: WIDE_ROOM is the room the
 // grid has there, measured in a browser.
-export const WIDE_PINS = { matter: 'left', done: 'right', source: 'right' };
+export const WIDE_PINS = { matter: 'left', done: 'right', from: 'right' };
 export const WIDE_ROOM = 1199;
 
 // How the grid opens on each kind of screen. Wide: every column. Narrow: the
-// matter, whose cell holds both lines, and Done at its right end, with the
-// rest hidden; `width` is the room the grid has.
+// matter, whose cell holds both lines, with Source if it fits and Done at
+// its right end. `width` is the room the grid has.
 export const DONE_WIDTH = 104;
 export function defaultView(mode, width, columns = GRID_COLUMNS) {
   if (mode === 'narrow') {
@@ -1150,9 +1174,8 @@ export function defaultView(mode, width, columns = GRID_COLUMNS) {
   return { columns: columns.map((column) => ({ key: column.key, width: column.width, ...(Object.hasOwn(WIDE_PINS, column.key) ? { pin: WIDE_PINS[column.key] } : {}) })), sort: [], group: '' };
 }
 
-// A phone's layout as it is kept, before the person changes anything: the
-// matter, and nothing of Done.
-export const PHONE_FIRST = { columns: [{ key: 'matter' }], sort: [], group: '' };
+// A phone's choices before the person changes anything. The fit adds Done.
+export const PHONE_FIRST = { columns: [{ key: 'matter' }, { key: 'from' }], sort: [], group: '' };
 
 // On a phone the matter's column is never narrower than this, and every
 // other column but Done is this wide, or its own width where that is less.
@@ -1189,7 +1212,7 @@ export function phoneColumns(columns) {
 //   Done, and always passes the next column the menu shows.
 export function narrowFit(layout, room, columns = GRID_COLUMNS) {
   const widthOf = (key) => Math.max(COLUMN_LEAST, columns.find((one) => one.key === key)?.width ?? FIELD_WIDTH);
-  const own = ownColumns(layout).map((column) => ({ key: column.key, chosen: column.hidden !== true || column.key === 'matter' }));
+  const own = ownColumns({ columns: sourceLayoutColumns(layout.columns, true) }).map((column) => ({ key: column.key, chosen: column.hidden !== true || column.key === 'matter' }));
   if (!own.some((column) => column.key === 'matter')) {
     own.unshift({ key: 'matter', chosen: true });
   }
@@ -1259,19 +1282,44 @@ function doneLast(layout) {
   return order.at(-1)?.column.key === 'done';
 }
 
+// A shown historical entry wins over a hidden one. Wide keeps the old
+// opener when equally visible. Narrow keeps the earlier fit priority.
+function sourceLayoutColumns(columns, narrow) {
+  const from = columns.find((column) => column?.key === 'from');
+  const source = columns.find((column) => column?.key === 'source');
+  const aliases = columns.filter((column) => column && (column === from || column === source));
+  const shown = aliases.filter((column) => column.hidden !== true);
+  const candidates = shown.length === 0 ? aliases : shown;
+  const chosen = !narrow && candidates.includes(source) ? source : candidates[0];
+  return columns.flatMap((column) => {
+    if (column?.key !== 'from' && column?.key !== 'source') {
+      return [column];
+    }
+    if (column !== chosen) {
+      return [];
+    }
+    if (narrow) {
+      return [{ key: 'from', hidden: column.hidden }];
+    }
+    const width = Number.isInteger(column.width) && column.width >= 40 && column.width <= 1200
+      ? column.width : column.key === 'from' ? LEGACY_FROM_WIDTH : SOURCE_WIDTH;
+    return [{ ...column, key: 'from', width }];
+  });
+}
+
 // What is kept of a layout on this device: which columns, their order,
 // widths and pins, the sort and the grouping. Only the grid's own column and
 // group keys, the keys of the person's fields in use, numbers and fixed words
 // are kept; anything else is left out. Null when there is nothing to keep.
 // `columns` and `groups` are the grid's, the person's fields among them.
-export function keptLayout(layout, columns = GRID_COLUMNS, groups = GRID_GROUPS) {
+export function keptLayout(layout, columns = GRID_COLUMNS, groups = GRID_GROUPS, narrow = false) {
   if (layout === null || typeof layout !== 'object' || !Array.isArray(layout.columns)) {
     return null;
   }
   const known = new Map(columns.map((column) => [column.key, column]));
   const seen = new Set();
   const kept = [];
-  for (const column of layout.columns) {
+  for (const column of sourceLayoutColumns(layout.columns, narrow)) {
     if (column === null || typeof column !== 'object' || !known.has(column.key) || seen.has(column.key)) {
       continue;
     }
@@ -1312,9 +1360,10 @@ export function viewLayout(kept) {
 // The layout choosing `chosen` gives this device. `device` is the layout the
 // device has now, as kept. Null `chosen` is the grid's first layout.
 export function chosenLayout(mode, device, chosen, first, columns, groups) {
-  const from = keptLayout(chosen ?? first, columns, groups);
-  if (mode === 'narrow') {
-    return { ...(device ?? keptLayout(first, columns, groups)), sort: from.sort, group: from.group };
+  const narrow = mode === 'narrow';
+  const from = keptLayout(chosen ?? first, columns, groups, narrow);
+  if (narrow) {
+    return { ...(device ?? keptLayout(first, columns, groups, true)), sort: from.sort, group: from.group };
   }
   return from;
 }
@@ -1322,7 +1371,7 @@ export function chosenLayout(mode, device, chosen, first, columns, groups) {
 // Whether the device's layout is what choosing `chosen` gives it, so its
 // tab shows as chosen: on a narrow screen, the same sort and grouping.
 export function isChosen(mode, device, chosen, first, columns, groups) {
-  const now = device ?? keptLayout(first, columns, groups);
+  const now = device ?? keptLayout(first, columns, groups, mode === 'narrow');
   const would = chosenLayout(mode, now, chosen, first, columns, groups);
   return JSON.stringify(viewLayout(now)) === JSON.stringify(viewLayout(would));
 }
@@ -1341,11 +1390,11 @@ function layoutStore(mode, columns = GRID_COLUMNS, groups = GRID_GROUPS, room = 
     read() {
       const draft = narrow ? grid.narrowDraft : grid.wideDraft;
       if (draft !== undefined) {
-        return keptLayout(draft, columns, groups);
+        return keptLayout(draft, columns, groups, narrow);
       }
       try {
         const raw = window.localStorage.getItem(LAYOUT_KEY + mode);
-        return raw === null ? null : keptLayout(JSON.parse(raw), columns, groups);
+        return raw === null ? null : keptLayout(JSON.parse(raw), columns, groups, narrow);
       } catch {
         return null;
       }
@@ -1361,7 +1410,7 @@ function layoutStore(mode, columns = GRID_COLUMNS, groups = GRID_GROUPS, room = 
     },
     keep(layout, { preserveWideDraft = false } = {}) {
       try {
-        const kept = keptLayout(layout === null || !narrow ? layout : phoneKept(layout), columns, groups);
+        const kept = keptLayout(layout === null || !narrow ? layout : phoneKept(layout), columns, groups, narrow);
         if (narrow && grid.narrowDraft !== undefined) {
           grid.narrowDraft = kept;
           return;
@@ -1717,7 +1766,6 @@ function rowNodes(words) {
   return {
     matter: [matter],
     person: [cell('cell-text', words.person === '' ? null : el('span', { class: words.proposed ? 'person-proposed' : null, text: words.person }), words.proposed ? el('span', { class: 'visually-hidden', text: ' (unconfirmed)' }) : null)],
-    from: [cell('cell-text', el('span', { text: words.from }))],
     wait: [cell('cell-text', el('span', { text: words.wait }))],
     lane: [cell('cell-lane', words.lane === '' ? null : el('span', { class: 'lane', text: words.lane }))],
     timing: [cell('cell-text', el('span', { text: words.timing }))],
@@ -1729,7 +1777,9 @@ function rowNodes(words) {
         el('button', { type: 'button', class: 'button button-plain', 'aria-label': controls.done.label, onclick: () => void markDone(record) }, icon('done'), el('span', { text: controls.done.text })),
       ),
     ],
-    source: [cell('cell-source', el('a', { class: 'button button-plain', href: list(controls.source.href), 'aria-label': controls.source.label, text: controls.source.text }))],
+    from: [cell('cell-source', controls.source === null
+      ? el('span', { class: 'visually-hidden', text: 'No source recorded' })
+      : el('a', { class: 'button button-icon button-plain row-source', href: list(controls.source.href), 'aria-label': controls.source.label, title: controls.source.label }, icon('source', SOURCE_ICONS[controls.source.kind])))],
     ...Object.fromEntries(Object.entries(words.fields).map(([key, field]) => [key, [cell('cell-text', el('span', { text: field.words }))]])),
   };
 }
@@ -2188,7 +2238,7 @@ async function renderBrief(token) {
   if (!latest(token)) {
     return;
   }
-  view.brief = briefRows(answer, { now: new Date(), labels: view.labels, fields: view.fields, values: answer.values ?? {}, calendar: waitingByMatter(events) });
+  view.brief = briefRows(answer, { now: new Date(), labels: view.labels, mailboxAddresses: view.mailboxAddresses, lineLabels: view.lineLabels, fields: view.fields, values: answer.values ?? {}, calendar: waitingByMatter(events) });
   view.matters = new Map(answer.groups.flatMap((group) => group.matters).map((matter) => [matter.id, matter]));
   await drawBrief();
 }
@@ -2270,6 +2320,7 @@ async function renderFreshness(token) {
   view.agents = agents;
   const mailboxes = listed.result === 'listed' ? listed.accounts : null;
   view.labels = new Map((mailboxes ?? []).map((mailbox) => [mailbox.id, mailbox.label]));
+  view.mailboxAddresses = new Map((mailboxes ?? []).map((mailbox) => [mailbox.id, mailbox.address]));
   view.lineLabels = new Map((linesList.result === 'listed' && Array.isArray(linesList.lines) ? linesList.lines : []).map((one) => [one.id, one.label]));
   const allLabels = new Map([...view.lineLabels, ...view.labels]);
   const items = statusItems(status, mailboxes, view.agents, allLabels, capture, linesList);
@@ -2582,6 +2633,8 @@ async function renderMatter(id, params, box, state, token) {
     return;
   }
   const { matter } = got;
+  const atMessages = params.get('at') === 'messages';
+  const enterMessages = atMessages && (box.getAttribute('data-shows') !== id || box.getAttribute('data-at') !== 'messages');
   // An event proposal opened on the matter takes the matter's place, with
   // Back to matter above it.
   const proposal = calendarOpened(params);
@@ -2876,17 +2929,19 @@ async function renderMatter(id, params, box, state, token) {
     calendarBox,
     el('section', { class: 'part fields', 'aria-label': 'Details' }, kind, lane, due, notes, projectBox, ...own),
     el('section', { class: 'part', 'aria-labelledby': 'with' }, el('h2', { id: 'with', text: 'With' }), people.length === 0 ? el('p', { class: 'muted', text: 'No one is on this matter yet.' }) : whoList),
-    el('section', { class: 'part', id: 'messages', 'aria-labelledby': 'messages-title' }, el('h2', { id: 'messages-title', text: 'Messages' }), got.messages.length === 0 ? el('p', { class: 'muted', text: 'No messages are behind this matter now.' }) : messages),
+    el('section', { class: 'part', id: 'messages', 'aria-labelledby': 'messages-title' }, el('h2', { id: 'messages-title', tabindex: '-1', text: 'Messages' }), got.messages.length === 0 ? el('p', { class: 'muted', text: 'No messages are behind this matter now.' }) : messages),
     el('section', { class: 'part', 'aria-labelledby': 'history-title' }, el('h2', { id: 'history-title', text: 'History' }), history),
   ];
   closeMore();
   box.replaceChildren(...parts.filter((part) => part !== null));
   box.setAttribute('data-shows', matter.id);
+  box.setAttribute('data-at', atMessages ? 'messages' : '');
   state.hidden = true;
   void projectOnMatter.draw(projectBox, matter.id);
   void calendarOnMatterView.summary(calendarBox, matter.id);
-  if (params.get('at') === 'messages') {
-    document.getElementById('messages').scrollIntoView();
+  if (enterMessages) {
+    box.querySelector('[id="messages-title"]').focus({ preventScroll: true });
+    box.querySelector('[id="messages"]').scrollIntoView();
   }
 }
 
@@ -2940,7 +2995,7 @@ function messageSource(message, matter) {
   }
   const checking = state?.kind === 'checking';
   const button = el('button', { type: 'button', class: 'button button-quiet', 'aria-label': `Source: message from ${message.sender}`, disabled: checking, 'aria-busy': checking ? 'true' : null, text: 'Source' });
-  const line = el('p', { class: 'message-source-line', role: 'status', hidden: state?.kind !== 'line', text: state?.kind === 'line' ? state.words : null });
+  const line = el('p', { class: 'message-source-line', role: 'status', tabindex: checking ? '-1' : null, hidden: !checking && state?.kind !== 'line', text: checking ? 'Checking source…' : state?.words });
   if (state?.kind === 'line' && state.again) {
     line.append(' ', el('button', { type: 'button', class: 'button button-quiet', text: 'Load the matter again', onclick: () => void rerender() }));
   }
@@ -2950,7 +3005,14 @@ function messageSource(message, matter) {
   // asked.
   const redraw = () => {
     for (const shown of matterBoxes(matter.id)) {
-      shown.querySelector(`[data-message-source="${message.link}"]`)?.replaceWith(messageSource(message, matter));
+      const previous = shown.querySelector(`[data-message-source="${message.link}"]`);
+      if (previous === null) continue;
+      const focused = document.activeElement?.closest('[data-message-source]') === previous;
+      const replacement = messageSource(message, matter);
+      previous.replaceWith(replacement);
+      if (focused) {
+        (replacement.querySelector('[tabindex="-1"]') ?? replacement.querySelector('a') ?? replacement.querySelector('button'))?.focus();
+      }
     }
   };
   button.addEventListener('click', async () => {
@@ -2989,9 +3051,9 @@ function messageSource(message, matter) {
         message.link,
         address !== null
           ? { kind: 'open', address }
-          : localText !== null
+          : localText !== null && localText.message === message.message
             ? { kind: 'open-text', address: localText.href }
-            : localCall !== null ? { kind: 'open-call', address: localCall } : { kind: 'line', words: SOURCE_WORDS.not_gmail },
+            : localCall !== null ? { kind: 'open-call', address: localCall } : { kind: 'line', words: SOURCE_WORDS.invalid_address },
       );
     } else if (answer.result === 'unknown_message') {
       sources.states.set(message.link, { kind: 'line', words: SOURCE_WORDS.unknown_message, again: true });
@@ -3019,7 +3081,7 @@ const sources = { matter: null, states: new Map() };
 export const SOURCE_WORDS = {
   gone: 'Source no longer available',
   gone_now: 'Gmail no longer has this message. The matter keeps its summary, quote and history.',
-  not_gmail: "The install answered with an address that is not Gmail's. Nothing was opened.",
+  invalid_address: 'The install returned an invalid original address. Nothing was opened.',
   unknown_message: 'The record of where this message came from could not be found.',
 };
 
