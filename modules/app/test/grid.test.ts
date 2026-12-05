@@ -3,6 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { before, test } from 'node:test';
+import { cssRules } from './helpers/css-rules.ts';
 
 // The Brief as a grid: the rows, kinds, order, columns and controls the
 // script gives the grid component, the narrow rows, the filter, and what is
@@ -607,16 +608,20 @@ test('what is kept for a device is its layout only: no row, no word an operation
 });
 
 test('a matter opens beside the grid on a wide screen, and on its own page otherwise', () => {
-  assert.deepEqual(script.viewsFor('/matter/m1', true), { brief: true, matter: false, mail: false, search: false, held: false, accounts: false, settings: false, start: false });
-  assert.deepEqual(script.viewsFor('/matter/m1', false), { brief: false, matter: true, mail: false, search: false, held: false, accounts: false, settings: false, start: false });
-  assert.deepEqual(script.viewsFor('/', false), { brief: true, matter: false, mail: false, search: false, held: false, accounts: false, settings: false, start: false });
+  assert.deepEqual(script.viewsFor('/matter/m1', true), { brief: true, matter: false, mail: false, texts: false, calls: false, search: false, held: false, accounts: false, settings: false, start: false, projects: false, more: false });
+  assert.deepEqual(script.viewsFor('/matter/m1', false), { brief: false, matter: true, mail: false, texts: false, calls: false, search: false, held: false, accounts: false, settings: false, start: false, projects: false, more: false });
+  assert.deepEqual(script.viewsFor('/', false), { brief: true, matter: false, mail: false, texts: false, calls: false, search: false, held: false, accounts: false, settings: false, start: false, projects: false, more: false });
   // Mail is a view of its own, with a conversation open in it or not.
   for (const address of ['/mail', '/mail/thread/t1']) {
-    assert.deepEqual(script.viewsFor(address, true), { brief: false, matter: false, mail: true, search: false, held: false, accounts: false, settings: false, start: false }, address);
+    assert.deepEqual(script.viewsFor(address, true), { brief: false, matter: false, mail: true, texts: false, calls: false, search: false, held: false, accounts: false, settings: false, start: false, projects: false, more: false }, address);
+  }
+  // Texts is a view of its own, with a conversation open in it or not.
+  for (const address of ['/texts', '/texts/line-1/m1', '/texts/line-1/thread/t1']) {
+    assert.deepEqual(script.viewsFor(address, true), { brief: false, matter: false, mail: false, texts: true, calls: false, search: false, held: false, accounts: false, settings: false, start: false, projects: false, more: false }, address);
   }
   // The walk is a view of its own, at each of its steps.
   for (const step of ['/start', '/start/mailbox', '/start/agent', '/start/lanes']) {
-    assert.deepEqual(script.viewsFor(step, true), { brief: false, matter: false, mail: false, search: false, held: false, accounts: false, settings: false, start: true }, step);
+    assert.deepEqual(script.viewsFor(step, true), { brief: false, matter: false, mail: false, texts: false, calls: false, search: false, held: false, accounts: false, settings: false, start: true, projects: false, more: false }, step);
   }
   assert.equal(Object.values(script.viewsFor('/elsewhere', true)).some(Boolean), false);
   // Both are drawn by the one function, into the box it is given.
@@ -644,11 +649,13 @@ test("the page's rules do not loosen: _headers is as it was but for the one fram
   );
   const page = await readFile(path.join(publicFolder, 'index.html'), 'utf8');
   const loaded = Array.from(page.matchAll(/<(?:script|link)\s[^>]*(?:src|href)="([^"]+)"/g), ([, address]) => address);
-  assert.deepEqual(loaded, ['/grid/tabulator.min.css', '/grid/dilli-grid.css', '/app.css', '/grid/tabulator.min.js', '/grid/dilli-grid.browser.js', '/app.js']);
+  assert.deepEqual(loaded, ['/grid/tabulator.min.css', '/grid/dilli-grid.css', '/app.css', '/calls.css', '/projects.css', '/grid/tabulator.min.js', '/grid/dilli-grid.browser.js', '/app.js']);
   assert.equal(/<style|\sstyle=/.test(page), false);
   const mailSource = await readFile(path.join(publicFolder, 'mail.js'), 'utf8');
+  const callsSource = await readFile(path.join(publicFolder, 'calls.js'), 'utf8');
   const frameSource = await readFile(path.join(publicFolder, 'mail-frame.js'), 'utf8');
   for (const way of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'cssText', '.style.', '.style[', "'style'", '"style"', 'style:']) {
+    assert.equal(callsSource.includes(way), false, 'calls.js uses ' + way);
     assert.equal(source.includes(way), false, `app.js uses ${way}`);
     assert.equal(mailSource.includes(way), false, `mail.js uses ${way}`);
   }
@@ -761,57 +768,6 @@ test('the check for inline style and handlers reads each start tag whole, past a
   assert.throws(() => inlineRules('<div title="x"'), /left open/);
 });
 
-// The rules of a stylesheet, each with the media query it sits in ('' for
-// none) and its declarations. Only plain rules, @media blocks and @supports
-// blocks are read; a rule in an @supports block has the condition after its
-// media query. A block or a comment left open fails at once, never reading
-// past the end.
-function cssRules(text: string): { media: string; selectors: string[]; declarations: Map<string, string> }[] {
-  const rules: { media: string; selectors: string[]; declarations: Map<string, string> }[] = [];
-  const walk = (body: string, media: string): void => {
-    let at = 0;
-    while (true) {
-      const open = body.indexOf('{', at);
-      if (open < 0) {
-        return;
-      }
-      let depth = 1;
-      let end = open + 1;
-      while (depth > 0) {
-        if (end >= body.length) {
-          throw new Error(`A block of the stylesheet is left open: ${body.slice(at, open).trim()} {`);
-        }
-        depth += body[end] === '{' ? 1 : body[end] === '}' ? -1 : 0;
-        end += 1;
-      }
-      const head = body.slice(at, open).trim();
-      const inner = body.slice(open + 1, end - 1);
-      if (head.startsWith('@media')) {
-        walk(inner, head.slice('@media'.length).trim());
-      } else if (head.startsWith('@supports')) {
-        walk(inner, `${media} ${head}`.trim());
-      } else {
-        assert.ok(!head.startsWith('@'), `the stylesheet has only plain rules, @media and @supports blocks: ${head}`);
-        const declarations = new Map(
-          inner
-            .split(';')
-            .map((one) => one.split(':'))
-            .filter((parts) => parts.length >= 2)
-            .map(([property, ...value]) => [property!.trim(), value.join(':').trim()]),
-        );
-        rules.push({ media, selectors: head.split(',').map((one) => one.trim().replace(/\s+/g, ' ')), declarations });
-      }
-      at = end;
-    }
-  };
-  const plain = text.replace(/\/\*[\s\S]*?\*\//g, '');
-  if (plain.includes('/*')) {
-    throw new Error('A comment of the stylesheet is left open.');
-  }
-  walk(plain, '');
-  return rules;
-}
-
 test('the stylesheet reader fails at once on a block or a comment left open, and reads rules in @media and @supports', () => {
   assert.throws(() => cssRules('a { color: red;'), /left open: a \{/);
   assert.throws(() => cssRules('@media (max-width: 600px) { a { color: red; }'), /left open/);
@@ -896,6 +852,7 @@ test("the page's own controls take a thumb's tap 44 px tall: buttons, the naviga
     '.status-item',
     '.status-item a',
     '.fresh-link',
+    '.texts-health-link',
   ];
   const settings = ['.settings-control input', '.settings-control select', '.settings-control textarea', 'details.op > summary', '.settings-more > summary', 'details.setup-again > summary', '.agent-switch'];
   const settingsRule = (media: string) =>

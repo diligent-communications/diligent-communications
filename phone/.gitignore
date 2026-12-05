@@ -1,0 +1,10 @@
+# Local Android SDK pointer (never commit machine paths)
+local.properties
+
+# Gradle and Kotlin build caches / outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+*.iml
+.idea/

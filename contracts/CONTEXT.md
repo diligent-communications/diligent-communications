@@ -41,7 +41,7 @@ On the agent connection a device's sign-in is no sign-in: step 4 of the [host](.
 
 ### Doors
 
-`who.ts`. The four switches of a capture device, each on or off: `texts`, `calls`, `contacts_in` and `people_out`. The first three are for what it may bring in: texts, calls, and contacts it suggests. `OPEN_DOORS` lists them, and the person switches each with [access](../modules/access/CONTEXT.md)'s `capture_set`. `people_out` is reserved: it is off, a set of doors with it on is not one, and no operation reads through it, because in these pieces a device reads nothing. Its type is the one value `false`, so code that would switch it on does not compile. A device's doors travel with its [caller](#caller). An [operation](#operation) that is open to a device says which door a device's call comes through, and the [door](../modules/operations/CONTEXT.md) answers `door_off`, in that operation's own words, for a device whose door is off. No operation is behind a door yet.
+`who.ts`. The four switches of a capture device, each on or off: `texts`, `calls`, `contacts_in` and `people_out`. The first three are for what it may bring in: texts, calls, and contacts it suggests. `OPEN_DOORS` lists them, and the person switches each with [access](../modules/access/CONTEXT.md)'s `capture_set`. `people_out` is reserved: it is off, a set of doors with it on is not one, and no operation reads through it, because in these pieces a device reads nothing. Its type is the one value `false`, so code that would switch it on does not compile. A device's doors travel with its [caller](#caller). An [operation](#operation) that is open to a device says which door a device's call comes through, and the [door](../modules/operations/CONTEXT.md) answers `door_off`, in that operation's own words, for a device whose door is off. `text_add` comes through `texts`. Calls wait for their intake slice.
 
 ### Capture device
 
@@ -110,7 +110,33 @@ The limits here, with how many fields there may be, were chosen while building a
 
 ### Person
 
-`person.ts`. As much of a person as a matter needs: `id`, `name` (at most 100 characters) and `confirmed`, `yes` or `no`. The person's page and ways to reach them are added in a later piece.
+`person.ts`. As much of a person as a matter needs: `id`, `name` (at most 100 characters) and `confirmed`, `yes` or `no`. Ways to reach a person are a shape of their own, [below](#way-to-reach). The person's page is a later piece.
+
+### Way to reach
+
+`reach.ts`. One way to reach a person: `id`; `person`, the person's ID; `kind`, `phone` or `mail`; `shown`, the value as the person typed it, one line of at most 254 characters; and `key`, its identity. A phone number, a short code and a lettered sender are `phone`, a mail address `mail`. The limit was chosen while building and is a proposal, one constant in `reach.ts`.
+
+`reachKey` is the one normaliser. It turns a number or an address, as typed or as a phone or a mailbox reported it, into one opaque key. It is pure: no clock, no database, no setting. It never throws. Blank input has no identity and gives an empty key. Two values are the same way to reach someone only when their whole keys are equal. No rule compares endings, so `+443605550142` and `+13605550142` never match. The phone rules are those of the owner's earlier app, carried over unchanged; mail addresses are added:
+
+| Given, after a `tel:` start and an MMS `/TYPE=` ending are taken off | Key | Example |
+| --- | --- | --- |
+| A mail address: one `@`, no space, a dot after the `@` | `mail:` and the address in lower case | `Dana@Example.com` gives `mail:dana@example.com` |
+| Anything else with a letter, or with no digit | `sender:` and the value in lower case | `CedarBank` gives `sender:cedarbank` |
+| One to six digits | `short:` and the digits, leading zeros kept | `22395` gives `short:22395` |
+| `+`, `011` or `00`, then 8 to 15 digits not starting with 0 | `e164:+` and the digits after the prefix | `011 44 20 7946 0958` gives `e164:+442079460958` |
+| Ten digits | `e164:+1` and the digits | `(360) 555-0142` gives `e164:+13605550142` |
+| Eleven digits starting with 1 | `e164:+` and the digits | `1-360-555-0142` gives `e164:+13605550142` |
+| Eleven to fifteen digits not starting with 0 | `e164:+` and the digits | `442079460958` gives `e164:+442079460958` |
+| Anything else: seven to nine digits, a leading 0, too many digits | `dial:` and the digits | `555-0142` gives `dial:5550142` |
+
+What it supports, and what it leaves out:
+
+- The home numbering plan is North American. A bare ten-digit number is read as one, which is a stated limit for anyone outside it. A number from any other country is recognized only with its country code: after `+`, `011` or `00`, or as all its digits.
+- A local number of seven to nine digits, a number with a leading 0 and no country code, and a malformed long dial string match only the same digits. No area code or country is guessed.
+- A short code and a lettered sender match only themselves, in any case. A number spelled with letters, or with an extension written in words, is a lettered sender. Marks are taken out of digits, so an extension written with a mark such as `;` joins the digits and is no longer the bare number.
+- A mail address is folded to lower case only. Dots and `+tags` are not folded.
+
+`reachKindOf` gives the kind of a key: `mail` for a `mail:` key, `phone` for any other. `isReach` checks a way to reach: its key must be `reachKey` of what is shown, and its kind that key's kind. The screen's files cannot import it and never normalise. [people](../modules/people/CONTEXT.md) does, on the install.
 
 ### Source message
 
@@ -127,7 +153,7 @@ A provider's ID, a thread's and a hint are letters, digits and the marks `_ . : 
 
 ### Handover level
 
-`source-message.ts`. How much of a mail is handed to an agent that sorts: `full`, the words, or `reference`, only the message's IDs. The level applies to mail only. A text or a call has no outside place to be read from, so it is always handed whole: `handoverOf` gives the level for one message, which is the setting for a mail and `full` for a text or a call. Handing a text or a call over is built by the text slice.
+`source-message.ts`. How much of a mail is handed to an agent that sorts: `full`, the words, or `reference`, only the message's IDs. The level applies to mail only. A text or a call has no outside place to be read from, so it is always handed whole: `handoverOf` gives the level for one message, which is the setting for a mail and `full` for a text or a call. The [sorting contract](../modules/sorting/CONTEXT.md) describes the text hand-over. Calls wait for their slice.
 
 ### Reading
 
@@ -137,21 +163,21 @@ A provider's ID, a thread's and a hint are letters, digits and the marks `_ . : 
 - `gone`: the provider no longer has the message.
 - `needs_sign_in`, `not_reachable`, `refused_address`, or `rate_limited` with `wait_seconds`, the wait the provider asked for, or empty when it named none. Each means the message could not be read now, which is never the same as gone.
 
-The source of a text or a call is the install's own [kept words](#kept-words). The reader of them is built by the text slice.
+The source of a text or a call is the install's own [kept words](#kept-words). Sorting asks sources for the batch's texts in one query. The running install's `Reader` reads Gmail. Calls wait for their slice.
 
 ### Kept words
 
 `kept-words.ts`. The words of one text, or of one call's transcript, as Diligent keeps them.
 
 - `message`: the ID of the [source message](#source-message) they belong to.
-- `with`, who the text or call was with, and `sender`, who sent it: each one line, as reported at intake, or empty. `direction`: `in` or `out`.
+- `with`, who the text or call was with, and `sender`, who sent a text or the reported number of a call. Each is one line, as reported at intake, or empty. `direction` is `in` or `out` for texts. A call without a reported direction keeps `unknown`.
 - `words`: the text of a text, or the transcript of a call, which is empty for a call that has none. `attachments`: how many pictures or files came with it, as a count. `words_by`: what made a transcript, one line, empty for a text.
 - `by`: who brought the text or transcript in, `you` or `device:<id>`, as the activity record writes a caller. It does not change.
 - `remove_after`: the UTC time at and after which none of it may be returned.
 
 Once whole, the words are kept in this shape and in no other. A source message, a [line](#line) and an activity line have no field of it, and it has no field for audio or a picture. The parts of a long transcript wait apart until the last one arrives: a staged part is never kept past the earlier of seven days and its call's `remove_after`, and a transcript's staged parts are removed when it is completed or replaced. What an agent writes while sorting is not this shape: the [target map](../map/target.md#what-is-stored-and-for-how-long) says what stays of that.
 
-`text_add` accepts up to 20,000 UTF-16 units of text after normalizing Windows line endings. It sets `remove_after` to 365 days after the earlier of when the text happened and when it was stored, using the database clock. Any landing that releases a text's words must hold them unexpired. S3a stores words through its test door. S3b builds the first read, the clean-out slice removes the words, and the call slice stages a transcript's parts.
+`text_add` accepts up to 20,000 UTF-16 units of text after normalizing Windows line endings. It sets `remove_after` to 365 days after the earlier of when the text happened and when it was stored, using the database clock. Any landing that releases a text's words must hold them unexpired. Sorting reads texts in S3b, and `text_threads` and `text_thread` read them back in S6. The [Calls intake contract](../modules/sources/CONTEXT.md#calls-slice-v1-a-call-comes-in) specifies how the call's revision and staged parts are stored and expired.
 
 A call's words can arrive after the call was sorted. A call sorted as needing no action before its words arrived goes back to wait when they arrive. A call already linked to a matter stays linked, and the matter shows the new words. Both are built by the call slice.
 
@@ -203,12 +229,18 @@ Each is empty until there has been one. Check-ins, and where a line's freshness 
 - `device`: true when a capture [device](#caller) may call it. A device may call an operation that says so and no other, whatever the other's level, one at `none` included. It is said only of an operation at the level `you`, so such an operation is open to a device or the person, and an agent, whose level never reaches `you`, is answered `not_allowed`. The [door](../modules/operations/CONTEXT.md) checks the mark, in its step 3. No operation in the list carries it yet.
 - `door`: said with the mark and never without it. It is the [door](#doors) a device's call comes through, `texts`, `calls` or `contacts_in`, or `none` for an operation that comes through no door, such as a check-in. It is on the operation's entry, not in what its work hands back, so that it cannot be left out by one path of the work and is known before the work runs and when a kept answer is given again. A marked operation that says nothing of its door is not an operation: `isOperation` refuses it, the `Operation` type does not compile without it, and the door of operations does not open with it in its list. An operation that comes through a door lists `door_off` among its results, with its own words for it, and no other operation lists that result. Only the door answers it: a [work](#work) that hands it back is an error.
 - `request_id`: true when it takes a request ID and its answer is kept. Only an operation that changes something may.
+- `file`: true when it hands over a file. It is said only of a read at the level `you` that lists the result `file`, so an agent is answered `not_allowed` and no answer of it is kept. Its work hands the door an answer with the file's letters beside it, under the symbol `FILE_LETTERS` (`withFile`, `fileOf`), never in a field: the answer's JSON never holds them. The host sends such an answer as a [file frame](#file-frame). `attachment_get` is the one such operation.
 - `input`: each input's kind (`text`, `choice`, `yes_no` or `count`), its limits, whether it is required, and whether it is `secret`. A secret is a sign-in the person types. A text may be declared many-lined (`lines: 'many'`).
 - `results`: its own named results, each with its meaning.
 - `shown_once`: answer fields left out of the kept answer and of a repeat.
 - `not_kept`: named results of its own that the door keeps no answer of, as it keeps none of `unavailable`. Each says nothing was done and to ask again, so the same request ID later runs afresh. Only an operation that takes a request ID may name any, and each must be one of its results.
+- `refusals`: named results of its own that refuse the call. The work stores nothing for them, and any writes it hands back with one are only checks. Each must be one of its results; a read may name some too. For a caller with a token, the [door](../modules/operations/CONTEXT.md) holds each one's line, last-seen note and kept answer to that caller's daily refusal bound, as it holds the shared results that refuse a call, and decides by these names alone.
 
 `checkInput` accepts an input only when it is exactly what the operation takes. A refusal names a recognized field and the rule and never repeats the value. An unknown field's name is not returned. A text that is not a secret is refused when it starts or ends with a space or holds a control character. A many-lined text may also hold line breaks. Only a many-lined field marked `keep_space: true` can hold tabs and keep its starting and ending spaces or line breaks. In a many-lined text each Windows line ending becomes a plain line break, and its length is counted after that. The input `checkInput` accepts is the one the operation's work is given.
+
+### File frame
+
+`operation.ts`. How a [file](#operation) is sent, as `FILE_FRAME_TYPE`, `text/plain; charset=us-ascii`: the file's base64url letters, unpadded, then one line break, then the answer as JSON, whose `result` is `file` and whose `size` is the file's size in bytes. Its whole length is declared. A frame is whole only when it ends in that answer and its letters are exactly `lettersFor(size)`; `readFileFrame` gives the answer and letters of a whole frame, and null for any other, and `bytesOfLetters` turns the letters back into bytes. The answer is sent only once the file's source has ended as complete, so a source that fails after its last letter, or a frame cut anywhere, is no file, and a caller never saves one.
 
 ### Work
 

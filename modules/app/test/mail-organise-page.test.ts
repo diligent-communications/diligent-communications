@@ -78,7 +78,7 @@ async function withMail(it: Setup, hash: string, options: { wide: boolean }, bod
     hash,
     origin: it.install.origin,
     headers: () => ({ origin: it.install.origin, 'sec-fetch-site': 'same-origin', cookie: Array.from(it.person.cookies, ([name, value]) => `${name}=${value}`).join('; ') }),
-    media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
+    media: (query) => (['(min-width: 1000px)', '(min-width: 1024px)'].includes(query) ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
     window: { indexedDB: idb, BroadcastChannel: Channel },
   });
   let failed: { error: unknown } | null = null;
@@ -589,6 +589,43 @@ test('arrow movement updates the cursor and the archive key changes the focused 
   });
 });
 
+test('opening a conversation from a row focuses the reading pane, and Escape or Close returns focus to that row', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page }) => {
+    await ready(page);
+    const row = q(page, '.mail-row-link');
+    const thread = row.getAttribute('data-mail-row-thread');
+    const link = () => q(page, `[data-mail-row="${thread}"] .mail-row-link`);
+    const reading = q(page, '[data-mail-reading]');
+    row.focus();
+    // The browser follows a focused link on Enter. The stand-in changes
+    // the address directly, then checks the page's focus handoff.
+    page.go(row.getAttribute('href')!);
+    await page.until(() => !reading.hidden && page.document.activeElement === reading, 'reading pane takes focus');
+    await page.until(() => q(page, '[data-mail-thread]').textContent !== '', 'conversation loaded');
+    await page.idle();
+    // Put the source row below the visible independent list while the reader
+    // owns focus. The stand-in has no layout, so supply these rectangles.
+    const list = Object.assign(q(page, '[data-mail-list]'), {
+      clientTop: 0, clientHeight: 120, scrollTop: 0, getBoundingClientRect: () => ({ top: 100 }),
+    });
+    Object.assign(link().closest('[data-mail-row]')!, {
+      getBoundingClientRect: () => ({ top: 260 - list.scrollTop, bottom: 300 - list.scrollTop }),
+    });
+    await page.document.fire('keydown', { key: 'Escape', target: reading });
+    assert.equal(page.document.activeElement, link());
+    assert.equal(reading.hidden, false);
+    assert.equal(list.scrollTop, 80, 'only the list moves far enough to reveal the focused row');
+    list.clientHeight = 0; // Return to stand-in geometry before Close redraws the list.
+    await q(page, '[data-mail-rows]').fire('click', { target: link(), detail: 0 });
+    assert.equal(page.document.activeElement, reading, 'the already open row can enter reading again');
+    const close = q(page, '[data-mail-back]');
+    close.focus();
+    page.go(close.getAttribute('href')!);
+    await page.until(() => reading.hidden && page.document.activeElement === link(), 'Close returns to the conversation row');
+  });
+});
+
 test('after archiving with focus on a row or the selection bar, focus moves to a remaining row or the heading', async () => {
   const it = await setUp();
   await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page }) => {
@@ -616,6 +653,192 @@ test('after archiving with focus on a row or the selection bar, focus moves to a
     await page.until(() => picks(page).length === 0, 'all rows gone');
     await page.idle();
     assert.equal(page.document.activeElement, q(page, '[data-mail-place-title]'));
+  });
+});
+
+test('the refreshed list reveals the row focused after Close and leaves an unrelated active control alone', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page, idb }) => {
+    await ready(page);
+    const original = picks(page);
+    const thread = original[0]!;
+    const link = () => q(page, `[data-mail-row="${thread}"] .mail-row-link`);
+    const list = Object.assign(q(page, '[data-mail-list]'), {
+      scrollTop: 0, clientHeight: 120, clientTop: 0, getBoundingClientRect: () => ({ top: 100 }),
+    });
+    const document = page.document as PageNode & { createElement(tag: string): PageNode };
+    const create = document.createElement.bind(document);
+    document.createElement = (tag) => {
+      const node = create(tag);
+      if (tag === 'li') {
+        Object.assign(node, { getBoundingClientRect: () => {
+          const at = picks(page).indexOf(node.getAttribute('data-mail-row')!);
+          const top = 100 + at * 44 - list.scrollTop;
+          return { top, bottom: top + 44 };
+        } });
+      }
+      return node;
+    };
+    const reader = Object.assign(q(page, '[data-mail-reading]'), { scrollTop: 89 });
+    const mailbox = q(page, '[data-mail-box]');
+    const reordered = [...original.slice(1), thread];
+
+    for (const moveFocus of [false, true]) {
+      link().focus();
+      page.go(link().getAttribute('href')!);
+      await page.until(() => !reader.hidden && q(page, '[data-mail-thread]').textContent !== '', 'conversation open');
+      await page.idle();
+      list.scrollTop = moveFocus ? 0 : 44;
+      const close = q(page, '[data-mail-back]');
+      close.focus();
+      // Gmail's unread changes leave this cached order usable while its
+      // newer provider order is on the way.
+      kept(idb, 'place').find((record) => record.key === 'primary')!.data.mark = '1';
+      const order = moveFocus ? original : reordered;
+      page.rewrite('mail_list', (answer) => ({ ...answer, order }));
+      const pending = page.hold('mail_list', 10_000);
+      try {
+        page.go(close.getAttribute('href')!);
+        await pending.reached;
+        assert.equal(page.document.activeElement, link(), 'the cached draw returns focus');
+        assert.equal(list.scrollTop, moveFocus ? original.length * 44 - 120 : 0, 'the cached draw reveals the row');
+        if (moveFocus) mailbox.focus();
+        const before = list.scrollTop;
+        const readerBefore = reader.scrollTop;
+        pending.release();
+        await page.until(() => JSON.stringify(picks(page)) === JSON.stringify(order), 'the provider reorder drawn');
+        await page.idle();
+        assert.equal(page.document.activeElement, moveFocus ? mailbox : link());
+        assert.equal(list.scrollTop, moveFocus ? before : original.length * 44 - 120);
+        assert.equal(reader.scrollTop, readerBefore);
+        assert.equal(reader.hidden, true);
+      } finally {
+        pending.release();
+      }
+    }
+  });
+});
+
+async function withRefreshAfterClose(body: (page: StandInPage, thread: string, resume: () => void) => Promise<void>, removeThread = false): Promise<void> {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page, idb }) => {
+    await ready(page);
+    const thread = picks(page)[0]!;
+    const link = () => q(page, `[data-mail-row="${thread}"] .mail-row-link`);
+    link().focus();
+    page.go(link().getAttribute('href')!);
+    await page.until(() => q(page, '[data-mail-thread]').textContent !== '', 'conversation open');
+    await page.idle();
+    const close = q(page, '[data-mail-back]');
+    close.focus();
+    kept(idb, 'place').find((record) => record.key === 'primary')!.data.mark = '1';
+    if (removeThread) {
+      page.rewrite('mail_list', (answer) => ({
+        ...answer,
+        order: answer.order.filter((id: string) => id !== thread),
+        rows: answer.rows.filter((row: { thread: string }) => row.thread !== thread),
+      }));
+    }
+    const pending = page.hold('mail_list', 10_000);
+    try {
+      page.go(close.getAttribute('href')!);
+      await pending.reached;
+      assert.equal(page.document.activeElement, link(), 'the cached list returns focus');
+      await body(page, thread, pending.release);
+    } finally {
+      pending.release();
+    }
+  });
+}
+
+test('the labels refresh after Close restores focus to Starred or the current place if a label is gone', async () => {
+  for (const keep of [true, false]) {
+    await withRefreshAfterClose(async (page, _thread, resume) => {
+      const key = keep ? 'starred' : 'label:Label_billing';
+      const selector = `[data-mail-place="${key}"]`;
+      const before = q(page, selector);
+      before.focus();
+      if (!keep) {
+        page.rewrite('mail_labels', (answer) => ({
+          ...answer,
+          labels: answer.labels.filter((label: { id: string }) => label.id !== 'Label_billing'),
+        }));
+      }
+      resume();
+      await page.until(() => page.document.querySelector(selector) !== before, 'the places are redrawn');
+      await page.idle();
+      assert.equal(page.document.activeElement, q(page, keep ? selector : '[data-mail-place="primary"]'));
+    });
+  }
+});
+
+test('the list refresh after Close restores a focused bulk Archive button or falls back to Pick all', async () => {
+  for (const keep of [true, false]) {
+    await withRefreshAfterClose(async (page, thread, resume) => {
+      const selector = '[data-mail-actions] [data-mail-change="archive"]';
+      await pick(page, thread);
+      const before = q(page, selector);
+      before.focus();
+      resume();
+      await page.until(() => page.document.querySelector(selector) !== before, 'the bulk toolbar is redrawn');
+      await page.idle();
+      assert.equal(page.document.activeElement, q(page, keep ? selector : '[data-mail-pick-all]'));
+      assert.equal(q(page, '[data-mail-actions]').getAttribute('data-picked'), keep ? 'yes' : 'no');
+      assert.deepEqual(changes(page), [], 'focus recovery sends no change');
+    }, !keep);
+  }
+});
+
+test('a narrow refresh reveals the offscreen Primary fallback when a deep place is removed', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: false }, async ({ page, idb }) => {
+    await ready(page);
+    const extra = Array.from({ length: 40 }, (_, index) => ({
+      id: `fixture-${index}`, name: `Fixture label ${index}`, kind: 'label', shown: true, unread: 0,
+    }));
+    const gone = extra.at(-1)!;
+    const labels = kept(idb, 'labels').find((record) => record.key === 'labels')!;
+    labels.data.labels = [...labels.data.labels, ...extra];
+    page.go(q(page, '.mail-row-link').getAttribute('href')!);
+    await page.until(() => q(page, '[data-mail-thread]').textContent !== '', 'conversation open');
+    await page.idle();
+
+    const close = q(page, '[data-mail-back]');
+    kept(idb, 'place').find((record) => record.key === 'primary')!.data.mark = '1';
+    page.rewrite('mail_labels', (answer) => ({ ...answer, labels: [...answer.labels, ...extra.slice(0, -1)] }));
+    const pending = page.hold('mail_list', 10_000);
+    try {
+      page.go(close.getAttribute('href')!);
+      await pending.reached;
+      await q(page, '[data-mail-places-toggle]').fire('click');
+      const selector = `[data-mail-place="label:${gone.id}"]`;
+      q(page, selector).focus();
+      // The stand-in has no browser layout. Model the narrow page scrolled
+      // to the deep label, and its native scroll when Primary receives focus.
+      const scroll = Object.assign(q(page, 'body'), { scrollTop: 1800 });
+      const primaryTop = () => 180 - scroll.scrollTop;
+      assert.ok(primaryTop() < 0, 'Primary is above the viewport');
+      const document = page.document as PageNode & { createElement(tag: string): PageNode };
+      const create = document.createElement.bind(document);
+      document.createElement = (tag) => {
+        const node = create(tag);
+        if (tag === 'a') {
+          const focus = node.focus.bind(node);
+          node.focus = ({ preventScroll }: { preventScroll?: boolean } = {}) => {
+            if (node.getAttribute('data-mail-place') === 'primary' && !preventScroll) scroll.scrollTop = 0;
+            focus();
+          };
+        }
+        return node;
+      };
+      pending.release();
+      await page.until(() => page.document.querySelector(selector) === null, 'the label is removed');
+      await page.idle();
+      assert.equal(page.document.activeElement, q(page, '[data-mail-place="primary"]'));
+      assert.ok(primaryTop() >= 0 && primaryTop() < 700, 'the focused fallback is in the viewport');
+    } finally {
+      pending.release();
+    }
   });
 });
 

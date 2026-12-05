@@ -10,6 +10,7 @@ import { startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { PASSWORD_LENGTH } from '../../access/src/limits.ts';
 import { operationList } from '../../operations/src/list.ts';
+import { cssRules } from './helpers/css-rules.ts';
 
 type StatusItem = { key: string; name: string; short: string; attention: boolean; lines: { kind: string; text: string; heldText?: string; run?: string }[] };
 
@@ -73,7 +74,8 @@ function formsOf(html: string): Form[] {
   for (const [, attributes, body] of html.matchAll(/<form([^>]*)>([\s\S]*?)<\/form>/g)) {
     const operation = /data-operation="([^"]+)"/.exec(attributes!)?.[1];
     assert.ok(operation, 'every form names its operation');
-    const fields = Array.from(body!.matchAll(/<(?:input|select)\s([^>]*)>/g), ([, field]) => ({
+    const entries = Array.from(body!.matchAll(/<(?:input|select|textarea)\s([^>]*)>/g), ([, field]) => field!);
+    const fields = entries.filter((field) => operation !== 'call_add' || !/\bdata-calls-file\b/.test(field)).map((field) => ({
       name: /name="([^"]+)"/.exec(field!)?.[1] ?? '',
       kind: /data-kind="([^"]+)"/.exec(field!)?.[1] ?? 'text',
       required: /\srequired/.test(` ${field}`),
@@ -107,17 +109,25 @@ function calledByScript(source: string): Set<string> {
 test('every operation for the screen has a caller, and each form takes inputs its operation takes', async () => {
   const forms = formsOf(page);
   const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
-  const called = calledByScript(source);
+  const mainCalls = calledByScript(source);
+  // Calls is drawn by calls.js, and Projects & Goals and a matter's project by projects.js.
+  const viewScripts = await Promise.all(['mail-write.js', 'mail-send.js', 'calls.js', 'projects.js'].map((file) => readFile(path.join(publicFolder, file), 'utf8')));
+  const called = new Set([...mainCalls, ...viewScripts.flatMap((file) => [...calledByScript(file)])]);
   // Google's return reaches account_connect_finish: the browser is sent back
   // to the return address, which the screen shows the person to give Google.
   assert.equal(script.RETURN_PATH, RETURN_PATH);
   const reachedByReturn = new Set(['account_connect_finish']);
   const withoutScreenEntry = new Set([
-    // Draft operations are used by the editor planned for a later slice.
-    'draft_get', 'draft_save', 'draft_discard', 'mail_send', 'send_status', 'send_withdraw', 'send_cancel',
-    // Capture devices have no screen yet: the Capture page under Settings
-    // comes with the Texts tab. The finish of a pairing is the device's call.
-    'capture_pair_start', 'capture_pair_finish', 'capture_list', 'capture_set', 'capture_remove', 'line_list', 'line_set',
+    // An agent proposes a reply. The screen can read and discard it.
+    'action_prepare',
+    // An agent suggests a dated step. The person accepts or declines it on
+    // the project or goal, with step_accept and step_decline.
+    'step_suggest',
+    // Capture operations with a server entry only.
+    'call_words_add',
+    'capture_pair_finish',
+    'capture_report',
+    'text_add',
   ]);
   for (const operation of operationList) {
     const mine = forms.filter((form) => form.operation === operation.name);
@@ -147,10 +157,11 @@ test('every operation for the screen has a caller, and each form takes inputs it
   for (const name of called) {
     assert.ok(operationList.some((operation) => operation.name === name), `${name} is an operation`);
   }
-  // The script makes up a request ID for exactly the operations it calls that take one.
+  // The main script makes request IDs for its own changes. The editor and
+  // send code carry their request IDs on their attempts so retries reuse them.
   assert.deepEqual(
     [...script.CHANGES].sort(),
-    operationList.filter((operation) => operation.request_id && called.has(operation.name)).map((operation) => operation.name).sort(),
+    operationList.filter((operation) => operation.request_id && mainCalls.has(operation.name)).map((operation) => operation.name).sort(),
   );
   // A new password's shortest length is the one access sets.
   const lengths = Array.from(page.matchAll(/autocomplete="new-password" minlength="(\d+)"/g), ([, length]) => Number(length));
@@ -393,17 +404,27 @@ test("a message's original is accepted exactly when it is an address the install
   assert.ok(built > 20);
 });
 
-test("a message's Source opens only what gmailOriginal accepted, as a link, and never a window", async () => {
+test("a message's Source opens only a validated Gmail, Texts or matching Calls address, in a link", async () => {
   const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
   const messageSource = source.slice(source.indexOf('function messageSource('), source.indexOf('export const SOURCE_WORDS'));
-  // The answer's address is read once, through the check, and the link is made only from what it gave.
-  assert.deepEqual(Array.from(messageSource.matchAll(/answer\.address/g), ([found]) => found), ['answer.address']);
-  // What the check accepted is kept as the message's state, and the link is drawn only from that.
-  assert.ok(messageSource.includes("const address = gmailOriginal(answer.address);\n      sources.states.set(message.link, address === null ? { kind: 'line', words: SOURCE_WORDS.not_gmail } : { kind: 'open', address });"));
-  assert.deepEqual(Array.from(messageSource.matchAll(/kind: 'open'/g)).length, 1, 'an address to open is set in one place');
-  assert.deepEqual(Array.from(messageSource.matchAll(/href: ([a-z.]+)/g), ([, value]) => value), ['state.address']);
+  assert.equal(Array.from(messageSource.matchAll(/answer\.address/g)).length, 3);
+  assert.ok(messageSource.includes('const address = gmailOriginal(answer.address);\n      const localText = address === null ? textOriginal(answer.address) : null;'));
+  assert.ok(messageSource.includes('callOriginal(answer.address, message.message)'));
+  assert.deepEqual(Array.from(messageSource.matchAll(/kind: 'open'/g)).length, 1, 'an external Gmail address to open is set in one place');
+  assert.deepEqual(Array.from(messageSource.matchAll(/kind: 'open-text'/g)).length, 1, 'a local text address to open is set in one place');
+  assert.deepEqual(Array.from(messageSource.matchAll(/kind: 'open-call'/g)).length, 1);
+  assert.deepEqual(Array.from(messageSource.matchAll(/href: ([a-z.]+)/g), ([, value]) => value), ['state.address', 'state.address', 'state.address']);
   assert.ok(messageSource.includes("target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer'"));
   assert.equal(/window\.open\b|location\.(assign|href|replace)/.test(messageSource), false);
+});
+
+test('a Calls original must be the exact internal address of the current source', async () => {
+  const { callOriginal } = await import(pathToFileURL(path.join(publicFolder, 'calls.js')).href);
+  assert.equal(callOriginal('/#/calls/currentcall', 'currentcall'), '#/calls/currentcall');
+  for (const address of ['/#/calls/othercall', '/#/calls/currentcall?x=1', 'https://example.test/#/calls/currentcall',
+    '/#/calls/currentcall/extra', '/#/texts/line/currentcall', '/#/calls/%63urrentcall', undefined]) {
+    assert.equal(callOriginal(address, 'currentcall'), null);
+  }
 });
 
 test('only Google\'s own permission page, or a page of this install, is opened', () => {
@@ -920,7 +941,11 @@ test("Mail's targets are 44 px to a thumb: a place, the places' fold, a phone's 
   assert.ok(mouse >= 0);
   assert.equal(Array.from(css.matchAll(/\.mail-place,\n\s+\.mail-places-summary \{/g)).length, 1, 'made smaller in that one place');
   assert.match(css, /@media \(max-width: 600px\) \{\s+\.mail-row \{\s+--mail-row-control: var\(--base-size-44\);/);
-  assert.match(css, /@media \(min-width: 601px\) and \(pointer: coarse\) \{\s+\.mail-row \{\s+--mail-row-control: var\(--base-size-44\);\s+min-height: var\(--base-size-44\);/);
+  const coarseRow = cssRules(css).find((rule) => rule.media === '(min-width: 601px) and (pointer: coarse)' && rule.selectors.includes('.mail-row'));
+  assert.ok(coarseRow, 'desktop touch has a row size rule');
+  for (const property of ['--mail-row-control', 'min-height']) {
+    assert.equal(coarseRow.declarations.get(property), 'var(--base-size-44)', `${property} keeps desktop touch controls 44 px tall`);
+  }
   assert.match(css, /\.mail-row-button \{[^}]*height: var\(--mail-row-control\);/);
   assert.ok(ruleOf('.mail-row > .mail-pick').includes('min-height: var(--mail-row-control);'));
   // Its buttons and links are the shared ones, each 44 by 44 px.
@@ -1061,7 +1086,8 @@ test("every entry of the navigation has a name a screen reader says, on a phone 
   // On a phone the Brief's long name is not shown, and its short one is.
   assert.ok(css.includes('.nav-link:has(.nav-short) .nav-name {\n    display: none;\n  }') || css.includes('.nav-link:has(.nav-short) .nav-name {\r\n    display: none;\r\n  }'));
   const links = Array.from(page.matchAll(/<a class="nav-link[^"]*"[^>]*>([\s\S]*?)<\/a>/g), ([, inner]) => inner!);
-  assert.equal(links.length, 8);
+  // The nine views, Calls, Projects & Goals, and More, which a phone shows in their stead.
+  assert.equal(links.length, 12);
   for (const inner of links) {
     // Each has a name as words, and no name is hidden from a screen reader.
     assert.match(inner, /<span class="nav-name">[^<]+<\/span>/);

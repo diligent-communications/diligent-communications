@@ -4,10 +4,16 @@
 // operation returns is ever written into the page as HTML: every word is set
 // as text.
 
-import { FRAME_PAGES, FRAME_SANDBOX, MAIL_KEEP_MS, bodiesAhead, rowFromThread, changeLine, changeTurns, changedRow, deviceBackend, followChanges, frameReport, isPlaceKey, joinThread, labelChoices, leavesPlace, mailActions, mailCache, mailCost, mailRowWords, mailWhen, oppositeChange, orderPutBack, pacer, placeInput, placeIsStale, placeList, placeName, rowsItChanged, stampThread, threadReadAt, tooOld, warmOrder, wipeDevice } from './mail.js';
+import { FILE_BYTES, FILE_FRAME_TYPE, FRAME_PAGES, FRAME_SANDBOX, MAIL_FILE_LIMIT, MAIL_KEEP_MS, canDownload, fileFrameOf, fileSizeWords, bodiesAhead, rowFromThread, changeLine, changeTurns, changedRow, deviceBackend, followChanges, frameReport, isPlaceKey, joinThread, labelChoices, leavesPlace, mailActions, mailCache, mailCost, mailRowWords, mailWhen, oppositeChange, orderPutBack, pacer, placeInput, placeIsStale, placeList, placeName, rowsItChanged, stampThread, threadReadAt, tooOld, warmOrder, wipeDevice } from './mail.js';
 import { mailWriter } from './mail-write.js';
+import { callDirection, callOriginal, makeCallsView } from './calls.js';
+import { parseProjectsRoute, projectPicker, projectsView } from './projects.js';
+import { CAPTURE_DOOR_WORDS, CAPTURE_KIND_WORDS, CAPTURE_STATE_LABELS, TEXT_GRID_COLUMNS, TEXT_RETENTION_NOTE, TEXT_SEARCH_NOTE, TEXT_VIEWS, captureCodeLifetimeMs, captureDeviceSummary, captureHealthSummary, captureLineInfo, captureStatusItems, conversationKey, parseTextsRoute, textBubbleGroups, textDefaultView, textGridValues, textOriginal, textRowWords, textsHref } from './texts.js';
+
+export { TEXT_RETENTION_NOTE, captureCodeLifetimeMs, captureHealthSummary, captureLineInfo, captureStatusItems, parseTextsRoute, textBubbleGroups, textOriginal, textRowWords, textsHref };
 
 export const OPERATION_PATH = '/api/';
+let callsPage;
 
 // The request the screen sends for one operation. The session travels as a
 // cookie the browser keeps, which this script cannot read.
@@ -61,6 +67,10 @@ export const ADVICE = {
   refused: 'Start again from Mailboxes.',
   unknown_account: 'Load Mailboxes again and pick the mailbox from the list.',
   disconnected: 'To read it again, use Sign in again on the mailbox.',
+  unknown_device: 'Load Capture in Settings again and pick the device from the list.',
+  device_off: 'Switch the capture device on first, then pair it again.',
+  unknown_line: 'Load Capture in Settings again and pick the line from the list.',
+  unknown_thread: 'Go back to Texts to open a conversation that is still kept.',
 };
 
 // The input of one form: each filled field, as the kind the operation takes.
@@ -104,6 +114,10 @@ export const CHANGES = [
   'field_add',
   'field_change',
   'mail_change',
+  'capture_pair_start',
+  'capture_set',
+  'capture_remove',
+  'line_set',
 ];
 
 export const KIND_NAMES = { money: 'Money', do: 'Do', reply: 'Reply' };
@@ -474,6 +488,10 @@ function endedAnswer(answer) {
 // should. Whether anything changed is not known.
 const NO_ANSWER = Object.freeze({ result: 'unavailable', description: 'The install did not answer.' });
 
+// What a file that did not arrive whole comes back as: a frame cut short, or
+// one that does not end in the file's answer. Nothing of it is saved.
+const FILE_BROKEN = Object.freeze({ result: 'file_broken', description: 'The file did not arrive whole.' });
+
 // Whether an answer gave this device a new session in place of any it had:
 // a sign-in, or the password set with the set-up code, which signs the
 // device in.
@@ -495,14 +513,31 @@ async function send(operation, input) {
   const session = drawn.session;
   const { path, init } = requestFor(operation, input);
   let answer;
+  let framed = false;
   try {
     const response = await fetch(path, init);
-    answer = await response.json();
+    // A file comes as a file frame: whole, or not a file. Its bytes travel
+    // beside the answer, under a name no answer field can have.
+    if (response.headers.get('content-type') === FILE_FRAME_TYPE) {
+      framed = true;
+      const frame = response.ok ? fileFrameOf(new Uint8Array(await response.arrayBuffer())) : null;
+      answer = frame === null ? FILE_BROKEN : { ...frame.answer, [FILE_BYTES]: frame.bytes };
+    } else {
+      answer = await response.json();
+    }
   } catch {
-    answer = NO_ANSWER;
+    answer = framed ? FILE_BROKEN : NO_ANSWER;
   }
   if (session !== drawn.session) {
     return SESSION_ENDED;
+  }
+  // How many requests of this session the install answered, and how many it
+  // did not: a draw compares them before and after, to know whether its own
+  // requests were answered.
+  if (answer === NO_ANSWER) {
+    drawn.unanswered += 1;
+  } else {
+    drawn.heard += 1;
   }
   if (answer?.result === 'not_signed_in') {
     signInFirst();
@@ -647,14 +682,14 @@ function showAnswer(answer) {
 // `views` are the saved views view_list gave, or null when they could not be
 // loaded; `fields` the person's fields in use; and `from` the view last chosen
 // on this page, which Update offers once the layout has changed.
-const view = { waiting: false, lanes: [], picked: [], walkAgent: null, agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), views: null, fields: [], from: null };
+const view = { waiting: false, lanes: [], picked: [], walkAgent: null, agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), lineLabels: new Map(), views: null, fields: [], from: null };
 
 // Which draw of the screen is the latest, and which session. Each draw of a
 // view takes the next number, and so does signing out. What a draw loaded is
 // put on the screen only while its number is still the latest: an answer that
 // comes back after another row was selected, another view was opened, or the
 // person signed out, is let go.
-const drawn = { latest: 0, session: 0, answered: -1 };
+const drawn = { latest: 0, session: 0, answered: -1, view: null, heard: 0, unanswered: 0 };
 
 function latest(token) {
   return token === drawn.latest;
@@ -670,11 +705,13 @@ function latest(token) {
 function forgetSession() {
   drawn.latest += 1;
   drawn.session += 1;
-  Object.assign(view, { lanes: [], picked: [], walkAgent: null, agents: null, filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), views: null, fields: [], from: null });
+  callsPage?.clear();
+  Object.assign(view, { lanes: [], picked: [], walkAgent: null, agents: null, filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), lineLabels: new Map(), views: null, fields: [], from: null });
   view.drafts.clear();
   moreFor = null;
   agentTokenQueue.length = 0;
   closeAgentDialog(false);
+  closeCaptureDialog(false);
   // The sheet of "more" is closed, and holds no title and no day.
   const sheet = document.getElementById('more');
   try {
@@ -712,15 +749,19 @@ function forgetSession() {
   for (const box of document.querySelectorAll('[data-fallback]')) {
     box.replaceChildren();
   }
-  for (const selector of ['[data-freshness]', '[data-filter-count]', '[data-panel-matter]', '[data-matter]', '[data-held]', '[data-found]', '[data-accounts]', '[data-views]', '[data-steps]', '[data-start-lanes]', '[data-start-keep]', '[data-start-serve]', '[data-agents]']) {
+  for (const selector of ['[data-freshness]', '[data-filter-count]', '[data-panel-matter]', '[data-matter]', '[data-held]', '[data-found]', '[data-accounts]', '[data-views]', '[data-steps]', '[data-start-lanes]', '[data-start-keep]', '[data-start-serve]', '[data-agents]', '[data-capture-devices]', '[data-capture-lines]']) {
     document.querySelector(selector).replaceChildren();
   }
-  // The status bar and the detail over it, the agents' rows and what each
-  // setting is now.
+  // The status bar's items are gone, and the detail over it is closed: the
+  // bar stays, as on every view, and says only that no one is signed in. The
+  // agents' rows and what each setting is now go too.
   closeStatus();
-  document.querySelector('[data-status-bar]').hidden = true;
+  drawSignedOut();
   agentsBusy.clear();
   agentsShown.clear();
+  captureBusy.clear();
+  captureShown.clear();
+  captureLinesBusy.clear();
   for (const now of document.querySelectorAll('[data-setting-now]')) {
     now.textContent = '';
   }
@@ -730,7 +771,7 @@ function forgetSession() {
   for (const selector of ['[data-panel-matter]', '[data-matter]']) {
     document.querySelector(selector).setAttribute('data-shows', '');
   }
-  for (const selector of ['[data-kinds]', '[data-brief-tools]', '[data-views-bar]', '[data-panel]', '[data-brief-state]', '[data-retry]', '[data-notice]']) {
+  for (const selector of ['[data-kinds]', '[data-brief-tools]', '[data-views-bar]', '[data-brief-actions]', '[data-panel]', '[data-brief-state]', '[data-retry]', '[data-notice]']) {
     document.querySelector(selector).hidden = true;
   }
   // What every form showed, in Settings and on Mailboxes: a new agent's
@@ -738,7 +779,7 @@ function forgetSession() {
   for (const output of document.querySelectorAll('output')) {
     output.replaceChildren();
   }
-  for (const selector of ['[data-brief-state]', '[data-held-state]', '[data-search-state]', '[data-accounts-state]', '[data-accounts-returned]', '[data-matter-state]', '[data-panel-state]', '[data-notice-text]', '[data-agents-state]']) {
+  for (const selector of ['[data-brief-state]', '[data-held-state]', '[data-search-state]', '[data-accounts-state]', '[data-accounts-returned]', '[data-matter-state]', '[data-panel-state]', '[data-notice-text]', '[data-agents-state]', '[data-capture-state]', '[data-lines-state]']) {
     const line = document.querySelector(selector);
     line.textContent = '';
     line.hidden = true;
@@ -750,8 +791,14 @@ function forgetSession() {
   document.getElementById('lanes-in-use')?.remove();
   sources.matter = null;
   sources.states = new Map();
-  // Every mail this device kept, and the Mail tab's screen.
+  // Every mail this device kept, the Mail tab's screen, and the Texts tab's screen.
   forgetMail();
+  forgetTexts();
+  // Projects & Goals and the project picker: what each held open, and what
+  // the view showed.
+  projects.forget();
+  projectOnMatter.forget();
+  document.querySelector('[data-view="projects"]').replaceChildren();
 }
 
 // An answer that no one is signed in here sends the person to sign in, with
@@ -1352,10 +1399,27 @@ function screenIs(query) {
   return typeof window.matchMedia === 'function' && window.matchMedia(query).matches;
 }
 
-// A narrow screen shows each matter as a two-line row. A wide one shows a
-// matter's details beside the grid.
+// A narrow screen shows each matter as a two-line row. From 1000 px the
+// window is a fixed frame; from 1024 px Mail's list and reading pane sit
+// side by side (at least 320 px each); from 1152 px a matter's details sit
+// beside the grid (at least 320 px beside at least 640 px for the Brief).
 const NARROW = '(max-width: 600px)';
 const WIDE = '(min-width: 1000px)';
+const MAIL_SPLIT = '(min-width: 1024px)';
+const MATTER_BESIDE = '(min-width: 1152px)';
+
+// Reveal a focused control by moving only its own scrollport.
+function revealInScrollport(port, element) {
+  if (!(port.clientHeight > 0)) return;
+  const top = port.getBoundingClientRect().top + port.clientTop;
+  const bottom = top + port.clientHeight;
+  const row = element.getBoundingClientRect();
+  if (row.top < top) {
+    port.scrollTop += row.top - top;
+  } else if (row.bottom > bottom) {
+    port.scrollTop += Math.min(row.top - top, row.bottom - bottom);
+  }
+}
 
 // The grid while it works: `broken` once it could not start or draw, after
 // which the Brief is the plain list until the page is loaded again. `queue`
@@ -1422,6 +1486,63 @@ function fitGridToRoom() {
 // What a phone's Columns menu says of the two things it does not offer.
 export const PHONE_MENU_NOTE = 'On a phone the screen sets the widths and pins.';
 
+const columnsFitStyles = new Map();
+let changedColumnBox = null;
+
+function fitColumnsMenu() {
+  if (!screenIs(WIDE)) return;
+  for (const viewName of ['brief', 'texts']) {
+    const host = document.querySelector(`[data-view="${viewName}"]`);
+    if (host === null || host.hidden) continue;
+    const panel = host.querySelector('[data-grid-columns][open] .dg-menu-panel');
+    if (panel === null) continue;
+    const { top, width } = panel.getBoundingClientRect();
+    // Use the unshifted anchor to fit after switching from fixed to anchored.
+    const anchorRight = panel.parentElement.getBoundingClientRect().left + width;
+    let style = columnsFitStyles.get(viewName);
+    if (style === undefined) {
+      // Set geometry in the app stylesheet, without an inline style attribute.
+      const sheet = document.querySelector('link[href="/app.css"]')?.sheet;
+      if (!sheet) return;
+      const rule = sheet.insertRule(`[data-view="${viewName}"] [data-grid-columns] > .dg-menu-panel {}`, sheet.cssRules.length);
+      style = sheet.cssRules[rule].style;
+      columnsFitStyles.set(viewName, style);
+    }
+    style.setProperty('--frame-columns-top', `${top}px`);
+    style.setProperty('--frame-columns-anchor-right', `${anchorRight}px`);
+  }
+}
+
+function wrapColumnToggles(bar) {
+  // The component restores focus by label. The old row still has the key
+  // of the checkbox that changed, even after the component replaces it.
+  const changed = changedColumnBox;
+  const restoredKey = changed !== null && changed.closest('[data-grid-toolbar]') !== bar
+    ? changed.closest('[data-grid-col]')?.getAttribute('data-grid-col') ?? null
+    : null;
+  if (restoredKey !== null) changedColumnBox = null;
+  // Wrap each row's checkbox and column name in a clickable label on every
+  // screen so the column name shares the checkbox's hit target without
+  // editing the pinned grid component.
+  for (const row of bar.querySelectorAll('[data-grid-col]')) {
+    const box = row.querySelector('input[type="checkbox"]');
+    const name = row.querySelector('.dg-col-name');
+    if (box !== null && name !== null && name.closest('.dg-col-toggle') === null) {
+      const focused = restoredKey === null
+        ? document.activeElement === box
+        : row.getAttribute('data-grid-col') === restoredKey;
+      const toggle = el('label', { class: 'dg-col-toggle' });
+      toggle.append(box, name);
+      row.prepend(toggle);
+      // Moving the checkbox into its label can remove browser focus.
+      if (focused) {
+        box.focus({ preventScroll: true });
+        revealInScrollport(row.closest('.dg-menu-panel'), box);
+      }
+    }
+  }
+}
+
 // A phone's Columns menu offers what a phone's layout holds: which columns
 // are chosen, and their order. The component draws a row for every column,
 // each marked with its key, with a list to pin it and a field for its width,
@@ -1436,7 +1557,9 @@ export const PHONE_MENU_NOTE = 'On a phone the screen sets the widths and pins.'
 //   person can untick it.
 function trimColumnsMenu() {
   const bar = document.querySelector('[data-view="brief"] [data-grid-toolbar]');
+  wrapColumnToggles(bar);
   if (!screenIs(NARROW)) {
+    fitColumnsMenu();
     return;
   }
   bar.querySelector('[data-grid-col="done"]')?.remove();
@@ -1459,6 +1582,13 @@ function trimColumnsMenu() {
   }
 }
 
+function trimTextsColumnsMenu() {
+  const bar = document.querySelector('[data-view="texts"] [data-grid-toolbar]');
+  if (bar === null) return;
+  wrapColumnToggles(bar);
+  fitColumnsMenu();
+}
+
 // A box of the Columns menu ticked or unticked on a phone: which column, and
 // which of the two. The component then hands its layout to be kept, where a
 // column that gave way is hidden whether or not it is chosen: this is how
@@ -1466,7 +1596,16 @@ function trimColumnsMenu() {
 function columnTouched(event) {
   const box = event.target;
   const row = box?.closest?.('[data-grid-col]') ?? null;
-  if (screenIs(NARROW) && row !== null && box.getAttribute('type') === 'checkbox') {
+  if (row === null || box.getAttribute('type') !== 'checkbox') return;
+  if (box === document.activeElement) {
+    changedColumnBox = box;
+    // A local toggle redraws synchronously. Forget a change with no redraw
+    // after the observer has had a chance to see the replacement.
+    setTimeout(() => {
+      if (changedColumnBox === box) changedColumnBox = null;
+    }, 0);
+  }
+  if (screenIs(NARROW)) {
     grid.touched = { key: row.getAttribute('data-grid-col'), chosen: box.checked === true };
   }
 }
@@ -1714,6 +1853,8 @@ function layoutNow(mode) {
 // on a wider screen only; a narrow one only chooses.
 function drawViews() {
   document.querySelector('[data-views-bar]').hidden = false;
+  // Save view and Add field are shown with the strip, with any Brief.
+  document.querySelector('[data-brief-actions]').hidden = false;
   const strip = document.querySelector('[data-views]');
   const narrow = screenIs(NARROW);
   document.querySelector('[data-views-open]').hidden = narrow || view.views === null;
@@ -1987,6 +2128,7 @@ async function renderBrief(token) {
     document.querySelector('[data-kinds]').hidden = true;
     document.querySelector('[data-brief-tools]').hidden = true;
     document.querySelector('[data-views-bar]').hidden = true;
+    document.querySelector('[data-brief-actions]').hidden = true;
     return;
   }
   view.lanes = answer.lanes;
@@ -2041,9 +2183,18 @@ async function drawBrief() {
     first = first && shown[kind].length === 0;
     section.querySelector('[data-kind-count]').textContent = String(shown[kind].length);
   }
+  // The grid draws its rows again by taking them out and putting them back,
+  // which for a moment leaves their region with nothing to scroll. Where the
+  // region was scrolled to is put back once they are drawn, so a matter
+  // opened or closed beside the grid leaves the rows where they were.
+  const region = document.querySelector('[data-scroll="rows"]');
+  const scrolled = region.scrollTop;
   const gridDrawn = await drawGrid(Object.fromEntries(KIND_ORDER.map((kind) => [kind, shown[kind].map(gridRow)])));
   if (mine !== grid.draws || view.brief === null) {
     return;
+  }
+  if (region.scrollTop !== scrolled) {
+    region.scrollTop = scrolled;
   }
   // The grid may have been made again, and other columns given way.
   document.querySelector('[data-filter-count]').textContent = toolsLine(showing, total, gridDrawn ? gaveTitles() : []);
@@ -2063,7 +2214,7 @@ async function drawBrief() {
 // Stop.
 async function renderFreshness(token) {
   const box = document.querySelector('[data-freshness]');
-  const [status, listed] = await Promise.all([call('sort_status'), call('account_list')]);
+  const [status, listed, capture, linesList] = await Promise.all([call('sort_status'), call('account_list'), call('capture_status'), call('line_list')]);
   const whos = status.result !== 'status' ? [] : [...status.accounts.map((account) => account.last_complete_sort?.by), status.run?.by].filter((who) => typeof who === 'string');
   const agents = await agentNamesFor(whos, view.agents, loadAgents);
   if (!latest(token)) {
@@ -2072,10 +2223,20 @@ async function renderFreshness(token) {
   view.agents = agents;
   const mailboxes = listed.result === 'listed' ? listed.accounts : null;
   view.labels = new Map((mailboxes ?? []).map((mailbox) => [mailbox.id, mailbox.label]));
-  const items = statusItems(status, mailboxes, view.agents, view.labels);
+  view.lineLabels = new Map((linesList.result === 'listed' && Array.isArray(linesList.lines) ? linesList.lines : []).map((one) => [one.id, one.label]));
+  const allLabels = new Map([...view.lineLabels, ...view.labels]);
+  const items = statusItems(status, mailboxes, view.agents, allLabels, capture, linesList);
+  // The bar is on every view, and each view asks again. Items that say what
+  // they said are left as they are, with any detail open over them: the bar
+  // is a status region, and one drawn again is read out again.
+  const said = JSON.stringify(items);
+  if (said === statusShown.said) {
+    return;
+  }
   // A detail still open shows the item it was opened for, drawn again.
   const open = items.find((item) => item.key === statusShown.key);
   closeStatus();
+  statusShown.said = said;
   box.replaceChildren(
     ...items.map((item) => {
       const dot = el('span', { class: 'status-dot', 'aria-hidden': 'true' });
@@ -2099,8 +2260,21 @@ async function renderFreshness(token) {
   }
 }
 
-// The item whose lines the detail over the status bar shows, if it is open.
-const statusShown = { key: null };
+// The item whose lines the detail over the status bar shows, if it is open,
+// and what the bar's items say now, so they are drawn again only when that
+// changes.
+const statusShown = { key: null, said: null };
+
+// What the bar says where no one is signed in: at the walk's first step, and
+// when a session ends. It asks the install nothing.
+const SIGNED_OUT_STATUS = 'Not signed in';
+
+function drawSignedOut() {
+  statusShown.said = null;
+  document.querySelector('[data-freshness]').replaceChildren(
+    el('span', { class: 'status-item', 'data-signed-out': '' }, el('span', { class: 'status-dot', 'aria-hidden': 'true' }), el('span', { text: SIGNED_OUT_STATUS })),
+  );
+}
 
 // One line of an item in full, as the detail over the status bar shows it.
 function freshnessRow(line) {
@@ -2123,7 +2297,11 @@ function openStatus(item, button) {
     other.setAttribute('aria-expanded', 'false');
   }
   statusShown.key = item.key;
-  document.querySelector('[data-status-detail]').replaceChildren(...item.lines.map(freshnessRow));
+  const rows = item.lines.map(freshnessRow);
+  if (item.key.startsWith('capture:')) {
+    rows.push(el('p', { class: 'fresh fresh-capture-link' }, el('a', { class: 'fresh-link', href: '#/settings?part=capture', text: 'Open Capture in Settings' })));
+  }
+  document.querySelector('[data-status-detail]').replaceChildren(...rows);
   button.setAttribute('aria-expanded', 'true');
   try {
     document.getElementById('status-detail').showPopover();
@@ -2512,6 +2690,9 @@ async function renderMatter(id, params, box, state, token) {
     save: (value, sent) => save('notes', value.trim(), sent),
   });
 
+  // The project the matter is on, which projects.js draws once the page is up.
+  const projectBox = el('div', { 'data-matter-project': true });
+
   // The person's own fields, one row each, edited in place like the others.
   const values = got.values !== null && typeof got.values === 'object' ? got.values : {};
   const own = (Array.isArray(got.fields) ? got.fields : []).map((field) =>
@@ -2588,6 +2769,7 @@ async function renderMatter(id, params, box, state, token) {
         'li',
         { class: 'message' },
         el('p', { class: 'message-head' }, el('span', { class: 'message-sender', text: message.sender }), el('time', { datetime: message.sent_at, text: whenName(message.sent_at) })),
+        message.call === undefined ? null : el('p', { class: 'muted message-call-direction', text: `Call · ${callDirection(message.call.direction)}` }),
         el('blockquote', { text: message.quote }),
         messageSource(message, matter),
       );
@@ -2633,7 +2815,7 @@ async function renderMatter(id, params, box, state, token) {
     later === undefined ? null : el('p', { class: 'later muted', text: later }),
     stateRow,
     el('section', { class: 'part', 'aria-labelledby': 'summary' }, el('h2', { id: 'summary', text: 'Summary' }), el('p', { text: matter.summary || 'No summary yet.' }), matter.latest_update === '' ? null : el('p', { class: 'latest' }, el('span', { class: 'field-label', text: 'Latest ' }), el('span', { text: matter.latest_update }))),
-    el('section', { class: 'part fields', 'aria-label': 'Details' }, kind, lane, due, notes, ...own),
+    el('section', { class: 'part fields', 'aria-label': 'Details' }, kind, lane, due, notes, projectBox, ...own),
     el('section', { class: 'part', 'aria-labelledby': 'with' }, el('h2', { id: 'with', text: 'With' }), people.length === 0 ? el('p', { class: 'muted', text: 'No one is on this matter yet.' }) : whoList),
     el('section', { class: 'part', id: 'messages', 'aria-labelledby': 'messages-title' }, el('h2', { id: 'messages-title', text: 'Messages' }), got.messages.length === 0 ? el('p', { class: 'muted', text: 'No messages are behind this matter now.' }) : messages),
     el('section', { class: 'part', 'aria-labelledby': 'history-title' }, el('h2', { id: 'history-title', text: 'History' }), history),
@@ -2642,6 +2824,7 @@ async function renderMatter(id, params, box, state, token) {
   box.replaceChildren(...parts.filter((part) => part !== null));
   box.setAttribute('data-shows', matter.id);
   state.hidden = true;
+  void projectOnMatter.draw(projectBox, matter.id);
   if (params.get('at') === 'messages') {
     document.getElementById('messages').scrollIntoView();
   }
@@ -2675,8 +2858,8 @@ function fieldControl(field, value) {
 // longer has says so, in the screen's own words. Any other has Source, which
 // asks `source_open` at the moment it is pressed: the source is checked live.
 // The answer is used only while the session is the same and the box still
-// shows this matter. An address is opened only when it is Gmail's own address
-// for an original message, as a link the person follows, never a pop-up.
+// shows this matter. A link leads to Gmail's own message, a kept text or the
+// call for this source ID, as a link the person follows, never a pop-up.
 function messageSource(message, matter) {
   if (message.reachable === 'gone') {
     return el('p', { class: 'message-source muted', 'data-message-source': message.link, text: SOURCE_WORDS.gone });
@@ -2685,6 +2868,14 @@ function messageSource(message, matter) {
   const place = el('div', { class: 'message-source', 'data-message-source': message.link });
   if (state?.kind === 'open') {
     place.append(el('a', { class: 'button button-quiet', href: state.address, target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer', text: 'Open in Gmail' }));
+    return place;
+  }
+  if (state?.kind === 'open-text') {
+    place.append(el('a', { class: 'button button-quiet', href: state.address, text: 'Open in Texts' }));
+    return place;
+  }
+  if (state?.kind === 'open-call') {
+    place.append(el('a', { class: 'button button-quiet', href: state.address, text: 'Open in Calls' }));
     return place;
   }
   const checking = state?.kind === 'checking';
@@ -2725,13 +2916,23 @@ function messageSource(message, matter) {
       const session = drawn.session;
       await rerender();
       if (session === drawn.session && matterBoxes(matter.id).length > 0) {
-        showNotice(SOURCE_WORDS.gone_now);
+        showNotice(message.call === undefined ? SOURCE_WORDS.gone_now
+          : 'This call is no longer available. The matter keeps its summary, quote and history.');
       }
       return;
     }
     if (answer.result === 'open_this') {
       const address = gmailOriginal(answer.address);
-      sources.states.set(message.link, address === null ? { kind: 'line', words: SOURCE_WORDS.not_gmail } : { kind: 'open', address });
+      const localText = address === null ? textOriginal(answer.address) : null;
+      const localCall = address === null && localText === null ? callOriginal(answer.address, message.message) : null;
+      sources.states.set(
+        message.link,
+        address !== null
+          ? { kind: 'open', address }
+          : localText !== null
+            ? { kind: 'open-text', address: localText.href }
+            : localCall !== null ? { kind: 'open-call', address: localCall } : { kind: 'line', words: SOURCE_WORDS.not_gmail },
+      );
     } else if (answer.result === 'unknown_message') {
       sources.states.set(message.link, { kind: 'line', words: SOURCE_WORDS.unknown_message, again: true });
     } else {
@@ -2957,13 +3158,16 @@ export function mailLines(status, mailboxes) {
 // try did not finish needs attention, and so does sorting when how fresh it
 // is could not be loaded, when a sort left mail to sort, or when a message is
 // held for the person.
-export function statusItems(status, mailboxes, agents, labels = new Map()) {
+export function statusItems(status, mailboxes, agents, labels = new Map(), capture = null, linesList = null) {
   const items = [];
   if (mailboxes !== null && mailboxes.every((mailbox) => mailbox.state === 'disconnected')) {
     items.push({ key: 'setup', name: 'No mailbox is connected yet.', short: '', attention: true, lines: [] });
   }
   for (const line of mailLines(status, mailboxes)) {
     items.push({ key: `mail:${line.id}`, name: line.label, short: line.short, attention: line.kind === 'mail-try', lines: [line] });
+  }
+  for (const item of captureStatusItems(capture, linesList, whenName)) {
+    items.push(item);
   }
   const lines = freshnessLines(status, agents, labels);
   const counts = lines.find((line) => line.kind === 'counts');
@@ -3249,8 +3453,19 @@ export function settingWords(answer) {
   };
 }
 
-async function renderSettings(token) {
-  const [settings, agents] = await Promise.all([call('settings_get'), call('agent_list')]);
+function scrollToSettingsPart(part) {
+  const heading = document.getElementById(part);
+  (heading?.closest?.('.settings-section-head') ?? heading)?.scrollIntoView({ block: 'start' });
+}
+
+async function renderSettings(token, params = new URLSearchParams()) {
+  const [settings, agents, devices, capture, linesList] = await Promise.all([
+    call('settings_get'),
+    call('agent_list'),
+    call('capture_list'),
+    call('capture_status'),
+    call('line_list'),
+  ]);
   if (!latest(token)) {
     return;
   }
@@ -3259,6 +3474,487 @@ async function renderSettings(token) {
     now.textContent = words === null ? 'could not be loaded' : words[now.getAttribute('data-setting-now')];
   }
   drawAgents(agents);
+  drawCapture(devices, capture, linesList);
+  const part = params.get('part');
+  if (part && ['set-up', 'mailboxes', 'capture', 'agents', 'sorting', 'views-fields', 'people', 'activity'].includes(part)) {
+    scrollToSettingsPart(part);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Capture under Settings: list devices, switch off/on, toggle doors, pair
+// again, remove, and inspect/rename capture lines.
+
+const captureBusy = new Map();
+const captureShown = new Map();
+const captureLinesBusy = new Set();
+const capturePairing = { request: 0, inFlight: false, codeShown: false };
+let captureCodeTimer = 0;
+
+function drawCapture(listed, status, linesList) {
+  captureShown.clear();
+  const deviceBox = document.querySelector('[data-capture-devices]');
+  const deviceState = document.querySelector('[data-capture-state]');
+  const devices = listed.result === 'listed' && Array.isArray(listed.devices) ? listed.devices : null;
+  deviceState.textContent = devices === null ? 'The capture devices could not be loaded.' : devices.length === 0 ? 'No capture device is paired yet.' : '';
+  deviceState.hidden = deviceState.textContent === '';
+  deviceBox.replaceChildren(...(devices ?? []).map(captureDeviceRow));
+
+  const lineBox = document.querySelector('[data-capture-lines]');
+  const lineState = document.querySelector('[data-lines-state]');
+  const lines = linesList.result === 'listed' && Array.isArray(linesList.lines) ? linesList.lines : null;
+  const statusMap = new Map((status.result === 'status' && Array.isArray(status.lines) ? status.lines : []).map((one) => [one.line, one]));
+  if (lines === null && status.result !== 'status') {
+    lineState.textContent = 'The capture lines could not be loaded.';
+    lineState.hidden = false;
+    lineBox.replaceChildren();
+    return;
+  }
+  const allIds = [...new Set([...(lines ?? []).map((one) => one.id), ...statusMap.keys()])];
+  const lineMap = new Map((lines ?? []).map((one) => [one.id, one]));
+  lineState.textContent = allIds.length === 0 ? 'No capture line yet. Pairing a device creates its line.' : '';
+  lineState.hidden = lineState.textContent === '';
+  lineBox.replaceChildren(...allIds.map((id) => captureLineRow(lineMap.get(id) ?? { id, label: id, number: null }, statusMap.get(id) ?? null, lineMap)));
+}
+
+function captureDeviceRow(device) {
+  const titleId = `capture-device-${device.id}`;
+  let saved = {
+    on: device.on === true,
+    texts: device.doors?.texts === true,
+    calls: device.doors?.calls === true,
+    contacts_in: device.doors?.contacts_in === true,
+  };
+  const pending = captureBusy.get(device.id);
+  const summary = captureDeviceSummary(device, whenName);
+
+  let on = pending?.on ?? saved.on;
+  const access = el('button', { type: 'button', class: 'agent-switch', role: 'switch', 'aria-label': `Access for ${device.name}` });
+  const word = el('span', { 'aria-hidden': 'true' });
+  access.append(word);
+
+  const doorInputs = {};
+  const doorBoxes = ['texts', 'calls', 'contacts_in'].map((door) => {
+    const isChecked = (pending?.[door] ?? saved[door]) === true;
+    const input = el('input', { type: 'checkbox', checked: isChecked });
+    input.checked = isChecked;
+    doorInputs[door] = input;
+    return el('label', { class: 'capture-door-toggle' }, input, el('span', { text: CAPTURE_DOOR_WORDS[door] }));
+  });
+
+  const save = el('button', { type: 'button', class: 'button', 'data-capture-save': '', 'aria-label': `Save changes for ${device.name}`, text: 'Save' });
+  const pairAgain = el('button', { type: 'button', class: 'button', 'data-capture-repair': '', text: 'Pair again' });
+  const removeBtn = el('button', { type: 'button', class: 'button button-plain', 'data-capture-remove': '', text: 'Remove' });
+  const confirmRemove = el('button', { type: 'button', class: 'button capture-danger', 'data-capture-confirm-remove': '', text: 'Confirm remove', hidden: true });
+  const cancelRemove = el('button', { type: 'button', class: 'button', 'data-capture-cancel-remove': '', text: 'Cancel', hidden: true });
+  const said = el('p', { class: 'agent-said settings-description', role: 'status' });
+  const metaSummary = el('span', { text: `${summary.kind} · ${summary.status} · ${summary.doorsText}` });
+
+  const dirty = () => on !== saved.on || ['texts', 'calls', 'contacts_in'].some((door) => doorInputs[door].checked !== saved[door]);
+  const update = () => {
+    access.setAttribute('aria-checked', String(on));
+    word.textContent = on ? 'On' : 'Off';
+    save.hidden = !captureBusy.has(device.id) && !dirty();
+    pairAgain.disabled = captureBusy.has(device.id) || !saved.on;
+  };
+
+  access.addEventListener('click', () => {
+    if (!captureBusy.has(device.id)) {
+      on = !on;
+      update();
+    }
+  });
+  for (const input of Object.values(doorInputs)) {
+    input.addEventListener('change', update);
+  }
+  save.addEventListener('click', () => {
+    if (save.hidden || captureBusy.has(device.id)) return;
+    const req = {};
+    if (on !== saved.on) req.on = on;
+    for (const door of ['texts', 'calls', 'contacts_in']) {
+      if (doorInputs[door].checked !== saved[door]) req[door] = doorInputs[door].checked;
+    }
+    void setCaptureDevice(device.id, req, {
+      on,
+      texts: doorInputs.texts.checked,
+      calls: doorInputs.calls.checked,
+      contacts_in: doorInputs.contacts_in.checked,
+    });
+  });
+  pairAgain.addEventListener('click', () => {
+    if (!captureBusy.has(device.id) && saved.on) {
+      void repairCaptureDevice(device);
+    }
+  });
+  removeBtn.addEventListener('click', () => {
+    if (captureBusy.has(device.id)) return;
+    removeBtn.hidden = true;
+    confirmRemove.hidden = false;
+    cancelRemove.hidden = false;
+    cancelRemove.focus();
+  });
+  cancelRemove.addEventListener('click', () => {
+    confirmRemove.hidden = true;
+    cancelRemove.hidden = true;
+    removeBtn.hidden = false;
+    removeBtn.focus();
+  });
+  confirmRemove.addEventListener('click', () => {
+    if (!captureBusy.has(device.id)) {
+      void removeCaptureDevice(device);
+    }
+  });
+
+  const lock = (isBusy) => {
+    access.disabled = isBusy;
+    for (const input of Object.values(doorInputs)) input.disabled = isBusy;
+    save.disabled = isBusy;
+    pairAgain.disabled = isBusy || !saved.on;
+    removeBtn.disabled = isBusy;
+    confirmRemove.disabled = isBusy;
+    cancelRemove.disabled = isBusy;
+  };
+
+  captureShown.set(device.id, {
+    start() {
+      lock(true);
+      said.textContent = WAITING_LINE;
+    },
+    finish(answer) {
+      lock(false);
+      if (answer.result === 'changed' && answer.device) {
+        saved = {
+          on: answer.device.on === true,
+          texts: answer.device.doors?.texts === true,
+          calls: answer.device.doors?.calls === true,
+          contacts_in: answer.device.doors?.contacts_in === true,
+        };
+        on = saved.on;
+        for (const door of ['texts', 'calls', 'contacts_in']) doorInputs[door].checked = saved[door];
+        const nextSummary = captureDeviceSummary(answer.device, whenName);
+        metaSummary.textContent = `${nextSummary.kind} · ${nextSummary.status} · ${nextSummary.doorsText}`;
+      }
+      update();
+      said.textContent = [answer.description, ADVICE[answer.result]].filter(Boolean).join(' ');
+    },
+  });
+
+  if (pending !== undefined) {
+    lock(true);
+    said.textContent = WAITING_LINE;
+  }
+  update();
+
+  return el(
+    'section',
+    { class: 'settings-row capture-row', 'aria-labelledby': titleId, 'data-capture-device': device.id },
+    el(
+      'div',
+      { class: 'settings-label' },
+      el('h3', { id: titleId, class: 'agent-name', text: device.name }),
+      el(
+        'p',
+        { class: 'settings-description agent-meta' },
+        metaSummary,
+        ' · Last seen ',
+        device.last_seen_at === null ? 'never' : el('time', { datetime: device.last_seen_at, text: whenName(device.last_seen_at) }),
+        ' · ',
+        el('code', { class: 'agent-id', text: device.id }),
+      ),
+      el('div', { class: 'capture-doors', role: 'group', 'aria-label': `Doors for ${device.name}` }, ...doorBoxes),
+    ),
+    el('div', { class: 'settings-control capture-controls' }, access, save, pairAgain, removeBtn, confirmRemove, cancelRemove),
+    said,
+  );
+}
+
+async function setCaptureDevice(id, request, choice) {
+  if (captureBusy.has(id)) return;
+  captureBusy.set(id, choice);
+  captureShown.get(id)?.start();
+  const answer = await change('capture_set', { device: id, ...request });
+  if (endedAnswer(answer)) return;
+  captureBusy.delete(id);
+  captureShown.get(id)?.finish(answer);
+  if (answer.result === 'changed') {
+    await renderFreshness(drawn.latest);
+  }
+}
+
+async function repairCaptureDevice(device) {
+  if (captureBusy.has(device.id)) return;
+  const dialog = document.querySelector('[data-capture-dialog]');
+  const pairForm = dialog.querySelector('[data-capture-pair-form]');
+  if (capturePairing.inFlight || capturePairing.codeShown || dialog.open || busy.has(pairForm)) {
+    captureShown.get(device.id)?.finish({ result: 'busy', description: 'Finish or close the active pairing dialog before starting another pairing.' });
+    return;
+  }
+  const session = drawn.session;
+  const myReq = ++capturePairing.request;
+  capturePairing.inFlight = true;
+  captureBusy.set(device.id, { repairing: true });
+  captureShown.get(device.id)?.start();
+  const answer = await change('capture_pair_start', { device: device.id });
+  if (endedAnswer(answer)) return;
+  captureBusy.delete(device.id);
+  if (session !== drawn.session || myReq !== capturePairing.request) {
+    captureShown.get(device.id)?.finish({ result: 'cancelled', description: 'Pairing request was superseded.' });
+    return;
+  }
+  capturePairing.inFlight = false;
+  if (answer.result === 'pair_this' && typeof answer.code === 'string') {
+    const shown = showCaptureCode(dialog, answer, myReq);
+    captureShown.get(device.id)?.finish({
+      result: 'pair_this',
+      description: shown
+        ? `A new pairing code was created for "${device.name}".`
+        : `Pairing code for "${device.name}" could not be shown because its expiry time was missing or already past.`,
+    });
+    await renderFreshness(drawn.latest);
+    return;
+  }
+  captureShown.get(device.id)?.finish(answer);
+}
+
+async function removeCaptureDevice(device) {
+  if (captureBusy.has(device.id)) return;
+  captureBusy.set(device.id, { removing: true });
+  captureShown.get(device.id)?.start();
+  const session = drawn.session;
+  const answer = await change('capture_remove', { device: device.id });
+  if (endedAnswer(answer)) return;
+  captureBusy.delete(device.id);
+  if (answer.result === 'removed') {
+    await rerender();
+    if (session === drawn.session) {
+      showNotice(answer.description);
+    }
+    return;
+  }
+  captureShown.get(device.id)?.finish(answer);
+}
+
+function captureLineRow(line, statusEntry, lineMap) {
+  const titleId = `capture-line-${line.id}`;
+  const info = statusEntry ? captureLineInfo(statusEntry, lineMap, whenName) : null;
+  const labelInput = el('input', { type: 'text', value: line.label, maxlength: 60, autocomplete: 'off', 'aria-label': `Label for line ${line.label}` });
+  const saveBtn = el('button', { type: 'button', class: 'button', text: 'Rename', disabled: true });
+  const said = el('p', { class: 'agent-said settings-description', role: 'status' });
+  const sync = () => {
+    const trimmed = labelInput.value.trim();
+    saveBtn.disabled = captureLinesBusy.has(line.id) || trimmed === '' || trimmed === line.label;
+  };
+  labelInput.addEventListener('input', sync);
+  saveBtn.addEventListener('click', async () => {
+    const nextLabel = labelInput.value.trim();
+    if (captureLinesBusy.has(line.id) || nextLabel === '' || nextLabel === line.label) return;
+    captureLinesBusy.add(line.id);
+    labelInput.disabled = true;
+    saveBtn.disabled = true;
+    said.textContent = WAITING_LINE;
+    const session = drawn.session;
+    const answer = await change('line_set', { line: line.id, label: nextLabel });
+    if (endedAnswer(answer)) return;
+    captureLinesBusy.delete(line.id);
+    labelInput.disabled = false;
+    if (answer.result === 'changed') {
+      await rerender();
+      if (session === drawn.session) {
+        showNotice(`Renamed capture line to "${answer.line.label}".`);
+      }
+      return;
+    }
+    sync();
+    said.textContent = [answer.description, ADVICE[answer.result]].filter(Boolean).join(' ');
+  });
+
+  const badgeClass = info === null ? 'badge' : info.state === 'fresh' ? 'badge badge-open' : info.attention ? 'badge badge-waiting' : 'badge';
+  return el(
+    'section',
+    { class: 'settings-row capture-line-row', 'aria-labelledby': titleId, 'data-capture-line': line.id, 'data-capture-state-value': info?.state ?? 'unknown' },
+    el(
+      'div',
+      { class: 'settings-label' },
+      el(
+        'div',
+        { class: 'capture-line-head' },
+        el('h3', { id: titleId, class: 'agent-name', text: line.label }),
+        info === null ? null : el('span', { class: badgeClass, text: info.badge }),
+        line.number ? el('span', { class: 'muted capture-line-number', text: line.number }) : null,
+      ),
+      info === null ? null : el('p', { class: `settings-description${info.attention ? ' capture-attention-text' : ''}`, text: info.explanation }),
+      info === null ? null : el('p', { class: 'settings-description', text: info.checkInText }),
+      info === null ? null : el('p', { class: 'settings-description', text: info.newestText }),
+      el('p', { class: 'settings-description' }, 'Line ID: ', el('code', { class: 'agent-id', text: line.id })),
+    ),
+    el('div', { class: 'settings-control capture-line-controls' }, labelInput, saveBtn),
+    said,
+  );
+}
+
+// Short-lived pairing dialog: pairing codes stay in memory only, auto-clear on
+// expiry, dismiss, or session end, and never reach storage or form output.
+function clearCaptureCodeTimer() {
+  clearTimeout(captureCodeTimer);
+  captureCodeTimer = 0;
+}
+
+function showCaptureCode(dialog, answer, expectedReq = capturePairing.request) {
+  if (expectedReq !== capturePairing.request) {
+    return false;
+  }
+  clearCaptureCodeTimer();
+  const form = dialog.querySelector('[data-capture-pair-form]');
+  form.reset();
+  form.querySelector('output').replaceChildren();
+  form.hidden = true;
+  const name = answer.device?.name ?? 'Capture device';
+  const kind = CAPTURE_KIND_WORDS[answer.device?.kind] ?? answer.device?.kind ?? 'device';
+  dialog.querySelector('[data-capture-dialog-title]').textContent = `Pair ${name}`;
+  dialog.querySelector('[data-capture-paired-meta]').textContent = `${kind} · Line ${answer.line ?? ''}`;
+  dialog.querySelector('[data-capture-origin]').textContent = location.origin ?? '';
+  const codeEl = dialog.querySelector('[data-capture-code]');
+  const copyBtn = dialog.querySelector('[data-capture-copy]');
+  const doneBtn = dialog.querySelector('[data-capture-done]');
+  const expiresEl = dialog.querySelector('[data-capture-expires]');
+  dialog.querySelector('[data-capture-copy-status]').textContent = '';
+  dialog.querySelector('[data-capture-paired]').hidden = false;
+
+  const lifetimeMs = captureCodeLifetimeMs(answer.expires_at);
+  if (lifetimeMs <= 0) {
+    // Fail closed: never expose a code with a missing, malformed, or past expiry.
+    codeEl.textContent = '';
+    copyBtn.disabled = true;
+    capturePairing.codeShown = false;
+    expiresEl.textContent = 'This pairing code could not be shown because its expiry time is missing or already past. Start a new pairing to get a fresh code.';
+    if (!dialog.open) {
+      dialog.showModal();
+    }
+    doneBtn.focus();
+    return false;
+  }
+
+  codeEl.textContent = answer.code;
+  copyBtn.disabled = false;
+  capturePairing.codeShown = true;
+  expiresEl.textContent = `Expires ${whenName(answer.expires_at)}. Enter the install address and code in the capture app before then.`;
+  const session = drawn.session;
+  captureCodeTimer = setTimeout(() => {
+    if (session !== drawn.session || expectedReq !== capturePairing.request) return;
+    codeEl.textContent = '';
+    copyBtn.disabled = true;
+    capturePairing.codeShown = false;
+    expiresEl.textContent = 'This pairing code has expired and was cleared. Start a new pairing to get another code.';
+  }, lifetimeMs);
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+  copyBtn.focus();
+  return true;
+}
+
+function closeCaptureDialog(restoreFocus = true) {
+  clearCaptureCodeTimer();
+  capturePairing.request += 1;
+  capturePairing.inFlight = false;
+  capturePairing.codeShown = false;
+  const dialog = document.querySelector('[data-capture-dialog]');
+  const form = dialog.querySelector('[data-capture-pair-form]');
+  dialog.querySelector('[data-capture-code]').textContent = '';
+  dialog.querySelector('[data-capture-origin]').textContent = '';
+  dialog.querySelector('[data-capture-paired-meta]').textContent = '';
+  dialog.querySelector('[data-capture-expires]').textContent = '';
+  dialog.querySelector('[data-capture-copy-status]').textContent = '';
+  dialog.querySelector('[data-capture-copy]').disabled = false;
+  dialog.querySelector('[data-capture-paired]').hidden = true;
+  dialog.querySelector('[data-capture-dialog-title]').textContent = 'Pair a capture device';
+  form.reset();
+  form.querySelector('output').replaceChildren();
+  form.dataset.requestId = '';
+  form.hidden = false;
+  if (dialog.open) {
+    dialog.close();
+  }
+  if (restoreFocus) {
+    const shown = Array.from(document.querySelectorAll('[data-view]')).find((one) => !one.hidden);
+    if (shown?.getAttribute('data-view') === 'settings') {
+      document.querySelector('[data-capture-new]').focus();
+    } else if (shown !== undefined) {
+      const target = shown.querySelector('h1') ?? shown;
+      target.setAttribute('tabindex', '-1');
+      target.focus();
+    }
+  }
+}
+
+function wireCaptureDialog() {
+  const dialog = document.querySelector('[data-capture-dialog]');
+  const form = dialog.querySelector('[data-capture-pair-form]');
+  const codeEl = dialog.querySelector('[data-capture-code]');
+  const copy = dialog.querySelector('[data-capture-copy]');
+  const done = dialog.querySelector('[data-capture-done]');
+  const dismiss = () => {
+    if (!busy.has(form)) {
+      closeCaptureDialog(true);
+    }
+  };
+  document.querySelector('[data-capture-new]').addEventListener('click', () => {
+    if (!dialog.open && !busy.has(form) && !capturePairing.inFlight && !capturePairing.codeShown) {
+      closeCaptureDialog(false);
+      dialog.showModal();
+      document.getElementById('new-capture-name')?.focus();
+    }
+  });
+  dialog.querySelector('[data-capture-cancel]').addEventListener('click', dismiss);
+  done.addEventListener('click', dismiss);
+  dialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    dismiss();
+  });
+  dialog.addEventListener('close', () => {
+    if (!dialog.open && (capturePairing.inFlight || capturePairing.codeShown || codeEl.textContent !== '')) {
+      closeCaptureDialog(false);
+    }
+  });
+  dialog.addEventListener('keydown', (event) => {
+    if (event.key !== 'Tab') return;
+    const controls = form.hidden
+      ? [copy, codeEl, done].filter((control) => !control.disabled)
+      : [...form.elements].filter((control) => ['INPUT', 'SELECT', 'BUTTON'].includes(control.tagName) && !control.disabled);
+    const first = controls[0];
+    const last = controls.at(-1);
+    if (first && last && (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+  });
+  codeEl.addEventListener('focus', () => {
+    if (codeEl.textContent === '') return;
+    const range = document.createRange();
+    range.selectNodeContents(codeEl);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  copy.addEventListener('click', async () => {
+    const text = codeEl.textContent;
+    if (text === '') return;
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      // Offer manual copying when clipboard access is unavailable.
+    }
+    if (dialog.open && codeEl.textContent === text) {
+      dialog.querySelector('[data-capture-copy-status]').textContent = copied
+        ? 'Pairing code copied.'
+        : 'Could not copy automatically. The pairing code is selected. Press Ctrl+C or Command+C to copy it.';
+      if (!copied) {
+        codeEl.focus();
+      }
+    }
+  });
 }
 
 function drawAgents(listed) {
@@ -3584,7 +4280,11 @@ function setBusy(forms, on) {
 async function submit(form) {
   const output = form.querySelector('output');
   const agentDialog = 'agentCreate' in form.dataset ? document.querySelector('[data-agent-dialog]') : null;
+  const captureDialog = 'capturePairForm' in form.dataset ? document.querySelector('[data-capture-dialog]') : null;
   if (agentDialog !== null && (!agentDialog.open || form.hidden)) {
+    return;
+  }
+  if (captureDialog !== null && (!captureDialog.open || form.hidden || capturePairing.inFlight || capturePairing.codeShown)) {
     return;
   }
   // A form on its way is not sent again until it is answered, and while one
@@ -3604,6 +4304,11 @@ async function submit(form) {
     form.dataset.requestId ||= crypto.randomUUID();
     input.request_id = form.dataset.requestId;
   }
+  let capturePairReq = 0;
+  if (captureDialog !== null) {
+    capturePairReq = ++capturePairing.request;
+    capturePairing.inFlight = true;
+  }
   // An answer that comes back after the person signed out is let go: what
   // it says, such as a new agent's token, never reaches the screen. One that
   // ends the session has ended it already, so the form's own answer is all
@@ -3622,6 +4327,17 @@ async function submit(form) {
     offerAgentToken();
     return;
   }
+  if (captureDialog !== null) {
+    if (capturePairReq !== capturePairing.request || !captureDialog.open) {
+      // Dialog was closed or superseded while in flight: never overwrite or reopen it.
+      if (capturePairReq === capturePairing.request) {
+        capturePairing.inFlight = false;
+      }
+      return;
+    }
+    capturePairing.inFlight = false;
+  }
+  const hasCaptureCode = captureDialog !== null && answer.result === 'pair_this' && typeof answer.code === 'string';
   if (answer === NO_ANSWER) {
     // Nothing is known to have changed: the request ID is kept, to be sent again.
     show(output, answer);
@@ -3642,6 +4358,13 @@ async function submit(form) {
     }
     return;
   }
+  if (hasCaptureCode) {
+    showCaptureCode(captureDialog, answer, capturePairReq);
+    if (readRoute().path === '/settings') {
+      void rerender();
+    }
+    return;
+  }
   show(output, handoffActToken(answer));
   // Once the person is signed in, the Brief is the next thing to see; after
   // the first password, set with the set-up code, the walk's next step.
@@ -3652,6 +4375,8 @@ async function submit(form) {
     view.agents = null;
     location.hash = '#/start/mailbox';
   } else if (form.dataset.operation === 'agent_set' && agentSetSaved(answer)) {
+    void rerender();
+  } else if (['capture_set', 'capture_remove', 'line_set'].includes(form.dataset.operation) && ['changed', 'removed'].includes(answer.result)) {
     void rerender();
   } else if ('rerender' in form.dataset && (answer.result === 'changed' || answer.result === 'already_so' || answer.result === 'created')) {
     // The walk's step is drawn again: the lanes picked now, asked for again,
@@ -3764,9 +4489,14 @@ export function bridgeCommands(origin, name) {
   return { keep: `node modules/cli/src/bin.ts --install ${origin} mcp --token`, serve: `node modules/cli/src/bin.ts mcp --agent ${named}` };
 }
 
-async function renderStart(path, params, token) {
+// The step of the walk an address shows.
+function walkStep(path, params) {
   const asked = path === '/start' ? (params.get('signin') === '1' ? 'signin' : 'overview') : path.slice('/start/'.length);
-  const step = WALK_STEPS.includes(asked) ? asked : 'overview';
+  return WALK_STEPS.includes(asked) ? asked : 'overview';
+}
+
+async function renderStart(path, params, token) {
+  const step = walkStep(path, params);
   for (const section of document.querySelectorAll('[data-view="start"] [data-step]')) {
     section.hidden = section.getAttribute('data-step') !== step;
   }
@@ -3895,6 +4625,8 @@ const mail = {
   // draw drew them: the order can hold conversations Gmail listed but could
   // not read, which are not drawn and are never picked or changed.
   drawn: [],
+  returnFocus: null,
+  openIndex: -1,
   // For each mailbox, the conversations a change could not tell the outcome
   // of, read again from Gmail one by one until it says.
   uncertain: new Map(),
@@ -3911,7 +4643,15 @@ const NO_CACHE = mailCache(null);
 
 const writer = mailWriter({ el, icon, call, notice: showNotice, scope: writeMailScope, readParent: writeMailParent,
   readOnly: writeMailReadOnly, updated: writeMailUpdated,
+  draftsHref: (account) => mailHref({ account, place: 'drafts' }),
   returnToMail: (account, thread) => { location.hash = mailHref({ account, place: 'primary' }, thread); } });
+
+// Projects & Goals, and the project on a matter's Details, drawn by
+// projects.js through this screen's own call, change and notice. A linked
+// matter opens on its own address, where its Source is.
+const projects = projectsView({ el, icon, call, change, notice: showNotice, advice: ADVICE, ended: endedAnswer,
+  openMatter: (matter) => { location.hash = `#/matter/${encodeURIComponent(matter)}`; } });
+const projectOnMatter = projectPicker({ el, call, change, notice: showNotice, advice: ADVICE, ended: endedAnswer });
 
 function writeMailScope() {
   const box = mailboxShown();
@@ -4038,7 +4778,7 @@ function clearMailScreen(switching = false) {
 // What this page holds of the mailbox on screen, let go.
 function resetMailbox() {
   clearTimeout(mail.ends);
-  Object.assign(mail, { account: null, labels: null, labelsAt: 0, matters: new Map(), rows: new Map(), order: [], next: null, thread: null, shown: null, opened: [], pictures: new Set(), busy: new Set(), plain: new Set(), moreView: -1, readyView: -1, ends: 0, frames: new Map(), picked: new Set(), pickedIn: null, cursor: null, changing: null, picking: false, drawn: [] });
+  Object.assign(mail, { account: null, labels: null, labelsAt: 0, matters: new Map(), rows: new Map(), order: [], next: null, thread: null, shown: null, opened: [], pictures: new Set(), busy: new Set(), plain: new Set(), moreView: -1, readyView: -1, ends: 0, frames: new Map(), picked: new Set(), pickedIn: null, cursor: null, changing: null, picking: false, drawn: [], returnFocus: null, openIndex: -1 });
   mail.draftIds.clear();
 }
 
@@ -4382,6 +5122,20 @@ async function renderMail(path, params) {
   const key = search === '' && isPlaceKey(params.get('place')) ? params.get('place') : 'primary';
   const pickedIn = search === '' ? key : `search:${search}`;
   const thread = path.startsWith('/mail/thread/') ? path.slice('/mail/thread/'.length) : null;
+  const prevThread = mail.thread;
+  const reading = document.querySelector('[data-mail-reading]');
+  const active = document.activeElement;
+  const inFrame = screenIs(WIDE);
+  const openingFromRow = inFrame && thread !== null && thread !== prevThread &&
+    active?.classList?.contains('mail-row-link') && active.getAttribute('data-mail-row-thread') === thread;
+  mail.returnFocus = null;
+  if (inFrame && thread === null && prevThread !== null && active?.closest?.('[data-mail-reading]')) {
+    const index = mail.drawn.indexOf(prevThread);
+    mail.returnFocus = { view: viewNow, thread: prevThread, index: index >= 0 ? index : mail.openIndex };
+  }
+  if (thread !== null && thread !== prevThread) {
+    mail.openIndex = mail.drawn.indexOf(thread);
+  }
   writer.leave(thread, params.get('account') ?? mail.account);
   layoutMailHeader();
   if (mail.pickedIn !== pickedIn || (params.has('account') && params.get('account') !== mail.account)) {
@@ -4474,7 +5228,10 @@ async function renderMail(path, params) {
     mail.labels = null;
   }
   drawPlaces();
-  document.querySelector('[data-mail-reading]').hidden = thread === null;
+  reading.hidden = thread === null;
+  if (openingFromRow && (document.activeElement === active || document.activeElement === document.body)) {
+    reading.focus({ preventScroll: true });
+  }
   // The page on screen, from this device at once.
   const place = mail.place === '' ? null : await cache.get('place', account.id, mail.place);
   if (!holds(fence)) {
@@ -4925,14 +5682,17 @@ function setMailPlacesOpen(open) {
 // place is picked, so the conversations come first, and a refresh leaves it
 // as the person left it.
 function drawPlaces() {
-  const key = `${screenIs(WIDE) ? 'wide' : 'narrow'}:${mail.pickedIn}`;
-  if (screenIs(WIDE)) {
+  const list = document.querySelector('[data-mail-places]');
+  const active = document.activeElement;
+  const focused = active?.closest('[data-mail-places]') === list ? active.getAttribute('data-mail-place') : null;
+  const wide = screenIs(WIDE);
+  const key = `${wide ? 'wide' : 'narrow'}:${mail.pickedIn}`;
+  if (wide) {
     setMailPlacesOpen(true);
   } else if (placesDrawnFor !== key) {
     setMailPlacesOpen(false);
   }
   placesDrawnFor = key;
-  const list = document.querySelector('[data-mail-places]');
   const places = placeList(mail.labels);
   const item = (place) =>
     el(
@@ -4959,6 +5719,15 @@ function drawPlaces() {
   const title = placeName(mail.place, mail.labels?.labels);
   document.querySelector('[data-mail-place-title]').textContent = mail.place === '' ? `Search: ${mail.search}` : title;
   document.querySelector('[data-mail-heading-place]').textContent = mail.place === '' ? 'Search results' : title;
+  if (focused !== null) {
+    const links = [...list.querySelectorAll('[data-mail-place]')];
+    const target = document.querySelector('[data-mail-places-box]').open
+      ? links.find((link) => link.getAttribute('data-mail-place') === focused)
+        ?? links.find((link) => link.getAttribute('aria-current') === 'page') ?? links[0]
+      : document.querySelector('[data-mail-places-toggle]');
+    target?.focus({ preventScroll: wide });
+    if (target && wide) revealInScrollport(list.closest('[data-scroll="places"]'), target);
+  }
 }
 
 // ----- Mail conversation rows. The same nodes lay out at both widths.
@@ -5091,7 +5860,8 @@ function drawMailRows(rows, fence, open = mail.thread, changed = []) {
   const lines = conversations.map((row) => mailRow(mail.place === 'drafts' ? { ...row, draft: mail.draftIds.get(row.thread) } : row, now, canChange, row.thread === open));
   list.replaceChildren(...lines);
   list.inert = false;
-  drawMailActions();
+  // An action that changed the rows has its own focus return below.
+  drawMailActions(rows !== null && changed.length === 0);
   if (oldIndex >= 0) {
     const same = lines[mail.drawn.indexOf(focusedThread)];
     const action = active.getAttribute('data-mail-row-change');
@@ -5100,10 +5870,17 @@ function drawMailRows(rows, fence, open = mail.thread, changed = []) {
       : same?.querySelector(action === 'star' || action === 'unstar' ? '.mail-row-button' : `[data-mail-row-change="${action}"]`);
     const next = same ?? lines[Math.min(oldIndex, lines.length - 1)];
     const heading = screenIs(NARROW) ? '[data-mail-heading-place]' : '[data-mail-place-title]';
-    (control && !control.disabled ? control : next?.querySelector('.mail-row-link') ?? document.querySelector(heading)).focus({ preventScroll: true });
+    const target = control && !control.disabled ? control : next?.querySelector('.mail-row-link') ?? document.querySelector(heading);
+    focusInMailList(target, next);
     if (next && !same) {
       mail.cursor = next.getAttribute('data-mail-row');
       showPickBoxes();
+    }
+  } else if (rows !== null && mail.returnFocus?.view === mail.view) {
+    const back = mail.returnFocus;
+    mail.returnFocus = null;
+    if (!document.activeElement || document.activeElement === document.body || document.activeElement.closest('[data-mail-reading]')) {
+      focusMailRow(back.thread, back.index);
     }
   }
   const empty = document.querySelector('[data-mail-empty]');
@@ -5112,6 +5889,24 @@ function drawMailRows(rows, fence, open = mail.thread, changed = []) {
   document.querySelector('[data-mail-more]').hidden = mail.next === null || rows === null;
   awaitTooOld();
   return true;
+}
+
+// Returns keyboard focus to a conversation's row in the list, falling back to
+// a neighbouring row or the place heading when that row is gone.
+function focusMailRow(thread, fallbackIndex = -1) {
+  const lines = document.querySelectorAll('[data-mail-row]');
+  const same = thread === null ? null : lines[mail.drawn.indexOf(thread)];
+  const next = same ?? (fallbackIndex >= 0 ? lines[Math.min(fallbackIndex, lines.length - 1)] : lines[0]);
+  const heading = screenIs(NARROW) ? '[data-mail-heading-place]' : '[data-mail-place-title]';
+  focusInMailList(next?.querySelector('.mail-row-link') ?? document.querySelector(heading), next);
+}
+
+function focusInMailList(target, row) {
+  if (target === null) return;
+  target.focus({ preventScroll: true });
+  if (screenIs(WIDE)) {
+    revealInScrollport(document.querySelector('[data-mail-list]'), row ?? target);
+  }
 }
 
 // The grid let the arrows move through a row and between rows. On the list
@@ -5463,9 +6258,86 @@ function messageBody(message) {
     parts.push(el('p', { class: 'mail-text', text: message.text ?? '' }));
   }
   if (Array.isArray(message.attachments) && message.attachments.length > 0) {
-    parts.push(el('ul', { class: 'mail-attachments' }, ...message.attachments.map((one) => el('li', { text: `Attachment: ${one.name}` }))));
+    const account = mail.account;
+    parts.push(el('ul', { class: 'mail-attachments', 'aria-label': 'Files' }, ...message.attachments.map((one) => fileItem(account, message.id, one))));
   }
   return parts;
+}
+
+// What a file's download came to, when it is not the file, in plain words.
+// An install that did not answer as it should, as when Gmail failed before
+// the first letter, leaves no file either.
+const FILE_NOT_WHOLE = 'The file did not arrive whole, so nothing was saved. Try again.';
+const FILE_WORDS = {
+  file_broken: FILE_NOT_WHOLE,
+  unavailable: FILE_NOT_WHOLE,
+  gone: 'Gmail no longer has this file.',
+  too_large: 'Over 25 MB: open it in Gmail.',
+  rate_limited: 'Gmail asked for a wait. Try again shortly.',
+  needs_sign_in: 'This mailbox needs signing in again. Mailboxes says how.',
+  disconnected: 'This mailbox is disconnected.',
+};
+
+// A file named in a message: its name, its size, and Download. The file is
+// asked for only when Download is pressed, from the mailbox the message was
+// read in, and saved only once it came whole. Nothing of it is kept here.
+function fileItem(account, message, file) {
+  const status = el('div', { class: 'mail-message-meta', role: 'status', 'data-mail-file-status': '' });
+  const can = account !== null && canDownload(file);
+  const button = can ? el('button', { type: 'button', class: 'button button-quiet', 'data-mail-file': file.part, 'aria-label': `Download ${file.name}`, text: 'Download' }) : null;
+  button?.addEventListener('click', () => void downloadFile(account, message, file, button, status));
+  const over = Number.isSafeInteger(file.size) && file.size > MAIL_FILE_LIMIT;
+  // The name, size and what became of a download in a column that gives way,
+  // and Download held at the other side, so each file's button lines up at
+  // any width. The row and column are the shared ones Texts' rows use.
+  const size = fileSizeWords(file.size);
+  return el(
+    'li',
+    { class: 'texts-row-top', 'data-mail-file-item': '' },
+    el(
+      'div',
+      { class: 'texts-row-body' },
+      el(
+        'span',
+        { class: 'mail-message-from' },
+        el('span', { 'data-mail-file-name': '', text: `Attachment: ${file.name}` }),
+        size === '' ? null : el('span', { class: 'mail-message-meta', text: ` · ${size}` }),
+      ),
+      can ? status : over ? el('div', { class: 'mail-message-meta', text: FILE_WORDS.too_large }) : null,
+    ),
+    button,
+  );
+}
+
+async function downloadFile(account, message, file, button, status) {
+  // Marked busy rather than disabled, so a keyboard keeps its place on the
+  // button; a second press while it is busy does nothing.
+  if (button.getAttribute('aria-disabled') === 'true') {
+    return;
+  }
+  button.setAttribute('aria-disabled', 'true');
+  button.textContent = 'Downloading…';
+  status.textContent = '';
+  const answer = await call('attachment_get', { account, message, part: file.part });
+  button.setAttribute('aria-disabled', 'false');
+  button.textContent = 'Download';
+  if (endedAnswer(answer)) {
+    return;
+  }
+  const bytes = answer[FILE_BYTES];
+  if (answer.result !== 'file' || !(bytes instanceof Uint8Array)) {
+    status.textContent = FILE_WORDS[answer.result] ?? 'Gmail could not be reached for this file now. Try again.';
+    return;
+  }
+  // Saved as plain bytes, under the name the install made safe: never opened
+  // or shown in this page.
+  const href = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+  const link = el('a', { href, download: answer.save_as, hidden: true });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 60_000);
+  status.textContent = `Downloaded, ${fileSizeWords(bytes.length)}.`;
 }
 
 // A frame's document loaded. The first is the frame page; a second is
@@ -5528,9 +6400,9 @@ async function showMessage(message, button) {
 
 // What a locked frame says back. Only a frame this page made, with the value
 // it was made with, is heard: it is handed its one mail when it first says
-// it is ready, and never again; its height and what its rules held back are
-// read after that. The mail is posted to that frame's own window alone; it
-// has an origin no page shares, so it can be named only as any.
+// it is ready, and never again. After that it can report dimensions and
+// pictures or signal Escape while it owns focus. The mail goes to its
+// window alone, whose origin no page shares and can be named only as any.
 function heardFromFrame(event) {
   const report = frameReport(event.data);
   if (report === null) {
@@ -5551,6 +6423,10 @@ function heardFromFrame(event) {
       }
       held.answered = true;
       held.frame.contentWindow.postMessage({ to: 'diligent-mail-frame', data: held.html.data, charset: held.html.charset }, '*');
+    } else if (report.kind === 'escape') {
+      if (held.answered && document.activeElement === held.frame && mailShown() && screenIs(MAIL_SPLIT)) {
+        escapeMail();
+      }
     } else if (held.answered) {
       held.frame.setAttribute('height', String(Math.max(80, report.height + 8)));
       const line = document.querySelector(`[data-mail-pictures="${message}"] [data-mail-pictures-line]`);
@@ -5703,17 +6579,20 @@ function actionNodes(threads) {
 
 // The bar over the list: Pick all, how many are picked, and the changes for
 // them once one is. On a phone it stays above the status bar while any is.
-function drawMailActions() {
+function drawMailActions(keepActionFocus = false) {
   const bar = document.querySelector('[data-mail-actions]');
+  const active = document.activeElement;
+  const focused = keepActionFocus && active?.closest('[data-mail-actions]') === bar && active.closest('button') === active ? active : null;
   if (mail.account === null || mail.drawn.length === 0 || (screenIs(NARROW) && mail.picked.size === 0)) {
     bar.replaceChildren();
     bar.hidden = true;
     drawThreadActions();
+    if (focused !== null) focusMailRow(null);
     return;
   }
   const count = mail.picked.size;
   const all = mail.drawn.every((thread) => mail.picked.has(thread));
-  const restorePickAll = document.activeElement?.hasAttribute('data-mail-pick-all');
+  const restorePickAll = active?.closest('[data-mail-actions]') === bar && active.hasAttribute('data-mail-pick-all');
   const pickAllBox = el('input', { type: 'checkbox', 'data-mail-pick-all': '', checked: all, 'aria-label': 'Pick all on this page', onchange: () => pickAll() });
   pickAllBox.indeterminate = count > 0 && !all;
   bar.replaceChildren(
@@ -5734,7 +6613,13 @@ function drawMailActions() {
   );
   bar.setAttribute('data-picked', count > 0 ? 'yes' : 'no');
   bar.hidden = false;
-  if (restorePickAll) {
+  if (focused !== null) {
+    const attr = ['data-mail-change', 'data-mail-label'].find((name) => focused.hasAttribute(name));
+    const replacement = attr === undefined
+      ? bar.querySelector('.mail-stop-picking')
+      : [...bar.querySelectorAll(`[${attr}]`)].find((button) => button.getAttribute(attr) === focused.getAttribute(attr));
+    focusInMailList(replacement && !replacement.disabled ? replacement : pickAllBox);
+  } else if (restorePickAll) {
     pickAllBox.focus({ preventScroll: true });
   }
   drawThreadActions();
@@ -5929,6 +6814,10 @@ async function organise(kind, asked, label = null, undoing = false) {
   }
   const open = mail.thread;
   const close = open !== null && threads.includes(open) && ((leaves && done.includes(open)) || gone.includes(open));
+  if (close) {
+    const at = mail.drawn.indexOf(open);
+    if (at >= 0) mail.openIndex = at;
+  }
   if (open !== null && threads.includes(open)) {
     if (back.includes(open) && mail.shown !== null && shownBefore !== null) {
       mail.shown = shownBefore;
@@ -5973,21 +6862,29 @@ function cacheHolds(fence) {
 // keys are on, j and k move it, e archives, Shift+I marks read, Shift+U
 // unread, s stars or unstars, l opens the label picker, # moves to Trash and
 // ! marks as spam. Escape closes the phone places list or the label picker.
+function escapeMail() {
+  if (document.querySelector('dialog[open]')) return false;
+  if (mail.picking) {
+    toggleLabelPicker();
+    document.querySelector('[data-mail-change="label"]')?.focus();
+  } else if (screenIs(NARROW) && document.querySelector('[data-mail-places-box]').open) {
+    setMailPlacesOpen(false);
+    document.querySelector('[data-mail-places-toggle]').focus();
+  } else if (writer.escape()) {
+    // Handled by the open compose or reply editor.
+  } else if (mail.thread !== null && screenIs(MAIL_SPLIT) && document.activeElement?.closest?.('[data-mail-reading]')) {
+    focusMailRow(mail.thread, mail.openIndex);
+  } else return false;
+  return true;
+}
+
 function mailKey(event) {
   if (!mailShown() || event.ctrlKey || event.metaKey || event.altKey) {
     return;
   }
   const key = event.key;
   if (key === 'Escape') {
-    if (event.defaultPrevented || document.querySelector('dialog[open]')) return;
-    if (mail.picking) {
-      toggleLabelPicker();
-      document.querySelector('[data-mail-change="label"]')?.focus();
-    } else if (screenIs(NARROW) && document.querySelector('[data-mail-places-box]').open) {
-      setMailPlacesOpen(false);
-      document.querySelector('[data-mail-places-toggle]').focus();
-    } else if (!writer.escape()) return;
-    event.preventDefault?.();
+    if (!event.defaultPrevented && escapeMail()) event.preventDefault?.();
     return;
   }
   if (mail.account === null || mail.readyView !== mail.view) {
@@ -6052,21 +6949,788 @@ function mailKey(event) {
 
 
 // ---------------------------------------------------------------------------
+// Texts: kept conversations from `text_threads` and `text_thread`, switchable
+// between conversation rows (the grid component on desktop, two-line rows on
+// phone) and messaging bubbles. Read-only; no browser storage is used.
+
+const texts = {
+  view: 0,
+  mode: 'rows',
+  line: '',
+  search: '',
+  lines: [],
+  lineMap: new Map(),
+  lineLabels: new Map(),
+  conversations: [],
+  next: null,
+  moreBusy: false,
+  selectedKey: '',
+  selected: null,
+  thread: null,
+  olderBusy: false,
+  focusMessage: '',
+  grid: null,
+  gridShape: '',
+  gridBroken: false,
+  gridQueue: Promise.resolve(),
+  gridDraws: 0,
+  gridObserver: null,
+  returnFocusKey: '',
+};
+
+function takeDownTextsGrid(broken, made = null) {
+  for (const one of new Set([made, texts.grid])) {
+    try {
+      one?.destroy();
+    } catch {
+      // Hosts are cleared below either way.
+    }
+  }
+  texts.grid = null;
+  texts.gridShape = '';
+  texts.gridBroken = texts.gridBroken || broken;
+  for (const place of [
+    document.querySelector('[data-view="texts"] [data-grid-host="conversations"]'),
+    document.querySelector('[data-view="texts"] [data-grid-toolbar]'),
+  ]) {
+    place?.replaceChildren();
+  }
+}
+
+function forgetTexts() {
+  texts.view += 1;
+  texts.gridDraws += 1;
+  takeDownTextsGrid(false);
+  Object.assign(texts, {
+    mode: 'rows',
+    line: '',
+    search: '',
+    lines: [],
+    lineMap: new Map(),
+    lineLabels: new Map(),
+    conversations: [],
+    next: null,
+    moreBusy: false,
+    selectedKey: '',
+    selected: null,
+    thread: null,
+    olderBusy: false,
+    focusMessage: '',
+    gridBroken: false,
+    returnFocusKey: '',
+  });
+  for (const selector of ['[data-texts-health]', '[data-texts-rows]', '[data-texts-messages]', '[data-texts-line]']) {
+    document.querySelector(selector)?.replaceChildren();
+  }
+  for (const selector of ['[data-texts-state]', '[data-texts-empty]', '[data-texts-search-note]', '[data-texts-reading-state]', '[data-texts-reading-title]', '[data-texts-reading-sub]', '[data-texts-foot]', '[data-texts-reading-foot]']) {
+    const node = document.querySelector(selector);
+    if (node) {
+      node.textContent = '';
+      if (selector !== '[data-texts-reading-title]' && selector !== '[data-texts-reading-sub]' && selector !== '[data-texts-foot]' && selector !== '[data-texts-reading-foot]') {
+        node.hidden = true;
+      }
+    }
+  }
+  for (const selector of ['[data-texts-health]', '[data-texts-line-row]', '[data-texts-grid-wrap]', '[data-texts-reading]', '[data-texts-more]', '[data-texts-older]', '[data-texts-retry]', '[data-texts-reading-retry]', '[data-texts-clear]']) {
+    const node = document.querySelector(selector);
+    if (node) node.hidden = true;
+  }
+  const input = document.querySelector('[data-texts-words]');
+  if (input) input.value = '';
+}
+
+function textsShown() {
+  return !document.querySelector('[data-view="texts"]').hidden;
+}
+
+function textConversationHref(row) {
+  return textsHref({
+    view: texts.mode,
+    line: texts.line,
+    openLine: row.line,
+    search: texts.search,
+    thread: row.thread ?? '',
+    message: row.thread ? '' : row.message,
+  });
+}
+
+function textBackHref() {
+  return textsHref({ view: texts.mode, line: texts.line, search: texts.search });
+}
+
+function drawTextsHealth(captureStatus, lineMap, selectedLine = '') {
+  const box = document.querySelector('[data-texts-health]');
+  const summary = captureHealthSummary(captureStatus, lineMap, selectedLine, whenName);
+  if (summary === null) {
+    box.replaceChildren();
+    box.hidden = true;
+    return;
+  }
+  box.setAttribute('class', `texts-health${summary.attention ? ' texts-health-attention' : ''}`);
+  const badgeClass = `badge${summary.state === 'fresh' ? ' badge-open' : summary.attention ? ' badge-waiting' : ''}`;
+  box.replaceChildren(
+    el(
+      'p',
+      { class: `texts-health-line${summary.attention ? ' texts-health-line-attention' : ''}`, 'data-texts-health-state': summary.state },
+      el('span', { class: badgeClass, text: summary.badge }),
+      ' ',
+      el('span', { text: summary.text }),
+    ),
+    el('a', { class: 'texts-health-link', href: '#/settings?part=capture', text: 'Capture settings' }),
+  );
+  box.hidden = false;
+}
+
+function drawTextsLinePicker() {
+  const row = document.querySelector('[data-texts-line-row]');
+  const select = document.querySelector('[data-texts-line]');
+  if (texts.lines.length <= 1) {
+    row.hidden = true;
+    select.replaceChildren();
+    return;
+  }
+  select.replaceChildren(
+    el('option', { value: '', selected: texts.line === '', text: 'All lines' }),
+    ...texts.lines.map((one) =>
+      el('option', {
+        value: one.id,
+        selected: texts.line === one.id,
+        text: one.number ? `${one.label} (${one.number})` : one.label,
+      }),
+    ),
+  );
+  row.hidden = false;
+}
+
+function drawTextsSwitch() {
+  for (const button of document.querySelectorAll('[data-texts-mode]')) {
+    const mode = button.getAttribute('data-texts-mode');
+    button.setAttribute('aria-pressed', mode === texts.mode ? 'true' : 'false');
+  }
+  document.querySelector('[data-view="texts"]').setAttribute('data-texts-view', texts.mode);
+}
+
+function textGridRowNodes(words, row) {
+  const href = textConversationHref(row);
+  const cell = (cls, ...children) => el('div', { class: `cell ${cls}`, 'data-text-row': words.key }, ...children);
+  return {
+    conversation: [
+      cell(
+        'cell-matter',
+        el('a', { class: 'row-title', href, 'data-texts-row-key': words.key, 'aria-label': words.ariaLabel, text: words.party }),
+      ),
+    ],
+    direction: [
+      cell(
+        'cell-text',
+        el('span', { class: `texts-dir-badge texts-dir-${words.direction}`, text: words.directionText }),
+      ),
+    ],
+    last: [cell('cell-text', el('span', { class: 'texts-grid-preview', text: words.preview }))],
+    line: [cell('cell-text', el('span', { text: words.lineLabel }))],
+    when: [cell('cell-text', el('time', { datetime: words.happenedAt, text: words.when }))],
+  };
+}
+
+function drawTextsGrid(rows, showLine) {
+  const fence = { session: drawn.session, draw: texts.gridDraws };
+  const next = texts.gridQueue.then(() => drawTextsGridNow(rows, showLine, fence));
+  texts.gridQueue = next.catch(() => false);
+  return next;
+}
+
+async function drawTextsGridNow(rows, showLine, fence) {
+  const ended = () => fence.session !== drawn.session;
+  const current = () => !ended() && fence.draw === texts.gridDraws;
+  if (!current()) {
+    if (ended()) takeDownTextsGrid(false);
+    return false;
+  }
+  if (texts.gridBroken || typeof window.DilliGrid?.create !== 'function') {
+    return false;
+  }
+  const shape = showLine ? 'multi' : 'single';
+  if (texts.grid !== null && texts.gridShape !== shape) {
+    takeDownTextsGrid(false);
+  }
+  if (texts.grid === null) {
+    let made;
+    let mounted = false;
+    try {
+      made = window.DilliGrid.create(document, {
+        table: 'texts',
+        presentation: true,
+        root: document.querySelector('[data-view="texts"]'),
+        sections: [{ name: 'conversations', placeholder: '' }],
+        columns: TEXT_GRID_COLUMNS,
+        groups: [],
+        defaultView: textDefaultView(showLine),
+        savedLayout: null,
+        rowNoun: 'conversations',
+        maxHeight: 'none',
+      });
+      mounted = (await within(made.mount(Promise.resolve()), GRID_START_LIMIT)) === true;
+    } catch {
+      mounted = false;
+    }
+    if (ended()) {
+      takeDownTextsGrid(false, made);
+      return false;
+    }
+    if (!mounted) {
+      takeDownTextsGrid(true, made);
+      return false;
+    }
+    texts.grid = made;
+    texts.gridShape = shape;
+    if (texts.gridObserver === null && typeof window.MutationObserver === 'function') {
+      const textsToolbar = document.querySelector('[data-view="texts"] [data-grid-toolbar]');
+      if (textsToolbar !== null) {
+        texts.gridObserver = new window.MutationObserver(trimTextsColumnsMenu);
+        texts.gridObserver.observe(textsToolbar, { childList: true, subtree: true });
+      }
+    }
+    trimTextsColumnsMenu();
+  }
+  if (!current()) return false;
+  const gridRows = rows.map((row) => {
+    const words = textRowWords(row, texts.lineLabels, whenName);
+    return {
+      key: words.key,
+      kind: 'conversation',
+      id: words.key,
+      values: textGridValues(words),
+      nodes: textGridRowNodes(words, row),
+      className: words.key === texts.selectedKey ? 'row-open' : '',
+    };
+  });
+  let drawnHere = false;
+  try {
+    drawnHere = (await within(texts.grid.render({ conversations: gridRows }, { kind: 'loaded' }), GRID_START_LIMIT)) === true;
+  } catch {
+    drawnHere = false;
+  }
+  if (ended()) {
+    takeDownTextsGrid(false);
+    return false;
+  }
+  if (!drawnHere) {
+    takeDownTextsGrid(true);
+    return false;
+  }
+  return current();
+}
+
+function drawTextsRowsList(rows, showLine) {
+  const list = document.querySelector('[data-texts-rows]');
+  const bubbles = texts.mode === 'bubbles';
+  list.setAttribute('class', `texts-rows${bubbles ? ' texts-rows-bubbles' : ' texts-rows-compact'}`);
+  list.replaceChildren(
+    ...rows.map((row) => {
+      const words = textRowWords(row, texts.lineLabels, whenName);
+      const selected = words.key === texts.selectedKey;
+      const metaLine = [
+        words.directionText,
+        showLine ? words.lineLabel : null,
+      ].filter(Boolean).join(' · ');
+      return el(
+        'li',
+        { class: `texts-row${selected ? ' texts-row-open' : ''}`, 'data-text-row': words.key },
+        el(
+          'a',
+          {
+            class: 'texts-row-link',
+            href: textConversationHref(row),
+            'data-texts-row-key': words.key,
+            'aria-current': selected ? 'true' : null,
+            'aria-label': words.ariaLabel,
+          },
+          bubbles ? el('span', { class: 'texts-initial', 'aria-hidden': 'true', text: words.initial }) : null,
+          el(
+            'span',
+            { class: 'texts-row-body' },
+            el(
+              'span',
+              { class: 'texts-row-top' },
+              el('span', { class: 'texts-row-party', text: words.party }),
+              el('time', { class: 'texts-row-when', datetime: words.happenedAt, text: words.when }),
+            ),
+            el(
+              'span',
+              { class: 'texts-row-bottom' },
+              el('span', { class: `texts-dir-tag texts-dir-${words.direction}`, text: metaLine }),
+              el('span', { class: 'texts-row-preview', text: words.preview }),
+            ),
+          ),
+        ),
+      );
+    }),
+  );
+}
+
+async function drawTextsList() {
+  if (!textsShown()) return;
+  drawTextsSwitch();
+  const gridWrap = document.querySelector('[data-texts-grid-wrap]');
+  const list = document.querySelector('[data-texts-rows]');
+  const empty = document.querySelector('[data-texts-empty]');
+  const more = document.querySelector('[data-texts-more]');
+  const foot = document.querySelector('[data-texts-foot]');
+  const searchNote = document.querySelector('[data-texts-search-note]');
+  const clearBtn = document.querySelector('[data-texts-clear]');
+  const retryBtn = document.querySelector('[data-texts-retry]');
+
+  clearBtn.hidden = texts.search === '';
+  searchNote.textContent = texts.search === '' ? '' : `Showing conversations matching "${texts.search}". ${TEXT_SEARCH_NOTE}`;
+  searchNote.hidden = texts.search === '';
+  foot.textContent = TEXT_RETENTION_NOTE;
+  retryBtn.hidden = true;
+
+  if (texts.conversations.length === 0) {
+    takeDownTextsGrid(false);
+    gridWrap.hidden = true;
+    list.replaceChildren();
+    list.hidden = true;
+    more.hidden = true;
+    if (texts.search !== '') {
+      empty.textContent = 'No kept text matches those words.';
+    } else if (texts.lines.length === 0) {
+      empty.replaceChildren(
+        el('span', { text: 'No kept texts yet. ' }),
+        el('a', { href: '#/settings?part=capture', text: 'Pair a capture device in Settings' }),
+      );
+    } else {
+      empty.textContent = 'No kept texts yet.';
+    }
+    empty.hidden = false;
+    return;
+  }
+
+  empty.hidden = true;
+  const showLine = texts.lines.length > 1;
+  const useGrid = texts.mode === 'rows' && !screenIs(NARROW) && !texts.gridBroken;
+  texts.gridDraws += 1;
+  const mine = texts.gridDraws;
+
+  if (useGrid) {
+    gridWrap.hidden = false;
+    list.hidden = true;
+    list.replaceChildren();
+    const ok = await drawTextsGrid(texts.conversations, showLine);
+    if (mine !== texts.gridDraws || !textsShown()) return;
+    if (!ok) {
+      gridWrap.hidden = true;
+      list.hidden = false;
+      drawTextsRowsList(texts.conversations, showLine);
+    }
+  } else {
+    takeDownTextsGrid(false);
+    gridWrap.hidden = true;
+    list.hidden = false;
+    drawTextsRowsList(texts.conversations, showLine);
+  }
+
+  more.hidden = texts.next === null;
+  more.disabled = texts.moreBusy;
+  more.textContent = texts.moreBusy ? 'Loading more…' : 'Show more';
+  if (texts.returnFocusKey !== '' && texts.selected === null) {
+    const key = texts.returnFocusKey;
+    texts.returnFocusKey = '';
+    const link = [...document.querySelectorAll('[data-texts-row-key]')].find((node) => node.getAttribute('data-texts-row-key') === key);
+    (link ?? document.querySelector('[data-texts-row-key]') ?? document.querySelector('[data-texts-words]'))?.focus();
+  }
+}
+
+function drawTextsConversation() {
+  const reading = document.querySelector('[data-texts-reading]');
+  const back = document.querySelector('[data-texts-back]');
+  const backLabel = document.querySelector('[data-texts-back-label]');
+  const title = document.querySelector('[data-texts-reading-title]');
+  const sub = document.querySelector('[data-texts-reading-sub]');
+  const state = document.querySelector('[data-texts-reading-state]');
+  const retry = document.querySelector('[data-texts-reading-retry]');
+  const older = document.querySelector('[data-texts-older]');
+  const messagesBox = document.querySelector('[data-texts-messages]');
+  const foot = document.querySelector('[data-texts-reading-foot]');
+
+  back.setAttribute('href', textBackHref());
+  backLabel.textContent = screenIs(MAIL_SPLIT) ? 'Close' : 'Texts';
+  foot.textContent = TEXT_RETENTION_NOTE;
+
+  if (texts.selected === null || texts.thread === null) {
+    return;
+  }
+  const items = texts.thread.messages;
+  const latestItem = items.at(-1);
+  const party = latestItem?.with ?? 'Conversation';
+  const lineMeta = texts.lineMap.get(texts.thread.line);
+  const lineText = lineMeta ? (lineMeta.number ? `${lineMeta.label} (${lineMeta.number})` : lineMeta.label) : texts.thread.line;
+
+  title.textContent = party;
+  sub.textContent = `${lineText} · ${items.length} ${items.length === 1 ? 'message' : 'messages'} loaded`;
+  state.hidden = true;
+  retry.hidden = true;
+  older.hidden = texts.thread.next === null;
+  older.disabled = texts.olderBusy;
+  older.textContent = texts.olderBusy ? 'Loading older messages…' : 'Load older messages';
+
+  const groups = textBubbleGroups(items, whenName);
+  const bubbles = texts.mode === 'bubbles';
+  messagesBox.replaceChildren(
+    ...groups.map((group) =>
+      el(
+        'section',
+        { class: 'texts-day-group', 'aria-label': group.dayLabel },
+        el('h3', { class: 'texts-day', text: group.dayLabel }),
+        el(
+          'ol',
+          { class: bubbles ? 'texts-bubbles' : 'texts-msg-rows' },
+          ...group.items.map((item) => {
+            const focused = texts.focusMessage !== '' && item.message === texts.focusMessage;
+            if (bubbles) {
+              return el(
+                'li',
+                {
+                  class: `texts-bubble-item ${item.isOut ? 'texts-bubble-out' : 'texts-bubble-in'}${focused ? ' texts-msg-focus' : ''}`,
+                  'data-text-message': item.message,
+                  'data-text-direction': item.direction,
+                  'data-text-focus': focused ? 'yes' : null,
+                },
+                el(
+                  'div',
+                  { class: 'texts-bubble' },
+                  el(
+                    'p',
+                    { class: 'texts-bubble-meta' },
+                    el('span', { class: 'visually-hidden', text: `${item.accessiblePrefix}: ` }),
+                    el('span', { class: 'texts-bubble-sender', text: item.senderLabel }),
+                    ' · ',
+                    el('span', { class: 'texts-bubble-dir', text: item.directionText }),
+                    ' · ',
+                    el('time', { datetime: item.happenedAt, text: item.timeText }),
+                  ),
+                  item.words === '' ? null : el('p', { class: 'texts-bubble-words', text: item.words }),
+                  item.attachmentsText === '' ? null : el('p', { class: 'texts-bubble-attach muted', text: item.attachmentsText }),
+                ),
+              );
+            }
+            return el(
+              'li',
+              {
+                class: `texts-msg-row${focused ? ' texts-msg-focus' : ''}`,
+                'data-text-message': item.message,
+                'data-text-direction': item.direction,
+                'data-text-focus': focused ? 'yes' : null,
+              },
+              el(
+                'p',
+                { class: 'texts-msg-row-head' },
+                el('span', { class: `texts-dir-badge texts-dir-${item.direction}`, text: item.directionText }),
+                el('span', { class: 'texts-msg-row-sender', text: item.senderLabel }),
+                el('time', { class: 'texts-msg-row-time muted', datetime: item.happenedAt, text: item.timeText }),
+              ),
+              item.words === '' ? null : el('p', { class: 'texts-msg-row-words', text: item.words }),
+              item.attachmentsText === '' ? null : el('p', { class: 'texts-bubble-attach muted', text: item.attachmentsText }),
+            );
+          }),
+        ),
+      ),
+    ),
+  );
+  reading.hidden = false;
+  if (texts.focusMessage !== '') {
+    [...messagesBox.querySelectorAll('[data-text-message]')]
+      .find((node) => node.getAttribute('data-text-message') === texts.focusMessage)
+      ?.scrollIntoView?.({ block: 'center' });
+  }
+}
+
+async function renderTexts(path, params, token) {
+  texts.view += 1;
+  const viewNow = texts.view;
+  const session = drawn.session;
+  const here = () => latest(token) && texts.view === viewNow && session === drawn.session;
+
+  const route = parseTextsRoute(path, params);
+  const prevSelectedKey = texts.selectedKey;
+  texts.mode = route.view;
+  if (!TEXT_VIEWS.includes(texts.mode)) texts.mode = 'rows';
+  texts.line = route.line;
+  texts.search = route.search;
+  texts.focusMessage = route.direct ? route.message : '';
+
+  const hasSelection = (route.openLine !== '' && (route.thread !== '' || route.message !== ''));
+  texts.selected = hasSelection
+    ? { line: route.openLine, thread: route.thread, message: route.message }
+    : null;
+  texts.selectedKey = hasSelection
+    ? conversationKey({ line: route.openLine, thread: route.thread || null, message: route.message })
+    : '';
+  if (!hasSelection && prevSelectedKey !== '') {
+    texts.returnFocusKey = prevSelectedKey;
+  }
+
+  drawTextsSwitch();
+  document.querySelector('[data-texts-words]').value = texts.search;
+  const state = document.querySelector('[data-texts-state]');
+  const retry = document.querySelector('[data-texts-retry]');
+  const reading = document.querySelector('[data-texts-reading]');
+  const readingState = document.querySelector('[data-texts-reading-state]');
+  const readingRetry = document.querySelector('[data-texts-reading-retry]');
+  const readingMessages = document.querySelector('[data-texts-messages]');
+  const olderBtn = document.querySelector('[data-texts-older]');
+  const back = document.querySelector('[data-texts-back]');
+  const backLabel = document.querySelector('[data-texts-back-label]');
+  back.setAttribute('href', textBackHref());
+  backLabel.textContent = screenIs(MAIL_SPLIT) ? 'Close' : 'Texts';
+
+  state.textContent = 'Loading texts…';
+  state.hidden = false;
+  retry.hidden = true;
+
+  if (hasSelection) {
+    reading.hidden = false;
+    readingState.textContent = 'Loading conversation…';
+    readingState.hidden = false;
+    readingRetry.hidden = true;
+    olderBtn.hidden = true;
+    readingMessages.replaceChildren();
+    document.querySelector('[data-texts-reading-title]').textContent = '';
+    document.querySelector('[data-texts-reading-sub]').textContent = '';
+  } else {
+    texts.thread = null;
+    reading.hidden = true;
+    readingMessages.replaceChildren();
+    readingState.hidden = true;
+    readingRetry.hidden = true;
+    olderBtn.hidden = true;
+  }
+
+  const listInput = {
+    ...(texts.line !== '' ? { line: texts.line } : {}),
+    ...(texts.search !== '' ? { search: texts.search } : {}),
+  };
+  const threadInput = hasSelection
+    ? {
+        line: route.openLine,
+        ...(route.thread !== '' ? { thread: route.thread } : { message: route.message }),
+      }
+    : null;
+
+  const [linesAnswer, captureAnswer, listAnswer, threadAnswer] = await Promise.all([
+    call('line_list'),
+    call('capture_status'),
+    call('text_threads', listInput),
+    threadInput === null ? Promise.resolve(null) : call('text_thread', threadInput),
+  ]);
+  if (!here()) return;
+
+  texts.lines = linesAnswer.result === 'listed' && Array.isArray(linesAnswer.lines) ? linesAnswer.lines : [];
+  texts.lineMap = new Map(texts.lines.map((one) => [one.id, one]));
+  texts.lineLabels = new Map(texts.lines.map((one) => [one.id, one.label]));
+  drawTextsLinePicker();
+  drawTextsHealth(captureAnswer, texts.lineMap, texts.line);
+
+  if (listAnswer.result !== 'listed') {
+    texts.conversations = [];
+    texts.next = null;
+    takeDownTextsGrid(false);
+    document.querySelector('[data-texts-grid-wrap]').hidden = true;
+    document.querySelector('[data-texts-rows]').replaceChildren();
+    document.querySelector('[data-texts-empty]').hidden = true;
+    document.querySelector('[data-texts-more]').hidden = true;
+    say(state, listAnswer);
+    retry.hidden = false;
+  } else {
+    state.hidden = true;
+    texts.conversations = listAnswer.conversations;
+    texts.next = listAnswer.next ?? null;
+    texts.moreBusy = false;
+    await drawTextsList();
+    if (!here()) return;
+  }
+
+  if (threadAnswer !== null) {
+    if (threadAnswer.result === 'thread') {
+      texts.thread = {
+        line: threadAnswer.line,
+        thread: threadAnswer.thread,
+        messages: [...threadAnswer.texts],
+        next: threadAnswer.next ?? null,
+      };
+      texts.olderBusy = false;
+      const resolvedKey = conversationKey({
+        line: threadAnswer.line,
+        thread: threadAnswer.thread,
+        message: threadAnswer.texts.at(-1)?.message ?? route.message,
+      });
+      if (resolvedKey !== texts.selectedKey) {
+        texts.selectedKey = resolvedKey;
+        await drawTextsList();
+        if (!here()) return;
+      }
+      drawTextsConversation();
+      if (prevSelectedKey !== texts.selectedKey) {
+        reading.focus({ preventScroll: true });
+      }
+    } else if (threadAnswer.result === 'unknown_thread') {
+      texts.thread = null;
+      readingState.textContent = 'This conversation is no longer available. Texts past their one-year retention window are not shown.';
+      readingState.hidden = false;
+      readingRetry.hidden = true;
+      readingMessages.replaceChildren();
+    } else {
+      texts.thread = null;
+      say(readingState, threadAnswer);
+      readingRetry.hidden = false;
+      readingMessages.replaceChildren();
+    }
+  }
+}
+
+async function moreTextThreads() {
+  if (texts.moreBusy || texts.next === null || !textsShown()) return;
+  const viewNow = texts.view;
+  const session = drawn.session;
+  texts.moreBusy = true;
+  const more = document.querySelector('[data-texts-more]');
+  more.disabled = true;
+  more.textContent = 'Loading more…';
+  const answer = await call('text_threads', {
+    ...(texts.line !== '' ? { line: texts.line } : {}),
+    ...(texts.search !== '' ? { search: texts.search } : {}),
+    page: texts.next,
+  });
+  if (session !== drawn.session || viewNow !== texts.view) return;
+  texts.moreBusy = false;
+  if (answer.result !== 'listed') {
+    showAnswer(answer);
+    more.disabled = false;
+    more.textContent = 'Show more';
+    return;
+  }
+  const seen = new Set(texts.conversations.map(conversationKey));
+  for (const row of answer.conversations) {
+    const key = conversationKey(row);
+    if (!seen.has(key)) {
+      seen.add(key);
+      texts.conversations.push(row);
+    }
+  }
+  texts.next = answer.next ?? null;
+  await drawTextsList();
+}
+
+async function loadOlderTexts() {
+  if (texts.olderBusy || texts.thread === null || texts.thread.next === null || !textsShown()) return;
+  const viewNow = texts.view;
+  const session = drawn.session;
+  const target = texts.thread;
+  texts.olderBusy = true;
+  const btn = document.querySelector('[data-texts-older]');
+  btn.disabled = true;
+  btn.textContent = 'Loading older messages…';
+  const input = {
+    line: target.line,
+    ...(target.thread !== null ? { thread: target.thread } : { message: target.messages[0]?.message ?? texts.selected?.message }),
+    page: target.next,
+  };
+  const answer = await call('text_thread', input);
+  if (session !== drawn.session || viewNow !== texts.view || texts.thread !== target) return;
+  texts.olderBusy = false;
+  if (answer.result !== 'thread') {
+    showAnswer(answer);
+    btn.disabled = false;
+    btn.textContent = 'Load older messages';
+    return;
+  }
+  const existing = new Set(target.messages.map((item) => item.message));
+  const older = answer.texts.filter((item) => !existing.has(item.message));
+  target.messages = [...older, ...target.messages];
+  target.next = answer.next ?? null;
+  texts.focusMessage = '';
+  drawTextsConversation();
+}
+
+function escapeTexts() {
+  if (!textsShown() || document.querySelector('dialog[open]')) return false;
+  if (texts.selected !== null && screenIs(MAIL_SPLIT) && document.activeElement?.closest?.('[data-texts-reading]')) {
+    const link = [...document.querySelectorAll('[data-texts-row-key]')].find((node) => node.getAttribute('data-texts-row-key') === texts.selectedKey);
+    (link ?? document.querySelector('[data-texts-row-key]') ?? document.querySelector('[data-texts-words]'))?.focus();
+    return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
 // Which view an address shows.
 
-export function viewsFor(path, wide) {
+export function viewsFor(path, beside) {
   const matter = path.startsWith('/matter/');
   return {
-    brief: path === '/' || (matter && wide),
-    matter: matter && !wide,
+    brief: path === '/' || (matter && beside),
+    matter: matter && !beside,
     mail: path === '/mail' || path.startsWith('/mail/thread/'),
+    texts: path === '/texts' || path.startsWith('/texts/'),
+    calls: path === '/calls' || path.startsWith('/calls/'),
     search: path === '/search',
     held: path === '/held',
     accounts: path === '/accounts',
     settings: path === '/settings',
     start: path === '/start' || path.startsWith('/start/'),
+    projects: parseProjectsRoute(path) !== null,
+    more: path === '/more',
   };
 }
+
+// What goes back to its top when the address changes: 'all', or the names of
+// the regions, as the page marks them with data-scroll, that do. Opening a
+// matter beside the grid, or closing it, keeps the Brief where it was, and
+// the other matter's details start at their top. In Mail on a wide screen
+// the places stay, the list goes back when the mailbox, the place or the
+// search changes, and the conversation when another one opens. On a narrower
+// screen the Brief and Mail keep the page where it was, as they did. Every
+// other change starts at the top.
+export function scrollResets(before, now, wide, beside = wide) {
+  const from = viewsFor(before.path, beside);
+  const to = viewsFor(now.path, beside);
+  const same = (name) => before.params.get(name) === now.params.get(name);
+  if (from.brief && to.brief && same('show')) {
+    return before.path === now.path ? [] : ['panel'];
+  }
+  if (from.mail && to.mail) {
+    if (!wide) {
+      return [];
+    }
+    return [...(same('account') && same('place') && same('search') ? [] : ['list']), ...(before.path === now.path ? [] : ['reading'])];
+  }
+  if (from.texts && to.texts) {
+    if (!wide) {
+      return [];
+    }
+    return [...(same('line') && same('search') && same('view') ? [] : ['list']), ...(same('open_line') && same('thread') && same('message') && before.path === now.path ? [] : ['reading'])];
+  }
+  return 'all';
+}
+
+// The keys that scroll a page, and the region they scroll on a view in the
+// frame when focus is on nothing, by the name the page marks it with: the
+// Brief's rows, Mail's conversation when one is open and its list otherwise,
+// and the one body of every other view.
+const SCROLL_KEYS = ['PageDown', 'PageUp', 'Home', 'End', 'ArrowDown', 'ArrowUp', ' '];
+
+export function scrollOwnerFor(views, reading) {
+  if (views.brief) {
+    return 'rows';
+  }
+  if (views.mail || views.texts) {
+    return reading ? 'reading' : 'list';
+  }
+  return 'page';
+}
+
+// The views the navigation shows only on a wide screen, which More lists.
+const MORE_VIEWS = ['projects', 'held', 'accounts', 'start'];
 
 // The navigation entry an address belongs to.
 function navFor(path, params) {
@@ -6076,6 +7740,13 @@ function navFor(path, params) {
   if (path.startsWith('/mail')) {
     return 'mail';
   }
+  if (path === '/texts' || path.startsWith('/texts/')) {
+    return 'texts';
+  }
+  if (path === '/calls' || path.startsWith('/calls/')) return 'calls';
+  if (path === '/projects' || path.startsWith('/projects/')) {
+    return 'projects';
+  }
   // Every step of the walk belongs to its one entry, Set-up steps.
   return path.startsWith('/start') ? 'start' : path.slice(1);
 }
@@ -6084,9 +7755,10 @@ async function rerender() {
   drawn.latest += 1;
   const token = drawn.latest;
   const session = drawn.session;
+  const asked = { heard: drawn.heard, unanswered: drawn.unanswered };
   const { path, params } = readRoute();
-  const wide = screenIs(WIDE);
-  const views = viewsFor(path, wide);
+  const beside = screenIs(MATTER_BESIDE);
+  const views = viewsFor(path, beside);
   if (!Object.values(views).some(Boolean)) {
     location.hash = '#/';
     return;
@@ -6094,21 +7766,28 @@ async function rerender() {
   for (const [name, shown] of Object.entries(views)) {
     document.querySelector(`[data-view="${name}"]`).hidden = !shown;
   }
-  // The status bar is the Brief's: it is shown with the Brief, beside a
-  // matter open on it too, and with no other view.
-  document.querySelector('[data-status-bar]').hidden = !views.brief;
-  if (!views.brief) {
+  // The status bar is on every view. A detail open over it closes when the
+  // view changes.
+  const shown = Object.keys(views).find((name) => views[name]);
+  if (shown !== drawn.view) {
+    drawn.view = shown;
     closeStatus();
   }
-  // The Mail tab has its own bar, with how fresh its list is. Leaving Mail
-  // ends its view.
+  // With Mail the bar also says how fresh Mail's list is. Leaving Mail ends
+  // its view.
   document.querySelector('[data-mail-status]').hidden = !views.mail;
   if (!views.mail) {
     mailLeft();
   }
+  if (!views.calls) callsPage?.clear();
   const here = navFor(path, params);
   for (const link of document.querySelectorAll('[data-nav]')) {
     link.setAttribute('aria-current', link.getAttribute('data-nav') === here ? 'page' : 'false');
+  }
+  // More, where the navigation has no room for them, holds the views shown
+  // only on a wide screen: it is the entry shown while one of them is open.
+  if (MORE_VIEWS.includes(here)) {
+    document.querySelector('[data-nav="more"]').setAttribute('aria-current', 'page');
   }
   const open = path.startsWith('/matter/') ? path.slice('/matter/'.length) : null;
   if (open !== sources.matter) {
@@ -6154,8 +7833,14 @@ async function rerender() {
     if (mail.listedIn === drawn.session) {
       void readAhead(drawn.session);
     }
+  } else if (views.texts) {
+    await renderTexts(path, params, token);
+  } else if (views.calls) {
+    callsPage ??= makeCallsView({ root: document.querySelector('[data-view="calls"]'), el, call, whenName, rerender });
+    await callsPage.render(path);
   } else if (views.matter) {
     view.open = null;
+    document.querySelector('[data-matter-back]')?.setAttribute('href', params.get('show') === 'waiting' ? '#/?show=waiting' : '#/');
     await renderMatter(open, params, boxes[1].box, boxes[1].state, token);
   } else if (views.search) {
     await renderSearch(params.get('words') ?? '', token);
@@ -6165,11 +7850,32 @@ async function rerender() {
     await renderAccounts(params, token);
   } else if (views.start) {
     await renderStart(path, params, token);
+  } else if (views.projects) {
+    await projects.draw(document.querySelector('[data-view="projects"]'), path);
+  } else if (views.more) {
+    // More is a list of links, drawn once with the page.
   } else {
     const state = document.querySelector('[data-settings-state]');
     state.textContent = params.get('signin') === '1' ? 'Sign in to see the Brief.' : '';
     state.hidden = state.textContent === '';
-    await renderSettings(token);
+    await renderSettings(token, params);
+  }
+  // The status bar's items. The Brief asks for them with its rows. Every
+  // other view asks once it is drawn, with two exceptions. The walk's first
+  // step asks the install nothing: there the bar says that no one is signed
+  // in, unless this session has already answered that someone is, when it
+  // keeps the mailboxes and sorting it showed. And a view the install did not
+  // answer does not ask it twice more: while this draw was under way a
+  // request went unanswered and none was answered, so the bar keeps what it
+  // said, as it does when the Brief cannot be loaded.
+  if (!views.brief && latest(token) && session === drawn.session) {
+    if (views.start && walkStep(path, params) === 'signin') {
+      if (drawn.answered !== session) {
+        drawSignedOut();
+      }
+    } else if (!(drawn.unanswered > asked.unanswered && drawn.heard === asked.heard)) {
+      await renderFreshness(token);
+    }
   }
   // Any screen a signed-in person sees, the first-run walk apart: the mail
   // this device keeps is this sign-in's, and what is older than a day goes.
@@ -6181,7 +7887,13 @@ async function rerender() {
 if (typeof document !== 'undefined') {
   writer.initDropNotice();
   wireAgentDialog();
-  for (const form of [...document.querySelectorAll('[data-view="settings"] form[data-operation]'), ...document.querySelectorAll('[data-view="start"] form[data-operation]'), document.querySelector('[data-agent-create]')]) {
+  wireCaptureDialog();
+  for (const form of [
+    ...document.querySelectorAll('[data-view="settings"] form[data-operation]'),
+    ...document.querySelectorAll('[data-view="start"] form[data-operation]'),
+    document.querySelector('[data-agent-create]'),
+    document.querySelector('[data-capture-pair-form]'),
+  ]) {
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       void submit(form);
@@ -6231,6 +7943,18 @@ if (typeof document !== 'undefined') {
   // Mail search, Show more, the mailbox chosen, and the locked frame reports.
   const mailRows = document.querySelector('[data-mail-rows]');
   mailRows.addEventListener('keydown', mailRowKey);
+  mailRows.addEventListener('click', (event) => {
+    if (!screenIs(WIDE) || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
+      return;
+    }
+    const link = event.target?.closest?.('.mail-row-link');
+    if (link && mail.place !== 'drafts' && link.getAttribute('data-mail-row-thread') === mail.thread) {
+      const reading = document.querySelector('[data-mail-reading]');
+      if (!reading.hidden) {
+        reading.focus({ preventScroll: true });
+      }
+    }
+  });
   bindMailSelection(mailRows);
   for (const compose of document.querySelectorAll('[data-mail-write-compose]')) {
     compose.addEventListener('click', () => void writer.begin('new', null, null, compose));
@@ -6249,11 +7973,70 @@ if (typeof document !== 'undefined') {
   document.querySelector('[data-mail-box]').addEventListener('change', (event) => {
     location.hash = `#/mail?${new URLSearchParams({ account: event.target.value })}`;
   });
+  // Texts view controls: view switch, search, clear, line filter, pagination, grid row click, retry.
+  document.querySelector('[data-texts-switch]').addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-texts-mode]');
+    const nextMode = btn?.getAttribute('data-texts-mode');
+    if (!TEXT_VIEWS.includes(nextMode) || nextMode === texts.mode) return;
+    location.hash = textsHref({
+      view: nextMode,
+      line: texts.line,
+      openLine: texts.selected?.line ?? '',
+      search: texts.search,
+      thread: texts.selected?.thread ?? '',
+      message: texts.selected?.thread ? '' : (texts.selected?.message ?? ''),
+    });
+  });
+  document.querySelector('[data-texts-search]').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const words = document.querySelector('[data-texts-words]').value.trim();
+    location.hash = textsHref({ view: texts.mode, line: texts.line, search: words });
+  });
+  document.querySelector('[data-texts-clear]').addEventListener('click', () => {
+    document.querySelector('[data-texts-words]').value = '';
+    location.hash = textsHref({ view: texts.mode, line: texts.line });
+  });
+  document.querySelector('[data-texts-line]').addEventListener('change', (event) => {
+    location.hash = textsHref({ view: texts.mode, line: event.target.value, search: texts.search });
+  });
+  document.querySelector('[data-texts-more]').addEventListener('click', () => void moreTextThreads());
+  document.querySelector('[data-texts-older]').addEventListener('click', () => void loadOlderTexts());
+  document.querySelector('[data-texts-retry]').addEventListener('click', () => void rerender());
+  document.querySelector('[data-texts-reading-retry]').addEventListener('click', () => void rerender());
+  document.querySelector('[data-texts-grid-wrap]').addEventListener('click', (event) => {
+    if (event.target.closest('a, button, input, select, summary, label') !== null) return;
+    const row = event.target.closest('.tabulator-row');
+    const link = row?.querySelector('[data-texts-row-key]');
+    if (link) {
+      location.hash = link.getAttribute('href');
+    }
+  });
   window.addEventListener('message', (event) => heardFromFrame(event));
   window.addEventListener('pagehide', writer.suspend);
   window.addEventListener('pageshow', (event) => { if (event.persisted && mailShown()) writer.enter(mail.place); });
-  // Gmail's own letters, when focus is not in a field.
-  document.addEventListener('keydown', (event) => mailKey(event));
+  // Gmail's own letters, when focus is not in a field, and Escape in Texts.
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !event.defaultPrevented && escapeTexts()) {
+      event.preventDefault?.();
+      return;
+    }
+    mailKey(event);
+  });
+  // In the frame the page itself does not scroll, so a key that scrolls,
+  // pressed while focus is on nothing, would do nothing. Focus goes to the
+  // region that scrolls on this view first, and the same key then scrolls it.
+  document.addEventListener('keydown', (event) => {
+    const nowhere = document.activeElement === null || document.activeElement === document.body;
+    if (!nowhere || !SCROLL_KEYS.includes(event.key) || event.ctrlKey || event.altKey || event.metaKey || !screenIs(WIDE)) {
+      return;
+    }
+    const views = viewsFor(readRoute().path, screenIs(MATTER_BESIDE));
+    const readingOpen = views.texts
+      ? !document.querySelector('[data-texts-reading]').hidden
+      : !document.querySelector('[data-mail-reading]').hidden;
+    const owner = scrollOwnerFor(views, readingOpen);
+    document.querySelector(`[data-view="${drawn.view}"] [data-scroll="${owner}"]`)?.focus({ preventScroll: true });
+  });
   // The window coming back first lets go of what turned a day old, then asks
   // Gmail what changed, for the view on screen, while Mail is shown.
   const comeBack = () => {
@@ -6290,7 +8073,7 @@ if (typeof document !== 'undefined') {
   document.querySelector('[data-settings-parts]').addEventListener('click', (event) => {
     const part = event.target.closest('[data-goto]');
     if (part !== null) {
-      document.getElementById(part.dataset.goto).scrollIntoView({ block: 'start' });
+      scrollToSettingsPart(part.dataset.goto);
     }
   });
   document.getElementById('more').addEventListener('click', (event) => {
@@ -6311,8 +8094,21 @@ if (typeof document !== 'undefined') {
       if (mailShown() && mail.readyView === mail.view) {
         drawMailActions();
       }
+      if (textsShown()) {
+        void drawTextsList();
+      }
+    });
+    window.matchMedia(MAIL_SPLIT).addEventListener('change', () => {
+      if (textsShown() && texts.selected !== null) {
+        drawTextsConversation();
+      }
     });
     window.matchMedia(WIDE).addEventListener('change', () => void rerender());
+    window.matchMedia(MATTER_BESIDE).addEventListener('change', () => {
+      if (readRoute().path.startsWith('/matter/')) {
+        void rerender();
+      }
+    });
   }
   // The browser tells of each change of the room the grid has, and a narrow
   // grid is fitted to it.
@@ -6321,24 +8117,40 @@ if (typeof document !== 'undefined') {
   }
   // The count of fits running starts again at each thing done from outside.
   window.addEventListener('resize', fitsStartAgain);
+  window.addEventListener('resize', fitColumnsMenu);
   document.addEventListener('pointerdown', fitsStartAgain, true);
   document.addEventListener('keydown', fitsStartAgain, true);
   document.addEventListener('click', fitsStartAgain, true);
   document.addEventListener('change', fitsStartAgain, true);
   // The browser tells of each time the component draws its controls again,
   // and a phone's Columns menu is trimmed of Done's row.
+  document.querySelector('[data-view="brief"] [data-grid-toolbar]').addEventListener('toggle', fitColumnsMenu, true);
   if (typeof window.MutationObserver === 'function') {
     new window.MutationObserver(trimColumnsMenu).observe(document.querySelector('[data-view="brief"] [data-grid-toolbar]'), { childList: true, subtree: true });
   }
-  // A box of a phone's Columns menu ticked or unticked is heard here first,
-  // before the component hears it and hands its layout to be kept.
+  // Hear a toggle before the component redraws and saves the layout.
   document.querySelector('[data-view="brief"] [data-grid-toolbar]').addEventListener('change', columnTouched, true);
+  // Wire the Texts grid toolbar into the same frame sizing and clickable column labels.
+  const textsToolbar = document.querySelector('[data-view="texts"] [data-grid-toolbar]');
+  if (textsToolbar !== null) {
+    textsToolbar.addEventListener('toggle', fitColumnsMenu, true);
+    textsToolbar.addEventListener('change', columnTouched, true);
+  }
+  document.querySelector('[data-view="texts"] [data-scroll="list"]')?.addEventListener('scroll', fitColumnsMenu);
   let shownBefore = readRoute();
   window.addEventListener('hashchange', () => {
-    // Opening a matter beside the grid, or closing it, keeps the Brief where it was.
     const now = readRoute();
-    if (!(screenIs(WIDE) && viewsFor(shownBefore.path, true).brief && viewsFor(now.path, true).brief)) {
+    const back = scrollResets(shownBefore, now, screenIs(WIDE), screenIs(MATTER_BESIDE));
+    if (back === 'all') {
+      // Narrower than the frame the page scrolls as one, in the window or in
+      // the room above the status bar.
       window.scrollTo(0, 0);
+      document.body.scrollTop = 0;
+    }
+    for (const owner of document.querySelectorAll('[data-scroll]')) {
+      if (back === 'all' || back.includes(owner.getAttribute('data-scroll'))) {
+        owner.scrollTop = 0;
+      }
     }
     shownBefore = now;
     void rerender();

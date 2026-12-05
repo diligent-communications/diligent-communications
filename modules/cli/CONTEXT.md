@@ -30,11 +30,14 @@ It never holds a Google sign-in, it never writes the database, and it never keep
 
 A command is an operation: `diligent <operation> --<input> <value>`. Run it from the repository root as `node modules/cli/src/bin.ts`, or as `diligent` after `npm link`.
 
+For a manual call transcript, use `diligent call_add --happened_at <UTC-time> --words-file <path>`. The CLI reads one UTF-8 text file, normalizes CRLF and sends its words as `words`, without sending the filename. The file option is exclusive with `--words` and uses the same 20,000 UTF-16-unit limit. `call_list` and `call_get --message <id>` use the same Prepare access as the other ways in.
+
 1. The operation's name and inputs come from the [operations list](../operations/CONTEXT.md). An unknown operation or input is refused here and nothing is sent. What was typed is never said or printed back where it could be a secret typed in the wrong place: not an input's value, not a name the list does not hold, and not an address that is refused. One typed thing is said back: an address the command line accepted, which is a scheme, name and port and nothing more, when the install there does not answer.
 2. A secret input is never a command-line argument. It is asked for without being shown, or read as one line from a pipe. One given as an argument is refused and nothing is sent. An optional secret is asked for when it is named without a value, such as `--code` or `--current`.
 3. For an operation that takes a request ID, one is made up unless `--request_id` gives one. Give the same one again to send a change again: [rule 5](../../map/target.md#rules-every-part-keeps).
 4. The call goes to the install as the [host](../host/CONTEXT.md) describes, with the session as a cookie. An install's address is its scheme, name and port. A plain `http://` address is refused unless it is this PC's own, before a secret is asked for, so neither a session nor a typed password travels in the clear. A redirect is an error and is never followed.
 5. It prints what the operation returned and adds nothing of its own. Anything it says itself, such as a question or a failure, goes to standard error. It ends with 0 when an answer was printed and with 1 when there is none to print.
+5a. An operation that hands over a file, `attachment_get`, saves it to the file `--save <file>` names, which must not be there yet: one that is, or no `--save`, is refused before anything is asked for. `--save` is the command line's own, taken only after such an operation, and refused after any other. The answer comes as a [file frame](../../contracts/CONTEXT.md#file-frame), read up to 36 MB. Only a whole frame is saved, made new so nothing is written over, and then the answer is printed, never the file's data. A frame cut short, or not ending in its answer, even after every letter of the file came, saves nothing and ends with 1.
 6. The session file is `session.json` in the folder `DILIGENT_HOME` names. With that unset it is in the PC account's own settings folder: `%APPDATA%\diligent` on Windows, and `$XDG_CONFIG_HOME/diligent` or `~/.config/diligent` elsewhere. It holds the install's address, given once with `--install`, and the session. It never holds the password. A session belongs to the address that issued it: it is sent nowhere else, and it is dropped at once when `--install` names another address. The new address is remembered only after it has answered as an install does, so a mistyped one that fails is never where a later command sends a typed password. A session the install answers `not_signed_in` to is dropped too.
 
 The command line stays signed in as the person, once per device. The limit that comes with that is [rule 6](../../map/target.md#rules-every-part-keeps).
@@ -58,6 +61,7 @@ The command line stays signed in as the person, once per device. The limit that 
 | A new address is remembered only after it answers as an install | "a new address is remembered only after it answers as an install" |
 | A plain `http://` address is refused unless it is this PC's own | "a plain http address is refused" |
 | A redirect is an error and is never followed | "a redirect is an error and is never followed" |
+| A file is saved only when it came whole, to a new file named with `--save`, and its data is never printed; an empty file is saved; a frame cut anywhere or a body that fails saves nothing; a file already there, no `--save`, or `--save` after another operation sends nothing | "a file is saved only when it came whole" |
 | A session the install no longer knows is dropped | "a session the install no longer knows" |
 | The session file goes where `DILIGENT_HOME` says | "the program itself runs" |
 | It prints a new agent token, a pairing code and a capture device's token once each, in the answer that carries it, and no other sign-in | [store](../store/CONTEXT.md)'s `test/nothing-secret.test.ts` |
@@ -116,6 +120,8 @@ The bridge, `diligent mcp`, is for an agent that starts a command rather than ho
 Draft. Nothing more is planned for the command line in piece one. The [target map](../../map/target.md#the-parts) is the plan.
 
 ### Open
+
+- Use `text_add` on the command line with made-up texts. Shell history can keep the words and other arguments.
 
 - Counted as characters divided by four, this contract with its references and working files is about 10,000 tokens, above the 8,000-token guide for one read, because it reads the host contract whole.
 - On Windows the session file and the bridge's file are protected by the PC account's own folder, not by a rule on the file. That the profile folder is the account's alone is Windows' own default, which the bridge does not check and no test shows.

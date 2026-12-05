@@ -39,6 +39,11 @@ test('an operation description is complete, and only a change takes a request ID
   assert.equal(isOperation({ ...sample, not_kept: ['other_result'] }), false);
   assert.equal(isOperation({ ...sample, not_kept: [] }), false);
   assert.equal(isOperation({ ...sample, changes: false, request_id: false, not_kept: ['made'] }), false);
+  // Refusals name the operation's own results, a read's as well as a change's.
+  assert.equal(isOperation({ ...sample, refusals: ['made'] }), true);
+  assert.equal(isOperation({ ...sample, refusals: ['other_result'] }), false);
+  assert.equal(isOperation({ ...sample, refusals: [] }), false);
+  assert.equal(isOperation({ ...sample, changes: false, request_id: false, refusals: ['made'] }), true);
   // Only a read is said to cause bookkeeping, and it is said as true or not at all.
   const read = { ...sample, changes: false, request_id: false };
   assert.equal(isOperation(read), true);

@@ -1,0 +1,467 @@
+/*
+ * Projects & Goals, and the project picker on a matter's page. Every colour,
+ * size and line here is one of app.css's tokens; buttons, badges, the header
+ * strip, the status line and the inline form are app.css's own classes. This
+ * sheet only lays them out: the list beside the open project or goal on a wide
+ * screen, and the list, then the detail with Back, on a phone.
+ */
+
+/* The list, then the working area. On a phone and a narrow window one shows
+   at a time: the list, or the project or goal open with Back above it. */
+.plans {
+  display: grid;
+  gap: var(--base-size-16);
+  align-items: start;
+}
+
+.plans-back {
+  display: none;
+}
+
+.plans-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--base-size-8);
+  margin-left: auto;
+}
+
+@media (max-width: 999px) {
+  .plans[data-plans-open="yes"] .plans-list,
+  .plans[data-plans-open="no"] .plans-detail {
+    display: none;
+  }
+
+  .plans-head[data-plans-open="yes"] .plans-back {
+    display: inline-flex;
+  }
+
+  .plans-head[data-plans-open="yes"] .plans-head-actions {
+    display: none;
+  }
+
+  /* The view's name stays for a screen reader; Back shows where it leads. */
+  .plans-head[data-plans-open="yes"] .plans-heading {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* A quiet button that starts a line sits on its edge, as the rows' words do. */
+  .plans-closed-toggle {
+    margin-inline-start: calc(var(--base-size-12) * -1);
+  }
+}
+
+@media (min-width: 601px) and (max-width: 999px) and (pointer: fine) {
+  .plans-closed-toggle {
+    margin-inline-start: calc(var(--base-size-8) * -1);
+  }
+}
+
+@media (min-width: 1000px) {
+  .plans {
+    grid-template-columns: 13rem minmax(0, 1fr);
+    gap: var(--base-size-24);
+  }
+
+  .plans-list {
+    position: sticky;
+    top: 0;
+  }
+
+  .plans-list .plans-empty {
+    margin-block: var(--base-size-8);
+    padding-inline: var(--base-size-8);
+  }
+}
+
+/* The list column: a quiet heading for each kind, and a row for each. */
+.plans-group + .plans-group {
+  margin-top: var(--base-size-16);
+}
+
+.plans-group-title {
+  margin: var(--base-size-8) 0 var(--base-size-4);
+  padding: 0 var(--base-size-8);
+  color: var(--fgColor-muted);
+  font-size: var(--shell-text-size);
+}
+
+.plans-links {
+  display: grid;
+  gap: var(--base-size-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plans-link {
+  display: flex;
+  align-items: center;
+  gap: var(--base-size-8);
+  min-height: var(--base-size-44);
+  padding: var(--base-size-4) var(--base-size-8);
+  border-radius: var(--borderRadius-medium);
+  color: var(--fgColor-default);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.plans-link:hover {
+  background: var(--control-transparent-bgColor-hover);
+}
+
+.plans-link[aria-current="page"] {
+  background: var(--control-transparent-bgColor-selected);
+  color: var(--fgColor-accent);
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.plans-link-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.plans-link-state {
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  font-weight: var(--base-text-weight-normal);
+}
+
+.plans-closed-toggle {
+  margin-top: var(--base-size-12);
+}
+
+/* On a phone the list is a column of ruled rows the width of the screen. */
+@media (max-width: 999px) {
+  .plans-group-title {
+    padding: 0;
+  }
+
+  .plans-links {
+    gap: 0;
+  }
+
+  .plans-link {
+    padding-inline: 0;
+    border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
+    border-radius: 0;
+  }
+
+  .plans-link[aria-current="page"] {
+    background: transparent;
+  }
+
+  /* Back from a project or goal comes to its row, marked as the one just open. */
+  .plans-link[data-plans-last] {
+    color: var(--fgColor-accent);
+  }
+}
+
+@media (min-width: 1000px) and (pointer: fine) {
+  .plans-link {
+    min-height: var(--control-medium-size);
+  }
+}
+
+/* The working area. */
+.plans-detail {
+  min-width: 0;
+}
+
+.plans-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--base-size-4) var(--base-size-8);
+  margin: var(--base-size-8) 0 var(--base-size-4);
+}
+
+.plans-title {
+  margin: 0;
+  font-size: var(--base-text-size-lg);
+  line-height: var(--base-text-lineHeight-tight);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.plans-title:focus {
+  outline: none;
+}
+
+.plans-title-actions {
+  display: flex;
+  gap: var(--base-size-4);
+  margin-left: auto;
+}
+
+.plans-section-title {
+  margin: var(--base-size-16) 0 0;
+  padding-bottom: var(--base-size-8);
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
+  color: var(--fgColor-muted);
+}
+
+.plans-empty {
+  margin: var(--base-size-12) 0;
+  color: var(--fgColor-muted);
+  max-width: 65ch;
+}
+
+.plans-detail-none .plans-empty {
+  margin-top: var(--base-size-16);
+}
+
+/* A step or a linked matter: a ruled row of a title, a quiet line under it,
+   and its action at the right. */
+.plans-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plans-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--base-size-4) var(--base-size-12);
+  min-height: var(--base-size-44);
+  padding: var(--base-size-8) 0;
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
+}
+
+.plans-row-text {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.plans-row-title,
+.plans-row-meta {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.plans-row-title {
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.plans-row-meta {
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.plans-row[data-state="done"] .plans-row-title {
+  color: var(--fgColor-muted);
+  font-weight: var(--base-text-weight-medium);
+}
+
+.plans-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--base-size-4);
+  margin-left: auto;
+}
+
+/* A suggestion under review, and a question before closing: an inset under
+   the row, not a dialog. */
+.plans-review,
+.plans-confirm {
+  flex-basis: 100%;
+  margin: var(--base-size-4) 0;
+  padding: var(--base-size-8) var(--base-size-12);
+  border-radius: var(--borderRadius-medium);
+  background: var(--bgColor-muted);
+}
+
+.plans-review p,
+.plans-confirm p {
+  margin: 0 0 var(--base-size-8);
+  max-width: 65ch;
+}
+
+.plans-review .field-actions,
+.plans-confirm .field-actions,
+.plans-form .field-actions,
+.pick-choose .field-actions {
+  flex-wrap: wrap;
+}
+
+/* A button that names a project wraps a long name rather than run past the edge. */
+.plans-confirm .button,
+.pick-choose .button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
+/* A form drawn in place: a create, a rename, a step added or edited. */
+.plans-form {
+  flex-basis: 100%;
+  max-width: 32rem;
+}
+
+.plans-create {
+  margin: var(--base-size-8) 0 var(--base-size-16);
+}
+
+.plans-form-field {
+  display: grid;
+  gap: var(--base-size-4);
+}
+
+.plans-form-label {
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.plans-form input:focus-visible,
+.pick-option:focus-visible {
+  outline: calc(var(--borderWidth-thin) * 2) solid var(--borderColor-accent-emphasis);
+  outline-offset: 0;
+}
+
+.plans-form input[type="date"] {
+  max-width: 12rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.plans-add {
+  margin-top: var(--base-size-16);
+}
+
+/* The project on a matter's page: one row of label, value and its actions,
+   as a field of the matter is drawn, and under it the open projects. */
+.pick {
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
+}
+
+/* The actions sit at the end of the line while the name has room beside them,
+   and go under it where it has not, as in the matter's narrow panel. */
+.pick-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--base-size-4) var(--base-size-8);
+  min-height: var(--base-size-44);
+}
+
+.pick-label {
+  flex: 0 0 calc(var(--base-size-32) * 2);
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.pick-value {
+  display: flex;
+  flex: 1 1 12rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--base-size-8);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--base-size-4);
+  margin-left: auto;
+}
+
+.pick-choose {
+  margin: 0 0 var(--base-size-8);
+  padding: var(--base-size-8) var(--base-size-12);
+  border-radius: var(--borderRadius-medium);
+  background: var(--bgColor-muted);
+}
+
+.pick-choose p {
+  margin: 0 0 var(--base-size-8);
+  max-width: 65ch;
+}
+
+.pick-list {
+  margin: 0 0 var(--base-size-8);
+  padding: 0;
+  list-style: none;
+}
+
+.pick-option {
+  display: flex;
+  align-items: center;
+  gap: var(--base-size-8);
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--base-size-44);
+  padding: var(--base-size-4) var(--base-size-8);
+  border: 0;
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
+  background: transparent;
+  color: var(--fgColor-default);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pick-option:hover:not(:disabled) {
+  background: var(--control-transparent-bgColor-hover);
+  color: var(--fgColor-accent);
+}
+
+.pick-option:disabled {
+  cursor: default;
+}
+
+.pick-option-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pick-option-note {
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+}
+
+/* On a phone the matter's project takes two lines: its label and value, then
+   its actions under them. */
+@media (max-width: 600px) {
+  .pick-row {
+    padding-block: var(--base-size-4);
+  }
+
+  .pick-actions {
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+
+  .plans-title-actions {
+    flex-basis: 100%;
+    margin-inline-start: calc(var(--base-size-12) * -1);
+  }
+}
+
+@media (min-width: 601px) and (pointer: fine) {
+  .plans-row,
+  .pick-row,
+  .pick-option {
+    min-height: var(--control-medium-size);
+  }
+}
+
+/* More, in the navigation wherever the views shown only on a wide screen are
+   hidden, and gone where they are shown. */
+@media (min-width: 1000px) {
+  .nav-more {
+    display: none;
+  }
+}

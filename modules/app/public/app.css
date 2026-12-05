@@ -109,6 +109,50 @@
   }
 }
 
+/*
+ * The shell's own sizes: the frame of bars around the working areas, as a
+ * developer tool's. They are not Primer's, so they stand beside the block
+ * above, which is left as it was copied. The grid's rows, a mail row and the
+ * reading pane keep the sizes of the working text.
+ */
+:root {
+  /* Navigation, tabs, menus, the title of a setting and the words of a dialog: 13 px. */
+  --shell-text-size: 0.8125rem;
+  /* A heading inside a menu: 11 px. */
+  --shell-text-size-small: 0.6875rem;
+  /* The header strip of a view, the sidebar's brand row and the header of the panel beside the Brief: 36 px. */
+  --shell-strip-size: 2.25rem;
+  /* A row of tabs: 32 px. */
+  --shell-tab-size: 2rem;
+  /* The header strip as it is drawn: a thumb's here, and the shell's with a mouse (below). */
+  --view-head-size: calc(var(--base-size-44) + var(--base-size-4));
+  /* The matter beside the Brief: 384 px, 320 px at the least, beside a Brief of at least 640 px (1152 px with the sidebar). */
+  --panel-size: calc(var(--base-size-32) * 12);
+  --panel-size-least: calc(var(--base-size-32) * 10);
+  --brief-size-least: calc(var(--base-size-32) * 20);
+  /* Mail's list and reading panes side by side: at least 320 px each (1024 px with the sidebar and places). */
+  --mail-pane-least: calc(var(--base-size-32) * 10);
+  /* The room kept at the end of the row of tabs for how many matters the filter shows: 128 px. */
+  --count-room: calc(var(--base-size-32) * 4);
+  /* The least the filter's box narrows to in a row short of room: 64 px. */
+  --filter-size-least: calc(var(--base-size-32) * 2);
+}
+
+/* The grid component ends an open menu above a bar at the window's foot when
+   its host says how tall that bar is. It reads the value as a number of
+   pixels, so the name is registered as a length. */
+@property --dg-menu-bottom-inset {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@media (min-width: 601px) and (pointer: fine) {
+  :root {
+    --view-head-size: var(--shell-strip-size);
+  }
+}
+
 body {
   margin: 0;
   background: var(--bgColor-default);
@@ -179,7 +223,7 @@ pre {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--base-size-4) var(--base-size-12);
-  min-height: calc(var(--base-size-44) + var(--base-size-4));
+  min-height: var(--view-head-size);
   margin: 0 calc(var(--base-size-16) * -1) var(--base-size-8);
   padding: var(--base-size-4) var(--base-size-16);
   border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
@@ -218,7 +262,7 @@ pre {
   align-items: center;
   gap: var(--base-size-8);
   color: var(--fgColor-default);
-  font-size: var(--base-text-size-sm);
+  font-size: var(--shell-text-size);
   font-weight: var(--base-text-weight-semibold);
   line-height: var(--base-size-44);
   text-decoration: none;
@@ -250,7 +294,7 @@ pre {
   min-height: var(--base-size-44);
   padding: 0 var(--base-size-8);
   color: var(--fgColor-muted);
-  font-size: var(--base-text-size-sm);
+  font-size: var(--shell-text-size);
   text-decoration: none;
   white-space: nowrap;
 }
@@ -297,10 +341,31 @@ pre {
 
   .nav-link {
     flex: 1;
+    display: grid;
+    grid-template-columns: auto auto;
     justify-content: center;
-    gap: var(--base-size-4);
-    padding: 0 var(--base-size-4);
+    align-content: center;
+    justify-items: center;
+    align-items: center;
+    row-gap: var(--base-size-2);
+    column-gap: var(--base-size-2);
+    padding: var(--base-size-4) var(--base-size-2);
     font-size: var(--base-text-size-xs);
+    line-height: var(--base-text-lineHeight-tight);
+  }
+
+  .nav-wide {
+    display: none;
+  }
+
+  .nav-link .icon {
+    grid-column: 1 / -1;
+  }
+
+  .nav-link .count {
+    min-width: var(--base-size-16);
+    padding: 0 var(--base-size-4);
+    line-height: var(--base-size-16);
   }
 
   .nav-link:has(.nav-short) .nav-name {
@@ -333,9 +398,9 @@ pre {
   .bar {
     flex-direction: column;
     align-items: stretch;
-    gap: var(--base-size-2);
+    gap: 0;
     height: 100vh;
-    padding: var(--base-size-8);
+    padding: 0;
     box-sizing: border-box;
     border-bottom: 0;
     border-right: var(--borderWidth-thin) solid var(--borderColor-default);
@@ -346,23 +411,28 @@ pre {
     height: var(--page-room);
   }
 
+  /* The brand row is as tall as a view's header strip, so their two rules meet. */
   .home {
-    padding: 0 var(--base-size-8);
-    line-height: var(--base-size-32);
-    margin-bottom: var(--base-size-8);
+    flex: none;
+    min-height: var(--view-head-size);
+    padding: 0 var(--base-size-16);
+    border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
+    line-height: var(--base-text-lineHeight-tight);
   }
 
+  /* The list of views scrolls alone when the window is too short for it. */
   .nav {
     flex: 1;
     flex-direction: column;
     gap: var(--base-size-2);
     margin-left: 0;
+    padding: var(--base-size-8);
   }
 
   .nav-link {
+    gap: var(--base-size-8);
     padding: 0 var(--base-size-8);
     border-radius: var(--borderRadius-medium);
-    font-size: var(--base-text-size-sm);
   }
 
   .nav-link:hover {
@@ -506,12 +576,17 @@ pre {
     min-width: 0;
     min-height: var(--control-small-size);
     padding: 0 var(--base-size-8);
-    font-size: var(--base-text-size-xs);
+    font-size: var(--shell-text-size);
   }
 
   .button-icon {
     width: var(--control-small-size);
     padding: 0;
+  }
+
+  /* The header strip holds its one line with no room above or below it. */
+  .view-head {
+    padding-block: 0;
   }
 }
 
@@ -534,12 +609,13 @@ pre {
   font-variant-numeric: tabular-nums;
 }
 
-/* How fresh the Brief is: a slim bar along the foot of the window, as an
-   editor's status bar, while the Brief is shown. One short item for each
+/* The status bar: a slim bar along the foot of the window on every view, as
+   an editor's status bar. How fresh the Brief is: one short item for each
    mailbox and one for sorting; one that needs attention takes the attention
    colour. Each item names its whole line on hover and opens it in full on a
-   tap. The bar sits under the page: the page keeps room for it at its foot,
-   so it never covers a row or a control. To a thumb each item is 44 px tall. */
+   tap. With Mail, how fresh its list is stands at the bar's end. The bar sits
+   under the page: the page keeps room for it at its foot, so it never covers
+   a row or a control. To a thumb each item is 44 px tall. */
 
 .status-bar {
   position: fixed;
@@ -564,6 +640,11 @@ pre {
 :root {
   --status-room: var(--base-size-44);
   --page-room: calc(100dvh - var(--status-room) - var(--borderWidth-thin) - env(safe-area-inset-bottom));
+  /* What opens over the page stays between these two: the foot of a view's
+     header strip, and the top of the status bar. */
+  --frame-top: calc(var(--view-head-size) + var(--borderWidth-thin));
+  --frame-bottom: calc(var(--status-room) + var(--borderWidth-thin) + env(safe-area-inset-bottom));
+  --dg-menu-bottom-inset: var(--frame-bottom);
 }
 
 html:has(> body > .status-bar:not([hidden])) {
@@ -578,6 +659,16 @@ body:has(> .status-bar:not([hidden])) {
   overflow-y: auto;
 }
 
+/* Between a phone and the frame the page scrolls as one, and the Brief's
+   tools end at its right edge. The scrollbar's room is kept whether the page
+   is long enough to need it or not, so nothing there moves when the rows
+   come and go. A phone is left as it was. */
+@media (min-width: 601px) and (max-width: 999px) {
+  body:has(> .status-bar:not([hidden])) {
+    scrollbar-gutter: stable;
+  }
+}
+
 /* A notice sits above the bar, never over it. */
 body:has(> .status-bar:not([hidden])) > .notice {
   bottom: calc(var(--base-size-16) + var(--status-room) + var(--borderWidth-thin) + env(safe-area-inset-bottom));
@@ -589,6 +680,25 @@ body:has(> .status-bar:not([hidden])) > .notice {
   gap: var(--base-size-2);
   min-width: 0;
   overflow-x: auto;
+  scrollbar-width: none;
+}
+
+/* The bar is one line of one height, whatever it holds: the room the page
+   keeps for it is exactly that. What does not fit scrolls sideways, by a
+   wheel, a finger or focus, with no scrollbar to make the bar taller. */
+.status-items::-webkit-scrollbar {
+  display: none;
+}
+
+/* Mail's own line stands at the end of the bar, after the mailboxes and
+   sorting, which give way to it first. */
+[data-freshness] {
+  flex: 0 1000 auto;
+}
+
+.mail-status {
+  flex: 0 1 auto;
+  margin-left: auto;
 }
 
 .status-item {
@@ -660,6 +770,7 @@ body:has(> .status-bar:not([hidden])) > .notice {
   color: var(--fgColor-default);
   box-shadow: var(--shadow-floating-small);
   font-size: var(--base-text-size-sm);
+  max-height: calc(var(--page-room) - var(--frame-top) - var(--base-size-8));
 }
 
 .fresh {
@@ -674,6 +785,7 @@ body:has(> .status-bar:not([hidden])) > .notice {
 
 .fresh-attempt,
 .fresh-mail-try,
+.fresh-capture-attention,
 .fresh-unknown {
   color: var(--fgColor-attention);
 }
@@ -707,6 +819,7 @@ body:has(> .status-bar:not([hidden])) > .notice {
 
   .status-detail {
     margin-bottom: calc(var(--base-size-24) + var(--base-size-6));
+    font-size: var(--shell-text-size);
   }
 
   .fresh-link,
@@ -716,10 +829,21 @@ body:has(> .status-bar:not([hidden])) > .notice {
   }
 }
 
-/* On a phone a mailbox's item names it alone; its short word is on a tap. */
+/* On a phone a mailbox's item names it alone; its short word is on a tap. The
+   bar has room for one thing there: with Mail it says how fresh Mail's list
+   is, and the mailboxes and sorting when Mail has nothing to say. */
 @media (max-width: 600px) {
-  [data-status-item^="mail:"] .status-short {
+  [data-status-item^="mail:"] .status-short,
+  [data-status-item^="capture:"] .status-short {
     display: none;
+  }
+
+  .status-bar:has(> .mail-status:not([hidden]) > .mail-status-item:not(:empty)) > [data-freshness] {
+    display: none;
+  }
+
+  .mail-status {
+    margin-left: 0;
   }
 }
 
@@ -786,6 +910,7 @@ body:has(> .status-bar:not([hidden])) > .notice {
   background: transparent;
   color: var(--fgColor-muted);
   font: inherit;
+  font-size: var(--shell-text-size);
   text-align: left;
   cursor: pointer;
 }
@@ -803,7 +928,19 @@ body:has(> .status-bar:not([hidden])) > .notice {
   border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
   font-size: var(--base-text-size-sm);
   font-weight: var(--base-text-weight-semibold);
-  scroll-margin-block-start: var(--base-size-44);
+  scroll-margin-block-start: calc(var(--base-size-44) + var(--base-size-20));
+}
+
+.settings-section-head h2 {
+  scroll-margin-block-start: calc(var(--base-size-44) + var(--base-size-20));
+}
+
+@media (min-width: 1000px) {
+  .settings-group-title,
+  .settings-section-head,
+  .settings-section-head h2 {
+    scroll-margin-block-start: var(--base-size-16);
+  }
 }
 
 .settings-section-head {
@@ -820,6 +957,11 @@ body:has(> .status-bar:not([hidden])) > .notice {
   margin: 0;
   font-size: var(--base-text-size-sm);
   font-weight: var(--base-text-weight-semibold);
+}
+
+/* The title of a setting is shell text; a group's heading keeps the size above. */
+.settings-title {
+  font-size: var(--shell-text-size);
 }
 
 .settings-form-title {
@@ -962,6 +1104,12 @@ details.setup-again > form {
   :root {
     --settings-control-size: var(--control-small-size);
   }
+
+  .settings-control input,
+  .settings-control select,
+  .settings-control textarea {
+    font-size: var(--shell-text-size);
+  }
 }
 
 @media (max-width: 600px) {
@@ -1006,7 +1154,7 @@ details.setup-again > form {
 
 .agent-name {
   margin: 0;
-  font-size: var(--base-text-size-sm);
+  font-size: var(--shell-text-size);
   font-weight: var(--base-text-weight-semibold);
 }
 
@@ -1076,6 +1224,11 @@ details.setup-again > form {
   background: var(--bgColor-default);
   color: var(--fgColor-default);
   box-shadow: var(--shadow-floating-large);
+  font-size: var(--shell-text-size);
+}
+
+.agent-dialog .settings-description {
+  font-size: var(--shell-text-size);
 }
 
 .agent-dialog::backdrop {
@@ -1131,6 +1284,7 @@ details.setup-again > form {
   padding: 0 var(--base-size-8);
   border-radius: var(--borderRadius-medium);
   color: var(--fgColor-muted);
+  font-size: var(--shell-text-size);
   text-decoration: none;
   white-space: nowrap;
 }
@@ -1408,17 +1562,40 @@ details.setup-again > summary {
       anchor-name: --more;
     }
 
+    /* It stays between the header strip and the status bar. Where it does
+       not fit under its button it opens above it, and where it fits neither
+       way it stands at the foot of that room. It is never taller than the
+       room, and scrolls inside itself when it would be. */
+    @position-try --more-above {
+      top: var(--frame-top);
+      bottom: anchor(top);
+      align-self: end;
+      margin: 0 0 var(--base-size-4);
+    }
+
+    @position-try --more-at-foot {
+      top: var(--frame-top);
+      bottom: var(--frame-bottom);
+      align-self: end;
+      margin: 0;
+    }
+
     #more {
       position-anchor: --more;
+      position-try-fallbacks: --more-above, --more-at-foot;
       inset: auto;
       top: anchor(bottom);
       right: anchor(right);
+      bottom: var(--frame-bottom);
+      align-self: start;
+      height: auto;
+      max-height: calc(var(--page-room) - var(--frame-top));
       width: calc(var(--base-size-32) * 8);
       margin: var(--base-size-4) 0 0;
       padding: var(--base-size-4);
       border-radius: var(--borderRadius-large);
       box-shadow: var(--shadow-floating-small);
-      font-size: var(--base-text-size-sm);
+      font-size: var(--shell-text-size);
     }
 
     #more::backdrop {
@@ -1427,21 +1604,16 @@ details.setup-again > summary {
 
     #more .sheet-title {
       margin: var(--base-size-4) var(--base-size-8);
-      font-size: var(--base-text-size-xs);
+      font-size: var(--shell-text-size-small);
+      font-weight: var(--base-text-weight-semibold);
     }
 
     #more .sheet-item {
-      min-height: var(--base-size-32);
       padding: 0 var(--base-size-8);
     }
 
     #more .sheet-pick {
       padding: var(--base-size-4) var(--base-size-8);
-    }
-
-    #more .sheet-pick input {
-      min-height: var(--control-small-size);
-      font-size: var(--base-text-size-xs);
     }
 
     #more .sheet-cancel {
@@ -1581,8 +1753,19 @@ details.setup-again > summary {
   min-height: var(--base-size-44);
   margin-top: var(--base-size-4);
   color: var(--fgColor-muted);
-  font-size: var(--base-text-size-sm);
+  font-size: var(--shell-text-size);
   text-decoration: none;
+}
+
+@media (max-width: 999px) {
+  [data-view="matter"] > .view-head,
+  [data-view="matter"] > .view-body {
+    display: contents;
+  }
+
+  [data-view="matter"] .back {
+    margin-top: var(--base-size-4);
+  }
 }
 
 /* A field edited in place: one row of label, value and Edit. */
@@ -1891,6 +2074,68 @@ output pre {
   word-break: break-word;
 }
 
+/* With a mouse on a screen wider than a phone's every control is one height,
+   Primer's small control, and the words of a sheet are shell text. A thumb
+   keeps 44 px. These come after the rules they make smaller. */
+@media (min-width: 601px) and (pointer: fine) {
+  .sheet-item,
+  .sheet-pick input,
+  .sheet-field input,
+  .sheet-field select,
+  .sheet-row input {
+    min-height: var(--control-small-size);
+  }
+
+  .sheet-pick input,
+  .sheet-field input,
+  .sheet-field select,
+  .sheet-row input {
+    padding-block: 0;
+    padding-inline: var(--base-size-8);
+  }
+
+  .sheet-field textarea {
+    padding: var(--base-size-4) var(--base-size-8);
+  }
+
+  .sheet-form,
+  .sheet-form .sheet-field,
+  .sheet-pick label,
+  .sheet-target,
+  .sheet-said,
+  .sheet-row-name {
+    font-size: var(--shell-text-size);
+  }
+
+  .notice-action {
+    min-width: 0;
+    min-height: var(--control-small-size);
+  }
+
+  .back {
+    min-height: var(--control-small-size);
+  }
+
+  /* A field of a matter edited in place, which keeps the size of the words
+     it edits, and the Search view's box. */
+  .field-edit input,
+  .field-edit select,
+  .search input {
+    min-height: var(--control-small-size);
+    padding-block: 0;
+    padding-inline: var(--base-size-8);
+  }
+
+  .search input {
+    font-size: var(--shell-text-size);
+  }
+
+  .field-edit textarea {
+    min-height: var(--control-small-size);
+    padding: var(--base-size-4) var(--base-size-8);
+  }
+}
+
 /* The Brief as a grid. The grid component's stylesheets load first; these
    rules give it this program's look, from the same tokens. Its own variables
    are set here. Light and dark follow the system setting, as the tokens do. */
@@ -1928,6 +2173,11 @@ main > section[data-view="start"] {
   max-width: calc(var(--breakpoint-medium) * 1.5);
 }
 
+main > section[data-view="texts"] {
+  max-width: none;
+  margin: 0;
+}
+
 .brief {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1935,15 +2185,47 @@ main > section[data-view="start"] {
   align-items: start;
 }
 
-/* The saved views, as the grid component's own tabs, with Save view and
-   Add field beside them, on a row of their own above the filter. */
-.views-bar {
-  display: flex;
-  margin: var(--base-size-12) 0 0;
-  flex-wrap: wrap;
+/* Above the rows: the saved views, as the grid component's own tabs, then
+   one row of tools. On a phone Add field stands beside the tabs, the tools
+   take the row under them, and the line that says how many matters show has
+   the row under those. Wider, Save view and Add field end the row of tools,
+   where they stay whatever the rows under them do. */
+.brief-bars {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "views actions"
+    "tools tools"
+    "count count";
   align-items: center;
-  gap: var(--base-size-8);
+  column-gap: var(--base-size-8);
+  margin: var(--base-size-12) 0 0;
+}
+
+.views-bar {
+  grid-area: views;
+  display: flex;
   min-width: 0;
+}
+
+.brief-actions {
+  grid-area: actions;
+  display: flex;
+  gap: var(--base-size-8);
+}
+
+/* On a phone Add field keeps its quiet look beside the tabs, and an empty
+   count or hidden-columns note takes no space. */
+@media (max-width: 600px) {
+  .brief-actions .button {
+    border-color: transparent;
+    background: transparent;
+    color: var(--fgColor-accent);
+  }
+
+  .filter-count:empty {
+    display: none;
+  }
 }
 
 .views-bar .view-strip {
@@ -1955,11 +2237,13 @@ main > section[data-view="start"] {
   box-sizing: border-box;
   min-width: var(--base-size-44);
   min-height: var(--base-size-44);
+  font-size: var(--shell-text-size);
   overflow-wrap: anywhere;
 }
 
 /* The filter, its count, and the grid's own controls, on one row. */
 .brief-tools {
+  grid-area: tools;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1971,7 +2255,7 @@ main > section[data-view="start"] {
   display: inline-flex;
   align-items: center;
   gap: var(--base-size-8);
-  font-size: var(--base-text-size-sm);
+  font-size: var(--shell-text-size);
   color: var(--fgColor-muted);
 }
 
@@ -1979,7 +2263,7 @@ main > section[data-view="start"] {
   box-sizing: border-box;
   width: calc(var(--base-size-32) * 7);
   max-width: 100%;
-  min-height: var(--control-medium-size);
+  min-height: var(--base-size-44);
   padding: 0 var(--base-size-8);
   border: var(--borderWidth-thin) solid var(--borderColor-default);
   border-radius: var(--borderRadius-medium);
@@ -1988,17 +2272,127 @@ main > section[data-view="start"] {
   font: inherit;
 }
 
-.filter-count {
-  color: var(--fgColor-muted);
-  font-size: var(--base-text-size-sm);
+/* The filter's label is also its hint. The hint shows only where the label
+   has no room beside the box (below). */
+[data-filter]::placeholder {
+  color: transparent;
 }
 
-.filter-count:empty {
-  display: none;
+/* How many matters the filter shows, and on a phone the chosen columns
+   that gave way. On a phone it sits on a line of its own under the tools
+   when populated and takes no space when empty; wider, it keeps its room at
+   the end of the row of tabs so no control moves. */
+.filter-count {
+  grid-area: count;
+  justify-self: start;
+  margin: 0 0 var(--base-size-8);
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .grid-tools {
   margin-left: auto;
+}
+
+@media (min-width: 601px) {
+  .brief-bars {
+    grid-template-areas:
+      "views views"
+      "tools actions";
+    align-items: start;
+    gap: var(--base-size-8);
+    margin: var(--base-size-8) 0;
+  }
+
+  .brief-tools {
+    margin: 0;
+  }
+
+  /* The count stands at the end of the row of tabs, which leave it its room. */
+  .filter-count {
+    grid-area: views;
+    align-self: center;
+    justify-self: end;
+    margin: 0;
+    white-space: nowrap;
+  }
+
+  .views-bar .view-strip {
+    padding-right: var(--count-room);
+  }
+
+  /* The filter's label stays on one line, and its box gives way first when
+     the row is short of room. */
+  .brief-tools .filter {
+    min-width: 0;
+  }
+
+  .brief-tools .filter-label {
+    white-space: nowrap;
+  }
+
+  .brief-tools .filter input {
+    min-width: 0;
+  }
+
+  /* The grid's own controls follow the filter, on its line. The component
+     leaves room under its toolbar, which would set them above the filter. */
+  .grid-tools,
+  :root[data-dilli-grid="on"] .brief-tools > [data-grid-toolbar] {
+    margin: 0;
+  }
+}
+
+/* In the frame the tools are one row whatever state they are in: a matter
+   open beside them or not, a filter typed or not. The label, the box, Group,
+   Columns and Reset layout are laid out as one line that does not wrap. The
+   box gives up width first, down to its least, and then Group. Narrower than
+   the frame the tools may take two rows. */
+@media (min-width: 1000px) {
+  .brief-tools {
+    flex-wrap: nowrap;
+    gap: var(--base-size-8);
+    min-width: 0;
+  }
+
+  .brief-tools .filter,
+  .brief-tools .grid-tools,
+  :root[data-dilli-grid="on"] .brief-tools > [data-grid-toolbar],
+  .brief-tools [data-grid-toolbar] .dg-toolbar {
+    display: contents;
+  }
+
+  .brief-tools .filter-label,
+  .brief-tools [data-grid-toolbar] .dg-toolbar > :not(select) {
+    flex: none;
+  }
+
+  .brief-tools .filter input {
+    flex: 0 1000 auto;
+    min-width: var(--filter-size-least);
+  }
+
+  .brief-tools [data-grid-toolbar] .dg-toolbar > select {
+    flex: 0 1 auto;
+  }
+}
+
+/* Beside an open matter, in a window narrower than 1360 px, the row has no
+   room for the label next to the box. The label's words stand in the box as
+   its hint, and the label is still there for a screen reader. */
+@media (min-width: 1152px) and (max-width: 1359px) {
+  .brief:has(> .panel:not([hidden])) .filter-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .brief:has(> .panel:not([hidden])) [data-filter]::placeholder {
+    color: var(--fgColor-muted);
+  }
 }
 
 /* The grid's own controls: Group, Columns, Reset layout and those in the
@@ -2033,9 +2427,28 @@ main > section[data-view="start"] {
   display: none;
 }
 
-/* A row of the Columns menu holds the component's checkbox and the column's
-   name, with no label around them, so the checkbox itself is the 44 px
-   target; its pin list and width field are as tall. */
+/* A row of the Columns menu wraps the component's checkbox and the column's
+   name in a clickable label: 44 px tall to a thumb, 28 px with a mouse. The
+   checkbox itself stays 44 px to a thumb and 16 px inside that label with a
+   mouse; its pin list and width field follow the same control sizes. */
+.dg-col-toggle {
+  display: inline-flex;
+  flex: 1 1 120px;
+  align-items: center;
+  gap: var(--base-size-6);
+  min-width: 0;
+  min-height: var(--base-size-44);
+  cursor: pointer;
+}
+
+.dg-col-toggle:has(input:disabled) {
+  cursor: default;
+}
+
+.dg-col-toggle > .dg-col-name {
+  flex: 1 1 auto;
+}
+
 :root[data-dilli-grid="on"] [data-grid-toolbar] .dg-menu-panel input[type="checkbox"] {
   width: var(--base-size-44);
   height: var(--base-size-44);
@@ -2077,25 +2490,49 @@ main > section[data-view="start"] {
     min-height: 0;
   }
 
-  .view-strip .dg-tab,
+  /* One height for every control: the filter beside them, Group, Columns,
+     Reset layout and each control of the Columns menu. A select and a field
+     are shell text, and a button is the size of every other button. */
+  .filter input,
   [data-grid-toolbar] .dg-toolbar select,
   [data-grid-toolbar] .dg-mini,
   [data-grid-toolbar] .dg-tab,
   [data-grid-toolbar] .tracker-clear,
-  [data-grid-toolbar] .dg-menu > summary {
+  [data-grid-toolbar] .dg-menu > summary,
+  [data-grid-toolbar] .dg-col-row select,
+  [data-grid-toolbar] .dg-col-row input[type="number"],
+  .dg-col-toggle {
     min-width: 0;
-    min-height: var(--control-medium-size);
+    min-height: var(--control-small-size);
+    padding-block: 0;
+  }
+
+  .filter input,
+  [data-grid-toolbar] .dg-toolbar select,
+  [data-grid-toolbar] .dg-col-row select,
+  [data-grid-toolbar] .dg-col-row input[type="number"] {
+    height: var(--control-small-size);
+    font-size: var(--shell-text-size);
+  }
+
+  [data-grid-toolbar] .dg-mini,
+  [data-grid-toolbar] .tracker-clear,
+  [data-grid-toolbar] .dg-menu > summary {
+    padding-inline: var(--base-size-8);
+    font-size: var(--shell-text-size);
+    font-weight: var(--base-text-weight-medium);
+  }
+
+  /* A saved view's tab is as tall as a row of tabs. */
+  .view-strip .dg-tab {
+    min-width: 0;
+    min-height: var(--shell-tab-size);
+    padding-block: 0;
   }
 
   :root[data-dilli-grid="on"] [data-grid-toolbar] .dg-menu-panel input[type="checkbox"] {
     width: var(--base-size-16);
     height: var(--base-size-16);
-  }
-
-  [data-grid-toolbar] .dg-col-row select,
-  [data-grid-toolbar] .dg-col-row input[type="number"] {
-    min-width: 0;
-    min-height: 0;
   }
 }
 
@@ -2225,8 +2662,9 @@ main > section[data-view="start"] {
    table. A thumb keeps 44 px. */
 @media (min-width: 601px) and (pointer: fine) {
   .cell .button {
-    min-height: var(--control-medium-size);
+    min-height: var(--control-small-size);
     min-width: 0;
+    font-size: var(--base-text-size-xs);
     padding: 0 var(--base-size-8);
   }
 }
@@ -2304,29 +2742,169 @@ main > section[data-view="start"] {
   white-space: normal;
 }
 
-/* A matter's details beside the grid, on a wide screen. */
+/* ------------------------------------------------------------------------
+   The frame. From 1000 px the window is a fixed frame, as a developer tool's
+   is: the navigation column, the header strip of each view and the status
+   bar never move, the page itself never scrolls, and each region scrolls
+   alone in exactly the room left. One element owns the scroll of a region,
+   and the page marks it data-scroll. Narrower, the page scrolls as one in
+   the room above the status bar. */
 @media (min-width: 1000px) {
-  .brief:has(> .panel:not([hidden])) {
-    grid-template-columns: minmax(0, 1fr) calc(var(--base-size-32) * 12);
+  html {
+    height: 100%;
+    overflow: hidden;
   }
 
-  .panel {
-    position: sticky;
-    top: 0;
-    max-height: 100vh;
-    overflow: auto;
-    box-sizing: border-box;
-    padding: 0 var(--base-size-4) var(--base-size-32) var(--base-size-16);
-    border-left: var(--borderWidth-thin) solid var(--borderColor-default);
-  }
-
-  /* The status bar keeps its height free at the foot of the matter beside the grid. */
-  body:has(> .status-bar:not([hidden])) .panel {
-    max-height: var(--page-room);
+  /* Clipped, not hidden: what is hidden can still be scrolled by a script or
+     by focus moving into something that runs past the edge, and the frame
+     would slide with it. What is clipped cannot be scrolled at all. */
+  body,
+  body:has(> .status-bar:not([hidden])) {
+    grid-template-rows: minmax(0, 1fr);
+    height: var(--page-room);
+    min-height: 0;
+    overflow: clip;
   }
 
   main {
-    padding-top: 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 0;
+    overflow: clip;
+  }
+
+  /* A view fills the room: its header strip, then what scrolls. */
+  main > section,
+  main > section:not(.brief):not(.mail) {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    max-width: none;
+    margin: 0;
+  }
+
+  .view-head {
+    flex: none;
+    margin: 0;
+  }
+
+  main > section > .state-line {
+    flex: none;
+    margin-inline: var(--base-size-16);
+  }
+
+  [data-scroll] {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  /* A region takes focus only so that the keys that scroll reach it: it is
+     not a control, and shows no ring. */
+  [data-scroll]:focus-visible {
+    outline: none;
+  }
+
+  /* What opens over the frame stays inside it, between the header strip and
+     the status bar, however short the window, and scrolls inside itself when
+     it is taller than that room: a sheet, and a dialog. */
+  .sheet,
+  .sheet-form {
+    max-height: calc(var(--page-room) - var(--frame-top));
+    margin-bottom: var(--frame-bottom);
+  }
+
+  dialog:modal {
+    top: var(--frame-top);
+    bottom: var(--frame-bottom);
+    max-height: calc(var(--page-room) - var(--frame-top) - var(--base-size-16));
+  }
+
+  /* A view of rows and prose keeps its column, which starts at the header
+     strip's own edge. */
+  [data-scroll="page"] {
+    box-sizing: border-box;
+    padding: var(--base-size-8) max(var(--base-size-16), calc(100% - var(--breakpoint-medium) - var(--base-size-16))) var(--base-size-32) var(--base-size-16);
+  }
+
+  /* The Brief: its bars stay, its rows scroll, and a matter's details scroll
+     beside them under a header as tall as the strip when both fit. */
+  .brief {
+    grid-template-rows: minmax(0, 1fr);
+    gap: 0;
+    align-items: stretch;
+  }
+
+  .brief-main,
+  .panel {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .brief-bars {
+    flex: none;
+    margin: 0;
+    padding: var(--base-size-8) var(--base-size-16);
+  }
+
+  .brief-rows {
+    padding: 0 var(--base-size-16) var(--base-size-32);
+  }
+
+  .panel {
+    border-left: var(--borderWidth-thin) solid var(--borderColor-default);
+  }
+
+  .panel-head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    min-height: var(--view-head-size);
+    padding: 0 var(--base-size-16);
+    border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
+  }
+
+  .panel-head .back {
+    margin: 0;
+  }
+
+  .panel-body {
+    padding: 0 var(--base-size-16) var(--base-size-32);
+  }
+}
+
+/* The matter beside the Brief: 384 px, narrowing to 320 px at the least while
+   keeping at least 640 px for the Brief. Narrower than 1152 px, a matter
+   opens on its own page instead. */
+@media (min-width: 1152px) {
+  .brief:has(> .panel:not([hidden])) {
+    grid-template-columns: minmax(var(--brief-size-least), 1fr) clamp(var(--panel-size-least), calc(100% - var(--brief-size-least)), var(--panel-size));
+  }
+}
+
+/* Fit the anchored menu to the current frame while it is open. The host
+   measures the anchor and overrides the component's inline open-time fit. */
+@media (min-width: 1000px) {
+  :root[data-dilli-grid="on"] [data-grid-toolbar] [data-grid-columns] .dg-menu-panel {
+    left: min(0px, calc(100vw - var(--base-size-12) - var(--frame-columns-anchor-right, 0px))) !important;
+    max-height: calc(var(--page-room) - var(--frame-columns-top, var(--frame-top)) - var(--base-size-12)) !important;
+  }
+}
+
+/* On a short desktop frame, use the room between the header and footer. */
+@media (min-width: 1000px) and (max-height: 450px) {
+  :root[data-dilli-grid="on"] [data-grid-toolbar] [data-grid-columns] .dg-menu-panel {
+    position: fixed;
+    top: calc(var(--frame-top) + var(--base-size-6));
+    right: var(--base-size-16);
+    left: auto !important;
+    max-width: 420px;
+    /* Override the pinned component's inline max-height. */
+    max-height: calc(var(--page-room) - var(--frame-top) - var(--base-size-12)) !important;
   }
 }
 
@@ -2352,10 +2930,13 @@ main > section[data-view="start"] {
   display: none;
 }
 
+.mail-box {
+  font-size: var(--shell-text-size);
+}
+
 .mail-box select {
-  min-height: var(--control-small-size);
+  min-height: var(--base-size-44);
   font: inherit;
-  font-size: var(--base-text-size-sm);
 }
 
 .mail-layout {
@@ -2391,7 +2972,7 @@ main > section[data-view="start"] {
   padding: 0 var(--base-size-8);
   border-radius: var(--borderRadius-medium);
   color: var(--fgColor-default);
-  font-size: var(--base-text-size-sm);
+  font-size: var(--shell-text-size);
   text-decoration: none;
 }
 
@@ -2575,7 +3156,7 @@ main > section[data-view="start"] {
   display: grid;
   place-items: center;
   width: var(--control-small-size);
-  height: var(--control-small-size);
+  height: var(--mail-row-control);
   color: var(--fgColor-accent);
   border-radius: var(--borderRadius-small);
 }
@@ -2678,6 +3259,10 @@ main > section[data-view="start"] {
 }
 
 @media (min-width: 601px) {
+  .mail-brief-mark a {
+    width: var(--mail-row-control);
+  }
+
   .mail-row:focus-within .mail-row-quick {
     opacity: 1;
     pointer-events: auto;
@@ -2701,6 +3286,72 @@ main > section[data-view="start"] {
 
   .mail-row:hover:has(.mail-row-quick) .mail-when {
     opacity: 0;
+  }
+}
+
+/* On desktop touch layouts, the three larger quick actions need their own
+   line when shown so a narrow Mail list still has room for the subject. */
+@media (min-width: 601px) and (pointer: coarse) {
+  .mail-list {
+    container: mail-list / inline-size;
+  }
+
+  .mail-row {
+    --mail-row-control: var(--base-size-44);
+    --mail-row-end: auto;
+    min-height: var(--base-size-44);
+  }
+
+  .mail-row-quick {
+    position: static;
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: end;
+    z-index: 1;
+    display: none;
+  }
+
+  .mail-row:focus-within .mail-row-quick,
+  .mail-row:has([data-mail-pick]:checked) .mail-row-quick {
+    display: flex;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .mail-row:focus-within:has(.mail-row-quick) .mail-when {
+    opacity: 1;
+  }
+
+  @container mail-list (max-width: 400px) {
+    .mail-row {
+      grid-template-columns: var(--mail-row-control) var(--mail-row-control) minmax(0, 1fr) auto var(--mail-row-end);
+    }
+
+    .mail-who {
+      grid-area: 1 / 1;
+    }
+
+    .mail-summary {
+      grid-area: 2 / 1;
+      margin-inline: 0;
+    }
+
+    .mail-brief-mark {
+      grid-area: 1 / 4;
+    }
+
+    .mail-when {
+      grid-area: 1 / 3 / 3 / 4;
+      align-self: center;
+    }
+
+    .mail-summary > :is(.mail-labels, .mail-snippet) {
+      display: none;
+    }
+
+    .mail-summary:has(.mail-snippet:not(:empty)) > .mail-subject-words {
+      max-width: 100%;
+    }
   }
 }
 
@@ -2859,14 +3510,6 @@ main > section[data-view="start"] {
   }
 }
 
-@media (min-width: 601px) and (pointer: coarse) {
-  .mail-row {
-    --mail-row-control: var(--base-size-44);
-    min-height: var(--base-size-44);
-  }
-}
-
-
 /* A conversation. */
 .mail-reading {
   min-width: 0;
@@ -2948,13 +3591,25 @@ main > section[data-view="start"] {
   margin: var(--base-size-8) 0 0;
 }
 
+.mail-prepared .mail-message-from {
+  margin: 0;
+  font-size: inherit;
+}
+
+@media (max-width: 999px) {
+  .mail-prepared .button { min-height: 44px; }
+}
+
+/* In the frame Mail shows places beside the list; from 1024 px the list and
+   reading pane sit side by side at 320 px or more each. */
 @media (min-width: 1000px) {
   .mail-layout {
+    flex: 1 1 auto;
     grid-template-columns: calc(var(--base-size-32) * 6) minmax(0, 1fr);
-  }
-
-  .mail-layout:has(> .mail-reading:not([hidden])) {
-    grid-template-columns: calc(var(--base-size-32) * 6) minmax(0, 1fr) minmax(0, 1.2fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: 0;
+    align-items: stretch;
+    min-height: 0;
   }
 
   .mail-places-summary {
@@ -2962,23 +3617,48 @@ main > section[data-view="start"] {
   }
 
   .mail-places {
-    position: sticky;
-    top: 0;
+    padding: var(--base-size-8);
+    border-right: var(--borderWidth-thin) solid var(--borderColor-default);
+  }
+
+  .mail-list {
+    padding: var(--base-size-8) var(--base-size-12) var(--base-size-32);
+  }
+
+  /* The search box gives way in a narrow list, so the pane never scrolls
+     sideways. */
+  .mail-search .filter {
+    min-width: 0;
+  }
+
+  .mail-search .filter input {
+    flex: 1 1 auto;
+    min-width: 0;
   }
 
   .mail-reading {
-    position: sticky;
-    top: 0;
-    max-height: var(--page-room);
-    overflow: auto;
-    box-sizing: border-box;
-    padding: 0 var(--base-size-4) var(--base-size-32) var(--base-size-16);
+    padding: 0 var(--base-size-16) var(--base-size-32);
+  }
+}
+
+@media (min-width: 1024px) {
+  .mail-layout:has(> .mail-reading:not([hidden])) {
+    grid-template-columns: calc(var(--base-size-32) * 6) minmax(var(--mail-pane-least), 1fr) minmax(var(--mail-pane-least), 1.2fr);
+  }
+
+  .mail-reading {
     border-left: var(--borderWidth-thin) solid var(--borderColor-default);
   }
 }
 
-/* A phone shows the conversation in place of the list. */
-@media (max-width: 999px) {
+/* Narrower than 1024 px, Mail's list and reading pane cannot each keep 320 px
+   beside the sidebar and places, so an open conversation takes the place of
+   the list. */
+@media (width < 1024px) {
+  .mail-layout:has(> .mail-reading:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .mail-layout:has(> .mail-reading:not([hidden])) > .mail-places,
   .mail-layout:has(> .mail-reading:not([hidden])) > .mail-list {
     display: none;
@@ -2989,7 +3669,7 @@ main > section[data-view="start"] {
 @media (min-width: 601px) and (hover: hover) and (pointer: fine) {
   .mail-place,
   .mail-places-summary {
-    min-height: var(--control-medium-size);
+    min-height: var(--control-small-size);
   }
 }
 
@@ -3105,10 +3785,10 @@ body:has([data-mail-layout][hidden]) .mail-write-compose-phone { display: none; 
 
 .mail-write-dock {
   position: fixed;
-  inset: auto var(--base-size-16) calc(var(--status-room) + env(safe-area-inset-bottom)) auto;
+  inset: auto var(--base-size-16) var(--frame-bottom) auto;
   z-index: 7;
   width: min(35rem, calc(100vw - 2 * var(--base-size-16)));
-  height: min(31rem, calc(100dvh - var(--status-room) - var(--base-size-24)));
+  height: min(31rem, calc(var(--page-room) - var(--frame-top) - var(--base-size-8)));
   border-end-start-radius: 0;
   border-end-end-radius: 0;
   box-shadow: var(--shadow-floating-small);
@@ -3156,7 +3836,7 @@ body:has([data-mail-layout][hidden]) .mail-write-compose-phone { display: none; 
   display: grid;
   grid-template-columns: minmax(3.25rem, auto) minmax(0, 1fr);
   align-items: center;
-  min-height: var(--control-medium-size);
+  min-height: var(--base-size-44);
   border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
   color: var(--fgColor-muted);
   font-size: var(--base-text-size-xs);
@@ -3397,12 +4077,573 @@ body:has([data-mail-layout][hidden]) .mail-write-compose-phone { display: none; 
 
 @media (min-width: 601px) and (hover: hover) and (pointer: fine) {
   .mail-pick {
-    min-width: var(--control-medium-size);
-    min-height: var(--control-medium-size);
+    min-width: var(--control-small-size);
+    min-height: var(--control-small-size);
     margin: calc(var(--base-size-4) * -1) 0;
   }
 
-  .mail-actions .button {
-    min-height: var(--control-medium-size);
+  .mail-actions .button,
+  .mail-box select,
+  .mail-write-field {
+    min-height: var(--control-small-size);
+  }
+
+  /* A box of the compose panel is one control tall, as its row is. */
+  .mail-write-field input {
+    height: var(--control-small-size);
+    padding-block: 0;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Texts tab (S7): conversation rows (the grid component on desktop, two-line
+   rows on phone) and messaging bubbles, with a view switch and side-by-side pane. */
+
+.texts-head {
+  gap: var(--base-size-8) var(--base-size-12);
+}
+
+.texts-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--base-size-4);
+}
+
+.texts-switch-button[aria-pressed="true"] {
+  border-color: var(--borderColor-accent-emphasis);
+  background: var(--bgColor-accent-muted);
+  color: var(--fgColor-accent);
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.texts-line-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--base-size-6);
+  margin-left: auto;
+  color: var(--fgColor-muted);
+  font-size: var(--shell-text-size);
+}
+
+.texts-line-picker select {
+  box-sizing: border-box;
+  max-width: 14rem;
+  min-height: var(--base-size-44);
+  padding: 0 var(--base-size-8);
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-medium);
+  background: var(--bgColor-default);
+  color: var(--fgColor-default);
+  font: inherit;
+}
+
+.texts-health {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--base-size-4) var(--base-size-8);
+  margin: 0 calc(var(--base-size-16) * -1) var(--base-size-8);
+  padding: var(--base-size-6) var(--base-size-16);
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
+  background: var(--bgColor-muted);
+  font-size: var(--base-text-size-xs);
+}
+
+.texts-health-attention {
+  background: var(--bgColor-attention-muted);
+}
+
+.texts-health-line {
+  flex: 1 1 14rem;
+  min-width: 0;
+  margin: 0;
+  color: var(--fgColor-default);
+}
+
+.texts-health-line-attention {
+  color: var(--fgColor-attention);
+}
+
+.texts-health-link {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-width: var(--base-size-44);
+  min-height: var(--base-size-44);
+  font-size: var(--base-text-size-xs);
+  white-space: nowrap;
+}
+
+.texts-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--base-size-12);
+  align-items: start;
+}
+
+.texts-list,
+.texts-reading {
+  min-width: 0;
+}
+
+.texts-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--base-size-8);
+  margin: var(--base-size-4) 0 var(--base-size-8);
+}
+
+.texts-search .filter {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.texts-search .filter input {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+}
+
+.texts-search-note {
+  margin: 0 0 var(--base-size-8);
+  font-size: var(--base-text-size-xs);
+}
+
+.texts-grid-wrap {
+  margin-bottom: var(--base-size-8);
+}
+
+.texts-grid-tools {
+  margin-bottom: var(--base-size-6);
+}
+
+/* Texts uses no row grouping; hide the grid component's empty Group select. */
+[data-view="texts"] [data-grid-toolbar] [data-grid-group] {
+  display: none;
+}
+
+.texts-grid-wrap .cell {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.texts-grid-wrap .row-title,
+.texts-grid-preview {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.texts-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: var(--borderWidth-thin) solid var(--borderColor-muted);
+}
+
+.texts-row {
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
+}
+
+.texts-row-open {
+  background: var(--bgColor-accent-muted);
+}
+
+.texts-row-link {
+  display: flex;
+  align-items: center;
+  gap: var(--base-size-12);
+  box-sizing: border-box;
+  min-height: var(--base-size-44);
+  padding: var(--base-size-8) var(--base-size-6);
+  color: var(--fgColor-default);
+  text-decoration: none;
+}
+
+.texts-row-link:hover {
+  background: var(--control-transparent-bgColor-hover);
+}
+
+.texts-initial {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: calc(var(--base-size-20) * 2);
+  height: calc(var(--base-size-20) * 2);
+  border-radius: var(--borderRadius-full);
+  background: var(--bgColor-neutral-muted);
+  color: var(--fgColor-default);
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.texts-row-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--base-size-2);
+}
+
+.texts-row-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--base-size-8);
+  min-width: 0;
+}
+
+.texts-row-party {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.texts-row-when {
+  flex: none;
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.texts-row-bottom {
+  display: flex;
+  align-items: baseline;
+  gap: var(--base-size-6);
+  min-width: 0;
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+}
+
+.texts-dir-tag,
+.texts-dir-badge {
+  flex: none;
+  display: inline-block;
+  padding: 0 var(--base-size-6);
+  border-radius: var(--borderRadius-full);
+  background: var(--bgColor-neutral-muted);
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  font-weight: var(--base-text-weight-medium);
+  line-height: var(--base-size-20);
+}
+
+.texts-dir-out {
+  background: var(--bgColor-accent-muted);
+  color: var(--fgColor-accent);
+}
+
+.texts-row-preview {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.texts-empty {
+  margin: var(--base-size-16) 0;
+  color: var(--fgColor-muted);
+}
+
+.texts-foot {
+  margin: var(--base-size-12) 0 0;
+  font-size: var(--base-text-size-xs);
+}
+
+.texts-reading-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--base-size-8) var(--base-size-12);
+  padding: var(--base-size-6) 0 var(--base-size-8);
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
+}
+
+.texts-reading-meta {
+  min-width: 0;
+  flex: 1 1 12rem;
+}
+
+.texts-reading-title {
+  margin: 0;
+  font-size: var(--base-text-size-md);
+  font-weight: var(--base-text-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.texts-reading-sub {
+  margin: var(--base-size-2) 0 0;
+  font-size: var(--base-text-size-xs);
+}
+
+.texts-older {
+  margin: var(--base-size-8) 0;
+}
+
+.texts-day {
+  margin: var(--base-size-16) 0 var(--base-size-8);
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  font-weight: var(--base-text-weight-semibold);
+  text-align: center;
+}
+
+.texts-bubbles,
+.texts-msg-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.texts-bubbles {
+  display: flex;
+  flex-direction: column;
+  gap: var(--base-size-8);
+}
+
+.texts-bubble-item {
+  display: flex;
+  flex-direction: column;
+}
+
+.texts-bubble-in {
+  align-items: flex-start;
+}
+
+.texts-bubble-out {
+  align-items: flex-end;
+}
+
+.texts-bubble {
+  box-sizing: border-box;
+  max-width: min(36rem, 88%);
+  padding: var(--base-size-8) var(--base-size-12);
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-large);
+  background: var(--bgColor-muted);
+  color: var(--fgColor-default);
+}
+
+.texts-bubble-out .texts-bubble {
+  border-color: var(--borderColor-accent-emphasis);
+  background: var(--bgColor-accent-muted);
+}
+
+.texts-msg-focus .texts-bubble,
+.texts-msg-row.texts-msg-focus {
+  outline: calc(var(--borderWidth-thin) * 2) solid var(--borderColor-accent-emphasis);
+  outline-offset: var(--base-size-2);
+}
+
+.texts-bubble-meta {
+  margin: 0 0 var(--base-size-4);
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+}
+
+.texts-bubble-sender {
+  font-weight: var(--base-text-weight-semibold);
+  color: var(--fgColor-default);
+}
+
+.texts-bubble-words,
+.texts-msg-row-words {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--base-text-size-sm);
+}
+
+.texts-bubble-attach {
+  margin: var(--base-size-4) 0 0;
+  font-size: var(--base-text-size-xs);
+}
+
+.texts-msg-row {
+  padding: var(--base-size-8) var(--base-size-6);
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-muted);
+}
+
+.texts-msg-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--base-size-6) var(--base-size-8);
+  margin: 0 0 var(--base-size-4);
+  font-size: var(--base-text-size-xs);
+}
+
+.texts-msg-row-sender {
+  font-weight: var(--base-text-weight-semibold);
+}
+
+.texts-msg-row-time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (min-width: 1000px) {
+  .texts-health {
+    margin: 0;
+  }
+
+  .texts-layout {
+    flex: 1 1 auto;
+    grid-template-rows: minmax(0, 1fr);
+    gap: 0;
+    align-items: stretch;
+    min-height: 0;
+  }
+
+  .texts-list {
+    padding: var(--base-size-8) var(--base-size-16) var(--base-size-32);
+  }
+
+  .texts-reading {
+    padding: 0 var(--base-size-16) var(--base-size-32);
+  }
+}
+
+@media (min-width: 1024px) {
+  .texts-layout:has(> .texts-reading:not([hidden])) {
+    grid-template-columns: minmax(var(--mail-pane-least), 1.15fr) minmax(var(--mail-pane-least), 1fr);
+  }
+
+  .texts-reading {
+    border-left: var(--borderWidth-thin) solid var(--borderColor-default);
+  }
+}
+
+@media (width < 1024px) {
+  .texts-layout:has(> .texts-reading:not([hidden])) > .texts-list {
+    display: none;
+  }
+
+  .texts:has(> .texts-layout > .texts-reading:not([hidden])) > .texts-health {
+    display: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .texts-head {
+    gap: var(--base-size-6) var(--base-size-8);
+  }
+
+  .texts-line-picker {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .texts-line-picker select {
+    flex: 1 1 auto;
+    max-width: none;
+  }
+
+  .texts-search {
+    flex-wrap: nowrap;
+  }
+
+  .texts-search .filter-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .texts-bubble {
+    max-width: 92%;
+  }
+}
+
+@media (min-width: 601px) and (pointer: fine) {
+  .texts-line-picker select {
+    min-height: var(--control-small-size);
+    font-size: var(--shell-text-size);
+  }
+
+  .texts-health-link {
+    min-width: 0;
+    min-height: var(--control-small-size);
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Capture under Settings: paired devices, door toggles and capture lines. */
+
+.capture-devices,
+.capture-lines {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: var(--base-size-16);
+}
+
+.capture-devices:not(:empty),
+.capture-lines:not(:empty) {
+  border-top: var(--borderWidth-thin) solid var(--borderColor-muted);
+}
+
+.capture-doors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--base-size-4) var(--base-size-12);
+  margin-top: var(--base-size-6);
+}
+
+.capture-door-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--base-size-6);
+  min-height: var(--base-size-44);
+  font-size: var(--base-text-size-xs);
+  color: var(--fgColor-default);
+  cursor: pointer;
+}
+
+.capture-door-toggle input {
+  width: var(--base-size-16);
+  height: var(--base-size-16);
+  margin: 0;
+  accent-color: var(--fgColor-accent);
+}
+
+.capture-controls,
+.capture-line-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--base-size-8);
+}
+
+.capture-danger {
+  border-color: var(--fgColor-danger);
+  color: var(--fgColor-danger);
+}
+
+.capture-line-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--base-size-6) var(--base-size-8);
+}
+
+.capture-line-number {
+  font-size: var(--base-text-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.capture-attention-text {
+  color: var(--fgColor-attention);
+}
+
+@media (min-width: 601px) and (pointer: fine) {
+  .capture-door-toggle {
+    min-height: var(--control-small-size);
   }
 }

@@ -1123,7 +1123,7 @@ test('a hand-over that began before a message was noticed takes it into the run,
 
   // Minute 1: a hand-over begins, and waits just before it reads what waits.
   minutes(setup, 1);
-  const reading = setup.holdRead('FROM sources_messages WHERE outcome IS NULL');
+  const reading = setup.holdRead('FROM sources_messages AS m WHERE outcome IS NULL');
   const handing = run(setup.heldRead, sorter, 'sort_next');
   await reading.reached;
   // Minute 2: a finish begins. It counts the run as handed nothing, and waits
@@ -1285,17 +1285,18 @@ test('a time-out that lands on its second try: the call that found the quiet run
 });
 
 type OpenRun = { id: string; seq: number; floor_at: string; active_at: string };
-type Offered = { offers: Map<string, string>; outcomes: Map<string, string>; run: OpenRun | undefined };
+type SourceState = Pick<SourceMessage, 'id' | 'outcome' | 'reason' | 'outcome_by' | 'outcome_at' | 'run' | 'reachable'>;
+type Offered = { offers: Map<string, string>; outcomes: Map<string, SourceState>; run: OpenRun | undefined };
 
 // Every row of what any run was offered, the outcome of every message, and
 // the run that is open.
 async function offeredState(setup: Setup): Promise<Offered> {
   const offers = await rows<{ run: string; message: string }>(setup, 'SELECT run, message, account, offered_at, outcome, unread FROM sorting_offers');
-  const outcomes = await rows<{ id: string }>(setup, 'SELECT id, outcome, reason, outcome_by, outcome_at, run, reachable FROM sources_messages');
+  const outcomes = await rows<SourceState>(setup, 'SELECT id, outcome, reason, outcome_by, outcome_at, run, reachable FROM sources_messages');
   const [open] = await rows<OpenRun>(setup, 'SELECT id, seq, floor_at, active_at FROM sorting_runs WHERE open = 1');
   return {
     offers: new Map(offers.map((row) => [`${row.run}:${row.message}`, JSON.stringify(row)])),
-    outcomes: new Map(outcomes.map((row) => [row.id, JSON.stringify(row)])),
+    outcomes: new Map(outcomes.map((row) => [row.id, row])),
     run: open,
   };
 }
@@ -1314,7 +1315,10 @@ function touchedBetween(before: Offered, after: Offered): string[] {
     }
   }
   for (const [message, row] of after.outcomes) {
-    if (before.outcomes.get(message) !== row) {
+    const old = before.outcomes.get(message);
+    // A new source can arrive with no outcome without changing the run.
+    if (old === undefined && row.outcome === null && row.reachable === 'yes') continue;
+    if (JSON.stringify(old) !== JSON.stringify(row)) {
       touched.add(message);
     }
   }
@@ -1380,6 +1384,161 @@ async function agentSwitchOff(it: Standing): Promise<Record<string, unknown>> {
   return { agent: agent.id, on: false };
 }
 
+async function callOnFixtureLine(it: Standing): Promise<{ line: string; provider_id: string; direction: string; happened_at: string }> {
+  const pairing = await run(it.setup.door, you, 'capture_pair_start', { name: 'Fixture feeder', kind: 'feeder' });
+  assert.equal(pairing.result, 'pair_this');
+  return { line: String(pairing.line), provider_id: 'fixture-call', direction: 'in', happened_at: new Date().toISOString() };
+}
+
+async function sortFixtureCall(it: Standing, outcome: 'no_action' | 'linked'): Promise<void> {
+  const fields = await callOnFixtureLine(it);
+  it.made.callLine = fields.line;
+  const added = await run(it.setup.door, you, 'call_add', fields);
+  assert.equal(added.result, 'added');
+  assert.equal((await run(it.setup.door, sorter, 'sort_next')).result, 'messages');
+  const recorded = await run(it.setup.door, sorter, 'sort_record', {
+    message: added.message, outcome, call_revision: 0,
+    ...(outcome === 'linked' ? { matter: it.fence, quote: 'Fixture quote', sender: 'Fixture caller' } : {}),
+  });
+  assert.equal(recorded.result, 'recorded');
+}
+
+function firstTranscript(it: Standing): Record<string, unknown> {
+  return { line: it.made.callLine, provider_id: 'fixture-call', revision: 1, part: 1, last: true, words: 'Fixture words', words_by: 'Fixture source' };
+}
+
+// Projects, goals and their dated steps, and a matter put on a project, write
+// plans' and links' own rows only: never what a run was offered, a message's
+// outcome or the open run. Each is called as its level allows: the person for
+// a change, a Read agent for a read, and a Prepare agent for a suggestion.
+type PlanKind = 'project' | 'goal';
+type Listed = { id: string; version: number; name: string; state: string };
+type StepRow = { id: string; version: number; title: string; state: string };
+
+// The open project or goal of that kind, as the list gives it.
+async function onlyPlan(it: Standing, kind: PlanKind): Promise<Listed> {
+  const listed = await run(it.setup.door, reader, `${kind}_list`);
+  assert.equal(listed.result, 'listed');
+  const [plan] = listed[`${kind}s`] as Listed[];
+  assert.ok(plan, `an open ${kind}`);
+  return plan;
+}
+
+// The project's step in that state, as project_get gives it.
+async function stepIn(it: Standing, state: string): Promise<StepRow> {
+  const project = await onlyPlan(it, 'project');
+  const got = await run(it.setup.door, reader, 'project_get', { project: project.id });
+  const step = (got.steps as StepRow[]).find((one) => one.state === state);
+  assert.ok(step, `a ${state} step`);
+  return step;
+}
+
+const PLAN_PROBES: readonly Probe[] = [
+  { operation: 'project_create', input: () => ({ name: 'Harbor Street fit-out' }), result: 'created', changes: false },
+  { operation: 'project_list', caller: reader, result: 'listed', changes: false },
+  { operation: 'project_get', caller: reader, input: async (it) => ({ project: (await onlyPlan(it, 'project')).id }), result: 'project', changes: false },
+  {
+    operation: 'project_edit',
+    input: async (it) => {
+      const { id, version } = await onlyPlan(it, 'project');
+      return { project: id, name: 'Harbor Street fit-out, phase two', version };
+    },
+    result: 'changed',
+    changes: false,
+  },
+  { operation: 'goal_create', input: () => ({ name: 'Close the quarter tidy' }), result: 'created', changes: false },
+  { operation: 'goal_list', caller: reader, result: 'listed', changes: false },
+  { operation: 'goal_get', caller: reader, input: async (it) => ({ goal: (await onlyPlan(it, 'goal')).id }), result: 'goal', changes: false },
+  {
+    operation: 'goal_edit',
+    input: async (it) => {
+      const { id, version } = await onlyPlan(it, 'goal');
+      return { goal: id, name: 'Close the quarter neatly', version };
+    },
+    result: 'changed',
+    changes: false,
+  },
+  {
+    operation: 'step_add',
+    input: async (it) => ({ plan: (await onlyPlan(it, 'project')).id, title: 'Order the counter tops', due: '2026-12-14' }),
+    result: 'added',
+    changes: false,
+  },
+  {
+    operation: 'step_edit',
+    input: async (it) => {
+      const { id, version } = await stepIn(it, 'open');
+      return { step: id, title: 'Order the quartz counter tops', due: '2026-12-15', version };
+    },
+    result: 'changed',
+    changes: false,
+  },
+  { operation: 'step_complete', input: async (it) => ({ step: (await stepIn(it, 'open')).id }), result: 'done', changes: false },
+  {
+    operation: 'step_suggest',
+    caller: sorter,
+    input: async (it) => ({ plan: (await onlyPlan(it, 'project')).id, title: 'Confirm the delivery window', due: '2026-12-10' }),
+    result: 'suggested',
+    changes: false,
+  },
+  {
+    operation: 'step_accept',
+    input: async (it) => {
+      const { id, version } = await stepIn(it, 'suggested');
+      return { step: id, version };
+    },
+    result: 'accepted',
+    changes: false,
+  },
+  {
+    operation: 'step_suggest',
+    why: 'a second suggestion, which the person declines',
+    caller: sorter,
+    input: async (it) => ({ plan: (await onlyPlan(it, 'project')).id, title: 'Check the sink cut-out', due: '2026-12-12' }),
+    result: 'suggested',
+    changes: false,
+  },
+  {
+    operation: 'step_decline',
+    input: async (it) => {
+      const { id, version } = await stepIn(it, 'suggested');
+      return { step: id, version };
+    },
+    result: 'declined',
+    changes: false,
+  },
+  { operation: 'link_set_project', input: async (it) => ({ matter: it.fence, project: (await onlyPlan(it, 'project')).id }), result: 'project_set', changes: false },
+  { operation: 'link_matter_project', caller: reader, input: (it) => ({ matter: it.fence }), result: 'project', changes: false },
+  { operation: 'link_project_matters', caller: reader, input: async (it) => ({ project: (await onlyPlan(it, 'project')).id }), result: 'matters', changes: false },
+  {
+    operation: 'link_remove_project',
+    input: async (it) => {
+      const linked = await run(it.setup.door, reader, 'link_matter_project', { matter: it.fence });
+      return { link: (linked.link as { id: string }).id };
+    },
+    result: 'removed',
+    changes: false,
+  },
+  {
+    operation: 'project_close',
+    input: async (it) => {
+      const { id, version } = await onlyPlan(it, 'project');
+      return { project: id, version };
+    },
+    result: 'closed',
+    changes: false,
+  },
+  {
+    operation: 'goal_close',
+    input: async (it) => {
+      const { id, version } = await onlyPlan(it, 'goal');
+      return { goal: id, version };
+    },
+    result: 'closed',
+    changes: false,
+  },
+];
+
 const PROBES: readonly Probe[] = [
   // What is not sorting's, one after another on one standing sort.
   { operation: 'whoami', result: 'you', changes: false },
@@ -1396,11 +1555,69 @@ const PROBES: readonly Probe[] = [
   { operation: 'capture_pair_start', input: () => ({ name: 'A made-up phone', kind: 'phone' }), result: 'pair_this', changes: false },
   { operation: 'capture_pair_finish', input: () => ({ code: 'not a code' }), result: 'refused', changes: false },
   { operation: 'capture_list', result: 'listed', changes: false },
+  {
+    operation: 'capture_report',
+    own: true,
+    caller: async ({ setup }) => {
+      const { session } = await setup.door.run(nobody, 'password_set', { code: setup.setupCode, password: madeUp('password') });
+      assert.ok(session && 'begin' in session);
+      return (await setup.access.identify({ session: session.begin, token: null })).caller;
+    },
+    input: async ({ setup }) => {
+      const started = await run(setup.door, you, 'capture_pair_start', { name: 'Fixture report target', kind: 'phone' });
+      assert.equal(started.result, 'pair_this');
+      return { device: (started.device as { id: string }).id, app_version: '1.2.3', queue: 0, repaired: 0 };
+    },
+    result: 'noted',
+    changes: false,
+  },
+  { operation: 'capture_status', caller: reader, result: 'status', changes: false },
   { operation: 'line_list', caller: reader, result: 'listed', changes: false },
   {
     operation: 'line_set',
     input: async (it) => ({ line: ((await run(it.setup.door, reader, 'line_list')).lines as { id: string }[])[0]!.id, label: 'Renamed line' }),
     result: 'changed',
+    changes: false,
+  },
+  {
+    operation: 'text_add',
+    own: true,
+    input: async (it) => ({
+      line: String((await run(it.setup.door, you, 'capture_pair_start', { name: 'Fixture phone', kind: 'phone' })).line),
+      via: 'sms', provider_id: 'fixture-text', happened_at: new Date().toISOString(), direction: 'in',
+      with: 'Fixture sender', words: 'Fixture text', attachments: 0,
+    }),
+    result: 'added',
+    changes: false,
+  },
+  { operation: 'call_add', own: true, input: callOnFixtureLine, result: 'added', changes: false },
+  { operation: 'call_list', caller: sorter, result: 'listed', changes: false },
+  { operation: 'call_get', caller: sorter, input: () => ({ message: 'unknown' }), result: 'unknown_call', changes: false },
+  {
+    operation: 'call_words_add',
+    why: 'the first transcript arrives after no action',
+    own: true,
+    first: (it) => sortFixtureCall(it, 'no_action'),
+    input: firstTranscript,
+    result: 'words_added',
+    changes: true,
+  },
+  {
+    operation: 'call_words_add',
+    why: 'the first transcript arrives on a linked call',
+    own: true,
+    first: (it) => sortFixtureCall(it, 'linked'),
+    input: firstTranscript,
+    result: 'words_added',
+    changes: false,
+  },
+  // Reading texts back reads kept words only: no offer and no outcome moves.
+  { operation: 'text_threads', caller: sorter, result: 'listed', changes: false },
+  {
+    operation: 'text_thread',
+    caller: sorter,
+    input: async (it) => ({ line: ((await run(it.setup.door, reader, 'line_list')).lines as { id: string }[])[0]!.id, thread: 'fixture-thread' }),
+    result: 'unknown_thread',
     changes: false,
   },
   {
@@ -1466,6 +1683,21 @@ const PROBES: readonly Probe[] = [
     changes: false,
   },
   { operation: 'person_get', input: (it) => ({ person: it.person }), result: 'person', changes: false },
+  // A person's ways to reach them are independent of a sort.
+  { operation: 'person_find', input: () => ({ reach: '(360) 555-0142' }), result: 'found', changes: false },
+  { operation: 'person_add', input: () => ({ name: 'A made-up person' }), result: 'added', changes: false },
+  { operation: 'person_reach_add', input: (it) => ({ person: it.person, value: '(360) 555-0142' }), result: 'added', changes: false },
+  { operation: 'person_reach_list', input: (it) => ({ person: it.person }), result: 'listed', changes: false },
+  {
+    operation: 'person_reach_remove',
+    input: async (it) => {
+      const [reach] = (await run(it.setup.door, you, 'person_reach_list', { person: it.person })).reach as { id: string }[];
+      return { person: it.person, reach: reach!.id };
+    },
+    result: 'removed',
+    changes: false,
+  },
+  ...PLAN_PROBES,
   { operation: 'password_set', caller: nobody, input: (it) => ({ code: it.setup.setupCode, password: (it.made.password = madeUp('password')) }), result: 'set', changes: false },
   { operation: 'sign_in', caller: nobody, input: (it) => ({ password: it.made.password }), result: 'signed_in', changes: false },
   {
@@ -1563,6 +1795,7 @@ const PROBES: readonly Probe[] = [
   { operation: 'mail_changes', input: () => ({ account: 'ffffffffffffffff' }), result: 'unknown_account', changes: false },
   { operation: 'mail_list', input: () => ({ account: 'ffffffffffffffff', place: 'primary' }), result: 'unknown_account', changes: false },
   { operation: 'thread_get', input: () => ({ account: 'ffffffffffffffff', thread: 'abc123' }), result: 'unknown_account', changes: false },
+  { operation: 'attachment_get', input: () => ({ account: 'ffffffffffffffff', message: 'abc123', part: '1' }), result: 'unknown_account', changes: false },
   { operation: 'matter_by_thread', input: () => ({ account: 'ffffffffffffffff', threads: 'abc123' }), result: 'found', changes: false },
   // Organising mail changes Gmail, never a run or an outcome: a change that
   // moves a conversation is noticed by the next mail check, as any is.
@@ -1578,6 +1811,30 @@ const PROBES: readonly Probe[] = [
   { operation: 'send_status', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'no_send', changes: false },
   { operation: 'send_withdraw', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'no_send', changes: false },
   { operation: 'send_cancel', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'cancelled', changes: false },
+  // Preparing and discarding a reply write only effects' own row. Supply a
+  // local mailbox standing so the successful calls exercise those writes.
+  {
+    operation: 'action_prepare', caller: sorter,
+    first: async ({ setup }) => {
+      const at = setup.clock.now.toISOString();
+      await setup.database.prepare(`INSERT INTO connections_accounts (id, provider_id, label, address, state, state_at, setup, sign_in, version, made_at, can_change)
+        VALUES ('0123456789abcdef', 'synthetic-preparation', 'Preparation test', 'prepare@example.test', 'connected', ?, 'v1.fake.setup', 'v1.fake.grant', 1, ?, 1)`).bind(at, at).run();
+    },
+    input: () => ({ account: '0123456789abcdef', thread: 'proposal-thread', message: 'proposal-parent', kind: 'reply', words: 'Synthetic reply.' }),
+    result: 'prepared', changes: false,
+  },
+  { operation: 'action_list', caller: reader, result: 'listed', changes: false },
+  {
+    operation: 'action_get', caller: sorter,
+    input: async ({ setup, made }) => {
+      const listed = await run(setup.door, reader, 'action_list', { account: '0123456789abcdef', thread: 'proposal-thread' });
+      const [action] = listed.actions as string[];
+      assert.ok(action);
+      return { action: (made.prepared = action) };
+    },
+    result: 'action', changes: false,
+  },
+  { operation: 'action_discard', input: ({ made }) => ({ action: made.prepared }), result: 'discarded', changes: false },
 ];
 
 test('every operation that changes what a run was offered, or the outcome of a message, moves the open run\'s count of changes and the floor of its end, together', async () => {
@@ -1615,7 +1872,28 @@ test('every operation that changes what a run was offered, or the outcome of a m
     }
   }
   // The operations that change those rows today.
-  assert.deepEqual([...changers].sort(), ['held_release', 'sort_next', 'sort_record']);
+  assert.deepEqual([...changers].sort(), ['call_words_add', 'held_release', 'sort_next', 'sort_record']);
+});
+
+test('projects, goals, their steps and a matter put on a project leave the open run, its offers and every outcome as they were', async () => {
+  const it = await standing();
+  const before = await offeredState(it.setup);
+  assert.ok(before.run !== undefined, 'a run is open');
+  for (const probe of PLAN_PROBES) {
+    const caller = typeof probe.caller === 'function' ? await probe.caller(it) : probe.caller ?? you;
+    minutes(it.setup, 1);
+    const answer = await run(it.setup.door, caller, probe.operation, (await probe.input?.(it)) ?? {});
+    assert.equal(answer.result, probe.result, probe.why === undefined ? probe.operation : `${probe.operation}, ${probe.why}`);
+  }
+  const after = await offeredState(it.setup);
+  assert.deepEqual(touchedBetween(before, after), []);
+  // The open run's count of changes, the floor of its end and when it was last used.
+  assert.deepEqual(after.run, before.run);
+  // Plans and links kept what was done: a closed project and goal, three steps,
+  // one declined, and the matter's project link kept as removed.
+  assert.deepEqual((await rows<{ state: string }>(it.setup, 'SELECT state FROM plans ORDER BY kind')).map((row) => row.state), ['closed', 'closed']);
+  assert.deepEqual((await rows<{ state: string }>(it.setup, 'SELECT state FROM plans_steps ORDER BY title')).map((row) => row.state), ['declined', 'open', 'done']);
+  assert.deepEqual((await rows<{ state: string }>(it.setup, 'SELECT state FROM links_projects WHERE matter = ?', it.fence)).map((row) => row.state), ['removed']);
 });
 
 test('one write notes a change to an open run: its count of changes, the floor of its end and when it was last used are written nowhere else', async () => {
@@ -1690,10 +1968,10 @@ test('the close of a quiet run takes at most nine queries of a call: three looks
   const door = openDoor({ store: setup.store, work: partsWork(counted, openAccess({ store: setup.store, setupCode: setup.setupCode }), pretendReader()), now: () => setup.clock.now });
   const status = async () => (await door.run(reader, 'sort_status', {})).answer;
 
-  // A run that is not quiet: one look at it, and the status's own three
-  // reads: the counts, the freshness and the mail checks.
+  // A run that is not quiet: one look at it, and the status's own four
+  // reads: the counts, sort freshness, mail checks and capture freshness.
   assert.notEqual((await status()).run, null);
-  assert.equal(asked, 1 + 3);
+  assert.equal(asked, 1 + 4);
 
   // Quiet, and its close cannot be written. Each try is two reads and a
   // landing. After two tries and a third look the call stops.
@@ -1705,10 +1983,10 @@ test('the close of a quiet run takes at most nine queries of a call: three looks
   await setup.database.prepare('DROP TRIGGER fail_close').run();
 
   // Quiet, and the close lands on its first try: two looks and one try, and
-  // then the status's three reads.
+  // then the status's four reads.
   asked = 0;
   assert.equal((await status()).run, null);
-  assert.equal(asked, 2 + 3 + 3);
+  assert.equal(asked, 2 + 3 + 4);
   assert.deepEqual((await runs(setup)).map((one) => one.ended), ['timed_out']);
 });
 

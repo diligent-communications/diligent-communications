@@ -4,6 +4,8 @@
 // IndexedDB. What the locked frame itself does in a browser is checked by
 // `frame-check.ts`, which a person runs; the contract says so.
 import assert from 'node:assert/strict';
+import { resolveObjectURL } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -77,7 +79,7 @@ const HOUR = 3_600_000;
 
 type TabStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
-async function withMail(hash: string, options: { wide: boolean; idb?: ReturnType<typeof standInIndexedDB>; sessionStorage?: TabStorage }, body: (opened: Opened) => Promise<void>): Promise<void> {
+async function withMail(hash: string, options: { wide: boolean; split?: boolean; idb?: ReturnType<typeof standInIndexedDB>; sessionStorage?: TabStorage }, body: (opened: Opened) => Promise<void>): Promise<void> {
   const idb = options.idb ?? standInIndexedDB();
   const tabs = otherTabs();
   const page = await openPage({
@@ -86,7 +88,7 @@ async function withMail(hash: string, options: { wide: boolean; idb?: ReturnType
     hash,
     origin: install.origin,
     headers: () => ({ origin: install.origin, 'sec-fetch-site': 'same-origin', cookie: Array.from(person.cookies, ([name, value]) => `${name}=${value}`).join('; ') }),
-    media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
+    media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(min-width: 1024px)' ? options.split === true : query === '(max-width: 600px)' ? !options.wide : false),
     window: { indexedDB: idb, BroadcastChannel: tabs.Channel, sessionStorage: options.sessionStorage },
   });
   let failed: { error: unknown } | null = null;
@@ -232,8 +234,8 @@ test("Mail shows a mailbox's tabs, folders and labels with their counts, and the
     assert.equal(q(page, '[data-mail-place-title]').textContent, 'Primary');
     assert.ok(subjects(page).includes('Your timber order is confirmed'), 'a conversation of the Primary tab');
     assert.equal(q(page, '[data-view="mail"]').hidden, false);
-    assert.equal(q(page, '[data-mail-status]').hidden, false, "the Mail tab's own status bar");
-    assert.equal(q(page, '[data-status-bar]').hidden, true, "the Brief's is not shown");
+    assert.equal(q(page, '[data-mail-status]').hidden, false, "Mail's own line in the status bar");
+    assert.equal(q(page, '[data-status-bar]').hidden, false, 'the bar is shown with Mail, as with every view');
     // What the device keeps: rows, the place, the labels, the mailbox's change number and address, in IndexedDB.
     assert.ok(kept(idb, 'row').length > 0);
     assert.ok(kept(idb, 'place').some((record) => record.key === 'primary'));
@@ -313,7 +315,7 @@ test('a late answer for one place, after the person switched to another, draws n
 });
 
 test('a conversation with formatted mail: the locked frame, pictures off until a tap, and only the frame this page made, with its one-time value, is handed the mail, once', async () => {
-  await withMail(mailHash({ place: 'primary' }, 'pt-work-timber'), { wide: true }, async ({ page }) => {
+  await withMail(mailHash({ place: 'primary' }, 'pt-work-timber'), { wide: true, split: true }, async ({ page }) => {
     await page.until(() => page.document.querySelector('iframe.mail-frame') !== null, 'the frame');
     const frame = q(page, 'iframe.mail-frame');
     assert.equal(frame.getAttribute('sandbox'), 'allow-scripts allow-popups allow-popups-to-escape-sandbox');
@@ -331,6 +333,10 @@ test('a conversation with formatted mail: the locked frame, pictures off until a
     const window_ = { postMessage: (message: unknown, origin: string) => posted.push([message, origin]) };
     (frame as unknown as { contentWindow: unknown }).contentWindow = window_;
     const ready = { from: 'diligent-mail-frame', nonce, kind: 'ready' };
+    const escape = { ...ready, kind: 'escape' };
+    frame.focus();
+    await page.windowEvent('message', { source: window_, data: escape });
+    assert.equal(page.document.activeElement, frame, 'Escape before the frame has been answered is ignored');
     // Another window, or this frame without its value or with another, is not answered.
     await page.windowEvent('message', { source: {}, data: ready });
     await page.windowEvent('message', { source: window_, data: { from: 'diligent-mail-frame', kind: 'ready' } });
@@ -351,6 +357,26 @@ test('a conversation with formatted mail: the locked frame, pictures off until a
     await page.windowEvent('message', { source: window_, data: { from: 'diligent-mail-frame', nonce, kind: 'shown', height: 412, pictures: 2, blocked: 3 } });
     assert.equal(q(page, '[data-mail-pictures-line]').textContent, 'Outside pictures are off. 3 held back.');
     assert.equal(frame.getAttribute('height'), '420');
+    await page.until(() => page.document.querySelector('[data-mail-row="pt-work-timber"]') !== null, 'the conversation row');
+    const list = Object.assign(q(page, '[data-mail-list]'), {
+      scrollTop: 0, clientTop: 0, clientHeight: 120, getBoundingClientRect: () => ({ top: 100 }),
+    });
+    const row = q(page, '[data-mail-row="pt-work-timber"]');
+    Object.assign(row, { getBoundingClientRect: () => ({ top: 260 - list.scrollTop, bottom: 300 - list.scrollTop }) });
+    frame.focus();
+    await page.windowEvent('message', { source: {}, data: escape });
+    await page.windowEvent('message', { source: window_, data: { ...escape, nonce: '00000000-0000-4000-8000-000000000000' } });
+    assert.equal(page.document.activeElement, frame, 'wrong source or nonce cannot return focus');
+    const mailbox = q(page, '[data-mail-box]');
+    mailbox.focus();
+    await page.windowEvent('message', { source: window_, data: escape });
+    assert.equal(page.document.activeElement, mailbox, 'a frame without focus cannot return it');
+    frame.focus();
+    await page.windowEvent('message', { source: window_, data: escape });
+    assert.equal(page.document.activeElement, row.querySelector('.mail-row-link'));
+    assert.equal(list.scrollTop, 80);
+    assert.equal(q(page, '[data-mail-reading]').hidden, false);
+    list.clientHeight = 0; // Later redraws use the stand-in's usual geometry.
     // The tap: the frame is made again from the page whose rules let outside pictures in, for this mail only, with a new value.
     await q(page, '[data-mail-pictures-on]').fire('click');
     const again = q(page, 'iframe.mail-frame');
@@ -1146,6 +1172,74 @@ test('Reply all puts the signature above a plain quote and uses Reply-To; the ed
   });
 });
 
+test('a prepared reply displays literal words and only makes a Gmail draft after the owner saves', async () => {
+  const thread = 'pt-work-timber';
+  const checked = await person.call('thread_get', { account, thread });
+  const message = (checked.messages as { id: string }[])[0]!.id;
+  const words = 'Thanks for the update.\n<b>Keep these marks as text.</b>';
+  const prepared = await person.call('action_prepare', { account, thread, message, kind: 'reply', words });
+  assert.equal(prepared.result, 'prepared');
+  const sends = await gmailSendCount();
+  const clocks = composeClock();
+  try {
+    await withMail(mailHash({ place: 'primary' }, thread), { wide: true }, async ({ page }) => {
+      await page.until(() => page.document.querySelector('[data-mail-prepared-edit]') !== null, 'prepared reply');
+      assert.match(q(page, '[data-mail-prepared-card]').textContent, /<b>Keep these marks as text\.<\/b>/);
+      assert.equal(page.document.querySelector('[data-mail-prepared-card] b'), null);
+      const edit = q(page, '[data-mail-prepared-edit]');
+      await edit.fire('click');
+      await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') !== null, 'prepared reply editor');
+      const text = q(page, '[data-mail-write-inline] textarea');
+      assert.equal(page.document.activeElement, text);
+      assert.ok(text.value.startsWith(words + '\n\n'));
+      assert.match(text.value, /wrote:\n>/);
+      assert.equal(clocks.count(3000), 0);
+      assert.equal(page.requests.some((one) => one.operation === 'draft_save'), false);
+      page.rewrite('draft_save', () => ({ result: 'prepared_preflight_failed', reason: 'rate_limited' }), { unsent: true });
+      await q(page, '[data-mail-write-save-prepared]').fire('click');
+      await page.until(() => composeStatus(page) === 'Not saved · Gmail is limiting requests. Try again later.', 'preflight reason');
+      assert.ok(page.document.querySelector('[data-mail-prepared-card]'));
+      await q(page, '[data-mail-write-save-prepared]').fire('click');
+      await page.until(() => composeStatus(page) === 'Saved' && !page.document.querySelector('[data-mail-prepared-card]'), 'proposal erased after save');
+      const calls = page.requests.filter((one) => one.operation === 'draft_save');
+      assert.equal(calls.length, 2);
+      assert.ok(calls.every((call) => (call.input as Record<string, unknown>).prepared === prepared.action));
+      assert.equal(clocks.count(10_000), 0);
+      assert.equal(page.requests.some((one) => one.operation === 'mail_send'), false);
+    });
+  } finally { clocks.restore(); }
+  assert.equal(await gmailSendCount(), sends);
+});
+
+test('on the phone an uncertain prepared save leads to Drafts and can be abandoned without deleting a Gmail draft', async () => {
+  const thread = 'pt-work-timber';
+  const checked = await person.call('thread_get', { account, thread });
+  const message = (checked.messages as { id: string }[])[0]!.id;
+  const to = 'mesa@example.test';
+  const prepared = await person.call('action_prepare', { account, thread, message, kind: 'forward', words: 'Please see this note.', to });
+  assert.equal(prepared.result, 'prepared');
+  const sends = await gmailSendCount();
+  await withMail(mailHash({ place: 'primary' }, thread), { wide: false }, async ({ page }) => {
+    await page.until(() => page.document.querySelector('[data-mail-prepared-edit]') !== null, 'prepared forward');
+    await q(page, '[data-mail-prepared-edit]').fire('click');
+    await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') !== null, 'phone editor');
+    assert.equal(q(page, '[data-mail-write-inline] [name="to"]').value, to);
+    page.rewrite('draft_save', () => ({ result: 'prepared_create_unknown' }), { unsent: true });
+    page.rewrite('action_get', (answer) => ({ ...answer, save_uncertain: true }));
+    await q(page, '[data-mail-write-save-prepared]').fire('click');
+    await page.until(() => composeStatus(page).includes('Check Drafts') && !page.document.querySelector('[data-mail-prepared-edit]'), 'uncertain save and card');
+    assert.match(q(page, '.mail-write-recover a').getAttribute('href') ?? '', /place=drafts/);
+    assert.equal(composeSend(page).disabled, true);
+    await q(page, '[data-mail-write-editor] [aria-label="Close"]').fire('click');
+    await q(page, '[data-mail-prepared-discard]').fire('click');
+    assert.match(q(page, '[id="mail-prepared-discard-title"]').textContent, /Discard this prepared reply/);
+    await q(page, '[data-mail-prepared-confirm]').fire('click');
+    await page.until(() => !page.document.querySelector('[data-mail-prepared-card]'), 'prepared forward erased');
+    assert.equal(page.requests.some((one) => one.operation === 'draft_discard' || one.operation === 'mail_send'), false);
+  });
+  assert.equal(await gmailSendCount(), sends);
+});
+
 test('Send focuses To for missing or malformed recipients and accepts a saved Cc-only address', async () => {
   const saved = await person.call('draft_save', { account, kind: 'new', to: '', subject: 'Recipient check', text: 'The saved words.', request_id: crypto.randomUUID() });
   assert.equal(saved.result, 'saved');
@@ -1720,5 +1814,78 @@ test('Reply and Forward leave the unsaved dock in place, and a reply copy keeps 
       assert.equal(q(page, '[data-mail-write-inline] textarea').value, 'A newer reply.');
       assert.equal(q(page, '[data-mail-write-dock] textarea'), dock);
     });
+  }
+});
+
+// Downloading the files of a message, on an install whose test entry adds a
+// message in the work account with the files a download must cope with
+// (host's test/helpers/file-entry.ts). The page's own install is set aside for
+// the test and put back after it.
+test("a message's files download whole from the mailbox they were read in, under a safe name, and a broken one saves nothing", async () => {
+  const kept = { install, person, account };
+  const files = await startInstall({ pretendGoogle: true, testEntry: 'modules/host/test/helpers/file-entry.ts' });
+  try {
+    install = files;
+    person = screen(files);
+    await person.call('password_set', { code: files.setupCode, password: madeUp('password') });
+    await connect(files, person, { label: 'Work', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.work);
+    account = ((await person.call('account_list')).accounts as { id: string }[])[0]!.id;
+    const spec = (await (await files.fetch('/__test/files')).json()) as { thread: string; message: string; files: Record<string, { part: string; name: string; sha256: string }> };
+    for (const wide of [true, false]) {
+      await withMail(mailHash({ place: 'primary' }, spec.thread), { wide, split: wide }, async ({ page }) => {
+        // What the page saves, as a browser would be handed it: the link it
+        // pressed, and the bytes behind the link's address.
+        const saved: { name: string | null; href: string | null }[] = [];
+        const proto = Object.getPrototypeOf(page.document.querySelector('body')!) as { click?: () => void };
+        proto.click = function (this: PageNode) {
+          saved.push({ name: this.getAttribute('download'), href: this.getAttribute('href') });
+        };
+        try {
+          await page.until(() => page.document.querySelectorAll('[data-mail-file]').length > 0, 'the files of the message');
+          const items = page.document.querySelectorAll('[data-mail-file-item]');
+          assert.equal(items.length, 8);
+          assert.equal(items[0]!.querySelector('[data-mail-file-name]')!.textContent, 'Attachment: site-plan.pdf');
+          // Over 25 MB has no Download, and says where it can be opened.
+          const over = items.find((item) => item.textContent.includes('too-big.zip'))!;
+          assert.equal(over.querySelector('[data-mail-file]'), null);
+          assert.match(over.textContent, /Over 25 MB: open it in Gmail\./);
+
+          const press = async (kind: string): Promise<string> => {
+            const button = q(page, `[data-mail-file="${spec.files[kind]!.part}"]`);
+            assert.equal(button.getAttribute('aria-label'), `Download ${kind === 'unsafe' ? '_.._CON__rota______.txt' : spec.files[kind]!.name}`);
+            await button.fire('click');
+            const status = button.parent!.querySelector('[data-mail-file-status]')!;
+            await page.until(() => status.textContent !== '', `the status of ${kind}`);
+            return status.textContent;
+          };
+          for (const kind of ['ordinary', 'empty', 'unsafe']) {
+            const before = saved.length;
+            assert.match(await press(kind), /^Downloaded, /, kind);
+            assert.equal(saved.length, before + 1, kind);
+            const { name, href } = saved.at(-1)!;
+            const blob = resolveObjectURL(href!)!;
+            assert.equal(blob.type, 'application/octet-stream');
+            const digest = createHash('sha256').update(new Uint8Array(await blob.arrayBuffer())).digest('hex');
+            assert.equal(digest, spec.files[kind]!.sha256, kind);
+            assert.equal(name, kind === 'unsafe' ? '_.._CON__rota______.txt' : spec.files[kind]!.name);
+          }
+          // A file whose answer failed after its last letter, or cut short,
+          // is never handed to the browser.
+          for (const kind of ['more_after', 'cut_short']) {
+            const before = saved.length;
+            assert.equal(await press(kind), 'The file did not arrive whole, so nothing was saved. Try again.', kind);
+            assert.equal(saved.length, before, kind);
+          }
+          // Each file was asked of the mailbox the conversation was read in.
+          const asked = page.requests.filter((one) => one.operation === 'attachment_get').map((one) => one.input as Record<string, string>);
+          assert.ok(asked.every((input) => input.account === account && input.message === spec.message));
+        } finally {
+          delete proto.click;
+        }
+      });
+    }
+  } finally {
+    ({ install, person, account } = kept);
+    await files.close();
   }
 });

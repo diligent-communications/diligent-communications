@@ -2,7 +2,7 @@ import { MAIN_ACTIONS, MATTER_KINDS, isDate, isHistoryLine, isLane, isMatter } f
 import type { HistoryLine, MainAction, Matter, MatterKind, MatterState, PersonField } from '../../../contracts/matter.ts';
 import type { Answer, Outcome, Work, Write } from '../../../contracts/operation.ts';
 import { isUtcTime } from '../../../contracts/record-fields.ts';
-import { whoOf } from '../../../contracts/who.ts';
+import { levelOf, levelReaches, whoOf } from '../../../contracts/who.ts';
 import type { Who } from '../../../contracts/who.ts';
 import type { BriefLine, BriefLinePerson } from '../../../contracts/brief-line.ts';
 import type { Field } from '../../../contracts/field.ts';
@@ -10,7 +10,8 @@ import type { Link } from '../../../contracts/link.ts';
 import { linkById, linkHistory, linksInForceOf, linksOfMatter, mattersOfMessages, moveWrites, newLinkId } from '../../links/src/links.ts';
 import { peopleByIds } from '../../people/src/people.ts';
 import { originOf } from '../../sources/src/origin.ts';
-import { mailOfThreads, reachableOf } from '../../sources/src/sources.ts';
+import { linkedSources, mailOfThreads, stillReturnableCalls } from '../../sources/src/sources.ts';
+import type { CallHandover } from '../../sources/src/sources.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 import { SEARCH_LIMIT, THREADS_LIMIT } from './operations.ts';
@@ -252,7 +253,26 @@ async function briefLines(store: Store, shown: readonly { id: string; since: str
   return lines;
 }
 
-export function briefWork(store: Store): Readonly<Record<string, Work>> {
+export async function callMatters(store: Store, messages: readonly string[]): Promise<Map<string, { id: string; title: string }>> {
+  const links = await mattersOfMessages(store, messages);
+  if (links.length === 0) return new Map();
+  const ids = [...new Set(links.map(({ matter }) => matter))];
+  const matters = await store.rows<{ id: string; title: string }>(
+    'SELECT id, title FROM brief_matters WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(ids),
+  );
+  const byId = new Map(matters.map((matter) => [matter.id, matter]));
+  return new Map(links.flatMap(({ message, matter }) => {
+    const found = byId.get(matter);
+    return found === undefined ? [] : [[message, found]];
+  }));
+}
+
+// What the program may hand Brief to read for a matter's history beyond its
+// own rows and its message and person links: the dated lines of the matter's
+// project links. Without it a matter's history has none.
+export type BriefReads = { projectHistory?: (matter: string) => Promise<HistoryLine[]> };
+
+export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record<string, Work>> {
   return {
     ...viewsWork(store, { matterAt: async (id) => matterAndValues(store, id), stillAt, historyWrite }),
     async brief_list({ input, now }) {
@@ -313,7 +333,7 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
       };
     },
 
-    async matter_get({ input }) {
+    async matter_get({ caller, input }) {
       // The matter, and its values in the person's fields in use, in one read.
       const found = await matterAndValues(store, String(input.matter));
       if (found === undefined) {
@@ -322,22 +342,35 @@ export function briefWork(store: Store): Readonly<Record<string, Work>> {
       const { matter, fields, values } = found;
       const links = await linksOfMatter(store, matter.id);
       const own = await store.rows<HistoryLine>('SELECT at, who, what FROM brief_history WHERE matter = ? ORDER BY id', matter.id);
+      const onProjects = (await reads.projectHistory?.(matter.id)) ?? [];
       // Oldest first, with the matter's own line before a link's at the same
       // time, then turned round: newest first.
-      const history = [...own, ...linkHistory(links)].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)).reverse();
+      const history = [...own, ...linkHistory(links), ...onProjects].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)).reverse();
       // The messages, newest first.
       const inForce = links
         .filter((link) => link.kind === 'message' && link.state !== 'removed')
         .sort((a, b) => (a.sent_at! < b.sent_at! ? 1 : a.sent_at! > b.sent_at! ? -1 : 0));
       // Whether each can still be found at its source, as sources keeps it.
       // Only a message its source said it no longer has is gone.
-      const reachable = await reachableOf(store, inForce.map((link) => link.message!));
-      const messages = inForce.map(({ id, message, quote, sender, sent_at }) => ({ link: id, message, quote, sender, sent_at, reachable: reachable.get(message!) === 'gone' ? 'gone' : 'yes' }));
+      const ids = inForce.map((link) => link.message!);
+      const level = levelOf(caller);
+      const sources = await linkedSources(store, ids, level !== null && levelReaches(level, 'prepare'));
+      const calls = new Map<string, CallHandover>();
+      const messages = inForce.map(({ id, message, quote, sender, sent_at }) => {
+        const source = sources.get(message!);
+        const call = source?.call;
+        if (call !== undefined) calls.set(message!, call);
+        return {
+          link: id, message, quote, sender, sent_at, reachable: source?.reachable === 'gone' ? 'gone' : 'yes',
+          ...(call === undefined ? {} : { call }),
+        };
+      });
       const people = links
         .filter((link) => link.kind === 'person' && link.state !== 'removed')
         .map(({ id, person, state }) => ({ link: id, person, state }));
       return {
         answer: { result: 'matter', description: `The matter "${matter.title}".`, matter, messages, people, history, fields, values },
+        ...(calls.size === 0 ? {} : { finalCheck: stillReturnableCalls(calls) }),
       };
     },
 
@@ -717,4 +750,28 @@ export async function sortedMatter(store: Store, sorted: Sorted, who: Who, at: D
     writes.push(historyWrite(matter.id, { at: when, who, what: stateLine(matter.state, after.state, null) }));
   }
   return { found: 'matter', matter: after, made: false, left, closed, reopened, notClosed, writes };
+}
+
+// The matter end of a matter's link to a project, as links takes it: a
+// matter's ID and title, any number of them in one query, and a write that
+// clashes unless the matter is still there. Links reads no other part.
+export function briefMatterEnds(store: Store): {
+  matter(id: string): Promise<{ id: string; title: string } | undefined>;
+  matters(ids: readonly string[]): Promise<{ id: string; title: string }[]>;
+  stillMatter(id: string): Write;
+} {
+  return {
+    async matter(id) {
+      const [found] = await store.rows<{ id: string; title: string }>('SELECT id, title FROM brief_matters WHERE id = ?', id);
+      return found;
+    },
+    async matters(ids) {
+      const unique = [...new Set(ids)];
+      if (unique.length === 0) {
+        return [];
+      }
+      return store.rows<{ id: string; title: string }>('SELECT id, title FROM brief_matters WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(unique));
+    },
+    stillMatter: (id) => stillTrue('SELECT 1 FROM brief_matters WHERE id = ?', [id]),
+  };
 }

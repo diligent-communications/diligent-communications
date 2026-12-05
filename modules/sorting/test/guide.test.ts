@@ -19,7 +19,7 @@ const named = [...new Set(Array.from(guide.matchAll(/`([a-z][a-z0-9_]*)`/g), ([,
 // Fields of the answers and of a handed-over message that the guide names.
 const ANSWER_FIELDS = [
   'words', 'sender', 'subject', 'body', 'id', 'account', 'provider_id', 'thread', 'happened_at', 'hints', 'handover_level', 'messages', 'gone', 'left',
-  'lanes', 'closed', 'reopened', 'field', 'limit', 'complete', 'request_id', 'state', 'run',
+  'lanes', 'closed', 'reopened', 'field', 'limit', 'complete', 'request_id', 'state', 'run', 'call',
 ];
 
 // What the answer's `person` can say to an agent.
@@ -350,4 +350,14 @@ test('the set-up guide follows the walk the screen opens on, from the password t
   assert.equal(/it goes to Settings/.test(setUp), false, 'opening the install no longer goes to Settings');
   const order = ['## 2. The password', '## 3. A Google set-up', '## 4. Connect the mailbox', '## 5. An agent to sort', '## 6. Lanes', '## 7. Sorting'].map((heading) => setUp.indexOf(heading));
   assert.ok(order.every((at, index) => at > 0 && (index === 0 || at > order[index - 1]!)), String(order));
+});
+
+test('the sorting guide has an agent look a party up with person_find before suggesting a person, and never pick one from several', () => {
+  const line = (start: string) => guide.split('\n').find((one) => one.startsWith(start)) ?? '';
+  assert.ok(line('With it you may read:').includes('`person_find`'));
+  assert.equal(findOperation('person_find')?.level, 'read');
+  assert.ok(guide.includes('call `person_find` with its `with`'));
+  assert.ok(guide.includes('Exactly one person for the party: give `person`'));
+  assert.ok(guide.includes('Never pick one from the match alone.'));
+  assert.ok(guide.includes('nothing is matched by its last digits'));
 });

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Diligent Capture</string>
+    <string name="notification_channel_name">Capture status alerts</string>
+    <string name="notification_channel_description">Immediate warnings when Diligent stops accepting check-ins from this phone.</string>
+</resources>

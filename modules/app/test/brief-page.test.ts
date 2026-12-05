@@ -60,7 +60,7 @@ type Behaviour = { mount(): unknown; render(paint: () => void): unknown; late?: 
 type Row = { id: string; values: Record<string, string>; nodes: Record<string, PageNode[]> & { matter: PageNode[]; done: PageNode[] } };
 type GridOptions = {
   savedLayout: { load(): unknown; save(layout: unknown): void };
-  columns: { key: string; required?: boolean; width?: number }[];
+  columns: { key: string; title?: string; required?: boolean; width?: number }[];
   defaultView: { columns: { key: string; width?: number; hidden?: boolean }[] };
   root?: PageNode;
 };
@@ -119,7 +119,7 @@ function stubGrid(behaviour: Behaviour) {
 
 const WORKS: Behaviour = { mount: () => Promise.resolve(true), render: () => Promise.resolve(true) };
 
-// Opens the page at `hash` on a wide screen (1000 px and wider) or a phone,
+// Opens the page at `hash` on a screen wide enough for the matter panel or a phone,
 // with the stand-in grid or with none, runs `body`, and closes the page.
 // A test that signs out gives an install of its own, as `on`, so the others
 // keep their session.
@@ -141,7 +141,7 @@ async function withPage(
       'sec-fetch-site': 'same-origin',
       cookie: Array.from(on.onScreen.cookies, ([name, value]) => `${name}=${value}`).join('; '),
     }),
-    media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
+    media: (query) => (['(min-width: 1000px)', '(min-width: 1152px)'].includes(query) ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
     window: { ...(options.grid === undefined ? {} : { DilliGrid: options.grid.component }), ...options.window },
     // With `keepCookies`, a session the page itself begins is the one its
     // later requests carry, as in a browser.
@@ -339,6 +339,13 @@ test('the plain list keeps Waiting behind a matter opened from Waiting, and a fi
     assert.equal(q(page, '[data-brief-state]').hidden, false);
     assert.equal(q(page, '[data-kinds]').hidden, true);
     assert.equal(q(page, '[data-filter-count]').textContent, 'Showing 0 of 2');
+    // The line is where the rows were, and what is above it stays: the
+    // views, the filter being typed in, and Save view and Add field.
+    assert.ok(page.document.querySelector('[data-scroll="rows"] [data-brief-state]') !== null, 'the line is in the place of the rows');
+    for (const above of ['[data-views-bar]', '[data-brief-tools]', '[data-brief-actions]']) {
+      assert.equal(q(page, above).hidden, false, `${above} stays`);
+      assert.equal(page.document.querySelector(`[data-scroll="rows"] ${above}`), null, `${above} is not in what scrolls`);
+    }
 
     filter.value = 'refund';
     await filter.fire('input');
@@ -778,7 +785,8 @@ function componentGrid(told: () => void): ReturnType<typeof stubGrid> & { models
       const list = ordered();
       for (const [at, column] of list.entries()) {
         const row = make('div', { class: 'dg-col-row', 'data-grid-col': column.key });
-        const show = Object.assign(make('input', { type: 'checkbox' }), { checked: column.hidden !== true, disabled: required.includes(column.key) });
+        const title = options.columns.find((one) => one.key === column.key)?.title ?? column.key;
+        const show = Object.assign(make('input', { type: 'checkbox', 'aria-label': `Show ${title}` }), { checked: column.hidden !== true, disabled: required.includes(column.key) });
         show.addEventListener('change', () => setCol(column.key, { hidden: !(show as PageNode & { checked: boolean }).checked }));
         const left = Object.assign(make('button', { class: 'dg-mini', type: 'button' }, '◀'), { disabled: at === 0 });
         const right = Object.assign(make('button', { class: 'dg-mini', type: 'button' }, '▶'), { disabled: at === list.length - 1 });
@@ -790,7 +798,7 @@ function componentGrid(told: () => void): ReturnType<typeof stubGrid> & { models
         const width = make('input', { type: 'number' });
         width.value = String(column.width ?? ownWidth(column.key));
         width.addEventListener('change', () => setCol(column.key, { width: Math.round(Number(width.value)) }));
-        row.append(show, make('span', { class: 'dg-col-name' }, column.key), left, right, pin, width);
+        row.append(show, make('span', { class: 'dg-col-name' }, title), left, right, pin, width);
         panel.append(row);
       }
       const restore = make('button', { class: 'tracker-clear', type: 'button' }, 'Restore standard layout');
@@ -1211,7 +1219,23 @@ test("a layout kept on a phone before the screen set its widths, with Done and w
     }
     observe(): void {}
   };
-  const wideGrid = componentGrid(() => controlsDrawn());
+  let checkRedrawFocus = false;
+  let focusedBox: PageNode | null = null;
+  const wideGrid = componentGrid(() => {
+    if (checkRedrawFocus) {
+      checkRedrawFocus = false;
+      const box = wideGrid.models.at(-1)!.row('person')!.querySelector('input[type="checkbox"]')!;
+      // The component moves focus to the replacement before notifying the host.
+      box.focus();
+      const focus = box.focus.bind(box);
+      box.focus = () => {
+        assert.ok(box.closest('.dg-col-toggle'), 'the label is attached before focus returns');
+        focusedBox = box;
+        focus();
+      };
+    }
+    controlsDrawn();
+  });
   await withPage('#/', { wide: true, grid: wideGrid, window: { MutationObserver: watcher } }, async (page) => {
     await page.until(() => stubTitles(page).length > 0, 'the rows drawn');
     await page.idle();
@@ -1225,7 +1249,61 @@ test("a layout kept on a phone before the screen set its widths, with Done and w
     await page.idle();
     assert.equal(wideGrid.made.created, 1, 'the grid is not made again');
     assert.equal(model.layout().columns.find((column) => column.key === 'person')!.pin, 'right');
+    checkRedrawFocus = true;
+    model.setCol('person', { hidden: true });
+    await page.idle();
+    assert.ok(focusedBox, 'the host focuses the replacement checkbox after wrapping it');
+    assert.equal(page.document.activeElement, focusedBox);
   });
+});
+
+test('a Columns toggle keeps focus on the custom field when a built-in column has the same label', async () => {
+  const own = await startBriefInstall();
+  try {
+    const added = await own.atCommandLine.call('field_add', { name: 'Person', type: 'text' });
+    assert.equal(added.result, 'added');
+    const key = `f-${(added.field as FieldOnScreen).id}`;
+    let controlsDrawn = () => {};
+    let restoreByLabel = false;
+    const grid = componentGrid(() => {
+      if (restoreByLabel) {
+        restoreByLabel = false;
+        // The pinned component focuses the first matching accessible label.
+        grid.models.at(-1)!.panel().querySelector('[aria-label="Show Person"]')!.focus();
+      }
+      controlsDrawn();
+    });
+    const watcher = class {
+      constructor(heard: () => void) { controlsDrawn = heard; }
+      observe(): void {}
+    };
+    await withPage('#/', { on: own, wide: true, grid, window: { MutationObserver: watcher } }, async (page) => {
+      await page.until(() => stubTitles(page).length > 0, 'the rows drawn');
+      await page.idle();
+      const model = grid.models.at(-1)!;
+      const bar = q(page, '[data-grid-toolbar]');
+      assert.deepEqual(model.panel().querySelectorAll('[aria-label="Show Person"]').map((box) => box.closest('[data-grid-col]')!.getAttribute('data-grid-col')), ['person', key]);
+      boxOf(model, key).focus();
+      const personWas = boxOf(model, 'person').checked;
+      const customWas = boxOf(model, key).checked;
+      for (const checked of [!customWas, customWas]) {
+        const old = boxOf(model, key);
+        old.checked = checked;
+        // The stand-in does not propagate events through ancestors.
+        await bar.fire('change', { target: old });
+        restoreByLabel = true;
+        await old.fire('change');
+        const replacement = boxOf(model, key);
+        assert.notEqual(replacement, old);
+        assert.equal(page.document.activeElement, replacement);
+        assert.ok(replacement.closest('.dg-col-toggle'));
+        assert.equal(replacement.checked, checked);
+        assert.equal(boxOf(model, 'person').checked, personWas);
+      }
+    });
+  } finally {
+    await own.close();
+  }
 });
 
 test("on a phone the grid is fitted to its room: made again, once, for the room read with its rows drawn, when they give the page a scrollbar and when the phone's width changes; never for a room read with no row drawn, and never over and over", async () => {
@@ -1434,30 +1512,69 @@ test('a newer set of rows replaces one still on its way: a set replaced before i
   await it.atCommandLine.call('matter_set_state', { matter: deposit, to: 'open' });
 });
 
-test('signing out while one grid draw is under way and another is queued leaves no grid and no row: the queued draw never mounts or draws', async () => {
-  const own = await startBriefInstall();
-  try {
-    const first = gate();
-    const grid = heldGrid({ now: first });
-    await withPage('#/', { wide: true, grid, on: own }, async (page) => {
-      await page.until(() => stubTitles(page).length > 0, 'the first rows');
-      const filter = q(page, '[data-filter]');
-      filter.value = 'Pellworth';
-      await filter.fire('input');
-      await page.until(() => grid.made.rendered === 2, 'a draw under way');
-      filter.value = 'Water';
-      await filter.fire('input');
-      const form = q(page, 'form[data-operation="sign_out"]');
-      await form.fire('submit');
-      await page.until(() => form.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out answered');
-      first.open();
-      await page.idle();
-      gridGone(page);
-      assert.equal(page.document.querySelectorAll('.stub-row').length, 0, 'no row of the grid');
-      assert.deepEqual([grid.made.created, grid.made.rendered, grid.made.destroyed], [1, 2, 1], 'the queued draw made no grid and drew nothing');
+test('signing out while one grid draw is under way and another is queued leaves no grid and no row: the queued draw never mounts or draws', async (t) => {
+  for (const firstAnswer of ['sign_out', 'account_list']) {
+    await t.test(`${firstAnswer} answers first`, async () => {
+      const own = await startBriefInstall();
+      try {
+        const draw = gate();
+        const grid = heldGrid({ now: draw });
+        await withPage('#/', { wide: true, grid, on: own }, async (page) => {
+          const signedOut = () => page.document.querySelector('[data-signed-out]') !== null;
+          const location = (globalThis as typeof globalThis & { location: { hash: string } }).location;
+          const atSignIn = () => location.hash === SIGN_IN_STEP && inWalk(page, 'signin');
+          await page.until(() => stubTitles(page).length > 0, 'the signed-in Brief rows');
+          await page.idle();
+          assert.equal(signedOut(), false, 'the page starts signed in');
+
+          const filter = q(page, '[data-filter]');
+          filter.value = 'Pellworth';
+          await filter.fire('input');
+          await page.until(() => grid.made.rendered === 2, 'a draw under way');
+          filter.value = 'Water';
+          await filter.fire('input');
+
+          const form = q(page, 'form[data-operation="sign_out"]');
+          const signOut = page.hold('sign_out');
+          try {
+            await form.fire('submit');
+            await signOut.reached;
+            assert.equal(signedOut(), false, 'the server ended the session while its reply is held');
+            assert.deepEqual([grid.made.created, grid.made.rendered, grid.made.destroyed], [1, 2, 0]);
+            if (firstAnswer === 'sign_out') {
+              signOut.release();
+              await page.until(() => signedOut() && form.getAttribute('aria-busy') === 'false', 'the sign-out reply ends the session');
+            }
+
+            // The Accounts page asks for both reads. Hold the sorting reply
+            // so the real account_list refusal is what opens the sign-in step.
+            const sorting = page.hold('sort_status');
+            try {
+              page.go('#/accounts');
+              await sorting.reached;
+              await page.until(() => signedOut() && atSignIn(), 'the signed-out status and sign-in route');
+              if (firstAnswer === 'account_list') {
+                assert.equal(form.getAttribute('aria-busy'), 'true', 'the explicit sign-out reply is still held');
+              }
+            } finally {
+              sorting.release();
+            }
+            signOut.release();
+            draw.open();
+            await page.idle();
+            assert.ok(signedOut() && atSignIn(), 'the page stays signed out at sign-in');
+            gridGone(page);
+            assert.equal(page.document.querySelectorAll('.stub-row').length, 0, 'no row of the grid');
+            assert.deepEqual([grid.made.created, grid.made.rendered, grid.made.destroyed], [1, 2, 1], 'the queued draw made no grid and drew nothing');
+          } finally {
+            signOut.release();
+            draw.open();
+          }
+        });
+      } finally {
+        await own.close();
+      }
     });
-  } finally {
-    await own.close();
   }
 });
 
@@ -3172,7 +3289,7 @@ test('when every mailbox is disconnected the Brief says no mailbox is connected,
   }
 });
 
-test("the status bar is shown with the Brief only, on a wide screen and on a phone: an item for each mailbox and one for sorting, each saying its lines on hover, and a tap opens them in full in place of another's", async () => {
+test("the status bar is shown with every view, on a wide screen and on a phone: an item for each mailbox and one for sorting, each saying its lines on hover, and a tap opens them in full in place of another's", async () => {
   const mail = await mailBrief();
   try {
     const [work, home] = [mail.accounts.find((one) => one.label === 'Work')!, mail.accounts.find((one) => one.label === 'Home')!];
@@ -3200,19 +3317,61 @@ test("the status bar is shown with the Brief only, on a wide screen and on a pho
         assert.deepEqual([items[1]!.getAttribute('aria-expanded'), items[2]!.getAttribute('aria-expanded')], ['true', 'false']);
         assert.match(box.textContent, /^Home: mail last checked /);
         assert.equal(box.querySelectorAll('.fresh').length, 1);
-        // Another view has no bar, and the detail is closed and empty.
+        // Another view keeps the bar and its items, and the detail is closed
+        // and empty. The view asks how fresh things are, and items that say
+        // what they said are not drawn again: the bar is a status region.
+        const drawn = q(page, '[data-freshness]').replaced;
+        const asked = (): number => page.requests.filter((request) => request.operation === 'sort_status').length;
+        const before = asked();
         page.go('#/settings');
-        await page.until(() => bar.hidden, 'the bar hidden away from the Brief');
-        assert.equal(detail.popoverOpen, false, 'the detail is closed');
+        await page.until(() => detail.popoverOpen === false, 'the detail closed away from the Brief');
         assert.equal(box.children.length, 0, 'the detail holds nothing');
         await page.until(() => page.document.querySelector('[data-agent]') !== null, 'Settings drawn');
-        const drawn = q(page, '[data-freshness]').replaced;
-        page.go('#/');
-        await page.until(() => q(page, '[data-freshness]').replaced > drawn, 'the bar drawn again with the Brief');
-        assert.equal(bar.hidden, false);
+        await page.until(() => asked() > before, 'Settings asked how fresh things are');
         await page.idle();
+        assert.equal(bar.hidden, false, 'the bar is shown with Settings');
+        assert.deepEqual(page.document.querySelectorAll('[data-status-item]').map((item) => item.getAttribute('data-status-item')), [`mail:${work.id}`, `mail:${home.id}`, 'sorting']);
+        assert.equal(q(page, '[data-freshness]').replaced, drawn, 'items that say the same are left as they are');
+        page.go('#/');
+        await page.until(() => q(page, '[data-kinds]').hidden === false, 'the Brief drawn again');
+        await page.idle();
+        assert.equal(bar.hidden, false);
+        assert.equal(page.document.querySelectorAll('[data-status-item]').length, 3);
+        // Every view has the bar, with the mailboxes and sorting: each asks
+        // how fresh things are when it is drawn. Mail adds its own line, and
+        // only Mail.
+        const matter = q(page, '.fallback-row a').getAttribute('href')!;
+        for (const hash of [matter, '#/?show=waiting', '#/mail', '#/search', '#/held', '#/accounts', '#/settings', '#/start', '#/start/mailbox', '#/start/agent', '#/start/lanes']) {
+          const asks = asked();
+          page.go(hash);
+          await page.until(() => asked() > asks, `${hash} asked how fresh things are`);
+          await page.idle();
+          assert.equal(bar.hidden, false, `the bar is shown with ${hash}`);
+          assert.deepEqual(page.document.querySelectorAll('[data-status-item]').map((item) => item.getAttribute('data-status-item')), [`mail:${work.id}`, `mail:${home.id}`, 'sorting'], `${hash} keeps the mailboxes and sorting`);
+          assert.equal(q(page, '[data-mail-status]').hidden, hash !== '#/mail', `${hash}: Mail's own line is shown with Mail only`);
+        }
+        // Back at the walk's first step with the session still good, the bar
+        // keeps the mailboxes and sorting it showed: this session has
+        // answered that someone is signed in. The step still asks nothing.
+        const sent = page.requests.length;
+        page.go('#/start?signin=1');
+        await page.until(() => !q(page, '[data-step="signin"]').hidden, "the walk's first step, signed in");
+        await page.idle();
+        assert.equal(page.requests.length, sent, 'the first step asked the install nothing');
+        assert.equal(bar.hidden, false, 'the bar is shown with the first step');
+        assert.deepEqual(page.document.querySelectorAll('[data-status-item]').map((item) => item.getAttribute('data-status-item')), [`mail:${work.id}`, `mail:${home.id}`, 'sorting'], 'the first step keeps the mailboxes and sorting');
+        assert.equal(q(page, '[data-freshness]').textContent.includes('Not signed in'), false, 'and does not say that no one is signed in');
       });
     }
+    // With no session, at the walk's first step, the bar is there too. It
+    // says that no one is signed in, and the step has asked the install nothing.
+    await withPage('#/start?signin=1', { wide: true, on: { install: mail.install, onScreen: { cookies: new Map<string, string>() } } as unknown as OnPage }, async (page) => {
+      await page.until(() => q(page, '[data-freshness]').textContent === 'Not signed in', 'the bar says that no one is signed in');
+      assert.equal(q(page, '[data-status-bar]').hidden, false);
+      assert.equal(page.document.querySelectorAll('[data-status-item]').length, 0);
+      await page.idle();
+      assert.deepEqual(page.requests, [], 'the first step asked the install nothing');
+    });
   } finally {
     await mail.close();
   }
@@ -3544,6 +3703,53 @@ test('"more" is anchored to the one button that opened it, and the walk lists it
   });
 });
 
+test('on a wide screen a key that scrolls, pressed with focus on nothing, puts focus on the region that scrolls on the view shown, so the key scrolls it: no other key does, nor a key with focus on a control, nor any key on a phone', async () => {
+  const owner = (page: StandInPage, view: string, name: string): PageNode => q(page, `[data-view="${view}"] [data-scroll="${name}"]`);
+  await withPage('#/', { wide: true }, async (page) => {
+    await page.until(() => q(page, '[data-kinds]').hidden === false, 'the Brief drawn');
+    await page.idle();
+    assert.equal(page.document.activeElement, null, 'focus starts on nothing');
+    const body = q(page, 'body');
+    // A letter, and a key that scrolls held with Control, are not for this.
+    await page.document.fire('keydown', { key: 'a' });
+    await page.document.fire('keydown', { key: 'End', ctrlKey: true });
+    assert.equal(page.document.activeElement, null);
+    // Page Down on the Brief: its rows.
+    await page.document.fire('keydown', { key: 'PageDown' });
+    assert.equal(page.document.activeElement, owner(page, 'brief', 'rows'));
+    // With focus on a control the key is the control's own.
+    const filter = q(page, '[data-filter]');
+    filter.focus();
+    await page.document.fire('keydown', { key: ' ', target: filter });
+    assert.equal(page.document.activeElement, filter);
+    // Each other view: its one page that scrolls, whichever of the keys is pressed.
+    for (const [hash, view, key] of [['#/settings', 'settings', 'PageDown'], ['#/search', 'search', ' '], ['#/held', 'held', 'End'], ['#/accounts', 'accounts', 'ArrowDown'], ['#/start', 'start', 'Home']] as const) {
+      page.go(hash);
+      await page.until(() => !q(page, `[data-view="${view}"]`).hidden, `${view} shown`);
+      await page.idle();
+      // What had focus on the view before is hidden with it. A browser puts
+      // focus back on the page's body then, which the stand-in is told here.
+      body.focus();
+      await page.document.fire('keydown', { key });
+      assert.equal(page.document.activeElement, owner(page, view, 'page'), `${key} on ${view}`);
+    }
+    // Mail with no conversation open: its list.
+    page.go('#/mail');
+    await page.until(() => !q(page, '[data-view="mail"]').hidden, 'Mail shown');
+    await page.idle();
+    body.focus();
+    await page.document.fire('keydown', { key: 'PageUp' });
+    assert.equal(page.document.activeElement, owner(page, 'mail', 'list'));
+  });
+  // On a phone the page itself scrolls, and focus is left where it is.
+  await withPage('#/settings', { wide: false }, async (page) => {
+    await page.until(() => !q(page, '[data-view="settings"]').hidden, 'Settings shown on a phone');
+    await page.idle();
+    await page.document.fire('keydown', { key: 'PageDown' });
+    assert.equal(page.document.activeElement, null);
+  });
+});
+
 // This test signs the person out, so it is the last.
 test('signing out takes everything of the session off the screen: the counts, the grid and its rows, the details, the filter; an answer still on its way is let go; and the Brief shows nothing while it asks again', async () => {
   const grid = stubGrid(WORKS);
@@ -3590,7 +3796,8 @@ test('signing out takes everything of the session off the screen: the counts, th
       assert.equal(page.document.querySelectorAll('.fallback-row').length, 0, `${when}: no row of the plain list`);
       assert.equal(panel.children.length, 0, `${when}: the details are empty`);
       assert.equal(q(page, '[data-matter]').children.length, 0, `${when}: the matter's page is empty`);
-      assert.equal(q(page, '[data-freshness]').children.length, 0, `${when}: no item in the status bar`);
+      assert.equal(page.document.querySelectorAll('[data-status-item]').length, 0, `${when}: no item of the session in the status bar`);
+      assert.equal(q(page, '[data-freshness]').textContent, 'Not signed in', `${when}: the bar says only that no one is signed in`);
       assert.equal(q(page, '[id="status-detail"]').popoverOpen, false, `${when}: the detail over the status bar is closed`);
       assert.equal(q(page, '[data-status-detail]').children.length, 0, `${when}: and holds no line`);
       assert.equal(q(page, '[data-kinds]').hidden, true, `${when}: the kinds are hidden`);

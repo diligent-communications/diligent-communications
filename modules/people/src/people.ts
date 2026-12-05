@@ -1,14 +1,31 @@
 import { isPerson } from '../../../contracts/person.ts';
 import type { Person } from '../../../contracts/person.ts';
-import type { Operation, Work, Write } from '../../../contracts/operation.ts';
+import { REACH_SHOWN_LIMIT, reachKey, reachKindOf } from '../../../contracts/reach.ts';
+import type { Reach, ReachKind } from '../../../contracts/reach.ts';
+import type { Operation, Outcome, Work, Write } from '../../../contracts/operation.ts';
+import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
+
+// The most values one `person_find` takes, one to a line.
+export const FIND_LIMIT = 100;
 
 // A person's row holds as much as a matter needs to show a name. The name's
 // limit is written out in the step, so a shipped step never changes.
+//
+// Step 2 adds the ways to reach a person, in a table of their own. It makes
+// and neither rewrites nor drops anything: every person a sort made, and every
+// link to one, reads exactly as before. One person holds an identity once. A
+// phone identity belongs to one person at most, by the owner's decision; a
+// mail address may belong to several, such as a shared mailbox.
 export const peopleTables: Tables = {
   part: 'people',
   steps: [
     `CREATE TABLE people (id TEXT PRIMARY KEY, name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 100), confirmed TEXT NOT NULL CHECK (confirmed IN ('yes', 'no')), made_at TEXT NOT NULL) STRICT`,
+    [
+      `CREATE TABLE people_reach (id TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES people (id), kind TEXT NOT NULL CHECK (kind IN ('phone', 'mail')), shown TEXT NOT NULL CHECK (length(shown) BETWEEN 1 AND 254), key TEXT NOT NULL CHECK (length(key) BETWEEN 1 AND 300), made_by TEXT NOT NULL, made_at TEXT NOT NULL, UNIQUE (person, key)) STRICT`,
+      `CREATE UNIQUE INDEX people_reach_one_phone ON people_reach (key) WHERE kind = 'phone'`,
+      `CREATE INDEX people_reach_by_key ON people_reach (key, person)`,
+    ],
   ],
 };
 
@@ -41,7 +58,39 @@ export async function peopleByIds(store: Store, ids: readonly string[]): Promise
   return store.rows<Person>('SELECT id, name, confirmed FROM people WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(unique));
 }
 
-// The operations people offers in this slice, as the operations list shows them.
+// What one value of `person_find` matched: the kind and key the normaliser
+// gave it, and every person who holds that identity, oldest first. A value
+// with no identity has an empty key, no kind and no people.
+export type Match = { kind: ReachKind | null; key: string; people: Person[] };
+
+// The people who hold each of these values' identities, one match for each
+// value, in order. One query however many values: the keys go as one value.
+// It never picks one person for an identity several hold.
+export async function peopleByReach(store: Store, values: readonly string[]): Promise<Match[]> {
+  const keys = values.map((value) => reachKey(value));
+  const asked = [...new Set(keys.filter((key) => key !== ''))];
+  const rows =
+    asked.length === 0
+      ? []
+      : await store.rows<Person & { key: string }>(
+          'SELECT r.key AS key, p.id AS id, p.name AS name, p.confirmed AS confirmed FROM people_reach r JOIN people p ON p.id = r.person WHERE r.key IN (SELECT value FROM json_each(?)) ORDER BY p.made_at, p.id',
+          JSON.stringify(asked),
+        );
+  return keys.map((key) => ({
+    kind: key === '' ? null : reachKindOf(key),
+    key,
+    people: rows.filter((row) => row.key === key).map(({ id, name, confirmed }) => ({ id, name, confirmed })),
+  }));
+}
+
+// A person's ways to reach them, oldest first.
+async function reachOf(store: Store, person: string): Promise<Reach[]> {
+  return store.rows<Reach>('SELECT id, person, kind, shown, key FROM people_reach WHERE person = ? ORDER BY made_at, id', person);
+}
+
+const PERSON_INPUT = { kind: 'text', meaning: 'The ID of the person.', required: true, max: 64 } as const;
+
+// The operations people offers, as the operations list shows them.
 export const peopleOperations: readonly Operation[] = [
   {
     name: 'person_get',
@@ -50,10 +99,87 @@ export const peopleOperations: readonly Operation[] = [
     level: 'read',
     changes: false,
     request_id: false,
-    input: { person: { kind: 'text', meaning: 'The ID of the person.', required: true, max: 64 } },
+    input: { person: PERSON_INPUT },
     results: { person: 'The person with that ID.', unknown_person: 'No person has that ID.' },
   },
+  {
+    name: 'person_find',
+    part: 'people',
+    meaning:
+      'Which people hold each number or address given, one to a line, as typed or as a text, call or mail reported it. Only a whole identity matches; nothing is matched by its last digits. A value may have several people, and none is chosen for you.',
+    level: 'read',
+    changes: false,
+    request_id: false,
+    input: {
+      reach: {
+        kind: 'text',
+        meaning: `Up to ${FIND_LIMIT} phone numbers or mail addresses, one to a line.`,
+        required: true,
+        max: FIND_LIMIT * (REACH_SHOWN_LIMIT + 1),
+        lines: 'many',
+      },
+    },
+    results: {
+      found: 'One match for each line, in order: the kind and key the line has, and the people who hold it, oldest first. A line with no identity, or one no person holds, has no people.',
+    },
+  },
+  {
+    name: 'person_add',
+    part: 'people',
+    meaning: 'Add a person by name. A person you add is confirmed.',
+    level: 'you',
+    changes: true,
+    request_id: true,
+    input: { name: { kind: 'text', meaning: "The person's name.", required: true, max: 100 } },
+    results: { added: 'The person was added.' },
+  },
+  {
+    name: 'person_reach_list',
+    part: 'people',
+    meaning: "A person's phone numbers and mail addresses, as you typed them, oldest first.",
+    level: 'you',
+    changes: false,
+    request_id: false,
+    input: { person: PERSON_INPUT },
+    results: { listed: "The person's ways to reach them.", unknown_person: 'No person has that ID.' },
+  },
+  {
+    name: 'person_reach_add',
+    part: 'people',
+    meaning:
+      'Give a person a phone number or a mail address. A phone number belongs to one person at most. It takes no request ID, so the number is in no kept answer; sending it again answers already_have.',
+    level: 'you',
+    changes: true,
+    request_id: false,
+    input: {
+      person: PERSON_INPUT,
+      value: { kind: 'text', meaning: 'The phone number or mail address, as you write it.', required: true, max: REACH_SHOWN_LIMIT },
+    },
+    results: {
+      added: 'The number or address was added to the person.',
+      already_have: 'The person already has this number or address. Nothing changed.',
+      number_taken: 'Another person already has this phone number. Nothing changed: remove it from that person first, or leave it with them.',
+      unknown_person: 'No person has that ID.',
+    },
+  },
+  {
+    name: 'person_reach_remove',
+    part: 'people',
+    meaning: 'Take a phone number or mail address off a person, by the ID person_reach_list gives it.',
+    level: 'you',
+    changes: true,
+    request_id: true,
+    input: {
+      person: PERSON_INPUT,
+      reach: { kind: 'text', meaning: 'The ID of the number or address.', required: true, max: 64 },
+    },
+    results: { removed: 'The number or address was taken off the person.', unknown_reach: 'That person has no number or address with that ID.' },
+  },
 ];
+
+function invalid(about: string): Outcome {
+  return { answer: { result: 'invalid_input', description: `The input is not what this operation takes. ${about}` } };
+}
 
 export function peopleWork(store: Store): Readonly<Record<string, Work>> {
   return {
@@ -63,6 +189,105 @@ export function peopleWork(store: Store): Readonly<Record<string, Work>> {
         return { answer: { result: 'unknown_person', description: 'No person has that ID.' } };
       }
       return { answer: { result: 'person', description: `The person "${found.name}".`, person: found } };
+    },
+
+    async person_find({ input }) {
+      const values = String(input.reach).split('\n');
+      if (values.length > FIND_LIMIT) {
+        return invalid(`\`reach\` takes at most ${FIND_LIMIT} lines.`);
+      }
+      const matches = await peopleByReach(store, values);
+      const held = matches.filter((match) => match.people.length > 0).length;
+      return { answer: { result: 'found', description: `${held} of ${matches.length} held by someone on record.`, matches } };
+    },
+
+    async person_add({ input, now }) {
+      const person: Person = { id: newPersonId(), name: String(input.name), confirmed: 'yes' };
+      return {
+        on: `person:${person.id}`,
+        answer: { result: 'added', description: `"${person.name}" was added.`, person },
+        writes: [personWrite(person, now)],
+      };
+    },
+
+    async person_reach_list({ input }) {
+      const person = String(input.person);
+      if ((await peopleByIds(store, [person])).length === 0) {
+        return { answer: { result: 'unknown_person', description: 'No person has that ID.' } };
+      }
+      const reach = await reachOf(store, person);
+      return { answer: { result: 'listed', description: `${reach.length} ${reach.length === 1 ? 'way' : 'ways'} to reach this person.`, reach } };
+    },
+
+    // The answer is kept nowhere, since the call takes no request ID, and the
+    // line it leaves names the person only. Its descriptions never repeat the
+    // value. A second person given a phone number already held is refused,
+    // here and, for two calls at once, by the table's own rule: the second
+    // landing clashes, the door runs this again, and it finds the holder.
+    async person_reach_add({ input, now }) {
+      const person = String(input.person);
+      const shown = String(input.value);
+      const key = reachKey(shown);
+      if (key === '') {
+        return invalid('`value` is not a phone number or a mail address.');
+      }
+      if ((await peopleByIds(store, [person])).length === 0) {
+        return { answer: { result: 'unknown_person', description: 'No person has that ID.' } };
+      }
+      const on = `person:${person}`;
+      const kind = reachKindOf(key);
+      const holders = await store.rows<{ id: string; person: string; kind: ReachKind; shown: string }>(
+        'SELECT id, person, kind, shown FROM people_reach WHERE key = ? ORDER BY made_at, id',
+        key,
+      );
+      const own = holders.find((holder) => holder.person === person);
+      if (own !== undefined) {
+        return { on, answer: { result: 'already_have', description: 'This person already has this number or address.', reach: { id: own.id, person, kind: own.kind, shown: own.shown, key } } };
+      }
+      const other = kind === 'phone' ? holders[0] : undefined;
+      if (other !== undefined) {
+        const [holder] = await peopleByIds(store, [other.person]);
+        return {
+          on,
+          answer: {
+            result: 'number_taken',
+            description: `Another person${holder === undefined ? '' : `, "${holder.name}",`} already has this phone number. Nothing changed. Remove it from them first to give it to this person.`,
+            ...(holder === undefined ? {} : { person: holder }),
+          },
+        };
+      }
+      const reach: Reach = { id: newPersonId(), person, kind, shown, key };
+      return {
+        on,
+        answer: { result: 'added', description: kind === 'phone' ? 'The phone number was added.' : 'The mail address was added.', reach },
+        writes: [
+          stillTrue('SELECT 1 FROM people WHERE id = ?', [person]),
+          {
+            sql: 'INSERT INTO people_reach (id, person, kind, shown, key, made_by, made_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            values: [reach.id, person, kind, shown, key, 'you', now.toISOString()],
+          },
+        ],
+      };
+    },
+
+    // The kept answer holds the row's ID and never the value, and the line
+    // names the person, so once a number is removed it is nowhere in the
+    // database.
+    async person_reach_remove({ input }) {
+      const person = String(input.person);
+      const id = String(input.reach);
+      const [found] = await store.rows<{ id: string; kind: ReachKind }>('SELECT id, kind FROM people_reach WHERE id = ? AND person = ?', id, person);
+      if (found === undefined) {
+        return { answer: { result: 'unknown_reach', description: 'That person has no number or address with that ID.' } };
+      }
+      return {
+        on: `person:${person}`,
+        answer: { result: 'removed', description: found.kind === 'phone' ? 'The phone number was taken off the person.' : 'The mail address was taken off the person.', reach: id },
+        writes: [
+          stillTrue('SELECT 1 FROM people_reach WHERE id = ? AND person = ?', [id, person]),
+          { sql: 'DELETE FROM people_reach WHERE id = ? AND person = ?', values: [id, person] },
+        ],
+      };
     },
   };
 }

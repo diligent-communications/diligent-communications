@@ -10,8 +10,9 @@ import { SORTED_FIELDS, sortedMatter } from '../../brief/src/brief.ts';
 import type { SortedField } from '../../brief/src/brief.ts';
 import { linkWrite, newLinkId, personLinksOfMatter, stillPersonLinks } from '../../links/src/links.ts';
 import { newPersonId, peopleByIds, personWrite } from '../../people/src/people.ts';
-import { countsByAccount, goneWrites, heldMessages, messageById, outcomeWrites, releaseWrites, stillWaiting, stillWaitingThese, waitingMessages } from '../../sources/src/sources.ts';
-import type { Given } from '../../sources/src/sources.ts';
+import { captureFreshness } from '../../sources/src/capture-health.ts';
+import { callHandovers, countsByAccount, goneWrites, heldMessages, messageById, outcomeWrites, releaseWrites, stillCallRevision, stillReturnableCalls, stillReturnableTexts, stillWaiting, stillWaitingThese, textHandovers, waitForFirstCallWords, waitingMessages } from '../../sources/src/sources.ts';
+import type { CallHandover, Given, TextHandover } from '../../sources/src/sources.ts';
 import { mailCheckStates } from '../../sources/src/mail-check.ts';
 import { settingsOf } from '../../store/src/settings.ts';
 import { stillTrue } from '../../store/src/store.ts';
@@ -82,6 +83,7 @@ export const sortingTables: Tables = {
       attempt_by TEXT NOT NULL,
       attempt_run TEXT NOT NULL
     ) STRICT`,
+    'ALTER TABLE sorting_offers ADD COLUMN call_revision INTEGER',
   ],
 };
 
@@ -185,6 +187,33 @@ function historyWrite(message: string, what: MessageOutcome | 'released', reason
 // source message through sources, and the line of the history.
 function recordedWrites(message: SourceMessage, given: Given): Write[] {
   return [...outcomeWrites(message, given), historyWrite(message.id, given.outcome, given.reason, given.by, given.at, given.run)];
+}
+
+// A transcript completion invalidates any offer of an earlier revision. A
+// call judged no-action without any words waits again. Closed runs and
+// linked or held outcomes retain their own original records.
+export function transcriptChangedWrites(message: string, noticedAt: string, at: Date): Write[] {
+  const requeue = `SELECT m.id FROM sources_messages AS m JOIN sources_calls AS c ON c.message = m.id
+    WHERE m.id = ? AND m.outcome = 'no_action' AND c.revision = 0`;
+  const stale = `SELECT m.id FROM sources_messages AS m WHERE m.id = ? AND (m.outcome IS NULL OR EXISTS (${requeue}))`;
+  const openRun = changed('open', at, [{ noticed_at: noticedAt }], { use: false });
+  return [
+    {
+      sql: `INSERT INTO sorting_history (message, what, reason, who, at, run)
+        SELECT id, 'released', 'transcript arrived', 'diligent', MAX(?, noticed_at, outcome_at), run
+        FROM sources_messages WHERE id IN (${requeue})`,
+      values: [at.toISOString(), message],
+    },
+    {
+      sql: `${openRun.sql} AND EXISTS (${stale})`,
+      values: [...openRun.values, message, message],
+    },
+    {
+      sql: `DELETE FROM sorting_offers WHERE message IN (${stale}) AND run IN (SELECT id FROM sorting_runs WHERE open = 1)`,
+      values: [message, message],
+    },
+    waitForFirstCallWords(message),
+  ];
 }
 
 function goneRecordedWrites(messages: readonly SourceMessage[], given: Given): Write[] {
@@ -345,10 +374,13 @@ function receiptWords(receipt: Receipt): string {
   return `The sort run ${ended}. It is ${receipt.complete ? 'complete' : 'partial'}. Messages handed to it: ${sum('offered')}. Of those, left waiting: ${sum('left_waiting')}. Waiting and never handed to it: ${sum('not_offered')}.`;
 }
 
-// What `sort_next` hands over for one message: its IDs, and at the `full`
-// level its words. A message is offered to a run when `sort_next` names it:
-// handed over, or found gone, or left because it could not be read.
-type Handed = Pick<SourceMessage, 'id' | 'kind' | 'account' | 'provider_id' | 'thread' | 'happened_at' | 'hints'> & { words?: MessageWords };
+// What `sort_next` hands over for one message: its IDs, with a text's own
+// fields or a full mail's words. An offer can also record gone or unread.
+type Handed = Pick<SourceMessage, 'id' | 'kind' | 'account' | 'provider_id' | 'thread' | 'happened_at' | 'hints'> & {
+  words?: MessageWords;
+  text?: TextHandover;
+  call?: CallHandover;
+};
 
 function idsOf(message: SourceMessage): Handed {
   const { id, kind, account, provider_id, thread, happened_at, hints } = message;
@@ -498,7 +530,7 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       return answer(
         'status',
         `Accounts: ${accounts.length}. Messages waiting to be sorted: ${waiting}. Held: ${held}. ${run === null ? 'No sort run is open.' : 'A sort run is open.'}`,
-        { accounts, run: run === null ? null : runOf(run) },
+        { accounts, run: run === null ? null : runOf(run), lines: await captureFreshness(store) },
       );
     },
 
@@ -547,7 +579,8 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       }
       const { handover_level: level } = await settingsOf(store);
       const unread = JSON.parse(run.unread) as string[];
-      const waiting = await waitingMessages(store, BATCH, unread);
+      const offered = await store.rows<{ message: string }>('SELECT message FROM sorting_offers WHERE run = ? AND outcome IS NULL', run.id);
+      const waiting = await waitingMessages(store, BATCH, unread, offered.map(({ message }) => message));
       if (waiting.length === 0) {
         const about = unread.length === 0 ? '' : ` Accounts that could not be read, whose messages stay waiting: ${unread.join(', ')}.`;
         return {
@@ -559,21 +592,27 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       const handed: Handed[] = [];
       const gone: SourceMessage[] = [];
       const left: { message: SourceMessage; why: UnreadResult }[] = [];
-      if (level === 'reference') {
-        // Only the IDs are handed over, and nothing is read: no request goes
-        // to the mail provider because an agent asked.
-        handed.push(...waiting.map(idsOf));
-      } else {
-        const readings = await Promise.all(waiting.map(read));
-        for (const [index, message] of waiting.entries()) {
-          const reading = readings[index]!;
-          if (reading.result === 'read') {
-            handed.push({ ...idsOf(message), words: reading.words });
-          } else if (reading.result === 'gone') {
-            gone.push(message);
-          } else {
-            left.push({ message, why: reading.result });
-          }
+      const texts = await textHandovers(store, waiting.filter(({ kind }) => kind === 'text').map(({ id }) => id));
+      const calls = await callHandovers(store, waiting.filter(({ kind }) => kind === 'call').map(({ id }) => id));
+      const readings = await Promise.all(waiting.map((message) => level === 'full' && message.kind === 'mail' ? read(message) : undefined));
+      for (const [index, message] of waiting.entries()) {
+        const reading = readings[index];
+        if (message.kind === 'text') {
+          const text = texts.get(message.id);
+          if (text === undefined) gone.push(message);
+          else handed.push({ ...idsOf(message), text });
+        } else if (message.kind === 'call') {
+          const call = calls.get(message.id);
+          if (call === undefined) gone.push(message);
+          else handed.push({ ...idsOf(message), call });
+        } else if (reading === undefined) {
+          handed.push(idsOf(message));
+        } else if (reading.result === 'read') {
+          handed.push({ ...idsOf(message), words: reading.words });
+        } else if (reading.result === 'gone') {
+          gone.push(message);
+        } else {
+          left.push({ message, why: reading.result });
         }
       }
 
@@ -589,10 +628,9 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
         stillWaitingThese(waiting),
       ];
       if (handed.length > 0) {
-        const mine = waiting.filter((message) => handed.some((one) => one.id === message.id));
         writes.push({
-          sql: `INSERT INTO sorting_offers (run, message, account, offered_at) VALUES ${marks(mine.length, '(?, ?, ?, ?)')} ON CONFLICT (run, message) DO NOTHING`,
-          values: mine.flatMap((message) => [run.id, message.id, message.account, when]),
+          sql: `INSERT INTO sorting_offers (run, message, account, offered_at, call_revision) VALUES ${marks(handed.length, '(?, ?, ?, ?, ?)')} ON CONFLICT (run, message) DO NOTHING`,
+          values: handed.flatMap((message) => [run.id, message.id, message.account, when, message.call?.revision ?? null]),
         });
       }
       if (left.length > 0) {
@@ -602,6 +640,14 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
         });
       }
       if (gone.length > 0) {
+        const goneCapture = gone.filter(({ kind }) => kind !== 'mail').map(({ id }) => id);
+        if (goneCapture.length > 0) {
+          // A first offer may have landed since this pass read the run's
+          // offers. Keep it for a late record and retry without that text.
+          writes.push(stillTrue(`SELECT 1 WHERE NOT EXISTS (
+            SELECT 1 FROM sorting_offers WHERE run = ? AND outcome IS NULL AND message IN (SELECT value FROM json_each(?))
+          )`, [run.id, JSON.stringify(goneCapture)]));
+        }
         writes.push(
           // A message that vanished before it was sorted: Diligent records it
           // as no action, and the run counts it as gone.
@@ -617,10 +663,11 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       writes.push(changed(run, now, waiting, { use: true, unread: JSON.stringify(nowUnread) }));
 
       const also = [gone.length === 0 ? '' : ` Gone, and recorded as no action: ${gone.length}.`, left.length === 0 ? '' : ` Could not be read, and still waiting: ${left.length}.`].join('');
+      const origin = texts.size === 0 ? '' : " A text's words, and who it says it is with, are as they were reported when the text was brought in.";
       return {
         answer: {
           result: 'messages',
-          description: `Messages to sort, oldest first, at the handover level ${level}: ${handed.length}.${also}`,
+          description: `Messages to sort, oldest first: ${handed.length}. The mail handover level is ${level}.${also}${origin}`,
           run: run.id,
           handover_level: level,
           messages: handed,
@@ -628,6 +675,8 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
           left: left.map(({ message, why }) => ({ message: message.id, account: message.account, why })),
         },
         writes,
+        ...(calls.size > 0 ? { finalCheck: stillReturnableCalls(calls, [...texts.keys()]) }
+          : texts.size > 0 ? { finalCheck: stillReturnableTexts([...texts.keys()]) } : {}),
       };
     },
 
@@ -669,11 +718,18 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       const id = String(input.message);
       // Only a message that was handed over can be recorded: one the run was
       // told it could not read was offered, and not handed over.
-      const [offer] = await store.rows<{ outcome: string | null; unread: string | null }>('SELECT outcome, unread FROM sorting_offers WHERE run = ? AND message = ?', run.id, id);
+      const [offer] = await store.rows<{ outcome: string | null; unread: string | null; call_revision: number | null }>(
+        'SELECT outcome, unread, call_revision FROM sorting_offers WHERE run = ? AND message = ?', run.id, id,
+      );
       const message = offer === undefined || offer.outcome !== null || offer.unread !== null ? undefined : await messageById(store, id);
       if (message === undefined || message.outcome !== null) {
         return answer('not_in_run', 'That message is not waiting in the run named: the run was not handed it, or it already has its outcome.');
       }
+      const revision = offer!.call_revision;
+      if (message.kind === 'call' && (revision === null || input.call_revision !== revision)) {
+        return answer('call_changed', 'Ask sort_next and record the revision of the call it hands over.');
+      }
+      if (message.kind !== 'call' && given('call_revision')) return invalid('Give `call_revision` with a call only.');
 
       // What every record writes: the outcome with its line of history, the
       // run's own note of it, and that the run was used. They land only while
@@ -681,6 +737,7 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       const recorded: Write[] = [
         stillOpen(run),
         stillTrue('SELECT 1 FROM sorting_offers WHERE run = ? AND message = ? AND outcome IS NULL AND unread IS NULL', [run.id, id]),
+        ...(revision === null ? [] : [stillCallRevision(id, revision)]),
         ...recordedWrites(message, { outcome, reason, by: who, at: now, run: run.id }),
         { sql: 'UPDATE sorting_offers SET outcome = ? WHERE run = ? AND message = ? AND outcome IS NULL', values: [outcome, run.id, id] },
         changed(run, now, [message], { use: true }),
@@ -837,11 +894,14 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
         answer: { result: 'released', description: 'The message waits to be sorted again. Its held outcome stays in its history.', message: message.id },
         writes: [
           ...releasedWrites(message, line, whoOf(caller)!, now),
-          // An open run that held it has it back without an outcome, and its
-          // receipt will count it so. Whichever run is open, one more message
-          // waits than it counted, as of now and no earlier. The person has
-          // not used the run, so its quiet time is not moved.
-          { sql: "UPDATE sorting_offers SET outcome = NULL WHERE message = ? AND outcome = 'held' AND run IN (SELECT id FROM sorting_runs WHERE open = 1)", values: [message.id] },
+          // A released call needs a fresh offer because its revision may
+          // have changed while it was held. Other offers keep their place.
+          // The release changes the open run's counts without using the run.
+          {
+            sql: `${message.kind === 'call' ? 'DELETE FROM sorting_offers' : 'UPDATE sorting_offers SET outcome = NULL'}
+              WHERE message = ? AND outcome = 'held' AND run IN (SELECT id FROM sorting_runs WHERE open = 1)`,
+            values: [message.id],
+          },
           changed('open', now, [message], { use: false }),
         ],
       };

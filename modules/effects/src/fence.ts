@@ -15,6 +15,7 @@ import type { Store, Tables } from '../../store/src/store.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Write } from '../../../contracts/operation.ts';
 import { GMAIL_MESSAGE_ID_LOCAL, GMAIL_MESSAGE_ID_MAX, GMAIL_MESSAGE_ID_SUFFIX } from '../../connections/src/google.ts';
+import { preparedStep } from './prepared.ts';
 
 export const HOLD_LAPSE_MS = 60_000;
 
@@ -106,6 +107,7 @@ export const effectsTables: Tables = {
     // Step 7 keeps the earlier definitions and accepts Gmail IDs as well.
     // The copy, swap and upgrade record share the existing transaction.
     [rebuildWithCancel(claimColumns(`(${LEGACY_MESSAGE_ID_CHECK}) OR (${GMAIL_MESSAGE_ID_CHECK})`)), ...SWAP_CLAIM_TABLE],
+    preparedStep,
   ],
 };
 

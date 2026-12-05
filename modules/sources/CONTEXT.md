@@ -1,8 +1,8 @@
 ---
 build_step: 1
 status: draft
-consumes: ["../store/CONTEXT.md", "../connections/CONTEXT.md", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#line", "../../contracts/CONTEXT.md#kept-words", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "The mail of one account in a list of conversations", "`mail_change`", "Capture lines, `line_list` and `line_set`", "Kept text words and per-device daily text counts"]
+consumes: ["../store/CONTEXT.md", "../connections/CONTEXT.md", "../access/CONTEXT.md", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#line", "../../contracts/CONTEXT.md#kept-words", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
+produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "`attachment_get`", "The mail of one account in a list of conversations", "`mail_change`", "Capture lines, `line_list` and `line_set`", "Kept text words and per-device daily text counts", "`text_add` and guarded text hand-overs", "`capture_report`, `capture_status` and line freshness", "`text_threads` and `text_thread`", "`call_add`, `call_words_add` and guarded call hand-overs", "`call_list` and `call_get`"]
 ---
 # sources — What exists at each source
 
@@ -10,11 +10,12 @@ One job: say what exists at each source.
 
 ## What it owns
 
-The list of source messages, each account's mail check, capture lines, kept text words and daily capture counts.
+The list of source messages, each account's mail check, capture lines, kept text and call words, staged transcript parts and daily text counts.
+It also keeps each line's latest capture report and last complete check-in.
 
 ## What it never does
 
-It never holds a Google sign-in, and it never decides an outcome. Its source message table has no place for words. The words of a text are in their own table with a one-year return deadline.
+It never holds a Google sign-in, and it never decides an outcome. Its source message table has no place for words. Kept words are in their own table with a one-year return deadline.
 
 ## Texts and calls slice S3a: a text comes in
 
@@ -28,12 +29,12 @@ It never holds a Google sign-in, and it never decides an outcome. Its source mes
 
 Sources supplies access with the insert, lookup and landing guard for a device's line. Pairing starts with the device name as the label and no reported number. The stored device binding is unique and fixed, even after device removal. Pairing again keeps the line. The public `line_list` (Read) returns only each line's ID, label and number. The public `line_set` (You) changes a line's label, takes a request ID and answers `changed` with the line or `unknown_line`. A device may call neither.
 
-`text_add` has work and an operation definition for the test door. A running install's HTTP address, CLI catalog and agent tools do not serve it. S3a has no read of kept text words, including through sorting or Source.
+S3b serves `text_add` at the operation address and in the shared CLI and tool catalog. The person or a device with its `texts` door on may call it. A device is limited to its own line.
 
-1. The door checks standing and input. The work checks field form and then checks the line exists and is the device's own, or exists for the person. The age check follows, then the check for a date more than five minutes ahead, the repeat check, and the daily limits. A feeder starts with `texts` off and would follow the same rules if that door were enabled and `text_add` were served.
+1. The door checks standing and input. The work checks field form and then checks the line exists and is the device's own, or exists for the person. The age check follows, then the check for a date more than five minutes ahead, the repeat check, and the daily limits. A feeder starts with `texts` off and follows the same rules once the person opens that door.
 2. A text's identity is its line, `sms` or `mms`, and the phone's ID, compared bytewise. For a fresh request against that identity, `already_have` means the unexpired stored fields match, thread included. A difference, unavailable words, or a device comparing against another intake origin yields `id_in_use`. Both results leave the existing text and quota alone. A matching request ID is a replay of the receipt, with the device's line and standing held at the landing that gives it. If current access withholds that reply, the kept answer stays and no rows are written. An ordinary fresh refusal still follows the door's activity and last-seen rules.
-3. An add lands the waiting source message, kept words, any device count, activity and kept answer together. The source insert is plain so a racing duplicate rolls back. The words row names its message with a unique foreign key. It is the only row with `with`, `sender` and `words`. Its immutable `by` is `device:<id>` for a device add, and `you` for a person's add even on a device's line. Person adds do not use the device's quota. When served, a command-line add is for made-up words because shell history can keep its arguments.
-4. The add's one database clock reading is the inserted message's `noticed_at`. It controls the 365-day age check, five-minute allowance, UTC day and expiry, all with UTC times in millisecond form. The original event time is preserved even when it is ahead. A decision read before a landing must still hold. A repeat that compares words holds their expiry in its landing's final statement. A fresh refusal for unknown line, a date ahead, or a daily limit is not kept, so the same request can be retried.
+3. An add lands the waiting source message, kept words, any device count, activity and kept answer together. The source insert is plain so a racing duplicate rolls back. The words row names its message with a unique foreign key. It is the only row with `with`, `sender` and `words`. Its immutable `by` is `device:<id>` for a device add, and `you` for a person's add even on a device's line. Person adds do not use the device's quota. A command-line add is for made-up words because shell history can keep its arguments.
+4. The add's one database clock reading is the inserted message's `noticed_at`. It controls the 365-day age check, five-minute allowance, UTC day and expiry, all with UTC times in millisecond form. The original event time is preserved even when it is ahead. A decision read before a landing must still hold. A repeat that compares words holds their expiry in its landing's final statement. A fresh refusal for unknown line, a date ahead, or a daily limit is not kept, so the same request can be retried. A device's refusals, `unknown_line`, `too_old`, `dated_ahead`, `id_in_use` and `limit_reached`, are held to its daily refusal bound in the [door contract](../operations/CONTEXT.md). Past it, a `too_old` or `id_in_use` answer is not kept: it says so with `answer_kept: false`, and the same request ID sent again is evaluated again. `already_have` is not a refusal and is not bounded.
 5. The proposed daily limits for each device are 1,000 texts and 3,000,000 stored UTF-8 bytes of `with`, `sender` and normalized `words` per UTC day. An accepted empty text with an attachment counts as one. The count and update use the same day. When both limits would be passed, `texts` is named first. The transport still limits the entire body to 65,536 bytes.
 
 If the host reports `unavailable`, the add may already have landed. Retry with the same request ID and checked input to recover the receipt or run afresh. No clean-out runs in this slice. Live phone capture has the refusal-write and deployed capacity gates in [issue #129](https://github.com/diligent-communications/diligent-communications/issues/129).
@@ -46,6 +47,130 @@ If the host reports `unavailable`, the add may already have landed. Retry with t
 ### Check
 
 `test/text-add.test.ts` covers the test door and running catalog, pairing and upgrade, device and line standing, request scope, comparison, UTC cutoffs and daily limits, transaction rollback, body size and a marker search after each test.
+
+## Texts and calls slice S3b: hand-over and Source
+
+- `waitingMessages` skips texts the run already holds unrecorded when their words are unavailable. The skip happens before the batch limit. `textHandovers` reads one batch in one query with the database clock. It gives sorting `with`, `sender`, `direction`, `words` and `attachments` only. The last statement of the hand-over holds every text it gives as still available, with `remove_after` strictly later than the database clock. A clash retries through the door.
+- `source_open` at Read can give `open_this` with `/#/texts/<line>/<message>` from a landing that holds the same final guard. When the text's words have expired or are missing, it answers `gone` and marks it gone once. This changes no offer or outcome. An unknown message still answers `unknown_message`. The Gmail handover setting applies to mail.
+- `linkedSources` gives `yes` or `gone` in one query. For a text it checks the words and the database clock, as well as the gone mark. A matter can say its source is gone before anyone presses Source.
+- [Sorting's running-install tests](../sorting/test/texts.test.ts) exercise the wire answer, first offer, expiry, the late record and the full request count. The log has no text content.
+
+### Outputs
+
+- `text_add` and guarded text hand-overs
+
+## Calls slice V1: a call comes in
+
+### Inputs
+
+- Working: `src/call-add.ts`, `src/sources.ts`
+- Reference: [Kept words](../../contracts/CONTEXT.md#kept-words)
+
+This is V1 in [the approved slices](https://github.com/diligent-communications/diligent-communications/issues/105).
+
+### Process
+
+1. `call_add` takes a request ID, line, provider ID, UTC event time and direction. `via` can mark a missed call or voicemail. `with` can name the reported other party. `words` and `words_by` can supply a complete transcript together. A call is identified by its line and provider ID, apart from texts and mail. The [capture door](../operations/CONTEXT.md) accepts the signed-in person or a paired device with Calls on. A device can act on its own line only and cannot update a call the person added. The person's access spans all lines. The intake accepts no audio or attachments.
+2. A new call starts waiting with one source ID and its reported metadata in the kept-words row. An inline transcript starts at revision 1. A call without words starts at revision 0. An add against an existing unexpired ID answers `already_have` if the available fields agree, including the current transcript if supplied, or `id_in_use` if they differ or are unavailable. A call at least 365 days old is refused, as is one more than five minutes ahead of the database clock. The expiry is 365 days after the earlier of event time and storage. No transcript update extends it.
+3. `call_words_add` takes the same line and provider ID, a request ID, the next revision number, a part number from 1 to 8, `last`, `words` and `words_by`. The first part starts at 1. The caller and `words_by` stay the same within a staged revision. Parts are joined directly, including any whitespace sent at the join, up to 20,000 UTF-16 units after input normalization. Incomplete parts are unavailable to every read. The last part publishes the whole revision, replaces the previous words when there were any, and clears the stage in the same landing. The [sorting contract](../sorting/CONTEXT.md) describes what a completed revision changes on the Brief path.
+4. A same-request replay returns the original receipt, subject to current access. Receipts contain IDs and result fields. An identical staged part on a fresh request is `already_have`, as is a revision number that is already current. An earlier or skipped revision, different part under the same staged part number, or gap answers `out_of_order`. The same request can be retried after an order refusal. If a stage expires, restart at part 1 with fresh request IDs from that revision. A retained receipt for a staged part only confirms the original landing.
+5. Staged parts expire at the earlier of seven days from part 1 and the call's expiry. Each read of the whole call holds both the revision and unexpired words in the last statement of its landing. The existing schedule removes expired call words and stages in batches of up to 100 each. After expiry the call's source ID, deduplication identity, revision and sorting history stay. The current operation catalog names the inputs and results.
+
+### Outputs
+
+- `call_add`, `call_words_add` and guarded call hand-overs
+
+### Check
+
+[Running-install Calls tests](../sorting/test/calls.test.ts) exercise the Calls door, sequential parts, retries, expiry, the sorting agent's hand-over and its linked matter.
+
+## Calls slice V2: read the original
+
+### Inputs
+
+- Working: `src/call-add.ts`, `src/call-read.ts`, `src/operations.ts`
+- Reference: [Kept words](../../contracts/CONTEXT.md#kept-words)
+
+### Process
+
+1. A call keeps its reported direction when it has one. `call_add` uses `unknown` when direction is absent. The optional reported number and length are kept for the call view. An owner importing a transcript may omit both line and provider ID. The owner supplies words, an event time and a request ID. The request ID identifies this call on the reserved manual line, and that line has no Capture or Texts entry. The same receipt, expiry, sorting and transcript revision rules apply. A paired device still supplies its own line and a provider ID.
+2. `call_list` (Prepare) returns 30 retained calls at a time in descending event-time and source-ID order, with a preview of at most 200 characters. `call_get` (Prepare) reads the requested call by its exact source ID, with the whole current transcript and what produced it. Both can show an existing linked Brief matter. The retained revision and expiry must still hold at the end of the read.
+3. `source_open` (Read) answers with `/#/calls/<message>` only while the exact call remains available. It gives no words. It returns `gone` if the call's kept data have expired and preserves the existing link and Brief summary or quote. `call_get` independently checks access and expiry when that address opens.
+
+### Outputs
+
+- `call_list` and `call_get`
+
+### Check
+
+[Running-install Calls tests](../sorting/test/calls.test.ts) check direction, retention, the Brief link, access, manual transcripts and upgrades from V1.
+
+## Capture health (S5)
+
+### Inputs
+
+- Working: `src/capture-health.ts`
+- Reference: [Access](../access/CONTEXT.md)
+- Reference: [Line freshness](../../contracts/CONTEXT.md#line)
+
+### Process
+
+| Operation | Input | Level | Named results |
+| --- | --- | --- | --- |
+| `capture_report` | `app_version`, `queue`, `repaired`; UTC `oldest_unsent_at` for a nonempty queue, optional UTC `newest_text_at` and `newest_call_at`. Optional phone facts are `sms_permission`, `call_log_permission`, `battery` and `standby`. The person gives `device`. A device omits it and a paired phone may give `number`. | You or a device | `noted` with server `now`, `kept_days` for texts and current `doors`; `unknown_device` |
+| `capture_status` | none | Read | `status` with `lines` |
+
+1. **Report.** A device can check in with every payload door closed. It reports only for its fixed line. A report by the person names an existing device that is still on and is attributed to `you`. Only a report from the bound phone can set the line's display number. Leaving it out preserves the old number. The number is kept only with the line and is never used as identity.
+2. **Landing.** The device, doors, line binding and caller standing must still hold when the report lands. An accepted report uses the database clock to update the last try. An empty queue also updates the last complete check-in. These times track receipt and do not prove coverage or sender order. `capture_report` takes no request ID, keeps no answer and has no activity line. A refusal makes no report or number change. Access last seen follows its own rules. Report data, message content and credentials stay out of logs.
+3. **Status.** Each line is present even without a report or after a device is removed. It carries line freshness, latest report metadata and reported newest text and call times, and the separate newest stored text and call times. Removed or switched-off devices are `off`. A device awaiting pairing is `never_paired`. A paired device with both Texts and Calls closed is `off`. For other devices, no report or at least three hours since receipt is `silent`, followed in order by `no_permission`, `held_back`, `behind` and `fresh`. Permission and battery checks apply only to phones. Permission checks apply to enabled doors. The three-hour cutoff is provisional. Both health reads cover the existing unpaged set of lines.
+
+### Outputs
+
+- `capture_report`, `capture_status` and line freshness
+
+### Check
+
+- `test/capture-health.test.ts` checks state, timing, refusals, standing and migration. [Sorting's running-install tests](../sorting/test/texts.test.ts) check the served tools and whole mixed MCP answers.
+- Real-phone intake still needs [issue #129](https://github.com/diligent-communications/diligent-communications/issues/129) and the separate deployed-capacity check.
+
+## Reading texts back (S6)
+
+### Inputs
+
+- Working: `src/text-read.ts`, `src/sources.ts`
+- Reference: [Kept words](../../contracts/CONTEXT.md#kept-words)
+- Reference: [Line](../../contracts/CONTEXT.md#line)
+
+### Process
+
+| Operation | Input | Level | Named results |
+| --- | --- | --- | --- |
+| `text_threads` | Optional `line`, `search` (1 to 200 characters), `page` as `next` gave, and `size` (1 to 50, 25 unless given) | Prepare | `listed` with `conversations` and `next` |
+| `text_thread` | `line`, exactly one of `thread` and `message`, optional `page` as `next` gave, and `size` (1 to 50, 50 unless given) | Prepare | `thread` with `line`, `thread`, `texts` and `next`; `unknown_thread` |
+
+1. **What a conversation is.** A line's texts that share the phone's thread ID. A text the phone gave no thread is a conversation of its own. `text_thread` finds a conversation by its thread, or by `message`, the ID of a kept text in it on that line. A line, thread or text this caller cannot see kept answers `unknown_thread`.
+2. **The list.** Each conversation is shown by its newest kept text: `line`, `thread`, `message`, `happened_at`, `direction`, `with`, `sender`, the first 200 characters of its `words`, `words_cut`, and `attachments`. Conversations come newest first by that text's time, then its ID. With `search`, only texts whose words, party or sender hold the search count, and each conversation is shown by its newest such text. The search matches the characters as written, `%`, `_` and `\` included, and letters A to Z in either case, as SQLite's `LIKE` does. It reads every kept text in scope: there is no word index.
+3. **One conversation.** Its texts whole, with `message`, `happened_at`, `direction`, `with`, `sender`, `words` and `attachments`. The newest page comes first, and each page lists its texts oldest first. A page holds at most `size` texts and stops before the stored UTF-8 bytes of party, sender and words of the texts before it reach 200,000, so it always holds at least one. A page with no older texts left has `next` empty.
+4. **Pages.** `next` is the time and ID of the last row given, and holds no words. A later page takes the rows older than it. A text that arrives meanwhile moves its conversation to the top of the first page, which a caller reads again.
+5. **The year.** Every query selects only texts that are not marked gone and whose `remove_after` is still after the database clock, the hand-over's own predicate. Every answer that shows a text ends its landing with `stillReturnableTexts` for each text it shows, the same final guard as the hand-over and `source_open`. A clash runs the read again on the texts as they then are, so a text that reaches its cutoff between the read and the landing is left out. An answer with nothing to show writes no guard.
+6. **Levels and callers.** Both are reads at Prepare, as `sort_next` is, since they carry a text's words. The handover level is about mail and does not apply. An agent at Read answers `not_allowed`, and so does a capture device, which reads nothing. Neither takes a request ID, keeps an answer or leaves an activity line. Neither writes anything but the guard.
+7. **Bounds of one call.** One query for a list or a search. Two for a conversation named by `message`, one otherwise. The index `sources_text_threads` on a text's line, thread, time and ID lets a conversation page read its own rows in order. A list or a search reads every kept text in its scope.
+
+### Outputs
+
+- `text_threads` and `text_thread`
+
+### Check
+
+- `test/text-read.test.ts` runs a test install with made-up texts through the screen, the command line, an agent at Prepare and at Read, a paired phone and no sign-in. It checks the grouping and order, the preview's cut at a whole character, pages, search with its marks, a conversation by thread and by text, the byte budget, unknown and invalid input, and that a text past its year or marked gone is in no list, search or conversation. It also checks that a read leaves no line or kept answer and logs no words.
+- [Sorting's running-install tests](../sorting/test/texts.test.ts) check the final guard at a millisecond before the cutoff, at the cutoff, and read before and landed at it. They also serve the two reads in one MCP request beside `thread_get`, `sort_next`, `source_open` and `capture_status`, and in the newer form one by one. They measure the largest pages.
+- Measured locally on made-up texts of the largest size: 50 conversations made one 405,095-byte MCP answer from 4 D1 queries, reading 383 rows of 56 kept texts. A search of the same 56 texts was about the same size. A conversation page of four such texts made a 506,471-byte answer and read 48 rows. A typical small read was about 1,100 bytes and 4 queries. These are local measurements, not deployed capacity.
+
+### Open
+
+- A list or a search reads every kept text in its scope, so its rows read grow with the texts kept, up to a year of them. How that fits a deployed install's daily rows is not measured here.
+- Search does not fold case beyond A to Z, does not match a number written another way, and has no word index. The number normaliser comes with people's numbers (S8).
+- The Texts tab (S7) shows these reads, and marks a text that is on the Brief from links. Neither read says which matter a text is on.
 
 ## Slice 3: what sorting reads (complete)
 
@@ -67,13 +192,13 @@ This slice writes the smallest part of this folder that [sorting](../sorting/CON
 3. **Reads sorting uses.** `waitingMessages` gives the messages with no outcome, oldest first, at most the number asked for, leaving out the accounts named, at most 50 of them. `countsByAccount` gives, for each account that has a message, how many wait and how many are held. Given a time, it looks only at the messages noticed by then: so an account whose first message was noticed later is not in its answer. `heldMessages` gives the held ones, the longest held first. `messageById` gives one. Each is one query.
 4. **Writes sorting uses.** This part never decides an outcome: only [sorting](../sorting/CONTEXT.md) calls these, and it writes the line of its own history in the same landing.
    - `outcomeWrites` gives one waiting message its outcome: what, the reason, who, when and in which run. It lands only while the message still waits, so two outcomes for one message never both land.
-   - `goneWrites` gives waiting messages the provider no longer has the outcome named, and marks gone those not marked already, in three statements however many there are, at most 50. So a message `source_open` marked gone first is given its outcome and its line of history once, and its mark is not written again. It lands only while every one of them still waits.
+   - `goneWrites` gives waiting messages found gone the outcome named, and marks gone those not marked already, in three statements however many there are, at most 50. So a message `source_open` marked gone first is given its outcome and its line of history once, and its mark is not written again. It lands only while every one of them still waits.
    - `releaseWrites` sends a held message back to wait, only while it is still held. Which hold was read is for [sorting](../sorting/CONTEXT.md#check) to guard: its table of every landing names the guard.
    - `stillWaiting` makes a landing clash unless exactly that many messages still wait or, given a time, that many of the ones noticed by then.
    - `stillWaitingThese` makes a landing clash unless every one of the messages named still waits, at most 50 of them. `goneWrites` rests on it.
 
    The first two refuse, before anything is written, an outcome whose reason does not fit it or that does not say who and in which run.
-5. **The reader.** A [reader](../../contracts/CONTEXT.md#reading) reads one message's words at its source. This part offers `noReaderYet`, which answers `not_reachable` for every message, for parts opened with no way to reach a mailbox, as some tests open them: nothing can be read, which is never the same as gone. The reader a running install has is slice 4c's, and the [host](../host/CONTEXT.md) names it.
+5. **The reader.** A [reader](../../contracts/CONTEXT.md#reading) reads one mail's words at its source. Sorting reads texts through the S3b seam above. This part offers `noReaderYet`, which answers `not_reachable` for every message, for parts opened with no way to reach a mailbox, as some tests open them: nothing can be read, which is never the same as gone. The reader a running install has is slice 4c's, and the [host](../host/CONTEXT.md) names it.
 6. **The pretend mailbox** is test code, in `test/helpers/`. `pretend-mails.ts` holds made-up mail and a pretend mail provider, a reader that has those mails: a message it does not have is gone, and one account cannot be reached. Every pretend mail carries one marker sentence deep in its body. `pretend-mailbox.ts` notices pretend mail in a test install by writing rows straight into its database with `noticeWrite`. `pretend-entry.ts` is the test-only entry file the host contract speaks of, with the pretend provider as its reader. None of them adds an operation, a route or a door, and no program code imports them.
 
 ### Outputs
@@ -244,7 +369,7 @@ This slice gives a running install the reader that reads each message from Gmail
 2. **Limits.** The reader of one call makes at most 20 requests to Gmail, and its openings of mailboxes and its checks before a second request take at most 16 database queries together. An opening reserves the four it may take before it starts and gives back what it did not use when it ends, so reads running at once never pass the 16. A check before a second request takes one; when none is left, the message reads `not_reachable` with no second request. Both are counted across the whole call, every pass and every tool call of the request together, so a pass made again spends what the first left. A message too large to read whole takes two of the 20, and when none is left for its second read it reads `not_reachable`. A message whose mailbox cannot be opened inside what is left, or whose request would pass the 20, reads `not_reachable` this time and stays waiting. An opening makes at most one request, to Google's token address, and takes at least one query, so a call makes at most 13 openings, and with the 20 to Gmail stays under the 50 outside requests the hosting plan allows a call. At the `reference` level [sorting](../sorting/CONTEXT.md) does not call the reader, so nothing an agent starts makes a request to Gmail.
 3. **`source_open`** is at Read. It is a read: it takes no request ID, keeps no answer and leaves no activity line, and the operations list marks it as a read that may write bookkeeping. Its input is `message`, Diligent's ID for a message. An ID no message has answers `unknown_message`. A message already marked gone answers `gone`, and nothing is asked of Gmail. The [handover rule](../../map/target.md#one-outside-rule) applies before opening the mailbox. The request to Gmail uses the `minimal` format and asks only for the message's ID, thread, labels and date. Gmail's answer that it has it answers `open_this` with `address`, connections' address for opening it (step 12 there). Gmail's answer that it does not have it answers `gone`, and marks it gone. Anything else, a mailbox that cannot be opened included, answers `not_reachable` and marks nothing.
 4. **Gone.** `goneMarkWrite` marks one message gone, in one statement, only while it is not marked yet, so it is written once. `goneWrites` marks it the same way, so the mark is written once whichever of `source_open` and a sort finds it first. It touches no outcome, link or matter: a linked message's link, its quote and its matter's history stay. Nothing writes the mark back, and no failure writes it. A waiting message that a sort finds gone is recorded by [sorting](../sorting/CONTEXT.md) as it was before this slice. In this slice a linked message is checked only by `source_open`, because a sort reads only messages with no outcome.
-5. **What the Brief shows.** `reachableOf` gives `yes` or `gone` for any number of messages, in one query, with the IDs sent as one value. [brief](../brief/CONTEXT.md)'s `matter_get` puts it on each of a matter's messages.
+5. **What the Brief shows.** `linkedSources` gives reachability for any number of messages in one query with the IDs sent as one value. For texts it checks the words and the clock as S3b describes. [brief](../brief/CONTEXT.md)'s `matter_get` puts it on each of a matter's messages.
 6. **Where a message came from.** `originOf`, in `src/origin.ts`, gives the kind and account of any number of messages, by Diligent's own ID, in one query with the IDs sent as one value, and nothing else of them: no provider's ID, time, label or word. A message the list does not have is left out, and the read writes nothing. [brief](../brief/CONTEXT.md)'s `brief_list` puts it on each matter's [line](../../contracts/CONTEXT.md#brief-line), as where its newest message came from. A message gone from its source still says where it came from.
 
 Every write, the read it rests on, and the guard that keeps it whole when two arrive together:
@@ -327,11 +452,12 @@ This slice gives the Mail tab its server side ([issue 67](https://github.com/dil
 5. **`thread_get`** (Prepare), for `account`, `thread`, `open` and `formatted`.
    - **Messages.** It gives every message of the conversation by its headers, oldest first, with `reply_to` as text when the message has a Reply-To header value. `read` says whether the message was read whole: `read`, `not_asked`, `too_large`, `gone` or `not_read`.
    - **What is read whole.** The messages named in `open`, up to 10, those of this conversation only; else the newest and the unread, newest first, up to 5.
-   - **What a message read whole carries.** Its text, `text_cut`, and its attachments by name. With `formatted`, also its HTML as Gmail sent it, base64url, with its character set, for the screen to decode and show in its locked frame.
+   - **What a message read whole carries.** Its text, `text_cut`, and its attachments by name, type, size and `part`, the part `attachment_get` takes; never a file's data. With `formatted`, also its HTML as Gmail sent it, base64url, with its character set, for the screen to decode and show in its locked frame.
    - **Agents.** An agent is never given HTML, whatever it asks for.
    - **Gone.** A conversation Gmail no longer has is `gone`.
+5a. **`attachment_get`** (You), for `account`, `message` and `part`, as `thread_get` names them. It opens the mailbox named and calls connections' `readAttachment`, so the provider's attachment ID is found inside that mailbox and never taken from a caller; a message another mailbox holds is `gone`. Its answer, `file`, gives the `name`, `type` and `size` the message gives, and `save_as`, a name safe to save under on any common system: no folder, no control character or `<>:"/\|?*`, no dot or space at either end, no Windows device name, at most 200 characters, and `attachment` when nothing is left. The file's letters travel beside the answer as the [contract](../../contracts/CONTEXT.md#operation) says, never in it. It is marked `file`, takes no request ID, and is answered `gone`, `too_large` (over 25 MB, not asked for), `invalid_input`, or what a read could not do (step 8). It is never answered `reference_level`: no agent reaches it. Nothing of a file is stored, counted or logged.
 6. **The handover level.** The [handover rule](../../map/target.md#one-outside-rule) applies before any of these four reads or `source_open` opens a mailbox. `matter_by_thread` asks Google nothing, so it is the same at both levels.
-7. **Levels.** `mail_list` and `thread_get` carry a mail's words, so they are at Prepare, as `sort_next` is: an agent at Read is answered `not_allowed`. The counts and the changes carry IDs, names of labels and numbers, and are at Read.
+7. **Levels.** `mail_list` and `thread_get` carry a mail's words, so they are at Prepare, as `sort_next` is: an agent at Read is answered `not_allowed`. The counts and the changes carry IDs, names of labels and numbers, and are at Read. `attachment_get` is the person's alone, at You.
 8. **What a read could not do** is one of the results `mail_check` names: `unknown_account`, `disconnected`, `needs_sign_in`, `setup_refused`, `unreadable`, `not_reachable`, `refused_address`, `rate_limited` with `wait_seconds`, or `domain_policy`. A refused page is `page_refused`. Each description names the mailbox.
 9. **Bounds of one call.**
 
@@ -347,6 +473,7 @@ This slice gives the Mail tab its server side ([issue 67](https://github.com/dil
 ### Outputs
 
 - `mail_labels`, `mail_changes`, `mail_list` and `thread_get`
+- `attachment_get`
 - The mail of one account in a list of conversations
 
 ### Check
@@ -361,6 +488,7 @@ This slice gives the Mail tab its server side ([issue 67](https://github.com/dil
 | The labels in their order with their counts, a hidden one not counted, and the tabs' estimates | `test/mail-read.test.ts`: "the labels" |
 | One conversation: its messages by their headers, the newest and the unread read whole, the HTML for the person only, never for an agent | `test/mail-read.test.ts`: "one conversation"; `test/mail-read-ways.test.ts`: "the screen, the command line and an agent at full" |
 | `mail_list` and `thread_get` refused to an agent at Read; the counts and changes not | `test/mail-read.test.ts`: "the two reads that carry a mail's words"; `test/mail-read-ways.test.ts`: "the screen, the command line and an agent at full" |
+| `attachment_get` hands the person the file's bytes beside the answer, never in it, with a name safe to save; a part that is not a file, a message not there and an ID not of its form are refused; an agent at any level is answered `not_allowed` and Google is not asked; the safe name drops folders, devices and refused marks | `test/mail-read.test.ts`: "a file of a message is the person's alone", "a name to save a file under"; [host](../host/CONTEXT.md)'s `test/routes.test.ts`: "the owner downloads a file of a message as a whole frame" |
 | At `reference`, an agent is answered `reference_level` and no request goes to Google; the person is answered as before | `test/mail-read.test.ts`: "at reference"; `test/mail-read-ways.test.ts`: "at reference" |
 | Answers in a bundle matched by Content-ID whatever their order | `test/mail-read.test.ts`: "answers inside a bundle are matched" |
 | A conversation Gmail could not answer is named not read, with its wait; a bundle refused whole; the page refused is `rate_limited` | `test/mail-read.test.ts`: "a conversation Gmail could not answer" |
@@ -484,10 +612,11 @@ This slice lets the person organise mail in Gmail ([issue 71](https://github.com
 
 ## Still to come in piece one (draft)
 
-Draft. Texts and calls are later pieces. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
+The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
 
 ### Open
 
+- S4 removes expired words and old kept request answers. No removal runs here. The S6 reads hold the same final release guard when they return text words, and the S7 Texts tab must show only what they return.
 - `noticeWrite` writes the `reachable` the message carries, `goneWrites` writes `gone` when a read for a sort finds a message gone, and `goneMarkWrite` when `source_open` does. No program code writes `not_reachable`: a source that cannot be reached changes nothing lasting.
 - A linked message deleted in Gmail shows as gone only once `source_open` has found it gone, because only `source_open` checks a linked message.
 - A message in Gmail's Trash still exists, so `source_open` answers `open_this` for it.

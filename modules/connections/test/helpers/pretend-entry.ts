@@ -41,7 +41,7 @@ function fill(): void {
   // and the parts the Mail tab's locked frame holds back. It is older than the
   // look back, so no check notices it and no sort is handed it: only the Mail
   // tab, which reads the mailbox live, shows it.
-  boxes[WORK]!.add({ id: 'pw-pictures-0001', thread: 'pt-work-timber', labels: ['INBOX', 'CATEGORY_PERSONAL', 'Label_billing'], at: now - 16 * 24 * hour, body: 'pictures', words: { sender: 'Timber Yard <orders@pretend-pictures.example>', subject: 'Your timber order is confirmed', body: 'Your order for the porch steps ships on Tuesday.' }, says: 'Your order for the porch steps ships on Tuesday.' });
+  boxes[WORK]!.add({ id: 'pw-pictures-0001', thread: 'pt-work-timber', labels: ['INBOX', 'CATEGORY_PERSONAL', 'Label_billing'], at: now - 16 * 24 * hour, body: 'pictures', words: { sender: 'Timber Yard <orders@pretend-pictures.example>', subject: 'Your timber order is confirmed', body: 'Your order for the porch steps ships on Tuesday.' }, says: 'Your order for the porch steps ships on Tuesday.', headers: [{ name: 'Message-ID', value: '<timber-order@example.test>' }] });
   // The person's own label the pretend mail carries.
   boxes[WORK]!.labels.push({ id: 'Label_billing', name: 'Billing', type: 'user', labelListVisibility: 'labelShow' });
   boxes[WORK]!.add({ id: 'pw-spam-0001', at: now - 2 * hour, labels: ['SPAM'], says: 'You have won a cruise.' });

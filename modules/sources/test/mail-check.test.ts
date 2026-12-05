@@ -1153,11 +1153,11 @@ test("a message's time: Gmail's internal date, else its Date header when it is n
   // Gmail answering with all it is seen to: the internal date wins over a Date header that says otherwise.
   const sub = newSub();
   const box = it.gmail.mailbox(sub);
-  const at = Date.UTC(2026, 10, 20, 9, 15, 30, 250);
-  box.add({ id: 'tim00001', at: Math.min(at, hoursAgo(30)), date: 'Mon, 02 Feb 2026 08:00:00 +0000' });
+  const at = Math.floor(hoursAgo(30) / 1000) * 1000 + 250;
+  box.add({ id: 'tim00001', at, date: new Date(at - 86_400_000).toUTCString() });
   const account = await it.connect(sub);
   await checkToTheEnd(account);
-  assert.equal((await messagesOf(account))[0]!.happened_at, new Date(Math.min(at, hoursAgo(30))).toISOString());
+  assert.equal((await messagesOf(account))[0]!.happened_at, new Date(at).toISOString());
 
   // Gmail answering with only what its page promises for metadata: the ID,
   // the labels and the Date header asked for.

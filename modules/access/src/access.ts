@@ -4,7 +4,7 @@ import type { AgentLevel, Caller } from '../../../contracts/who.ts';
 import { activityForSubjects } from '../../store/src/activity.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
-import { captureSteps, captureWork, deviceOfToken } from './capture.ts';
+import { captureHealthAccess, captureSteps, captureWork, deviceOfToken } from './capture.ts';
 import type { CaptureLines } from './capture.ts';
 import {
   AGENT_SEEN_EVERY_SECONDS,
@@ -41,6 +41,7 @@ export type Access = {
   identify(credentials: Credentials, now?: Date): Promise<{ caller: Caller; seen: Write[]; standing?: Standing }>;
   work: Readonly<Record<string, Work>>;
   capture(lines: CaptureLines): Readonly<Record<string, Work>>;
+  captureHealth: ReturnType<typeof captureHealthAccess> & { sessionHolds(session: string): Write };
 };
 
 type AgentRow = { id: string; name: string; level: AgentLevel; is_on: number; made_at: string; last_used_at: string | null };
@@ -51,6 +52,7 @@ type Tried = { right: true; hash: string; writes: Write[] } | { right: false; ou
 
 const AGENT_COLUMNS = 'id, name, level, is_on, made_at, last_used_at';
 const NOBODY: Caller = { kind: 'nobody' };
+const SESSION_STANDS = 'SELECT 1 FROM access_sessions WHERE id = ?';
 
 function agentOf(row: AgentRow): Agent {
   return { id: row.id, name: row.name, level: row.level, on: row.is_on === 1, made_at: row.made_at, last_used_at: row.last_used_at };
@@ -315,8 +317,7 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
           answer: { result: 'invalid_input', description: 'The input is not what this operation takes. For `agent_set`, give `level`, `on` or both.' },
         };
       }
-      const sessionStands = 'SELECT 1 FROM access_sessions WHERE id = ?';
-      if ((await store.rows(sessionStands, caller.session)).length === 0) {
+      if ((await store.rows(SESSION_STANDS, caller.session)).length === 0) {
         return {
           answer: { result: 'not_signed_in', description: 'The caller has no sign-in that this install knows. The session was ended while this was being done.' },
           session: { end: true },
@@ -339,7 +340,7 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
       const writes: Write[] = [
         // A password reset or sign-out may have ended this session since the
         // request began. A grant must land before that happens or be refused.
-        stillTrue(sessionStands, [caller.session]),
+        stillTrue(SESSION_STANDS, [caller.session]),
         // Compare the token as well as the level and switch so a change
         // cannot use a row that has since been lowered and raised again.
         stillTrue('SELECT 1 FROM access_agents WHERE id = ? AND level = ? AND is_on = ? AND fingerprint = ?', [
@@ -374,6 +375,10 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
   return {
     work,
     capture: (lines) => captureWork(store, lines),
+    captureHealth: {
+      ...captureHealthAccess(store),
+      sessionHolds: (session) => stillTrue(SESSION_STANDS, [session]),
+    },
     async identify(credentials, now = new Date()) {
       const { token, session } = credentials;
       if (token !== null) {

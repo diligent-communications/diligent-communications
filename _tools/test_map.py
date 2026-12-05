@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-FOLDERS = ("_tools", "contracts", "map", "modules", "guides", "packages")
+FOLDERS = ("_tools", "contracts", "map", "modules", "guides", "packages", "phone")
 LANE_CONTRACT = """---
 build_step: 1
 status: draft
@@ -35,8 +35,9 @@ verifies that a text is kept once.
 
 class MapValidationTests(unittest.TestCase):
     def copy_workspace(self, root):
+        ignore = shutil.ignore_patterns(".gradle", ".kotlin", "build", "local.properties")
         for folder in FOLDERS:
-            shutil.copytree(ROOT / folder, root / folder)
+            shutil.copytree(ROOT / folder, root / folder, ignore=ignore)
 
     def stub_contracts(self, root):
         """Put every part's contract in a temporary copy back to its stub form.
@@ -46,8 +47,12 @@ class MapValidationTests(unittest.TestCase):
         rewrites the copy: the real workspace is refused.
         """
         self.assertNotEqual(root.resolve(), ROOT)
-        # The guides folder has a contract too, and no build step.
-        for path in [*sorted((root / "modules").glob("*/CONTEXT.md")), root / "guides" / "CONTEXT.md"]:
+        # Top-level folders with contracts (guides, phone) have no build step.
+        for path in [
+            *sorted((root / "modules").glob("*/CONTEXT.md")),
+            root / "guides" / "CONTEXT.md",
+            root / "phone" / "CONTEXT.md",
+        ]:
             lines = path.read_text(encoding="utf-8").splitlines()
             step = next((f"{line}\n" for line in lines if line.startswith("build_step:")), "")
             title = next(line for line in lines if line.startswith("# "))

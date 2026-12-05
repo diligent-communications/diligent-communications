@@ -20,6 +20,50 @@ The trial is kept apart from your own Diligent. Use the commands it prints, not 
 
 Skip the Google console in step 3. When the trial stops, its folders go with it. Stop it with Ctrl+C.
 
+### Try Texts in the trial
+
+Texts come in on a line. A paired capture device can add texts to its own line, and the signed-in person can add a text to any line. The capture app is a separate part of the project, and installing it on a real phone is a later step, so in the trial you make a line and add a made-up text to it yourself.
+
+First, on the screen, set the password with the trial's set-up code, connect the pretend mailbox and pick lanes, as the steps below say. Then, at a command line, set `DILIGENT_HOME` to the trial's own folder as the trial prints it, and start every command as it prints them, with the trial's address after `--install`. The commands below are written as they run from the repository root, with `<address>` for the trial's address.
+
+Signing in on the screen signs in only that browser, so sign in at the command line too. Name `--password` without a value: it is asked for, and the typing is not shown.
+
+```sh
+node modules/cli/src/bin.ts --install <address> sign_in --password
+```
+
+Then make the agent that sorts, at the level `prepare`, under the name the trial's bridge starts, `try-sorter`, and keep its token for the bridge. These are the two commands the trial prints. `agent_create` shows the token once, and `mcp --token` asks for it:
+
+```sh
+node modules/cli/src/bin.ts --install <address> agent_create --name try-sorter --level prepare
+node modules/cli/src/bin.ts --install <address> mcp --token
+```
+
+1. On the screen, open Settings, Capture, and choose **Pair a device**. Give it a name such as `Synthetic line`, leave the kind as Phone app, and choose **Create pairing code**. That makes the device and its line together. The code is for a capture app, and this exercise does not use it, so choose **Done** without copying it. The line says "Waiting to pair" from then on, because nothing finishes pairing.
+2. Under the device, untick **Calls**. Nothing is changed until you choose **Save**: before that, the line above the switches still says Calls is on. After Save it reads "Doors on: Texts, Contacts". Check it at the command line before you add a text. `capture_list` shows `"calls": false` for the device:
+
+   ```sh
+   node modules/cli/src/bin.ts --install <address> capture_list
+   ```
+
+3. `line_list` shows each line with its `id` and label. The new line is there even though pairing was never finished:
+
+   ```sh
+   node modules/cli/src/bin.ts --install <address> line_list
+   ```
+
+4. Add one made-up text on that line. For `<UTC time>`, give a time from earlier today in the form `2026-12-03T16:45:00.000Z`. It must be within the last year and no more than five minutes ahead of now:
+
+   ```sh
+   node modules/cli/src/bin.ts --install <address> text_add --line <line ID> --via sms --provider_id made-up-0001 --direction in --with "Dana Whitcombe +1 555 0142" --sender "Dana Whitcombe" --happened_at <UTC time> --words "The tiler can come Thursday at 8 if someone can let him in. Can you confirm by tomorrow?" --attachments 0
+   ```
+
+   It answers `added`. A text dated a year ago or earlier is refused as too old, and one dated further ahead is refused until the clock catches up.
+5. Ask your agent to sort, as [Sorting](#7-sorting) says. It connects through the bridge the trial prints for Claude Code or Codex, as `try-sorter`. The text is handed over whole, beside the made-up mail.
+6. On the Brief, the text's matter says Text under From. Choose the row's **Source**. On the matter's page, choose Source beside the text, then **Open in Texts**. The Texts tab opens on that conversation with the text marked. On a narrow screen the rows have no Source, so open the matter first and choose Source beside the text there.
+
+What this exercise was tried with: a fresh trial and made-up data only. A small client driven by hand spoke to the trial's own bridge as `try-sorter` and did the sorting, in place of Claude Code or Codex. The original's Source was opened at a desktop width and at 390 pixels wide in a browser's phone emulation, not on a phone. Pairing was never finished, and no capture device sent anything.
+
 ## 1. The install
 
 [Run it on a PC](../README.md#run-it-on-a-pc) says how to start an install on your own PC, and how to make its set-up code and the key mailbox sign-ins are kept with. Running it in your own Cloudflare account comes with the trial.
@@ -86,6 +130,11 @@ A lane is a tag on each matter, such as Work or Home. In the walk's step "Your l
 ## 7. Sorting
 
 Ask your agent to sort, or set a schedule for it in your agent's own tool. Diligent never starts or wakes an agent. The top of the Brief says how fresh the sorting is, how many messages wait to be sorted, and how many are held, and the walk's "What is set up" says the same in one line.
+
+## If a token may be in the wrong hands
+
+- **Capture device:** remove the device on Settings, Capture (or with `node modules/cli/src/bin.ts --install <address> capture_remove --device <its ID>`) or pair it again (`capture_pair_start` with `--device <its ID>` and finish pairing with the new code). Removing it stops the old token at once; pairing again stops it as soon as the new code is used. From then on the old token is treated as no sign-in at all. Switching a device off stops accepted work, while its token is still recognized and refused (refusal writes are bounded per UTC day; see the [door contract](../modules/operations/CONTEXT.md)).
+- **Agent:** switch the agent off on Settings, Agents (or with `node modules/cli/src/bin.ts --install <address> agent_set --agent <its ID> --on false`), and stop any bridge from keeping the token as the agent's recipe says. Switching an agent off refuses every call at once, with refusal writes bounded per UTC day.
 
 ## Write mail
 

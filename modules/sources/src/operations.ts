@@ -2,15 +2,23 @@ import type { Operation, Work } from '../../../contracts/operation.ts';
 import { REFERENCE_LEVEL_DESCRIPTION, referenceRefusal } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import type { Store } from '../../store/src/store.ts';
+import { callAddOperation, callWordsOperation } from './call-add.ts';
+import { captureHealthOperations } from './capture-health.ts';
 import { checkMail } from './mail-check.ts';
-import { goneMarkWrite, messageById } from './sources.ts';
+import { goneMarkWrite, linkedSources, messageById, stillAvailableCall, stillReturnableTexts } from './sources.ts';
+import { callReadOperations } from './call-read.ts';
 import type { Entry, EntryResult } from './mail-check.ts';
 import { mailChangeOperations, mailChangeWork } from './mail-change.ts';
 import { mailReadOperations, mailReadWork } from './mail-read.ts';
 import { lineOperations, lineWork } from './lines.ts';
+import { textAddOperation, textIntake } from './text-add.ts';
+import { textReadOperations, textReadWork } from './text-read.ts';
 
 // The operations sources offers in this slice, as the operations list shows them.
 export const sourcesOperations: readonly Operation[] = [
+  callAddOperation,
+  callWordsOperation,
+  ...callReadOperations,
   {
     name: 'mail_check',
     part: 'sources',
@@ -35,7 +43,7 @@ export const sourcesOperations: readonly Operation[] = [
     name: 'source_open',
     part: 'sources',
     meaning:
-      "Where to open the original of one message, checked live at its source. A message Gmail no longer has is marked gone: its matter keeps its summary, quote and history. The address is in Gmail's own web mail.",
+      "Where to open one message. Mail is checked live at Gmail. A text's address is inside this install and is given while its kept words are available. When a message is marked gone, its matter keeps its summary, quote and history.",
     level: 'read',
     // A read: it takes no request ID and keeps no answer. It may mark a
     // message gone, which is Diligent's own bookkeeping.
@@ -46,16 +54,19 @@ export const sourcesOperations: readonly Operation[] = [
       message: { kind: 'text', meaning: "The ID of the message, as a matter's messages give it.", required: true, max: 64 },
     },
     results: {
-      open_this: "The message is still at its source. The address opens it in Gmail's own web mail.",
+      open_this: "The source is available. The address is in Gmail's web mail for mail or in this install for a text.",
       gone: 'The source no longer has the message.',
       not_reachable: 'The source could not be asked about the message now.',
       unknown_message: 'No message has that ID.',
       reference_level: REFERENCE_LEVEL_DESCRIPTION,
     },
   },
+  ...captureHealthOperations,
   ...mailReadOperations,
   ...mailChangeOperations,
   ...lineOperations,
+  textAddOperation,
+  ...textReadOperations,
 ];
 
 // What each entry's result means, in words that name what was found.
@@ -112,10 +123,29 @@ export function sourcesWork(store: Store, connections: Connections): Readonly<Re
       if (message.reachable === 'gone') {
         return gone;
       }
-      const notReachable = { answer: { result: 'not_reachable', description: `The source of the message ${message.id} could not be asked about it now.` } };
-      if (message.kind !== 'mail') {
-        return notReachable;
+      if (message.kind === 'text') {
+        if ((await linkedSources(store, [message.id])).get(message.id)?.reachable !== 'yes') {
+          return { ...gone, writes: [goneMarkWrite(message.id)] };
+        }
+        return {
+          answer: {
+            result: 'open_this',
+            description: `The source of the text ${message.id} is available.`,
+            address: `/#/texts/${message.account}/${message.id}`,
+          },
+          finalCheck: stillReturnableTexts([message.id]),
+        };
       }
+      if (message.kind === 'call') {
+        if ((await linkedSources(store, [message.id])).get(message.id)?.reachable !== 'yes') {
+          return { ...gone, writes: [goneMarkWrite(message.id)] };
+        }
+        return {
+          answer: { result: 'open_this', description: 'The call is available in Calls.', address: `/#/calls/${message.id}` },
+          finalCheck: stillAvailableCall(message.id),
+        };
+      }
+      const notReachable = { answer: { result: 'not_reachable', description: `The source of the message ${message.id} could not be asked about it now.` } };
       const refused = await referenceRefusal(store, caller, message.account);
       if (refused) return refused;
       const opened = await connections.openMailbox(message.account);
@@ -138,5 +168,7 @@ export function sourcesWork(store: Store, connections: Connections): Readonly<Re
     ...mailReadWork(store, connections),
     ...mailChangeWork(connections),
     ...lineWork(store),
+    text_add: textIntake(store).work,
+    ...textReadWork(store),
   };
 }

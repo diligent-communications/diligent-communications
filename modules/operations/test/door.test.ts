@@ -7,7 +7,7 @@ import type { Operation, Standing, Work, Write } from '../../../contracts/operat
 import type { Caller } from '../../../contracts/who.ts';
 import { activityWrite } from '../../store/src/activity.ts';
 import type { Store } from '../../store/src/store.ts';
-import { openDoor } from '../src/door.ts';
+import { ANSWER_KEPT_FIELD, REFUSAL_ACTIVITY_PER_DAY, REFUSAL_SEEN_PER_DAY, notKept, openDoor } from '../src/door.ts';
 import { operationList } from '../src/list.ts';
 
 // A stand-in store that keeps what it was asked to land. The door's own rules
@@ -17,7 +17,12 @@ import { operationList } from '../src/list.ts';
 // as in the real store, where only a write the work guarded can clash.
 function standIn(landing: 'landed' | 'clash' = 'landed'): Store & { landed: Write[][] } {
   const landed: Write[][] = [];
-  const bookkeeping = (write: Write): boolean => write.sql.startsWith('INSERT INTO activity ') || write.sql === 'UPDATE seen';
+  const bookkeeping = (write: Write): boolean =>
+    write.sql.startsWith('INSERT INTO activity ') ||
+    write.sql.startsWith('WITH batch(') ||
+    write.sql.includes('operations_refusal_day') ||
+    write.sql.includes("strftime('%Y-%m-%d', 'now')") ||
+    write.sql === 'UPDATE seen';
   return {
     landed,
     async rows() {
@@ -82,6 +87,10 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'connections.account_connect_start',
     'connections.account_disconnect',
     'connections.account_list',
+    'effects.action_discard',
+    'effects.action_get',
+    'effects.action_list',
+    'effects.action_prepare',
     'effects.draft_discard',
     'effects.draft_get',
     'effects.draft_save',
@@ -90,8 +99,33 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'effects.send_status',
     'effects.send_withdraw',
     'links.link_accept_person',
+    'links.link_matter_project',
+    'links.link_project_matters',
     'links.link_remove_person',
+    'links.link_remove_project',
+    'links.link_set_project',
+    'people.person_add',
+    'people.person_find',
     'people.person_get',
+    'people.person_reach_add',
+    'people.person_reach_list',
+    'people.person_reach_remove',
+    'plans.goal_close',
+    'plans.goal_create',
+    'plans.goal_edit',
+    'plans.goal_get',
+    'plans.goal_list',
+    'plans.project_close',
+    'plans.project_create',
+    'plans.project_edit',
+    'plans.project_get',
+    'plans.project_list',
+    'plans.step_accept',
+    'plans.step_add',
+    'plans.step_complete',
+    'plans.step_decline',
+    'plans.step_edit',
+    'plans.step_suggest',
     'sorting.held_list',
     'sorting.held_release',
     'sorting.sort_finish',
@@ -101,6 +135,13 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'sorting.sort_start',
     'sorting.sort_status',
     'sorting.sort_stop',
+    'sources.attachment_get',
+    'sources.call_add',
+    'sources.call_get',
+    'sources.call_list',
+    'sources.call_words_add',
+    'sources.capture_report',
+    'sources.capture_status',
     'sources.line_list',
     'sources.line_set',
     'sources.mail_change',
@@ -109,6 +150,9 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'sources.mail_labels',
     'sources.mail_list',
     'sources.source_open',
+    'sources.text_add',
+    'sources.text_thread',
+    'sources.text_threads',
     'sources.thread_get',
     'store.activity_list',
     'store.settings_get',
@@ -161,13 +205,41 @@ test('the levels, request IDs and named results are the ones the operations tabl
     link_accept_person: ['you', true, 'accepted already_so unknown_link'],
     link_remove_person: ['you', true, 'already_so removed unknown_link'],
     person_get: ['read', false, 'person unknown_person'],
+    // Ways to reach a person. Finding people by a number is a read. Listing a
+    // person's numbers and changing them is the person's. Adding one takes no
+    // request ID, so the number is in no kept answer.
+    person_find: ['read', false, 'found'],
+    person_add: ['you', true, 'added'],
+    person_reach_list: ['you', false, 'listed unknown_person'],
+    person_reach_add: ['you', false, 'added already_have number_taken unknown_person'],
+    person_reach_remove: ['you', true, 'removed unknown_reach'],
+    link_set_project: ['you', true, 'already_so project_closed project_set unknown_matter unknown_project'],
+    link_remove_project: ['you', true, 'already_so removed unknown_link'],
+    link_matter_project: ['read', false, 'no_project project unknown_matter'],
+    link_project_matters: ['read', false, 'matters unknown_project'],
+    project_create: ['you', true, 'created'],
+    project_list: ['read', false, 'listed'],
+    project_get: ['read', false, 'project unknown_project'],
+    project_edit: ['you', true, 'already_so changed unknown_project'],
+    project_close: ['you', true, 'already_so closed unknown_project'],
+    goal_create: ['you', true, 'created'],
+    goal_list: ['read', false, 'listed'],
+    goal_get: ['read', false, 'goal unknown_goal'],
+    goal_edit: ['you', true, 'already_so changed unknown_goal'],
+    goal_close: ['you', true, 'already_so closed unknown_goal'],
+    step_add: ['you', true, 'added plan_closed unknown_plan'],
+    step_edit: ['you', true, 'already_so changed unknown_step'],
+    step_complete: ['you', true, 'already_so done not_accepted unknown_step'],
+    step_suggest: ['prepare', true, 'already_so plan_closed suggested unknown_plan'],
+    step_accept: ['you', true, 'accepted already_so plan_closed unknown_step'],
+    step_decline: ['you', true, 'already_so declined unknown_step'],
     settings_get: ['read', false, 'settings'],
     settings_set: ['you', true, 'already_so changed'],
     sort_status: ['read', false, 'status'],
     sort_start: ['prepare', true, 'nothing_waiting resumed run_open_elsewhere started'],
     // A read: it takes no request ID, so no answer of it is ever kept.
     sort_next: ['prepare', false, 'messages none_left run_ended'],
-    sort_record: ['prepare', true, 'matter_dismissed not_in_run owner_field recorded run_ended too_long unknown_matter unknown_person'],
+    sort_record: ['prepare', true, 'call_changed matter_dismissed not_in_run owner_field recorded run_ended too_long unknown_matter unknown_person'],
     sort_finish: ['prepare', true, 'receipt run_ended'],
     sort_stop: ['prepare', true, 'receipt run_ended'],
     sort_receipt: ['read', false, 'receipt unknown_run'],
@@ -177,7 +249,18 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // No request ID: each account's check lands by itself, so no answer is kept.
     mail_check: ['you', false, 'checked unknown_account'],
     line_list: ['read', false, 'listed'],
+    call_add: ['you', true, 'added already_have dated_ahead door_off id_in_use too_old unknown_line'],
+    call_get: ['prepare', false, 'call gone unknown_call'],
+    call_list: ['prepare', false, 'listed'],
+    call_words_add: ['you', true, 'already_have door_off out_of_order part_kept too_long unknown_call words_added words_replaced'],
+    capture_report: ['you', false, 'noted unknown_device'],
+    capture_status: ['read', false, 'status'],
     line_set: ['you', true, 'changed unknown_line'],
+    text_add: ['you', true, 'added already_have dated_ahead door_off id_in_use limit_reached too_old unknown_line'],
+    // Reading kept texts back: reads at Prepare, as sort_next is, since they
+    // carry a text's words. No request ID, no kept answer, no line.
+    text_threads: ['prepare', false, 'listed'],
+    text_thread: ['prepare', false, 'thread unknown_thread'],
     // A read that may mark a message gone: no request ID and no kept answer.
     source_open: ['read', false, 'gone not_reachable open_this reference_level unknown_message'],
     // The Mail tab's reads: no request ID, no kept answer, no line. The two
@@ -186,12 +269,19 @@ test('the levels, request IDs and named results are the ones the operations tabl
     mail_changes: ['read', false, mailRead('changes', 'page_refused', 'start', 'too_old')],
     mail_list: ['prepare', false, mailRead('listed', 'page_refused')],
     thread_get: ['prepare', false, mailRead('gone', 'thread')],
+    // A file to save: the person's alone, a read with no request ID. No agent
+    // reaches it, so no reference_level.
+    attachment_get: ['you', false, mailRead('file', 'gone', 'too_large').split(' ').filter((name) => name !== 'reference_level').join(' ')],
     // Organising mail: the person's alone, a change with a request ID and a
     // kept answer. No agent reaches it, so no reference_level.
     mail_change: ['you', true, mailRead('changed', 'needs_wider_permission').split(' ').filter((name) => name !== 'reference_level').join(' ')],
-    draft_save: ['you', true, draftResults('draft_busy', 'draft_changed', 'draft_read_only', 'refused', 'saved', 'send_closed', 'send_open', 'too_long')],
+    draft_save: ['you', true, draftResults('draft_busy', 'draft_changed', 'draft_read_only', 'prepared_create_unknown', 'prepared_preflight_failed', 'prepared_unavailable', 'refused', 'saved', 'send_closed', 'send_open', 'too_long')],
     draft_get: ['prepare', false, draftResults('draft', 'reference_level', 'too_long')],
     draft_discard: ['you', true, draftResults('discarded', 'draft_busy', 'send_open')],
+    action_prepare: ['prepare', true, 'already_prepared mailbox_unavailable prepared too_long too_many'],
+    action_list: ['read', false, 'listed'],
+    action_get: ['prepare', false, 'action unknown_action'],
+    action_discard: ['you', true, 'discarded unknown_action'],
     // The one operation that makes mail leave: the person's alone, with a
     // request ID. What came of a send is a read that may write the claim's
     // outcome: no request ID, no kept answer, no line. A withdrawal is the
@@ -212,7 +302,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
   const next = operationList.find((operation) => operation.name === 'sort_next')!;
   assert.deepEqual([next.changes, next.request_id], [false, false]);
   // The reads that say they may cause bookkeeping to be written are sorting's
-  // four, source_open, draft_get and send_status.
+  // four, source_open, capture_report, draft_get and send_status.
   assert.deepEqual(
     operationList.filter((operation) => operation.bookkeeping === true).map((operation) => [operation.part, operation.name, operation.changes]),
     [
@@ -221,6 +311,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
       ['sorting', 'sort_receipt', false],
       ['sorting', 'held_list', false],
       ['sources', 'source_open', false],
+      ['sources', 'capture_report', false],
       ['effects', 'draft_get', false],
       ['effects', 'send_status', false],
     ],
@@ -243,17 +334,17 @@ test("the door's contract names every read that may write bookkeeping, as the op
   const marked = operationList.filter((operation) => operation.bookkeeping === true);
   const sorting = marked.filter((operation) => operation.part === 'sorting');
   const others = marked.filter((operation) => operation.part !== 'sorting');
-  assert.deepEqual(others.map((operation) => operation.name), ['source_open', 'draft_get', 'send_status']);
+  assert.deepEqual(others.map((operation) => operation.name), ['source_open', 'capture_report', 'draft_get', 'send_status']);
   const words = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
   // The sentence that says which reads they are, and its count, from the list.
   assert.ok(
-    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [sources](../sources/CONTEXT.md)' \`source_open\`, which may mark a message gone, and [effects](../effects/CONTEXT.md)' \`draft_get\`, which can find a rejected Google sign-in, and \`send_status\`, which writes what Gmail shows came of a send`),
+    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [sources](../sources/CONTEXT.md)' \`source_open\` and \`capture_report\`, and [effects](../effects/CONTEXT.md)' \`draft_get\` and \`send_status\``),
     'the sentence on reads that write bookkeeping',
   );
   // And the check row that names them.
-  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`source_open\`, \`draft_get\` and \`send_status\` |`), 'the check row');
+  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`source_open\`, \`capture_report\`, \`draft_get\` and \`send_status\` |`), 'the check row');
   // No other count of them is left behind.
-  assert.equal(/The (four|five|six) that say so are|are sorting's four \|/.test(contract), false);
+  assert.equal(/The (four|five|six|seven) that say so are|are sorting's four \|/.test(contract), false);
 });
 
 test('the door opens only when every listed operation has its work and no work is unlisted', () => {
@@ -343,9 +434,10 @@ function standingAs(again: Caller = device): Standing {
   return { holds: (door) => ({ sql: CHECK, values: [door ?? null] }), again: async () => again };
 }
 
-test('a device may call only an operation that carries the device mark: every operation in the list refuses it, whatever its level, and nothing runs', async () => {
-  // No operation in the list is open to a device in this slice.
-  assert.deepEqual(operationList.filter((operation) => operation.device !== undefined).map((operation) => operation.name), []);
+test('a device may call only an operation that carries the device mark: unmarked operations refuse it, whatever their level, and nothing runs', async () => {
+  assert.deepEqual(operationList.filter((operation) => operation.device === true).map((operation) => [operation.name, operation.door]),
+    [['call_add', 'calls'], ['call_words_add', 'calls'], ['capture_report', 'none'], ['text_add', 'texts']]);
+  const closed = operationList.filter((operation) => !operation.device);
   // Every work fails the test if it runs.
   const never: Record<string, Work> = {};
   for (const operation of operationList) {
@@ -378,19 +470,22 @@ test('a device may call only an operation that carries the device mark: every op
     assert.equal(ran.session, undefined, name);
   }
   store.landed.length = 0;
-  // The whole list, each operation once.
-  for (const operation of operationList) {
+  for (const operation of closed) {
     assert.equal((await door.run(device, operation.name, {})).answer.result, 'not_allowed', operation.name);
   }
-  // A refused change is a refused change by a caller with a sign-in: one line
-  // each, under the device's name. A refused read leaves none. Nothing else
-  // was written: no change and no kept answer.
-  const changes = operationList.filter((operation) => operation.changes);
+  // A refused change is a refused change by a caller with a sign-in: one
+  // bounded refusal landing each, under the device's name. A refused read
+  // leaves none. Nothing else was written: no change and no kept answer.
+  const changes = closed.filter((operation) => operation.changes);
   assert.ok(changes.length > 20 && changes.length < operationList.length);
-  assert.deepEqual(
-    store.landed,
-    changes.map((operation) => [activityWrite({ at: at.toISOString(), who: 'device:9c41', operation: operation.name, on: null, result: 'not_allowed' })]),
-  );
+  assert.equal(store.landed.length, changes.length);
+  for (let index = 0; index < changes.length; index += 1) {
+    const writes = store.landed[index]!;
+    const ordinary = writes.find((write) => write.sql.startsWith('INSERT INTO activity ') && write.values[2] === changes[index]!.name);
+    assert.deepEqual(ordinary?.values.slice(0, 5), [at.toISOString(), 'device:9c41', changes[index]!.name, null, 'not_allowed']);
+    assert.ok(writes.some((write) => write.sql.startsWith('INSERT INTO operations_refusal_day ')));
+    assert.equal(writes.some((write) => write.sql.startsWith('INSERT INTO operations_requests')), false);
+  }
   // One request's several calls are refused the same way.
   const call = door.calls(device);
   assert.equal((await call('sign_in', taken[0]![1])).answer.result, 'not_allowed');
@@ -424,7 +519,8 @@ test('an operation that carries the device mark runs for a device and for the pe
   // answer, so the same request sent again once the door is on runs afresh.
   const shut = input();
   assert.deepEqual(await asDevice.door.run({ ...device, doors: { ...doors, texts: false } }, 'probe_add', shut, [], standingAs()), { answer: { result: 'door_off', description: DOOR_OFF_WORDS } });
-  assert.deepEqual(asDevice.store.landed[1], [line('device:9c41', 'door_off', null)]);
+  assert.deepEqual(asDevice.store.landed[1]!.find((write) => write.sql.startsWith('INSERT INTO activity '))?.values.slice(0, 5), [at.toISOString(), 'device:9c41', 'probe_add', null, 'door_off']);
+  assert.ok(asDevice.store.landed[1]!.some((write) => write.sql.startsWith('INSERT INTO operations_refusal_day ')));
   // Another door being off is nothing to this operation.
   assert.equal((await asDevice.door.run({ ...device, doors: { ...doors, calls: false, contacts_in: false } }, 'probe_add', input(), [], standingAs())).answer.result, 'added');
   asDevice.store.landed.pop();
@@ -444,7 +540,9 @@ test('an operation that carries the device mark runs for a device and for the pe
     const asAgent = open();
     const ran = await asAgent.door.run({ kind: 'agent', id: '4f2a', name: 'sorter', level, on: true }, 'probe_add', input());
     assert.equal(ran.answer.result, 'not_allowed', level);
-    assert.deepEqual(asAgent.store.landed, [[line('agent:4f2a', 'not_allowed', null)]], level);
+    assert.equal(asAgent.store.landed.length, 1, level);
+    assert.deepEqual(asAgent.store.landed[0]!.find((write) => write.sql.startsWith('INSERT INTO activity '))?.values.slice(0, 5), [at.toISOString(), 'agent:4f2a', 'probe_add', null, 'not_allowed'], level);
+    assert.ok(asAgent.store.landed[0]!.some((write) => write.sql.startsWith('INSERT INTO operations_refusal_day ')), level);
   }
 
   // A caller with no sign-in: nothing runs and nothing is recorded.
@@ -523,7 +621,8 @@ test("a device's landing that clashes on its standing lands nothing of the work,
   const off = failing(() => true);
   const ran = await open(off).run(device, 'probe_add', input(), [], standingAs({ ...device, on: false }));
   assert.equal(ran.answer.result, 'switched_off');
-  assert.deepEqual(off.landed.slice(1), [[line('switched_off')]]);
+  assert.equal(off.landed.slice(1).length, 1);
+  assert.deepEqual(off.landed[1]!.find((write) => write.sql.startsWith('INSERT INTO activity '))?.values.slice(0, 5), [at.toISOString(), 'device:9c41', 'probe_add', null, 'switched_off']);
   assert.equal(landedWork(off), 0);
 
   // Its door closed: read again, the door it comes through is off, which is
@@ -535,7 +634,8 @@ test("a device's landing that clashes on its standing lands nothing of the work,
   const again = await open(shut).run(device, 'probe_add', input(), [], standingAs(closed));
   assert.deepEqual(again, { answer: { result: 'door_off', description: DOOR_OFF_WORDS } });
   assert.deepEqual(seenBy, [device]);
-  assert.deepEqual(shut.landed.slice(1), [[line('door_off')]]);
+  assert.equal(shut.landed.slice(1).length, 1);
+  assert.deepEqual(shut.landed[1]!.find((write) => write.sql.startsWith('INSERT INTO activity '))?.values.slice(0, 5), [at.toISOString(), 'device:9c41', 'probe_add', null, 'door_off']);
   assert.equal(landedWork(shut), 0);
 
   // A clash that was not the device's standing: it is still read again, and
@@ -835,10 +935,13 @@ test('a device that is switched off is refused every operation, a marked one inc
     assert.deepEqual(ran, { answer: { result: 'switched_off', description: "The caller's sign-in is switched off. This capture device is switched off." } }, operation.name);
   }
   const changes = [...operationList, ...probes].filter((operation) => operation.changes);
-  assert.deepEqual(
-    store.landed,
-    changes.map((operation) => [activityWrite({ at: at.toISOString(), who: 'device:9c41', operation: operation.name, on: null, result: 'switched_off' })]),
-  );
+  assert.equal(store.landed.length, changes.length);
+  for (let index = 0; index < changes.length; index += 1) {
+    const writes = store.landed[index]!;
+    const ordinary = writes.find((write) => write.sql.startsWith('INSERT INTO activity ') && write.values[2] === changes[index]!.name);
+    assert.deepEqual(ordinary?.values.slice(0, 5), [at.toISOString(), 'device:9c41', changes[index]!.name, null, 'switched_off']);
+    assert.ok(writes.some((write) => write.sql.startsWith('INSERT INTO operations_refusal_day ')));
+  }
 });
 
 test("the door opens only when an operation that carries the device mark is at the person's level", () => {
@@ -928,12 +1031,16 @@ test('a change whose writes clash twice answers unavailable and still leaves its
 });
 
 test('a result an operation names as not kept leaves its line and no kept answer, so the same request ID runs afresh; no other result is named', async () => {
-  // Three operations name unkept results, and nothing else does.
+  // Text intake and the three draft and send operations name unkept results.
   const draftUnkept = ['draft_busy', 'needs_wider_permission', 'unknown_account', 'disconnected', 'needs_sign_in', 'setup_refused', 'unreadable'];
+  const saveUnkept = [...draftUnkept, 'prepared_unavailable', 'prepared_preflight_failed', 'prepared_create_unknown'];
   const sendUnkept = [...draftUnkept, 'not_reachable', 'refused_address'];
   assert.deepEqual(
     operationList.filter((operation) => operation.not_kept !== undefined).map((operation) => [operation.name, operation.not_kept]),
-    [['draft_save', draftUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept]],
+    [
+      ['call_add', ['unknown_line', 'dated_ahead']], ['call_words_add', ['unknown_call', 'out_of_order', 'too_long']],
+      ['text_add', ['unknown_line', 'dated_ahead', 'limit_reached']], ['draft_save', saveUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept],
+    ],
   );
   const store = standIn();
   const at = new Date('2026-01-02T03:04:05.006Z');
@@ -1021,19 +1128,22 @@ test('a switched-off agent is refused several calls in one landing: one line for
 
   const answer = await door.refuseSwitchedOff(off, ['agent_set', 'whoami', 'no_such_operation', 'sign_out', 'agent_set'], seen);
   assert.deepEqual(answer, { result: 'switched_off', description: 'The caller\'s sign-in is switched off. The agent "sleeper" is switched off.' });
-  // One landing, holding the three lines and the note that the agent was seen.
+  // One landing, holding the bounded refusal batch and the note that the agent was seen.
   assert.equal(store.landed.length, 1);
-  const [lines, noted] = store.landed[0]!;
-  assert.ok(lines!.sql.startsWith('INSERT INTO activity'));
+  const writes = store.landed[0]!;
+  const lines = writes.find((write) => write.sql.includes('INSERT INTO activity'));
+  const noted = writes.at(-1);
+  assert.ok(lines !== undefined);
   const line = (operation: string): unknown[] => [at.toISOString(), 'agent:4f2a', operation, null, 'switched_off'];
-  assert.deepEqual(lines!.values, [...line('agent_set'), ...line('sign_out'), ...line('agent_set')]);
-  assert.equal(noted!.sql, 'UPDATE seen');
+  assert.deepEqual(lines.values.slice(0, 18), [0, ...line('agent_set'), 1, ...line('sign_out'), 2, ...line('agent_set')]);
+  assert.ok(writes.some((write) => write.sql.startsWith('INSERT INTO operations_refusal_day ')));
+  assert.equal(noted?.sql, 'UPDATE seen');
 
   // The same answer and the same line as the door gives for one such call.
   const single = standIn();
   const ran = await openDoor({ store: single, now: () => at, work: workFor() }).run(off, 'agent_set', {});
   assert.deepEqual(ran.answer, answer);
-  assert.deepEqual(single.landed[0]![0]!.values, line('agent_set'));
+  assert.deepEqual(single.landed[0]!.find((write) => write.sql.startsWith('INSERT INTO activity '))?.values.slice(0, 5), line('agent_set'));
 
   // Nothing that would change something leaves no line.
   const quiet = standIn();
@@ -1046,7 +1156,7 @@ test('a switched-off agent is refused several calls in one landing: one line for
   await assert.rejects(door.refuseSwitchedOff({ kind: 'nobody' }, ['agent_set']));
 });
 
-test("outside the door, a landing is made in five places: access counts a password try, sorting closes a quiet run, connections marks a sign-in Google rejected, a mail check claims an account and lands each account's check, and effects holds a draft, claims it for a send and writes what came of it", async () => {
+test('outside the door, a landing is made only at the points listed in the contract', async () => {
   // A part hands its writes to the door, which lands them with the record of
   // the call. What a part lands by itself stands when the call then fails, so
   // each place that does it is named here, and in step 7 of the contract.
@@ -1078,8 +1188,9 @@ test("outside the door, a landing is made in five places: access counts a passwo
   // its queries and hands each landing on, unchanged. In the mail check, the
   // same counting store first, then its own: the claim, letting a claim go
   // (twice), and the landing of one account's check. In effects, the fence:
-  // taking a hold, saying it is still one's own, and letting it go. Then the
-  // send: a close as sent, a close as not sent or withdrawn, the claim, the
+  // taking a hold, saying it is still one's own, and letting it go. For
+  // prepared replies, reserving a create and sweeping expired proposals.
+  // Then the send: a close as sent, a close as not sent or withdrawn, the claim, the
   // mark that a withdrawal has started, and the mark that Gmail confirmed
   // a withdrawal's delete.
   assert.deepEqual(found, [
@@ -1090,12 +1201,15 @@ test("outside the door, a landing is made in five places: access counts a passwo
     'effects/src/fence.ts: landOne',
     'effects/src/fence.ts: landOne',
     'effects/src/fence.ts: landOne',
+    'effects/src/prepared.ts: land',
+    'effects/src/prepared.ts: land',
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',
     'sorting/src/sorting.ts: land',
+    'sources/src/call-add.ts: land',
     'sources/src/mail-check.ts: land',
     'sources/src/mail-check.ts: landOne',
     'sources/src/mail-check.ts: landOne',
@@ -1145,7 +1259,19 @@ test("one request's calls note that the caller was seen once, with the request's
       const noted = store.landed.flat().filter((write) => write.sql === 'UPDATE seen').length;
       assert.equal(noted, 1, `${batch.first}, ${together ? 'at the same time' : 'one after another'}`);
       if (!together) {
-        assert.deepEqual(store.landed, batch.landed, batch.first);
+        assert.equal(store.landed.length, batch.landed.length, batch.first);
+        for (let index = 0; index < batch.landed.length; index += 1) {
+          const actual = store.landed[index]!;
+          const expected = batch.landed[index]!;
+          const actualActivity = actual
+            .filter((write) => write.sql.startsWith('INSERT INTO activity ') && write.values[2] !== 'refusal_limit')
+            .map((write) => write.values.slice(0, 5));
+          const expectedActivity = expected
+            .filter((write) => write.sql.startsWith('INSERT INTO activity '))
+            .map((write) => write.values);
+          assert.deepEqual(actualActivity, expectedActivity, batch.first);
+          assert.equal(actual.some((write) => write.sql === 'UPDATE seen'), expected.some((write) => write.sql === 'UPDATE seen'), batch.first);
+        }
       }
     }
   }
@@ -1153,5 +1279,106 @@ test("one request's calls note that the caller was seen once, with the request's
   // even when its name is no operation.
   const store = standIn();
   assert.equal((await openDoor({ store, work: workFor() }).run(reader, 'no_such_operation', {}, seen)).answer.result, 'invalid_input');
-  assert.deepEqual(store.landed, [seen]);
+  assert.equal(store.landed.length, 1);
+  assert.equal(store.landed[0]!.filter((write) => write.sql === 'UPDATE seen').length, 1);
+});
+
+test("past an agent's daily refusal bound, a work's own warning and the door's unavailable still leave their line, while a work's refusal writes nothing", async () => {
+  // A day's counts that are past the bound, as the store reads them.
+  const store = standIn();
+  store.rows = async <Row>(sql: string) => (sql.includes('operations_refusal_day') ? [{ recorded: REFUSAL_ACTIVITY_PER_DAY + 1, seen: REFUSAL_SEEN_PER_DAY }] : []) as Row[];
+  const at = new Date('2026-01-02T03:04:05.006Z');
+  const answers = ['prepared_create_unknown', 'changed_since', 'unavailable', 'invalid_input'];
+  let runs = 0;
+  // An agent's operation whose work can warn, as an effect's work does.
+  const probeWarn: Operation = {
+    name: 'probe_warn', part: 'operations', level: 'prepare', changes: true, request_id: true,
+    meaning: 'A stand-in operation whose work can warn.',
+    input: {},
+    results: { done: 'Done.', prepared_create_unknown: 'Not known whether it was made.' },
+    not_kept: ['prepared_create_unknown'],
+  };
+  const door = openDoor({
+    store,
+    now: () => at,
+    operations: [...operationList, probeWarn],
+    work: workFor({
+      probe_warn: async () => ({ answer: { result: answers[runs++]!, description: 'A stand-in answer.' }, on: 'account:0123456789abcdef' }),
+    }),
+  });
+  const agent: Caller = { kind: 'agent', id: '4f2a', name: 'drafter', level: 'prepare', on: true };
+  const input = () => ({ request_id: `request-000${runs}` });
+  for (const result of answers.slice(0, 3)) {
+    assert.equal((await door.run(agent, 'probe_warn', input())).answer.result, result);
+  }
+  // Each warning lands its own line, unbounded, as before.
+  assert.deepEqual(
+    store.landed.map((writes) => writes.filter((write) => write.sql.startsWith('INSERT INTO activity ')).map((write) => write.values)),
+    answers.slice(0, 3).map((result) => [[at.toISOString(), 'agent:4f2a', 'probe_warn', 'account:0123456789abcdef', result]]),
+  );
+  assert.equal(store.landed.flat().some((write) => write.sql.includes('operations_refusal_day')), false);
+  // A work's refusal past the bound answers the same and sends no landing.
+  assert.equal((await door.run(agent, 'probe_warn', input())).answer.result, 'invalid_input');
+  assert.equal(store.landed.length, 3);
+
+  // The door's own `unavailable`, after a change clashed twice, still leaves its line.
+  const clashing = standIn('clash');
+  clashing.rows = store.rows;
+  const twice = openDoor({
+    store: clashing,
+    now: () => at,
+    operations: [...operationList, probeWarn],
+    work: workFor({ probe_warn: async () => ({ answer: { result: 'done', description: 'A stand-in answer.' }, writes: [{ sql: 'INSERT probe', values: [] }] }) }),
+  });
+  assert.equal((await twice.run(agent, 'probe_warn', { request_id: 'request-0009' })).answer.result, 'unavailable');
+  assert.deepEqual(clashing.landed.at(-1), [activityWrite({ at: at.toISOString(), who: 'agent:4f2a', operation: 'probe_warn', on: null, result: 'unavailable' })]);
+});
+
+test("a kept refusal whose room is taken while it lands is landed again without its kept answer, and says it was not kept", async () => {
+  // The results the operations name as refusals, beside the shared ones.
+  assert.deepEqual(
+    operationList.filter((operation) => operation.refusals !== undefined).map((operation) => [operation.name, operation.refusals]),
+    [
+      ['call_add', ['unknown_line', 'too_old', 'dated_ahead', 'id_in_use']], ['call_words_add', ['unknown_call', 'out_of_order', 'too_long']],
+      ['capture_report', ['unknown_device']], ['text_add', ['unknown_line', 'too_old', 'dated_ahead', 'id_in_use', 'limit_reached']],
+    ],
+  );
+  // The day's count reads one below the bound, and then, after another
+  // refusal took the last room, at the bound.
+  const reads = [REFUSAL_ACTIVITY_PER_DAY - 1, REFUSAL_ACTIVITY_PER_DAY];
+  const landed: Write[][] = [];
+  const keeps = (writes: readonly Write[]) => writes.some((write) => write.sql.startsWith('INSERT INTO operations_requests'));
+  const store: Store = {
+    async rows<Row>(sql: string) {
+      return (sql.includes('operations_refusal_day') ? [{ recorded: reads.length > 1 ? reads.shift()! : reads[0]!, seen: 0 }] : []) as Row[];
+    },
+    async land(writes) {
+      landed.push([...writes]);
+      // The guard on the kept answer finds no room: the whole landing clashes.
+      return keeps(writes) ? 'clash' : 'landed';
+    },
+    async landOne() {
+      return [];
+    },
+  };
+  const at = new Date('2026-01-02T03:04:05.006Z');
+  const door = openDoor({
+    store,
+    now: () => at,
+    operations: [...operationList, ...probes],
+    work: workFor({ ...probesWork, probe_add: async () => ({ answer: { result: 'invalid_input', description: 'A stand-in refusal.' }, writes: [{ sql: 'CHECK probe', values: [] }] }) }),
+  });
+  const ran = await door.run(device, 'probe_add', { request_id: 'request-0001' }, [], standingAs());
+  assert.deepEqual(ran.answer, notKept({ result: 'invalid_input', description: 'A stand-in refusal.' }));
+  assert.equal(ran.answer[ANSWER_KEPT_FIELD], false);
+  // Two landings: the first with the kept answer and its guard, which
+  // clashed, and the second without them. Both carry the standing check and
+  // the check the work handed back.
+  assert.equal(landed.length, 2);
+  assert.equal(keeps(landed[0]!), true);
+  assert.equal(keeps(landed[1]!), false);
+  for (const writes of landed) {
+    assert.equal(writes[0]!.sql, CHECK);
+    assert.ok(writes.some((write) => write.sql === 'CHECK probe'));
+  }
 });
