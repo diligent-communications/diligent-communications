@@ -7,7 +7,7 @@ The files in this folder draw the Brief as a grid. The app uses Grid 2.6.0 with 
 - **A newer version** is brought in on purpose, in a change of its own: the files are replaced together, and this record with them.
 - **Checked.** `modules/app/test/grid-copy.test.ts` fails when a file here differs from its size or SHA-256 below, or when this folder holds a file this record does not list.
 
-Source snapshot `b4ac7659c9bc9251b6b5d1341fa9df073ec56420`, tree `8b0a7c5f418c46798e01c959cb41a72306f2fdb3`. The scripts and stylesheets are from `packages/grid/dist/` in that snapshot, and the Tabulator notice is from `packages/grid/LICENSE-tabulator`.
+Source commit `687de9dd952a27512dceb92d82f4a5ce9d3c0f48` on `main`, where `packages/grid/` is tree `f7c749526beb1fe2638793bd1fd51254e122c4a0`. The scripts and stylesheets are from `packages/grid/dist/` at that commit, and the Tabulator notice is from `packages/grid/LICENSE-tabulator`.
 
 | File | What it is | Bytes | SHA-256 |
 | --- | --- | --- | --- |
