@@ -1,0 +1,204 @@
+{
+  "columns": [
+    {
+      "key": "matter",
+      "title": "Matter",
+      "type": "text",
+      "width": 260
+    },
+    {
+      "key": "person",
+      "title": "Person",
+      "type": "text",
+      "width": 136
+    },
+    {
+      "key": "from",
+      "title": "From",
+      "type": "text",
+      "width": 112
+    },
+    {
+      "key": "wait",
+      "title": "Wait",
+      "type": "text",
+      "width": 80
+    },
+    {
+      "key": "lane",
+      "title": "Lane",
+      "type": "text",
+      "width": 96
+    },
+    {
+      "key": "timing",
+      "sortable": false,
+      "title": "Timing",
+      "type": "text",
+      "width": 112
+    },
+    {
+      "key": "owes",
+      "title": "Owes",
+      "type": "text",
+      "width": 128
+    },
+    {
+      "key": "next",
+      "sortable": false,
+      "title": "Next step",
+      "type": "action",
+      "width": 104
+    },
+    {
+      "key": "done",
+      "sortable": false,
+      "title": "Done",
+      "type": "action",
+      "width": 80
+    },
+    {
+      "key": "source",
+      "sortable": false,
+      "title": "Source",
+      "type": "action",
+      "width": 84
+    }
+  ],
+  "groups": [
+    {
+      "empty": "No lane",
+      "key": "lane",
+      "label": "lane"
+    },
+    {
+      "empty": "No one",
+      "key": "owes",
+      "label": "who owes it"
+    },
+    {
+      "empty": "No one",
+      "key": "person",
+      "label": "person"
+    },
+    {
+      "empty": "Not recorded",
+      "key": "from",
+      "label": "where it came from"
+    }
+  ],
+  "narrow": {
+    "columns": [
+      {
+        "key": "matter",
+        "width": 268
+      },
+      {
+        "key": "next",
+        "width": 112
+      }
+    ],
+    "filters": [],
+    "group": "",
+    "sort": []
+  },
+  "saved": {
+    "columns": [
+      {
+        "key": "matter",
+        "pin": "left",
+        "width": 312
+      },
+      {
+        "key": "lane",
+        "width": 108
+      },
+      {
+        "hidden": true,
+        "key": "owes"
+      },
+      {
+        "key": "done",
+        "pin": "right",
+        "width": 84
+      }
+    ],
+    "group": "lane",
+    "sort": [
+      {
+        "dir": "desc",
+        "key": "wait"
+      }
+    ]
+  },
+  "selectedNarrow": {
+    "columns": [
+      {
+        "key": "matter",
+        "width": 268
+      },
+      {
+        "key": "next",
+        "width": 112
+      }
+    ],
+    "filters": [],
+    "group": "lane",
+    "sort": [
+      {
+        "dir": "desc",
+        "key": "wait"
+      }
+    ]
+  },
+  "wide": {
+    "columns": [
+      {
+        "key": "matter",
+        "pin": "left",
+        "width": 260
+      },
+      {
+        "key": "person",
+        "width": 136
+      },
+      {
+        "key": "from",
+        "width": 112
+      },
+      {
+        "key": "wait",
+        "width": 80
+      },
+      {
+        "key": "lane",
+        "width": 96
+      },
+      {
+        "key": "timing",
+        "width": 112
+      },
+      {
+        "key": "owes",
+        "width": 128
+      },
+      {
+        "key": "next",
+        "width": 104
+      },
+      {
+        "key": "done",
+        "pin": "right",
+        "width": 80
+      },
+      {
+        "key": "source",
+        "pin": "right",
+        "width": 84
+      }
+    ],
+    "filters": [],
+    "group": "",
+    "sort": []
+  }
+}

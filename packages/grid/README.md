@@ -79,3 +79,28 @@ text remain visible.
 After a successful paste or undo, the host supplies its confirmed rows through
 `render`; the package does not invent or persist business data.
 
+
+
+## Responsive columns and saved layouts
+
+On wide screens, set `flexible: true` on the text column that should take
+spare room. Set `flexMinWidth` in CSS pixels to raise its minimum. It defaults
+to that column's `minWidth` (80 px if the host leaves `minWidth` out).
+Other columns can set `growPriority` to a positive number. Lower numbers
+grow first after the flexible column's first share. The flexible column
+takes any remaining width. When the grid runs out of room, unmodified
+secondary columns can shrink to their own minimums before the flexible
+column shrinks to its floor. A dragged width remains fixed within the
+current layout. A legacy Brief adapter that supplies no flexible column
+gets a 200 px floor on Matter and growth for Person and Owes.
+
+`savedLayout.load()` still reads the original layout shape. The grid keeps
+changes in memory. Presentation hosts can implement the optional
+`savedLayout.update(layoutOrNull)` callback to mirror those changes to host
+memory. The existing visit adapter that supplies both `changed()` and
+`saveView()` can continue using its memory-only `savedLayout.save()`
+callback. A plain `load()/save()` store is read only from the grid. Use the
+instance's `getLayout()` when the person saves a view. It returns a copy of
+the current layout, or null while the grid is unmounted. Reset changes the
+draft. The durable layout is written by the host's explicit Save view
+operation. Responsive widths stay out of the saved shape.
