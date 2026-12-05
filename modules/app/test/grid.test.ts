@@ -566,18 +566,20 @@ test("the component's own drawing: titles and group labels reach Tabulator escap
   assert.equal(/createSheet|sheetContract|transport|path:/.test(made), false);
   // A phone's Columns menu is trimmed of Done's row, and the grid is fitted
   // when its columns change. That relies on these: each row of the menu is
-  // marked with its column's key, and holds its two move buttons before any
-  // other of the component's small buttons, left then right; a column that
-  // is required cannot be unticked; the component keeps which menu is open
-  // in the options it was made with; and it draws no column narrower than 80 px
-  // unless the column says so.
+  // marked with its column's key and holds a named ordering grip, checkbox,
+  // label and pin control. Required columns cannot be unticked, the menu
+  // stays open across a refit, and a column's default minimum is 80 px.
   assert.ok(component.includes("var row = el('div', null, 'dg-col-row'); row.setAttribute('data-grid-col', c.key);"));
-  assert.ok(component.includes("var left = el('button', '◀', 'dg-mini');") && component.includes("var right = el('button', '▶', 'dg-mini');"));
-  assert.ok(component.includes('row.append(show, label, left, right, pin, width);'));
+  assert.ok(component.includes("var grip = el('button', null, 'dg-col-grip');"));
+  assert.ok(component.includes("grip.setAttribute('aria-label', 'Move ' + name);"));
+  assert.ok(component.includes("var pin = el('button', null, 'dg-col-pin');"));
+  assert.ok(component.includes('row.append(grip, show, label, pin);'));
   assert.ok(component.includes("show.disabled = REQUIRED.indexOf(c.key) >= 0;"));
   assert.ok(component.includes("var REQUIRED = legacy ? ['task', 'contact'] : o.columns.filter(function (c) { return c.required || c.key === TREE; })"));
   assert.ok(component.includes('o.menuOpen = o.menuOpen || {};') && component.includes('if (o.menuOpen[attr]) d.open = true;'));
-  assert.ok(component.includes('minWidth: SHEET && small && c.key === TREE ? 80 : m && m.minWidth || 80,'));
+  assert.ok(component.includes('var min = m && m.minWidth || 80;'));
+  assert.ok(component.includes('var size = widthSpec(c, small);'));
+  assert.ok(component.includes('width: size.width, minWidth: size.min,'));
   assert.ok(made.includes('menuOpen: grid.menus,'));
 });
 

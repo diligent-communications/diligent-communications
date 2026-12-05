@@ -749,7 +749,7 @@ function forgetSession() {
     }
   }
   takeDownGrid(false);
-  Object.assign(grid, { fit: null, remake: false, fits: 0, gave: [], touched: null, menus: {} });
+  Object.assign(grid, { fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, menus: {} });
   document.querySelector('[data-filter]').value = '';
   document.getElementById('search-words').value = '';
   for (const count of document.querySelectorAll('[data-nav-count]')) {
@@ -1337,8 +1337,11 @@ const LAYOUT_KEY = 'diligent-brief-layout-';
 function layoutStore(mode, columns = GRID_COLUMNS, groups = GRID_GROUPS, room = 0) {
   const narrow = mode === 'narrow';
   const store = {
-    // The layout as it is kept, or null.
+    // A 2.6 draft survives a phone refit without writing the old device slot.
     read() {
+      if (narrow && grid.narrowDraft !== undefined) {
+        return keptLayout(grid.narrowDraft, columns, groups);
+      }
       try {
         const raw = window.localStorage.getItem(LAYOUT_KEY + mode);
         return raw === null ? null : keptLayout(JSON.parse(raw), columns, groups);
@@ -1358,6 +1361,10 @@ function layoutStore(mode, columns = GRID_COLUMNS, groups = GRID_GROUPS, room = 
     keep(layout) {
       try {
         const kept = keptLayout(layout === null || !narrow ? layout : phoneKept(layout), columns, groups);
+        if (narrow && grid.narrowDraft !== undefined) {
+          grid.narrowDraft = kept;
+          return;
+        }
         if (kept === null) {
           window.localStorage.removeItem(LAYOUT_KEY + mode);
         } else {
@@ -1384,9 +1391,15 @@ function layoutStore(mode, columns = GRID_COLUMNS, groups = GRID_GROUPS, room = 
         followLayout();
         return;
       }
-      const gave = store.fit().gave;
+      const before = store.fit();
+      const gave = before.gave;
       const touched = grid.touched;
       grid.touched = null;
+      // Unchecking a column that gave way may leave the grid at its default.
+      // Keep the other choices unless the person actually reset the layout.
+      if (layout === null && touched?.chosen === false && gave.includes(touched.key)) {
+        layout = before.layout;
+      }
       store.keep(layout === null ? null : phoneKept(layout, gave, touched?.chosen === false ? touched.key : null));
       const fit = store.fit();
       grid.gave = fit.gave;
@@ -1403,6 +1416,12 @@ function layoutStore(mode, columns = GRID_COLUMNS, groups = GRID_GROUPS, room = 
       followLayout();
     },
   };
+  if (narrow) {
+    store.update = (layout) => {
+      if (grid.narrowDraft === undefined) grid.narrowDraft = store.read();
+      store.save(layout);
+    };
+  }
   return store;
 }
 
@@ -1440,9 +1459,9 @@ function revealInScrollport(port, element) {
 // columns changed; `fits` counts the times running it was made again for
 // either; `gave` holds the keys of the columns that gave way in it; `touched`
 // is the column whose box in the Columns menu the person has just ticked or
-// unticked on a phone, with which; and `menus` says which of the component's
-// menus is open, for the next grid.
-const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), draws: 0, room: 0, fit: null, remake: false, fits: 0, gave: [], touched: null, menus: {} };
+// unticked on a phone, with which; `narrowDraft` is undefined until a draft
+// replaces the kept phone layout; and `menus` keeps open menus across a fit.
+const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), draws: 0, room: 0, fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, menus: {} };
 
 // The titles of the columns that gave way, for the line beside the filter.
 function gaveTitles() {
@@ -1561,7 +1580,7 @@ function wrapColumnToggles(bar) {
 // the browser, this makes the menu a phone's:
 // - Done is the row's own control, always last at its own width, so its row
 //   is taken out, and the column before it cannot be moved past it.
-// - The list of pins and the field for a width are taken out of every row,
+// - Pin controls and the field for a width are taken out of every row,
 //   and one line says the screen sets them. Were either left in, what it set
 //   would not be kept, and the grid would be made again without it (save).
 // - A column that gave way is still chosen, so its box is ticked, and the
@@ -1577,6 +1596,7 @@ function trimColumnsMenu() {
   const rows = bar.querySelectorAll('[data-grid-col]');
   for (const row of rows) {
     row.querySelector('select')?.remove();
+    row.querySelector('.dg-col-pin')?.remove();
     row.querySelector('input[type="number"]')?.remove();
     const box = row.querySelector('input[type="checkbox"]');
     if (box !== null && grid.gave.includes(row.getAttribute('data-grid-col')) && box.checked !== true) {
