@@ -59,7 +59,7 @@ after(async () => {
 type Behaviour = { mount(): unknown; render(paint: () => void): unknown; late?: boolean; seen?(rows: Record<string, Row[]>, options: GridOptions): void };
 type Row = { id: string; values: Record<string, string>; nodes: Record<string, PageNode[]> & { matter: PageNode[]; done: PageNode[] } };
 type GridOptions = {
-  savedLayout: { load(): unknown; save(layout: unknown): void };
+  savedLayout: { load(): unknown; save(layout: unknown): void; update(layout: unknown): void };
   columns: { key: string; title?: string; required?: boolean; width?: number }[];
   defaultView: { columns: { key: string; width?: number; hidden?: boolean }[] };
   root?: PageNode;
@@ -3897,11 +3897,22 @@ test('the views sheet saves the layout as a new view, and updates or removes the
   const own = await startBriefInstall();
   try {
     const local = recordingStorage();
+    const grid = keepingGrid();
     const listed = async (): Promise<ViewOnScreen[]> => (await own.atCommandLine.call('view_list')).views as ViewOnScreen[];
-    await withPage('#/', { wide: true, grid: keepingGrid(), on: own, window: { localStorage: local.storage } }, async (page) => {
+    await withPage('#/', { wide: true, grid, on: own, window: { localStorage: local.storage } }, async (page) => {
       const sheet = q(page, '[id="views-sheet"]');
       const notice = q(page, '[data-notice-text]');
-      await page.until(() => tabsOf(page).length === 1, 'the strip');
+      await page.until(() => tabsOf(page).length === 1 && grid.options.length > 0, 'the strip and grid');
+      const { defaultView, savedLayout } = grid.options.at(-1)!;
+      const columns = [...defaultView.columns];
+      const wait = columns.findIndex((column) => column.key === 'wait');
+      assert.equal(columns[wait + 1]?.key, 'lane', 'Lane starts after Wait');
+      [columns[wait], columns[wait + 1]] = [columns[wait + 1]!, columns[wait]!];
+      const moved = { ...defaultView, columns };
+      savedLayout.update(moved);
+      await page.until(() => tabsOf(page).includes('Standard:false'), 'the wide draft differs from Standard');
+      assert.deepEqual(savedLayout.load(), { ...moved, filters: [] }, 'the wide adapter reads the draft');
+      assert.equal(local.kept.has('diligent-brief-layout-wide'), false, 'a move alone does not write to the device');
       await q(page, '[data-views-open]').fire('click');
       assert.equal(sheet.popoverOpen, true);
       q(page, '[data-view-name]').value = 'Mine';
@@ -3910,6 +3921,10 @@ test('the views sheet saves the layout as a new view, and updates or removes the
       assert.equal(sheet.popoverOpen, false);
       const [mine] = await listed();
       assert.equal(mine!.name, 'Mine');
+      const order = columns.map((column) => column.key);
+      assert.deepEqual(mine!.layout.columns.map((column) => column.key), order, 'Save view stores the moved column order');
+      const kept = JSON.parse(local.kept.get('diligent-brief-layout-wide')!) as typeof moved;
+      assert.deepEqual(kept.columns.map((column) => column.key), order, 'explicit save keeps that order for reload');
       await page.until(() => tabsOf(page).includes('Mine:true'), 'the new view chosen, as the device shows it');
 
       // A refusal is said in the sheet, and what was typed is kept.

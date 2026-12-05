@@ -749,7 +749,7 @@ function forgetSession() {
     }
   }
   takeDownGrid(false);
-  Object.assign(grid, { fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, menus: {} });
+  Object.assign(grid, { fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, wideDraft: undefined, menus: {} });
   document.querySelector('[data-filter]').value = '';
   document.getElementById('search-words').value = '';
   for (const count of document.querySelectorAll('[data-nav-count]')) {
@@ -1337,10 +1337,11 @@ const LAYOUT_KEY = 'diligent-brief-layout-';
 function layoutStore(mode, columns = GRID_COLUMNS, groups = GRID_GROUPS, room = 0) {
   const narrow = mode === 'narrow';
   const store = {
-    // A 2.6 draft survives a phone refit without writing the old device slot.
+    // A 2.6 draft survives a redraw without writing the old device slot.
     read() {
-      if (narrow && grid.narrowDraft !== undefined) {
-        return keptLayout(grid.narrowDraft, columns, groups);
+      const draft = narrow ? grid.narrowDraft : grid.wideDraft;
+      if (draft !== undefined) {
+        return keptLayout(draft, columns, groups);
       }
       try {
         const raw = window.localStorage.getItem(LAYOUT_KEY + mode);
@@ -1358,12 +1359,15 @@ function layoutStore(mode, columns = GRID_COLUMNS, groups = GRID_GROUPS, room = 
       const kept = store.read();
       return kept === null || !narrow ? kept : narrowFit(kept, room, columns).layout;
     },
-    keep(layout) {
+    keep(layout, { preserveWideDraft = false } = {}) {
       try {
         const kept = keptLayout(layout === null || !narrow ? layout : phoneKept(layout), columns, groups);
         if (narrow && grid.narrowDraft !== undefined) {
           grid.narrowDraft = kept;
           return;
+        }
+        if (!narrow && grid.wideDraft !== undefined && !preserveWideDraft) {
+          grid.wideDraft = kept;
         }
         if (kept === null) {
           window.localStorage.removeItem(LAYOUT_KEY + mode);
@@ -1415,13 +1419,16 @@ function layoutStore(mode, columns = GRID_COLUMNS, groups = GRID_GROUPS, room = 
       }
       followLayout();
     },
+    update(layout) {
+      if (narrow) {
+        if (grid.narrowDraft === undefined) grid.narrowDraft = store.read();
+        store.save(layout);
+        return;
+      }
+      grid.wideDraft = keptLayout(layout, columns, groups);
+      followLayout();
+    },
   };
-  if (narrow) {
-    store.update = (layout) => {
-      if (grid.narrowDraft === undefined) grid.narrowDraft = store.read();
-      store.save(layout);
-    };
-  }
   return store;
 }
 
@@ -1459,9 +1466,9 @@ function revealInScrollport(port, element) {
 // columns changed; `fits` counts the times running it was made again for
 // either; `gave` holds the keys of the columns that gave way in it; `touched`
 // is the column whose box in the Columns menu the person has just ticked or
-// unticked on a phone, with which; `narrowDraft` is undefined until a draft
-// replaces the kept phone layout; and `menus` keeps open menus across a fit.
-const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), draws: 0, room: 0, fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, menus: {} };
+// unticked on a phone, with which; a draft is undefined until the person
+// changes that screen's layout; and `menus` keeps open menus across a fit.
+const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), draws: 0, room: 0, fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, wideDraft: undefined, menus: {} };
 
 // The titles of the columns that gave way, for the line beside the filter.
 function gaveTitles() {
@@ -2039,6 +2046,15 @@ function openViews() {
     const now = layoutNow('wide');
     return JSON.stringify(viewLayout(now.device ?? keptLayout(now.first, now.columns, now.groups)));
   };
+  const saved = (answer, verb) => {
+    view.from = answer.view.id;
+    const now = layoutNow('wide');
+    // Keep the saved layout for reload if it still matches what is shown.
+    if (isChosen('wide', now.device, answer.view.layout, now.first, now.columns, now.groups)) {
+      now.store.keep(answer.view.layout, { preserveWideDraft: true });
+    }
+    return `${verb} the view "${answer.view.name}".`;
+  };
   const name = el('input', { type: 'text', maxlength: 60, autocomplete: 'off', 'data-view-name': '' });
   const parts = [
     el('label', { class: 'sheet-field' }, el('span', { text: 'Name of a new view' }), name),
@@ -2049,7 +2065,7 @@ function openViews() {
         return;
       }
       return sendFromSheet('views-sheet', () => change('view_save', { name: typed, layout: layout() }), {
-        saved: (answer) => ((view.from = answer.view.id), `Saved the view "${answer.view.name}".`),
+        saved: (answer) => saved(answer, 'Saved'),
       });
     }, true),
   ];
@@ -2060,7 +2076,7 @@ function openViews() {
         ? null
         : sendButton(`Update "${target.name}" to this layout`, () =>
             sendFromSheet('views-sheet', () => change('view_save', { view: target.id, version: target.version, name: target.name, layout: layout() }), {
-              saved: (answer) => ((view.from = answer.view.id), `Updated the view "${answer.view.name}".`),
+              saved: (answer) => saved(answer, 'Updated'),
             }),
           ),
       sendButton(`Remove "${target.name}"`, () =>
