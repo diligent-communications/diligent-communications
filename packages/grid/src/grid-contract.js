@@ -291,6 +291,8 @@ export function createGridEngine(options) {
         if (!before && doc.order.length >= GRID_LIMITS.views) fail('grid_view_limit', 413);
         after = view;
         change = { views: { ...doc.views, [view.id]: view }, order: before ? doc.order : [...doc.order, view.id] };
+        // An explicit save supersedes the older resume layout of this selection.
+        if (selectedBefore === view.id && doc.lastUsed?.selected === view.id) change.lastUsed = null;
       } else if (operation === 'view.resume') {
         if (Object.keys(payload).some(key => !['selected', 'layout'].includes(key)) || !Object.hasOwn(payload, 'selected') || !Object.hasOwn(payload, 'layout')) fail('grid_invalid_payload', 400);
         const selected = selectedBefore !== null && (!doc.views[selectedBefore] || doc.views[selectedBefore].archived) ? null : selectedBefore;

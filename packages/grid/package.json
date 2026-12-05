@@ -1,6 +1,6 @@
 {
   "name": "shared-grid",
-  "version": "2.5.18",
+  "version": "2.6.0",
   "type": "module",
   "description": "Host-neutral sheet and grid contract",
   "scripts": {
