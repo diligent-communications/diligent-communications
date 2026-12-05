@@ -517,11 +517,11 @@ test('the client secret is typed into a hidden field, cleared once sent, and kep
   assert.equal(/location|hash|drafts/.test(setupForm), false);
 });
 
-test("a message's Source says, in the screen's own words, what each answer of source_open means", () => {
+test("a message's Source gives exact wording for unavailable sources and invalid original addresses", () => {
   assert.deepEqual(script.SOURCE_WORDS, {
     gone: 'Source no longer available',
     gone_now: 'Gmail no longer has this message. The matter keeps its summary, quote and history.',
-    not_gmail: "The install answered with an address that is not Gmail's. Nothing was opened.",
+    invalid_address: 'The install returned an invalid original address. Nothing was opened.',
     // source_open's unknown_message: no record of the message's source has that ID. It says nothing of the link.
     unknown_message: 'The record of where this message came from could not be found.',
   });
