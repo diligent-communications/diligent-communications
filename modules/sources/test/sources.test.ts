@@ -189,7 +189,9 @@ test("the real entry's reader is the Gmail reader, fixed in code: no setting, va
   assert.equal(/"vars"|"services"|"kv_namespaces"|"r2_buckets"/.test(settings), false);
   // The real entry's reader is written there, and the program is built from it alone.
   const worker = await readFile(path.join(REPOSITORY, 'modules', 'host', 'src', 'worker.ts'), 'utf8');
-  assert.ok(worker.includes('export default program(gmailReader, googleSignIn((request) => fetch(request)));'));
+  // The Gmail reader and Google's sign-in over the runtime's fetch, then the
+  // calendar over the owner's calendar grants: nothing else is handed in.
+  assert.ok(worker.replaceAll('\r\n', '\n').includes('export default program(gmailReader, googleSignIn((request) => fetch(request)), (connections) =>\n  googleCalendar(connections.calendarGrants(), googleCalendarClient((request) => fetch(request))),\n);'));
   assert.equal(Array.from(worker.matchAll(/\bprogram\(/g)).length, 2, 'the program is declared once and built once');
   assert.equal(/reader\s*=|env\.[A-Z_]*READER|headers\.get\([^)]*reader/i.test(worker), false);
   // One place chooses the reader of a request: the program's own, made from
