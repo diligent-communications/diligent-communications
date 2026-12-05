@@ -5112,6 +5112,7 @@ function mailCacheNow() {
 // The parts of the screen Mail draws, emptied.
 function clearMailScreen(switching = false) {
   writer.forget(switching);
+  closeMailPlaces();
   for (const selector of ['[data-mail-places]', '[data-mail-thread]', '[data-mail-rows]', '[data-mail-box]', '[data-mail-actions]']) {
     document.querySelector(selector).replaceChildren();
   }
@@ -5125,6 +5126,9 @@ function clearMailScreen(switching = false) {
   }
   document.querySelector('[data-mail-place-title]').textContent = '';
   document.querySelector('[data-mail-heading-place]').textContent = '';
+  document.querySelector('[data-mail-places-current]').textContent = '';
+  document.querySelector('[data-mail-places-count]').textContent = '';
+  document.querySelector('[data-mail-places-toggle]').setAttribute('aria-label', 'Tabs, folders and labels');
   document.querySelector('[data-mail-status-text]').textContent = '';
   document.querySelector('[data-mail-words]').value = '';
 }
@@ -5351,6 +5355,7 @@ function cacheOf(fence) {
 // Leaving Mail ends its view: nothing asked for it is drawn or kept after.
 function mailLeft() {
   writer.leave();
+  closeMailPlaces();
   mail.view += 1;
   mail.pictures = new Set();
 }
@@ -5561,6 +5566,7 @@ async function renderMail(path, params) {
   mail.place = search === '' ? key : '';
   writer.enter(mail.place, thread);
   mail.search = search;
+  reading.querySelector('[data-mail-back]').setAttribute('href', mailHref(mailWhere()));
   mail.pickedIn = pickedIn;
   state.hidden = true;
   document.querySelector('[data-mail-layout]').hidden = false;
@@ -6008,9 +6014,6 @@ function mailWhere() {
   return mail.place === '' ? { search: mail.search } : { place: mail.place };
 }
 
-// The place whose list the column of places was last drawn for.
-let placesDrawnFor = null;
-
 function layoutMailHeader() {
   const narrow = screenIs(NARROW);
   for (const slot of ['search', 'actions']) {
@@ -6023,30 +6026,91 @@ function layoutMailHeader() {
   }
   const input = document.querySelector('[data-mail-words]');
   input.setAttribute('placeholder', narrow ? 'Search mail' : '');
-  document.querySelector('[data-mail-places-toggle]').setAttribute('aria-expanded', String(document.querySelector('[data-mail-places-box]').open));
+  const placesHost = document.querySelector(narrow ? '[data-mail-phone-places]' : '[data-mail-desktop-places]');
+  if (placesHost.querySelector('[data-mail-places-control]') === null) {
+    const refocus = document.activeElement?.closest('[data-mail-places-control]');
+    closeMailPlaces();
+    placesHost.append(document.querySelector('[data-mail-places-control]'));
+    if (refocus) document.querySelector('[data-mail-places-toggle]').focus({ preventScroll: true });
+  }
 }
 
-function setMailPlacesOpen(open) {
-  document.querySelector('[data-mail-places-box]').open = open;
-  document.querySelector('[data-mail-places-toggle]').setAttribute('aria-expanded', String(open));
+let mailPlacesFitStyle;
+
+function fitMailPlaces() {
+  const box = document.querySelector('[data-mail-places-box]');
+  if (box.hidden || !Number.isFinite(window.innerHeight)) return;
+  if (!mailPlacesFitStyle) {
+    // Geometry belongs to the app stylesheet, under the page's locked rules.
+    const sheet = document.querySelector('link[href="/app.css"]')?.sheet;
+    if (!sheet) return;
+    const rule = sheet.insertRule('.mail-places-box {}', sheet.cssRules.length);
+    mailPlacesFitStyle = sheet.cssRules[rule].style;
+  }
+  const anchor = document.querySelector('[data-mail-places-toggle]').getBoundingClientRect();
+  const status = document.querySelector('[data-status-bar]');
+  const floor = status.hidden ? window.innerHeight : status.getBoundingClientRect().top;
+  const edge = 8;
+  const gap = 4;
+  const left = Math.max(edge, Math.min(anchor.left, document.documentElement.clientWidth - box.offsetWidth - edge));
+  const above = anchor.top - gap - edge;
+  const below = floor - anchor.bottom - gap - edge;
+  const up = below < box.scrollHeight && above > below;
+  mailPlacesFitStyle.setProperty('--mail-places-left', `${left}px`);
+  mailPlacesFitStyle.setProperty('--mail-places-top', up ? 'auto' : `${anchor.bottom + gap}px`);
+  mailPlacesFitStyle.setProperty('--mail-places-bottom', up ? `${window.innerHeight - anchor.top + gap}px` : 'auto');
+  mailPlacesFitStyle.setProperty('--mail-places-height', `${Math.max(0, up ? above : below)}px`);
 }
 
-// The column of places: the tabs, the folders, then the labels, each with its
-// count. A wide screen always shows it; on a phone it folds away each time a
-// place is picked, so the conversations come first, and a refresh leaves it
-// as the person left it.
+function focusMailPlace(link) {
+  if (!link) return;
+  link.focus({ preventScroll: true });
+  revealInScrollport(document.querySelector('[data-mail-places-box]'), link);
+}
+
+function showMailPlaces(fromEnd = false) {
+  const box = document.querySelector('[data-mail-places-box]');
+  const links = box.querySelectorAll('[data-mail-place]');
+  if (links.length === 0) return;
+  box.hidden = false;
+  document.querySelector('[data-mail-places-toggle]').setAttribute('aria-expanded', 'true');
+  fitMailPlaces();
+  focusMailPlace(fromEnd ? links[links.length - 1] : box.querySelector('[aria-current="page"]') ?? links[0]);
+}
+
+function closeMailPlaces(refocus = false) {
+  const box = document.querySelector('[data-mail-places-box]');
+  if (box.hidden) return;
+  box.hidden = true;
+  const toggle = document.querySelector('[data-mail-places-toggle]');
+  toggle.setAttribute('aria-expanded', 'false');
+  if (refocus) toggle.focus({ preventScroll: true });
+}
+
+function mailPlacesKey(event) {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+  const { key, target } = event;
+  if (target?.closest('[data-mail-places-toggle]')) {
+    if (key !== 'ArrowDown' && key !== 'ArrowUp') return;
+    event.preventDefault();
+    showMailPlaces(key === 'ArrowUp');
+    return;
+  }
+  const link = target?.closest('[data-mail-place]');
+  if (!link || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) return;
+  const links = [...document.querySelector('[data-mail-places]').querySelectorAll('[data-mail-place]')];
+  const at = links.indexOf(link);
+  const next = at + (key === 'ArrowDown' ? 1 : -1);
+  event.preventDefault();
+  focusMailPlace(links[key === 'Home' ? 0 : key === 'End' ? links.length - 1 : (next + links.length) % links.length]);
+}
+
+// The mailbox's tabs, folders and labels. Keep an open picker's focused
+// place by key through a background refresh, and reveal it in the picker alone.
 function drawPlaces() {
   const list = document.querySelector('[data-mail-places]');
   const active = document.activeElement;
   const focused = active?.closest('[data-mail-places]') === list ? active.getAttribute('data-mail-place') : null;
-  const wide = screenIs(WIDE);
-  const key = `${wide ? 'wide' : 'narrow'}:${mail.pickedIn}`;
-  if (wide) {
-    setMailPlacesOpen(true);
-  } else if (placesDrawnFor !== key) {
-    setMailPlacesOpen(false);
-  }
-  placesDrawnFor = key;
   const places = placeList(mail.labels);
   const item = (place) =>
     el(
@@ -6054,8 +6118,8 @@ function drawPlaces() {
       {},
       el(
         'a',
-        { class: 'mail-place', href: mailHref({ place: place.key }), 'aria-current': place.key === mail.place ? 'page' : 'false', 'data-mail-place': place.key, onclick: () => {
-          if (screenIs(NARROW)) setMailPlacesOpen(false);
+        { class: 'mail-place', href: mailHref({ place: place.key }), 'aria-current': place.key === mail.place ? 'page' : 'false', 'data-mail-place': place.key, onclick: (event) => {
+          if (!(event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) closeMailPlaces(true);
         } },
         el('span', { class: 'mail-place-name', text: place.name }),
         place.count === '' ? null : el('span', { class: 'mail-place-count', 'aria-label': place.about ? `about ${place.count} unread` : place.count, text: place.about ? `~${place.count}` : place.count }),
@@ -6070,17 +6134,22 @@ function drawPlaces() {
     ...places.filter((place) => place.kind === 'folder').map(item),
     ...(labels.length === 0 ? [] : [head('Labels'), ...labels.map(item)]),
   );
-  const title = placeName(mail.place, mail.labels?.labels);
+  const title = mail.place === '' ? 'Search results' : placeName(mail.place, mail.labels?.labels);
+  const current = places.find((place) => place.key === mail.place);
+  const count = current?.count || '';
+  const total = ['sent', 'drafts', 'spam', 'trash'].includes(mail.place);
+  const counted = total ? count === '1' ? 'conversation' : 'conversations' : 'unread';
+  const countLabel = count === '' ? '' : `, ${current.about ? 'about ' : ''}${count} ${counted}`;
   document.querySelector('[data-mail-place-title]').textContent = mail.place === '' ? `Search: ${mail.search}` : title;
-  document.querySelector('[data-mail-heading-place]').textContent = mail.place === '' ? 'Search results' : title;
+  document.querySelector('[data-mail-heading-place]').textContent = title;
+  document.querySelector('[data-mail-places-current]').textContent = title;
+  document.querySelector('[data-mail-places-count]').textContent = count !== '' && current.about ? `~${count}` : count;
+  document.querySelector('[data-mail-places-toggle]').setAttribute('aria-label', `Tabs, folders and labels, ${title}${countLabel}`);
+  fitMailPlaces();
   if (focused !== null) {
     const links = [...list.querySelectorAll('[data-mail-place]')];
-    const target = document.querySelector('[data-mail-places-box]').open
-      ? links.find((link) => link.getAttribute('data-mail-place') === focused)
-        ?? links.find((link) => link.getAttribute('aria-current') === 'page') ?? links[0]
-      : document.querySelector('[data-mail-places-toggle]');
-    target?.focus({ preventScroll: wide });
-    if (target && wide) revealInScrollport(list.closest('[data-scroll="places"]'), target);
+    focusMailPlace(links.find((link) => link.getAttribute('data-mail-place') === focused)
+      ?? list.querySelector('[aria-current="page"]') ?? links[0]);
   }
 }
 
@@ -7215,15 +7284,16 @@ function cacheHolds(fence) {
 // Gmail's own letters, when focus is not in a field: x picks the row the
 // keys are on, j and k move it, e archives, Shift+I marks read, Shift+U
 // unread, s stars or unstars, l opens the label picker, # moves to Trash and
-// ! marks as spam. Escape closes the phone places list or the label picker.
+// ! marks as spam. Escape closes the places or label picker.
 function escapeMail() {
   if (document.querySelector('dialog[open]')) return false;
   if (mail.picking) {
     toggleLabelPicker();
-    document.querySelector('[data-mail-change="label"]')?.focus();
-  } else if (screenIs(NARROW) && document.querySelector('[data-mail-places-box]').open) {
-    setMailPlacesOpen(false);
-    document.querySelector('[data-mail-places-toggle]').focus();
+    if (document.querySelector('[data-mail-places-box]').hidden) {
+      document.querySelector('[data-mail-change="label"]')?.focus();
+    }
+  } else if (!document.querySelector('[data-mail-places-box]').hidden) {
+    closeMailPlaces(true);
   } else if (writer.escape()) {
     // Handled by the open compose or reply editor.
   } else if (mail.thread !== null && screenIs(MAIL_SPLIT) && document.activeElement?.closest?.('[data-mail-reading]')) {
@@ -7241,6 +7311,7 @@ function mailKey(event) {
     if (!event.defaultPrevented && escapeMail()) event.preventDefault?.();
     return;
   }
+  if (!document.querySelector('[data-mail-places-box]').hidden) return;
   if (mail.account === null || mail.readyView !== mail.view) {
     return;
   }
@@ -8090,7 +8161,7 @@ export function viewsFor(path, beside) {
 // the regions, as the page marks them with data-scroll, that do. Opening a
 // matter beside the grid, or closing it, keeps the Brief where it was, and
 // the other matter's details start at their top. In Mail on a wide screen
-// the places stay, the list goes back when the mailbox, the place or the
+// the list goes back when the mailbox, the place or the
 // search changes, and the conversation when another one opens. On a narrower
 // screen the Brief and Mail keep the page where it was, as they did. Every
 // other change starts at the top.
@@ -8363,8 +8434,17 @@ if (typeof document !== 'undefined') {
     compose.addEventListener('click', () => void writer.begin('new', null, null, compose));
   }
   document.querySelector('[data-mail-places-toggle]').addEventListener('click', () => {
-    setMailPlacesOpen(!document.querySelector('[data-mail-places-box]').open);
+    if (document.querySelector('[data-mail-places-box]').hidden) showMailPlaces();
+    else closeMailPlaces(true);
   });
+  document.querySelector('[data-mail-places-control]').addEventListener('keydown', mailPlacesKey);
+  const leaveMailPlaces = (event) => {
+    if (!event.target?.closest?.('[data-mail-places-control]')) closeMailPlaces();
+  };
+  document.addEventListener('pointerdown', leaveMailPlaces);
+  document.addEventListener('focusin', leaveMailPlaces);
+  window.addEventListener('resize', fitMailPlaces);
+  window.addEventListener('scroll', fitMailPlaces, { passive: true });
   document.querySelector('[data-mail-search]').addEventListener('submit', (event) => {
     event.preventDefault();
     const words = document.querySelector('[data-mail-words]').value.trim();
@@ -8543,6 +8623,7 @@ if (typeof document !== 'undefined') {
   let shownBefore = readRoute();
   window.addEventListener('hashchange', () => {
     const now = readRoute();
+    closeMailPlaces(viewsFor(now.path, false).mail && Boolean(document.activeElement?.closest('[data-mail-places-box]')));
     const back = scrollResets(shownBefore, now, screenIs(WIDE), screenIs(MATTER_BESIDE));
     if (back === 'all') {
       // Narrower than the frame the page scrolls as one, in the window or in

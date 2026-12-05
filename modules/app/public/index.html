@@ -103,29 +103,32 @@
         </aside>
       </section>
 
-      <!-- Mail: a mailbox's tabs, folders and labels beside its conversations, read live from Gmail and kept on this device for a day at most. A conversation opens beside the list on a wide screen, and in its place otherwise. -->
+      <!-- Mail: a mailbox's conversations, read live from Gmail and kept on this device for a day at most. Its tabs, folders and labels open from the toolbar. -->
       <section data-view="mail" class="mail" aria-labelledby="mail-title" hidden>
         <header class="view-head mail-head">
-          <button type="button" class="button mail-places-toggle" data-mail-places-toggle aria-label="Tabs, folders and labels" aria-expanded="false" aria-controls="mail-places">
-            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-          </button>
+          <div class="mail-places-slot" data-mail-phone-places></div>
           <div class="mail-heading"><h1 id="mail-title">Mail</h1><h2 class="mail-heading-place" data-mail-heading-place tabindex="-1"></h2></div>
           <div class="mail-header-search" data-mail-header-search></div>
           <label class="mail-box" data-mail-box-row hidden><span class="filter-label">Mailbox</span> <select data-mail-box></select></label>
+          <div class="mail-places-slot" data-mail-desktop-places><div class="mail-places-control" data-mail-places-control>
+            <button type="button" class="button mail-places-toggle" data-mail-places-toggle aria-label="Tabs, folders and labels" aria-expanded="false" aria-controls="mail-places">
+              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+              <span class="mail-places-current" data-mail-places-current></span>
+              <span class="mail-place-count" data-mail-places-count></span>
+              <svg class="icon mail-places-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <nav id="mail-places" class="mail-places-box" data-mail-places-box aria-label="Tabs, folders and labels" hidden>
+              <ul class="mail-place-list" data-mail-places></ul>
+            </nav>
+          </div></div>
+          <button type="button" class="button button-main mail-write-compose" data-mail-write-compose aria-keyshortcuts="c">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 11-.5 3 3-.5 7.5-7.5-2.5-2.5L3 11Zm6.5-6 2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+            <span class="mail-write-compose-label">Compose</span>
+          </button>
           <div class="mail-header-actions" data-mail-header-actions></div>
         </header>
         <p class="state-line" data-mail-state role="status" hidden></p>
         <div class="mail-layout" data-mail-layout hidden>
-          <nav class="mail-places" data-scroll="places" aria-label="Tabs, folders and labels">
-            <button type="button" class="button button-main mail-write-compose" data-mail-write-compose aria-keyshortcuts="c">
-              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 11-.5 3 3-.5 7.5-7.5-2.5-2.5L3 11Zm6.5-6 2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
-              <span class="mail-write-compose-label">Compose</span>
-            </button>
-            <details id="mail-places" class="mail-places-box" data-mail-places-box open>
-              <summary class="mail-places-summary">Tabs, folders and labels</summary>
-              <ul class="mail-place-list" data-mail-places></ul>
-            </details>
-          </nav>
           <div class="mail-list" data-mail-list data-scroll="list" tabindex="-1">
             <div data-mail-list-search>
               <form class="mail-search" role="search" data-mail-search data-operation="mail_list">

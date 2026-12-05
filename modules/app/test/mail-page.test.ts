@@ -519,7 +519,7 @@ test('Mail rows show sender, subject, snippet and time with a native conversatio
       })),
     }), { when: (input) => input.thread === 'pt-work-timber' });
     await page.until(() => subjects(page).length > 0, 'the rows');
-    assert.equal((q(page, '[data-mail-places-box]') as unknown as { open: boolean }).open, false);
+    assert.ok(q(page, '[data-mail-places-box]').hidden);
     const row = q(page, '[data-mail-row="pt-work-timber"]');
     assert.equal(row.tag, 'li');
     assert.equal(row.querySelector('.mail-who')!.textContent, 'Timber Yard');
@@ -570,7 +570,8 @@ test('read and unread conversations, named labels, multiple messages and drafts 
     // The list answer has no attachment flag. A row does not fetch a body to
     // infer one. Attachment details are checked through the conversation.
     assert.equal(draft.querySelector('.mail-attachments'), null);
-    assert.equal((q(page, '[data-mail-places-box]') as unknown as { open: boolean }).open, true);
+    assert.ok(q(page, '[data-mail-places-box]').hidden);
+    assert.equal(q(page, '[data-mail-places-current]').textContent, 'Drafts');
   });
 });
 
@@ -1938,9 +1939,12 @@ test('Escape leaves the editor behind Withdraw, Discard, the label picker, and t
     await q(page, '[data-mail-change="label"]').fire('click');
     const places = q(page, '[data-mail-places-toggle]');
     await places.fire('click');
+    const focusedPlace = page.document.activeElement;
+    assert.ok(focusedPlace?.getAttribute('data-mail-place'));
     await escape();
     assert.equal(page.document.querySelector('[data-mail-label-picker]'), null);
     assert.equal(places.getAttribute('aria-expanded'), 'true');
+    assert.equal(page.document.activeElement, focusedPlace, 'label dismissal leaves focus in Places');
     assert.ok(editor());
     await escape();
     assert.equal(places.getAttribute('aria-expanded'), 'false');

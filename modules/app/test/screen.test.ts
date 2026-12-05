@@ -970,20 +970,22 @@ test('a title link in Search takes a tap at least 44 px tall, and a row of the g
   assert.ok(source.includes("const row = event.target.closest('.tabulator-row');"));
 });
 
-test("Mail's targets are 44 px to a thumb: a place, the places' fold, a phone's row, and its buttons and links", async () => {
+test("Mail's targets are 44 px to a thumb: a place, the toolbar picker, a phone's row, and its buttons and links", async () => {
   const css = (await readFile(path.join(publicFolder, 'app.css'), 'utf8')).replaceAll('\r\n', '\n');
   const ruleOf = (selector: string) => {
     const at = css.indexOf(`\n${selector} {`);
     assert.ok(at >= 0, `a rule for ${selector}`);
     return css.slice(at, css.indexOf('}', at));
   };
-  for (const selector of ['.mail-place', '.mail-places-summary']) {
-    assert.ok(ruleOf(selector).includes('min-height: var(--base-size-44);'), `${selector} is 44 px tall`);
-  }
+  assert.ok(ruleOf('.mail-place').includes('min-height: var(--base-size-44);'));
   // Smaller only with a mouse on a screen wider than a phone's.
-  const mouse = css.indexOf('@media (min-width: 601px) and (hover: hover) and (pointer: fine) {\n  .mail-place,\n  .mail-places-summary {');
-  assert.ok(mouse >= 0);
-  assert.equal(Array.from(css.matchAll(/\.mail-place,\n\s+\.mail-places-summary \{/g)).length, 1, 'made smaller in that one place');
+  const placeRules = cssRules(css).filter((rule) => rule.selectors.includes('.mail-place') && rule.declarations.has('min-height'));
+  assert.deepEqual(placeRules.map((rule) => [rule.media, rule.declarations.get('min-height')]), [
+    ['', 'var(--base-size-44)'],
+    ['(min-width: 601px) and (hover: hover) and (pointer: fine)', 'var(--control-small-size)'],
+  ]);
+  const html = await readFile(path.join(publicFolder, 'index.html'), 'utf8');
+  assert.match(html, /<button[^>]+class="button mail-places-toggle"[^>]+aria-controls="mail-places"/);
   assert.match(css, /@media \(max-width: 600px\) \{\s+\.mail-row \{\s+--mail-row-control: var\(--base-size-44\);/);
   const coarseRow = cssRules(css).find((rule) => rule.media === '(min-width: 601px) and (pointer: coarse)' && rule.selectors.includes('.mail-row'));
   assert.ok(coarseRow, 'desktop touch has a row size rule');

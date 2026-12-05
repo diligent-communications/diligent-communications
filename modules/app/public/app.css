@@ -2918,11 +2918,8 @@ main > section[data-view="texts"] {
 }
 
 /* ------------------------------------------------------------------------
-   Mail: the tabs, folders and labels in a column beside the conversations,
-   and a conversation beside them on a wide screen. Rows, small type and thin
-   rules, as the Brief's. On a phone the places fold into one row that opens,
-   each conversation is a two-line row, and a conversation opens in place of
-   the list. */
+   Mail: the toolbar opens the mailbox's places over the list. A conversation
+   sits beside the list in the wide frame and takes its place on a phone. */
 .mail-head {
   display: flex;
   flex-wrap: wrap;
@@ -2930,8 +2927,8 @@ main > section[data-view="texts"] {
   gap: var(--base-size-8) var(--base-size-16);
 }
 
-.mail-head .mail-places-toggle,
 .mail-heading-place,
+.mail-places-slot:empty,
 .mail-search-icon,
 .mail-header-search:empty,
 .mail-header-actions:empty,
@@ -2955,15 +2952,56 @@ main > section[data-view="texts"] {
   align-items: start;
 }
 
-.mail-places-summary {
-  display: flex;
-  align-items: center;
-  min-height: var(--base-size-44);
-  padding: 0 var(--base-size-8);
-  color: var(--fgColor-muted);
-  font-size: var(--base-text-size-xs);
-  font-weight: var(--base-text-weight-semibold);
-  cursor: pointer;
+.mail:has([data-mail-layout][hidden]) .mail-places-slot,
+.mail:has([data-mail-layout][hidden]) .mail-write-compose {
+  display: none;
+}
+
+.mail-places-toggle {
+  max-width: 220px;
+  gap: var(--base-size-4);
+}
+
+.mail-places-current {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mail-places-toggle .mail-place-count {
+  flex: none;
+}
+
+[data-mail-places-count]:empty {
+  display: none;
+}
+
+.mail-places-box {
+  position: fixed;
+  z-index: 6;
+  top: var(--mail-places-top, auto);
+  bottom: var(--mail-places-bottom, auto);
+  left: var(--mail-places-left, 0px);
+  box-sizing: border-box;
+  width: min(15.5rem, calc(100% - var(--base-size-16)));
+  max-height: var(--mail-places-height, var(--page-room));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--base-size-4) var(--base-size-8) var(--base-size-8);
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-medium);
+  background: var(--bgColor-default);
+  box-shadow: var(--shadow-floating-small);
+}
+
+.mail-places-box .mail-place:focus-visible {
+  outline-offset: calc(var(--base-size-2) * -1);
+}
+
+.mail-places-box .mail-place-name {
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .mail-place-list {
@@ -3405,6 +3443,10 @@ main > section[data-view="texts"] {
     font-weight: var(--base-text-weight-normal);
   }
 
+  .mail-places-toggle :is(.mail-places-current, .mail-place-count, .mail-places-chevron) {
+    display: none;
+  }
+
   .mail-box,
   .mail-header-actions {
     grid-column: 1 / -1;
@@ -3429,8 +3471,6 @@ main > section[data-view="texts"] {
   .mail-header-search .filter-label,
   .mail-search-text,
   .mail-place-title,
-  .mail-places-summary,
-  .mail-places:not(:has(.mail-places-box[open])),
   .mail-head:has(.mail-list-actions[data-picked="yes"]:not([hidden])) > :not(.mail-header-actions) {
     display: none;
   }
@@ -3609,25 +3649,15 @@ main > section[data-view="texts"] {
   .mail-prepared .button { min-height: 44px; }
 }
 
-/* In the frame Mail shows places beside the list; from 1024 px the list and
-   reading pane sit side by side at 320 px or more each. */
+/* From 1024 px the list and reading pane sit side by side at 320 px or more
+   each. The places picker never takes a column from them. */
 @media (min-width: 1000px) {
   .mail-layout {
     flex: 1 1 auto;
-    grid-template-columns: calc(var(--base-size-32) * 6) minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
     gap: 0;
     align-items: stretch;
     min-height: 0;
-  }
-
-  .mail-places-summary {
-    display: none;
-  }
-
-  .mail-places {
-    padding: var(--base-size-8);
-    border-right: var(--borderWidth-thin) solid var(--borderColor-default);
   }
 
   .mail-list {
@@ -3652,7 +3682,7 @@ main > section[data-view="texts"] {
 
 @media (min-width: 1024px) {
   .mail-layout:has(> .mail-reading:not([hidden])) {
-    grid-template-columns: calc(var(--base-size-32) * 6) minmax(var(--mail-pane-least), 1fr) minmax(var(--mail-pane-least), 1.2fr);
+    grid-template-columns: minmax(var(--mail-pane-least), 1fr) minmax(var(--mail-pane-least), 1.2fr);
   }
 
   .mail-reading {
@@ -3660,15 +3690,12 @@ main > section[data-view="texts"] {
   }
 }
 
-/* Narrower than 1024 px, Mail's list and reading pane cannot each keep 320 px
-   beside the sidebar and places, so an open conversation takes the place of
-   the list. */
+/* Keep the single-pane reader outside the wide Mail frame. */
 @media (width < 1024px) {
   .mail-layout:has(> .mail-reading:not([hidden])) {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .mail-layout:has(> .mail-reading:not([hidden])) > .mail-places,
   .mail-layout:has(> .mail-reading:not([hidden])) > .mail-list {
     display: none;
   }
@@ -3676,8 +3703,7 @@ main > section[data-view="texts"] {
 
 /* To a thumb every control of Mail is 44 px tall; with a mouse on a wider screen, a small control. */
 @media (min-width: 601px) and (hover: hover) and (pointer: fine) {
-  .mail-place,
-  .mail-places-summary {
+  .mail-place {
     min-height: var(--control-small-size);
   }
 }
@@ -3758,9 +3784,6 @@ main > section[data-view="texts"] {
 
 /* Mail writing shares the shell's controls and compact field rows. */
 .mail-write-compose {
-  margin: 0 0 var(--base-size-12);
-  width: 100%;
-  justify-content: flex-start;
   gap: var(--base-size-8);
 }
 .mail-write-compose-phone { display: none; }

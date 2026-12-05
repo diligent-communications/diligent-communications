@@ -106,8 +106,12 @@ test('one thing owns the scroll in each region of each view, and the page names 
   assert.deepEqual(ownersOf(brief), ['rows', 'panel']);
   assert.match(brief, /<div class="brief-rows" data-scroll="rows" tabindex="-1">/);
   assert.match(brief, /<aside class="panel" data-panel[^>]*>\s*<div class="panel-head">[\s\S]*?<\/div>\s*<div class="panel-body" data-scroll="panel" tabindex="-1">/);
-  // Mail: the places, the list and the conversation, each a pane.
-  assert.deepEqual(ownersOf(viewMarkup('mail')), ['places', 'list', 'reading']);
+  // Mail's picker scrolls over the frame; only the list and reader own panes.
+  const mail = viewMarkup('mail');
+  assert.deepEqual(ownersOf(mail), ['list', 'reading']);
+  assert.match(mail.slice(0, mail.indexOf('</header>')), /<nav id="mail-places"[^>]* hidden>/);
+  assert.equal(declared('', '.mail-places-box', 'position'), 'fixed');
+  assert.equal(declared('', '.mail-places-box', 'overflow-y'), 'auto');
   // Texts: the list and the conversation, each a pane.
   assert.deepEqual(ownersOf(viewMarkup('texts')), ['list', 'reading']);
   // Every other view the frame shows: one owner, which follows the header strip.
@@ -132,11 +136,9 @@ test("Mail's conversation takes exactly the room left, so one scroll of it reach
   assert.deepEqual([...reading[0]!.declarations.keys()], ['padding']);
   assert.equal(declared(MAIL_SPLIT, '.mail-reading', 'border-left'), 'var(--borderWidth-thin) solid var(--borderColor-default)');
   const split = '.mail-layout:has(> .mail-reading:not([hidden]))';
-  assert.equal(declared(MAIL_SPLIT, split, 'grid-template-columns'), 'calc(var(--base-size-32) * 6) minmax(var(--mail-pane-least), 1fr) minmax(var(--mail-pane-least), 1.2fr)');
+  assert.equal(declared(MAIL_SPLIT, split, 'grid-template-columns'), 'minmax(var(--mail-pane-least), 1fr) minmax(var(--mail-pane-least), 1.2fr)');
   assert.equal(cssPx(rules, [], 'var(--mail-pane-least)', { width: 1024, height: 700 }), 320);
-  for (const pane of ['places', 'list']) {
-    assert.equal(declared('(width < 1024px)', `${split} > .mail-${pane}`, 'display'), 'none');
-  }
+  assert.equal(declared('(width < 1024px)', `${split} > .mail-list`, 'display'), 'none');
   assert.match(viewMarkup('mail'), /<article class="mail-reading" data-mail-reading data-scroll="reading"[^>]*>[\s\S]*data-mail-thread[\s\S]*data-mail-write-actions/);
 });
 
@@ -150,7 +152,7 @@ test('what goes back to its top when the address changes: nothing within the Bri
   // The Brief and Waiting are other rows.
   assert.equal(resets('#/', '#/?show=waiting', true), 'all');
   assert.equal(resets('#/', '#/?show=waiting', false), 'all');
-  // Mail on a wide screen: the places stay, the list goes back for another place, mailbox or search, the conversation for another conversation.
+  // Mail on a wide screen: list and reader reset independently as their routes change.
   assert.deepEqual(resets('#/mail?account=a&place=primary', '#/mail/thread/t1?account=a&place=primary', true), ['reading']);
   assert.deepEqual(resets('#/mail/thread/t1?account=a&place=primary', '#/mail/thread/t2?account=a&place=primary', true), ['reading']);
   assert.deepEqual(resets('#/mail?account=a&place=primary', '#/mail?account=a&place=sent', true), ['list']);
@@ -488,7 +490,7 @@ test('a key that scrolls, pressed with focus on nothing, reaches the region that
   const owners = Array.from(html.matchAll(/<[^>]*\sdata-scroll="([^"]+)"[^>]*>/g), ([tag, owner]) => ({ owner: owner!, focus: /\stabindex="-1"/.test(tag!) }));
   assert.deepEqual(
     owners.map((one) => `${one.owner}${one.focus ? ' takes focus' : ''}`),
-    ['nav', 'rows takes focus', 'panel takes focus', 'places', 'list takes focus', 'reading takes focus', 'list takes focus', 'reading takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus'],
+    ['nav', 'rows takes focus', 'panel takes focus', 'list takes focus', 'reading takes focus', 'list takes focus', 'reading takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus'],
   );
   // It is not a control, and shows no ring.
   assert.equal(declared(FRAME, '[data-scroll]:focus-visible', 'outline'), 'none');
