@@ -427,7 +427,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
         if (draft.closing || editSubject) return save(draft);
         later(draft);
       } else if (draft.closing) dismiss(draft);
-    } else if (answer.result === 'draft_busy') {
+    } else if (answer.result === 'draft_busy' && !waitingForFirstSave(draft)) {
       if (attempt.revision !== draft.revision) draft.attempt = null;
       later(draft);
     } else if (answer.result === 'send_closed' || answer.result === 'send_open') {
@@ -453,10 +453,13 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       draft.attempt = null;
       return save(draft);
     } else {
-      if (answer.result !== 'unavailable') draft.attempt = null;
-      draft.block = answer.result;
-      const reason = answer.result === 'prepared_preflight_failed' ? answer.reason : answer.result;
-      const why = draft.prepared !== null && answer.result === 'unavailable' ? PREPARED_UNKNOWN : WHY[reason];
+      // A busy first save may still finish on the install. Keep the original
+      // request for a deliberate retry, just as when no answer came back.
+      const result = answer.result === 'draft_busy' ? 'unavailable' : answer.result;
+      if (result !== 'unavailable') draft.attempt = null;
+      draft.block = result;
+      const reason = result === 'prepared_preflight_failed' ? answer.reason : result;
+      const why = draft.prepared !== null && result === 'unavailable' ? PREPARED_UNKNOWN : WHY[reason];
       draft.status = `Not saved · ${why ?? 'This draft could not be saved.'}`;
       const closing = draft.closing;
       draft.closing = false;

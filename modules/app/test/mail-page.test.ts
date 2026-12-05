@@ -1285,7 +1285,7 @@ test('prepared reply edits stay on the device through idle, Close and leaving Ma
   assert.equal(await gmailSendCount(), sends);
 });
 
-test('an unanswered prepared save keeps its request for an explicit retry after reopening', async () => {
+test('an unanswered prepared save stays uncertain when an explicit retry is busy', async () => {
   const thread = 'pt-work-timber';
   const read = await person.call('thread_get', { account, thread });
   const message = (read.messages as { id: string }[])[0]!.id;
@@ -1295,12 +1295,27 @@ test('an unanswered prepared save keeps its request for an explicit retry after 
   const clock = composeClock();
   try {
     await withMail(mailHash({ place: 'primary' }, thread), { wide: true }, async ({ page }) => {
+      const saves = () => page.requests.filter(({ operation }) => operation === 'draft_save');
       const edit = async () => {
         await page.until(() => page.document.querySelector('[data-mail-prepared-edit]') !== null, 'prepared reply');
         await q(page, '[data-mail-prepared-edit]').fire('click');
         await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') !== null, 'prepared reply editor');
       };
+      const retry = () => {
+        assert.match(composeStatus(page), /Gmail may have saved this draft\. Check Drafts\./);
+        const control = q(page, '.mail-write-recover button') as PageNode & { disabled?: boolean };
+        assert.equal(control.textContent, 'Retry save');
+        assert.ok(!control.disabled);
+        const link = q(page, '.mail-write-recover a');
+        assert.equal(link.textContent, 'Open Drafts');
+        assert.equal(link.getAttribute('href'), mailHash({ place: 'drafts' }));
+        assert.equal(composeSend(page).disabled, true);
+        return control;
+      };
+      const firstText = 'Thanks. I have the drawings.';
+      const newerText = 'I will bring the samples and the drawings.';
       await edit();
+      await composeEdit(page, 'text', firstText);
       page.rewrite('draft_save', () => ({ result: 'unavailable' }), { unsent: true });
       await q(page, '[data-mail-write-save-prepared]').fire('click');
       await page.until(() => composeStatus(page).includes('Gmail may have saved'), 'unanswered first save');
@@ -1308,17 +1323,47 @@ test('an unanswered prepared save keeps its request for an explicit retry after 
       await q(page, '[data-mail-write-inline] [aria-label="Close"]').fire('click');
       await edit();
       assert.equal(q(page, '[data-mail-write-inline] textarea').value, 'I will bring the samples.');
-      assert.match(composeStatus(page), /Gmail may have saved/);
       assert.equal(clock.count(3000), 0);
-      const retry = q(page, '.mail-write-recover button');
-      assert.equal(retry.textContent, 'Retry save');
-      await retry.fire('click');
+
+      page.rewrite('draft_save', () => ({ result: 'draft_busy' }), { unsent: true });
+      await retry().fire('click');
+      await page.until(() => saves().length === 2, 'the explicit retry reached draft_save');
+      await page.idle();
+      retry();
+      const first = saves()[0]!.input;
+      assert.equal((first as Record<string, unknown>).text, firstText);
+      assert.deepEqual(saves().map((save) => save.input), [first, first]);
+      assert.equal(clock.count(3000), 0, 'busy did not schedule a retry');
+      await composeEdit(page, 'text', newerText);
+      retry();
+      await q(page, '[data-mail-write-inline] [aria-label="Close"]').fire('click');
+      await edit();
+      assert.equal(q(page, '[data-mail-write-inline] textarea').value, newerText);
+      assert.equal(clock.count(3000), 0, 'reopening did not schedule a retry');
+      assert.equal(saves().length, 2);
+      assert.equal((await person.call('action_get', { action: prepared.action })).result, 'action');
+
+      let savedDraft: unknown;
+      page.rewrite('draft_save', (answer) => {
+        assert.equal(answer.result, 'saved');
+        savedDraft = answer.draft;
+        return answer;
+      });
+      await retry().fire('click');
       await page.until(() => clock.count(3000) === 1, 'saved first draft, with newer edits pending');
-      const saves = () => page.requests.filter(({ operation }) => operation === 'draft_save');
-      assert.deepEqual(saves().map((save) => save.input), [saves()[0]!.input, saves()[0]!.input]);
+      assert.deepEqual(saves().map((save) => save.input), [first, first, first]);
+      await page.until(() => !page.document.querySelector('[data-mail-prepared-card]'), 'the acknowledged save consumed the proposal');
+      assert.equal((await person.call('action_get', { action: prepared.action })).result, 'unknown_action');
+      assert.equal(page.document.querySelectorAll('.mail-write-recover button').length, 0);
+      assert.equal(page.document.querySelectorAll('.mail-write-recover a').length, 0);
       clock.fire(3000);
       await page.until(() => composeStatus(page) === 'Saved', 'newer edits saved to the same draft');
-      assert.equal((saves()[2]!.input as Record<string, unknown>).text, 'I will bring the samples.');
+      assert.equal(saves().length, 4);
+      const update = saves()[3]!.input as Record<string, unknown>;
+      assert.equal(update.text, newerText);
+      assert.equal(typeof savedDraft, 'string');
+      assert.equal(update.draft, savedDraft);
+      assert.equal((await person.call('draft_get', { account, draft: update.draft })).text, newerText);
       assert.equal(page.requests.some(({ operation }) => operation === 'mail_send'), false);
     });
   } finally { clock.restore(); }
