@@ -70,7 +70,7 @@ class Channel {
 
 type Opened = { page: StandInPage; idb: ReturnType<typeof standInIndexedDB> };
 
-async function withMail(it: Setup, hash: string, options: { wide: boolean }, body: (opened: Opened) => Promise<void>): Promise<void> {
+async function withMail(it: Setup, hash: string, options: { wide: boolean; height?: number }, body: (opened: Opened) => Promise<void>): Promise<void> {
   const idb = standInIndexedDB();
   const page = await openPage({
     html,
@@ -79,7 +79,7 @@ async function withMail(it: Setup, hash: string, options: { wide: boolean }, bod
     origin: it.install.origin,
     headers: () => ({ origin: it.install.origin, 'sec-fetch-site': 'same-origin', cookie: Array.from(it.person.cookies, ([name, value]) => `${name}=${value}`).join('; ') }),
     media: (query) => (['(min-width: 1000px)', '(min-width: 1024px)'].includes(query) ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
-    window: { indexedDB: idb, BroadcastChannel: Channel },
+    window: { indexedDB: idb, BroadcastChannel: Channel, innerHeight: options.height },
   });
   let failed: { error: unknown } | null = null;
   try {
@@ -138,6 +138,104 @@ async function ready(page: StandInPage): Promise<void> {
 async function pick(page: StandInPage, thread: string): Promise<void> {
   await q(page, `.mail-row [data-mail-pick="${thread}"]`).fire('change');
 }
+
+test('an offscreen Mail picker closes on its scroll owner and leaves focus in the visible pane', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true, height: 700 }, async ({ page }) => {
+    const body = q(page, 'body');
+    const toolbar = q(page, '.mail-head');
+    const toggle = q(page, '[data-mail-places-toggle]');
+    const picker = q(page, '[data-mail-places-box]');
+    const list = q(page, '[data-mail-list]');
+    const statusBar = q(page, '[data-status-bar]');
+    let anchorTop = 49;
+    const focusList = list.focus.bind(list);
+    Object.assign(list, {
+      focus: (options: { preventScroll: boolean }) => {
+        assert.deepEqual(options, { preventScroll: true });
+        focusList();
+      },
+      removeAttribute: (name: string) => list.attributes.delete(name),
+    });
+    const rect = (left: number, top: number, width: number, height: number) => ({ left, right: left + width, top, bottom: top + height, width, height });
+    Object.assign(toggle, { getBoundingClientRect: () => rect(186, anchorTop, 120, 28) });
+    Object.assign(statusBar, { getBoundingClientRect: () => rect(0, 675, 900, 25) });
+    Object.assign(q(page, 'html'), { clientWidth: 900 });
+    Object.assign(toolbar, {
+      contains: (node: PageNode) => node === toggle,
+      getBoundingClientRect: () => rect(0, 40, 900, 42),
+      clientTop: 0, clientLeft: 0, clientWidth: 900, clientHeight: 42,
+    });
+    await ready(page);
+    for (const [target, offscreen] of [[body, -191], [page.document, -431], [toolbar, 5]] as const) {
+      anchorTop = 49;
+      await toggle.fire('click');
+      assert.equal(page.document.activeElement, q(page, '[data-mail-place="primary"]'));
+      anchorTop = offscreen;
+      await page.document.fire('scroll', { target: picker });
+      assert.equal(picker.hidden, false, 'the picker keeps its own scrolling');
+      await page.document.fire('scroll', { target });
+      assert.equal(picker.hidden, true);
+      assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+      assert.equal(page.document.activeElement, list);
+      assert.equal(list.getAttribute('data-mail-places-return-focus'), '');
+      await list.fire('blur');
+      assert.equal(list.getAttribute('data-mail-places-return-focus'), null);
+    }
+    assert.deepEqual(changes(page), []);
+  });
+});
+
+test('the desktop Mail picker keeps place names, counts, focus and links in the selected mailbox', async () => {
+  const it = await setUp(true);
+  const workLabel = 'Billing for the north workshop and the winter deliveries that go to the east gate';
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page }) => {
+    const labelsFor = (name: string, id: string, count: number) => (answer: Record<string, unknown>) => ({
+      ...answer,
+      tabs: [{ place: 'primary', unread_about: count }],
+      labels: [{ id, name, kind: 'label', shown: true, unread: count + 1 }],
+    });
+    page.rewrite('mail_labels', labelsFor(workLabel, 'Label_billing', 3), { when: (input) => input.account === it.account, times: Infinity });
+    page.rewrite('mail_labels', labelsFor('Home reading', 'Label_home', 8), { when: (input) => input.account === it.home, times: Infinity });
+    await page.until(() => q(page, '[data-mail-places-count]').textContent === '~3', 'Work place count');
+
+    const toggle = q(page, '[data-mail-places-toggle]');
+    const control = q(page, '[data-mail-places-control]');
+    const picker = q(page, '[data-mail-places-box]');
+    assert.ok(q(page, '[data-mail-desktop-places]').querySelector('[data-mail-places-control]'));
+    assert.ok(picker.hidden);
+    assert.equal(toggle.getAttribute('aria-label'), 'Tabs, folders and labels, Primary, about 3 unread');
+    await control.fire('keydown', { key: 'ArrowDown', target: toggle });
+    const primary = q(page, '[data-mail-place="primary"]');
+    assert.equal(page.document.activeElement, primary);
+    await control.fire('keydown', { key: 'ArrowDown', target: primary });
+    assert.equal(page.document.activeElement, q(page, '[data-mail-place="updates"]'));
+    await control.fire('keydown', { key: 'End', target: page.document.activeElement });
+    const billing = q(page, '[data-mail-place="label:Label_billing"]');
+    assert.equal(page.document.activeElement, billing);
+    await billing.fire('click');
+    assert.equal(page.document.activeElement, toggle);
+    assert.ok(picker.hidden);
+    page.go(billing.getAttribute('href')!);
+    await page.until(() => q(page, '[data-mail-places-current]').textContent === workLabel, 'Work label is current');
+    assert.equal(toggle.getAttribute('aria-label'), `Tabs, folders and labels, ${workLabel}, 4 unread`);
+    await toggle.fire('click');
+    assert.equal(page.document.activeElement, q(page, '[data-mail-place="label:Label_billing"]'));
+
+    const mailbox = q(page, '[data-mail-box]');
+    mailbox.value = it.home!;
+    await mailbox.fire('change');
+    await page.until(() => q(page, '[data-mail-places-count]').textContent === '~8', 'Home place count');
+    assert.ok(picker.hidden);
+    assert.equal(q(page, '[data-mail-places-current]').textContent, 'Primary');
+    assert.equal(page.document.querySelector('[data-mail-place="label:Label_billing"]'), null);
+    const reading = q(page, '[data-mail-place="label:Label_home"]');
+    assert.equal(new URL(reading.getAttribute('href')!, it.install.origin).hash, hashOf(it.home!, { place: 'label:Label_home' }));
+    await toggle.fire('click');
+    await page.document.fire('pointerdown', { target: mailbox });
+    assert.ok(picker.hidden, 'pressing outside dismisses the picker');
+  });
+});
 
 test('rows are picked one by one or all at once, and the changes for them show over the list, each with its key; nothing picked, none shows', async () => {
   const it = await setUp();
@@ -411,26 +509,27 @@ test('on a phone the header holds places, search and the selection bar', async (
     const entries = q(page, '[data-mail-places]').querySelectorAll('[data-mail-place]');
     assert.deepEqual(entries.map((entry) => {
       const count = entry.querySelector('.mail-place-count');
-      return [entry.getAttribute('data-mail-place'), entry.querySelector('.mail-place-name')!.textContent, count?.textContent, count?.getAttribute('aria-label')];
+      if (count) assert.equal(count.getAttribute('aria-hidden'), 'true');
+      return [entry.getAttribute('data-mail-place'), entry.querySelector('.mail-place-name')!.textContent, count?.textContent, entry.getAttribute('aria-label')];
     }), [
-      ['primary', 'Primary', '~1', 'about 1 unread'],
-      ['updates', 'Updates', '~2', 'about 2 unread'],
-      ['promotions', 'Promotions', '~3', 'about 3 unread'],
-      ['starred', 'Starred', '4', '4'],
-      ['important', 'Important', '5', '5'],
-      ['sent', 'Sent', '16', '16'],
-      ['drafts', 'Drafts', '17', '17'],
-      ['all', 'All Mail', undefined, undefined],
-      ['spam', 'Spam', '18', '18'],
-      ['trash', 'Trash', '19', '19'],
-      ['label:Label_billing', 'Billing', '7', '7'],
-      ['label:Label_jobs', 'Jobs', '8', '8'],
+      ['primary', 'Primary', '~1', 'Primary, about 1 unread'],
+      ['updates', 'Updates', '~2', 'Updates, about 2 unread'],
+      ['promotions', 'Promotions', '~3', 'Promotions, about 3 unread'],
+      ['starred', 'Starred', '4', 'Starred, 4 unread'],
+      ['important', 'Important', '5', 'Important, 5 unread'],
+      ['sent', 'Sent', '16', 'Sent, 16 conversations'],
+      ['drafts', 'Drafts', '17', 'Drafts, 17 conversations'],
+      ['all', 'All Mail', undefined, null],
+      ['spam', 'Spam', '18', 'Spam, 18 conversations'],
+      ['trash', 'Trash', '19', 'Trash, 19 conversations'],
+      ['label:Label_billing', 'Billing', '7', 'Billing, 7 unread'],
+      ['label:Label_jobs', 'Jobs', '8', 'Jobs, 8 unread'],
     ]);
     const focusedPlace = entries[0]!;
     focusedPlace.focus();
     await page.document.fire('keydown', { key: 'Escape', target: focusedPlace });
     assert.equal(places.getAttribute('aria-expanded'), 'false');
-    assert.equal((q(page, '[data-mail-places-box]') as unknown as { open: boolean }).open, false);
+    assert.ok(q(page, '[data-mail-places-box]').hidden);
     assert.equal(page.document.activeElement, places);
     const [first] = picks(page) as [string];
     await pick(page, first);
@@ -626,6 +725,31 @@ test('opening a conversation from a row focuses the reading pane, and Escape or 
   });
 });
 
+test('Close from the Mail reader preserves the mailbox and the list route that opened it', async () => {
+  const it = await setUp(true);
+  const cases: { wide: boolean; account: string; where: Record<string, string>; title: string }[] = [
+    { wide: true, account: it.account, where: { search: 'fence' }, title: 'Search: fence' },
+    { wide: false, account: it.home!, where: { place: 'primary' }, title: 'Primary' },
+  ];
+  for (const { wide, account, where, title } of cases) {
+    const list = hashOf(account, where);
+    await withMail(it, list, { wide }, async ({ page }) => {
+      await page.until(() => page.document.querySelector('.mail-row-link') !== null, 'mail rows');
+      const row = q(page, '.mail-row-link');
+      row.focus();
+      page.go(row.getAttribute('href')!);
+      await page.until(() => q(page, '[data-mail-thread]').textContent !== '', 'conversation loaded');
+      const close = q(page, '[data-mail-back]');
+      assert.equal(close.getAttribute('href'), list);
+      close.focus();
+      page.go(close.getAttribute('href')!);
+      await page.until(() => q(page, '[data-mail-reading]').hidden && q(page, '[data-mail-place-title]').textContent === title, 'the original list is shown');
+      assert.equal(q(page, '[data-mail-box]').value, account);
+      assert.equal(q(page, '[data-mail-words]').value, where.search ?? '');
+    });
+  }
+});
+
 test('after archiving with focus on a row or the selection bar, focus moves to a remaining row or the heading', async () => {
   const it = await setUp();
   await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true }, async ({ page }) => {
@@ -756,6 +880,7 @@ test('the labels refresh after Close restores focus to Starred or the current pl
     await withRefreshAfterClose(async (page, _thread, resume) => {
       const key = keep ? 'starred' : 'label:Label_billing';
       const selector = `[data-mail-place="${key}"]`;
+      await q(page, '[data-mail-places-toggle]').fire('click');
       const before = q(page, selector);
       before.focus();
       if (!keep) {
@@ -789,7 +914,7 @@ test('the list refresh after Close restores a focused bulk Archive button or fal
   }
 });
 
-test('a narrow refresh reveals the offscreen Primary fallback when a deep place is removed', async () => {
+test('a narrow refresh reveals Primary inside the picker when a deep place is removed', async () => {
   const it = await setUp();
   await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: false }, async ({ page, idb }) => {
     await ready(page);
@@ -813,29 +938,26 @@ test('a narrow refresh reveals the offscreen Primary fallback when a deep place 
       await q(page, '[data-mail-places-toggle]').fire('click');
       const selector = `[data-mail-place="label:${gone.id}"]`;
       q(page, selector).focus();
-      // The stand-in has no browser layout. Model the narrow page scrolled
-      // to the deep label, and its native scroll when Primary receives focus.
-      const scroll = Object.assign(q(page, 'body'), { scrollTop: 1800 });
-      const primaryTop = () => 180 - scroll.scrollTop;
-      assert.ok(primaryTop() < 0, 'Primary is above the viewport');
+      // The stand-in has no layout. Position Primary above the picker after
+      // scrolling to the deep label. Its fallback must move only the picker.
+      const body = Object.assign(q(page, 'body'), { scrollTop: 32 });
+      const picker = Object.assign(q(page, '[data-mail-places-box]'), {
+        scrollTop: 1300, clientHeight: 500, clientTop: 0, getBoundingClientRect: () => ({ top: 100 }),
+      });
+      const primaryTop = () => 130 - picker.scrollTop;
       const document = page.document as PageNode & { createElement(tag: string): PageNode };
       const create = document.createElement.bind(document);
       document.createElement = (tag) => {
         const node = create(tag);
-        if (tag === 'a') {
-          const focus = node.focus.bind(node);
-          node.focus = ({ preventScroll }: { preventScroll?: boolean } = {}) => {
-            if (node.getAttribute('data-mail-place') === 'primary' && !preventScroll) scroll.scrollTop = 0;
-            focus();
-          };
-        }
+        if (tag === 'a') Object.assign(node, { getBoundingClientRect: () => ({ top: primaryTop(), bottom: primaryTop() + 44 }) });
         return node;
       };
       pending.release();
       await page.until(() => page.document.querySelector(selector) === null, 'the label is removed');
       await page.idle();
       assert.equal(page.document.activeElement, q(page, '[data-mail-place="primary"]'));
-      assert.ok(primaryTop() >= 0 && primaryTop() < 700, 'the focused fallback is in the viewport');
+      assert.equal(primaryTop(), 100, 'the focused fallback is revealed at the top of the picker');
+      assert.equal(body.scrollTop, 32, 'the page does not move');
     } finally {
       pending.release();
     }

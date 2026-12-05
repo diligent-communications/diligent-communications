@@ -519,7 +519,7 @@ test('Mail rows show sender, subject, snippet and time with a native conversatio
       })),
     }), { when: (input) => input.thread === 'pt-work-timber' });
     await page.until(() => subjects(page).length > 0, 'the rows');
-    assert.equal((q(page, '[data-mail-places-box]') as unknown as { open: boolean }).open, false);
+    assert.ok(q(page, '[data-mail-places-box]').hidden);
     const row = q(page, '[data-mail-row="pt-work-timber"]');
     assert.equal(row.tag, 'li');
     assert.equal(row.querySelector('.mail-who')!.textContent, 'Timber Yard');
@@ -570,7 +570,8 @@ test('read and unread conversations, named labels, multiple messages and drafts 
     // The list answer has no attachment flag. A row does not fetch a body to
     // infer one. Attachment details are checked through the conversation.
     assert.equal(draft.querySelector('.mail-attachments'), null);
-    assert.equal((q(page, '[data-mail-places-box]') as unknown as { open: boolean }).open, true);
+    assert.ok(q(page, '[data-mail-places-box]').hidden);
+    assert.equal(q(page, '[data-mail-places-current]').textContent, 'Drafts');
   });
 });
 
@@ -1211,6 +1212,213 @@ test('a prepared reply displays literal words and only makes a Gmail draft after
   assert.equal(await gmailSendCount(), sends);
 });
 
+test('prepared reply edits stay on the device through idle, Close and leaving Mail until Save draft', async () => {
+  const thread = 'pt-work-timber';
+  const read = await person.call('thread_get', { account, thread });
+  const message = (read.messages as { id: string }[])[0]!.id;
+  const prepared = await person.call('action_prepare', { account, thread, message, kind: 'reply', words: 'Thanks for the update.' });
+  assert.equal(prepared.result, 'prepared');
+  const draftIds = async () => {
+    const list = await person.call('mail_list', { account, place: 'drafts' });
+    return (list.rows as { draft?: string }[]).flatMap((row) => row.draft === undefined ? [] : [row.draft]);
+  };
+  const before = await draftIds();
+  const sends = await gmailSendCount();
+  const hash = mailHash({ place: 'primary' }, thread);
+  const edited = 'Thanks. I will review the plans tomorrow.';
+  await withMail(hash, { wide: true }, async ({ page }) => {
+    const edit = async () => {
+      await page.until(() => page.document.querySelector('[data-mail-prepared-edit]') !== null, 'prepared reply');
+      await q(page, '[data-mail-prepared-edit]').fire('click');
+      await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') !== null, 'prepared reply editor');
+    };
+    const saves = () => page.requests.filter(({ operation }) => operation === 'draft_save');
+
+    await edit();
+    await composeEdit(page, 'text', edited);
+    await new Promise((resolve) => setTimeout(resolve, 3100));
+    await page.idle();
+    assert.equal(saves().length, 0, 'idle typing made no save request');
+    assert.equal(composeStatus(page), 'Not saved to Gmail');
+
+    const beforeClose = edited + '\nI will bring the samples.';
+    await composeEdit(page, 'text', beforeClose);
+    await q(page, '[data-mail-write-inline] [aria-label="Close"]').fire('click');
+    await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') === null, 'closed editor');
+    await edit();
+    assert.equal(q(page, '[data-mail-write-inline] textarea').value, beforeClose);
+    assert.equal(composeStatus(page), 'Not saved to Gmail');
+
+    const pickerControl = q(page, '[data-mail-places-control]');
+    const toggle = q(page, '[data-mail-places-toggle]');
+    await pickerControl.fire('keydown', { key: 'ArrowDown', target: toggle });
+    await pickerControl.fire('keydown', { key: 'ArrowDown', target: page.document.activeElement });
+    const updates = q(page, '[data-mail-place="updates"]');
+    assert.equal(page.document.activeElement, updates);
+    await updates.fire('click', { detail: 0 });
+    page.go(updates.getAttribute('href')!);
+    await page.until(() => q(page, '[data-mail-places-current]').textContent === 'Updates', 'the chosen place');
+    assert.ok(page.document.activeElement === toggle, 'parking the inline reply keeps focus on the picker trigger');
+    assert.equal(saves().length, 0, 'choosing a place made no save request');
+    page.go(hash);
+    await edit();
+    assert.equal(q(page, '[data-mail-write-inline] textarea').value, beforeClose);
+
+    const finished = beforeClose + '\nSee you then.';
+    await composeEdit(page, 'text', finished);
+    page.go('#/settings');
+    await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') === null, 'parked editor');
+    page.go(hash);
+    await edit();
+    assert.equal(q(page, '[data-mail-write-inline] textarea').value, finished);
+    await page.idle();
+    assert.equal(saves().length, 0, 'closing, parking and recovering made no save request');
+    assert.deepEqual(await draftIds(), before);
+    assert.equal((await person.call('action_get', { action: prepared.action })).result, 'action');
+
+    const clock = composeClock();
+    try {
+      await q(page, '[data-mail-write-save-prepared]').fire('click');
+      await page.until(() => composeStatus(page) === 'Saved' && !page.document.querySelector('[data-mail-prepared-card]'), 'saved draft and consumed proposal');
+      assert.equal(saves().length, 1);
+      assert.equal((saves()[0]!.input as Record<string, unknown>).account, account);
+      const created = (await draftIds()).filter((draft) => !before.includes(draft));
+      assert.equal(created.length, 1, 'one draft created in the original mailbox');
+      const draft = created[0]!;
+      assert.equal((await person.call('draft_get', { account, draft })).text, finished);
+      assert.equal((await person.call('action_get', { action: prepared.action })).result, 'unknown_action');
+
+      await composeEdit(page, 'text', 'One more change after Save draft.');
+      clock.fire(3000);
+      await page.until(() => composeStatus(page) === 'Saved', 'subsequent autosave');
+      assert.equal((saves()[1]!.input as Record<string, unknown>).draft, draft);
+      assert.deepEqual((await draftIds()).filter((id) => !before.includes(id)), [draft]);
+      assert.equal((await person.call('draft_get', { account, draft })).text, 'One more change after Save draft.');
+      assert.equal(clock.count(10_000), 0);
+    } finally { clock.restore(); }
+    assert.equal(page.requests.some(({ operation }) => operation === 'mail_send'), false);
+  });
+  assert.equal(await gmailSendCount(), sends);
+});
+
+test('an unanswered prepared save stays uncertain when an explicit retry is busy', async () => {
+  const thread = 'pt-work-timber';
+  const read = await person.call('thread_get', { account, thread });
+  const message = (read.messages as { id: string }[])[0]!.id;
+  const prepared = await person.call('action_prepare', { account, thread, message, kind: 'reply', words: 'Thanks for the details.' });
+  assert.equal(prepared.result, 'prepared');
+  const sends = await gmailSendCount();
+  const clock = composeClock();
+  try {
+    await withMail(mailHash({ place: 'primary' }, thread), { wide: true }, async ({ page }) => {
+      const saves = () => page.requests.filter(({ operation }) => operation === 'draft_save');
+      const edit = async () => {
+        await page.until(() => page.document.querySelector('[data-mail-prepared-edit]') !== null, 'prepared reply');
+        await q(page, '[data-mail-prepared-edit]').fire('click');
+        await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') !== null, 'prepared reply editor');
+      };
+      const retry = () => {
+        assert.match(composeStatus(page), /Gmail may have saved this draft\. Check Drafts\./);
+        const control = q(page, '.mail-write-recover button') as PageNode & { disabled?: boolean };
+        assert.equal(control.textContent, 'Retry save');
+        assert.ok(!control.disabled);
+        const link = q(page, '.mail-write-recover a');
+        assert.equal(link.textContent, 'Open Drafts');
+        assert.equal(link.getAttribute('href'), mailHash({ place: 'drafts' }));
+        assert.equal(composeSend(page).disabled, true);
+        return control;
+      };
+      const firstText = 'Thanks. I have the drawings.';
+      const newerText = 'I will bring the samples and the drawings.';
+      await edit();
+      await composeEdit(page, 'text', firstText);
+      page.rewrite('draft_save', () => ({ result: 'unavailable' }), { unsent: true });
+      await q(page, '[data-mail-write-save-prepared]').fire('click');
+      await page.until(() => composeStatus(page).includes('Gmail may have saved'), 'unanswered first save');
+      await composeEdit(page, 'text', 'I will bring the samples.');
+      await q(page, '[data-mail-write-inline] [aria-label="Close"]').fire('click');
+      await edit();
+      assert.equal(q(page, '[data-mail-write-inline] textarea').value, 'I will bring the samples.');
+      assert.equal(clock.count(3000), 0);
+
+      page.rewrite('draft_save', () => ({ result: 'draft_busy' }), { unsent: true });
+      await retry().fire('click');
+      await page.until(() => saves().length === 2, 'the explicit retry reached draft_save');
+      await page.idle();
+      retry();
+      const first = saves()[0]!.input;
+      assert.equal((first as Record<string, unknown>).text, firstText);
+      assert.deepEqual(saves().map((save) => save.input), [first, first]);
+      assert.equal(clock.count(3000), 0, 'busy did not schedule a retry');
+      await composeEdit(page, 'text', newerText);
+      retry();
+      await q(page, '[data-mail-write-inline] [aria-label="Close"]').fire('click');
+      await edit();
+      assert.equal(q(page, '[data-mail-write-inline] textarea').value, newerText);
+      assert.equal(clock.count(3000), 0, 'reopening did not schedule a retry');
+      assert.equal(saves().length, 2);
+      assert.equal((await person.call('action_get', { action: prepared.action })).result, 'action');
+
+      let savedDraft: unknown;
+      page.rewrite('draft_save', (answer) => {
+        assert.equal(answer.result, 'saved');
+        savedDraft = answer.draft;
+        return answer;
+      });
+      await retry().fire('click');
+      await page.until(() => clock.count(3000) === 1, 'saved first draft, with newer edits pending');
+      assert.deepEqual(saves().map((save) => save.input), [first, first, first]);
+      await page.until(() => !page.document.querySelector('[data-mail-prepared-card]'), 'the acknowledged save consumed the proposal');
+      assert.equal((await person.call('action_get', { action: prepared.action })).result, 'unknown_action');
+      assert.equal(page.document.querySelectorAll('.mail-write-recover button').length, 0);
+      assert.equal(page.document.querySelectorAll('.mail-write-recover a').length, 0);
+      clock.fire(3000);
+      await page.until(() => composeStatus(page) === 'Saved', 'newer edits saved to the same draft');
+      assert.equal(saves().length, 4);
+      const update = saves()[3]!.input as Record<string, unknown>;
+      assert.equal(update.text, newerText);
+      assert.equal(typeof savedDraft, 'string');
+      assert.equal(update.draft, savedDraft);
+      assert.equal((await person.call('draft_get', { account, draft: update.draft })).text, newerText);
+      assert.equal(page.requests.some(({ operation }) => operation === 'mail_send'), false);
+    });
+  } finally { clock.restore(); }
+  assert.equal(await gmailSendCount(), sends);
+});
+
+test('a deliberate Send on a prepared reply saves the edited words and still offers Undo', async () => {
+  const thread = 'pt-work-timber';
+  const read = await person.call('thread_get', { account, thread });
+  const message = (read.messages as { id: string }[])[0]!.id;
+  const prepared = await person.call('action_prepare', { account, thread, message, kind: 'reply', words: 'Thanks for the details.' });
+  assert.equal(prepared.result, 'prepared');
+  const sends = await gmailSendCount();
+  const clock = composeClock();
+  try {
+    await withMail(mailHash({ place: 'primary' }, thread), { wide: true }, async ({ page }) => {
+      await page.until(() => page.document.querySelector('[data-mail-prepared-edit]') !== null, 'prepared reply');
+      await q(page, '[data-mail-prepared-edit]').fire('click');
+      await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') !== null, 'prepared reply editor');
+      const edited = 'Thanks. I will review the plans tomorrow.';
+      await composeEdit(page, 'text', edited);
+      assert.equal(clock.count(3000), 0, 'the edit did not schedule the first save');
+      assert.equal(page.requests.some(({ operation }) => operation === 'draft_save'), false);
+      await composeSend(page).fire('click');
+      await page.until(() => clock.count(10_000) === 1, 'the saved draft is in its Undo wait');
+      const saves = page.requests.filter(({ operation }) => operation === 'draft_save');
+      assert.equal(saves.length, 1);
+      assert.equal((saves[0]!.input as Record<string, unknown>).text, edited);
+      assert.equal((saves[0]!.input as Record<string, unknown>).prepared, prepared.action);
+      await q(page, '[data-mail-send-undo]').fire('click');
+      assert.equal(clock.count(10_000), 0);
+      assert.equal(q(page, '[data-mail-write-inline] textarea').value, edited);
+      assert.equal(composeStatus(page), 'Saved');
+      assert.equal(page.requests.some(({ operation }) => operation === 'mail_send'), false);
+    });
+  } finally { clock.restore(); }
+  assert.equal(await gmailSendCount(), sends);
+});
+
 test('on the phone an uncertain prepared save leads to Drafts and can be abandoned without deleting a Gmail draft', async () => {
   const thread = 'pt-work-timber';
   const checked = await person.call('thread_get', { account, thread });
@@ -1746,9 +1954,12 @@ test('Escape leaves the editor behind Withdraw, Discard, the label picker, and t
     await q(page, '[data-mail-change="label"]').fire('click');
     const places = q(page, '[data-mail-places-toggle]');
     await places.fire('click');
+    const focusedPlace = page.document.activeElement;
+    assert.ok(focusedPlace?.getAttribute('data-mail-place'));
     await escape();
     assert.equal(page.document.querySelector('[data-mail-label-picker]'), null);
     assert.equal(places.getAttribute('aria-expanded'), 'true');
+    assert.equal(page.document.activeElement, focusedPlace, 'label dismissal leaves focus in Places');
     assert.ok(editor());
     await escape();
     assert.equal(places.getAttribute('aria-expanded'), 'false');

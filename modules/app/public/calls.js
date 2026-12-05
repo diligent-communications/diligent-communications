@@ -31,7 +31,7 @@ const columns = [
   ['words', 'Words', 168], ['matter', 'On the Brief', 170],
 ].map(([key, title, width]) => ({ key, title, width, type: 'text', binding: { mode: 'source', summary: title } }));
 
-export function makeCallsView({ root, el, call, whenName, rerender }) {
+export function makeCallsView({ root, el, call, whenName, rerender, personNames = async () => new Map() }) {
   const find = (name) => root.querySelector(`[data-calls-${name}]`);
   const list = find('list');
   const gridPlace = find('grid');
@@ -58,6 +58,9 @@ export function makeCallsView({ root, el, call, whenName, rerender }) {
   let importEpoch = 0;
   let request = null;
   let busy = false;
+  // The names `person_find` gave the numbers shown, read again each time the
+  // list or a call is opened from the start.
+  let names = new Map();
 
   function setState(text, again = false) {
     status.textContent = text;
@@ -85,12 +88,30 @@ export function makeCallsView({ root, el, call, whenName, rerender }) {
     grid = null;
     cursor = null;
     rows = [];
+    names = new Map();
     rowsPlace.replaceChildren();
     detail.replaceChildren();
     closeImport();
   }
 
-  const titleOf = (row) => row.with || row.number || 'Unknown caller';
+  // A call whose number one person alone holds shows that name. The label
+  // the feeder sent and the number stay on the call.
+  const nameOfCall = (row) => {
+    const name = names.get(row.number);
+    return typeof name === 'string' && name !== '' ? name : null;
+  };
+  const titleOf = (row) => nameOfCall(row) ?? (row.with || row.number || 'Unknown caller');
+  const numberShown = (row) => row.number !== '' && (row.with !== '' || nameOfCall(row) !== null);
+  const sentAs = (row) => {
+    const name = nameOfCall(row);
+    return name !== null && row.with !== '' && row.with !== name ? row.with : '';
+  };
+  async function learnNames(turn, shown, fresh) {
+    const learned = await personNames(shown.map((row) => row.number), fresh ? new Map() : names);
+    if (turn !== revision) return false;
+    names = learned;
+    return true;
+  }
   const previewOf = (row) => row.preview.split(/\r?\n/).find((line) => line.trim() !== '') || 'No transcript';
   const callLink = (row, title, className = 'row-title') => el('a', { class: className, href: `${callsHome}/${row.message}`, text: title });
   const matterLink = (matter) => matter === null || !isCallId(matter.id) ? null
@@ -101,7 +122,7 @@ export function makeCallsView({ root, el, call, whenName, rerender }) {
     return el('li', { class: 'calls-row' },
       el('a', { class: 'calls-row-link', href: `${callsHome}/${row.message}` },
         el('span', { class: 'calls-row-top' }, el('strong', { text: titleOf(row) }), time(row)),
-        el('span', { class: 'calls-row-bottom' }, el('span', { text: directionResult(row) }),
+        el('span', { class: 'calls-row-bottom' }, el('span', { text: nameOfCall(row) !== null && row.number !== '' ? `${directionResult(row)} · ${row.number}` : directionResult(row) }),
           el('span', { class: 'calls-row-text', text: previewOf(row) }),
           row.matter === null ? null : el('span', { class: 'calls-row-matter', text: row.matter.title }))));
   }
@@ -117,7 +138,7 @@ export function makeCallsView({ root, el, call, whenName, rerender }) {
       values: { when: row.happened_at, who: party, direction, length, words: preview, matter: row.matter?.title ?? '' },
       nodes: {
         when: cell(time(row)),
-        who: cell(callLink(row, party), row.with && row.number ? el('span', { class: 'muted calls-number', text: row.number }) : null),
+        who: cell(callLink(row, party), numberShown(row) ? el('span', { class: 'muted calls-number', text: row.number }) : null),
         direction: cell(direction), length: cell(length), words: cell(preview), matter: cell(matterLink(row.matter)),
       },
     };
@@ -158,6 +179,7 @@ export function makeCallsView({ root, el, call, whenName, rerender }) {
       setState('Calls could not be loaded.', true);
       return;
     }
+    if (!(await learnNames(turn, answer.calls, before === null))) return;
     rows = before === null ? answer.calls : [...rows, ...answer.calls];
     cursor = answer.next;
     const withWords = rows.find((row) => row.revision > 0);
@@ -197,11 +219,13 @@ export function makeCallsView({ root, el, call, whenName, rerender }) {
       return;
     }
     const row = answer.call;
+    if (!(await learnNames(turn, [row], true))) return;
     setState('');
     const heading = el('h2', { class: 'calls-party', tabindex: '-1', text: titleOf(row) });
     detail.append(heading,
       el('p', { class: 'muted calls-detail-meta' }, time(row), ` · ${directionResult(row)}`,
-        row.number && row.with ? ` · ${row.number}` : null,
+        numberShown(row) ? ` · ${row.number}` : null,
+        sentAs(row) === '' ? null : ` · Sent as ${sentAs(row)}`,
         row.duration_seconds === null ? null : ` · ${lengthOf(row.duration_seconds)}`),
       row.matter === null ? nullNode() : el('p', { class: 'calls-matter' }, matterLink(row.matter)),
       el('h3', { text: 'Transcript' }),

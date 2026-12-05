@@ -7,6 +7,7 @@ const RECIPIENT_NEEDED = 'Add at least one address in To or Cc.';
 const SEND_AGAIN = 'The draft changed. Press Send again.';
 const DROP_NOTICE_KEY = 'diligent-compose-send-notice';
 const NOT_SENT = 'Mail was not sent by this press.';
+const PREPARED_LOCAL = 'Not saved to Gmail';
 const PREPARED_UNKNOWN = 'Gmail may have saved this draft. Check Drafts.';
 const STOP_SAVE = ['draft_changed', 'send_closed', 'send_open', 'prepared_create_unknown', 'prepared_unavailable'];
 const DROP_NOTICES = {
@@ -99,6 +100,7 @@ const copyStartsConversation = 'This copy will start a new conversation.';
 
 export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly, updated, draftsHref, returnToMail }) {
   const editors = new Map();
+  const preparedWrites = new Map();
   let front = null;
   let opening = null;
   let restoring = null;
@@ -115,6 +117,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     reopen: (id) => void openDraft(id, null), copy: (entry, values) => void copyFromSend(entry, values),
     changed: drawEditors });
   const isOpen = (draft) => editors.get(draft.slot) === draft;
+  const waitingForFirstSave = (draft) => draft.prepared !== null && draft.id === null;
   const savedReply = (draft) => ({ kind: draft.kind, parent: draft.parent, originalSubject: draft.originalSubject, thread: draft.thread });
   const replyKey = (kind, thread, message) => `compose:${kind}:${thread}:${message}`;
 
@@ -186,7 +189,6 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       if (value !== draft.values[name]) edited(draft, name, value);
     }
     if (!canSend(draft)) return;
-    draft.allowAutoSave = true;
     showSendHint(draft, '');
     if (!draft.dirty && draft.pending === null && draft.id !== null && draft.version !== null) {
       startUndo(draft);
@@ -197,7 +199,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     const replyThread = !draft.copyReply && draft.kind.startsWith('reply') ? draft.thread ?? draft.parent?.thread : undefined;
     sendPress = { draft, revision: draft.revision, values: { ...draft.values }, reply: pressReply(draft), replyThread };
     drawEditors();
-    void save(draft);
+    void save(draft, true);
   }
 
   // The original parent is part of the press. Gmail assigns the saved thread
@@ -285,7 +287,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     if (draft.externalCopy !== null) draft.externalCopy.disabled = !sender.available(draft.area.account, draft.id);
     draft.recover.replaceChildren(...[
       draft.block === 'draft_changed' ? button('Load draft from Gmail', () => void openDraft(draft.id, draft.origin, true)) : null,
-      draft.block === 'unavailable' ? button('Retry save', () => void save(draft)) : null,
+      draft.block === 'unavailable' ? button('Retry save', () => void save(draft, true)) : null,
       draft.block === 'needs_sign_in' ? el('a', { href: '#/accounts', class: 'button button-quiet', text: 'Sign in again' }) : null,
       (draft.block === 'prepared_create_unknown' || (draft.prepared !== null && draft.block === 'unavailable'))
         ? el('a', { href: draftsHref(draft.area.account), class: 'button button-quiet', text: 'Open Drafts' }) : null,
@@ -315,25 +317,35 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       }
       if (old !== key) await cache.remove('draft', account, old);
     });
+    // Reopening or discarding a proposal waits for its last device write.
+    const proposalKey = draft.pendingKey;
+    if (proposalKey.startsWith('prepared:') && (key === proposalKey || old === proposalKey)) {
+      const write = draft.local;
+      preparedWrites.set(proposalKey, write);
+      void write.finally(() => {
+        if (preparedWrites.get(proposalKey) === write) preparedWrites.delete(proposalKey);
+      });
+    }
     return draft.local;
   }
 
   function later(draft, delay = SAVE_AFTER) {
     clearTimeout(draft.timer);
+    if (waitingForFirstSave(draft)) return;
     draft.timer = setTimeout(() => void save(draft), delay);
   }
 
   function edited(draft, name, value) {
     if (draft.readOnly) return;
     if (value === draft.values[name]) return;
-    draft.allowAutoSave = true;
     draft.values[name] = value;
     if ((name === 'to' || name === 'cc') && hasRecipient(draft)) draft.recipientHint.textContent = '';
     draft.dirty = true;
     draft.revision += 1;
-    if (!STOP_SAVE.includes(draft.block)) {
+    const localOnly = waitingForFirstSave(draft);
+    if (!STOP_SAVE.includes(draft.block) && !(localOnly && draft.block === 'unavailable')) {
       draft.block = null;
-      draft.status = 'Saving…';
+      draft.status = localOnly && draft.pending === null ? PREPARED_LOCAL : 'Saving…';
       later(draft);
     }
     if (sendPress?.draft === draft && value !== sendPress.values[name]) dropPress(draft, 'changed');
@@ -341,10 +353,11 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     void remember(draft);
   }
 
-  function save(draft) {
+  function save(draft, explicit = false) {
     clearTimeout(draft.timer);
     if (lostSaveScope(draft) || draft.readOnly || draft.confirming) return;
     if (draft.pending !== null) return draft.pending;
+    if (waitingForFirstSave(draft) && !explicit) return;
     if (!draft.dirty) {
       if (draft.closing) dismiss(draft);
       return;
@@ -414,7 +427,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
         if (draft.closing || editSubject) return save(draft);
         later(draft);
       } else if (draft.closing) dismiss(draft);
-    } else if (answer.result === 'draft_busy') {
+    } else if (answer.result === 'draft_busy' && !waitingForFirstSave(draft)) {
       if (attempt.revision !== draft.revision) draft.attempt = null;
       later(draft);
     } else if (answer.result === 'send_closed' || answer.result === 'send_open') {
@@ -440,10 +453,13 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       draft.attempt = null;
       return save(draft);
     } else {
-      if (answer.result !== 'unavailable') draft.attempt = null;
-      draft.block = answer.result;
-      const reason = answer.result === 'prepared_preflight_failed' ? answer.reason : answer.result;
-      const why = draft.prepared !== null && answer.result === 'unavailable' ? PREPARED_UNKNOWN : WHY[reason];
+      // A busy first save may still finish on the install. Keep the original
+      // request for a deliberate retry, just as when no answer came back.
+      const result = answer.result === 'draft_busy' ? 'unavailable' : answer.result;
+      if (result !== 'unavailable') draft.attempt = null;
+      draft.block = result;
+      const reason = result === 'prepared_preflight_failed' ? answer.reason : result;
+      const why = draft.prepared !== null && result === 'unavailable' ? PREPARED_UNKNOWN : WHY[reason];
       draft.status = `Not saved · ${why ?? 'This draft could not be saved.'}`;
       const closing = draft.closing;
       draft.closing = false;
@@ -472,7 +488,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
   function close(draft = front) {
     if (draft === null) return;
     dropPress(draft);
-    if (draft.readOnly || !draft.dirty || !draft.allowAutoSave || draft.block !== null) dismiss(draft);
+    if (draft.readOnly || !draft.dirty || draft.block !== null || (waitingForFirstSave(draft) && draft.pending === null)) dismiss(draft);
     else {
       draft.closing = true;
       void save(draft);
@@ -494,7 +510,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
   function park(draft) {
     if (draft === undefined) return;
     dismiss(draft);
-    if (draft.dirty && !draft.readOnly && draft.allowAutoSave) {
+    if (draft.dirty && !draft.readOnly && !waitingForFirstSave(draft)) {
       draft.closing = true;
       draft.confirming = false;
       void save(draft);
@@ -562,7 +578,6 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       id: null, version: null, thread: null, kind: 'new', parent: null, readOnly: false, dirty: false,
       attempt: null, pending: null, block: null, status: '', note: '', revision: 0, local: Promise.resolve(),
       timer: 0, closing: false, confirming: false, copyReply: false, prepared: null, pendingKey: 'pending', ...options, area, slot,
-      allowAutoSave: options.saveOnOpen !== false,
     };
     draft.key = draft.id ?? draft.pendingKey;
     const titleId = `mail-write-title-${slot}`;
@@ -587,9 +602,8 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     const expand = button('', null, { class: 'button button-quiet mail-write-icon mail-write-expand', title: 'Open full size in Mail', 'aria-label': 'Open full size in Mail', 'aria-pressed': 'false' }, icon('expand', 'M3 7V3h4m2 10h4V9M3 3l4 4m2 2 4 4'));
     draft.discard = button('Discard', () => confirmDiscard(draft), { 'data-mail-write-discard': '' });
     draft.savePrepared = draft.prepared === null ? null : button('Save draft', () => {
-      draft.allowAutoSave = true;
       draft.dirty = true;
-      void save(draft);
+      void save(draft, true);
     }, { 'data-mail-write-save-prepared': '' });
     const [to, cc, subject, text] = FIELDS.map((name) => {
       const body = name === 'text';
@@ -637,7 +651,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     drawStatus(draft);
     (draft.readOnly ? closeButton : options.kind === 'new' || options.kind === 'forward' ? draft.to : draft.text).focus();
     if (!draft.readOnly) draft.text.setSelectionRange?.(0, 0);
-    if (draft.dirty && draft.block === null && draft.allowAutoSave) later(draft);
+    if (draft.dirty && draft.block === null) later(draft);
     return draft;
   }
 
@@ -833,17 +847,23 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     origin.disabled = true;
     try {
       const [settings, parent, kept] = await Promise.all([
-        call('settings_get'), readParent(thread, action.message), area.cache.get('draft', area.account, pendingKey),
+        call('settings_get'), readParent(thread, action.message),
+        Promise.resolve(preparedWrites.get(pendingKey)).then(() => area.cache.get('draft', area.account, pendingKey)),
       ]);
       if (opening !== token || !preparedHere(view) || view.shown?.id !== action.action || view.shown.uncertain) return;
       if (parent?.read !== 'read') return notice('Could not read the original mail. Try again.');
       const values = initialWords(action.kind, area.address, parent, settings.settings?.mail_signature ?? '');
       if (action.kind === 'forward') values.to = action.to ?? '';
       values.text = action.words + values.text;
+      const local = kept?.data;
+      const interrupted = local?.status === 'Saving…';
+      const uncertain = interrupted && local.attempt !== null;
       mount(area, { kind: action.kind, values, status: 'Not saved',
         parent: { thread, message: action.message }, originalSubject: action.kind === 'forward' ? undefined : values.subject,
         note: action.kind === 'forward' && parent.attachments?.length ? 'Forwarding attachments comes in a later slice.' : '',
-        ...(kept === null ? {} : { ...kept.data, dirty: true }), prepared: action.action, slot: 'inline', pendingKey, origin, saveOnOpen: false,
+        ...(local === undefined ? {} : { ...local, dirty: true }),
+        ...(uncertain ? { block: 'unavailable', status: `Not saved · ${PREPARED_UNKNOWN}` } : interrupted ? { status: PREPARED_LOCAL } : {}),
+        prepared: action.action, slot: 'inline', pendingKey, origin,
       });
     } finally {
       if (opening === token) opening = null;
@@ -880,7 +900,9 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
         await remember(draft, true);
         dismiss(draft);
       } else {
-        await view.area.cache.remove('draft', view.area.account, `prepared:${action.action}`);
+        const pendingKey = `prepared:${action.action}`;
+        await preparedWrites.get(pendingKey);
+        await view.area.cache.remove('draft', view.area.account, pendingKey);
       }
       if (!preparedHere(view) || dialog !== preparedDialog) return;
       view.shown = null;

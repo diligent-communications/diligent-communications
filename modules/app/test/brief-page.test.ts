@@ -59,7 +59,7 @@ after(async () => {
 type Behaviour = { mount(): unknown; render(paint: () => void): unknown; late?: boolean; seen?(rows: Record<string, Row[]>, options: GridOptions): void };
 type Row = { id: string; values: Record<string, string>; nodes: Record<string, PageNode[]> & { matter: PageNode[]; done: PageNode[] } };
 type GridOptions = {
-  savedLayout: { load(): unknown; save(layout: unknown): void };
+  savedLayout: { load(): unknown; save(layout: unknown): void; update(layout: unknown): void };
   columns: { key: string; title?: string; required?: boolean; width?: number }[];
   defaultView: { columns: { key: string; width?: number; hidden?: boolean }[] };
   root?: PageNode;
@@ -928,14 +928,19 @@ async function withPhoneGrid(local: ReturnType<typeof recordingStorage>, body: (
 }
 
 const chosenIn = (layout: HeldLayout | null): string[] => (layout?.columns ?? []).filter((column) => column.hidden !== true).map((column) => column.key);
+function withLegacyPhoneGrid(local: ReturnType<typeof recordingStorage>, body: (phone: PhoneGrid) => Promise<void>): Promise<void> {
+  local.kept.set('diligent-brief-layout-narrow', JSON.stringify({ columns: [{ key: 'matter' }], sort: [], group: '' }));
+  return withPhoneGrid(local, body);
+}
+
 const boxOf = (model: ComponentModel, key: string): PageNode & { checked?: boolean; disabled?: boolean } => model.row(key)!.querySelector('input[type="checkbox"]')!;
 
 test("on a phone the Columns menu changes which columns are chosen and their order, and nothing else: it has no row for Done, no list of pins and no width field, and one line saying the screen sets them; a pin or a width the component is told of all the same is not left on the grid and not kept, and Done stays last", async () => {
   const local = recordingStorage();
-  await withPhoneGrid(local, async (phone) => {
+  await withLegacyPhoneGrid(local, async (phone) => {
     // The menu as a phone has it.
     const keys = (): string[] => phone.model().rows().map((row) => row.getAttribute('data-grid-col')!);
-    assert.deepEqual(keys(), ['matter', 'person', 'from', 'wait', 'lane', 'timing', 'owes', 'next', 'source'], 'a row for every column but Done');
+    assert.deepEqual(keys(), ['matter', 'person', 'wait', 'lane', 'timing', 'owes', 'next', 'from'], 'a row for every column but Done');
     for (const row of phone.model().rows()) {
       assert.deepEqual([row.querySelector('select'), row.querySelector('input[type="number"]')], [null, null], `${row.getAttribute('data-grid-col')}: no list of pins and no width field`);
       assert.ok(row.querySelector('input[type="checkbox"]') !== null && row.querySelectorAll('.dg-mini').length === 2, 'its box and its two move buttons are there');
@@ -1021,8 +1026,7 @@ test("on a phone the Columns menu changes which columns are chosen and their ord
 // puts back, name every column, with Done after them all.
 test("on a phone a move in the Columns menu moves the column past the next column the menu shows, and does nothing at an end, from Restore standard layout on, before the column is chosen: Done is not in the order the move buttons work on, whatever the component is told", async () => {
   const local = recordingStorage();
-  await withPhoneGrid(local, async (phone) => {
-    const others = ['from', 'wait', 'lane', 'timing', 'owes', 'next', 'source'];
+  await withLegacyPhoneGrid(local, async (phone) => {
     const menu = (): string[] => phone.model().rows().map((row) => row.getAttribute('data-grid-col')!);
     const held = (): string[] => phone.model().layout().columns.map((column) => column.key);
     const keptOrder = (): string[] => (phone.kept()?.columns ?? []).map((column) => column.key);
@@ -1043,59 +1047,52 @@ test("on a phone a move in the Columns menu moves the column past the next colum
     await phone.model().panel().querySelector('.tracker-clear')!.fire('click');
     await phone.page.idle();
     assert.equal(phone.kept(), null, 'nothing is kept');
-    assert.deepEqual(held(), ['matter', 'person', ...others, 'done'], 'the layout the component holds names every column, Done last');
-    assert.deepEqual(menu(), ['matter', 'person', ...others]);
-    assert.deepEqual(phone.model().drawn(), [['matter', 235], ['done', 104]]);
+    const standard = ['matter', 'from', 'person', 'wait', 'lane', 'timing', 'owes', 'next'];
+    assert.deepEqual(held(), [...standard, 'done'], 'the layout names every column with Done last');
+    assert.deepEqual(menu(), standard);
+    assert.deepEqual(phone.model().drawn(), [['matter', 151], ['from', 84], ['done', 104]]);
 
-    // Person is not chosen. Moved left, it passes the matter, the row above
-    // it in the menu, there and in what is kept.
+    // Moving unchecked Person before selected Source changes the next fit's priority.
     const made = phone.grid.made.created;
     await move('person', -1);
-    assert.deepEqual(menu(), ['person', 'matter', ...others], 'Person is above the matter in the menu');
-    assert.deepEqual(keptOrder(), ['person', 'matter', ...others], 'and before it in what is kept');
-    assert.deepEqual(held().at(-1), 'done');
-    assert.equal(phone.grid.made.created, made, 'the grid shows the same columns and is not made again');
-    // Chosen now, it is drawn where it was moved to.
+    const reordered = ['matter', 'person', 'from', 'wait', 'lane', 'timing', 'owes', 'next'];
+    assert.deepEqual(menu(), reordered);
+    assert.deepEqual(keptOrder(), reordered);
+    assert.equal(phone.grid.made.created, made, 'the same columns are drawn');
     await phone.tick('person', true);
     await phone.page.until(() => phone.grid.made.created === made + 1 && stubTitles(phone.page).length > 0, 'Person shown');
     await phone.page.idle();
-    assert.deepEqual(phone.model().drawn(), [['person', 88], ['matter', 147], ['done', 104]]);
+    assert.deepEqual(phone.model().drawn(), [['matter', 147], ['person', 88], ['done', 104]]);
+    assert.equal(phone.line(), 'Not shown at this width: Source');
+    assert.equal(boxOf(phone.model(), 'from').checked, true);
 
-    // At an end a move does nothing: the first row's move left and the last
-    // row's move right are off.
-    assert.deepEqual([arrow('person', -1).disabled, arrow('source', 1).disabled], [true, true]);
-    await move('person', -1);
-    await move('source', 1);
-    assert.deepEqual(menu(), ['person', 'matter', ...others]);
-    assert.deepEqual(held().at(-1), 'done', 'Done is still last');
-    // The last row moved left passes the row above it, and that row is then the last.
-    await move('source', -1);
-    assert.deepEqual(menu(), ['person', 'matter', 'from', 'wait', 'lane', 'timing', 'owes', 'source', 'next']);
-    assert.deepEqual([arrow('next', 1).disabled, arrow('source', 1).disabled], [true, false]);
-    await move('source', 1);
-    assert.deepEqual(menu(), ['person', 'matter', ...others]);
+    assert.deepEqual([arrow('matter', -1).disabled, arrow('next', 1).disabled], [true, true]);
+    await move('matter', -1);
+    await move('next', 1);
+    assert.deepEqual(menu(), reordered);
+    assert.equal(held().at(-1), 'done');
+    await move('next', -1);
+    assert.deepEqual(menu(), [...reordered.slice(0, -2), 'next', 'owes']);
+    await move('next', 1);
+    assert.deepEqual(menu(), reordered);
 
-    // The component is told to pin From right, a column that is not chosen.
-    // In its own order a column pinned right is last, after Done, and From's
-    // move left would then pass Done and no row of the menu. The grid is
-    // made again with Done last and no pin, and From's move passes the
-    // matter, the row above it.
+    // A pin on Source is removed before the next move. Done stays last.
     const before = phone.grid.made.created;
     await phone.page.document.fire('pointerdown');
     phone.model().setCol('from', { pin: 'right' });
     await phone.page.until(() => phone.grid.made.created === before + 1 && stubTitles(phone.page).length > 0, 'the grid made again with Done last');
     await phone.page.idle();
-    assert.deepEqual(held(), ['person', 'matter', ...others, 'done']);
-    assert.equal(phone.model().layout().columns.some((column) => column.pin !== undefined), false, 'no column is pinned');
+    assert.deepEqual(held(), [...reordered, 'done']);
+    assert.equal(phone.model().layout().columns.some((column) => column.pin !== undefined), false);
     await move('from', -1);
-    assert.deepEqual(menu(), ['person', 'from', 'matter', 'wait', 'lane', 'timing', 'owes', 'next', 'source']);
-    assert.deepEqual(keptOrder(), ['person', 'from', 'matter', 'wait', 'lane', 'timing', 'owes', 'next', 'source']);
+    assert.deepEqual(menu(), standard);
+    assert.deepEqual(keptOrder(), standard);
   });
 });
 
 test('on a phone every change in the Columns menu gets its fitted grid, however many follow one another and with no tap and no key between them, as a screen reader makes them', async () => {
   const local = recordingStorage();
-  await withPhoneGrid(local, async (phone) => {
+  await withLegacyPhoneGrid(local, async (phone) => {
     const withPerson = [['matter', 147], ['person', 88], ['done', 104]];
     const without = [['matter', 235], ['done', 104]];
     // More changes running than the grid may be made again to fit with
@@ -1129,7 +1126,7 @@ test("on a phone a chosen column that does not fit gives way and stays chosen, w
   const local = recordingStorage();
   const wide = JSON.stringify({ columns: [{ key: 'matter', width: 300, pin: 'left' }, { key: 'done', width: 90, pin: 'right' }], sort: [{ key: 'wait', dir: 'desc' }], group: 'lane', filters: [] });
   local.kept.set('diligent-brief-layout-wide', wide);
-  await withPhoneGrid(local, async (phone) => {
+  await withLegacyPhoneGrid(local, async (phone) => {
     // Person is chosen and fits. Lane is chosen too: the two do not fit
     // beside the matter in 341 px, so Lane, the last, gives way.
     await phone.tick('person', true);
@@ -1177,18 +1174,18 @@ test("on a phone a chosen column that does not fit gives way and stays chosen, w
     assert.equal(phone.line(), 'Not shown at this width: Lane');
 
     // Restore standard layout, with Lane given way: the standard layout,
-    // nothing kept, nothing carried over, no box ticked but the matter's.
+    // nothing kept or carried over, with Matter and Source checked.
     await phone.page.document.fire('pointerdown');
     await phone.model().panel().querySelector('.tracker-clear')!.fire('click');
     await phone.page.idle();
     assert.equal(phone.kept(), null, 'nothing is kept for a narrow screen');
     assert.equal(phone.line(), '');
-    assert.deepEqual(phone.model().drawn(), [['matter', 235], ['done', 104]]);
-    assert.deepEqual(phone.model().rows().filter((row) => (row.querySelector('input[type="checkbox"]') as PageNode & { checked?: boolean }).checked === true).map((row) => row.getAttribute('data-grid-col')), ['matter']);
+    assert.deepEqual(phone.model().drawn(), [['matter', 151], ['from', 84], ['done', 104]]);
+    assert.deepEqual(phone.model().rows().filter((row) => (row.querySelector('input[type="checkbox"]') as PageNode & { checked?: boolean }).checked === true).map((row) => row.getAttribute('data-grid-col')), ['matter', 'from']);
     // And it stays so when the Brief is drawn again.
     phone.page.go('#/?again=1');
     await phone.page.idle();
-    assert.deepEqual([phone.kept(), phone.line(), phone.model().drawn()], [null, '', [['matter', 235], ['done', 104]]]);
+    assert.deepEqual([phone.kept(), phone.line(), phone.model().drawn()], [null, '', [['matter', 151], ['from', 84], ['done', 104]]]);
   });
   // Nothing done on the phone changed the layout kept for a wide screen.
   assert.equal(local.kept.get('diligent-brief-layout-wide'), wide);
@@ -1338,7 +1335,8 @@ test("on a phone the grid is fitted to its room: made again, once, for the room 
       }
       paint();
       // With `flips`, a browser whose room is never the one the grid was made for.
-      const madeFor = widths().at(-1)! + 104 + 2;
+      const visible = made.at(-1)!.defaultView.columns.some((column) => column.key === 'from' && column.hidden !== true);
+      const madeFor = widths().at(-1)! + 104 + 2 + (visible ? 84 : 0);
       kinds!.clientWidth = flips && madeFor === inside - 15 ? inside - 30 : inside - 15;
       if (flips) {
         queueMicrotask(roomChanged);
@@ -1353,14 +1351,14 @@ test("on a phone the grid is fitted to its room: made again, once, for the room 
     kinds.clientWidth = inside;
     await page.until(() => stubTitles(page).length > 0, 'the rows drawn');
     await page.idle();
-    assert.deepEqual(widths(), [356 - 104 - 2], 'made for the room it had before any row was drawn');
+    assert.deepEqual(widths(), [356 - 104 - 84 - 2], 'made for the room it had before any row was drawn');
     assert.equal(kinds.clientWidth, 341, 'the rows took the scrollbar\'s room');
 
     // The browser tells of the room with the rows drawn: the grid is made for it.
     roomChanged();
     await page.until(() => base.made.created === 2 && stubTitles(page).length > 0, 'the grid made again for the room with its rows');
     await page.idle();
-    assert.deepEqual(widths(), [356 - 104 - 2, 341 - 104 - 2], 'the room read with the rows drawn, not the wider one read while the new grid had none');
+    assert.deepEqual(widths(), [356 - 104 - 84 - 2, 341 - 104 - 84 - 2], 'the room read with the rows drawn, not the wider one read while the new grid had none');
     assert.deepEqual([base.made.created, base.made.destroyed], [2, 1], 'made again once, and no more');
     assert.equal(page.document.querySelectorAll('.fallback-row').length, 0, 'the rows are in the grid, not the plain list');
     assert.equal(q(page, '[data-brief-state]').hidden, true);
@@ -1405,7 +1403,8 @@ test("on a phone the grid is fitted to its room: made again, once, for the room 
       roomChanged();
       await page.until(() => base.made.created === 4 + nth && stubTitles(page).length === 1, `the grid made for width ${nth + 1} of ${widthsOfTheVisit.length}`);
       await page.idle();
-      assert.equal(widths().at(-1), inside - 15 - 104 - 2, `fitted to width ${nth + 1}`);
+      const room = inside - 15;
+      assert.equal(widths().at(-1), room - 104 - 2 - (room >= 318 ? 84 : 0), `fitted to width ${nth + 1}`);
       assert.equal(body.scrollTop, 240, 'the page is where it was scrolled to');
     }
     const settled = 3 + widthsOfTheVisit.length;
@@ -2089,7 +2088,9 @@ test("the Brief's rows say who each matter is with, where it came from and how l
           const row = rows.find((one) => one.id === matter.id)!;
           const from = line.from === null ? '' : `Mail · ${labels.get(line.from.account)}`;
           const person = line.person === null ? '' : line.person.more > 0 ? `${line.person.name} +${line.person.more}` : line.person.name;
-          assert.equal(cellText(row, 'from'), from, `${matter.title}: From`);
+          const icon = row.nodes.from![0]!.querySelector('a');
+          assert.equal(icon?.getAttribute('aria-label') ?? null, line.from === null ? null : `Source for ${matter.title}: Gmail, ${labels.get(line.from.account)}`);
+          assert.equal(icon?.querySelector('svg')?.getAttribute('aria-hidden') ?? null, line.from === null ? null : 'true');
           assert.equal(cellText(row, 'wait'), waited.get(matter.id), `${matter.title}: Wait`);
           assert.equal(cellText(row, 'person'), person + (line.person?.state === 'proposed' ? ' (unconfirmed)' : ''), `${matter.title}: Person`);
           assert.deepEqual([row.values.person, row.values.from, row.values.wait], [line.person?.name ?? '', from, line.since], `${matter.title}: what it sorts and groups by`);
@@ -2129,16 +2130,27 @@ test("a message's Source checks the source when pressed and offers Open in Gmail
       [true, `#/matter/${fence.matter.id}`, '[data-panel-matter]'],
       [false, `#/matter/${fence.matter.id}`, '[data-matter]'],
     ] as const) {
-      await withPage(hash, { wide, on: mail }, async (page) => {
+      const grid = stubGrid(WORKS);
+      await withPage('#/', { wide, on: mail, grid }, async (page) => {
+        await page.until(() => stubTitles(page).length > 0, 'Brief rows');
+        const row = Object.values(grid.made.rows).flat().find((one) => one.id === fence.matter.id)!;
+        const entry = row.nodes.from![0]!.querySelector('a')!;
+        assert.equal(entry.getAttribute('aria-label'), `Source for ${fence.matter.title}: Gmail, Work`);
+        assert.equal(entry.getAttribute('href'), `${hash}?at=messages`);
+        page.go(entry.getAttribute('href')!);
         const box = q(page, selector);
         await page.until(() => box.getAttribute('data-shows') === fence.matter.id, 'the matter');
+        assert.equal(page.document.activeElement, box.querySelector('[id="messages-title"]'));
         const source = box.querySelector('[data-message-source] button')!;
         assert.deepEqual([source.textContent, source.getAttribute('aria-label')], ['Source', `Source: message from ${message.sender}`]);
         // Nothing is asked of the source until Source is pressed.
         assert.equal(box.querySelector('[data-message-source] a'), null);
+        assert.equal(page.requests.filter((one) => one.operation === 'source_open').length, 0);
+        source.focus();
         await source.fire('click');
         await page.until(() => box.querySelector('[data-message-source] a') !== null, 'Open in Gmail');
         const link = box.querySelector('[data-message-source] a')!;
+        assert.equal(page.document.activeElement, link, 'the keyboard can follow the checked link without finding it again');
         assert.deepEqual(
           [link.textContent, link.getAttribute('href'), link.getAttribute('target'), link.getAttribute('rel'), link.getAttribute('referrerpolicy')],
           ['Open in Gmail', opened.address, '_blank', 'noopener noreferrer', 'no-referrer'],
@@ -2151,6 +2163,72 @@ test("a message's Source checks the source when pressed and offers Open in Gmail
     assert.equal(/window\.open\b/.test(source), false, 'no window is opened by the script');
   } finally {
     await mail.close();
+  }
+});
+
+test('the Brief Source icon keeps Waiting context and checks the chosen Text or Call message', async () => {
+  const own = await startBriefInstall();
+  try {
+    const pair = await own.onScreen.call('capture_pair_start', { name: 'Synthetic Dispatch', kind: 'phone' });
+    assert.equal(pair.result, 'pair_this');
+    const line = String(pair.line);
+    const earlier = new Date(Date.now() - 90_000).toISOString();
+    const later = new Date(Date.now() - 60_000).toISOString();
+    const text = await own.onScreen.call('text_add', {
+      line, provider_id: 'source-text', thread: 'cedar-roof', via: 'sms', happened_at: earlier, direction: 'in',
+      with: 'Cedar Roofing', sender: 'Cedar Roofing', words: 'Synthetic roof quote.', attachments: 0,
+    });
+    const call = await own.onScreen.call('call_add', {
+      request_id: crypto.randomUUID(), line, provider_id: 'source-call', happened_at: later, direction: 'in',
+      with: 'Cedar Roofing', words: 'Synthetic roof follow-up.', words_by: 'Synthetic test transcript',
+    });
+    assert.equal(text.result, 'added', text.description);
+    assert.equal(call.result, 'added', call.description);
+    const listed = await own.onScreen.call('brief_list', { show: 'waiting' });
+    const waiting = (listed.groups as { matters: Matter[] }[]).flatMap((group) => group.matters)[0]!;
+    assert.ok(waiting, 'a made-up waiting matter is available');
+    const database = await own.install.database();
+    const messages = [
+      { message: String(text.message), sent_at: earlier, href: `#/texts/${line}/${text.message}`, label: 'Open in Texts' },
+      { message: String(call.message), sent_at: later, href: `#/calls/${call.message}`, label: 'Open in Calls' },
+    ].map((item) => ({ ...item, link: newLinkId() }));
+    for (const item of messages) {
+      const write = linkWrite({ id: item.link, kind: 'message', matter: waiting.id, message: item.message, person: null, state: 'active', made_by: 'you', made_at: later, accepted_by: null, accepted_at: null, removed_by: null, removed_at: null, quote: 'Synthetic note.', sender: 'Cedar Roofing', sent_at: item.sent_at });
+      await database.prepare(write.sql).bind(...write.values).run();
+    }
+
+    const grid = stubGrid(WORKS);
+    await withPage('#/?show=waiting', { wide: true, on: own, grid }, async (page) => {
+      await page.until(() => stubTitles(page).includes(waiting.title), 'the Waiting row');
+      const row = Object.values(grid.made.rows).flat().find((one) => one.id === waiting.id)!;
+      const entry = row.nodes.from![0]!.querySelector('a')!;
+      assert.equal(entry.getAttribute('aria-label'), `Source for ${waiting.title}: Call, Synthetic Dispatch`);
+      assert.equal(entry.getAttribute('href'), `#/matter/${waiting.id}?at=messages&show=waiting`);
+      page.go(entry.getAttribute('href')!);
+      await page.until(() => page.document.activeElement?.getAttribute('id') === 'messages-title', 'focused Messages');
+      assert.equal(q(page, '[data-panel-close]').getAttribute('href'), '#/?show=waiting');
+      const checks = () => page.requests.filter((one) => one.operation === 'source_open').map((one) => one.input);
+      assert.deepEqual(checks(), []);
+      const textPlace = () => q(page, `[data-message-source="${messages[0]!.link}"]`);
+      page.rewrite('source_open', (answer) => ({ ...answer, address: `/#/texts/${line}/${messages[1]!.message}` }));
+      await textPlace().querySelector('button')!.fire('click');
+      assert.equal(textPlace().querySelector('a'), null, 'a valid Texts URL to another message was refused');
+      assert.match(textPlace().textContent, /invalid original address/);
+      for (const { link, message, href, label } of messages) {
+        const place = () => q(page, `[data-message-source="${link}"]`);
+        const select = place().querySelector('button')!;
+        select.focus();
+        await select.fire('click');
+        await page.until(() => place().querySelector('a') !== null, label);
+        const checked = place().querySelector('a')!;
+        assert.deepEqual([checked.textContent, checked.getAttribute('href'), page.document.activeElement], [label, href, checked]);
+        assert.deepEqual(checks().at(-1), { message });
+        assert.equal(q(page, '[data-panel-matter]').getAttribute('data-shows'), waiting.id, 'checking did not navigate');
+      }
+      assert.deepEqual(checks(), [messages[0]!, ...messages].map(({ message }) => ({ message })), 'only the chosen Text, its retry, and the chosen Call were checked');
+    });
+  } finally {
+    await own.close();
   }
 });
 
@@ -3846,6 +3924,50 @@ function keepingGrid(): ReturnType<typeof stubGrid> & { options: GridOptions[] }
   return Object.assign(grid, { options });
 }
 
+test('historical Source views reopen into one device column without rewriting their server records', async () => {
+  const own = await startBriefInstall();
+  try {
+    const matter = { key: 'matter', width: 280, pin: 'left' };
+    const done = { key: 'done', width: 88, pin: 'right' };
+    const from = { key: 'from', pin: 'left' };
+    const source = { key: 'source', width: 94, pin: 'right' };
+    const sort = [{ key: 'from', dir: 'asc' }];
+    const varied = [
+      { name: 'Old From', old: [matter, from, done], current: [matter, { ...from, width: 112 }, done] },
+      { name: 'Old Source', old: [matter, done, source], current: [matter, done, { ...source, key: 'from' }] },
+      { name: 'Old Both', old: [matter, from, done, source], current: [matter, done, { ...source, key: 'from' }] },
+    ];
+    for (const { name, old } of varied) {
+      assert.equal((await own.atCommandLine.call('view_save', { name, layout: JSON.stringify({ columns: old, sort, group: 'from' }) })).result, 'saved');
+    }
+    const viewsBefore = (await own.atCommandLine.call('view_list')).views;
+    const local = recordingStorage();
+    for (const { name, old, current } of varied) {
+      const grid = keepingGrid();
+      const expected = { columns: current, sort, group: 'from', filters: [] };
+      // A reload can meet the old raw slot before the person touches a view.
+      const oldSlot = JSON.stringify({ columns: old, sort, group: 'from' });
+      local.kept.set('diligent-brief-layout-wide', oldSlot);
+      await withPage('#/', { wide: true, grid, on: own, window: { localStorage: local.storage } }, async (page) => {
+        await page.until(() => grid.options.length > 0 && tabsOf(page).includes(`${name}:true`), 'the normalized old device layout');
+        assert.deepEqual(grid.options.at(-1)!.savedLayout.load(), expected);
+        assert.equal(local.kept.get('diligent-brief-layout-wide'), oldSlot, 'reading kept the raw slot untouched');
+        await buttonIn(q(page, '[data-views]'), 'Standard').fire('click');
+        await page.until(() => tabsOf(page)[0] === 'Standard:true', 'Standard selected');
+        await page.idle();
+        await buttonIn(q(page, '[data-views]'), name).fire('click');
+        await page.until(() => tabsOf(page).includes(`${name}:true`), 'the named view reopened');
+        await page.idle();
+        assert.deepEqual(grid.options.at(-1)!.savedLayout.load(), expected);
+        assert.deepEqual(JSON.parse(local.kept.get('diligent-brief-layout-wide')!), expected);
+      });
+    }
+    assert.deepEqual((await own.atCommandLine.call('view_list')).views, viewsBefore);
+  } finally {
+    await own.close();
+  }
+});
+
 test("choosing a saved view copies it into this device's layout and makes the grid again with it; a tweak stays on the device, and on a phone a view brings its sort and grouping only, with nothing to save", async () => {
   const own = await startBriefInstall();
   try {
@@ -3879,7 +4001,7 @@ test("choosing a saved view copies it into this device's layout and makes the gr
       await buttonIn(q(page, '[data-views]'), 'By stage').fire('click');
       await page.until(() => tabsOf(page)[1] === 'By stage:true' && phoneGrid.made.rendered === 2, 'the view chosen on a phone, and the grid drawn again');
       const phone = JSON.parse(local.kept.get('diligent-brief-layout-narrow')!) as typeof layout;
-      assert.deepEqual(phone.columns, [{ key: 'matter' }], 'the phone keeps its two-line rows, and nothing of Done or of a width is kept');
+      assert.deepEqual(phone.columns, [{ key: 'matter' }, { key: 'from' }], 'the phone keeps its Source choice without storing width or Done');
       assert.deepEqual([phone.sort, phone.group], [layout.sort, layout.group]);
     });
     // No ID or name of a view is in the browser's storage.
@@ -3897,11 +4019,22 @@ test('the views sheet saves the layout as a new view, and updates or removes the
   const own = await startBriefInstall();
   try {
     const local = recordingStorage();
+    const grid = keepingGrid();
     const listed = async (): Promise<ViewOnScreen[]> => (await own.atCommandLine.call('view_list')).views as ViewOnScreen[];
-    await withPage('#/', { wide: true, grid: keepingGrid(), on: own, window: { localStorage: local.storage } }, async (page) => {
+    await withPage('#/', { wide: true, grid, on: own, window: { localStorage: local.storage } }, async (page) => {
       const sheet = q(page, '[id="views-sheet"]');
       const notice = q(page, '[data-notice-text]');
-      await page.until(() => tabsOf(page).length === 1, 'the strip');
+      await page.until(() => tabsOf(page).length === 1 && grid.options.length > 0, 'the strip and grid');
+      const { defaultView, savedLayout } = grid.options.at(-1)!;
+      const columns = [...defaultView.columns];
+      const wait = columns.findIndex((column) => column.key === 'wait');
+      assert.equal(columns[wait + 1]?.key, 'lane', 'Lane starts after Wait');
+      [columns[wait], columns[wait + 1]] = [columns[wait + 1]!, columns[wait]!];
+      const moved = { ...defaultView, columns };
+      savedLayout.update(moved);
+      await page.until(() => tabsOf(page).includes('Standard:false'), 'the wide draft differs from Standard');
+      assert.deepEqual(savedLayout.load(), { ...moved, filters: [] }, 'the wide adapter reads the draft');
+      assert.equal(local.kept.has('diligent-brief-layout-wide'), false, 'a move alone does not write to the device');
       await q(page, '[data-views-open]').fire('click');
       assert.equal(sheet.popoverOpen, true);
       q(page, '[data-view-name]').value = 'Mine';
@@ -3910,6 +4043,10 @@ test('the views sheet saves the layout as a new view, and updates or removes the
       assert.equal(sheet.popoverOpen, false);
       const [mine] = await listed();
       assert.equal(mine!.name, 'Mine');
+      const order = columns.map((column) => column.key);
+      assert.deepEqual(mine!.layout.columns.map((column) => column.key), order, 'Save view stores the moved column order');
+      const kept = JSON.parse(local.kept.get('diligent-brief-layout-wide')!) as typeof moved;
+      assert.deepEqual(kept.columns.map((column) => column.key), order, 'explicit save keeps that order for reload');
       await page.until(() => tabsOf(page).includes('Mine:true'), 'the new view chosen, as the device shows it');
 
       // A refusal is said in the sheet, and what was typed is kept.

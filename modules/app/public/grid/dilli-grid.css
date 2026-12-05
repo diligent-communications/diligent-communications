@@ -129,6 +129,52 @@
 [data-grid-host] .rs-sheet.tabulator .rs-header-filter input,[data-grid-host] .rs-sheet.tabulator .rs-header-filter select{font:inherit;min-width:0;width:100%;max-width:100%;box-sizing:border-box;background:var(--rs-surface,var(--paper));color:var(--rs-text,var(--ink));border:1px solid var(--rs-gridline,var(--border));border-radius:3px}
 [data-grid-host] .rs-sheet.tabulator .rs-header-filter select:first-child:not(:last-child){width:40px;flex:none}
 [data-grid-host] .rs-sheet.tabulator :focus-visible{outline:2px solid var(--rs-focus,var(--accent));outline-offset:-2px}
+
+/* Column controls stay anchored to the trigger and clear the viewport and host footer. */
+:root[data-dilli-grid="on"] .dg-menu > .dg-menu-panel,
+:root[data-brief-grid="on"] .dg-menu > .dg-menu-panel {
+  position:fixed;inset:auto;top:var(--dg-menu-top,8px);left:var(--dg-menu-left,8px);
+  margin:0;max-width:calc(100vw - 16px);max-height:var(--dg-menu-height,calc(100dvh - 16px));
+  overscroll-behavior:contain;overflow:auto;z-index:40;
+}
+.dg-menu > .dg-menu-panel[popover]:not(:popover-open){display:none}
+:root .dg-menu > .dg-menu-panel.dg-columns-panel {
+  width:min(300px,calc(100vw - 16px));min-width:0;gap:2px;padding:6px 8px;align-content:start;
+}
+.dg-columns-panel .dg-col-row {
+  display:grid;grid-template-columns:28px auto minmax(0,1fr) 28px;gap:6px;align-items:center;
+  min-height:32px;box-sizing:border-box;padding:0;border-bottom:1px solid var(--border);flex-wrap:initial;
+}
+/* A host can wrap the checkbox and name in one tappable label. */
+.dg-columns-panel .dg-col-row:has(> .dg-col-toggle) {
+  grid-template-columns:minmax(0,1fr);grid-auto-flow:column;grid-auto-columns:auto;
+}
+.dg-columns-panel .dg-col-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dg-columns-panel .dg-col-grip,.dg-columns-panel .dg-col-pin{
+  display:grid;place-items:center;width:28px;height:28px;padding:0;color:var(--ink-mid);
+  border:0;border-radius:4px;background:transparent;cursor:pointer;
+}
+.dg-columns-panel .dg-col-grip{cursor:grab}
+.dg-columns-panel .dg-col-grip:active{cursor:grabbing}
+.dg-columns-panel .dg-col-grip:hover,.dg-columns-panel .dg-col-pin:hover{background:var(--paper-2,var(--border));color:var(--ink)}
+.dg-columns-panel .dg-col-grip:focus-visible,.dg-columns-panel .dg-col-pin:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.dg-col-grip::before{content:"";width:10px;height:14px;background:radial-gradient(circle,currentColor 1px,transparent 1.5px) 0 0/5px 5px}
+.dg-col-pin::before{content:"";width:10px;height:14px;background:currentColor;clip-path:polygon(12% 0,88% 0,88% 14%,75% 14%,75% 45%,100% 61%,100% 76%,59% 76%,59% 94%,50% 100%,41% 94%,41% 76%,0 76%,0 61%,25% 45%,25% 14%,12% 14%)}
+.dg-col-pin[data-pin=""]::before{opacity:.55}
+.dg-columns-panel .dg-col-pin[aria-pressed="true"]{color:var(--accent)}
+.dg-col-pin[data-pin="left"]::before{transform:rotate(90deg)}
+.dg-col-pin[data-pin="right"]::before{transform:rotate(-90deg)}
+.dg-columns-panel .dg-col-drop{box-shadow:inset 0 2px var(--accent)}
+.dg-columns-panel > .tracker-clear{justify-self:start;margin-top:4px}
+.dg-field-management > div{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+@media(max-width:600px),(pointer:coarse){
+  :root .dg-menu > .dg-menu-panel.dg-columns-panel{width:min(360px,calc(100vw - 16px))}
+  .dg-columns-panel .dg-col-row{min-height:44px;grid-template-columns:44px auto minmax(0,1fr) 44px}
+  .dg-columns-panel .dg-col-grip,.dg-columns-panel .dg-col-pin{width:44px;height:44px}
+}
+/* The last visible section shows the common scrollbar. Every holder remains scrollable. */
+.tabulator .tabulator-tableholder.dg-scroll-follower{overflow-x:hidden}
+[data-grid-host] .dg-covered-chip{visibility:hidden}
 :root[data-dilli-grid="on"] [data-grid-host]{display:block;min-width:0;max-width:100%;overflow:hidden}
 :root[data-dilli-grid="on"] [data-grid-toolbar]{display:block;margin:0 0 8px;font-size:13px}
 :root[data-dilli-grid="on"] .tabulator-popup-container{background:var(--paper);color:var(--ink);border-color:var(--border);box-shadow:0 6px 18px rgba(0,0,0,.18)}
@@ -138,3 +184,4 @@
 @media(hover:hover) and (pointer:fine){:root[data-dilli-grid="on"] .tabulator-edit-list .tabulator-edit-list-item:hover{background:color-mix(in srgb,var(--accent) 18%,var(--paper));color:var(--ink)}}
 :root[data-dilli-grid="on"] [data-grid-panel]{display:block}
 @media(min-width:761px){:root[data-dilli-grid="on"] [data-grid-panel]{display:none!important}}
+:root[data-dilli-grid="on"] .dg-menu > .dg-menu-panel {

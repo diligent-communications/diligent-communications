@@ -15,7 +15,9 @@ const {
   TEXT_RETENTION_NOTE,
   TEXT_SEARCH_NOTE,
   TEXT_VIEWS,
+  NAME_LOOKUP_BATCH,
   attachmentsLabel,
+  canAskName,
   captureCodeLifetimeMs,
   captureDeviceSummary,
   captureHealthSummary,
@@ -23,11 +25,16 @@ const {
   captureStatusItems,
   conversationKey,
   directionLabel,
+  nameBatches,
+  nameLookupValues,
+  nameOf,
   parseTextsRoute,
+  soleHolderNames,
   textBubbleGroups,
   textDefaultView,
   textGridValues,
   textInitial,
+  textNameValues,
   textOriginal,
   textRowWords,
   textsHref,
@@ -390,4 +397,107 @@ test('S7 static privacy, safety and frame wiring rules hold', async () => {
   const forgetBody = appSource.slice(appSource.indexOf('function forgetSession('), appSource.indexOf('function signInFirst('));
   assert.ok(forgetBody.includes('closeCaptureDialog(false)'));
   assert.ok(forgetBody.includes('forgetTexts()'));
+});
+
+test('names for numbers: only a value one person alone holds gets a name, the number is kept, and groups keep their label', () => {
+  // What can be asked: one party on one line, as `person_find` takes it.
+  assert.equal(canAskName('+13605550142'), true);
+  assert.equal(canAskName('(360) 555-0142'), true);
+  assert.equal(canAskName(''), false);
+  assert.equal(canAskName(' +13605550142'), false);
+  assert.equal(canAskName('+13605550142, +13605550143'), false);
+  assert.equal(canAskName('a\nb'), false);
+  assert.equal(canAskName('x'.repeat(255)), false);
+  assert.equal(canAskName(null), false);
+
+  // Each value once, none already known, in batches `person_find` takes.
+  const known = new Map([['+13605550199', null]]);
+  assert.deepEqual(
+    nameLookupValues(['+13605550142', '+13605550142', '+13605550199', 'Crew, +13605550143', '', 'Rowan'], known),
+    ['+13605550142', 'Rowan'],
+  );
+  assert.equal(NAME_LOOKUP_BATCH, 100);
+  const many = Array.from({ length: 205 }, (_, index) => `+1360555${String(index).padStart(4, '0')}`);
+  assert.deepEqual(nameBatches(many).map((batch: string[]) => batch.length), [100, 100, 5]);
+  assert.deepEqual(nameBatches([]), []);
+
+  // One holder names it; none or several give null; an unreadable line is left out.
+  const batch = ['+13605550142', '+13605550143', '+13605550144', '+13605550145'];
+  const found = {
+    result: 'found',
+    matches: [
+      { kind: 'phone', key: 'e164:+13605550142', people: [{ id: 'p1', name: 'Rowan Ashby (made up)', confirmed: true }] },
+      { kind: 'phone', key: 'e164:+13605550143', people: [] },
+      { kind: 'phone', key: 'e164:+13605550144', people: [{ id: 'p2', name: 'A' }, { id: 'p3', name: 'B' }] },
+      { kind: 'none', key: '' },
+    ],
+  };
+  assert.deepEqual([...soleHolderNames(batch, found)], [
+    ['+13605550142', 'Rowan Ashby (made up)'],
+    ['+13605550143', null],
+    ['+13605550144', null],
+  ]);
+  // A refusal, a failure, or an answer that does not line up says nothing.
+  assert.equal(soleHolderNames(batch, { result: 'not_allowed' }).size, 0);
+  assert.equal(soleHolderNames(batch, null).size, 0);
+  assert.equal(soleHolderNames(batch, { result: 'found', matches: found.matches.slice(1) }).size, 0);
+
+  const names = new Map<string, string | null>([['+13605550142', 'Rowan Ashby (made up)'], ['+13605550143', null]]);
+  assert.equal(nameOf(names, '+13605550142'), 'Rowan Ashby (made up)');
+  assert.equal(nameOf(names, '+13605550143'), null);
+  assert.equal(nameOf(names, '+13605550142, +13605550143'), null);
+  assert.deepEqual(
+    textNameValues([{ with: '+13605550142', sender: '+13605550142' }, { with: '+13605550143, +13605550144', sender: '+13605550143' }]),
+    ['+13605550142', '+13605550142'],
+  );
+
+  const row = {
+    line: 'line1', thread: 't1', message: 'm1', happened_at: '2026-12-01T14:20:00.000Z', direction: 'in',
+    with: '+13605550142', sender: '+13605550142', words: 'Gate code?', words_cut: false, attachments: 0,
+  };
+  const lines = new Map([['line1', 'Work phone']]);
+  // Named: the name leads, the number stays beside it, the key and the stored fields stay.
+  const named = textRowWords(row, lines, fixedWhen, names);
+  assert.equal(named.party, 'Rowan Ashby (made up)');
+  assert.equal(named.partyNumber, '+13605550142');
+  assert.equal(named.preview, 'Gate code?', 'no sender prefix: the sender is the party');
+  assert.equal(named.initial, 'R');
+  assert.equal(named.key, 'line1:t:t1');
+  assert.ok(named.ariaLabel.startsWith('Rowan Ashby (made up) (+13605550142), incoming'));
+  assert.equal(textGridValues(named).conversation, 'Rowan Ashby (made up)');
+  // Without a name, as before.
+  const plain = textRowWords(row, lines, fixedWhen);
+  assert.equal(plain.party, '+13605550142');
+  assert.equal(plain.partyNumber, '');
+  assert.ok(plain.ariaLabel.startsWith('+13605550142, incoming'));
+  assert.equal(textRowWords({ ...row, with: '+13605550143' }, lines, fixedWhen, names).party, '+13605550143', 'no holder keeps the number');
+  // A group keeps its label even when a member is named.
+  const group = textRowWords({ ...row, with: '+13605550142, +13605550143' }, lines, fixedWhen, names);
+  assert.equal(group.party, '+13605550142, +13605550143');
+  assert.equal(group.partyNumber, '');
+  assert.equal(group.preview, '+13605550142: Gate code?', 'a group still says who sent it');
+
+  const bubbles = textBubbleGroups(
+    [
+      { message: 'm1', happened_at: '2026-12-01T09:00:00.000Z', direction: 'in', with: '+13605550142', sender: '+13605550142', words: 'Gate code?', attachments: 0 },
+      { message: 'm2', happened_at: '2026-12-01T09:05:00.000Z', direction: 'out', with: '+13605550142', sender: '', words: '4411', attachments: 0 },
+      { message: 'm3', happened_at: '2026-12-01T09:06:00.000Z', direction: 'in', with: '+13605550142, +13605550143', sender: '+13605550142', words: 'Thanks', attachments: 0 },
+      { message: 'm4', happened_at: '2026-12-01T09:07:00.000Z', direction: 'in', with: '+13605550143', sender: '+13605550143', words: 'Hi', attachments: 0 },
+    ],
+    fixedWhen,
+    fixedDay,
+    names,
+  );
+  const [incoming, outgoing, inGroup, unheld] = bubbles[0]!.items;
+  assert.equal(incoming.senderLabel, 'Rowan Ashby (made up)');
+  assert.equal(incoming.senderNumber, '+13605550142');
+  assert.equal(incoming.accessiblePrefix, 'Received from Rowan Ashby (made up) (+13605550142)');
+  assert.equal(incoming.with, '+13605550142');
+  assert.equal(incoming.sender, '+13605550142');
+  assert.equal(outgoing.senderLabel, 'You');
+  assert.equal(outgoing.accessiblePrefix, 'Sent by you');
+  assert.equal(inGroup.senderLabel, '+13605550142', 'a group keeps the sender as sent');
+  assert.equal(inGroup.senderNumber, '');
+  assert.equal(unheld.senderLabel, '+13605550143');
+  assert.equal(unheld.accessiblePrefix, 'Received from +13605550143');
 });
