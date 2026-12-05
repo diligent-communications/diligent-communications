@@ -1,5 +1,7 @@
 package com.diligentcommunications.phone.wire
 
+import com.diligentcommunications.phone.texts.TextAddRequest
+import com.diligentcommunications.phone.texts.TextAddResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
@@ -16,6 +18,9 @@ import kotlin.coroutines.resume
 interface CaptureTransport {
     suspend fun finishPairing(origin: InstallOrigin, code: String): PairFinishResult
     suspend fun sendReport(origin: InstallOrigin, token: String, payload: CaptureReportPayload): CaptureReportResult
+
+    /** One `text_add` call. A retry of the same text sends the same request ID and body. */
+    suspend fun addText(origin: InstallOrigin, token: String, request: TextAddRequest): TextAddResult
 }
 
 /**
@@ -91,6 +96,32 @@ class OkHttpCaptureTransport(
                     CaptureReportResult.Unavailable("Diligent returned HTTP ${http.statusCode}.")
                 } else {
                     CaptureWireParser.parseCaptureReportResponse(http.text)
+                }
+            }
+        }
+    }
+
+    override suspend fun addText(origin: InstallOrigin, token: String, request: TextAddRequest): TextAddResult {
+        val bodyBytes = request.bodyJson.toByteArray(Charsets.UTF_8)
+        if (bodyBytes.size > CaptureContractLimits.MAX_BODY_BYTES) {
+            return TextAddResult.Rejected("too_large", "The text is larger than Diligent accepts in one request.")
+        }
+        val call = Request.Builder()
+            .url(origin.operationUrl("text_add"))
+            .header("Accept", "application/json")
+            .header("Authorization", "Bearer $token")
+            .post(bodyBytes.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        // Any outcome without a readable answer may still have landed: the same request is sent again later.
+        return when (val http = execute(call)) {
+            HttpOutcome.Cancelled -> TextAddResult.Unknown("Sending was interrupted.")
+            HttpOutcome.RedirectRefused -> TextAddResult.Unknown("Diligent redirected the request. Redirects are not followed.")
+            is HttpOutcome.NetworkFailure -> TextAddResult.Unknown(http.message)
+            is HttpOutcome.Body -> {
+                if (http.statusCode >= 500 && http.text.isBlank()) {
+                    TextAddResult.Unknown("Diligent returned HTTP ${http.statusCode}.")
+                } else {
+                    TextAddResult.parse(http.text)
                 }
             }
         }

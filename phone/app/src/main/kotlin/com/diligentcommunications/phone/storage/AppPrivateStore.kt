@@ -116,6 +116,33 @@ data class PersistedCaptureState(
     }
 }
 
+/**
+ * Writes [bytes] to a temporary file beside [target], syncs it, then moves it over [target],
+ * so a reader sees the old file or the new one and never a part of either.
+ */
+internal fun writeFileAtomically(target: File, bytes: ByteArray) {
+    val temp = File(target.parentFile, "${target.name}.tmp")
+    FileOutputStream(temp).use { out ->
+        out.write(bytes)
+        out.flush()
+        out.fd.sync()
+    }
+    try {
+        Files.move(
+            temp.toPath(),
+            target.toPath(),
+            StandardCopyOption.REPLACE_EXISTING,
+            StandardCopyOption.ATOMIC_MOVE,
+        )
+    } catch (_: Exception) {
+        Files.move(
+            temp.toPath(),
+            target.toPath(),
+            StandardCopyOption.REPLACE_EXISTING,
+        )
+    }
+}
+
 sealed interface LoadedPairing {
     data object Unpaired : LoadedPairing
     data class Paired(val state: PersistedCaptureState, val token: String) : LoadedPairing
@@ -176,6 +203,19 @@ class AppPrivateStore(
         }
     }
 
+    /**
+     * The saved pairing record without unsealing the token, or null when there is none. It
+     * takes the same lock as [savePairing], so it never sees a new token with an old record.
+     */
+    fun loadState(): PersistedCaptureState? = synchronized(lock) {
+        if (!stateFile.exists()) return null
+        return try {
+            PersistedCaptureState.decodeJson(stateFile.readText(Charsets.UTF_8))
+        } catch (_: IOException) {
+            null
+        }
+    }
+
     fun savePairing(state: PersistedCaptureState, token: String) = synchronized(lock) {
         ensureDirectory()
         val tokenBytes = token.toByteArray(Charsets.UTF_8)
@@ -226,28 +266,7 @@ class AppPrivateStore(
         }
     }
 
-    private fun writeAtomically(target: File, bytes: ByteArray) {
-        val temp = File(directory, "${target.name}.tmp")
-        FileOutputStream(temp).use { out ->
-            out.write(bytes)
-            out.flush()
-            out.fd.sync()
-        }
-        try {
-            Files.move(
-                temp.toPath(),
-                target.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE,
-            )
-        } catch (_: Exception) {
-            Files.move(
-                temp.toPath(),
-                target.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        }
-    }
+    private fun writeAtomically(target: File, bytes: ByteArray) = writeFileAtomically(target, bytes)
 
     private fun scrubAndDelete(file: File) {
         if (!file.exists()) return
