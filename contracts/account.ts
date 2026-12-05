@@ -17,8 +17,10 @@ export type AccountState = (typeof ACCOUNT_STATES)[number];
 // mailbox's mail address, as Google last gave it: it is shown, and it never
 // identifies the account. `state_at` is when the state last changed.
 // `can_change` is whether its last sign-in let Diligent organise its mail, as
-// well as read it. It has no field for a sign-in, a Google set-up or the
-// provider's own ID for the account.
+// well as read it. `can_calendar` is whether the owner granted its calendar,
+// apart from its mail, so an event can be added to its primary calendar; a
+// disconnected account has none. It has no field for a sign-in, a Google
+// set-up, the permissions granted or the provider's own ID for the account.
 export type Account = {
   id: string;
   label: string;
@@ -26,9 +28,10 @@ export type Account = {
   state: AccountState;
   state_at: string;
   can_change: boolean;
+  can_calendar: boolean;
 };
 
-export const ACCOUNT_FIELDS = ['id', 'label', 'address', 'state', 'state_at', 'can_change'] as const;
+export const ACCOUNT_FIELDS = ['id', 'label', 'address', 'state', 'state_at', 'can_change', 'can_calendar'] as const;
 
 export function isAccountAddress(value: unknown): value is string {
   return isText(value) && value.length <= ACCOUNT_ADDRESS_LIMIT && ADDRESS.test(value);
@@ -48,6 +51,7 @@ export function isAccount(value: unknown): value is Account {
     isAccountAddress(value.address) &&
     isAccountState(value.state) &&
     isUtcTime(value.state_at) &&
-    typeof value.can_change === 'boolean'
+    typeof value.can_change === 'boolean' &&
+    typeof value.can_calendar === 'boolean'
   );
 }

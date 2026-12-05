@@ -86,11 +86,13 @@ test('a database made before mail could be changed, with a mailbox connected, ga
   const { install, person, account } = await readyInstall();
   const database = await install.database();
   // Make the database as an install before this change made it: no
-  // `can_change` column and no record of its step. The column's own check
-  // goes with it.
-  const steps = PART_TABLES.find((tables) => tables.part === 'connections')!.steps.length;
+  // `can_change` column, none of the connections steps from its step on (the
+  // calendar grant's table among them), and no record of those steps. The
+  // column's own check goes with it.
+  const steps = PART_TABLES.find((tables) => tables.part === 'connections')!.steps.findIndex((step) => String(step).includes('ADD COLUMN can_change')) + 1;
   await database.prepare('ALTER TABLE connections_accounts DROP COLUMN can_change').run();
-  await database.prepare("DELETE FROM store_upgrades WHERE part = 'connections' AND step = ?").bind(steps).run();
+  await database.prepare('DROP TABLE connections_calendar').run();
+  await database.prepare("DELETE FROM store_upgrades WHERE part = 'connections' AND step >= ?").bind(steps).run();
   const columnsOf = async (on: D1Database) =>
     (await on.prepare("SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('connections_accounts') ORDER BY cid").all()).results;
   // The same table an install made with the steps before this one has.

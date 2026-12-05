@@ -281,6 +281,28 @@ test('only the real entry file hands the real Google client a way to send', asyn
   assert.deepEqual(calling, ['modules/host/src/worker.ts']);
 });
 
+test('only the real entry file hands the real calendar client a way to send, through the calendar grants', async () => {
+  const sources: string[] = [];
+  for (const folder of ['modules', 'contracts']) {
+    for (const entry of await readdir(path.join(REPOSITORY, folder), { recursive: true })) {
+      if (entry.endsWith('.ts') && !entry.split(path.sep).includes('test') && !entry.split(path.sep).includes('node_modules')) {
+        sources.push(path.join(folder, entry));
+      }
+    }
+  }
+  const calling: string[] = [];
+  for (const file of sources) {
+    const text = await readFile(path.join(REPOSITORY, file), 'utf8');
+    if (/googleCalendarClient\(/.test(text.replace(/export function googleCalendarClient\(/, ''))) {
+      calling.push(file.split(path.sep).join('/'));
+    }
+  }
+  assert.deepEqual(calling, ['modules/host/src/worker.ts']);
+  // There it is handed the runtime's fetch, and its adapter only the grants.
+  const entry = await readFile(path.join(REPOSITORY, 'modules/host/src/worker.ts'), 'utf8');
+  assert.match(entry, /googleCalendar\(connections\.calendarGrants\(\), googleCalendarClient\(\(request\) => fetch\(request\)\)\)/);
+});
+
 // Gmail's mailbox address, written here rather than taken from the code.
 const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me/';
 

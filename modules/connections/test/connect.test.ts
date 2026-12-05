@@ -464,7 +464,7 @@ test('the person connects, lists and disconnects from the screen and the command
       const seen = await agent.call('account_list');
       assert.equal(seen.result, 'listed');
       assert.deepEqual((seen.accounts as Account[]).map((one) => one.state), ['disconnected']);
-      assert.deepEqual(Object.keys((seen.accounts as Account[])[0]!).sort(), ['address', 'can_change', 'id', 'label', 'state', 'state_at']);
+      assert.deepEqual(Object.keys((seen.accounts as Account[])[0]!).sort(), ['address', 'can_calendar', 'can_change', 'id', 'label', 'state', 'state_at']);
     } finally {
       await agent.close();
     }

@@ -2,7 +2,7 @@
 build_step: 2
 status: draft
 consumes: ["../connections/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#work"]
-produces: ["Owner operations to create, replace, read and discard unsent Gmail drafts", "Agent-prepared replies for the owner to edit or discard", "The owner's send of one draft, once, the read of what came of it and the cancel of an unanswered send"]
+produces: ["Owner operations to create, replace, read and discard unsent Gmail drafts", "Agent-prepared replies for the owner to edit or discard", "The owner's send of one draft, once, the read of what came of it and the cancel of an unanswered send", "Agent-proposed calendar events on a Brief matter, and the owner's one add of the version they saw"]
 ---
 # effects — Drafts and what leaves after a tap
 
@@ -10,11 +10,11 @@ One job: prepare the owner's outgoing changes, and carry them out when the owner
 
 ## What it owns
 
-The owner's draft operations, the one send and its claim, and waiting prepared replies. Gmail holds saved drafts.
+The owner's draft operations, the one send and its claim, and waiting prepared replies. Gmail holds saved drafts. Calendar event proposals on a Brief matter, and the claim of the owner's one add of each.
 
 ## What it never does
 
-It never holds a Google sign-in or calls a model. It has no table of Gmail drafts. It never asks Gmail to send without the owner's own call naming a saved draft, and never asks Gmail to send one draft twice. The draft fence and claim have no column for a word of mail.
+It never holds a Google sign-in or calls a model. It has no table of Gmail drafts. It never asks Gmail to send without the owner's own call naming a saved draft, and never asks Gmail to send one draft twice. The draft fence and claim have no column for a word of mail. It never writes a calendar without the owner's own Add naming the version they saw, never writes one proposal twice, and never invites anyone.
 
 ## Mail slice 3: unsent drafts (complete)
 
@@ -349,3 +349,91 @@ Closing an accepted send takes 3 requests to Google, which are the renewal, the 
 - **A run that has asked Gmail to save or discard is remembered only while the program runs.** That is what lets the door's second pass answer the same again without asking Gmail twice. The door makes that pass at once, inside the same call, so nothing is kept for it in the database.
 - The wait on the send is the client's one wait, 10 seconds. The amended send, Sent search, delete and status are exercised against pretend Gmail. The single real draft read in #112 is the evidence for the replacement on create.
 - Local elapsed processing is a local benchmark, not a hosted CPU measurement, and hosting on the Free plan has not been tried.
+
+## Calendar proposals: first app (local, synthetic)
+
+An agent at Prepare proposes one event for a Brief matter. The owner sees it beside the matter, edits it or dismisses it while it waits, and only the owner's own Add to calendar asks the calendar to write it: the version on the screen, once, to the account's primary calendar, with no attendees and `sendUpdates: none`. The file is `src/calendar.ts`.
+
+### Inputs
+
+- The matter, by ID, from [brief](../brief/CONTEXT.md): the host hands in `briefMatterEnds`, so a proposal is made only for a matter the Brief has, and its landing checks the matter is still there.
+- The calendar, as `CalendarConnection`: one `CalendarProvider` (`insert` by account, calendar and event ID; `read` of that one event) and the accounts whose calendar it may write, with a guard that an account is still so when a landing lands. The host's entry hands it in through `CalendarFor`; see [host](../host/CONTEXT.md). The real entry hands in [connections](../connections/CONTEXT.md)' `googleCalendar` over the owner's calendar grants, so only an account whose calendar the owner granted is offered, and any other answers `calendar_unavailable`. The test entry `modules/host/test/helpers/calendar-entry.ts` hands in the same adapter, with a pretend Google Calendar in place of the runtime's fetch.
+
+### Process
+
+| Operation | Input | Level | Named results |
+| --- | --- | --- | --- |
+| `event_propose` | `request_id`, `matter`, `account`, `calendar`, `title`, `start`, `end` (`YYYY-MM-DDTHH:MM`, local), `time_zone` (IANA); optional `place`, `guests` (bare addresses, comma-separated) | Prepare | `proposed` (`proposal`, `version` 1), `already_proposed`, `unknown_matter`, `calendar_unavailable` |
+| `event_list` | Optional `matter` | Read | `listed`: `proposals`, every ID oldest first, and `waiting`, each proposal still pending, adding or in conflict with its `matter` and `state` |
+| `event_get` | `proposal` | Prepare | `proposal`: every field, `starts_at` and `ends_at` as instants, `guests` as a list, `version`, `state` (`pending`, `adding`, `added`, `conflict`, `closed`), who proposed it and when, on an added one its `receipt`, and on one in conflict or closed its `conflict`: the claim's account, calendar, event ID, version and payload hash, when it was claimed and when the different event was found; or `unknown_proposal` |
+| `event_edit` | `request_id`, `proposal`, `version`, at least one of `title`, `start`, `end`, `time_zone`, `place`, `guests`; an empty `place` or `guests` clears it | You | `edited` (`version` + 1), `changed_since`, `not_pending`, `unknown_proposal` |
+| `event_dismiss` | `request_id`, `proposal` | You | `dismissed`: a pending proposal is erased; one in conflict is closed, with `state: closed` and its `event`, and keeps its record. `not_pending` for one adding, added or closed; `unknown_proposal` |
+| `event_add` | `request_id`, `proposal`, `version` | You | `added` (the receipt), `add_unknown`, `conflict` (the claim's record), `refused` (with `sent: false` when nothing was sent), `cannot_apply`, `changed_since`, `calendar_unavailable`, `unknown_proposal`. `add_unknown` and `calendar_unavailable` are not kept, so the same request ID runs again |
+| `event_status` | `proposal` | You, bookkeeping | `pending`, `added`, `add_unknown`, `conflict`, `unknown_proposal` |
+
+One matter has at most one proposal pending, adding or in conflict: a unique index on the matter, for those three states, refuses a second, and `event_propose` answers `already_proposed`. The event ID is fixed by the proposal: `dc` and 40 hex characters of SHA-256 of `calendar-event:<proposal>`, within Google's base32hex.
+
+An add runs in this order. The door returns a kept answer for a request ID it already has. The proposal is read; an existing claim answers from the claim: a closed one, added or in conflict, from its row alone, asking the calendar nothing, and an open one is only read back. The version given must be the claimed version, or the proposal's own when nothing is claimed: anything else is `changed_since`, so a stale or replaced confirmation writes nothing. A proposal with guests, or for a calendar other than `primary`, is `cannot_apply`, writes nothing and keeps waiting. The claim then lands by itself, with a check that the proposal is still pending at that version and the account still eligible, before the calendar is asked anything; it names the account, calendar, event ID, version and the SHA-256 of the exact event body. The calendar is asked to insert that body once. An answer of `created` whose event carries the claim's event ID is the calendar's acknowledgement of this add: the claim keeps when it came in `acknowledged_at`, written only by the run that made the claim (its request ID, version and payload hash), only while the claim is open, and never cleared. An `exists` or an unclear answer is no acknowledgement. An acknowledged answer that is the payload closes the claim as added `via: response`, in the same landing. A refusal the connection made before it sent anything, marked `sent: false`, asks the calendar nothing more: this request's own claim is let go, only while it is still open, made by this request ID and never acknowledged, and the answer is `refused` with its reason and `sent: false`, in words that say nothing was sent, never that the calendar lacks the event. The proposal waits again, and the owner may add it again. Any other answer is followed by one read of that event, and an acknowledgement is kept before the read: an exact match closes the claim as added `via: readback`. Only a plain refusal that the read finds missing lets the claim go, and the proposal waits again. A read that finds an event at that ID, in that calendar, that differs from the confirmed version closes the claim as a conflict and answers `conflict`: not recorded as added, never written again, and the event is left in place. The read shows only that the event differs, not whether it was there before the add or came from it, so the answer never says nothing was written: it carries `acknowledged` and `acknowledged_at`, whether and when the calendar answered this add as created. Anything else leaves the claim open and answers `add_unknown`, with the readback `missing` or `unreadable`. Nothing found and nothing readable are neither a refusal nor a conflict: the write may yet show, so the claim waits to be read again.
+
+`event_status` reads an open claim back from the calendar: an exact match closes it as added `via: readback`, and a different event closes it as a conflict. It never asks the calendar to insert. That is why it is marked bookkeeping: a call that reads can still close a claim.
+
+A conflict waits on the owner, and only the owner's `event_dismiss` closes it. The proposal becomes `closed`; it and its claim stay as the record of the event ID, with the version, the payload hash, the request ID, when it was claimed and found, and the acknowledgement it had. Closing asks the calendar nothing, and the event there is left in place. An add left unresolved keeps its acknowledgement too, and `add_unknown` says whether it has one, so a later read that finds the difference does not forget what the calendar already answered. With one, `add_unknown` says the calendar answered the add as created and only its contents remain unverified; without one, that Diligent could not tell whether the calendar took it. `event_get` of an open claim carries `unresolved`, with the event ID, `acknowledged` and `acknowledged_at`, and the owner's screen says the same. Every later `event_add` of that proposal, with the same request ID or a new one, and every `event_status`, answers `conflict` from the claim. A later proposal for the matter has an ID of its own, so an event ID of its own, and is written only by its own Add.
+
+The event body is `id`, `summary`, `location` when given, `start` and `end` as RFC 3339 with the zone's offset at that time and the `timeZone`, and `attendees: []`. It names no `reminders`, so the selected calendar's own default reminders apply, as the approved personal hold does. A local time the clock skips is refused; one the clock passes twice takes the earlier instant.
+
+### Outputs
+
+- Agent-proposed calendar events on a Brief matter, and the owner's one add of the version they saw
+
+### What stays stored
+
+| After | `effects_calendar_proposals` | `effects_calendar_claims` |
+| --- | --- | --- |
+| A proposal, and each edit | One row, `pending`: the matter, account, calendar, title, local start and end, time zone, place, guests, version, who proposed it, when made and last changed | None |
+| A dismissal | The row is deleted | None was made |
+| An addition | The row stays, `added`, with every field as added | One row, `added`: the account, calendar, event ID, version, payload hash, request ID, `via`, when claimed and when closed |
+| An unresolved attempt | The row stays, `claimed` (`adding` on the screen), and can no longer be edited or dismissed | One row, `open`, as above without `via` or a close time. It stays until `event_status`, or `event_add` with the claimed version, reads the event back and it matches or differs |
+| A conflict | The row stays, `conflict`, and can no longer be edited; only the owner can dismiss it | The same row, `conflict`: the account, calendar, event ID, version, payload hash and request ID as claimed, no `via`, and when the different event was found |
+| Closing a conflict | The row stays, `closed`, with every field as it was | Unchanged |
+
+Nothing here expires, is purged or is abandoned: an added or closed proposal and its claim stay, and an open claim stays open until a read matches or finds a different event. The door's kept answers and activity lines name the proposal as `event:<id>`. A kept answer of `event_add` holds the receipt: IDs, version, hash and times, no word of the event.
+
+### Check
+
+| Rule | Proof, in `test/calendar.test.ts` unless another file is named |
+| --- | --- |
+| A Prepare agent leaves a pending proposal with every field, and no calendar is asked anything | "a Prepare agent leaves a pending proposal that keeps every field and writes no calendar" |
+| Edits keep it pending at a new version; a dismissal erases it; neither writes a calendar | "the owner edits while pending and dismisses, and neither writes a calendar" |
+| A stale, a replaced and an inapplicable confirmation, guests included, write nothing and leave it waiting | "a stale, replaced or inapplicable confirmation writes nothing, and the proposal keeps waiting" |
+| One add writes the exact version to the primary calendar, with no attendees and `sendUpdates: none` | "one verified add writes the exact version to the primary calendar with no guests or notifications" |
+| An exact replay, and a confirm again, never write again | "replaying a request, or confirming again, never writes again" |
+| Overlapping confirmations, with the same or different request IDs, make one write | "concurrent confirmations, with the same or different request IDs, make one write" |
+| The zone's offset is taken at the event's own time, across a clock change | "the selected time zone holds across a clock change" |
+| A lost answer is read back; a match is added, a different event is a conflict, and nothing found or nothing readable stays open, cannot be dismissed, and is only read again; `event_status` closes it by reading alone | "a lost answer is read back: a match is added, a missing or unreadable one stays unresolved and is only read again" |
+| A different event at the claimed ID is a conflict, never added; exact replays, fresh confirms, checks, an agent's try and the owner's close ask the calendar nothing and leave its event as it was; the close keeps the claim; a later proposal has its own event ID and its own Add | "a different event at the claimed ID is a conflict: never added or written again, left alone, and closed only by the owner" |
+| An add the calendar answered as created whose event differs is a conflict that keeps the acknowledgement and never says nothing was written; replay, fresh Add, checks and the close write nothing and leave the event in place | "an add the calendar answered as created, whose event differs, is a conflict that keeps the acknowledgement and never says nothing was written" |
+| An acknowledgement survives a read that cannot be made and is kept by the later conflict; an unclear or `exists` answer is none; concurrent confirmations make one insert and the acknowledgement is the claim's own request's; added `via: response` always holds one | "an acknowledgement survives a read that cannot be made, and a later differing read keeps it; an unclear or exists answer is none" |
+| An unresolved add read later as a different event becomes a conflict; an answer from another calendar stays unresolved | "an unresolved add read later as a different event becomes a conflict, and a found event in another calendar stays unresolved" |
+| A plain refusal read back as missing lets the claim go; the stable event ID finds a refused write that landed anyway | "a plain refusal read back as missing lets the claim go; the stable event ID catches one that landed" |
+| A refusal made before anything was sent lets only its own claim go, reads nothing, never says missing, and the owner may add again; a refusal the calendar gave is still read back | "a refusal made before anything was sent lets only its own claim go, reads nothing, never says missing, and the owner may add again" |
+| The owner's screen: the proposal beside its matter, an edit kept pending, one Add of the version on screen with the calendar holding exactly the receipt, guests shown and never applied, Dismiss, an unanswered Add sent again with the same request ID, an unresolved add settled by Check calendar with no second insert, an add lost before it landed that stays unresolved and undismissable however often it is checked, and a conflict shown as such, closed by the owner's Dismiss with the other event left in place, then a new proposal added by its own Add; and a conflict after a created acknowledgement, shown with it, including after an unreadable first read; a grant revoked at its renewal, refused with nothing asked of the calendar and the proposal waiting, Mailboxes offering Grant calendar, and the same proposal added once granted again; and a refusal the calendar gave, read back once | [app](../app/CONTEXT.md)'s `test/calendar-page.test.ts` |
+| Each operation does its work through the real catalog and door, beside the rest | [sorting](../sorting/CONTEXT.md)'s `test/overlap.test.ts`, and [operations](../operations/CONTEXT.md)' `test/door.test.ts`, `test/levels.test.ts`, `test/three-ways.test.ts` |
+| Neither table holds a sign-in or a token | [store](../store/CONTEXT.md)'s `test/nothing-secret.test.ts` |
+
+### The connection
+
+The calendar belongs to [connections](../connections/CONTEXT.md): `googleCalendar` over the owner's calendar grants, which the owner gives each account apart from its mail, in Mailboxes. Its seam is `CalendarFor = (connections: Connections) => CalendarConnection` in `modules/host/src/parts.ts`, handed to `program(readerFor, google, calendarFor)` in `modules/host/src/worker.ts`, whose real entry composes it with the runtime's fetch. It provides:
+
+- `provider.insert(target, event, { sendUpdates: 'none' })`: one Google Calendar `events.insert` on `calendars/{target.calendar}/events` with `sendUpdates=none` and the body as given, the event `id` included. A 2xx with a body is `created`; a 409 is `exists`; a plain 400, 403 or 429 is `refused` with its reason; anything else, a lost answer or a 5xx included, is `unknown`.
+- `provider.read(target)`: one `events.get` of `calendars/{target.calendar}/events/{target.event}`. A body is `found`; a 404, or a 410 or a `cancelled` event, is `missing`; anything else is `unknown`.
+- `accounts()`: the accounts not disconnected whose owner granted their calendar, with a guard of the same condition, as `draftAccounts` does for drafts.
+- A refusal it makes before sending anything, for no usable grant or sign-in, or a target or event not of its form, carries `sent: false`, and a read only ever answers what Google said, or `unknown` when Google cannot be asked.
+
+The real Google consent and a real provider request are each owner-gated and not part of this slice: everything here is proved against the pretend Google and the pretend calendar of the test entry.
+
+### Open
+
+- **Only the primary calendar, and nobody invited.** A proposal can name another calendar and show guests, and Add refuses both with `cannot_apply`. Real invitations are not part of this slice.
+- **No expiry and no abandonment.** A proposal waits until the owner acts. An open claim stays open until a read matches or finds a different event. If the calendar never shows anything at the ID, or the connection reads a deleted event there as missing, the owner sees it unresolved for as long as that lasts, can check it again, and cannot dismiss it, and the matter takes no other proposal meanwhile. An owner's way to give up such an add would be a new decision: that something which may yet land on the calendar no longer blocks the matter. It is not part of this slice.
+- **The receipt is what was checked once.** An event the owner later changes or deletes in their calendar leaves the receipt as it was.
+- **The screen's edit puts the end on the start's day, or the next day when the end is at or before the start.** A longer event keeps its days when proposed through an operation, and the screen shows both days.

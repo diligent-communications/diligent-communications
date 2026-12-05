@@ -25,7 +25,8 @@ import { operationList } from '../../operations/src/list.ts';
 import { loadGoneMessage, loadMails, wholeDatabase } from '../../sources/test/helpers/pretend-mailbox.ts';
 import { LATER, MAILS, WORK, mailOf, pretendReader } from '../../sources/test/helpers/pretend-mails.ts';
 import type { PretendMail } from '../../sources/test/helpers/pretend-mails.ts';
-import { openStore } from '../../store/src/store.ts';
+import { openStore, stillTrue } from '../../store/src/store.ts';
+import type { CalendarConnection } from '../../effects/src/calendar.ts';
 import type { Store } from '../../store/src/store.ts';
 import { BATCH, PEOPLE_ON_MATTER } from '../src/operations.ts';
 import { sortingTables } from '../src/sorting.ts';
@@ -121,7 +122,23 @@ async function setUp(mails: readonly PretendMail[]): Promise<Setup> {
       return store.rows(sql, ...values);
     },
   };
-  const work = partsWork(store, access, read);
+  // A calendar held in this process, so the calendar probes do their work:
+  // events by ID, with one account that may be written.
+  const events = new Map<string, unknown>();
+  const calendar: CalendarConnection = {
+    provider: {
+      async insert(target, event) {
+        events.set(target.event, structuredClone(event));
+        return { kind: 'created', event: structuredClone(event) };
+      },
+      async read(target) {
+        const found = events.get(target.event);
+        return found === undefined ? { kind: 'missing' } : { kind: 'found', calendar: target.calendar, event: found };
+      },
+    },
+    accounts: async () => ({ ids: [CALENDAR_ACCOUNT], check: () => stillTrue('SELECT 1', []) }),
+  };
+  const work = partsWork(store, access, read, undefined, undefined, calendar);
   const now = () => clock.now;
   const doors = {
     door: openDoor({ store, work, now }),
@@ -1697,6 +1714,30 @@ const PROBES: readonly Probe[] = [
     result: 'removed',
     changes: false,
   },
+  // Contact suggestions write people's own rows only: an agent suggests, and
+  // the person accepts or dismisses.
+  { operation: 'contact_suggest', caller: sorter, input: () => ({ name: 'Made-up Jordan Fixture', reach: '(360) 555-0161\njordan@example.com' }), result: 'suggested', changes: false },
+  // A paired phone's suggestion, here made by the person, who may call it too.
+  { operation: 'contact_suggest_in', input: () => ({ name: 'Made-up Avery Fixture', reach: '(360) 555-0164' }), result: 'suggested', changes: false },
+  { operation: 'contact_suggestion_list', result: 'listed', changes: false },
+  {
+    operation: 'contact_suggestion_accept',
+    input: async (it) => {
+      const made = await run(it.setup.door, sorter, 'contact_suggest', { name: 'Made-up Riley Fixture', reach: '(360) 555-0162' });
+      return { suggestion: (made.suggestion as { id: string }).id, to: 'new_person' };
+    },
+    result: 'accepted',
+    changes: false,
+  },
+  {
+    operation: 'contact_suggestion_dismiss',
+    input: async (it) => {
+      const made = await run(it.setup.door, sorter, 'contact_suggest', { name: 'Made-up Casey Fixture', reach: '(360) 555-0163' });
+      return { suggestion: (made.suggestion as { id: string }).id };
+    },
+    result: 'dismissed',
+    changes: false,
+  },
   ...PLAN_PROBES,
   { operation: 'password_set', caller: nobody, input: (it) => ({ code: it.setup.setupCode, password: (it.made.password = madeUp('password')) }), result: 'set', changes: false },
   { operation: 'sign_in', caller: nobody, input: (it) => ({ password: it.made.password }), result: 'signed_in', changes: false },
@@ -1835,7 +1876,33 @@ const PROBES: readonly Probe[] = [
     result: 'action', changes: false,
   },
   { operation: 'action_discard', input: ({ made }) => ({ action: made.prepared }), result: 'discarded', changes: false },
+  // A calendar proposal writes only effects' own rows, and its add only the
+  // pretend calendar: never a sorting row. Each probe does its whole work.
+  { operation: 'event_propose', caller: sorter, input: (it) => calendarProposal(it.fence), result: 'proposed', changes: false },
+  { operation: 'event_list', caller: reader, input: ({ fence }) => ({ matter: fence }), result: 'listed', changes: false },
+  {
+    operation: 'event_get', caller: sorter,
+    input: async ({ setup, fence, made }) => {
+      const [proposal] = (await run(setup.door, reader, 'event_list', { matter: fence })).proposals as string[];
+      assert.ok(proposal);
+      return { proposal: (made.event = proposal) };
+    },
+    result: 'proposal', changes: false,
+  },
+  { operation: 'event_edit', input: ({ made }) => ({ proposal: made.event, version: 1, title: 'Owner title' }), result: 'edited', changes: false },
+  { operation: 'event_add', input: ({ made }) => ({ proposal: made.event, version: 2 }), result: 'added', changes: false },
+  { operation: 'event_status', input: ({ made }) => ({ proposal: made.event }), result: 'added', changes: false },
+  {
+    operation: 'event_dismiss',
+    input: async ({ setup, stone }) => ({ proposal: (await run(setup.door, sorter, 'event_propose', calendarProposal(stone))).proposal }),
+    result: 'dismissed', changes: false,
+  },
 ];
+
+const CALENDAR_ACCOUNT = '0123456789abcdef';
+function calendarProposal(matter: string): Record<string, unknown> {
+  return { matter, account: CALENDAR_ACCOUNT, calendar: 'primary', title: 'Site walk', start: '2027-03-10T09:00', end: '2027-03-10T10:00', time_zone: 'America/New_York' };
+}
 
 test('every operation that changes what a run was offered, or the outcome of a message, moves the open run\'s count of changes and the floor of its end, together', async () => {
   // Every operation in the list is called here. One added later has to be

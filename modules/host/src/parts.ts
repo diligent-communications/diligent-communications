@@ -7,6 +7,8 @@ import { briefMatterEnds, briefTables, briefWork, callMatters } from '../../brie
 import { connectionsTables, openConnections } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import { noGoogleYet } from '../../connections/src/google.ts';
+import { calendarWork, noCalendarYet } from '../../effects/src/calendar.ts';
+import type { CalendarConnection } from '../../effects/src/calendar.ts';
 import { draftsWork } from '../../effects/src/drafts.ts';
 import { effectsTables } from '../../effects/src/fence.ts';
 import { preparedWork } from '../../effects/src/prepared.ts';
@@ -14,6 +16,7 @@ import { sendWork } from '../../effects/src/send.ts';
 import { linksTables, linksWork } from '../../links/src/links.ts';
 import { projectLinkHistoryOf, projectLinkWork, projectLinksTables } from '../../links/src/projects.ts';
 import { operationsTables } from '../../operations/src/door.ts';
+import { suggestionWork } from '../../people/src/contact-suggestions.ts';
 import { peopleTables, peopleWork } from '../../people/src/people.ts';
 import { plansWork } from '../../plans/src/operations.ts';
 import { plansTables, projectEnds } from '../../plans/src/plans.ts';
@@ -33,6 +36,12 @@ import type { Reader } from '../../../contracts/source-message.ts';
 
 export const PART_TABLES: readonly Tables[] = [storeTables, operationsTables, accessTables, briefTables, linksTables, peopleTables, sourcesTables, sortingTables, connectionsTables, effectsTables, plansTables, projectLinksTables];
 
+// What gives one request its calendar, from that request's connections. An
+// entry that names none has `noCalendarYet`: no account, so no proposal and
+// no provider write. Only a test entry hands in a stand-in calendar.
+export type CalendarFor = (connections: Connections) => CalendarConnection;
+export const noCalendarFor: CalendarFor = () => noCalendarYet;
+
 export function partsKeptChecks(store: Store): Readonly<Record<string, KeptAnswerCheck>> {
   return { text_add: textIntake(store).keptCheck, ...callKeptChecks(store) };
 }
@@ -51,6 +60,7 @@ export function partsWork(
   reader: Reader | CallReader,
   connections: Connections = openConnections({ store, key: null, google: noGoogleYet, returnTo: null }),
   seeSentMessageId?: (agrees: boolean) => void,
+  calendar: CalendarConnection = noCalendarYet,
 ): Readonly<Record<string, Work>> {
   const passOf = typeof reader === 'function' ? () => reader : () => reader.pass();
   const sorting = Object.fromEntries(
@@ -63,6 +73,7 @@ export function partsWork(
     ...briefWork(store, { projectHistory: projectLinkHistoryOf(store, projectEnds(store)) }),
     ...linksWork(store),
     ...peopleWork(store),
+    ...suggestionWork(store),
     ...plansWork(store),
     ...projectLinkWork(store, { matters: briefMatterEnds(store), projects: projectEnds(store) }),
     ...sorting,
@@ -74,5 +85,6 @@ export function partsWork(
     ...draftsWork(store, connections),
     ...sendWork(store, connections, seeSentMessageId),
     ...preparedWork(store, connections),
+    ...calendarWork(store, { ...calendar, matters: briefMatterEnds(store) }),
   };
 }

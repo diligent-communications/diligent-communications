@@ -8,6 +8,7 @@ import { FILE_BYTES, FILE_FRAME_TYPE, FRAME_PAGES, FRAME_SANDBOX, MAIL_FILE_LIMI
 import { mailWriter } from './mail-write.js';
 import { callDirection, callOriginal, makeCallsView } from './calls.js';
 import { parseProjectsRoute, projectPicker, projectsView } from './projects.js';
+import { calendarOnMatter, calendarOpened, waitingByMatter } from './calendar.js';
 import { CAPTURE_DOOR_WORDS, CAPTURE_KIND_WORDS, CAPTURE_STATE_LABELS, TEXT_GRID_COLUMNS, TEXT_RETENTION_NOTE, TEXT_SEARCH_NOTE, TEXT_VIEWS, captureCodeLifetimeMs, captureDeviceSummary, captureHealthSummary, captureLineInfo, captureStatusItems, conversationKey, parseTextsRoute, textBubbleGroups, textDefaultView, textGridValues, textOriginal, textRowWords, textsHref } from './texts.js';
 
 export { TEXT_RETENTION_NOTE, captureCodeLifetimeMs, captureHealthSummary, captureLineInfo, captureStatusItems, parseTextsRoute, textBubbleGroups, textOriginal, textRowWords, textsHref };
@@ -118,6 +119,8 @@ export const CHANGES = [
   'capture_set',
   'capture_remove',
   'line_set',
+  'contact_suggestion_accept',
+  'contact_suggestion_dismiss',
 ];
 
 export const KIND_NAMES = { money: 'Money', do: 'Do', reply: 'Reply' };
@@ -217,6 +220,8 @@ export function rowWords(matter, line = null, seen = {}) {
     lane,
     narrow: [wait, withWho, lane, fromWords(line?.from ?? null, seen.labels, lane)].filter((part) => part !== '').join(' · '),
     main: Object.hasOwn(MAIN_ACTION_NAMES, matter.main_action) ? matter.main_action : null,
+    // The event proposal waiting on this matter, when an agent made one.
+    ...(seen.calendar?.has(matter.id) ? { calendar: seen.calendar.get(matter.id) } : {}),
     // The matter's values in the person's fields, by column key: the words
     // shown, and what the column sorts and groups by.
     fields: Object.fromEntries((seen.fields ?? []).map((field) => [fieldKey(field), { words: fieldWords(field, own[field.id] ?? ''), value: fieldSortValue(field, own[field.id] ?? '') }])),
@@ -297,11 +302,15 @@ export const NO_CHOICE = 'No value';
 
 // The controls of one row, the same on every row: the main action when the
 // matter has one, then Done and Source. A narrow row shows only Done, at its
-// right end; the main action and Source are on the matter's page.
+// right end; the main action and Source are on the matter's page. A matter
+// with an event proposal waiting on it has Calendar as its main action, which
+// opens the proposal beside the matter.
 export function rowControls(words) {
   const page = `#/matter/${words.id}`;
   return {
-    main: words.main === null ? null : { text: MAIN_ACTION_NAMES[words.main], href: `${page}?from=${words.main}` },
+    main: words.calendar !== undefined
+      ? { text: 'Calendar', href: `${page}?calendar=${words.calendar}` }
+      : words.main === null ? null : { text: MAIN_ACTION_NAMES[words.main], href: `${page}?from=${words.main}` },
     done: { text: 'Done', label: `Done: ${words.title}` },
     source: { text: 'Source', label: `Source: ${words.title}`, href: `${page}?at=messages` },
   };
@@ -794,10 +803,12 @@ function forgetSession() {
   // Every mail this device kept, the Mail tab's screen, and the Texts tab's screen.
   forgetMail();
   forgetTexts();
+  forgetSuggestions();
   // Projects & Goals and the project picker: what each held open, and what
   // the view showed.
   projects.forget();
   projectOnMatter.forget();
+  calendarOnMatterView.forget();
   document.querySelector('[data-view="projects"]').replaceChildren();
 }
 
@@ -2114,7 +2125,7 @@ function openFields() {
 async function renderBrief(token) {
   const state = document.querySelector('[data-brief-state]');
   const retry = document.querySelector('[data-retry]');
-  const [answer, listed, settings] = await Promise.all([call('brief_list', view.waiting ? { show: 'waiting' } : {}), call('view_list'), call('settings_get')]);
+  const [answer, listed, settings, events] = await Promise.all([call('brief_list', view.waiting ? { show: 'waiting' } : {}), call('view_list'), call('settings_get'), call('event_list')]);
   if (!latest(token)) {
     return;
   }
@@ -2141,7 +2152,7 @@ async function renderBrief(token) {
   if (!latest(token)) {
     return;
   }
-  view.brief = briefRows(answer, { now: new Date(), labels: view.labels, fields: view.fields, values: answer.values ?? {} });
+  view.brief = briefRows(answer, { now: new Date(), labels: view.labels, fields: view.fields, values: answer.values ?? {}, calendar: waitingByMatter(events) });
   view.matters = new Map(answer.groups.flatMap((group) => group.matters).map((matter) => [matter.id, matter]));
   await drawBrief();
 }
@@ -2535,6 +2546,16 @@ async function renderMatter(id, params, box, state, token) {
     return;
   }
   const { matter } = got;
+  // An event proposal opened on the matter takes the matter's place, with
+  // Back to matter above it.
+  const proposal = calendarOpened(params);
+  if (proposal !== null) {
+    closeMore();
+    state.hidden = true;
+    const back = `#/matter/${matter.id}${params.get('show') === 'waiting' ? '?show=waiting' : ''}`;
+    await calendarOnMatterView.page(box, { matter, proposal, back });
+    return;
+  }
   // A message no longer on the matter, or now gone, keeps nothing of a Source check.
   const checkable = new Set(got.messages.filter((message) => message.reachable !== 'gone').map((message) => message.link));
   for (const link of [...sources.states.keys()]) {
@@ -2692,6 +2713,7 @@ async function renderMatter(id, params, box, state, token) {
 
   // The project the matter is on, which projects.js draws once the page is up.
   const projectBox = el('div', { 'data-matter-project': true });
+  const calendarBox = el('section', { class: 'part cal-part', 'aria-labelledby': 'calendar-title', 'data-matter-calendar': true, hidden: true });
 
   // The person's own fields, one row each, edited in place like the others.
   const values = got.values !== null && typeof got.values === 'object' ? got.values : {};
@@ -2815,6 +2837,7 @@ async function renderMatter(id, params, box, state, token) {
     later === undefined ? null : el('p', { class: 'later muted', text: later }),
     stateRow,
     el('section', { class: 'part', 'aria-labelledby': 'summary' }, el('h2', { id: 'summary', text: 'Summary' }), el('p', { text: matter.summary || 'No summary yet.' }), matter.latest_update === '' ? null : el('p', { class: 'latest' }, el('span', { class: 'field-label', text: 'Latest ' }), el('span', { text: matter.latest_update }))),
+    calendarBox,
     el('section', { class: 'part fields', 'aria-label': 'Details' }, kind, lane, due, notes, projectBox, ...own),
     el('section', { class: 'part', 'aria-labelledby': 'with' }, el('h2', { id: 'with', text: 'With' }), people.length === 0 ? el('p', { class: 'muted', text: 'No one is on this matter yet.' }) : whoList),
     el('section', { class: 'part', id: 'messages', 'aria-labelledby': 'messages-title' }, el('h2', { id: 'messages-title', text: 'Messages' }), got.messages.length === 0 ? el('p', { class: 'muted', text: 'No messages are behind this matter now.' }) : messages),
@@ -2825,6 +2848,7 @@ async function renderMatter(id, params, box, state, token) {
   box.setAttribute('data-shows', matter.id);
   state.hidden = true;
   void projectOnMatter.draw(projectBox, matter.id);
+  void calendarOnMatterView.summary(calendarBox, matter.id);
   if (params.get('at') === 'messages') {
     document.getElementById('messages').scrollIntoView();
   }
@@ -3218,6 +3242,8 @@ export function mailCheckNotice(answer, labels) {
 // What one mailbox's line says, and which controls it has: Disconnect while
 // it holds a sign-in, and Sign in again when it has no working one, or when
 // its last try found its Google set-up refused or its sign-in would not open.
+// A connected mailbox whose calendar is not granted is offered Grant calendar,
+// apart from its mail; one whose calendar is granted says so.
 export function accountLine(account, check) {
   // A set-up Google refused, or one this install cannot open, would fail the
   // same way again: such a mailbox is offered its Google set-up to enter again.
@@ -3225,9 +3251,13 @@ export function accountLine(account, check) {
   // Signed in before Diligent could organise mail, or with that permission
   // not given: it reads, and is offered Sign in again to organise it too.
   const readOnly = account.state === 'connected' && account.can_change === false;
+  // The calendar is granted on its own, with the mailbox's own Google set-up,
+  // so a set-up to enter again comes first.
+  const grantCalendar = account.state === 'connected' && account.can_calendar === false && !setupAgain;
+  const last = grantCalendar ? ['grant_calendar', 'disconnect'] : ['disconnect'];
   const controls =
     {
-      connected: setupAgain ? ['enter_setup', 'disconnect'] : readOnly ? ['sign_in_again', 'disconnect'] : ['disconnect'],
+      connected: setupAgain ? ['enter_setup', 'disconnect'] : readOnly ? ['sign_in_again', ...last] : last,
       'needs-sign-in': ['sign_in_again', 'disconnect'],
       disconnected: ['sign_in_again'],
     }[account.state] ?? [];
@@ -3244,6 +3274,8 @@ export function accountLine(account, check) {
       return tried === null ? null : [`${tried.text.charAt(0).toUpperCase()}${tried.text.slice(1)}.`, MAIL_ADVICE[tried.result] ?? ''].filter(Boolean).join(' ');
     })(),
     readOnly: readOnly ? 'Signed in only to read its mail. Sign in again, and allow what Google asks, to let Diligent organise it.' : null,
+    // A disconnected mailbox has no calendar grant: Disconnect erases it.
+    calendar: account.state !== 'disconnected' && account.can_calendar === true ? 'Calendar granted: events you add go to its primary calendar.' : null,
     controls,
   };
 }
@@ -3374,7 +3406,9 @@ async function renderAccounts(params, token) {
             })
           : control === 'enter_setup'
             ? setupForm(account.id, output)
-            : el('button', { type: 'button', class: 'button button-main', text: 'Sign in again', onclick: () => void startConnect({ account: account.id }, output) }),
+            : control === 'grant_calendar'
+              ? el('button', { type: 'button', class: 'button', 'data-grant-calendar': '', text: 'Grant calendar', onclick: () => void startConnect({ grant: 'calendar', account: account.id }, output) })
+              : el('button', { type: 'button', class: 'button button-main', text: 'Sign in again', onclick: () => void startConnect({ account: account.id }, output) }),
       );
       return el(
         'li',
@@ -3385,6 +3419,7 @@ async function renderAccounts(params, token) {
           el('h3', { class: 'settings-title', text: line.title }),
           el('p', { class: 'settings-description', text: [line.address, `${line.state} since ${line.since}`].filter(Boolean).join(' · ') }),
           line.checked === null ? null : el('p', { class: 'settings-description', 'data-mail-checked': '', text: line.checked }),
+          line.calendar === null ? null : el('p', { class: 'settings-description', 'data-calendar-granted': '', text: line.calendar }),
         ),
         el('div', { class: 'settings-control account-actions' }, ...buttons),
         line.tried === null ? null : el('p', { class: 'account-try', 'data-mail-try': '', text: line.tried }),
@@ -3459,12 +3494,13 @@ function scrollToSettingsPart(part) {
 }
 
 async function renderSettings(token, params = new URLSearchParams()) {
-  const [settings, agents, devices, capture, linesList] = await Promise.all([
+  const [settings, agents, devices, capture, linesList, suggestions] = await Promise.all([
     call('settings_get'),
     call('agent_list'),
     call('capture_list'),
     call('capture_status'),
     call('line_list'),
+    call('contact_suggestion_list'),
   ]);
   if (!latest(token)) {
     return;
@@ -3475,9 +3511,227 @@ async function renderSettings(token, params = new URLSearchParams()) {
   }
   drawAgents(agents);
   drawCapture(devices, capture, linesList);
+  drawSuggestions(suggestions, agents);
   const part = params.get('part');
   if (part && ['set-up', 'mailboxes', 'capture', 'agents', 'sorting', 'views-fields', 'people', 'activity'].includes(part)) {
     scrollToSettingsPart(part);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Contact suggestions under Settings > People: what an agent suggested, each
+// with where it came from and the contact it proposes. The person accepts it
+// to the target shown, which they pick, or dismisses it. Nothing changes in
+// People until they do. A phone number someone holds is never moved: the
+// holder is shown, and Accept waits until the person picks that holder. On a
+// phone, one suggestion is open at a time.
+
+const suggestions = { box: null, busy: new Set(), request: 0 };
+
+// The words for who made a suggestion: an agent by its name, when the
+// agents could be listed.
+export function suggestionSource(madeBy, agentNames = new Map()) {
+  if (madeBy === 'you') return 'You';
+  if (typeof madeBy === 'string' && madeBy.startsWith('agent:')) return agentNames.get(madeBy.slice('agent:'.length)) ?? 'An agent';
+  if (typeof madeBy === 'string' && madeBy.startsWith('device:')) return 'A capture device';
+  return 'Diligent';
+}
+
+// Where a suggestion may be accepted to. A phone number someone holds makes
+// its holder the only targets, none chosen: the person picks one. Otherwise a
+// new person is chosen, and anyone already holding a mail address in it is
+// offered too.
+export function suggestionTargets(suggestion) {
+  const holdersOf = (kind) => {
+    const seen = new Map();
+    for (const one of suggestion.reach) {
+      if (one.kind !== kind) continue;
+      for (const person of one.holders) seen.set(person.id, person);
+    }
+    return [...seen.values()];
+  };
+  const phoneHolders = holdersOf('phone');
+  if (phoneHolders.length > 0) {
+    return { collision: true, holders: phoneHolders, options: phoneHolders.map((person) => ({ to: 'person', person })), chosen: null };
+  }
+  const mailHolders = holdersOf('mail');
+  return { collision: false, holders: [], options: [{ to: 'new_person' }, ...mailHolders.map((person) => ({ to: 'person', person }))], chosen: 'new_person' };
+}
+
+function firstName(name) {
+  return name.trim().split(/\s+/)[0] || name;
+}
+
+// What accepting to a target adds, in words.
+export function suggestionAdds(suggestion, target) {
+  const lacking = target.to === 'new_person' ? suggestion.reach : suggestion.reach.filter((one) => !one.holders.some((person) => person.id === target.person.id));
+  const phones = lacking.filter((one) => one.kind === 'phone').length;
+  const mails = lacking.filter((one) => one.kind === 'mail').length;
+  const parts = [phones === 0 ? null : phones === 1 ? 'number' : `${phones} numbers`, mails === 0 ? null : mails === 1 ? 'email' : `${mails} emails`].filter(Boolean);
+  if (target.to === 'new_person') {
+    return `Adds the ${parts.join(' and ')} to People.`;
+  }
+  const who = firstName(target.person.name);
+  return parts.length === 0 ? `${who} already has everything suggested. Accept keeps ${who} as they are.` : `Keeps ${who}’s name and adds the ${parts.join(' and ')}.`;
+}
+
+function suggestionsPhone() {
+  return window.matchMedia('(max-width: 600px)').matches;
+}
+
+function suggestionsSection() {
+  if (suggestions.box !== null) return suggestions.box;
+  const people = document.getElementById('people');
+  const count = el('span', { class: 'settings-description', 'data-suggestions-count': '' });
+  const state = el('p', { class: 'state-line', role: 'status', tabindex: '-1', 'data-suggestions-state': '', hidden: true });
+  const list = el('div', { 'data-suggestions': '' });
+  const section = el(
+    'section',
+    { 'aria-labelledby': 'contact-suggestions', 'data-contact-suggestions': '' },
+    el('div', { class: 'settings-section-head' }, el('h3', { class: 'settings-title', id: 'contact-suggestions', text: 'Contact suggestions' }), count),
+    state,
+    list,
+  );
+  people.after(section);
+  suggestions.box = section;
+  return section;
+}
+
+function sayAboutSuggestions(text, focus = false) {
+  const state = suggestionsSection().querySelector('[data-suggestions-state]');
+  state.textContent = text;
+  state.hidden = text === '';
+  if (focus && text !== '') state.focus();
+}
+
+// `outcome` is what the last decision's answer said, shown above the list.
+function drawSuggestions(listed, agentsListed, outcome = '') {
+  const section = suggestionsSection();
+  const list = section.querySelector('[data-suggestions]');
+  const count = section.querySelector('[data-suggestions-count]');
+  const waiting = listed.result === 'listed' && Array.isArray(listed.suggestions) ? listed.suggestions : null;
+  const names = new Map((agentsListed?.result === 'listed' ? agentsListed.agents : []).map((agent) => [agent.id, agent.name]));
+  count.textContent = waiting === null ? '' : `${waiting.length} pending`;
+  const empty = waiting !== null && waiting.length === 0 ? 'No contact suggestion is waiting.' : '';
+  sayAboutSuggestions(waiting === null ? 'The contact suggestions could not be loaded.' : [outcome, empty].filter(Boolean).join(' '), outcome !== '');
+  const phone = suggestionsPhone();
+  list.replaceChildren(...(waiting ?? []).map((one, index) => suggestionCard(one, names, !phone || index === 0)));
+}
+
+function suggestionCard(suggestion, agentNames, open) {
+  const id = `suggestion-${suggestion.id}`;
+  const targets = suggestionTargets(suggestion);
+  let chosen = targets.chosen === null ? null : targets.options.find((option) => option.to === targets.chosen) ?? null;
+  const busy = suggestions.busy.has(suggestion.id);
+
+  const source = el('span', { class: 'settings-description', text: `Source · ${suggestionSource(suggestion.made_by, agentNames)}` });
+  // The name and source on the left, the state on the right, on one line at
+  // any width, as the section's own head is.
+  const summary = el(
+    'summary',
+    { class: 'settings-section-head' },
+    el('span', { class: 'settings-label' }, el('span', { class: 'settings-title', id, text: suggestion.name }), source),
+    el('span', { class: targets.collision ? 'badge badge-waiting' : 'badge', text: targets.collision ? 'Number in use' : 'Pending' }),
+  );
+
+  const proposed = el(
+    'div',
+    { class: 'settings-row' },
+    el(
+      'div',
+      { class: 'settings-label' },
+      el('span', { class: 'settings-description', text: 'Proposed contact' }),
+      ...suggestion.reach.map((one) => el('span', { class: one.kind === 'phone' ? 'settings-title settings-current' : 'settings-current', text: one.shown })),
+    ),
+  );
+
+  const hint = el('span', { class: 'settings-description', id: `${id}-hint` });
+  const accept = el('button', { type: 'button', class: 'button button-main', 'aria-describedby': `${id}-hint`, text: 'Accept' });
+  const dismiss = el('button', { type: 'button', class: 'button', text: 'Dismiss' });
+  const said = el('span', { class: 'settings-description', role: 'status' });
+  const update = () => {
+    accept.disabled = chosen === null || suggestions.busy.has(suggestion.id);
+    dismiss.disabled = suggestions.busy.has(suggestion.id);
+    hint.textContent =
+      chosen === null ? `Select ${targets.holders.map((person) => firstName(person.name)).join(' or ')} to enable Accept.` : suggestionAdds(suggestion, chosen);
+    said.textContent = suggestions.busy.has(suggestion.id) ? WAITING_LINE : '';
+  };
+
+  const group = `${id}-to`;
+  const options = targets.options.map((option) => {
+    const radio = el('input', { type: 'radio', name: group, checked: option === chosen });
+    radio.addEventListener('change', () => {
+      if (radio.checked) {
+        chosen = option;
+        update();
+      }
+    });
+    const words = option.to === 'new_person' ? `New person · ${suggestion.name}` : `Use ${option.person.name}`;
+    return el('label', { class: 'button button-plain' }, radio, el('span', { text: words }));
+  });
+  const legend = el('span', { class: 'settings-description', id: `${id}-legend`, text: targets.collision ? 'Current holder' : 'Accept to' });
+  const heldWords = (person) => {
+    const held = suggestion.reach.filter((one) => one.kind === 'phone' && one.holders.some((holder) => holder.id === person.id)).length;
+    return held === 1 ? `This number already belongs to ${firstName(person.name)}.` : `These numbers already belong to ${firstName(person.name)}.`;
+  };
+  const holders = targets.collision ? targets.holders.flatMap((person) => [el('span', { class: 'settings-title settings-current', text: person.name }), el('span', { class: 'settings-current', text: heldWords(person) })]) : [];
+  const choose = el(
+    'div',
+    { class: 'settings-row' },
+    el('div', { class: 'settings-label' }, legend, ...holders, el('div', { role: 'radiogroup', 'aria-labelledby': `${id}-legend ${id}` }, ...options), hint),
+  );
+
+  // `send` makes the one change, with a request ID of its own that a retry reuses.
+  const decide = async (send) => {
+    if (suggestions.busy.has(suggestion.id)) return;
+    suggestions.busy.add(suggestion.id);
+    update();
+    const request = suggestions.request;
+    const answer = await send();
+    if (endedAnswer(answer) || request !== suggestions.request) return;
+    suggestions.busy.delete(suggestion.id);
+    const outcome = [answer.result, answer.description, ADVICE[answer.result]].filter(Boolean).join(' ');
+    // The list is read again, so what is shown is what the install holds now.
+    const [listed, agents] = await Promise.all([call('contact_suggestion_list'), call('agent_list')]);
+    if (endedAnswer(listed) || request !== suggestions.request) return;
+    drawSuggestions(listed, agents, outcome);
+  };
+  accept.addEventListener('click', () => {
+    if (chosen === null) return;
+    const input = chosen.to === 'new_person' ? { suggestion: suggestion.id, to: 'new_person' } : { suggestion: suggestion.id, to: 'person', person: chosen.person.id };
+    void decide(() => change('contact_suggestion_accept', input));
+  });
+  dismiss.addEventListener('click', () => void decide(() => change('contact_suggestion_dismiss', { suggestion: suggestion.id })));
+
+  const card = el('details', { class: 'settings-more contact-suggestion', 'data-suggestion': suggestion.id, open }, summary, proposed, choose, el('div', { class: 'settings-actions' }, said, dismiss, accept));
+  // Collapsed on a phone, a suggestion shows its name and state only; opening
+  // one closes the others there.
+  const shown = () => {
+    source.hidden = !card.open;
+  };
+  card.addEventListener('toggle', () => {
+    shown();
+    if (card.open && suggestionsPhone()) {
+      for (const other of card.parentElement?.querySelectorAll('details.contact-suggestion[open]') ?? []) {
+        if (other !== card) other.open = false;
+      }
+    }
+  });
+  shown();
+  update();
+  if (busy) said.textContent = WAITING_LINE;
+  return card;
+}
+
+// Signing out takes every suggestion off the screen and lets go of any
+// decision on its way.
+function forgetSuggestions() {
+  suggestions.request += 1;
+  suggestions.busy.clear();
+  if (suggestions.box !== null) {
+    suggestions.box.querySelector('[data-suggestions]').replaceChildren();
+    suggestions.box.querySelector('[data-suggestions-count]').textContent = '';
+    sayAboutSuggestions('');
   }
 }
 
@@ -4652,6 +4906,8 @@ const writer = mailWriter({ el, icon, call, notice: showNotice, scope: writeMail
 const projects = projectsView({ el, icon, call, change, notice: showNotice, advice: ADVICE, ended: endedAnswer,
   openMatter: (matter) => { location.hash = `#/matter/${encodeURIComponent(matter)}`; } });
 const projectOnMatter = projectPicker({ el, call, change, notice: showNotice, advice: ADVICE, ended: endedAnswer });
+const calendarOnMatterView = calendarOnMatter({ el, call, notice: showNotice, advice: ADVICE, ended: endedAnswer,
+  accountName: (account) => view.labels.get(account) ?? 'Your account' });
 
 function writeMailScope() {
   const box = mailboxShown();

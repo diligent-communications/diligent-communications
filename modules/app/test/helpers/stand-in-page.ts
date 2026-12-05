@@ -249,6 +249,34 @@ export class PageNode {
     this.replaced += 1;
   }
 
+  // As in a browser, a node that is on no page has nothing put after it, and
+  // what is put after a node goes before its first next sibling that is not
+  // one of the items, each item first leaving the parent it had.
+  after(...items: (PageNode | string)[]): void {
+    const { parent } = this;
+    if (parent === null) {
+      return;
+    }
+    // As a browser moves each node as it gathers the items, a node given more
+    // than once ends up only where it was given last. Words are each kept.
+    const placed = items.filter((item, index) => typeof item === 'string' || items.lastIndexOf(item) === index);
+    const nodes = placed.filter((item): item is PageNode => typeof item !== 'string');
+    const moving = (child: PageNode | string) => typeof child !== 'string' && nodes.includes(child);
+    let next = parent.children.indexOf(this) + 1;
+    while (next < parent.children.length && moving(parent.children[next]!)) {
+      next += 1;
+    }
+    // Where that sibling will be once the items have left this parent.
+    const at = parent.children.slice(0, next).filter((child) => !moving(child)).length;
+    for (const node of nodes) {
+      node.remove();
+    }
+    parent.children.splice(at, 0, ...placed);
+    for (const node of nodes) {
+      node.parent = parent;
+    }
+  }
+
   // As in a browser, a node that is on no page is replaced by nothing.
   replaceWith(other: PageNode): void {
     const { parent } = this;
