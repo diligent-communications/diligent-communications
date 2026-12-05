@@ -70,7 +70,7 @@ class Channel {
 
 type Opened = { page: StandInPage; idb: ReturnType<typeof standInIndexedDB> };
 
-async function withMail(it: Setup, hash: string, options: { wide: boolean }, body: (opened: Opened) => Promise<void>): Promise<void> {
+async function withMail(it: Setup, hash: string, options: { wide: boolean; height?: number }, body: (opened: Opened) => Promise<void>): Promise<void> {
   const idb = standInIndexedDB();
   const page = await openPage({
     html,
@@ -79,7 +79,7 @@ async function withMail(it: Setup, hash: string, options: { wide: boolean }, bod
     origin: it.install.origin,
     headers: () => ({ origin: it.install.origin, 'sec-fetch-site': 'same-origin', cookie: Array.from(it.person.cookies, ([name, value]) => `${name}=${value}`).join('; ') }),
     media: (query) => (['(min-width: 1000px)', '(min-width: 1024px)'].includes(query) ? options.wide : query === '(max-width: 600px)' ? !options.wide : false),
-    window: { indexedDB: idb, BroadcastChannel: Channel },
+    window: { indexedDB: idb, BroadcastChannel: Channel, innerHeight: options.height },
   });
   let failed: { error: unknown } | null = null;
   try {
@@ -138,6 +138,53 @@ async function ready(page: StandInPage): Promise<void> {
 async function pick(page: StandInPage, thread: string): Promise<void> {
   await q(page, `.mail-row [data-mail-pick="${thread}"]`).fire('change');
 }
+
+test('an offscreen Mail picker closes on its scroll owner and leaves focus in the visible pane', async () => {
+  const it = await setUp();
+  await withMail(it, hashOf(it.account, { place: 'primary' }), { wide: true, height: 700 }, async ({ page }) => {
+    const body = q(page, 'body');
+    const toolbar = q(page, '.mail-head');
+    const toggle = q(page, '[data-mail-places-toggle]');
+    const picker = q(page, '[data-mail-places-box]');
+    const list = q(page, '[data-mail-list]');
+    const statusBar = q(page, '[data-status-bar]');
+    let anchorTop = 49;
+    const focusList = list.focus.bind(list);
+    Object.assign(list, {
+      focus: (options: { preventScroll: boolean }) => {
+        assert.deepEqual(options, { preventScroll: true });
+        focusList();
+      },
+      removeAttribute: (name: string) => list.attributes.delete(name),
+    });
+    const rect = (left: number, top: number, width: number, height: number) => ({ left, right: left + width, top, bottom: top + height, width, height });
+    Object.assign(toggle, { getBoundingClientRect: () => rect(186, anchorTop, 120, 28) });
+    Object.assign(statusBar, { getBoundingClientRect: () => rect(0, 675, 900, 25) });
+    Object.assign(q(page, 'html'), { clientWidth: 900 });
+    Object.assign(toolbar, {
+      contains: (node: PageNode) => node === toggle,
+      getBoundingClientRect: () => rect(0, 40, 900, 42),
+      clientTop: 0, clientLeft: 0, clientWidth: 900, clientHeight: 42,
+    });
+    await ready(page);
+    for (const [target, offscreen] of [[body, -191], [page.document, -431], [toolbar, 5]] as const) {
+      anchorTop = 49;
+      await toggle.fire('click');
+      assert.equal(page.document.activeElement, q(page, '[data-mail-place="primary"]'));
+      anchorTop = offscreen;
+      await page.document.fire('scroll', { target: picker });
+      assert.equal(picker.hidden, false, 'the picker keeps its own scrolling');
+      await page.document.fire('scroll', { target });
+      assert.equal(picker.hidden, true);
+      assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+      assert.equal(page.document.activeElement, list);
+      assert.equal(list.getAttribute('data-mail-places-return-focus'), '');
+      await list.fire('blur');
+      assert.equal(list.getAttribute('data-mail-places-return-focus'), null);
+    }
+    assert.deepEqual(changes(page), []);
+  });
+});
 
 test('the desktop Mail picker keeps place names, counts, focus and links in the selected mailbox', async () => {
   const it = await setUp(true);
@@ -462,20 +509,21 @@ test('on a phone the header holds places, search and the selection bar', async (
     const entries = q(page, '[data-mail-places]').querySelectorAll('[data-mail-place]');
     assert.deepEqual(entries.map((entry) => {
       const count = entry.querySelector('.mail-place-count');
-      return [entry.getAttribute('data-mail-place'), entry.querySelector('.mail-place-name')!.textContent, count?.textContent, count?.getAttribute('aria-label')];
+      if (count) assert.equal(count.getAttribute('aria-hidden'), 'true');
+      return [entry.getAttribute('data-mail-place'), entry.querySelector('.mail-place-name')!.textContent, count?.textContent, entry.getAttribute('aria-label')];
     }), [
-      ['primary', 'Primary', '~1', 'about 1 unread'],
-      ['updates', 'Updates', '~2', 'about 2 unread'],
-      ['promotions', 'Promotions', '~3', 'about 3 unread'],
-      ['starred', 'Starred', '4', '4'],
-      ['important', 'Important', '5', '5'],
-      ['sent', 'Sent', '16', '16'],
-      ['drafts', 'Drafts', '17', '17'],
-      ['all', 'All Mail', undefined, undefined],
-      ['spam', 'Spam', '18', '18'],
-      ['trash', 'Trash', '19', '19'],
-      ['label:Label_billing', 'Billing', '7', '7'],
-      ['label:Label_jobs', 'Jobs', '8', '8'],
+      ['primary', 'Primary', '~1', 'Primary, about 1 unread'],
+      ['updates', 'Updates', '~2', 'Updates, about 2 unread'],
+      ['promotions', 'Promotions', '~3', 'Promotions, about 3 unread'],
+      ['starred', 'Starred', '4', 'Starred, 4 unread'],
+      ['important', 'Important', '5', 'Important, 5 unread'],
+      ['sent', 'Sent', '16', 'Sent, 16 conversations'],
+      ['drafts', 'Drafts', '17', 'Drafts, 17 conversations'],
+      ['all', 'All Mail', undefined, null],
+      ['spam', 'Spam', '18', 'Spam, 18 conversations'],
+      ['trash', 'Trash', '19', 'Trash, 19 conversations'],
+      ['label:Label_billing', 'Billing', '7', 'Billing, 7 unread'],
+      ['label:Label_jobs', 'Jobs', '8', 'Jobs, 8 unread'],
     ]);
     const focusedPlace = entries[0]!;
     focusedPlace.focus();

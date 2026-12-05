@@ -25,6 +25,17 @@ const MAIL_SPLIT = '(min-width: 1024px)';
 const MATTER_BESIDE = '(min-width: 1152px)';
 const MOUSE = '(min-width: 601px) and (pointer: fine)';
 const MAIL_MOUSE = '(min-width: 601px) and (hover: hover) and (pointer: fine)';
+
+test('the narrow Mail picker sits above docked editors and below later send notices', () => {
+  const selector = '.mail:has([data-mail-write-dock] .mail-write-editor) .mail-places-box';
+  const layer = Number(declared('(600px < width < 1024px)', selector, 'z-index'));
+  assert.equal(declared('', selector, 'z-index'), undefined);
+  assert.ok(layer > Number(declared('', '.mail-write-dock', 'z-index')));
+  const front = rules.find((rule) => rule.selectors.includes('.mail-write-editor[data-mail-write-stack="front"]'));
+  assert.ok(layer > Number(front?.declarations.get('z-index')));
+  assert.equal(layer, Number(declared('', '.mail-send-notices', 'z-index')));
+  assert.ok(html.indexOf('class="mail-send-notices"') > html.indexOf('data-mail-places-box'));
+});
 const SMALL = 'var(--control-small-size)';
 const COLUMNS_PANEL = ':root[data-dilli-grid="on"] [data-grid-toolbar] [data-grid-columns] .dg-menu-panel';
 
