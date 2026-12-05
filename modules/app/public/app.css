@@ -3004,7 +3004,7 @@ main > section[data-view="texts"] {
   outline-offset: calc(var(--base-size-2) * -1);
 }
 
-@media (600px < width < 1024px) {
+@media (width > 600px) {
   /* Send notices paint later at this layer. Native dialogs stay above both. */
   .mail:has([data-mail-write-dock] .mail-write-editor) .mail-places-box {
     z-index: 9;
