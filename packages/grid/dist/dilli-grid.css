@@ -145,6 +145,10 @@
   display:grid;grid-template-columns:28px auto minmax(0,1fr) 28px;gap:6px;align-items:center;
   min-height:32px;box-sizing:border-box;padding:0;border-bottom:1px solid var(--border);flex-wrap:initial;
 }
+/* A host can wrap the checkbox and name in one tappable label. */
+.dg-columns-panel .dg-col-row:has(> .dg-col-toggle) {
+  grid-template-columns:minmax(0,1fr);grid-auto-flow:column;grid-auto-columns:auto;
+}
 .dg-columns-panel .dg-col-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dg-columns-panel .dg-col-grip,.dg-columns-panel .dg-col-pin{
   display:grid;place-items:center;width:28px;height:28px;padding:0;color:var(--ink-mid);

@@ -4,8 +4,8 @@ Build from this directory with `npm run build`. The grid is licensed under [Apac
 
 | File | What it is | Bytes | SHA-256 |
 | --- | --- | ---: | --- |
-| `dist/dilli-grid.browser.js` | Grid browser script, 2.6.0 | 168069 | `abf13e078573a25635cf58b63b51b81a1575b4ab59df406d59d79dc9b8c7055b` |
-| `dist/dilli-grid.css` | Grid stylesheet, 2.6.0 | 20416 | `cafee6d9d22f304e15efe8ac2d3208b8e41da1b63abb3dfb79f8a8182f0505b3` |
+| `dist/dilli-grid.browser.js` | Grid browser script, 2.6.0 | 168619 | `ba9e751b2ddc4bfaba6cf6f330c56e5eddba15c6fd50af5b15411da2d3c1e6b8` |
+| `dist/dilli-grid.css` | Grid stylesheet, 2.6.0 | 20623 | `425271013c6e7a7b5c55c0ea8c5aa0cd134fd92a057e4b89d27a34d5f6051fce` |
 | `dist/grid-theme.css` | Optional neutral sheet tokens | 769 | `b13b629e43ef05b95d6477cc0a4a81efa37afdfc603646986264386735165fe3` |
 | `dist/tabulator.min.js` | Tabulator browser script, 6.7.1 | 456608 | `ab294457cabbded4acf633a66912ca6358a71e6590e0c245369ca05d7e4ccfd1` |
 | `dist/tabulator.min.css` | Tabulator stylesheet, 6.7.1 | 29499 | `0603483fa5864dd2666208a30d5b3de7459ae97fc8ef3b9d9e163cde7656ec50` |

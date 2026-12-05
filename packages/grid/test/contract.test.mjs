@@ -1551,3 +1551,210 @@ test('a legacy kept layout opens without being rewritten by a session edit or fl
   assert.deepEqual(writes, []);
   grid.destroy();
 });
+
+test('field conflicts explicitly offer Reapply mine before and after a definition refresh retry', async () => {
+  const { createDilliGrid } = await import('../src/dilli-grid.js');
+  const ref = { kind: 'job', id: 'j1' };
+  const row = { key: 'job:j1', ...ref, label: 'Synthetic job', values: { name: 'Synthetic job' } };
+  const latest = { ref, revision: 2, values: { 'f-note': 'Latest value' } };
+  for (const retry of [false, true]) {
+    const page = stubPage(), writes = [];
+    page.win.crypto = globalThis.crypto;
+    let reads = 0;
+    const snapshot = revision => ({ ...LIFE_SNAPSHOT, catalog: { revision, order: ['f-note'], definitions: {
+      'f-note': { id: 'f-note', label: 'Note', type: 'text', scope: 'job', revision }
+    } }, values: reads > 1 ? [latest] : [] });
+    const grid = createDilliGrid(page.doc, { ...LIFE_OPTIONS,
+      scopes: [{ key: 'job', label: 'Job', target: () => ref }],
+      transport: (path, options) => {
+        if (options.method !== 'POST') {
+          reads++;
+          return retry && reads === 2 ? { ok: false, status: 503, code: 'grid_unavailable' } : snapshot(reads > 1 ? 2 : 1);
+        }
+        writes.push(options.body);
+        return writes.length === 1
+          ? { ok: false, status: 409, code: retry ? 'grid_definition_changed' : 'grid_revision_conflict', current: latest }
+          : { ok: true, document: { ref, revision: 3, values: { 'f-note': 'My value' } } };
+      }
+    });
+    await grid.mount();
+    await grid.render({ main: [row] });
+    page.tables.at(-1).events.rowClick({ target: { closest: () => null } }, { getData: () => ({ _row: row }) });
+    const input = page.created.findLast(node => node.tagName === 'TEXTAREA');
+    input.value = 'My value';
+    for (const change of input.events.change) change();
+    await settle();
+    const click = label => {
+      const button = page.created.findLast(node => node.tagName === 'BUTTON' && node.textContent === label);
+      assert.ok(button, 'the status offers ' + label);
+      for (const listener of button.events.click) listener();
+    };
+    if (retry) {
+      assert.equal(grid.diagnostics().stage, 'stale');
+      click('Retry refresh');
+      await settle();
+    }
+    assert.equal(grid.diagnostics().stage, 'conflict');
+    assert.equal(writes.length, 1, 'refresh never reapplies the value');
+    click('Reapply mine');
+    await settle();
+    assert.equal(writes.length, 2);
+    assert.equal(writes[1].operation, 'value.set');
+    assert.equal(writes[1].baseRevision, 2);
+    assert.equal(writes[1].payload.definitionRevision, retry ? 2 : 1);
+    assert.equal(writes[1].payload.value, 'My value');
+    grid.destroy();
+  }
+});
+
+test('explicit Save changes supersedes a same-view legacy layout immediately and on reopening', async () => {
+  const { createDilliGrid } = await import('../src/dilli-grid.js');
+  const tableSpec = defineGridTable({ id: GRID_TABLE, scopes: [], columns: GRID_BUILTIN_COLUMNS, groups: ['', 'contact'] });
+  const { db, store, scope } = await jobsHost({ table: tableSpec, resumeEnabled: true });
+  const name = 'Synthetic view', id = 'v-synthetic';
+  const kept = { columns: [{ key: 'task', width: 260 }, { key: 'contact', pin: 'left' }], sort: [], group: '', filters: [] };
+  try {
+    await store.command(cmd('view.save', 0, { view: { ...kept, id, name } }));
+    await store.command(cmd('view.select', 1, { id }));
+    const lastUsed = { selected: id, layout: { ...kept, columns: [{ key: 'task', width: 330 }, { key: 'contact', pin: 'right' }] } };
+    await store.command(cmd('view.resume', 2, lastUsed));
+    await store.command(cmd('view.save', 3, { view: { ...kept, id: 'v-other', name: 'Another synthetic view' } }));
+    assert.deepEqual((await store.snapshot()).views.lastUsed, lastUsed, 'saving another view leaves the remembered selection alone');
+    const writes = [];
+    let saveResult;
+    const open = async () => {
+      const page = stubPage();
+      page.win.crypto = globalThis.crypto;
+      const grid = createDilliGrid(page.doc, { columns: LEGACY_COLUMNS, transport: async (path, options) => {
+        if (options.method === 'POST') {
+          writes.push(options.body);
+          const { expectedOwnerScope, ...payload } = options.body.payload;
+          assert.equal(expectedOwnerScope, scope);
+          saveResult = store.command({ ...options.body, payload });
+          return saveResult;
+        }
+        return { ...await store.snapshot(), ownerScope: scope, resumeCapability: 1 };
+      } });
+      assert.equal(await grid.mount(), true);
+      await grid.render({ current: [], waiting: [] });
+      return { page, grid };
+    };
+    const column = (grid, key) => grid.getLayout().columns.find(c => c.key === key);
+    const { page, grid } = await open();
+    assert.equal(column(grid, 'task').width, 330, 'opening uses the older remembered layout');
+    assert.equal(column(grid, 'contact').pin, 'right');
+    const table = page.tables[0];
+    const task = table.getColumns().find(c => c.getField() === '_b_task');
+    task.setWidth(405);
+    table.events.columnResized(task);
+    const check = page.created.findLast(n => n.getAttribute('aria-label') === 'Show type');
+    check.checked = false;
+    for (const fn of check.events.change) fn();
+    await grid.flush();
+    assert.deepEqual(writes, []);
+    const save = page.created.findLast(n => n.textContent === 'Save changes to “' + name + '”');
+    for (const fn of save.events.click) fn();
+    await settle();
+    await saveResult;
+    await settle();
+    assert.deepEqual(writes.map(w => w.operation), ['view.save']);
+    assert.equal((await store.snapshot()).views.lastUsed, null);
+    assert.equal(column(grid, 'task').width, 405);
+    assert.equal(column(grid, 'type').hidden, true);
+    grid.destroy();
+    const reopened = await open();
+    assert.equal(column(reopened.grid, 'task').width, 405);
+    assert.equal(column(reopened.grid, 'contact').pin, 'right');
+    assert.equal(column(reopened.grid, 'type').hidden, true);
+    assert.equal(writes.length, 1, 'reopening performs no write');
+    reopened.grid.destroy();
+  } finally { db.close(); }
+});
+
+test('a dragged flexible column retains its preferred width while filling wide holders across reopen', async () => {
+  const { createDilliGrid } = await import('../src/dilli-grid.js');
+  for (const secondary of [false, true]) {
+    const columns = [
+      { key: 'name', title: 'Name', width: 180, flexible: true },
+      ...(secondary ? [{ key: 'label', title: 'Label', width: 120, growPriority: 1 }] : []),
+      { key: 'source', title: 'Source', width: 80 }
+    ];
+    const options = { ...LIFE_OPTIONS, columns, presentation: true,
+      defaultView: { columns: columns.map(({ key }) => key === 'source' ? { key, pin: 'right' } : { key }) } };
+    const open = async stored => {
+      const page = stubPage();
+      const grid = createDilliGrid(page.doc, { ...options, savedLayout: { load: () => stored, save: () => assert.fail('implicit layout write') } });
+      await grid.mount();
+      const table = page.tables[0];
+      table.holder.clientWidth = 820;
+      await grid.render({ main: [] });
+      return { page, grid, table };
+    };
+    const assertFilled = table => {
+      const visible = table.getColumns().filter(c => c.getDefinition().visible);
+      assert.equal(visible.reduce((width, c) => width + c.getWidth(), 0), 820);
+      assert.equal(visible.at(-1).getField(), '_b_source');
+      assert.equal(visible.at(-1).getDefinition().frozen, true);
+    };
+    const { page, grid, table } = await open(null);
+    const name = table.getColumns()[0];
+    name.setWidth(270);
+    table.events.columnResized(name);
+    if (secondary) {
+      const check = page.created.findLast(n => n.getAttribute('aria-label') === 'Show Label');
+      check.checked = false;
+      for (const fn of check.events.change) fn();
+    }
+    await grid.render({ main: [] });
+    assertFilled(table);
+    const explicitlySaved = grid.getLayout();
+    assert.equal(explicitlySaved.columns[0].width, 270);
+    grid.destroy();
+    const reopened = await open(explicitlySaved);
+    assert.deepEqual(reopened.grid.getLayout(), explicitlySaved);
+    assertFilled(reopened.table);
+    reopened.grid.destroy();
+  }
+});
+
+test('visible pinned cells bound chip clipping even with a hidden inner pin on either side', async () => {
+  const { createDilliGrid } = await import('../src/dilli-grid.js');
+  const page = stubPage();
+  page.hold(true);
+  page.win.requestAnimationFrame = setImmediate;
+  page.win.cancelAnimationFrame = clearImmediate;
+  const grid = createDilliGrid(page.doc, { ...LIFE_OPTIONS, presentation: true });
+  await grid.mount();
+  const holder = page.tables[0].holder;
+  const cell = (side, left, right, hidden = false) => ({
+    style: { [side]: '0px' },
+    getBoundingClientRect: () => ({ left, right, width: right - left, height: hidden ? 0 : 20 })
+  });
+  const hiddenLeft = cell('left', 0, 0, true), hiddenRight = cell('right', 0, 0, true);
+  const frozen = [cell('left', 0, 80), hiddenLeft, hiddenRight, cell('right', 420, 500)];
+  const chip = (left, right, pinned = false) => ({
+    classes: new Set(), left, right,
+    closest: () => ({ classList: { contains: () => pinned } }),
+    getBoundingClientRect() { return { left: this.left, right: this.right }; }
+  });
+  const chips = [chip(70, 100), chip(410, 440), chip(100, 130), chip(410, 440, true)];
+  for (const one of chips) one.classList = { toggle: (name, on) => on ? one.classes.add(name) : one.classes.delete(name) };
+  holder.classList.toggle = () => {};
+  Object.assign(holder, { clientWidth: 500, scrollWidth: 700, scrollLeft: 0, getClientRects: () => [true],
+    getBoundingClientRect: () => ({ left: 0 }),
+    querySelector: () => ({ querySelectorAll: selector => selector === '.tabulator-frozen-left'
+      ? [hiddenLeft] : selector === '.tabulator-frozen-right' ? [hiddenRight] : frozen }),
+    querySelectorAll: () => chips
+  });
+  page.releaseNext();
+  await grid.render({ main: [] });
+  await settle();
+  const covered = () => chips.map(one => one.classes.has('dg-covered-chip'));
+  assert.deepEqual(covered(), [true, true, false, false]);
+  chips[0].left = 100; chips[0].right = 130;
+  holder.scrollLeft = 30;
+  for (const scroll of holder.events.scroll) scroll();
+  await settle();
+  assert.deepEqual(covered(), [false, true, false, false], 'scrolling reveals a whole chip again');
+  grid.destroy();
+});

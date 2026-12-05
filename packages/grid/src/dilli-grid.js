@@ -449,7 +449,7 @@ export function createDilliGrid(doc, o) {
         var latest = display(catalog.definitions[save.def], (values.get(refKey(save.ref)) || { values: {} }).values[save.def] ?? null) || 'blank';
         say('conflict', 'This field changed elsewhere (latest: ' + latest + '). Your entry is kept.', { code: r.code, requestId: save.requestId, actions: [
           { label: 'Use latest', run: function () { if (!currentConflict()) return; saves.delete(key); paintCell(key); showRemainingConflict(); } },
-          { label: 'Keep draft', run: function () {
+          { label: 'Reapply mine', run: function () {
             var apply = function (ok) { if (ok && currentConflict()) enqueue(save.ref, catalog.definitions[save.def], save.value); };
             if (refresh) refresh.then(apply); else apply(true);
           } }] });
@@ -1069,8 +1069,10 @@ export function createDilliGrid(doc, o) {
         var amount = Math.min(remainder, Math.ceil(c.width / 2));
         c.width += amount; remainder -= amount;
       });
-      var last = primary[0] || secondary[0];
-      if (last) last.width += remainder;
+      // If the preferred width is fixed and nothing else can grow, fill the
+      // holder in the renderer without changing that preference in the layout.
+      var last = primary[0] || secondary[0] || flexible[0];
+      last.width += remainder;
     }
     return new Map(columns.map(function (c) { return [c.key, c.width]; }));
   }
@@ -1394,8 +1396,14 @@ export function createDilliGrid(doc, o) {
     if (overflow) {
       var row = holder.querySelector('.tabulator-row:not(.tabulator-group)');
       if (row) {
-        Array.prototype.forEach.call(row.querySelectorAll('.tabulator-frozen-left'), function (c) { start = Math.max(start, c.getBoundingClientRect().right); });
-        Array.prototype.forEach.call(row.querySelectorAll('.tabulator-frozen-right'), function (c) { end = Math.min(end, c.getBoundingClientRect().left); });
+        Array.prototype.forEach.call(row.querySelectorAll('.tabulator-cell.tabulator-frozen'), function (c) {
+          var box = c.getBoundingClientRect();
+          if (!box.width || !box.height) return;
+          // Tabulator marks only the declared inner edge, even when that
+          // column is hidden. Every pinned cell has its sticky side set.
+          if (c.style.left) start = Math.max(start, box.right);
+          else if (c.style.right) end = Math.min(end, box.left);
+        });
       }
     }
     Array.prototype.forEach.call(chips, function (chip) {
