@@ -32,7 +32,7 @@ const q = (page: StandInPage, selector: string): PageNode => {
 
 async function withScreen(
   hash: string,
-  options: { wide: boolean; split?: boolean; activeScreen?: Screen },
+  options: { wide: boolean; split?: boolean; activeScreen?: Screen; window?: Record<string, unknown> },
   body: (page: StandInPage) => Promise<void>,
 ): Promise<void> {
   const caller = options.activeScreen ?? person;
@@ -54,6 +54,7 @@ async function withScreen(
           : query === '(max-width: 600px)'
             ? !options.wide
             : false,
+    window: options.window,
   });
   let failed: { error: unknown } | null = null;
   try {
@@ -561,5 +562,154 @@ test('Settings > Capture pairs, renames, toggles, removes devices and never leak
     await page.until(() => page.document.querySelectorAll('[data-capture-device]').length === 0 && page.document.querySelectorAll('[data-capture-line]').length === 0, 'sign out cleared Capture rows');
     assert.equal(q(page, '[data-capture-code]').textContent, '');
     assert.equal(q(page, '[data-texts-rows]').children.length, 0);
+  });
+});
+
+// A stand-in for the grid component that keeps the rows it was last handed,
+// by section, so a test can read the cells the screen built.
+function keepingRowsGrid(): { drawn: Record<string, any[]>; window: Record<string, unknown> } {
+  const drawn: Record<string, any[]> = {};
+  const create = () => ({
+    mount: async () => true,
+    render: async (sections: Record<string, any[]>) => {
+      Object.assign(drawn, sections);
+      return true;
+    },
+    destroy() {},
+  });
+  return { drawn, window: { DilliGrid: { create } } };
+}
+
+// Two things the Calls view uses that the stand-in page lacks, given here for
+// this test only: a form's controls looked up by name, as a browser's form
+// does, and an empty fragment, which an empty element stands in for.
+function nameCallsForm(page: StandInPage): void {
+  const form = q(page, '[data-calls-form]');
+  const controls = form.elements;
+  Object.defineProperty(form, 'elements', { value: Object.assign(controls, { namedItem: (name: string) => controls.find((control) => control.getAttribute('name') === name) ?? null }) });
+  Object.assign(page.document, { createDocumentFragment: () => (page.document as unknown as { createElement(tag: string): PageNode }).createElement('span') });
+}
+
+const cellText = (nodes: (PageNode | null)[] | undefined): string[] => (nodes ?? []).filter((node) => node !== null).flatMap((node) => node!.children.map((child: PageNode | string) => (typeof child === 'string' ? child : child.textContent)));
+
+test('texts and calls show the name of a number one person alone holds, keep the number, and keep the label otherwise', async () => {
+  const ROWAN = '+13605550142';
+  const OTHER = '+13605550143';
+  const NOBODY = '+13605550177';
+  const NAME = 'Rowan Ashby (made up)';
+  const FEEDER = 'Rowan A (feeder label)';
+  const pair = await person.call('capture_pair_start', { name: 'Synthetic Phone Names', kind: 'phone' });
+  assert.equal(pair.result, 'pair_this');
+  const line = String(pair.line);
+  const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const addText = async (label: string, fields: Record<string, unknown>) => {
+    const answer = await person.call('text_add', { line, via: 'sms', provider_id: `names-${label}`, attachments: 0, ...fields });
+    assert.equal(answer.result, 'added', label);
+  };
+  await addText('rowan-1', { thread: 'th-rowan', happened_at: at(9), direction: 'in', with: ROWAN, sender: ROWAN, words: 'Synthetic gutter visit on Thursday?' });
+  await addText('rowan-2', { thread: 'th-rowan', happened_at: at(8), direction: 'out', with: ROWAN, sender: 'You', words: 'Thursday works.' });
+  await addText('group-1', { thread: 'th-group', happened_at: at(7), direction: 'in', with: `${ROWAN}, ${OTHER}`, sender: ROWAN, words: 'Synthetic group note.' });
+  await addText('nobody-1', { thread: 'th-nobody', happened_at: at(6), direction: 'in', with: NOBODY, sender: NOBODY, words: 'Synthetic note from no one known.' });
+  const addCall = async (fields: Record<string, unknown>) => {
+    const answer = await person.call('call_add', { request_id: crypto.randomUUID(), direction: 'in', ...fields });
+    assert.equal(answer.result, 'added');
+    return String(answer.message);
+  };
+  const rowanCall = await addCall({ happened_at: at(5), with: FEEDER, number: ROWAN, words: 'Synthetic voicemail about the gutters.' });
+  const nobodyCall = await addCall({ happened_at: at(4), number: NOBODY, words: 'Synthetic voicemail from no one known.' });
+  const textsHome = `#/texts?line=${line}`;
+  const conversationRow = (drawn: Record<string, any[]>, label: string) => drawn.conversations?.find((row) => row.values.conversation === label);
+  const callRow = (drawn: Record<string, any[]>, message: string) => drawn.calls?.find((row) => row.nodes.who[0]?.children?.[0]?.getAttribute?.('href')?.endsWith(`/${message}`));
+
+  // Before anyone holds the number: the labels the phone and feeder sent.
+  {
+    const grid = keepingRowsGrid();
+    await withScreen(textsHome, { wide: true, split: true, window: grid.window }, async (page) => {
+      await page.until(() => grid.drawn.conversations?.length === 3, 'three conversations on the line');
+      assert.deepEqual(cellText(conversationRow(grid.drawn, ROWAN)?.nodes.conversation), [ROWAN]);
+      assert.ok(conversationRow(grid.drawn, `${ROWAN}, ${OTHER}`));
+      nameCallsForm(page);
+      page.go('#/calls');
+      await page.until(() => callRow(grid.drawn, rowanCall) !== undefined, 'the calls drawn');
+      assert.deepEqual(cellText(callRow(grid.drawn, rowanCall).nodes.who), [FEEDER, ROWAN]);
+      assert.deepEqual(cellText(callRow(grid.drawn, nobodyCall).nodes.who), [NOBODY]);
+    });
+  }
+
+  // The owner gives a person the number, written another way.
+  const added = await person.call('person_add', { request_id: crypto.randomUUID(), name: NAME });
+  assert.equal(added.result, 'added');
+  assert.equal((await person.call('person_reach_add', { person: (added.person as { id: string }).id, value: '(360) 555-0142' })).result, 'added');
+
+  // After: the name leads wherever the number was the label, with the number kept.
+  {
+    const grid = keepingRowsGrid();
+    await withScreen(textsHome, { wide: true, split: true, window: grid.window }, async (page) => {
+      await page.until(() => conversationRow(grid.drawn, NAME) !== undefined, 'the name in the grid');
+      const named = conversationRow(grid.drawn, NAME);
+      assert.deepEqual(cellText(named.nodes.conversation), [NAME, ROWAN]);
+      assert.equal(named.nodes.conversation[0].children[1].getAttribute('class'), 'row-next', 'the number on the cell\'s second line');
+      assert.ok(named.nodes.conversation[0].children[0].getAttribute('aria-label').startsWith(`${NAME} (${ROWAN}), outgoing`));
+      assert.deepEqual(cellText(conversationRow(grid.drawn, `${ROWAN}, ${OTHER}`)?.nodes.conversation), [`${ROWAN}, ${OTHER}`], 'a group keeps its label');
+      assert.deepEqual(cellText(conversationRow(grid.drawn, NOBODY)?.nodes.conversation), [NOBODY], 'no holder keeps the number');
+
+      // The conversation: header, rows and bubbles.
+      page.go(`${textsHome}&open_line=${line}&thread=th-rowan`);
+      await page.until(() => page.document.querySelectorAll('[data-text-message]').length === 2, 'the conversation');
+      assert.equal(q(page, '[data-texts-reading-title]').textContent, NAME);
+      assert.ok(q(page, '[data-texts-reading-sub]').textContent.startsWith(`${ROWAN} · `));
+      assert.deepEqual(page.document.querySelectorAll('.texts-msg-row-sender').map((node) => node.textContent), [NAME, 'You']);
+      await q(page, '[data-texts-switch]').fire('click', { target: q(page, '[data-texts-mode="bubbles"]') });
+      await page.until(() => page.document.querySelectorAll('.texts-bubble-item').length === 2, 'the bubbles');
+      assert.equal(q(page, '.texts-bubble-in .texts-bubble-sender').textContent, NAME);
+      assert.match(q(page, '[data-texts-messages]').textContent, /Received from Rowan Ashby \(made up\) \(\+13605550142\)/);
+
+      // The group conversation keeps each sender as sent.
+      page.go(`${textsHome}&open_line=${line}&thread=th-group`);
+      await page.until(() => page.document.querySelectorAll('[data-text-message]').length === 1, 'the group');
+      assert.equal(q(page, '[data-texts-reading-title]').textContent, `${ROWAN}, ${OTHER}`);
+      assert.doesNotMatch(q(page, '[data-texts-messages]').textContent, /Rowan Ashby/);
+
+      // A refused lookup keeps every label, and the list still draws.
+      const refused = page.rewrite('person_find', () => ({ result: 'not_allowed', description: 'Not at this level.' }), { times: 10 });
+      page.go(`${textsHome}&search=Synthetic`);
+      await page.until(() => conversationRow(grid.drawn, ROWAN) !== undefined && conversationRow(grid.drawn, NAME) === undefined, 'labels kept on refusal');
+      assert.deepEqual(cellText(conversationRow(grid.drawn, ROWAN)?.nodes.conversation), [ROWAN]);
+      refused.stop();
+
+      // Calls: list and detail.
+      nameCallsForm(page);
+      page.go('#/calls');
+      await page.until(() => cellText(callRow(grid.drawn, rowanCall)?.nodes.who)[0] === NAME, 'the name in the calls grid');
+      assert.deepEqual(cellText(callRow(grid.drawn, rowanCall).nodes.who), [NAME, ROWAN]);
+      assert.deepEqual(cellText(callRow(grid.drawn, nobodyCall).nodes.who), [NOBODY]);
+      page.go(`#/calls/${rowanCall}`);
+      await page.until(() => page.document.querySelector('.calls-party')?.textContent === NAME, 'the call named');
+      const meta = q(page, '.calls-detail-meta').textContent;
+      assert.ok(meta.includes(` · ${ROWAN}`), meta);
+      assert.ok(meta.includes(` · Sent as ${FEEDER}`), meta);
+
+      // A name asked for a call no longer open is let go.
+      const held = page.hold('person_find');
+      page.go(`#/calls/${nobodyCall}`);
+      await held.reached;
+      page.go('#/calls');
+      held.release();
+      await page.until(() => callRow(grid.drawn, nobodyCall) !== undefined, 'the list again');
+      await page.idle();
+      assert.equal(page.document.querySelector('.calls-party'), null, 'the late call is not drawn');
+    });
+  }
+
+  // On a phone: the number beside the name in the row's meta line and the call's row.
+  await withScreen(textsHome, { wide: false }, async (page) => {
+    await page.until(() => page.document.querySelectorAll('[data-text-row]').some((row) => row.textContent.includes(NAME)), 'the named phone row');
+    const row = page.document.querySelectorAll('[data-text-row]').find((one) => one.textContent.includes(NAME))!;
+    assert.ok(row.textContent.includes(ROWAN), row.textContent);
+    nameCallsForm(page);
+    page.go('#/calls');
+    await page.until(() => page.document.querySelectorAll('.calls-row').some((one) => one.textContent.includes(NAME)), 'the named call row');
+    const call = page.document.querySelectorAll('.calls-row').find((one) => one.textContent.includes(NAME))!;
+    assert.ok(call.textContent.includes(` · ${ROWAN}`), call.textContent);
   });
 });

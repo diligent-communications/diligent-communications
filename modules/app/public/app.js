@@ -9,7 +9,7 @@ import { mailWriter } from './mail-write.js';
 import { callDirection, callOriginal, makeCallsView } from './calls.js';
 import { parseProjectsRoute, projectPicker, projectsView } from './projects.js';
 import { calendarOnMatter, calendarOpened, waitingByMatter } from './calendar.js';
-import { CAPTURE_DOOR_WORDS, CAPTURE_KIND_WORDS, CAPTURE_STATE_LABELS, TEXT_GRID_COLUMNS, TEXT_RETENTION_NOTE, TEXT_SEARCH_NOTE, TEXT_VIEWS, captureCodeLifetimeMs, captureDeviceSummary, captureHealthSummary, captureLineInfo, captureStatusItems, conversationKey, parseTextsRoute, textBubbleGroups, textDefaultView, textGridValues, textOriginal, textRowWords, textsHref } from './texts.js';
+import { CAPTURE_DOOR_WORDS, CAPTURE_KIND_WORDS, CAPTURE_STATE_LABELS, TEXT_GRID_COLUMNS, TEXT_RETENTION_NOTE, TEXT_SEARCH_NOTE, TEXT_VIEWS, captureCodeLifetimeMs, captureDeviceSummary, captureHealthSummary, captureLineInfo, captureStatusItems, conversationKey, nameBatches, nameLookupValues, nameOf, parseTextsRoute, soleHolderNames, textBubbleGroups, textDefaultView, textGridValues, textNameValues, textOriginal, textRowWords, textsHref } from './texts.js';
 
 export { TEXT_RETENTION_NOTE, captureCodeLifetimeMs, captureHealthSummary, captureLineInfo, captureStatusItems, parseTextsRoute, textBubbleGroups, textOriginal, textRowWords, textsHref };
 
@@ -7241,6 +7241,28 @@ function mailKey(event) {
 
 
 // ---------------------------------------------------------------------------
+// Names for the numbers Texts and Calls show. One `person_find` for each
+// batch of the values not yet known; a value one person alone holds gets that
+// name, one answered with no one or several gets `null`, and one whose batch
+// was refused, failed or is still unanswered is left out, so it keeps its
+// label. The caller decides whether the answer is still wanted.
+async function personNames(values, known = new Map()) {
+  const names = new Map(known);
+  for (const batch of nameBatches(nameLookupValues(values, known))) {
+    let answer = null;
+    try {
+      answer = await call('person_find', { reach: batch.join('\n') });
+    } catch {
+      answer = null;
+    }
+    for (const [value, name] of soleHolderNames(batch, answer)) {
+      names.set(value, name);
+    }
+  }
+  return names;
+}
+
+// ---------------------------------------------------------------------------
 // Texts: kept conversations from `text_threads` and `text_thread`, switchable
 // between conversation rows (the grid component on desktop, two-line rows on
 // phone) and messaging bubbles. Read-only; no browser storage is used.
@@ -7253,6 +7275,9 @@ const texts = {
   lines: [],
   lineMap: new Map(),
   lineLabels: new Map(),
+  // The names `person_find` gave the numbers this view shows, read again
+  // each time Texts is drawn from the start.
+  names: new Map(),
   conversations: [],
   next: null,
   moreBusy: false,
@@ -7300,6 +7325,7 @@ function forgetTexts() {
     lines: [],
     lineMap: new Map(),
     lineLabels: new Map(),
+    names: new Map(),
     conversations: [],
     next: null,
     moreBusy: false,
@@ -7410,6 +7436,7 @@ function textGridRowNodes(words, row) {
       cell(
         'cell-matter',
         el('a', { class: 'row-title', href, 'data-texts-row-key': words.key, 'aria-label': words.ariaLabel, text: words.party }),
+        words.partyNumber === '' ? null : el('span', { class: 'row-next', 'aria-hidden': 'true', text: words.partyNumber }),
       ),
     ],
     direction: [
@@ -7486,7 +7513,7 @@ async function drawTextsGridNow(rows, showLine, fence) {
   }
   if (!current()) return false;
   const gridRows = rows.map((row) => {
-    const words = textRowWords(row, texts.lineLabels, whenName);
+    const words = textRowWords(row, texts.lineLabels, whenName, texts.names);
     return {
       key: words.key,
       kind: 'conversation',
@@ -7519,10 +7546,11 @@ function drawTextsRowsList(rows, showLine) {
   list.setAttribute('class', `texts-rows${bubbles ? ' texts-rows-bubbles' : ' texts-rows-compact'}`);
   list.replaceChildren(
     ...rows.map((row) => {
-      const words = textRowWords(row, texts.lineLabels, whenName);
+      const words = textRowWords(row, texts.lineLabels, whenName, texts.names);
       const selected = words.key === texts.selectedKey;
       const metaLine = [
         words.directionText,
+        words.partyNumber || null,
         showLine ? words.lineLabel : null,
       ].filter(Boolean).join(' · ');
       return el(
@@ -7654,19 +7682,21 @@ function drawTextsConversation() {
   }
   const items = texts.thread.messages;
   const latestItem = items.at(-1);
-  const party = latestItem?.with ?? 'Conversation';
+  const came = latestItem?.with ?? null;
+  const name = came === null || came.includes(',') ? null : nameOf(texts.names, came);
+  const party = name ?? came ?? 'Conversation';
   const lineMeta = texts.lineMap.get(texts.thread.line);
   const lineText = lineMeta ? (lineMeta.number ? `${lineMeta.label} (${lineMeta.number})` : lineMeta.label) : texts.thread.line;
 
   title.textContent = party;
-  sub.textContent = `${lineText} · ${items.length} ${items.length === 1 ? 'message' : 'messages'} loaded`;
+  sub.textContent = `${name === null ? '' : `${came} · `}${lineText} · ${items.length} ${items.length === 1 ? 'message' : 'messages'} loaded`;
   state.hidden = true;
   retry.hidden = true;
   older.hidden = texts.thread.next === null;
   older.disabled = texts.olderBusy;
   older.textContent = texts.olderBusy ? 'Loading older messages…' : 'Load older messages';
 
-  const groups = textBubbleGroups(items, whenName);
+  const groups = textBubbleGroups(items, whenName, undefined, texts.names);
   const bubbles = texts.mode === 'bubbles';
   messagesBox.replaceChildren(
     ...groups.map((group) =>
@@ -7816,6 +7846,15 @@ async function renderTexts(path, params, token) {
     threadInput === null ? Promise.resolve(null) : call('text_thread', threadInput),
   ]);
   if (!here()) return;
+  // Names are read again with each drawing from the start, so one accepted
+  // since the last is shown, and one taken off a number is not.
+  const shown = [
+    ...(listAnswer.result === 'listed' ? listAnswer.conversations : []),
+    ...(threadAnswer?.result === 'thread' ? threadAnswer.texts : []),
+  ];
+  const names = await personNames(textNameValues(shown));
+  if (!here()) return;
+  texts.names = names;
 
   texts.lines = linesAnswer.result === 'listed' && Array.isArray(linesAnswer.lines) ? linesAnswer.lines : [];
   texts.lineMap = new Map(texts.lines.map((one) => [one.id, one]));
@@ -7894,6 +7933,11 @@ async function moreTextThreads() {
     page: texts.next,
   });
   if (session !== drawn.session || viewNow !== texts.view) return;
+  if (answer.result === 'listed') {
+    const names = await personNames(textNameValues(answer.conversations), texts.names);
+    if (session !== drawn.session || viewNow !== texts.view) return;
+    texts.names = names;
+  }
   texts.moreBusy = false;
   if (answer.result !== 'listed') {
     showAnswer(answer);
@@ -7929,6 +7973,11 @@ async function loadOlderTexts() {
   };
   const answer = await call('text_thread', input);
   if (session !== drawn.session || viewNow !== texts.view || texts.thread !== target) return;
+  if (answer.result === 'thread') {
+    const names = await personNames(textNameValues(answer.texts), texts.names);
+    if (session !== drawn.session || viewNow !== texts.view || texts.thread !== target) return;
+    texts.names = names;
+  }
   texts.olderBusy = false;
   if (answer.result !== 'thread') {
     showAnswer(answer);
@@ -8128,7 +8177,7 @@ async function rerender() {
   } else if (views.texts) {
     await renderTexts(path, params, token);
   } else if (views.calls) {
-    callsPage ??= makeCallsView({ root: document.querySelector('[data-view="calls"]'), el, call, whenName, rerender });
+    callsPage ??= makeCallsView({ root: document.querySelector('[data-view="calls"]'), el, call, whenName, rerender, personNames });
     await callsPage.render(path);
   } else if (views.matter) {
     view.open = null;

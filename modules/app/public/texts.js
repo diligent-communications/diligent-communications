@@ -124,13 +124,88 @@ function defaultDay(at) {
   };
 }
 
+// Names for numbers the screens show (Texts and Calls). The page never
+// normalises a number: it asks `person_find`, which says who holds each value
+// by its whole identity. A value shows a name only when exactly one person
+// holds it; no holder, several, or a lookup that did not answer `found` keeps
+// the label the phone or feeder sent.
+
+// The most lines one `person_find` takes, and the longest value it reads.
+export const NAME_LOOKUP_BATCH = 100;
+const NAME_VALUE_LIMIT = 254;
+
+// A value can be asked about when it is one party on one line: a group's list
+// of numbers keeps its label.
+export function canAskName(value) {
+  return typeof value === 'string'
+    && value !== ''
+    && value === value.trim()
+    && value.length <= NAME_VALUE_LIMIT
+    && !value.includes(',')
+    && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+// The values to ask about, once each, leaving out any already known.
+export function nameLookupValues(values, known = new Map()) {
+  const asked = [];
+  for (const value of values) {
+    if (canAskName(value) && !known.has(value) && !asked.includes(value)) {
+      asked.push(value);
+    }
+  }
+  return asked;
+}
+
+// The asked values in batches that one `person_find` each can take.
+export function nameBatches(values) {
+  const batches = [];
+  for (let start = 0; start < values.length; start += NAME_LOOKUP_BATCH) {
+    batches.push(values.slice(start, start + NAME_LOOKUP_BATCH));
+  }
+  return batches;
+}
+
+// What one `person_find` answer says of a batch: each value's name when one
+// person alone holds it, and `null` when it was answered with no one or
+// several. A value is left out when the answer cannot be read, so it keeps
+// its label and may be asked again.
+export function soleHolderNames(batch, answer) {
+  const names = new Map();
+  if (answer?.result !== 'found' || !Array.isArray(answer.matches) || answer.matches.length !== batch.length) {
+    return names;
+  }
+  batch.forEach((value, index) => {
+    const people = answer.matches[index]?.people;
+    if (!Array.isArray(people)) return;
+    const only = people.length === 1 ? people[0] : null;
+    names.set(value, typeof only?.name === 'string' && only.name !== '' ? only.name : null);
+  });
+  return names;
+}
+
+// The name a shown value has, or nothing.
+export function nameOf(names, value) {
+  return canAskName(value) ? names.get(value) ?? null : null;
+}
+
+// The values a page of conversations or texts shows: each one-party
+// conversation's party and sender. A group's are not asked about.
+export function textNameValues(items) {
+  return items.flatMap((item) => (typeof item.with === 'string' && !item.with.includes(',') ? [item.with, item.sender] : []));
+}
+
 export function conversationKey(row) {
   return `${row.line}:${row.thread !== null && row.thread !== '' ? `t:${row.thread}` : `m:${row.message}`}`;
 }
 
-// One conversation row from `text_threads`, prepared for both Rows and Bubbles lists.
-export function textRowWords(row, lineLabels = new Map(), whenFn = defaultWhen) {
-  const party = row.with;
+// One conversation row from `text_threads`, prepared for both Rows and Bubbles
+// lists. `names` holds the names `person_find` gave: a one-party conversation
+// whose number one person holds shows that name, with the number it came in
+// as kept beside it as `partyNumber`.
+export function textRowWords(row, lineLabels = new Map(), whenFn = defaultWhen, names = new Map()) {
+  const name = row.with.includes(',') ? null : nameOf(names, row.with);
+  const party = name ?? row.with;
+  const partyNumber = name === null ? '' : row.with;
   const sender = row.sender;
   const isOut = row.direction === 'out';
   const directionText = directionLabel(row.direction);
@@ -138,7 +213,7 @@ export function textRowWords(row, lineLabels = new Map(), whenFn = defaultWhen) 
   const body = row.words === ''
     ? attach
     : `${row.words}${row.words_cut ? '…' : ''}${attach === '' ? '' : ` · ${attach}`}`;
-  const prefix = isOut ? 'You: ' : sender !== '' && sender !== party ? `${sender}: ` : '';
+  const prefix = isOut ? 'You: ' : sender !== '' && sender !== row.with ? `${sender}: ` : '';
   const preview = `${prefix}${body}`;
   const lineLabel = lineLabels.get(row.line) ?? row.line;
   const when = whenFn(row.happened_at);
@@ -149,6 +224,7 @@ export function textRowWords(row, lineLabels = new Map(), whenFn = defaultWhen) 
     thread: row.thread,
     message: row.message,
     party,
+    partyNumber,
     sender,
     direction: row.direction,
     directionText,
@@ -161,7 +237,7 @@ export function textRowWords(row, lineLabels = new Map(), whenFn = defaultWhen) 
     when,
     happenedAt: row.happened_at,
     initial: textInitial(party),
-    ariaLabel: `${party}, ${directionText.toLowerCase()}, ${when}: ${preview}`,
+    ariaLabel: `${party}${partyNumber === '' ? '' : ` (${partyNumber})`}, ${directionText.toLowerCase()}, ${when}: ${preview}`,
   };
 }
 
@@ -199,8 +275,11 @@ export function textDefaultView(showLine = false) {
   };
 }
 
-// Group a `text_thread` page (already oldest first) into calendar days for Bubbles or message rows.
-export function textBubbleGroups(texts, whenFn = defaultWhen, dayFn = defaultDay) {
+// Group a `text_thread` page (already oldest first) into calendar days for
+// Bubbles or message rows. An incoming text in a one-party conversation whose
+// sender one person holds is labelled with that name; `senderNumber` keeps
+// what it came in as.
+export function textBubbleGroups(texts, whenFn = defaultWhen, dayFn = defaultDay, names = new Map()) {
   const groups = [];
   for (const text of texts) {
     const day = dayFn(text.happened_at);
@@ -211,7 +290,10 @@ export function textBubbleGroups(texts, whenFn = defaultWhen, dayFn = defaultDay
     }
     const isOut = text.direction === 'out';
     const directionText = directionLabel(text.direction);
-    const senderLabel = isOut ? 'You' : text.sender || text.with;
+    const came = text.sender || text.with;
+    const name = isOut || text.with.includes(',') ? null : nameOf(names, came);
+    const senderLabel = isOut ? 'You' : name ?? came;
+    const senderNumber = name === null ? '' : came;
     const timeText = whenFn(text.happened_at);
     const attach = attachmentsLabel(text.attachments);
     group.items.push({
@@ -223,11 +305,12 @@ export function textBubbleGroups(texts, whenFn = defaultWhen, dayFn = defaultDay
       with: text.with,
       sender: text.sender,
       senderLabel,
+      senderNumber,
       timeText,
       words: text.words,
       attachments: text.attachments,
       attachmentsText: attach,
-      accessiblePrefix: isOut ? 'Sent by you' : `Received from ${senderLabel}`,
+      accessiblePrefix: isOut ? 'Sent by you' : `Received from ${senderLabel}${senderNumber === '' ? '' : ` (${senderNumber})`}`,
     });
   }
   return groups;
