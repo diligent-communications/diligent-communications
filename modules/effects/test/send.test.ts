@@ -372,24 +372,26 @@ test('cancel loses to a claim written after its read and before its landing', as
 });
 
 test('cancel reports each closed claim without renewing, searching or deleting', async (t) => {
+  // On `slow`: the send held at Gmail keeps waiting while the withdrawal
+  // deletes and searches Sent, which a slow runner can stretch past `it`'s 400 ms.
   for (const outcome of ['sent', 'not_sent', 'withdrawn'] as const) {
-    const one = await drafted();
-    const from = it.gmail.calls.length;
-    const gate = holdAtGmail(t, isSend, it, outcome === 'not_sent' ? refusal(400) : 'answer');
-    const sending = it.run(you, 'mail_send', one.send);
+    const one = await drafted({}, slow);
+    const from = slow.gmail.calls.length;
+    const gate = holdAtGmail(t, isSend, slow, outcome === 'not_sent' ? refusal(400) : 'answer');
+    const sending = slow.run(you, 'mail_send', one.send);
     await reached(gate.arrived, sending, 'one send at Gmail');
-    if (outcome === 'withdrawn') assert.equal((await it.run(you, 'send_withdraw', one.where)).result, 'withdrawn');
+    if (outcome === 'withdrawn') assert.equal((await slow.run(you, 'send_withdraw', one.where)).result, 'withdrawn');
     gate.release();
     const answer = await sending;
     assert.equal(answer.result, outcome);
     const row = await rows(one);
-    const asked = it.sent();
-    assert.deepEqual(await it.run(you, 'send_cancel', one.where), answer);
+    const asked = slow.sent();
+    assert.deepEqual(await slow.run(you, 'send_cancel', one.where), answer);
     assert.deepEqual(await rows(one), row);
-    assert.equal(it.sent(), asked, `cancel of ${outcome} made no request`);
+    assert.equal(slow.sent(), asked, `cancel of ${outcome} made no request`);
     assert.equal(one.box.drafts.has(one.draft), outcome === 'not_sent');
-    assert.equal(sends(from), 1);
-    it.gmailBehaves(() => 'answer');
+    assert.equal(sends(from, slow), 1);
+    slow.gmailBehaves(() => 'answer');
   }
 });
 
