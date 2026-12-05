@@ -1249,6 +1249,21 @@ test('prepared reply edits stay on the device through idle, Close and leaving Ma
     assert.equal(q(page, '[data-mail-write-inline] textarea').value, beforeClose);
     assert.equal(composeStatus(page), 'Not saved to Gmail');
 
+    const pickerControl = q(page, '[data-mail-places-control]');
+    const toggle = q(page, '[data-mail-places-toggle]');
+    await pickerControl.fire('keydown', { key: 'ArrowDown', target: toggle });
+    await pickerControl.fire('keydown', { key: 'ArrowDown', target: page.document.activeElement });
+    const updates = q(page, '[data-mail-place="updates"]');
+    assert.equal(page.document.activeElement, updates);
+    await updates.fire('click', { detail: 0 });
+    page.go(updates.getAttribute('href')!);
+    await page.until(() => q(page, '[data-mail-places-current]').textContent === 'Updates', 'the chosen place');
+    assert.ok(page.document.activeElement === toggle, 'parking the inline reply keeps focus on the picker trigger');
+    assert.equal(saves().length, 0, 'choosing a place made no save request');
+    page.go(hash);
+    await edit();
+    assert.equal(q(page, '[data-mail-write-inline] textarea').value, beforeClose);
+
     const finished = beforeClose + '\nSee you then.';
     await composeEdit(page, 'text', finished);
     page.go('#/settings');

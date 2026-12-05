@@ -5513,6 +5513,8 @@ async function renderMail(path, params) {
     mail.frames = new Map();
     document.querySelector('[data-mail-reading]').hidden = true;
     document.querySelector('[data-mail-thread]').replaceChildren();
+    // Parking an inline reply can return focus into the reader just cleared.
+    if (active?.closest('[data-mail-places-toggle]')) active.focus({ preventScroll: true });
   }
   resetMore();
   const cache = await ensureMailCache(session);

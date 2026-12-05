@@ -3006,7 +3006,7 @@ main > section[data-view="texts"] {
 
 @media (width > 600px) {
   /* Send notices paint later at this layer. Native dialogs stay above both. */
-  .mail:has([data-mail-write-dock] .mail-write-editor) .mail-places-box {
+  .mail:has([data-mail-write-dock] .mail-write-editor, .mail-write-editor[data-mail-write-positioned]) .mail-places-box {
     z-index: 9;
   }
 }
