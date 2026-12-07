@@ -74,6 +74,7 @@ test('a paired feeder sends a synthetic voicemail through Calls to an MCP sort a
     run, message: added.message, call_revision: 1, outcome: 'linked', kind: 'do', lane: 'work', title: 'Return the fixture call',
     sender: 'Fixture voice',
   };
+  assert.equal((await f.sorter.call('sort_record', linking)).result, 'invalid_input');
   const over = await f.sorter.call('sort_record', { ...linking, quote: `${quote}x` });
   assert.deepEqual([over.result, over.field, over.limit], ['too_long', 'quote', 300]);
   const linked = await f.sorter.call('sort_record', { ...linking, quote });

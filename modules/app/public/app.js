@@ -2881,7 +2881,7 @@ async function renderMatter(id, params, box, state, token) {
         { class: 'message' },
         el('p', { class: 'message-head' }, el('span', { class: 'message-sender', text: message.sender }), el('time', { datetime: message.sent_at, text: whenName(message.sent_at) })),
         message.call === undefined ? null : el('p', { class: 'muted message-call-direction', text: `Call · ${callDirection(message.call.direction)}` }),
-        el('blockquote', { text: message.quote }),
+        message.quote === '' ? null : el('blockquote', { text: message.quote }),
         messageSource(message, matter),
       );
       const move = el('button', { type: 'button', class: 'button button-quiet', text: 'Move to another matter' });

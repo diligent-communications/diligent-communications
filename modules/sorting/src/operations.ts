@@ -122,7 +122,7 @@ export const sortingOperations: readonly Operation[] = [
       main_action: { kind: 'choice', meaning: "With linked: the matter's one main action.", required: false, choices: MAIN_ACTIONS },
       quote: {
         kind: 'text',
-        meaning: `Needed with linked: a short quote from the message, on one line. Of a mail, at most ${MAIL_QUOTE_LIMIT} characters and no more than half of the body sort_next handed over, rounded down. Of a text or a call, at most ${RECORD_LIMITS.quote} characters.`,
+        meaning: `Needed with linked: a short quote from the message, on one line. Of a mail, at most ${MAIL_QUOTE_LIMIT} characters and no more than half of the body sort_next handed over, rounded down. Of a text or a call, at most ${RECORD_LIMITS.quote} characters. Leave it out only for a mail so short that half of its body comes to no character.`,
         required: false,
         min: 1,
         max: WIDE,

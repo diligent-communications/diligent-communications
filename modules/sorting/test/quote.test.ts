@@ -171,3 +171,60 @@ test('an offer with no length saved takes 120 characters until the mail is hande
   assert.equal((await it.atCommandLine.call('sort_record', linking(message, 44))).result, 'recorded');
   await assertOutcomesMatchHistory(it.database);
 });
+
+test('a mail whose body leaves no room for a quote is linked without one: the link keeps the message, and its quote is empty', async () => {
+  const it = await fresh();
+  const ids = await it.notice([sized(89), sized(1), sized(0)]);
+  assert.equal((await it.sorter.call('sort_start')).result, 'started');
+  assert.deepEqual((await handed(it)).map((one) => one.words!.body.length), [89, 1, 0]);
+  const unquoted = (message: string) => {
+    const { quote, ...rest } = linking(message, 0);
+    return rest;
+  };
+
+  // Only the quote may be left out, and only where the limit is nothing.
+  for (const input of [
+    unquoted(ids['sized-89']!),
+    linking(ids['sized-89']!, 0),
+    linking(ids['sized-0']!, 0),
+    { ...unquoted(ids['sized-0']!), sender: undefined },
+    { ...unquoted(ids['sized-0']!), title: undefined },
+  ]) {
+    assert.equal((await it.sorter.call('sort_record', input)).result, 'invalid_input', JSON.stringify(input));
+  }
+  await assertNothingRecorded(it);
+
+  const links: string[] = [];
+  for (const length of [1, 0]) {
+    const recorded = await it.sorter.call('sort_record', unquoted(ids[`sized-${length}`]!));
+    assert.equal(recorded.result, 'recorded', recorded.description);
+    links.push(String(recorded.link));
+  }
+  assert.deepEqual(
+    await rows(it, "SELECT message, quote, sender FROM links WHERE kind = 'message' ORDER BY rowid"),
+    [1, 0].map((length) => ({ message: ids[`sized-${length}`], quote: '', sender: 'A sender' })),
+  );
+  // The link is read and moved like any other.
+  const [, second] = await rows<{ id: string }>(it, 'SELECT id FROM brief_matters ORDER BY rowid');
+  assert.equal((await it.onScreen.call('link_move_message', { link: links[0], to: second!.id })).result, 'moved');
+  const moved = await it.onScreen.call('matter_get', { matter: second!.id });
+  assert.deepEqual((moved.messages as { message: string; quote: string }[]).map((one) => one.quote), ['', '']);
+  await assertOutcomesMatchHistory(it.database);
+});
+
+test('a mail handed over by reference, or offered with no length saved, still needs its quote', async () => {
+  const it = await fresh();
+  const ids = await it.notice([sized(0)]);
+  const message = ids['sized-0']!;
+  const { quote, ...unquoted } = linking(message, 0);
+  assert.equal((await it.onScreen.call('settings_set', { handover_level: 'reference' })).result, 'changed');
+  assert.equal((await it.sorter.call('sort_start')).result, 'started');
+  await handed(it);
+  assert.equal((await it.sorter.call('sort_record', unquoted)).result, 'invalid_input');
+
+  assert.equal((await it.onScreen.call('settings_set', { handover_level: 'full' })).result, 'changed');
+  await handed(it);
+  await it.database.prepare('UPDATE sorting_offers SET body_length = NULL').run();
+  assert.equal((await it.sorter.call('sort_record', unquoted)).result, 'invalid_input');
+  await assertNothingRecorded(it);
+});

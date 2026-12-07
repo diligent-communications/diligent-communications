@@ -2232,6 +2232,34 @@ test('the Brief Source icon keeps Waiting context and checks the chosen Text or 
   }
 });
 
+test('a message whose link has an empty quote is shown with its sender and its Source, and no empty quotation', async () => {
+  const mail = await mailBrief();
+  try {
+    const { matter } = (await briefNow(mail)).find((one) => one.matter.title === 'Deposit for the Ferrant fence')!;
+    const quoted = ((await mail.atCommandLine.call('matter_get', { matter: matter.id })).messages as unknown[]).length;
+    const when = new Date().toISOString();
+    const write = linkWrite({
+      id: newLinkId(), kind: 'message', matter: matter.id, message: newLinkId(), person: null, state: 'active',
+      made_by: 'you', made_at: when, accepted_by: null, accepted_at: null, removed_by: null, removed_at: null,
+      quote: '', sender: 'Wren Abernathy', sent_at: when,
+    });
+    await (await mail.install.database()).prepare(write.sql).bind(...write.values).run();
+    await withPage(`#/matter/${matter.id}`, { wide: false, on: mail }, async (page) => {
+      const box = q(page, '[data-matter]');
+      await page.until(() => box.getAttribute('data-shows') === matter.id, 'the matter');
+      const messages = box.querySelectorAll('.message');
+      assert.equal(messages.length, quoted + 1);
+      assert.equal(box.querySelectorAll('blockquote').length, quoted);
+      const unquoted = messages.find((one) => one.querySelector('.message-sender')!.textContent === 'Wren Abernathy')!;
+      assert.equal(unquoted.querySelector('blockquote'), null);
+      assert.ok(unquoted.querySelector('[data-message-source] button') !== null);
+      await page.idle();
+    });
+  } finally {
+    await mail.close();
+  }
+});
+
 test("a message's Source says what the check found: gone, kept so after a reload; not reachable, with the button kept; a message whose source record cannot be found; and a late answer writes nothing", async () => {
   const mail = await mailBrief();
   try {

@@ -706,7 +706,7 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
         if (reason !== null) {
           return invalid('`reason` is given with held or no_action only.');
         }
-        if (!given('quote') || !given('sender')) {
+        if (!given('sender')) {
           return invalid('A linked message needs its `quote` and its `sender`.');
         }
         if (given('person') && given('person_name')) {
@@ -726,6 +726,10 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       const mailQuote = message?.kind !== 'mail' || message.outcome !== null
         ? null
         : Math.min(MAIL_QUOTE_LIMIT, Math.floor((offer!.body_length ?? Infinity) / 2));
+      // Only a mail whose limit leaves no room for a quote is linked without one.
+      if (outcome === 'linked' && !given('quote') && mailQuote !== 0) {
+        return invalid('A linked message needs its `quote` and its `sender`.');
+      }
       for (const [field, most] of Object.entries(RECORD_LIMITS) as [LimitedField, number][]) {
         const limit = field === 'quote' ? (mailQuote ?? most) : most;
         const text = input[field];
@@ -798,7 +802,8 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
         accepted_at: null,
         removed_by: null,
         removed_at: null,
-        quote: String(input.quote),
+        // Empty only for a mail with no room for a quote.
+        quote: given('quote') ? String(input.quote) : '',
         sender: String(input.sender),
         sent_at: message.happened_at,
       };
