@@ -10,7 +10,7 @@ import type { SourceMessage } from '../../../contracts/source-message.ts';
 import { post } from '../../host/test/helpers/ways.ts';
 import { loadGoneMessage, wholeDatabase } from '../../sources/test/helpers/pretend-mailbox.ts';
 import { AWAY, HOME, LATER, MAILS, MARKER, SENDER_MARK, SUBJECT_MARK, MARKER_WORDS, WORK, bodyOf } from '../../sources/test/helpers/pretend-mails.ts';
-import { BATCH, HELD_LIMIT, RECORD_LIMITS } from '../src/operations.ts';
+import { BATCH, HELD_LIMIT, MAIL_QUOTE_LIMIT, RECORD_LIMITS } from '../src/operations.ts';
 import { GONE_REASON } from '../src/sorting.ts';
 import { newAgent, recordFor, recordOne, sortAll } from './helpers/pretend-agent.ts';
 import type { Handed } from './helpers/pretend-agent.ts';
@@ -356,7 +356,7 @@ test('a Read agent cannot start, record, finish or stop; a Prepare agent cannot 
   await assertOutcomesMatchHistory(it.database);
 });
 
-test('a quote over 300 characters or a summary over 1,200 is refused as too_long, and so is any other text over its limit; nothing is recorded', async () => {
+test('a quote of a long mail over 120 characters or a summary over 1,200 is refused as too_long, and so is any other text over its limit; nothing is recorded', async () => {
   const it = await fresh();
   const ids = await it.notice(MAILS.slice(0, 1));
   assert.equal((await it.sorter.call('sort_start')).result, 'started');
@@ -367,11 +367,12 @@ test('a quote over 300 characters or a summary over 1,200 is refused as too_long
 
   // A whole body pasted as the quote, or as the summary, is refused.
   const pasted = await it.sorter.call('sort_record', { ...good, quote: body.replaceAll('\n', ' ') });
-  assert.deepEqual([pasted.result, pasted.field, pasted.limit], ['too_long', 'quote', 300]);
+  assert.deepEqual([pasted.result, pasted.field, pasted.limit], ['too_long', 'quote', MAIL_QUOTE_LIMIT]);
   const summary = await it.sorter.call('sort_record', { ...good, summary: body.replaceAll('\n', ' ') });
   assert.deepEqual([summary.result, summary.field, summary.limit], ['too_long', 'summary', 1_200]);
   // One character over is over. At the limit it is not.
-  for (const [field, limit] of Object.entries(RECORD_LIMITS)) {
+  // The quote of this long mail has the limit a mail's quote has.
+  for (const [field, limit] of Object.entries({ ...RECORD_LIMITS, quote: MAIL_QUOTE_LIMIT })) {
     if (field === 'reason') {
       continue;
     }
@@ -394,7 +395,7 @@ test('a quote over 300 characters or a summary over 1,200 is refused as too_long
   assert.equal(lines.every((entry) => entry.on === null && entry.operation === 'sort_record'), true);
 
   // At its limit a text is recorded.
-  const atLimit = await it.sorter.call('sort_record', { ...good, quote: 'q'.repeat(300), summary: 's'.repeat(1_200) });
+  const atLimit = await it.sorter.call('sort_record', { ...good, quote: 'q'.repeat(120), summary: 's'.repeat(1_200) });
   assert.equal(atLimit.result, 'recorded');
   // What a record takes is as the operation says: a held message needs its
   // reason, and a field of a matter is given with linked only.

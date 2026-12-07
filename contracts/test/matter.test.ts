@@ -139,6 +139,9 @@ test('a link joins a message or a person to a matter, and says who made, accepte
     assert.equal(isLink(value), false, JSON.stringify(value));
   }
   assert.equal(isLink({ ...messageLink, quote: 'a'.repeat(300) }), true);
+  // A message of which nothing could be quoted has an empty quote, not none.
+  assert.equal(isLink({ ...messageLink, quote: '' }), true);
+  assert.equal(isLink({ ...messageLink, sender: '' }), false);
 });
 
 test('a person, as a matter shows one, is an ID, a name and whether the record is confirmed', () => {

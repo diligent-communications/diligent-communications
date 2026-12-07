@@ -17,7 +17,7 @@ import { mailCheckStates } from '../../sources/src/mail-check.ts';
 import { settingsOf } from '../../store/src/settings.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
-import { BATCH, HELD_LIMIT, PEOPLE_ON_MATTER, QUIET_MINUTES, RECORD_LIMITS } from './operations.ts';
+import { BATCH, HELD_LIMIT, MAIL_QUOTE_LIMIT, PEOPLE_ON_MATTER, QUIET_MINUTES, RECORD_LIMITS } from './operations.ts';
 import type { LimitedField } from './operations.ts';
 
 // Sort runs, what each run was handed, every outcome ever recorded, and how
@@ -84,6 +84,9 @@ export const sortingTables: Tables = {
       attempt_run TEXT NOT NULL
     ) STRICT`,
     'ALTER TABLE sorting_offers ADD COLUMN call_revision INTEGER',
+    // How long the mail body was that the run was handed, for the limit on its
+    // quote. The length alone: no word of a mail is kept.
+    'ALTER TABLE sorting_offers ADD COLUMN body_length INTEGER',
   ],
 };
 
@@ -628,9 +631,11 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
         stillWaitingThese(waiting),
       ];
       if (handed.length > 0) {
+        // A run handed the same mail again keeps the shortest body it was
+        // handed, and a hand-over with no body takes no length away.
         writes.push({
-          sql: `INSERT INTO sorting_offers (run, message, account, offered_at, call_revision) VALUES ${marks(handed.length, '(?, ?, ?, ?, ?)')} ON CONFLICT (run, message) DO NOTHING`,
-          values: handed.flatMap((message) => [run.id, message.id, message.account, when, message.call?.revision ?? null]),
+          sql: `INSERT INTO sorting_offers (run, message, account, offered_at, call_revision, body_length) VALUES ${marks(handed.length, '(?, ?, ?, ?, ?, ?)')} ON CONFLICT (run, message) DO UPDATE SET body_length = excluded.body_length WHERE excluded.body_length IS NOT NULL AND (sorting_offers.body_length IS NULL OR excluded.body_length < sorting_offers.body_length)`,
+          values: handed.flatMap((message) => [run.id, message.id, message.account, when, message.call?.revision ?? null, message.words?.body.length ?? null]),
         });
       }
       if (left.length > 0) {
@@ -701,27 +706,37 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
         if (reason !== null) {
           return invalid('`reason` is given with held or no_action only.');
         }
-        if (!given('quote') || !given('sender')) {
+        if (!given('sender')) {
           return invalid('A linked message needs its `quote` and its `sender`.');
         }
         if (given('person') && given('person_name')) {
           return invalid('Give `person` or `person_name`, not both.');
         }
       }
-      for (const [field, limit] of Object.entries(RECORD_LIMITS) as [LimitedField, number][]) {
-        const text = input[field];
-        if (typeof text === 'string' && text.length > limit) {
-          return answer('too_long', `\`${field}\` holds ${text.length.toLocaleString('en-US')} characters. Its limit is ${limit.toLocaleString('en-US')}. Nothing was recorded.`, { field, limit });
-        }
-      }
-
       const id = String(input.message);
       // Only a message that was handed over can be recorded: one the run was
       // told it could not read was offered, and not handed over.
-      const [offer] = await store.rows<{ outcome: string | null; unread: string | null; call_revision: number | null }>(
-        'SELECT outcome, unread, call_revision FROM sorting_offers WHERE run = ? AND message = ?', run.id, id,
+      const [offer] = await store.rows<{ outcome: string | null; unread: string | null; call_revision: number | null; body_length: number | null }>(
+        'SELECT outcome, unread, call_revision, body_length FROM sorting_offers WHERE run = ? AND message = ?', run.id, id,
       );
       const message = offer === undefined || offer.outcome !== null || offer.unread !== null ? undefined : await messageById(store, id);
+      // A mail's quote has a limit of its own, from the length noted when it
+      // was handed over. With none noted, no body was handed over, and the
+      // limit is the most a mail's quote holds.
+      const mailQuote = message?.kind !== 'mail' || message.outcome !== null
+        ? null
+        : Math.min(MAIL_QUOTE_LIMIT, Math.floor((offer!.body_length ?? Infinity) / 2));
+      // Only a mail whose limit leaves no room for a quote is linked without one.
+      if (outcome === 'linked' && !given('quote') && mailQuote !== 0) {
+        return invalid('A linked message needs its `quote` and its `sender`.');
+      }
+      for (const [field, most] of Object.entries(RECORD_LIMITS) as [LimitedField, number][]) {
+        const limit = field === 'quote' ? (mailQuote ?? most) : most;
+        const text = input[field];
+        if (typeof text === 'string' && text.length > limit) {
+          return answer('too_long', `\`${field}\` holds ${text.length.toLocaleString('en-US')} ${text.length === 1 ? 'character' : 'characters'}. Its limit is ${limit.toLocaleString('en-US')}. Nothing was recorded.`, { field, limit });
+        }
+      }
       if (message === undefined || message.outcome !== null) {
         return answer('not_in_run', 'That message is not waiting in the run named: the run was not handed it, or it already has its outcome.');
       }
@@ -736,7 +751,8 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
       // the run is open and the message still waits in it.
       const recorded: Write[] = [
         stillOpen(run),
-        stillTrue('SELECT 1 FROM sorting_offers WHERE run = ? AND message = ? AND outcome IS NULL AND unread IS NULL', [run.id, id]),
+        // The length the quote was measured against is still the one noted.
+        stillTrue('SELECT 1 FROM sorting_offers WHERE run = ? AND message = ? AND outcome IS NULL AND unread IS NULL AND body_length IS ?', [run.id, id, offer!.body_length]),
         ...(revision === null ? [] : [stillCallRevision(id, revision)]),
         ...recordedWrites(message, { outcome, reason, by: who, at: now, run: run.id }),
         { sql: 'UPDATE sorting_offers SET outcome = ? WHERE run = ? AND message = ? AND outcome IS NULL', values: [outcome, run.id, id] },
@@ -786,7 +802,8 @@ export function sortingWork(store: Store, reader: Reader): Readonly<Record<strin
         accepted_at: null,
         removed_by: null,
         removed_at: null,
-        quote: String(input.quote),
+        // Empty only for a mail with no room for a quote.
+        quote: given('quote') ? String(input.quote) : '',
         sender: String(input.sender),
         sent_at: message.happened_at,
       };

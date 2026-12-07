@@ -55,6 +55,9 @@ export type PretendMail = {
   subject: string;
   // What the mail says, before the padding and the marker are added.
   says: string;
+  // The whole body, for a test that needs one of an exact length, in place of
+  // the padded one.
+  body?: string;
   sort: PretendSort;
 };
 
@@ -73,10 +76,10 @@ const PADDING = [
 
 // The whole body of one pretend mail: what it says, then padding, then the
 // marker sentence, then more padding. The marker is deep in the body, well
-// past the 300 characters a quote may hold, and the whole body is longer than
+// past the 300 characters any quote may hold, and the whole body is longer than
 // the 1,200 a summary may.
 export function bodyOf(mail: PretendMail): string {
-  return [mail.says, ...PADDING, ...PADDING, ...PADDING, MARKER, ...PADDING, ...PADDING, `Regards, ${mail.sender}`].join('\n\n');
+  return mail.body ?? [mail.says, ...PADDING, ...PADDING, ...PADDING, MARKER, ...PADDING, ...PADDING, `Regards, ${mail.sender}`].join('\n\n');
 }
 
 // The sender and the subject of one pretend mail, as the pretend provider
@@ -304,7 +307,25 @@ export const LATER: Readonly<Record<'landed' | 'settled' | 'away', PretendMail>>
   },
 };
 
-const EVERY: readonly PretendMail[] = [...MAILS, ...Object.values(LATER)];
+// Mail whose whole body is exactly as long as its label says, for a test of
+// what a quote of it may hold. The longer one is the older, so a batch hands
+// them over in the order listed.
+export const SIZED_LENGTHS = [600, 241, 240, 239, 89, 3, 1, 0] as const;
+export const SIZED: readonly PretendMail[] = SIZED_LENGTHS.map((length, index) => ({
+  label: `sized-${length}`,
+  account: WORK,
+  provider_id: `pm-work-sized-${length}`,
+  thread: null,
+  hoursAgo: SIZED_LENGTHS.length - index,
+  hints: ['INBOX'],
+  sender: 'Lindqvist Joinery',
+  subject: 'Sized',
+  says: '',
+  body: 'walnut '.repeat(100).slice(0, length),
+  sort: { outcome: 'no_action' },
+}));
+
+const EVERY: readonly PretendMail[] = [...MAILS, ...Object.values(LATER), ...SIZED];
 
 // The mail a source message names, as the pretend provider has it, found by
 // the provider's ID, which no two pretend mails share. So a pretend mail

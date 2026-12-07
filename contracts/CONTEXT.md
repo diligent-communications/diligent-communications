@@ -76,7 +76,7 @@ The limits on the summary and the quote are the target map's proposals. The othe
 - `id`, `matter`, and the other end: `message` for a message link, `person` for a person link. The other is empty.
 - `state`: `proposed`, `active` or `removed`. A link is never deleted, only marked removed.
 - `made_by` and `made_at`, `accepted_by` and `accepted_at`, `removed_by` and `removed_at`. Each pair is both filled or both empty, and a link is removed exactly when it says who removed it.
-- A message link carries a short `quote` (at most 300 characters), the `sender`'s name (at most 100) and `sent_at`, the UTC time the message happened. A person link carries none of them.
+- A message link carries a short `quote` (at most 300 characters), the `sender`'s name (at most 100) and `sent_at`, the UTC time the message happened. The quote is empty when [sorting](../modules/sorting/CONTEXT.md) found no room to quote anything of the message. A person link carries none of them.
 
 ### Brief line
 

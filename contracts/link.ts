@@ -31,7 +31,8 @@ export type Link = {
   removed_by: Who | null;
   removed_at: string | null;
   // A message link's short quote, the sender's name and when the message
-  // happened. All three are null for a person link.
+  // happened. All three are null for a person link. The quote of a message
+  // link is empty when nothing of the message could be quoted.
   quote: string | null;
   sender: string | null;
   sent_at: string | null;
@@ -71,7 +72,7 @@ export function isLink(value: unknown): value is Link {
     value.kind === 'message'
       ? isId(value.message) &&
         value.person === null &&
-        isLimited(value.quote, LINK_LIMITS.quote) &&
+        (value.quote === '' || isLimited(value.quote, LINK_LIMITS.quote)) &&
         isLimited(value.sender, LINK_LIMITS.sender) &&
         isUtcTime(value.sent_at)
       : value.kind === 'person' &&

@@ -68,10 +68,16 @@ test('a paired feeder sends a synthetic voicemail through Calls to an MCP sort a
   assert.deepEqual(offered(next), [{ id: added.message, kind: 'call', account: f.feeder.line, provider_id: payload.provider_id,
     thread: null, happened_at: payload.happened_at, hints: ['in', 'voicemail'],
     call: { with: party, direction: 'in', words: talk, words_by: producer, revision: 1 } }]);
-  const linked = await f.sorter.call('sort_record', {
+  // A call's quote keeps the limit of 300, however short its words are.
+  const quote = 'Fixture quote '.padEnd(300, 'x');
+  const linking = {
     run, message: added.message, call_revision: 1, outcome: 'linked', kind: 'do', lane: 'work', title: 'Return the fixture call',
-    quote: 'Fixture quote', sender: 'Fixture voice',
-  });
+    sender: 'Fixture voice',
+  };
+  assert.equal((await f.sorter.call('sort_record', linking)).result, 'invalid_input');
+  const over = await f.sorter.call('sort_record', { ...linking, quote: `${quote}x` });
+  assert.deepEqual([over.result, over.field, over.limit], ['too_long', 'quote', 300]);
+  const linked = await f.sorter.call('sort_record', { ...linking, quote });
   assert.equal(linked.result, 'recorded');
   const matter = (linked.matter as { id: string }).id;
   const brief = await f.person.call('brief_list');
@@ -84,7 +90,7 @@ test('a paired feeder sends a synthetic voicemail through Calls to an MCP sort a
   t.after(() => reader.close());
   const read = await reader.call('matter_get', { matter });
   assert.equal(read.result, 'matter');
-  assert.deepEqual(read.messages, [{ link: linked.link, message: added.message, quote: 'Fixture quote', sender: 'Fixture voice',
+  assert.deepEqual(read.messages, [{ link: linked.link, message: added.message, quote, sender: 'Fixture voice',
     sent_at: payload.happened_at, reachable: 'yes' }]);
   for (const marker of [talk, party, producer]) assert.equal(JSON.stringify(read).includes(marker), false);
 
