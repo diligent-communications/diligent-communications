@@ -353,7 +353,7 @@ test('source_open: the address for a message that is there, gone for one that is
     kind: 'reply',
     lane: 'work',
     summary: 'Asked for the porch step measurements.',
-    quote: 'Could you send the measurements?',
+    quote: 'Could you send',
     sender: 'Marta Quill',
   });
   assert.equal(record.result, 'recorded');

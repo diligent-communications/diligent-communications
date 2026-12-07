@@ -23,7 +23,7 @@ import { openDoor } from '../../operations/src/door.ts';
 import type { Door } from '../../operations/src/door.ts';
 import { operationList } from '../../operations/src/list.ts';
 import { loadGoneMessage, loadMails, wholeDatabase } from '../../sources/test/helpers/pretend-mailbox.ts';
-import { LATER, MAILS, WORK, mailOf, pretendReader } from '../../sources/test/helpers/pretend-mails.ts';
+import { LATER, MAILS, SIZED, WORK, mailOf, pretendReader } from '../../sources/test/helpers/pretend-mails.ts';
 import type { PretendMail } from '../../sources/test/helpers/pretend-mails.ts';
 import { openStore, stillTrue } from '../../store/src/store.ts';
 import type { CalendarConnection } from '../../effects/src/calendar.ts';
@@ -264,6 +264,29 @@ test('two records for the same message: one is recorded, the other is told the m
   assert.deepEqual(await rows(plain, 'SELECT what FROM sorting_history'), [{ what: 'held' }]);
   assert.deepEqual(await rows(plain, 'SELECT outcome FROM sorting_offers'), [{ outcome: 'held' }]);
   await assertOutcomesMatchHistory(plain.database);
+});
+
+test('a quote measured before the run was handed the body of its mail is measured again: the record that was held is refused and nothing of it lands', async () => {
+  const setup = await setUp(SIZED.filter((one) => one.label === 'sized-89'));
+  assert.equal((await run(setup.door, you, 'settings_set', { handover_level: 'reference' })).result, 'changed');
+  const [handed] = await begin(setup);
+  const input = { message: handed!.id, outcome: 'linked', title: 'A sized matter', kind: 'do', lane: 'work', sender: 'A sender', quote: 'Q'.repeat(100) };
+
+  // 100 characters are within the limit of a mail handed over by reference.
+  const held = setup.hold();
+  const recording = run(setup.held, sorter, 'sort_record', input);
+  await held.reached;
+  // The run is handed the same mail with its words before the record lands.
+  assert.equal((await run(setup.door, you, 'settings_set', { handover_level: 'full' })).result, 'changed');
+  assert.equal((await run(setup.door, sorter, 'sort_next')).result, 'messages');
+  held.release();
+
+  const refused = await recording;
+  assert.deepEqual([refused.result, refused.field, refused.limit], ['too_long', 'quote', 44]);
+  assert.deepEqual(await rows(setup, 'SELECT id FROM brief_matters'), []);
+  assert.deepEqual(await rows(setup, 'SELECT id FROM links'), []);
+  assert.deepEqual(await rows(setup, 'SELECT outcome FROM sources_messages'), [{ outcome: null }]);
+  await assertOutcomesMatchHistory(setup.database);
 });
 
 test('a record racing a stop: whichever lands first, nothing is lost and every answer is true', async () => {

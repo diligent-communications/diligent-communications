@@ -353,9 +353,13 @@ for (const readAgain of [true, false]) {
       // expired even without an instrumented hand-over or Source call.
       await f.setExpiry(id, epoch(Date.now() - 60_000));
     }
-    const quote = 'Fixture agent quote retained';
+    // A text's quote keeps the limit of 300, however short the text is.
+    const quote = 'Fixture agent quote retained '.padEnd(300, 'x');
     const summary = 'Fixture agent summary retained';
-    const record = await f.sorter.call('sort_record', { run, message: id, outcome: 'linked', kind: 'do', lane: 'home', title: 'Fixture matter', sender: 'Fixture agent sender', summary, quote });
+    const linking = { run, message: id, outcome: 'linked', kind: 'do', lane: 'home', title: 'Fixture matter', sender: 'Fixture agent sender', summary };
+    const over = await f.sorter.call('sort_record', { ...linking, quote: `${quote}x` });
+    assert.deepEqual([over.result, over.field, over.limit], ['too_long', 'quote', 300]);
+    const record = await f.sorter.call('sort_record', { ...linking, quote });
     assert.equal(record.result, 'recorded', record.description);
     const matter = await f.person.call('matter_get', { matter: (record.matter as { id: string }).id });
     assert.equal(matter.result, 'matter');

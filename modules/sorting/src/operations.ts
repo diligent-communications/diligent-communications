@@ -34,6 +34,10 @@ export const RECORD_LIMITS = {
 
 export type LimitedField = keyof typeof RECORD_LIMITS;
 
+// The most a quote of a mail holds. It also holds no more than half of the
+// body its run was handed, so that the quote is never most of a short mail.
+export const MAIL_QUOTE_LIMIT = 120;
+
 // These inputs are declared far wider than their limits, so that a text over
 // its limit reaches the work and is answered `too_long` by name. The limit
 // itself is in each input's meaning.
@@ -116,7 +120,13 @@ export const sortingOperations: readonly Operation[] = [
       latest_update: limited('latest_update', 'With linked: what this message added.'),
       timing: limited('timing', 'With linked: when it is wanted, in a few words.'),
       main_action: { kind: 'choice', meaning: "With linked: the matter's one main action.", required: false, choices: MAIN_ACTIONS },
-      quote: limited('quote', 'Needed with linked: a short quote from the message.', 1),
+      quote: {
+        kind: 'text',
+        meaning: `Needed with linked: a short quote from the message, on one line. Of a mail, at most ${MAIL_QUOTE_LIMIT} characters and no more than half of the body sort_next handed over, rounded down. Of a text or a call, at most ${RECORD_LIMITS.quote} characters.`,
+        required: false,
+        min: 1,
+        max: WIDE,
+      },
       sender: limited('sender', "Needed with linked: the sender's name, as the message gave it.", 1),
       close: { kind: 'yes_no', meaning: 'With linked: true when the message shows the matter is finished.', required: false },
       person: { kind: 'text', meaning: 'With linked: the ID of a person on record to propose for the matter.', required: false, max: 64 },
