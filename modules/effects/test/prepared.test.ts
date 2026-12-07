@@ -276,23 +276,25 @@ test('discard wins over a first save that has read its parent but has no reserva
     headers: [{ name: 'Message-ID', value: '<discard-parent@example.test>' }] });
   const prepared = await propose(account, { kind: 'reply', to: undefined, thread: parent.thread, message: parent.id });
   const input = { ...saveInput(account, prepared), kind: 'reply', thread: parent.thread, message: parent.id };
-  const reading = Promise.withResolvers<void>();
+  // Pause at the reservation landing after the parent read finishes, so Gmail
+  // answers immediately and the test does not race the provider's request timeout.
+  const reserving = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
   const before = creates();
-  it.gmailBehaves(async ({ method }, url) => {
-    if (method === 'GET' && url.pathname.endsWith(`/messages/${parent.id}`)) {
-      reading.resolve();
+  const reservingStore = { ...it.store, async land(writes: Parameters<typeof it.store.land>[0]) {
+    if (writes.some(({ sql }) => sql.startsWith(`UPDATE ${table} SET attempt = ?`))) {
+      reserving.resolve();
       await resume.promise;
     }
-    return 'answer' as const;
-  });
-  const saving = it.run(you, 'draft_save', input);
+    return it.store.land(writes);
+  } };
+  const saving = it.runOn(reservingStore)(you, 'draft_save', input);
   try {
-    await Promise.race([reading.promise, saving.then((answer) => assert.fail(answer.result))]);
+    await Promise.race([reserving.promise, saving.then((answer) => assert.fail(answer.result))]);
     assert.equal((await it.run(you, 'action_discard', { action: prepared })).result, 'discarded');
   } finally {
     resume.resolve();
-    it.gmailBehaves(() => 'answer');
+    await Promise.allSettled([saving]);
   }
   assert.equal((await saving).result, 'prepared_unavailable');
   assert.equal(creates(), before);
