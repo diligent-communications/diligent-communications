@@ -146,6 +146,22 @@ On a wide screen, drag the composer by its title bar, resize it from its edge, o
 
 After Gmail saves the draft, Send starts a ten-second wait with Undo. Undo follows you to other screens and restores the saved draft in Mail. Closing the tab during the wait leaves the draft in Drafts. If Diligent cannot tell whether the mail went, Check reads what Gmail knows. An open claim shows the draft's subject and recipients when this device has them. Withdraw can permanently delete that unsent draft after you confirm. When Gmail takes the mail, the notice says so.
 
+## Create GitHub issues from the Brief
+
+By default, issue creation is disabled. To enable it, configure these optional values on the install that runs Comms.
+
+| Binding | Value |
+| --- | --- |
+| `GITHUB_ISSUE_REPOSITORY` | One private repository written as `OWNER/REPO`, with Issues enabled |
+| `GITHUB_ISSUE_REPOSITORY_ID` | The same repository's numeric GitHub ID, set as a decimal string |
+| `GITHUB_ISSUE_TOKEN` | A server-side secret with a fine-grained personal access token scoped to that repository alone, with Issues read and write and Metadata read. Complete resource-owner approval if required. |
+
+Keep these values in deployment-specific configuration. Use the Worker's secret binding for the token, or a git-ignored `.dev.vars` for a local installation. Use the numeric ID from GitHub's Get a repository response. Keep the destination private while the integration is enabled.
+
+Open a matter from the Brief and choose **More → Create GitHub issue**. Review the displayed repository, edit the title and body, and select **Create GitHub issue** to send. The issue number links to GitHub on the original Brief row. If the outcome is unresolved, check the displayed private repository.
+
+To try it locally with synthetic data and a fake GitHub provider, run `node modules/app/test/look-github-issues.ts` after installing dependencies.
+
 ## Read the trial tallies
 
 In the Cloudflare dashboard, open the trial Worker and choose **Observability → Events**. Select the trial's time range and filter the custom field `event` to **trial_tallies**. Read or export `trigger`, `kind` and the `gmail` rows. Sum each row's count by call, transport, status and outcome. Compare the direct and bundle-envelope Gmail totals to the Gmail host totals in **Metrics**. Read inner parts and the OAuth calls separately. Check for nonzero `overflow` and missing invocations before treating the counts as complete.

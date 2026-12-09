@@ -6,11 +6,13 @@ import { accessTables } from '../../access/src/access.ts';
 import { briefMatterEnds, briefTables, briefWork, callMatters } from '../../brief/src/brief.ts';
 import { connectionsTables, openConnections } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
+import type { GitHubIssues } from '../../connections/src/github.ts';
 import { noGoogleYet } from '../../connections/src/google.ts';
 import { calendarWork, noCalendarYet } from '../../effects/src/calendar.ts';
 import type { CalendarConnection } from '../../effects/src/calendar.ts';
 import { draftsWork } from '../../effects/src/drafts.ts';
 import { effectsTables } from '../../effects/src/fence.ts';
+import { githubIssueWork } from '../../effects/src/github-issues.ts';
 import { preparedWork } from '../../effects/src/prepared.ts';
 import { sendWork } from '../../effects/src/send.ts';
 import { linksTables, linksWork } from '../../links/src/links.ts';
@@ -61,8 +63,10 @@ export function partsWork(
   connections: Connections = openConnections({ store, key: null, google: noGoogleYet, returnTo: null }),
   seeSentMessageId?: (agrees: boolean) => void,
   calendar: CalendarConnection = noCalendarYet,
+  github: GitHubIssues | null = null,
 ): Readonly<Record<string, Work>> {
   const passOf = typeof reader === 'function' ? () => reader : () => reader.pass();
+  const matters = briefMatterEnds(store);
   const sorting = Object.fromEntries(
     Object.keys(sortingWork(store, passOf())).map((name): [string, Work] => [name, (call) => sortingWork(store, passOf())[name]!(call)]),
   );
@@ -75,7 +79,7 @@ export function partsWork(
     ...peopleWork(store),
     ...suggestionWork(store),
     ...plansWork(store),
-    ...projectLinkWork(store, { matters: briefMatterEnds(store), projects: projectEnds(store) }),
+    ...projectLinkWork(store, { matters, projects: projectEnds(store) }),
     ...sorting,
     ...connections.work,
     ...sourcesWork(store, connections),
@@ -85,6 +89,7 @@ export function partsWork(
     ...draftsWork(store, connections),
     ...sendWork(store, connections, seeSentMessageId),
     ...preparedWork(store, connections),
-    ...calendarWork(store, { ...calendar, matters: briefMatterEnds(store) }),
+    ...calendarWork(store, { ...calendar, matters }),
+    ...githubIssueWork(store, matters, github),
   };
 }

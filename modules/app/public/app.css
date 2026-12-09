@@ -2623,6 +2623,38 @@ main > section[data-view="texts"] {
   color: var(--fgColor-accent);
 }
 
+.row-title-with-issue {
+  display: flex;
+  align-items: baseline;
+  gap: var(--base-size-4);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.row-issue {
+  flex: none;
+  font-size: var(--base-text-size-xs);
+}
+
+.github-issue-fields {
+  border: 0;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.github-issue-fields textarea {
+  resize: vertical;
+}
+
+.github-issue-fields > label + label {
+  margin-top: var(--base-size-8);
+}
+
+[data-github-status]:empty {
+  display: none;
+}
+
 .row-next,
 .row-narrow {
   max-width: 100%;

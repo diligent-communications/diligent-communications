@@ -101,6 +101,8 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'effects.event_list',
     'effects.event_propose',
     'effects.event_status',
+    'effects.github_issue_create',
+    'effects.github_issue_status',
     'effects.mail_send',
     'effects.send_cancel',
     'effects.send_status',
@@ -314,6 +316,8 @@ test('the levels, request IDs and named results are the ones the operations tabl
     event_edit: ['you', true, 'edited not_pending unknown_proposal'],
     event_dismiss: ['you', true, 'dismissed not_pending unknown_proposal'],
     event_add: ['you', true, 'add_unknown added calendar_unavailable cannot_apply conflict refused unknown_proposal'],
+    github_issue_create: ['you', true, 'issue_created issue_destination_changed issue_destination_unverified issue_refused issue_unconfigured issue_unknown unknown_matter'],
+    github_issue_status: ['you', false, 'issue_status'],
     event_status: ['you', false, 'add_unknown added conflict pending unknown_proposal'],
     // The one operation that makes mail leave: the person's alone, with a
     // request ID. What came of a send is a read that may write the claim's
@@ -1077,6 +1081,7 @@ test('a result an operation names as not kept leaves its line and no kept answer
       ['call_add', ['unknown_line', 'dated_ahead']], ['call_words_add', ['unknown_call', 'out_of_order', 'too_long']],
       ['text_add', ['unknown_line', 'dated_ahead', 'limit_reached']], ['draft_save', saveUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept],
       ['event_add', ['add_unknown', 'calendar_unavailable']],
+      ['github_issue_create', ['issue_unknown', 'issue_unconfigured', 'issue_destination_changed', 'issue_destination_unverified', 'issue_refused']],
     ],
   );
   const store = standIn();
@@ -1228,7 +1233,8 @@ test('outside the door, a landing is made only at the points listed in the contr
   // (twice), and the landing of one account's check. In effects, the fence:
   // taking a hold, saying it is still one's own, and letting it go. For
   // prepared replies, reserving a create and sweeping expired proposals. For
-  // a calendar add, its claim, its close as added, and letting a refused claim go.
+  // a calendar add or GitHub issue create, its claim, its close as created,
+  // and letting a definitively refused claim go.
   // Then the send: a close as sent, a close as not sent or withdrawn, the claim, the
   // mark that a withdrawal has started, and the mark that Gmail confirmed
   // a withdrawal's delete.
@@ -1244,6 +1250,9 @@ test('outside the door, a landing is made only at the points listed in the contr
     'effects/src/fence.ts: landOne',
     'effects/src/fence.ts: landOne',
     'effects/src/fence.ts: landOne',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: landOne',
     'effects/src/prepared.ts: land',
     'effects/src/prepared.ts: land',
     'effects/src/send.ts: landOne',

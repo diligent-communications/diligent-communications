@@ -496,6 +496,12 @@ The connection half of the approved Calendar add ([first-app design](../../map/t
 
 - **Not tried against Google.** The provider check must confirm that a refresh answer names `scope`, what a narrowed grant's answer says, and that a Gmail consent with `prompt=consent` leaves the calendar's lasting sign-in working.
 
+## GitHub issues
+
+The install supplies the fixed destination and the GitHub sign-in using the [setup bindings](../../guides/set-up.md#create-github-issues-from-the-brief). The host hands them to `githubIssues` with its request transport. The token stays in the adapter.
+
+Before Effects can send an issue, the adapter reads the configured repository at `api.github.com` and verifies its numeric ID, name, private visibility and enabled issues. It follows no redirects. The issue POST carries only `title` and `body`. A created response must identify an issue in the configured repository. The adapter returns the number, an explicit refusal, or uncertainty, with provider error details withheld.
+
 ## Still to come in piece one (draft)
 
 Draft. Calendar and Contacts come with piece six. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.

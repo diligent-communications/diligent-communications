@@ -121,6 +121,7 @@ export const CHANGES = [
   'line_set',
   'contact_suggestion_accept',
   'contact_suggestion_dismiss',
+  'github_issue_create',
 ];
 
 export const KIND_NAMES = { money: 'Money', do: 'Do', reply: 'Reply' };
@@ -238,6 +239,7 @@ export function rowWords(matter, line = null, seen = {}) {
     main: Object.hasOwn(MAIN_ACTION_NAMES, matter.main_action) ? matter.main_action : null,
     // The event proposal waiting on this matter, when an agent made one.
     ...(seen.calendar?.has(matter.id) ? { calendar: seen.calendar.get(matter.id) } : {}),
+    ...(seen.github?.has(matter.id) ? { github: seen.github.get(matter.id) } : {}),
     // The matter's values in the person's fields, by column key: the words
     // shown, and what the column sorts and groups by.
     fields: Object.fromEntries((seen.fields ?? []).map((field) => [fieldKey(field), { words: fieldWords(field, own[field.id] ?? ''), value: fieldSortValue(field, own[field.id] ?? '') }])),
@@ -744,6 +746,7 @@ function forgetSession() {
   agentTokenQueue.length = 0;
   closeAgentDialog(false);
   closeCaptureDialog(false);
+  closeGitHubIssue();
   // The sheet of "more" is closed, and holds no title and no day.
   const sheet = document.getElementById('more');
   try {
@@ -976,6 +979,8 @@ function openMore(matter, button) {
   button.setAttribute('data-more-anchor', 'on');
   const sheet = document.getElementById('more');
   sheet.querySelector('[data-more-title]').textContent = matter.title;
+  const issue = view.brief?.[matter.kind]?.find((row) => row.id === matter.id)?.github;
+  sheet.querySelector('[data-more="github"]').textContent = issue === undefined ? 'Create GitHub issue' : 'GitHub issue';
   // A matter that is off the Brief is offered the way back instead.
   const back = pageState(matter, new Date()).offerBack;
   const waiting = sheet.querySelector('[data-more-state]');
@@ -1011,6 +1016,11 @@ async function chooseMore(choice) {
     sheet.hidePopover();
     return;
   }
+  if (choice === 'github') {
+    sheet.hidePopover();
+    await openGitHubIssue(matter);
+    return;
+  }
   let input;
   let words;
   if (choice === 'waiting' || choice === 'dismissed' || choice === 'open') {
@@ -1044,6 +1054,111 @@ async function chooseMore(choice) {
     return;
   }
   showNotice(words, undoFor(matter, answer, input));
+}
+
+let githubIssueView = 0;
+
+function closeGitHubIssue() {
+  githubIssueView += 1;
+  const dialog = document.getElementById('github-issue');
+  if (dialog === null) return;
+  if (dialog.open) dialog.close();
+  const form = dialog.querySelector('form');
+  form.onsubmit = null;
+  form.reset();
+  dialog.querySelector('[data-github-status]').replaceChildren();
+  dialog.querySelector('[data-github-destination]').textContent = '';
+}
+
+function githubIssueLink(issue, compact = false) {
+  if (!Number.isSafeInteger(issue?.number) || issue.number < 1 ||
+      typeof issue.repository !== 'string' || !/^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(issue.repository) ||
+      /\/\.{1,2}$/.test(issue.repository)) return null;
+  const label = `GitHub issue #${issue.number}`;
+  return el('a', { class: compact ? 'row-issue' : null, href: `https://github.com/${issue.repository}/issues/${issue.number}`,
+    target: '_blank', rel: 'noopener noreferrer', 'aria-label': label, text: compact ? `#${issue.number}` : label });
+}
+
+async function openGitHubIssue(matter) {
+  const dialog = document.getElementById('github-issue');
+  const form = dialog.querySelector('form');
+  const fields = form.querySelector('fieldset');
+  const title = form.elements.namedItem('title');
+  const body = form.elements.namedItem('body');
+  const submit = form.querySelector('[type="submit"]');
+  const close = form.querySelector('[data-github-close]');
+  const status = form.querySelector('[data-github-status]');
+  const destination = dialog.querySelector('[data-github-destination]');
+  const opened = ++githubIssueView;
+  const current = () => opened === githubIssueView && dialog.open;
+  const showFields = (show) => {
+    fields.hidden = submit.hidden = !show;
+    close.textContent = show ? 'Cancel' : 'Close';
+  };
+
+  form.reset();
+  form.onsubmit = null;
+  fields.disabled = submit.disabled = false;
+  showFields(false);
+  status.textContent = 'Checking GitHub issue status…';
+  destination.textContent = '';
+  dialog.showModal();
+  const found = await call('github_issue_status', { matter: matter.id });
+  if (!current() || endedAnswer(found)) return;
+  if (found.result !== 'issue_status') {
+    status.textContent = 'Diligent could not load GitHub issue status.';
+    return;
+  }
+  const issue = found.issues[0];
+  if (issue !== undefined) {
+    destination.textContent = issue.repository;
+    status.replaceChildren(githubIssueLink(issue) ?? document.createTextNode(
+      'Diligent cannot confirm whether GitHub created the issue. Check the private repository. This matter cannot send another issue.',
+    ));
+    return;
+  }
+  if (found.destination === null) {
+    status.textContent = 'GitHub issue creation is not configured for this installation.';
+    return;
+  }
+  destination.textContent = `Private destination · ${found.destination.repository}`;
+  status.textContent = '';
+  title.value = matter.title;
+  showFields(true);
+  title.focus();
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (submit.disabled || submit.hidden) return;
+    if (!title.value.trim()) {
+      status.textContent = 'Enter an issue title.';
+      title.focus();
+      return;
+    }
+    const input = { matter: matter.id, repository: found.destination.repository, repository_id: found.destination.id,
+      title: title.value, body: body.value, confirm: true };
+    fields.disabled = submit.disabled = true;
+    close.textContent = 'Close';
+    status.textContent = 'Creating GitHub issue…';
+    const answer = await call('github_issue_create', input);
+    if (endedAnswer(answer)) return;
+    const created = answer.result === 'issue_created';
+    if (current()) {
+      showFields(!created && !['issue_unknown', 'unavailable', 'issue_destination_changed'].includes(answer.result));
+      const message = answer.result === 'unavailable'
+        ? 'Diligent did not get an answer. Close and reopen this action to check the issue status.'
+        : answer.description;
+      status.replaceChildren((created ? githubIssueLink(answer) : null) ?? document.createTextNode(message));
+      fields.disabled = submit.disabled = false;
+      if (submit.hidden) close.focus();
+    }
+    if (created || answer.result === 'issue_unknown') await rerender();
+  };
+}
+
+function briefTitle(words, href) {
+  const title = el('a', { class: 'row-title', href, text: words.title });
+  const issue = githubIssueLink(words.github, true);
+  return issue === null ? title : el('span', { class: 'row-title-with-issue' }, title, issue);
 }
 
 // ---------------------------------------------------------------------------
@@ -1759,7 +1874,7 @@ function rowNodes(words) {
   const cell = (cls, ...children) => el('div', { class: `cell ${cls}`, 'data-row': words.id }, ...children);
   const matter = cell(
     'cell-matter',
-    el('a', { class: 'row-title', href: page, text: words.title }),
+    briefTitle(words, page),
     words.next === '' ? null : el('span', { class: 'row-next', text: words.next }),
     words.narrow === '' ? null : el('span', { class: 'row-narrow', text: words.narrow }),
   );
@@ -1917,7 +2032,7 @@ function fallbackList(rows) {
     return el(
       'li',
       { class: 'fallback-row' },
-      el('a', { class: 'row-title', href: fromList(`#/matter/${words.id}`), text: words.title }),
+      briefTitle(words, fromList(`#/matter/${words.id}`)),
       el('button', { type: 'button', class: 'button button-plain', 'aria-label': rowControls(words).done.label, onclick: () => void markDone(record) }, icon('done'), el('span', { text: 'Done' })),
     );
   });
@@ -2211,7 +2326,8 @@ function openFields() {
 async function renderBrief(token) {
   const state = document.querySelector('[data-brief-state]');
   const retry = document.querySelector('[data-retry]');
-  const [answer, listed, settings, events] = await Promise.all([call('brief_list', view.waiting ? { show: 'waiting' } : {}), call('view_list'), call('settings_get'), call('event_list')]);
+  const [answer, listed, settings, events, issues] = await Promise.all([call('brief_list', view.waiting ? { show: 'waiting' } : {}),
+    call('view_list'), call('settings_get'), call('event_list'), call('github_issue_status')]);
   if (!latest(token)) {
     return;
   }
@@ -2238,7 +2354,9 @@ async function renderBrief(token) {
   if (!latest(token)) {
     return;
   }
-  view.brief = briefRows(answer, { now: new Date(), labels: view.labels, mailboxAddresses: view.mailboxAddresses, lineLabels: view.lineLabels, fields: view.fields, values: answer.values ?? {}, calendar: waitingByMatter(events) });
+  const github = new Map(issues.result === 'issue_status' ? issues.issues.map((issue) => [issue.matter, issue]) : []);
+  view.brief = briefRows(answer, { now: new Date(), labels: view.labels, mailboxAddresses: view.mailboxAddresses,
+    lineLabels: view.lineLabels, fields: view.fields, values: answer.values ?? {}, calendar: waitingByMatter(events), github });
   view.matters = new Map(answer.groups.flatMap((group) => group.matters).map((matter) => [matter.id, matter]));
   await drawBrief();
 }
@@ -8600,6 +8718,12 @@ if (typeof document !== 'undefined') {
     if (choice !== null) {
       void chooseMore(choice.dataset.more);
     }
+  });
+  const github = document.getElementById('github-issue');
+  github?.querySelector('[data-github-close]').addEventListener('click', closeGitHubIssue);
+  github?.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    closeGitHubIssue();
   });
   // Crossing to a narrow screen or back draws the rows again in the other
   // layout; crossing the wide line moves an open matter beside the grid or
