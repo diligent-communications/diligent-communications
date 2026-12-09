@@ -686,8 +686,9 @@ test("the page's rules do not loosen: _headers is as it was but for the one fram
   // The page's rule before the Mail tab, and after it: the one difference is
   // `frame-src 'self'`, so the page may show the locked frame and no other.
   const before = "  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-  const after = "  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-  assert.equal(after.replace(" frame-src 'self';", ''), before);
+  const after = "  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  // The mark's own files add `img-src 'self'` and `manifest-src 'self'`: the page's mark, its tab icon and its manifest, all files of this install.
+  assert.equal(after.replace(" frame-src 'self';", '').replace(" img-src 'self';", '').replace(" manifest-src 'self';", ''), before);
   // Each frame page detaches the page's rule and has its own, after the page's
   // rule, as Cloudflare's page on headers says a narrower rule must be.
   const frame = (pictures: string) =>
@@ -698,7 +699,7 @@ test("the page's rules do not loosen: _headers is as it was but for the one fram
   );
   const page = await readFile(path.join(publicFolder, 'index.html'), 'utf8');
   const loaded = Array.from(page.matchAll(/<(?:script|link)\s[^>]*(?:src|href)="([^"]+)"/g), ([, address]) => address);
-  assert.deepEqual(loaded, ['/grid/tabulator.min.css', '/grid/dilli-grid.css', '/app.css', '/calls.css', '/projects.css', '/calendar.css', '/grid/tabulator.min.js', '/grid/dilli-grid.browser.js', '/app.js']);
+  assert.deepEqual(loaded, ['/icon-small.svg', '/favicon.ico', '/apple-touch-icon.png', '/manifest.webmanifest', '/grid/tabulator.min.css', '/grid/dilli-grid.css', '/app.css', '/calls.css', '/projects.css', '/calendar.css', '/grid/tabulator.min.js', '/grid/dilli-grid.browser.js', '/app.js']);
   assert.equal(/<style|\sstyle=/.test(page), false);
   const mailSource = await readFile(path.join(publicFolder, 'mail.js'), 'utf8');
   const callsSource = await readFile(path.join(publicFolder, 'calls.js'), 'utf8');

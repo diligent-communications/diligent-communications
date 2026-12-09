@@ -4161,7 +4161,8 @@ test("the person's fields: Add field gives the grid a column titled with the nam
       const panel = q(page, '[data-panel-matter]');
       await page.until(() => panel.querySelectorAll('.field-label').some((label) => label.textContent === markup), 'the field on the matter');
       // The name is words everywhere: no node was made from it.
-      assert.equal(page.document.querySelectorAll('img').length, 0);
+      // The one picture the page has is the brand mark in its header, a file of this install.
+      assert.equal(page.document.querySelectorAll('img').filter((node) => node.getAttribute('class') !== 'home-mark').length, 0);
       const [field] = (await own.atCommandLine.call('field_list')).fields as FieldOnScreen[];
       assert.equal((await own.atCommandLine.call('matter_field_set', { matter: own.brief.matters.water, version: ((await own.atCommandLine.call('matter_get', { matter: own.brief.matters.water })).matter as Matter).version, field: field!.id, field_version: field!.version, value: 'Kept' })).result, 'changed');
 

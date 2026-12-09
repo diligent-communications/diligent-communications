@@ -269,16 +269,9 @@ pre {
 }
 
 .home-mark {
-  display: inline-grid;
-  place-items: center;
-  width: var(--base-size-20);
-  height: var(--base-size-20);
-  border-radius: var(--borderRadius-small);
-  background: var(--fgColor-default);
-  color: var(--bgColor-default);
-  font-size: var(--base-text-size-xs);
-  font-weight: var(--base-text-weight-semibold);
-  line-height: 1;
+  display: block;
+  width: var(--base-size-24);
+  height: var(--base-size-24);
 }
 
 .nav {
