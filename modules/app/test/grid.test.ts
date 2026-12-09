@@ -681,7 +681,7 @@ test('a matter opens beside the grid on a wide screen, and on its own page other
   assert.ok(source.includes('await renderMatter(open, params, boxes[1].box, boxes[1].state, token);'));
 });
 
-test("the page's rules do not loosen: _headers is as it was but for the one frame the Mail tab needs, the page loads only files of this install, and the screen's own script never sets a style attribute, cssText or innerHTML", async () => {
+test("the page's rules do not loosen: _headers is as it was but for the frame the Mail tab needs and the page's own mark and manifest (frame-src, img-src and manifest-src, each 'self'), the page loads only files of this install, and the screen's own script never sets a style attribute, cssText or innerHTML", async () => {
   const headers = (await readFile(path.join(publicFolder, '_headers'), 'utf8')).replaceAll('\r\n', '\n');
   // The page's rule before the Mail tab, and after it: the one difference is
   // `frame-src 'self'`, so the page may show the locked frame and no other.

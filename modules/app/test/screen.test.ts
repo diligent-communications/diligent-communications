@@ -1152,6 +1152,9 @@ test("the mark is the pigeon with its cape and the conversation bubbles: the pag
   const png = await readFile(path.join(publicFolder, 'icon-512.png'));
   assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
   assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [512, 512]);
+  // The touch icon is opaque and full-bleed: iOS fills transparency with black and applies its own mask. Colour type 2 is RGB, with no alpha.
+  const touch = await readFile(path.join(publicFolder, 'apple-touch-icon.png'));
+  assert.deepEqual([touch.readUInt32BE(16), touch.readUInt32BE(20), touch[25]], [180, 180, 2]);
   const ico = await readFile(path.join(publicFolder, 'favicon.ico'));
   assert.deepEqual([ico.readUInt16LE(0), ico.readUInt16LE(2), ico.readUInt16LE(4)], [0, 1, 3]);
   for (const name of ['icon.svg', 'icon-small.svg']) {
