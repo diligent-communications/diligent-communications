@@ -26,9 +26,13 @@ const LIMITS: Record<(typeof SIZED_LENGTHS)[number], number> = { 600: 120, 241: 
 
 const sized = (length: number) => SIZED.find((mail) => mail.label === `sized-${length}`)!;
 
+// This character cannot occur in base64url metadata, and even a one-character
+// refused quote must be detectable in the whole database.
+const QUOTE_CHARACTER = '§';
+
 // A linked record of `message` whose quote holds `characters` characters.
 function linking(message: string, characters: number): Record<string, unknown> {
-  return { message, outcome: 'linked', title: 'A sized matter', kind: 'do', lane: 'work', sender: 'A sender', quote: 'Q'.repeat(characters) };
+  return { message, outcome: 'linked', title: 'A sized matter', kind: 'do', lane: 'work', sender: 'A sender', quote: QUOTE_CHARACTER.repeat(characters) };
 }
 
 async function rows<Row>(it: SortingInstall, sql: string): Promise<Row[]> {
@@ -67,7 +71,7 @@ test('a quote of a mail holds at most half of the body handed over, rounded down
     }
   }
   await assertNothingRecorded(it);
-  assert.equal((await wholeDatabase(it.database)).includes('QQ'), false);
+  assert.equal((await wholeDatabase(it.database)).includes(QUOTE_CHARACTER), false);
 
   // At the limit it is recorded, with a new request ID. Where the limit is
   // nothing, the mail can still be held or recorded as no action.
