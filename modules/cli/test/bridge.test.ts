@@ -174,9 +174,16 @@ test('Read, Prepare and Act meet the same operation floors on each way in', asyn
       const bridge = await startBridge(home);
       t.after(() => bridge.close());
       const ways = { address: screen(install, token), older, newer, bridge };
+      // Probe the two operations whose audit lines are counted across all
+      // transports before the full catalog can use up the refusal budget.
+      const audited = ['agent_set', 'password_set'];
+      for (const [way, client] of Object.entries(ways)) {
+        for (const name of audited) assert.equal((await client.call(name)).result, 'not_allowed', `${way} ${name}`);
+      }
       for (const [way, client] of Object.entries(ways)) {
         assert.equal(((await client.call('whoami')).agent as Agent).level, level, way);
         for (const operation of operationList) {
+          if (audited.includes(operation.name)) continue;
           // The door checks the floor before validating input. An empty
           // request exercises admission without supplying a change to make.
           const answer = await client.call(operation.name);

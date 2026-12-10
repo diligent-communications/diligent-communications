@@ -189,9 +189,9 @@ test("the real entry's reader is the Gmail reader, fixed in code: no setting, va
   assert.equal(/"vars"|"services"|"kv_namespaces"|"r2_buckets"/.test(settings), false);
   // The real entry's reader is written there, and the program is built from it alone.
   const worker = await readFile(path.join(REPOSITORY, 'modules', 'host', 'src', 'worker.ts'), 'utf8');
-  // The Gmail reader and Google's sign-in over the runtime's fetch, then the
-  // calendar over the owner's calendar grants: nothing else is handed in.
-  assert.ok(worker.replaceAll('\r\n', '\n').includes('export default program(gmailReader, googleSignIn((request) => fetch(request)), (connections) =>\n  googleCalendar(connections.calendarGrants(), googleCalendarClient((request) => fetch(request))),\n);'));
+  // The entry fixes the Gmail reader, and composes Google and GitHub clients
+  // over the runtime's fetch.
+  assert.match(worker, /export default program\(gmailReader, googleSignIn\(\(request\) => fetch\(request\)\),\s+\(connections\) => googleCalendar\(connections\.calendarGrants\(\), googleCalendarClient\(\(request\) => fetch\(request\)\)\),\s+\(env\) => githubIssues\(env, \(request\) => fetch\(request\)\),\s+\);/);
   assert.equal(Array.from(worker.matchAll(/\bprogram\(/g)).length, 2, 'the program is declared once and built once');
   assert.equal(/reader\s*=|env\.[A-Z_]*READER|headers\.get\([^)]*reader/i.test(worker), false);
   // One place chooses the reader of a request: the program's own, made from
@@ -199,7 +199,7 @@ test("the real entry's reader is the Gmail reader, fixed in code: no setting, va
   // the real entry cannot tell the Gmail reader from none while no mailbox is
   // connected, so this is read from the code.
   const count = (text: string, pattern: RegExp) => Array.from(text.matchAll(pattern)).length;
-  assert.equal(count(worker, /work: partsWork\(store, access, readerFor\(connections\), connections, seeSentMessageId, calendarFor\(connections\)\)/g), 1);
+  assert.equal(count(worker, /work: partsWork\(store, access, readerFor\(connections\), connections, seeSentMessageId, calendarFor\(connections\), githubFor\(env\)\)/g), 1);
   assert.equal(count(worker, /partsWork\(/g), 1, 'partsWork is called once');
   // The program's parameter, answer's parameter, the pass-through and the call.
   assert.equal(count(worker, /\breaderFor\b/g), 4);
@@ -207,7 +207,7 @@ test("the real entry's reader is the Gmail reader, fixed in code: no setting, va
     Array.from(worker.matchAll(/\breaderFor\b.{0,24}/g), (match) => match[0]),
     ['readerFor: ReaderFor, google: Goo', 'readerFor(connections), connectio', 'readerFor: ReaderFor, google: Goo', 'readerFor, google.observe?.(tally'],
   );
-  assert.match(worker, /answer\(request, env, ctx, readerFor, google\.observe\?\.\(tally\.google\) \?\? google, calendarFor, tally\.operation, log \? tally\.sentMessageId : undefined\)/);
+  assert.match(worker, /answer\(request, env, ctx, readerFor, google\.observe\?\.\(tally\.google\) \?\? google, calendarFor, githubFor, tally\.operation, log \? tally\.sentMessageId : undefined\)/);
   // What the real entry reads of a request and of its settings is a fixed list.
   const allowedHeaders = new Set(['authorization', 'cookie', 'origin', 'sec-fetch-site', 'content-type']);
   for (const [, name] of worker.matchAll(/headers\.get\(([^)]*)\)/g)) {

@@ -1997,8 +1997,30 @@
         <button type="button" class="button" data-more="day">Snooze</button>
       </div>
       <button type="button" class="sheet-item" data-more="dismissed">Dismiss</button>
+      <button type="button" class="sheet-item" data-more="github">Create GitHub issue</button>
       <button type="button" class="sheet-item sheet-cancel" data-more="cancel">Cancel</button>
     </div>
+
+    <dialog class="agent-dialog" aria-labelledby="github-issue-heading" id="github-issue">
+      <h3 id="github-issue-heading">Create GitHub issue</h3>
+      <p class="settings-description" data-github-matter></p>
+      <p class="settings-description" data-github-destination></p>
+      <fieldset class="github-issue-fields" data-github-recovery hidden>
+        <label class="sheet-field">Existing issue number <input type="number" min="1" max="2147483647" inputmode="numeric" required></label>
+        <button type="button" class="button" data-github-review>Review issue</button>
+      </fieldset>
+      <form data-operation="github_issue_create" data-request-id>
+        <fieldset class="github-issue-fields" hidden>
+          <label class="sheet-field">Title <input name="title" type="text" maxlength="200" required></label>
+          <label class="sheet-field">Body <textarea name="body" rows="6" maxlength="10000" data-empty></textarea></label>
+        </fieldset>
+        <p role="status" data-github-status></p>
+        <div class="agent-dialog-actions">
+          <button type="button" class="button" data-github-close>Cancel</button>
+          <button type="button" class="button button-main" data-github-confirm hidden>Create GitHub issue</button>
+        </div>
+      </form>
+    </dialog>
 
     <!-- Saving the layout as a view, and the person's own fields. The script draws each as it opens. They close only by Close, which is off while a change is on its way. -->
     <div id="views-sheet" class="sheet sheet-form" popover="manual" aria-label="Save this layout as a view"></div>

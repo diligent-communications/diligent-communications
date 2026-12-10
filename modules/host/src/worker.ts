@@ -2,6 +2,8 @@ import { openAccess } from '../../access/src/access.ts';
 import { googleCalendar, googleCalendarClient } from '../../connections/src/calendar.ts';
 import { openConnections } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
+import { githubIssues } from '../../connections/src/github.ts';
+import type { GitHubIssueBindings, GitHubIssues } from '../../connections/src/github.ts';
 import { googleSignIn, noGoogleYet } from '../../connections/src/google.ts';
 import type { Google } from '../../connections/src/google.ts';
 import { readKey } from '../../connections/src/seal.ts';
@@ -121,7 +123,10 @@ function returned(result: string): Response {
   });
 }
 
-async function answer(request: Request, env: Env, ctx: ExecutionContext, readerFor: ReaderFor, google: Google, calendarFor: CalendarFor, seeOperation: (name: string) => void, seeSentMessageId?: (agrees: boolean) => void): Promise<Response> {
+type InstallEnv = Env & GitHubIssueBindings;
+type GitHubFor = (env: GitHubIssueBindings) => GitHubIssues | null;
+
+async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, readerFor: ReaderFor, google: Google, calendarFor: CalendarFor, githubFor: GitHubFor, seeOperation: (name: string) => void, seeSentMessageId?: (agrees: boolean) => void): Promise<Response> {
   const url = new URL(request.url);
   const isAgentConnection = url.pathname === AGENT_CONNECTION_PATH;
   // Google's return is a page Google's own site sends the browser to, so it
@@ -146,7 +151,7 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext, readerF
   const store = await openStore(env.DB, PART_TABLES);
   const access = openAccess({ store, setupCode: env.SETUP_CODE });
   const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google, returnTo: `${url.origin}${RETURN_PATH}` });
-  const door = openDoor({ store, work: partsWork(store, access, readerFor(connections), connections, seeSentMessageId, calendarFor(connections)), keptChecks: partsKeptChecks(store) });
+  const door = openDoor({ store, work: partsWork(store, access, readerFor(connections), connections, seeSentMessageId, calendarFor(connections), githubFor(env)), keptChecks: partsKeptChecks(store) });
 
   if (isReturn) {
     // The return carries no session: the session cookie is never sent with a
@@ -268,7 +273,7 @@ export type ReaderFor = (connections: Connections) => Reader | CallReader;
 // given: no setting, variable or header chooses them. An entry that names no
 // Google has none, and one that names no calendar has none: no account, so no
 // calendar write.
-export function program(readerFor: ReaderFor, google: Google = noGoogleYet, calendarFor: CalendarFor = noCalendarFor): ExportedHandler<Env> {
+export function program(readerFor: ReaderFor, google: Google = noGoogleYet, calendarFor: CalendarFor = noCalendarFor, githubFor: GitHubFor = () => null): ExportedHandler<InstallEnv> {
   return {
     async fetch(request, env, ctx): Promise<Response> {
       // Cloudflare attaches the full request address to custom log rows.
@@ -279,7 +284,7 @@ export function program(readerFor: ReaderFor, google: Google = noGoogleYet, cale
       };
       let streaming = false;
       try {
-        const response = await answer(request, env, ctx, readerFor, google.observe?.(tally.google) ?? google, calendarFor, tally.operation, log ? tally.sentMessageId : undefined);
+        const response = await answer(request, env, ctx, readerFor, google.observe?.(tally.google) ?? google, calendarFor, githubFor, tally.operation, log ? tally.sentMessageId : undefined);
         // The agent connection can send its headers before its tool finishes.
         if (log && response.body !== null && response.headers.get('content-type')?.includes('text/event-stream')) {
           const { writable, readable } = new TransformStream<Uint8Array, Uint8Array>();
@@ -328,6 +333,7 @@ export function program(readerFor: ReaderFor, google: Google = noGoogleYet, cale
 // calendar grants alone: an account with none, a Gmail-only one included, has
 // no calendar. This is the only place that hands the calendar client a way to
 // send.
-export default program(gmailReader, googleSignIn((request) => fetch(request)), (connections) =>
-  googleCalendar(connections.calendarGrants(), googleCalendarClient((request) => fetch(request))),
+export default program(gmailReader, googleSignIn((request) => fetch(request)),
+  (connections) => googleCalendar(connections.calendarGrants(), googleCalendarClient((request) => fetch(request))),
+  (env) => githubIssues(env, (request) => fetch(request)),
 );

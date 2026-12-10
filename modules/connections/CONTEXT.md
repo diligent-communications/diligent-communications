@@ -496,6 +496,16 @@ The connection half of the approved Calendar add ([first-app design](../../map/t
 
 - **Not tried against Google.** The provider check must confirm that a refresh answer names `scope`, what a narrowed grant's answer says, and that a Gmail consent with `prompt=consent` leaves the calendar's lasting sign-in working.
 
+## GitHub issues
+
+The install supplies the fixed name, numeric repository ID and sign-in using the [setup bindings](../../guides/set-up.md#create-github-issues-from-the-brief). The token stays in the adapter.
+
+The adapter reads the configured name to pin its numeric ID to a GraphQL repository node ID. The implemented write first queries the pinned node and checks its name, numeric ID, private visibility and enabled Issues, then immediately sends `createIssue` addressed by that node ID. The only user text in the mutation is the approved title and body. A creation response must identify an issue in that same private repository. An ambiguous response leaves the claim unresolved.
+
+Creation requires an explicit deployment opt-in. A failed or inconclusive final check sends no mutation. GitHub can still change the repository's visibility between the successful check and the mutation. A repository-scoped token limits the credential's access. See [GitHub's mutation inputs](https://docs.github.com/en/graphql/reference/issues#createissueinput).
+
+Receipt resolution and recovery run read-only GraphQL queries by pinned repository node and issue number. They verify private visibility, numeric and node repository IDs, and the canonical GitHub issue URL returned by the current repository. The adapter passes neither provider error bodies nor credentials to the caller.
+
 ## Still to come in piece one (draft)
 
 Draft. Calendar and Contacts come with piece six. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.

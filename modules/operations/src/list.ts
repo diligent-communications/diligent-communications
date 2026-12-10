@@ -3,6 +3,7 @@ import { briefOperations } from '../../brief/src/operations.ts';
 import { connectionsOperations } from '../../connections/src/operations.ts';
 import { calendarOperations } from '../../effects/src/calendar.ts';
 import { draftOperations } from '../../effects/src/drafts.ts';
+import { githubIssueOperations } from '../../effects/src/github-issues.ts';
 import { preparedOperations } from '../../effects/src/prepared.ts';
 import { sendOperations } from '../../effects/src/send.ts';
 import { linksOperations } from '../../links/src/links.ts';
@@ -34,6 +35,7 @@ export const operationList: readonly Operation[] = [
   ...sendOperations,
   ...preparedOperations,
   ...calendarOperations,
+  ...githubIssueOperations,
 ];
 
 export function findOperation(name: string): Operation | undefined {

@@ -415,6 +415,10 @@ It never talks to the database or to Google, and it never calls a model. It neve
 | A matter with a proposal waiting has Calendar in its row's main action place, opening the proposal; others keep their own | `test/grid.test.ts`: "each row's controls" |
 | The screen's request gives the same answer as the other ways in | [operations](../operations/CONTEXT.md)' `test/three-ways.test.ts`, and [brief](../brief/CONTEXT.md)'s `test/brief.test.ts`, which send the request `app.js` builds |
 
+## Create a GitHub issue
+
+The selected matter's More menu opens an owner dialog which identifies the selected matter. Leaving that route or signing out closes the dialog and clears its confirmation. On an install that can create issues, the dialog shows the private destination, pre-fills the editable issue title, and starts with a blank editable body. Activating Create asks [Effects](../effects/CONTEXT.md#github-issues-from-the-brief) to send. A confirmed issue number remains in the same Brief row, including in Waiting and the fallback list. Activating the number verifies the current address before the screen offers a link. For unresolved creation, the owner can review a verified existing issue then select Attach existing issue.
+
 ## Still to come in piece one (draft)
 
 Draft. Editing a field's value inside a grid cell, a contact field, and the component's own views and field endpoints are not written. A person's page is not written either. The [target map](../../map/target.md#the-parts) is the plan for them.

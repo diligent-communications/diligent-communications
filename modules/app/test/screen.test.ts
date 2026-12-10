@@ -152,6 +152,9 @@ test('every operation for the screen has a caller, and each form takes inputs it
       // A required text that may be empty, such as the value that clears a
       // field, is sent even when it is left empty.
       for (const [name, input] of Object.entries(operation.input)) {
+        // The issue form binds these to the selected matter, the displayed
+        // destination from the install, and activation of its confirm button.
+        if (form.operation === 'github_issue_create' && ['matter', 'repository', 'repository_id', 'confirm'].includes(name)) continue;
         if (input.required) {
           const mayBeEmpty = input.kind === 'text' && input.min === 0;
           assert.ok(form.fields.some((field) => field.name === name && (mayBeEmpty ? field.sendsEmpty : field.required)), `${operation.name} asks for ${name}`);

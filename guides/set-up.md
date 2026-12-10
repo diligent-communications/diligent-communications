@@ -146,6 +146,27 @@ On a wide screen, drag the composer by its title bar, resize it from its edge, o
 
 After Gmail saves the draft, Send starts a ten-second wait with Undo. Undo follows you to other screens and restores the saved draft in Mail. Closing the tab during the wait leaves the draft in Drafts. If Diligent cannot tell whether the mail went, Check reads what Gmail knows. An open claim shows the draft's subject and recipients when this device has them. Withdraw can permanently delete that unsent draft after you confirm. When Gmail takes the mail, the notice says so.
 
+## Create GitHub issues from the Brief
+
+Issue creation is off by default. To allow it on an authorized deployment, set all four Worker bindings below. The owner still reviews and confirms each issue in Brief.
+
+| Binding | Value |
+| --- | --- |
+| `GITHUB_ISSUE_CREATION_ENABLED` | The string `true` enables creation. Omit it or use the string `false` to disable creation. |
+| `GITHUB_ISSUE_REPOSITORY` | One private repository written as `OWNER/REPO`, with Issues enabled |
+| `GITHUB_ISSUE_REPOSITORY_ID` | The same repository's numeric GitHub ID, set as a decimal string |
+| `GITHUB_ISSUE_TOKEN` | A server-side secret with a fine-grained personal access token restricted to the selected repository. Grant Issues read and write, and Metadata read. Complete resource-owner approval if required. |
+
+Use deployment-specific Worker variables for the switch, repository name and ID, and a Worker secret for the token. For local use, keep these values in the git-ignored `.dev.vars`. Use the numeric ID from GitHub's Get a repository response.
+
+Diligent resolves that identity to GitHub's stable repository node ID. Immediately before sending the confirmed title and body, it checks that the same repository is private and still has Issues enabled. If the check fails or cannot verify the destination, creation stops. The check and creation are separate GitHub requests. A repository admin can still change visibility between them.
+
+To roll back creation, remove the switch or set it to the string `false` in the active deployment. Existing issues, claims and receipts remain. Keep the repository settings and an Issues read and Metadata read credential to preserve receipt lookup and recovery. Disabling creation applies to new requests after the disabled configuration takes effect. A request already in flight may still finish.
+
+For a saved receipt, select its issue number on the original Brief row to verify and open the current GitHub address. To recover an unresolved claim, open the matter's GitHub action, enter the existing issue number, review the verified title and destination, and select **Attach existing issue**. This adds a local receipt. A legacy receipt without a node ID needs the current configured name of the same numeric repository ID.
+
+To try it locally with synthetic data and a fake GitHub provider, run `node modules/app/test/look-github-issues.ts` after installing dependencies. Add `--creation-off` to preview the disabled state.
+
 ## Read the trial tallies
 
 In the Cloudflare dashboard, open the trial Worker and choose **Observability → Events**. Select the trial's time range and filter the custom field `event` to **trial_tallies**. Read or export `trigger`, `kind` and the `gmail` rows. Sum each row's count by call, transport, status and outcome. Compare the direct and bundle-envelope Gmail totals to the Gmail host totals in **Metrics**. Read inner parts and the OAuth calls separately. Check for nonzero `overflow` and missing invocations before treating the counts as complete.

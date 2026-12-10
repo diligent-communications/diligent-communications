@@ -176,26 +176,29 @@ test('overlapping first saves with the same or a different request ID make one d
   const { account, box } = await mailbox();
   const action = await propose(account);
   const input = saveInput(account, action);
-  const reached = Promise.withResolvers<void>();
+  const receiptReady = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
   const before = creates();
-  it.gmailBehaves(async ({ method }, url) => {
-    if (method === 'POST' && url.pathname.endsWith('/drafts')) {
-      reached.resolve();
+  // Pause after Gmail has answered, while the reservation still blocks other
+  // saves and before the receipt lands. The overlap cannot time out Gmail.
+  const savingStore = { ...it.store, async land(writes: Parameters<typeof it.store.land>[0]) {
+    if (writes.some(({ sql }) => sql.startsWith(`DELETE FROM ${table} WHERE id = ? AND account`))) {
+      receiptReady.resolve();
       await resume.promise;
     }
-    return 'answer' as const;
-  });
-  const saving = it.run(you, 'draft_save', input);
+    return it.store.land(writes);
+  } };
+  const saving = it.runOn(savingStore)(you, 'draft_save', input);
   try {
-    await Promise.race([reached.promise, saving.then((answer) => assert.fail(answer.result))]);
+    await Promise.race([receiptReady.promise, saving.then((answer) => assert.fail(answer.result))]);
+    assert.equal(box.drafts.size, 1);
     const [same, other] = await Promise.all([it.run(you, 'draft_save', input), it.run(you, 'draft_save', { ...input, request_id: crypto.randomUUID() })]);
     assert.deepEqual([same.result, other.result], ['prepared_create_unknown', 'prepared_create_unknown']);
     assert.equal((await it.run(you, 'action_get', { action })).save_uncertain, true);
     assert.equal(creates() - before, 1);
   } finally {
     resume.resolve();
-    it.gmailBehaves(() => 'answer');
+    await Promise.allSettled([saving]);
   }
   const saved = await saving;
   assert.equal(saved.result, 'saved');

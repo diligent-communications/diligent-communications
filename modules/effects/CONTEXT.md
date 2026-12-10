@@ -2,7 +2,7 @@
 build_step: 2
 status: draft
 consumes: ["../connections/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#work"]
-produces: ["Owner operations to create, replace, read and discard unsent Gmail drafts", "Agent-prepared replies for the owner to edit or discard", "The owner's send of one draft, once, the read of what came of it and the cancel of an unanswered send", "Agent-proposed calendar events on a Brief matter, and the owner's one add of the version they saw"]
+produces: ["Owner operations to create, replace, read and discard unsent Gmail drafts", "Agent-prepared replies for the owner to edit or discard", "The owner's send of one draft, once, the read of what came of it and the cancel of an unanswered send", "Agent-proposed calendar events on a Brief matter, and the owner's one add of the version they saw", "One confirmed GitHub issue per matter, with durable issue status"]
 ---
 # effects — Drafts and what leaves after a tap
 
@@ -437,3 +437,23 @@ The real Google consent and a real provider request are each owner-gated and not
 - **No expiry and no abandonment.** A proposal waits until the owner acts. An open claim stays open until a read matches or finds a different event. If the calendar never shows anything at the ID, or the connection reads a deleted event there as missing, the owner sees it unresolved for as long as that lasts, can check it again, and cannot dismiss it, and the matter takes no other proposal meanwhile. An owner's way to give up such an add would be a new decision: that something which may yet land on the calendar no longer blocks the matter. It is not part of this slice.
 - **The receipt is what was checked once.** An event the owner later changes or deletes in their calendar leaves the receipt as it was.
 - **The screen's edit puts the end on the start's day, or the next day when the end is at or before the start.** A longer event keeps its days when proposed through an operation, and the screen shows both days.
+
+## GitHub issues from the Brief
+
+### Process
+
+`github_issue_status` is an owner-only read. It returns the configured destination, whether creation is enabled, and issue records with pinned numeric repository identity. An open claim has a null number.
+
+`github_issue_create` takes the matter, the displayed destination, the reviewed title and body, an explicit true confirmation, and a request ID. The [GitHub connection](../connections/CONTEXT.md#github-issues) requires the deployment to opt in to creation. The matter and its messages stay in Comms.
+
+Effects lands a matter claim and a request-ID fingerprint together before the outbound mutation. The matter key fences same-matter repeats. The request key fences different approved inputs on different matters before either can send twice. A reused-ID refusal from Effects leaves the winning call's kept-answer slot free. The ledger keeps its binding after a definitive refusal releases the matter. No issue text or sign-in is stored in the ledger or claim.
+
+After a lost or ambiguous response the claim stays open, and repeated creation returns its state. `github_issue_lookup` verifies a receipt or an existing issue by pinned destination. The owner reviews the verified issue and explicitly calls `github_issue_attach`. A second read verifies the same issue node before the door lands a guarded update to the open claim. Neither lookup nor attachment can create an issue. An interrupted claim without a persisted outcome becomes recoverable after the provider request window.
+
+### Outputs
+
+- One confirmed GitHub issue per matter, with durable issue status
+
+### Check
+
+The [app test](../app/test/github-issue.test.ts) drives the real operation door and GitHub adapter with a local synthetic provider.
