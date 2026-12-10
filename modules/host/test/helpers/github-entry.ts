@@ -4,50 +4,96 @@ import { gmailReader } from '../../../sources/src/reader.ts';
 import { program } from '../../src/worker.ts';
 
 const repository = 'example-org/private-tasks';
-const endpoint = `https://api.github.com/repos/${repository}`;
+const endpoint = 'https://api.github.com/graphql';
+const repoNode = 'R_synthetic';
 const token = 'synthetic-provider-secret';
 const path = '/__test/github';
 let mode = '';
 let release: (() => void) | undefined;
 let arrived: (() => void) | undefined;
 let number = 0;
-const requests: { method: string; url: string; body?: unknown }[] = [];
+let parkedDestination: (() => void) | undefined;
+const saved = new Map<number, string>();
+const requests: { operation: string | undefined; variables: unknown }[] = [];
+
+function hold() {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, 10_000);
+    release = () => { clearTimeout(timer); resolve(); };
+    arrived?.();
+  });
+}
+
+function repositoryInfo(operation: string) {
+  return {
+    id: mode === 'other_node' ? 'R_replacement' : repoNode,
+    fullDatabaseId: mode === 'wrong_id' || (mode === 'rename' && operation === 'Destination') ? '995' : '994',
+    nameWithOwner: mode === 'rename' && operation !== 'Destination' ? 'example-org/renamed-tasks'
+      : mode === 'wrong_name' ? 'example-org/other-tasks' : repository,
+    visibility: mode === 'public' || (mode === 'public_at_preflight' && operation === 'Preflight') ||
+      (mode === 'public_at_mutation' && operation === 'Create') ? 'PUBLIC'
+      : mode === 'internal' ? 'INTERNAL' : 'PRIVATE',
+    hasIssuesEnabled: mode !== 'disabled',
+  };
+}
+
+function answerIssue(which: number, operation: string) {
+  const repo = repositoryInfo(operation);
+  return {
+    id: mode === 'changed_issue' ? 'I_replacement' : `I_synthetic_${which}`, number: which,
+    title: saved.get(which), repository: mode === 'wrong_receipt' ? { ...repo, id: 'R_other' } : repo,
+    url: `https://github.com/${repo.nameWithOwner}/issues/${which}`,
+  };
+}
 
 async function pretendGitHub(request: Request): Promise<Response> {
-  const body = request.method === 'POST' ? await request.json() : undefined;
-  requests.push({ method: request.method, url: request.url, ...(body === undefined ? {} : { body }) });
-  if (request.headers.get('authorization') !== `Bearer ${token}` || request.redirect !== 'manual') {
+  const { query, variables } = await request.json<{ query: string; variables: Record<string, unknown> }>();
+  const operation = /^(?:query|mutation) ([A-Za-z]+)/.exec(query)?.[1];
+  requests.push({ operation, variables });
+  if (request.url !== endpoint || request.method !== 'POST' || request.headers.get('authorization') !== `Bearer ${token}` ||
+      request.headers.get('x-github-next-global-id') !== '1' || request.redirect !== 'manual') {
     return new Response(token, { status: 401 });
   }
-  if (request.method === 'GET' && request.url === endpoint) {
+  if (operation === 'Destination') {
     if (mode === 'denied') return new Response(token, { status: 401 });
     if (mode === 'redirect') return Response.redirect('https://example.invalid');
-    return Response.json({
-      id: mode === 'wrong_id' ? 995 : 994, full_name: mode === 'wrong_name' ? 'example-org/other-tasks' : repository,
-      private: mode !== 'public', visibility: mode === 'public' ? 'public' : mode === 'internal' ? 'internal' : 'private',
-      has_issues: mode !== 'disabled',
-    });
+    if (mode === 'race') {
+      if (parkedDestination !== undefined) {
+        parkedDestination();
+        parkedDestination = undefined;
+      } else {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 8_000);
+          parkedDestination = () => { clearTimeout(timer); resolve(); };
+        });
+      }
+    }
+    return Response.json({ data: { repository: repositoryInfo(operation) } });
   }
-  if (request.method !== 'POST' || request.url !== `${endpoint}/issues`) return new Response(null, { status: 404 });
+  if (operation === 'Preflight' || operation === 'Receipt') {
+    if (variables.id !== repoNode) return Response.json({ data: { node: null } });
+    const node = repositoryInfo(operation);
+    const requested = Number(variables.number);
+    return Response.json({ data: { node: operation === 'Preflight' ? node :
+      { ...node, issue: saved.has(requested) ? answerIssue(requested, operation) : null } } });
+  }
+  if (operation !== 'Create') return new Response(null, { status: 404 });
+  const input = variables.input as Record<string, unknown>;
+  if (input.repositoryId !== repoNode) return new Response(null, { status: 404 });
   if (mode === 'refused') return new Response(token, { status: 422 });
   number += 1;
+  const created = number;
+  saved.set(created, String(input.title));
   if (mode === 'lost') throw new Error(token);
-  if (mode === 'hold') {
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, 10_000);
-      release = () => { clearTimeout(timer); resolve(); };
-      arrived?.();
-    });
-  }
-  const repositoryUrl = mode === 'wrong_receipt' ? `${endpoint}-other` : endpoint;
-  return Response.json({ number, repository_url: repositoryUrl, url: `${repositoryUrl}/issues/${number}` }, { status: 201 });
+  if (mode === 'hold') await hold();
+  return Response.json({ data: { createIssue: { issue: answerIssue(created, operation) } } });
 }
 
 const worker = program(gmailReader, undefined, undefined, () => githubIssues({
   GITHUB_ISSUE_REPOSITORY: repository,
   GITHUB_ISSUE_REPOSITORY_ID: '994',
   GITHUB_ISSUE_TOKEN: token,
-}, pretendGitHub));
+}, pretendGitHub, true));
 
 export default {
   fetch(request, env, ctx) {

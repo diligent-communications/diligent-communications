@@ -498,9 +498,13 @@ The connection half of the approved Calendar add ([first-app design](../../map/t
 
 ## GitHub issues
 
-The install supplies the fixed destination and the GitHub sign-in using the [setup bindings](../../guides/set-up.md#create-github-issues-from-the-brief). The host hands them to `githubIssues` with its request transport. The token stays in the adapter.
+The install supplies the fixed name, numeric repository ID and sign-in using the [setup bindings](../../guides/set-up.md#create-github-issues-from-the-brief). The token stays in the adapter.
 
-Before Effects can send an issue, the adapter reads the configured repository at `api.github.com` and verifies its numeric ID, name, private visibility and enabled issues. It follows no redirects. The issue POST carries only `title` and `body`. A created response must identify an issue in the configured repository. The adapter returns the number, an explicit refusal, or uncertainty, with provider error details withheld.
+The adapter reads the configured name to pin its numeric ID to a GraphQL repository node ID. The implemented write first queries the pinned node and checks its name, numeric ID, private visibility and enabled Issues, then immediately sends `createIssue` addressed by that node ID. The only user text in the mutation is the approved title and body. A creation response must identify an issue in that same private repository. An ambiguous response leaves the claim unresolved.
+
+GitHub's mutation has no private-at-write precondition. A scoped token authorizes the repository and does not freeze its visibility. The production entry holds creation even with bindings present. The synthetic entry can exercise creation, including visibility changing before the final preflight. See [GitHub's mutation inputs](https://docs.github.com/en/graphql/reference/issues#createissueinput) and [repository visibility policies](https://docs.github.com/en/enterprise-cloud@latest/organizations/managing-organization-settings/governing-how-people-use-repositories-in-your-organization#how-will-i-target-repositories).
+
+Receipt resolution and recovery run read-only GraphQL queries by pinned repository node and issue number. They verify private visibility, numeric and node repository IDs, and the canonical GitHub issue URL returned by the current repository. The adapter passes neither provider error bodies nor credentials to the caller.
 
 ## Still to come in piece one (draft)
 

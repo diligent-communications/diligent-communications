@@ -442,13 +442,13 @@ The real Google consent and a real provider request are each owner-gated and not
 
 ### Process
 
-`github_issue_status` is an owner-only read. It returns the configured destination and issue records for one matter or all matters. An issue record names the matter and repository, and has an issue number once creation is confirmed. An open claim has a null number.
+`github_issue_status` is an owner-only read. It returns the configured destination, whether creation is enabled, and issue records with pinned numeric repository identity. An open claim has a null number.
 
-`github_issue_create` is owner-only, including at the operation door. It takes an existing matter, the displayed repository name and ID, the reviewed title and body, an explicit true confirmation, and a request ID. The displayed repository must still match the fixed install configuration. Only title and body cross the [GitHub connection](../connections/CONTEXT.md#github-issues). The matter, its state, and all linked communications stay in Comms.
+`github_issue_create` takes the matter, the displayed destination, the reviewed title and body, an explicit true confirmation, and a request ID. Production issue creation is held at the [GitHub connection](../connections/CONTEXT.md#github-issues). The matter and its messages stay in Comms.
 
-Effects verifies the configured private repository through the adapter, then lands a claim in `effects_github_issues` before POST. Its primary key is the matter ID and its insert checks that the matter still exists. A replay or concurrent call checks that claim before any new POST, regardless of request ID. The claim keeps matter and destination identifiers, attempt identifier, timestamps and, upon success, the issue number. It holds no issue text or sign-in. The owner can read the receipt even if the install's current configuration changes.
+Effects lands a matter claim and a request-ID fingerprint together before the outbound mutation. The matter key fences same-matter repeats. The request key fences different approved inputs on different matters before either can send twice. A reused-ID refusal from Effects leaves the winning call's kept-answer slot free. The ledger keeps its binding after a definitive refusal releases the matter. No issue text or sign-in is stored in the ledger or claim.
 
-After an explicitly refused POST, the claiming run releases only its own claim so the owner can review and confirm again. After a lost response, an ambiguous response or an interruption before the receipt was saved, the claim stays open. GitHub assigns the issue number at creation, and the payload has no correlation marker. Comms shows the unresolved outcome and the destination for an owner to inspect. Further submits and status reads make no provider requests for that claim.
+After a lost or ambiguous response the claim stays open, and repeated creation returns its state. `github_issue_lookup` verifies a receipt or an existing issue by pinned destination. The owner reviews the verified issue and explicitly calls `github_issue_attach`. A second read verifies the same issue node before the door lands a guarded update to the open claim. Neither lookup nor attachment can create an issue. An interrupted claim without a persisted outcome becomes recoverable after the provider request window.
 
 ### Outputs
 

@@ -148,7 +148,7 @@ After Gmail saves the draft, Send starts a ten-second wait with Undo. Undo follo
 
 ## Create GitHub issues from the Brief
 
-By default, issue creation is disabled. To enable it, configure these optional values on the install that runs Comms.
+Production issue creation is disabled pending approval and verification of a private-only destination policy. GitHub's issue mutation does not take a privacy precondition. The optional bindings below configure owner receipt lookup and recovery and describe the eventual credential scope.
 
 | Binding | Value |
 | --- | --- |
@@ -156,9 +156,9 @@ By default, issue creation is disabled. To enable it, configure these optional v
 | `GITHUB_ISSUE_REPOSITORY_ID` | The same repository's numeric GitHub ID, set as a decimal string |
 | `GITHUB_ISSUE_TOKEN` | A server-side secret with a fine-grained personal access token scoped to that repository alone, with Issues read and write and Metadata read. Complete resource-owner approval if required. |
 
-Keep these values in deployment-specific configuration. Use the Worker's secret binding for the token, or a git-ignored `.dev.vars` for a local installation. Use the numeric ID from GitHub's Get a repository response. Keep the destination private while the integration is enabled.
+Keep these values in deployment-specific configuration. Use the Worker's secret binding for the token, or a git-ignored `.dev.vars` for a local installation. Use the numeric ID from GitHub's Get a repository response. Receipt lookup and recovery need only Issues read and Metadata read. Creation, when separately approved, requires Issues write.
 
-Open a matter from the Brief and choose **More → Create GitHub issue**. Review the displayed repository, edit the title and body, and select **Create GitHub issue** to send. The issue number links to GitHub on the original Brief row. If the outcome is unresolved, check the displayed private repository.
+For a saved receipt, select its issue number on the original Brief row to verify and open the current GitHub address. To recover an unresolved claim, open the matter's GitHub action, enter the existing issue number, review the verified title and destination, and select **Attach existing issue**. This adds a local receipt. A legacy receipt without a node ID needs the current configured name of the same numeric repository ID.
 
 To try it locally with synthetic data and a fake GitHub provider, run `node modules/app/test/look-github-issues.ts` after installing dependencies.
 

@@ -17,7 +17,7 @@ import type { Write } from '../../../contracts/operation.ts';
 import { GMAIL_MESSAGE_ID_LOCAL, GMAIL_MESSAGE_ID_MAX, GMAIL_MESSAGE_ID_SUFFIX } from '../../connections/src/google.ts';
 import { preparedStep } from './prepared.ts';
 import { calendarStep } from './calendar.ts';
-import { githubIssueStep } from './github-issues.ts';
+import { githubIssueStep, githubRecoveryStep } from './github-issues.ts';
 
 export const HOLD_LAPSE_MS = 60_000;
 
@@ -113,6 +113,7 @@ export const effectsTables: Tables = {
     // Calendar proposals and their claims: two new tables, no row of another changes.
     calendarStep,
     githubIssueStep,
+    githubRecoveryStep,
   ],
 };
 

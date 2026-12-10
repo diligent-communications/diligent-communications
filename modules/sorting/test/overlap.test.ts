@@ -46,6 +46,7 @@ const second: Caller = { kind: 'agent', id: 'd4e5f6', name: 'second-sorter', lev
 const reader: Caller = { kind: 'agent', id: '0a0b0c', name: 'reader', level: 'read', on: true };
 const nobody: Caller = { kind: 'nobody' };
 const githubDestination = { repository: 'example-org/private-tasks', id: 994 };
+const githubRepository = { ...githubDestination, node: 'R_synthetic' };
 
 type Setup = {
   access: ReturnType<typeof openAccess>;
@@ -141,8 +142,12 @@ async function setUp(mails: readonly PretendMail[]): Promise<Setup> {
   };
   const work = partsWork(store, access, read, undefined, undefined, calendar, {
     destination: githubDestination,
-    verify: async () => true,
-    create: async () => ({ kind: 'created', number: 1 }),
+    canCreate: true,
+    repository: async () => githubRepository,
+    create: async () => ({ kind: 'created', issue: {
+      id: 'I_synthetic', number: 1, title: 'Synthetic issue title', url: 'https://github.com/example-org/private-tasks/issues/1', repository: githubRepository,
+    } }),
+    issue: async () => null,
   });
   const now = () => clock.now;
   const doors = {
@@ -1927,6 +1932,8 @@ const PROBES: readonly Probe[] = [
     result: 'issue_created', changes: false,
   },
   { operation: 'github_issue_status', input: ({ fence }) => ({ matter: fence }), result: 'issue_status', changes: false },
+  { operation: 'github_issue_lookup', input: ({ fence }) => ({ matter: fence }), result: 'issue_unverified', changes: false },
+  { operation: 'github_issue_attach', input: ({ fence }) => ({ matter: fence, number: 1, issue_id: 'I_synthetic', confirm: true }), result: 'issue_already_attached', changes: false },
   {
     operation: 'event_dismiss',
     input: async ({ setup, stone }) => ({ proposal: (await run(setup.door, sorter, 'event_propose', calendarProposal(stone))).proposal }),

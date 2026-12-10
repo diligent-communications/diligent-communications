@@ -2633,7 +2633,13 @@ main > section[data-view="texts"] {
 
 .row-issue {
   flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fgColor-accent);
   font-size: var(--base-text-size-xs);
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 .github-issue-fields {

@@ -417,7 +417,7 @@ It never talks to the database or to Google, and it never calls a model. It neve
 
 ## Create a GitHub issue
 
-The selected matter's More menu opens an owner confirmation dialog. It shows the fixed destination, pre-fills the editable title from the matter and starts with a blank, editable body. Only the explicit Create GitHub issue submission asks [Effects](../effects/CONTEXT.md#github-issues-from-the-brief) to send. A confirmed issue number is a link on the same Brief row, including in Waiting and the plain-list fallback. The dialog shows configuration and provider failures or an unresolved result. Signing out closes the dialog and clears its fields.
+The selected matter's More menu opens an owner dialog which identifies the selected matter. Leaving that route or signing out closes the dialog and clears its confirmation. On an install that can create issues, the dialog shows the private destination, pre-fills the editable issue title, and starts with a blank editable body. Activating Create asks [Effects](../effects/CONTEXT.md#github-issues-from-the-brief) to send. A confirmed issue number remains in the same Brief row, including in Waiting and the fallback list. Activating the number verifies the current address before the screen offers a link. For unresolved creation, the owner can review a verified existing issue then select Attach existing issue.
 
 ## Still to come in piece one (draft)
 

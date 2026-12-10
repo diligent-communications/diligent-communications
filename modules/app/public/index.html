@@ -2003,7 +2003,12 @@
 
     <dialog class="agent-dialog" aria-labelledby="github-issue-heading" id="github-issue">
       <h3 id="github-issue-heading">Create GitHub issue</h3>
+      <p class="settings-description" data-github-matter></p>
       <p class="settings-description" data-github-destination></p>
+      <fieldset class="github-issue-fields" data-github-recovery hidden>
+        <label class="sheet-field">Existing issue number <input type="number" min="1" max="2147483647" inputmode="numeric" required></label>
+        <button type="button" class="button" data-github-review>Review issue</button>
+      </fieldset>
       <form data-operation="github_issue_create" data-request-id>
         <fieldset class="github-issue-fields" hidden>
           <label class="sheet-field">Title <input name="title" type="text" maxlength="200" required></label>

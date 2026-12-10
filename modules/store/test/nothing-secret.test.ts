@@ -195,6 +195,7 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'effects_calendar_claims',
     'effects_calendar_proposals',
     'effects_github_issues',
+    'effects_github_requests',
     'effects_prepared_replies',
     'effects_send_claims',
     'links',

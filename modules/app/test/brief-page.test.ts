@@ -1640,6 +1640,52 @@ async function chooseInSheet(page: StandInPage, choice: string): Promise<void> {
   await Promise.all((sheet.listeners.get('click') ?? []).map((listener) => listener(event)));
 }
 
+test('leaving the selected matter clears its GitHub confirmation and discards a late destination', async () => {
+  const selected = await matterNow(it.brief.matters.lumber!);
+  const second = it.brief.matters.deposit!;
+  const path = `#/matter/${selected.id}`;
+  await withPage(path, { wide: true }, async (page) => {
+    const more = () => q(page, '[data-more-anchor]');
+    const dialog = q(page, '[id="github-issue"]');
+    const title = q(page, '[id="github-issue"] [name="title"]');
+    const confirm = q(page, '[data-github-confirm]');
+    const content = { result: 'issue_status', description: 'Synthetic destination.', destination: { repository: 'example-org/private-tasks', id: 994 }, can_create: true, issues: [] };
+    const setup = () => page.rewrite('github_issue_status', () => content, { when: (input) => input.matter === selected.id });
+    await page.until(() => page.document.querySelector('[data-more-anchor]') !== null, 'the selected matter');
+    setup();
+    await more().fire('click');
+    await chooseInSheet(page, 'github');
+    await page.until(() => confirm.onclick !== null, 'the confirmation is available');
+    assert.equal(dialog.open, true);
+    assert.equal(q(page, '[data-github-matter]').textContent, selected.title);
+    title.value = 'Unsaved synthetic title';
+    const staleConfirm = confirm.onclick;
+    assert.ok(staleConfirm);
+    page.go(`#/matter/${second}`);
+    assert.equal(dialog.open, false);
+    assert.equal(title.value, '');
+    assert.equal(confirm.onclick, null);
+    await staleConfirm({ type: 'click', target: confirm, preventDefault() {} });
+    assert.equal(page.requests.some(({ operation }) => operation === 'github_issue_create'), false);
+
+    page.go(path);
+    await page.until(() => q(page, '[data-panel-matter]').getAttribute('data-shows') === selected.id, 'the original matter again');
+    setup();
+    const held = page.hold('github_issue_status', 10_000, (input) => input.matter === selected.id);
+    await more().fire('click');
+    const opening = chooseInSheet(page, 'github');
+    await held.reached;
+    assert.equal(dialog.open, true);
+    page.go('#/');
+    held.release();
+    await opening;
+    await page.idle();
+    assert.equal(dialog.open, false);
+    assert.equal(confirm.onclick, null);
+    assert.equal(q(page, '[data-github-destination]').textContent, '');
+  });
+});
+
 for (const [how, end] of [
   [
     'the person signs out',
