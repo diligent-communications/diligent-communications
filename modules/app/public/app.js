@@ -1064,7 +1064,7 @@ function closeGitHubIssue() {
   if (dialog === null) return;
   if (dialog.open) dialog.close();
   const form = dialog.querySelector('form');
-  form.onsubmit = null;
+  dialog.querySelector('[data-github-confirm]').onclick = null;
   form.reset();
   dialog.querySelector('[data-github-status]').replaceChildren();
   dialog.querySelector('[data-github-destination]').textContent = '';
@@ -1085,7 +1085,7 @@ async function openGitHubIssue(matter) {
   const fields = form.querySelector('fieldset');
   const title = form.elements.namedItem('title');
   const body = form.elements.namedItem('body');
-  const submit = form.querySelector('[type="submit"]');
+  const submit = form.querySelector('[data-github-confirm]');
   const close = form.querySelector('[data-github-close]');
   const status = form.querySelector('[data-github-status]');
   const destination = dialog.querySelector('[data-github-destination]');
@@ -1097,7 +1097,7 @@ async function openGitHubIssue(matter) {
   };
 
   form.reset();
-  form.onsubmit = null;
+  submit.onclick = null;
   fields.disabled = submit.disabled = false;
   showFields(false);
   status.textContent = 'Checking GitHub issue status…';
@@ -1126,9 +1126,8 @@ async function openGitHubIssue(matter) {
   title.value = matter.title;
   showFields(true);
   title.focus();
-  form.onsubmit = async (event) => {
-    event.preventDefault();
-    if (submit.disabled || submit.hidden) return;
+  submit.onclick = async () => {
+    if (submit.disabled || submit.hidden || !form.reportValidity()) return;
     if (!title.value.trim()) {
       status.textContent = 'Enter an issue title.';
       title.focus();
@@ -1147,7 +1146,8 @@ async function openGitHubIssue(matter) {
       const message = answer.result === 'unavailable'
         ? 'Diligent did not get an answer. Close and reopen this action to check the issue status.'
         : answer.description;
-      status.replaceChildren((created ? githubIssueLink(answer) : null) ?? document.createTextNode(message));
+      const link = created ? githubIssueLink(answer) : null;
+      status.replaceChildren(link ?? document.createTextNode(message));
       fields.disabled = submit.disabled = false;
       if (submit.hidden) close.focus();
     }
@@ -1155,9 +1155,8 @@ async function openGitHubIssue(matter) {
   };
 }
 
-function briefTitle(words, href) {
-  const title = el('a', { class: 'row-title', href, text: words.title });
-  const issue = githubIssueLink(words.github, true);
+function withGitHubIssue(title, receipt) {
+  const issue = githubIssueLink(receipt, true);
   return issue === null ? title : el('span', { class: 'row-title-with-issue' }, title, issue);
 }
 
@@ -1874,7 +1873,7 @@ function rowNodes(words) {
   const cell = (cls, ...children) => el('div', { class: `cell ${cls}`, 'data-row': words.id }, ...children);
   const matter = cell(
     'cell-matter',
-    briefTitle(words, page),
+    withGitHubIssue(el('a', { class: 'row-title', href: page, text: words.title }), words.github),
     words.next === '' ? null : el('span', { class: 'row-next', text: words.next }),
     words.narrow === '' ? null : el('span', { class: 'row-narrow', text: words.narrow }),
   );
@@ -2032,7 +2031,7 @@ function fallbackList(rows) {
     return el(
       'li',
       { class: 'fallback-row' },
-      briefTitle(words, fromList(`#/matter/${words.id}`)),
+      withGitHubIssue(el('a', { class: 'row-title', href: fromList(`#/matter/${words.id}`), text: words.title }), words.github),
       el('button', { type: 'button', class: 'button button-plain', 'aria-label': rowControls(words).done.label, onclick: () => void markDone(record) }, icon('done'), el('span', { text: 'Done' })),
     );
   });
@@ -8720,6 +8719,7 @@ if (typeof document !== 'undefined') {
     }
   });
   const github = document.getElementById('github-issue');
+  github?.querySelector('form').addEventListener('submit', (event) => event.preventDefault());
   github?.querySelector('[data-github-close]').addEventListener('click', closeGitHubIssue);
   github?.addEventListener('cancel', (event) => {
     event.preventDefault();

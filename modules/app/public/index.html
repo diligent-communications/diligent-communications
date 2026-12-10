@@ -2004,15 +2004,15 @@
     <dialog class="agent-dialog" aria-labelledby="github-issue-heading" id="github-issue">
       <h3 id="github-issue-heading">Create GitHub issue</h3>
       <p class="settings-description" data-github-destination></p>
-      <form>
+      <form data-operation="github_issue_create" data-request-id>
         <fieldset class="github-issue-fields" hidden>
           <label class="sheet-field">Title <input name="title" type="text" maxlength="200" required></label>
-          <label class="sheet-field">Body <textarea name="body" rows="6" maxlength="10000"></textarea></label>
+          <label class="sheet-field">Body <textarea name="body" rows="6" maxlength="10000" data-empty></textarea></label>
         </fieldset>
         <p role="status" data-github-status></p>
         <div class="agent-dialog-actions">
           <button type="button" class="button" data-github-close>Cancel</button>
-          <button type="submit" class="button button-main" hidden>Create GitHub issue</button>
+          <button type="button" class="button button-main" data-github-confirm hidden>Create GitHub issue</button>
         </div>
       </form>
     </dialog>

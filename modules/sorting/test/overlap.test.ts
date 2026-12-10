@@ -45,6 +45,7 @@ const sorter: Caller = { kind: 'agent', id: 'a1b2c3', name: 'sorter', level: 'pr
 const second: Caller = { kind: 'agent', id: 'd4e5f6', name: 'second-sorter', level: 'prepare', on: true };
 const reader: Caller = { kind: 'agent', id: '0a0b0c', name: 'reader', level: 'read', on: true };
 const nobody: Caller = { kind: 'nobody' };
+const githubDestination = { repository: 'example-org/private-tasks', id: 994 };
 
 type Setup = {
   access: ReturnType<typeof openAccess>;
@@ -138,7 +139,11 @@ async function setUp(mails: readonly PretendMail[]): Promise<Setup> {
     },
     accounts: async () => ({ ids: [CALENDAR_ACCOUNT], check: () => stillTrue('SELECT 1', []) }),
   };
-  const work = partsWork(store, access, read, undefined, undefined, calendar);
+  const work = partsWork(store, access, read, undefined, undefined, calendar, {
+    destination: githubDestination,
+    verify: async () => true,
+    create: async () => ({ kind: 'created', number: 1 }),
+  });
   const now = () => clock.now;
   const doors = {
     door: openDoor({ store, work, now }),
@@ -1915,6 +1920,13 @@ const PROBES: readonly Probe[] = [
   { operation: 'event_edit', input: ({ made }) => ({ proposal: made.event, version: 1, title: 'Owner title' }), result: 'edited', changes: false },
   { operation: 'event_add', input: ({ made }) => ({ proposal: made.event, version: 2 }), result: 'added', changes: false },
   { operation: 'event_status', input: ({ made }) => ({ proposal: made.event }), result: 'added', changes: false },
+  {
+    operation: 'github_issue_create',
+    input: ({ fence }) => ({ matter: fence, repository: githubDestination.repository, repository_id: githubDestination.id,
+      title: 'Synthetic issue title', body: '', confirm: true }),
+    result: 'issue_created', changes: false,
+  },
+  { operation: 'github_issue_status', input: ({ fence }) => ({ matter: fence }), result: 'issue_status', changes: false },
   {
     operation: 'event_dismiss',
     input: async ({ setup, stone }) => ({ proposal: (await run(setup.door, sorter, 'event_propose', calendarProposal(stone))).proposal }),
