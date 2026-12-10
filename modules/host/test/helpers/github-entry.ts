@@ -25,15 +25,17 @@ function hold() {
 }
 
 function repositoryInfo(operation: string) {
+  const finalCheck = operation === 'Preflight';
   return {
-    id: mode === 'other_node' ? 'R_replacement' : repoNode,
-    fullDatabaseId: mode === 'wrong_id' || (mode === 'rename' && operation === 'Destination') ? '995' : '994',
+    id: mode === 'other_node' || (mode === 'other_node_at_preflight' && finalCheck) ? 'R_replacement' : repoNode,
+    fullDatabaseId: mode === 'wrong_id' || (mode === 'rename' && operation === 'Destination') ||
+      (mode === 'wrong_id_at_preflight' && finalCheck) ? '995' : '994',
     nameWithOwner: mode === 'rename' && operation !== 'Destination' ? 'example-org/renamed-tasks'
       : mode === 'wrong_name' ? 'example-org/other-tasks' : repository,
-    visibility: mode === 'public' || (mode === 'public_at_preflight' && operation === 'Preflight') ||
+    visibility: mode === 'public' || (mode === 'public_at_preflight' && finalCheck) ||
       (mode === 'public_at_mutation' && operation === 'Create') ? 'PUBLIC'
       : mode === 'internal' ? 'INTERNAL' : 'PRIVATE',
-    hasIssuesEnabled: mode !== 'disabled',
+    hasIssuesEnabled: mode !== 'disabled' && !(mode === 'disabled_at_preflight' && finalCheck),
   };
 }
 
@@ -71,6 +73,7 @@ async function pretendGitHub(request: Request): Promise<Response> {
     return Response.json({ data: { repository: repositoryInfo(operation) } });
   }
   if (operation === 'Preflight' || operation === 'Receipt') {
+    if (operation === 'Preflight' && mode === 'unreadable_at_preflight') return new Response('Not JSON');
     if (variables.id !== repoNode) return Response.json({ data: { node: null } });
     const node = repositoryInfo(operation);
     const requested = Number(variables.number);
@@ -89,11 +92,7 @@ async function pretendGitHub(request: Request): Promise<Response> {
   return Response.json({ data: { createIssue: { issue: answerIssue(created, operation) } } });
 }
 
-const worker = program(gmailReader, undefined, undefined, () => githubIssues({
-  GITHUB_ISSUE_REPOSITORY: repository,
-  GITHUB_ISSUE_REPOSITORY_ID: '994',
-  GITHUB_ISSUE_TOKEN: token,
-}, pretendGitHub, true));
+const worker = program(gmailReader, undefined, undefined, (env) => githubIssues(env, pretendGitHub));
 
 export default {
   fetch(request, env, ctx) {

@@ -14,6 +14,7 @@ export type GitHubIssues = {
 };
 
 export type GitHubIssueBindings = {
+  GITHUB_ISSUE_CREATION_ENABLED?: string;
   GITHUB_ISSUE_REPOSITORY?: string;
   GITHUB_ISSUE_REPOSITORY_ID?: string;
   GITHUB_ISSUE_TOKEN?: string;
@@ -57,12 +58,14 @@ function verifiedIssue(value: unknown, pinned: GitHubRepository, number?: number
   return { id: value.id, number: value.number, title: value.title, url: value.url, repository };
 }
 
-// The real entry keeps mutation disabled. GitHub provides an ID-bound mutation
-// but no privacy precondition. Only the synthetic entry opts into the write.
-export function githubIssues(bindings: GitHubIssueBindings, send: (request: Request) => Promise<Response>, allowCreate = false): GitHubIssues | null {
+// Creation requires an explicit deployment opt-in and complete bindings.
+export function githubIssues(bindings: GitHubIssueBindings, send: (request: Request) => Promise<Response>): GitHubIssues | null {
   const { GITHUB_ISSUE_REPOSITORY: repository, GITHUB_ISSUE_REPOSITORY_ID: repositoryId, GITHUB_ISSUE_TOKEN: token } = bindings;
+  if (typeof repositoryId !== 'string') return null;
   const id = Number(repositoryId);
-  if (!isRepositoryName(repository) || repositoryId !== String(id) || !Number.isSafeInteger(id) || id < 1 || !token || /\s/.test(token)) return null;
+  if (!isRepositoryName(repository) || repositoryId !== String(id) || !Number.isSafeInteger(id) || id < 1 ||
+      typeof token !== 'string' || !/^[!-~]+$/.test(token)) return null;
+  const allowCreate = bindings.GITHUB_ISSUE_CREATION_ENABLED === 'true';
   const [owner, name] = repository.split('/');
 
   function sendGraphQL(query: string, variables: Record<string, unknown>) {

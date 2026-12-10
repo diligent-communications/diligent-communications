@@ -17,8 +17,8 @@ const bindings = { GITHUB_ISSUE_REPOSITORY: repository, GITHUB_ISSUE_REPOSITORY_
 const approved = { title: '  Approved issue title  ', body: 'Approved body only\n\n    Keep indentation.\n' };
 const confirmation = { repository, repository_id: 994, ...approved, confirm: true };
 
-async function fixture(t: TestContext) {
-  const install = await startInstall({ testEntry: entry });
+async function fixture(t: TestContext, vars: Readonly<Record<string, string>> = { GITHUB_ISSUE_CREATION_ENABLED: 'true' }) {
+  const install = await startInstall({ testEntry: entry, vars: { ...bindings, ...vars } });
   t.after(() => install.close());
   const database = await install.database();
   // Start with the reviewed schema, then let the normal request path upgrade it.
@@ -48,6 +48,7 @@ test('owner creation checks visibility immediately before the ID-bound mutation 
   const matter = matters.lumber!;
   const before = await person.call('matter_get', { matter });
   assert.equal((before.matter as Matter).title, 'Pellworth Lumber invoice 2093');
+  assert.equal((await person.call('github_issue_status')).can_create, true);
   assert.deepEqual((await person.call('github_issue_status')).issues, []);
   const input = { ...confirmation, matter, request_id: 'issue-confirm-01' };
 
@@ -64,17 +65,24 @@ test('owner creation checks visibility immediately before the ID-bound mutation 
   assert.equal((await person.call('github_issue_create', { ...input, matter: 'missing', request_id: 'missing-matter' })).result, 'unknown_matter');
   assert.deepEqual(await observed(), { created: 0, requests: [] });
 
-  for (const invalid of ['wrong_id', 'wrong_name', 'public', 'internal', 'disabled', 'redirect', 'denied', 'public_at_preflight']) {
+  for (const invalid of ['wrong_id', 'wrong_name', 'public', 'internal', 'disabled', 'redirect', 'denied']) {
     await mode(invalid);
     const result = await person.call('github_issue_create', input);
     assert.equal(result.result, 'issue_destination_unverified', invalid);
     assert.doesNotMatch(JSON.stringify(result), /synthetic-provider-secret/);
   }
-  assert.equal((await observed()).requests.at(-1)?.operation, 'Preflight');
   assert.equal((await observed()).requests.some(({ operation }) => operation === 'Create'), false);
+  for (const changed of ['public_at_preflight', 'other_node_at_preflight', 'wrong_id_at_preflight', 'disabled_at_preflight', 'unreadable_at_preflight']) {
+    await mode(changed);
+    const beforeCount = (await observed()).requests.length;
+    assert.equal((await person.call('github_issue_create', input)).result, 'issue_destination_unverified', changed);
+    assert.deepEqual((await observed()).requests.slice(beforeCount).map(({ operation }) => operation), ['Destination', 'Preflight']);
+    assert.deepEqual((await person.call('github_issue_status', { matter })).issues, []);
+  }
   await mode('refused');
   const refused = await person.call('github_issue_create', input);
   assert.equal(refused.result, 'issue_refused');
+  assert.equal((await observed()).created, 0);
   assert.doesNotMatch(JSON.stringify(refused), /synthetic-provider-secret/);
   assert.deepEqual((await person.call('github_issue_status', { matter })).issues, []);
   assert.equal((await person.call('github_issue_create', { ...input, matter: matters.water })).result, 'request_id_reused');
@@ -170,18 +178,44 @@ test('an owner can recover a lost issue without mutating GitHub, even after rena
   assert.equal((await observed()).requests.filter(({ operation }) => operation === 'Create').length, 1);
 });
 
-test('the production adapter holds creation even when credentials are configured', async (t) => {
+test('a complete read configuration defaults to off and refuses a create without contacting the provider', async (t) => {
+  const { person, matters, observed } = await fixture(t, {});
+  const status = await person.call('github_issue_status');
+  assert.deepEqual(status.destination, { repository, id: 994 });
+  assert.equal(status.can_create, false);
+  assert.equal((await person.call('github_issue_create', { ...confirmation, matter: matters.lumber })).result, 'issue_creation_held');
+  assert.deepEqual(await observed(), { created: 0, requests: [] });
+});
+
+test('the adapter requires an exact opt-in and the real entry stays off with incomplete bindings', async (t) => {
   let sent = 0;
-  const adapter = githubIssues(bindings, async () => { sent += 1; throw new Error('unexpected provider request'); })!;
-  assert.equal(adapter.canCreate, false);
-  assert.deepEqual(await adapter.create({ id: 994, repository, node: repoNode }, approved.title, approved.body), { kind: 'held' });
+  const transport = async () => { sent += 1; throw new Error('unexpected provider request'); };
+  for (const flag of [undefined, 'false', 'TRUE', ' true ', '1']) {
+    const adapter = githubIssues({ ...bindings, ...(flag === undefined ? {} : { GITHUB_ISSUE_CREATION_ENABLED: flag }) }, transport)!;
+    assert.equal(adapter.canCreate, false);
+    assert.deepEqual(await adapter.create({ id: 994, repository, node: repoNode }, approved.title, approved.body), { kind: 'held' });
+  }
+  assert.equal(githubIssues({ ...bindings, GITHUB_ISSUE_CREATION_ENABLED: 'true' }, transport)?.canCreate, true);
+  assert.equal(githubIssues({ ...bindings, GITHUB_ISSUE_CREATION_ENABLED: 'true', GITHUB_ISSUE_TOKEN: '' }, transport), null);
   assert.equal(sent, 0);
-  const install = await startInstall();
+  const install = await startInstall({ vars: { GITHUB_ISSUE_CREATION_ENABLED: 'true', GITHUB_ISSUE_REPOSITORY: repository, GITHUB_ISSUE_REPOSITORY_ID: '994' } });
   t.after(() => install.close());
   const person = screen(install);
   assert.equal((await person.call('password_set', { code: install.setupCode, password: madeUp('owner') })).result, 'set');
-  assert.equal((await person.call('github_issue_status')).destination, null);
+  const status = await person.call('github_issue_status');
+  assert.equal(status.destination, null);
+  assert.equal(status.can_create, false);
   assert.equal((await person.call('github_issue_create', { ...confirmation, matter: 'fake1' })).result, 'issue_unconfigured');
+});
+
+test('the real entry exposes the deployment opt-in to an owner', async (t) => {
+  const install = await startInstall({ vars: { ...bindings, GITHUB_ISSUE_CREATION_ENABLED: 'true' } });
+  t.after(() => install.close());
+  const person = screen(install);
+  assert.equal((await person.call('password_set', { code: install.setupCode, password: madeUp('owner') })).result, 'set');
+  const status = await person.call('github_issue_status');
+  assert.deepEqual(status.destination, { repository, id: 994 });
+  assert.equal(status.can_create, true);
 });
 
 test('a synthetic visibility flip during mutation demonstrates the remaining provider boundary', async (t) => {

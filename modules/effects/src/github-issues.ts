@@ -33,7 +33,7 @@ const results = {
   issue_destination_changed: 'The configured GitHub destination changed. Reopen the issue form and review it again.',
   issue_destination_unverified: 'Diligent could not verify the private GitHub destination. No issue was sent.',
   issue_refused: 'GitHub refused the issue. Check repository access and the issue fields before trying again.',
-  issue_creation_held: 'GitHub issue creation is disabled pending a decision on repository privacy at creation time.',
+  issue_creation_held: 'GitHub issue creation is disabled for this installation.',
   issue_found: 'Diligent verified this issue in the original private repository.',
   issue_unverified: 'Diligent could not verify that issue in the original private repository.',
   issue_attached: 'The existing issue was attached to this matter.',

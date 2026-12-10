@@ -1201,7 +1201,7 @@ async function openGitHubIssue(matter) {
   }
   destination.textContent = `Private destination · ${found.destination.repository}`;
   if (!found.can_create) {
-    status.textContent = 'GitHub issue creation is disabled pending a decision on repository privacy at creation time.';
+    status.textContent = 'GitHub issue creation is disabled for this installation.';
     return;
   }
   status.textContent = '';

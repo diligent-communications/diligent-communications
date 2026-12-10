@@ -3,7 +3,15 @@ import { loadMadeUpBrief } from '../../brief/test/helpers/made-up.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import { screen } from '../../host/test/helpers/ways.ts';
 
-const install = await startInstall({ testEntry: 'modules/host/test/helpers/github-entry.ts' });
+const install = await startInstall({
+  testEntry: 'modules/host/test/helpers/github-entry.ts',
+  vars: {
+    GITHUB_ISSUE_REPOSITORY: 'example-org/private-tasks',
+    GITHUB_ISSUE_REPOSITORY_ID: '994',
+    GITHUB_ISSUE_TOKEN: 'synthetic-provider-secret',
+    GITHUB_ISSUE_CREATION_ENABLED: process.argv.includes('--creation-off') ? 'false' : 'true',
+  },
+});
 let stopping = false;
 async function stop(code: number) {
   if (stopping) return;

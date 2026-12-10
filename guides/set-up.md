@@ -148,19 +148,24 @@ After Gmail saves the draft, Send starts a ten-second wait with Undo. Undo follo
 
 ## Create GitHub issues from the Brief
 
-Production issue creation is disabled pending approval and verification of a private-only destination policy. GitHub's issue mutation does not take a privacy precondition. The optional bindings below configure owner receipt lookup and recovery and describe the eventual credential scope.
+Issue creation is off by default. To allow it on an authorized deployment, set all four Worker bindings below. The owner still reviews and confirms each issue in Brief.
 
 | Binding | Value |
 | --- | --- |
+| `GITHUB_ISSUE_CREATION_ENABLED` | The string `true` enables creation. Omit it or use the string `false` to disable creation. |
 | `GITHUB_ISSUE_REPOSITORY` | One private repository written as `OWNER/REPO`, with Issues enabled |
 | `GITHUB_ISSUE_REPOSITORY_ID` | The same repository's numeric GitHub ID, set as a decimal string |
-| `GITHUB_ISSUE_TOKEN` | A server-side secret with a fine-grained personal access token scoped to that repository alone, with Issues read and write and Metadata read. Complete resource-owner approval if required. |
+| `GITHUB_ISSUE_TOKEN` | A server-side secret with a fine-grained personal access token restricted to the selected repository. Grant Issues read and write, and Metadata read. Complete resource-owner approval if required. |
 
-Keep these values in deployment-specific configuration. Use the Worker's secret binding for the token, or a git-ignored `.dev.vars` for a local installation. Use the numeric ID from GitHub's Get a repository response. Receipt lookup and recovery need only Issues read and Metadata read. Creation, when separately approved, requires Issues write.
+Use deployment-specific Worker variables for the switch, repository name and ID, and a Worker secret for the token. For local use, keep these values in the git-ignored `.dev.vars`. Use the numeric ID from GitHub's Get a repository response.
+
+Diligent resolves that identity to GitHub's stable repository node ID. Immediately before sending the confirmed title and body, it checks that the same repository is private and still has Issues enabled. If the check fails or cannot verify the destination, creation stops. The check and creation are separate GitHub requests. A repository admin can still change visibility between them.
+
+To roll back creation, remove the switch or set it to the string `false` in the active deployment. Existing issues, claims and receipts remain. Keep the repository settings and an Issues read and Metadata read credential to preserve receipt lookup and recovery. Disabling creation applies to new requests after the disabled configuration takes effect. A request already in flight may still finish.
 
 For a saved receipt, select its issue number on the original Brief row to verify and open the current GitHub address. To recover an unresolved claim, open the matter's GitHub action, enter the existing issue number, review the verified title and destination, and select **Attach existing issue**. This adds a local receipt. A legacy receipt without a node ID needs the current configured name of the same numeric repository ID.
 
-To try it locally with synthetic data and a fake GitHub provider, run `node modules/app/test/look-github-issues.ts` after installing dependencies.
+To try it locally with synthetic data and a fake GitHub provider, run `node modules/app/test/look-github-issues.ts` after installing dependencies. Add `--creation-off` to preview the disabled state.
 
 ## Read the trial tallies
 
