@@ -679,7 +679,7 @@ function say(target, answer) {
 }
 
 // `about` is the matter whose Done the notice on the screen offers to undo.
-const notice = { timer: 0, about: null };
+const notice = { timer: 0, about: null, matterUndo: null };
 
 // After a press on Done is taken, every press on any Done is dropped for
 // this many milliseconds, on every screen. When a row leaves, the row below
@@ -690,6 +690,7 @@ export const DOUBLE_PRESS = 400;
 const MATTER_REPLY_TIMEOUT = 12_000;
 let donePressed = 0;
 const matterWrites = new Map();
+const matterDispositionVersions = new Map();
 
 // Whether the notice on the screen offers to undo this matter's Done.
 function noticeUndoes(matter) {
@@ -716,8 +717,10 @@ function showNotice(text, undo, about = null, done = false) {
   // Clearing the screen hides the line; a notice shows it again.
   words.hidden = false;
   notice.about = undo === undefined ? null : about;
+  notice.matterUndo = null;
   button.hidden = undo === undefined;
   button.onclick = undo === undefined ? null : () => {
+    if (about !== null && matterWrites.get(about)?.phase === 'saving') return;
     const returnFocus = document.activeElement === button;
     box.hidden = true;
     void undo(returnFocus);
@@ -726,6 +729,7 @@ function showNotice(text, undo, about = null, done = false) {
   clearTimeout(notice.timer);
   notice.timer = setTimeout(() => {
     box.hidden = true;
+    notice.matterUndo = null;
   }, 8000);
 }
 
@@ -778,6 +782,8 @@ function forgetSession() {
   view.github.clear();
   view.drafts.clear();
   matterWrites.clear();
+  matterDispositionVersions.clear();
+  notice.matterUndo = null;
   drawMatterRecovery();
   recoveryFocus = null;
   donePressed = 0;
@@ -1019,7 +1025,7 @@ function focusAfterDone(button) {
 // One current Done or Undo per matter. The input and request ID belong
 // to the attempt, including any automatic retry and subsequent user retry.
 function newMatterWrite(before, input, action, owner) {
-  return { before, input, action, owner, request: crypto.randomUUID(), phase: 'ready', noteRevisions: new Set() };
+  return { before, input, action, owner, request: crypto.randomUUID(), session: drawn.session, phase: 'ready', attempted: false, noteRevisions: new Set() };
 }
 
 function setMatterWritePhase(write, phase, focus) {
@@ -1087,10 +1093,15 @@ function keptDisposition(current, previous, write) {
   return sameMatterDisposition(current, previous) && unobservedRevisions(write, previous.version, current.version) <= 1;
 }
 
+function olderDisposition(matter) {
+  return matter.version < (matterDispositionVersions.get(matter.id) ?? 0);
+}
+
 async function runMatterWrite(write, button) {
   const { before, input, action } = write;
   const id = before.id;
-  let reconcile = write.phase === 'uncertain';
+  if (write.session !== drawn.session || (write.phase === 'uncertain' && matterWrites.get(id) !== write)) return;
+  let reconcile = write.attempted;
   const session = drawn.session;
   const focus = { control: document.activeElement, intent: briefScrollIntent, route: location.hash };
   matterWrites.set(id, write);
@@ -1100,7 +1111,7 @@ async function runMatterWrite(write, button) {
   const unresolved = () => setMatterWritePhase(write, 'uncertain', focus);
   const endOutdated = () => {
     releaseMatterWrite(write);
-    showNotice(`${before.title} has changed since this ${action} attempt.`);
+    if (!olderDisposition(before)) showNotice(`${before.title} has changed since this ${action} attempt.`);
     void rerender();
   };
   const unproven = () => action === 'Undo' ? unresolved() : endOutdated();
@@ -1108,14 +1119,21 @@ async function runMatterWrite(write, button) {
   let answer;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (!owned()) return;
-    if (reconcile) {
+    if (reconcile || action === 'Undo') {
       const current = await read();
       if (!owned()) return;
       if (current.result === 'unavailable') break;
       const starting = current.result === 'matter' && sameMatterDisposition(current.matter, before);
       const target = current.result === 'matter' && sameDisposition(current.matter, input);
-      if (!starting && !target) {
+      if ((!starting && !target) || (current.result === 'matter' && olderDisposition(current.matter))) {
         endOutdated();
+        return;
+      }
+      if (target && !reconcile) {
+        // No request with this ID could have landed. The desired disposition
+        // is already current, including if an earlier preflight failed.
+        releaseMatterWrite(write);
+        void rerender();
         return;
       }
       // The retained ID may have no receipt yet. A possible landing can
@@ -1126,6 +1144,7 @@ async function runMatterWrite(write, button) {
         return;
       }
     }
+    write.attempted = true;
     answer = await send('matter_set_state', sent, AbortSignal.timeout(MATTER_REPLY_TIMEOUT));
     if (answer.result !== 'unavailable') break;
     reconcile = true;
@@ -1141,7 +1160,11 @@ async function runMatterWrite(write, button) {
   }
   if (answer.result !== 'changed' && answer.result !== 'already_so') {
     releaseMatterWrite(write);
-    showAnswer(answer);
+    if (!olderDisposition(before)) showAnswer(answer);
+    return;
+  }
+  if (olderDisposition(answer.matter)) {
+    releaseMatterWrite(write);
     return;
   }
   if (reconcile) {
@@ -1159,8 +1182,13 @@ async function runMatterWrite(write, button) {
       unproven();
       return;
     }
+    if (olderDisposition(answer.matter)) {
+      releaseMatterWrite(write);
+      return;
+    }
   }
 
+  matterDispositionVersions.set(id, answer.matter.version);
   setMatterWritePhase(write, 'confirmed');
   const changed = answer.result === 'changed';
   if (changed) rebaseDrafts(view.drafts, id, before.version, answer.matter.version);
@@ -1174,8 +1202,7 @@ async function runMatterWrite(write, button) {
       const row = controls.map(doneRow).find(visibleControl);
       row?.animate?.([{ opacity: 1 }, { opacity: .3 }], { duration: 150, easing: 'ease-out', fill: 'forwards' });
     }
-    const undo = undoFor(before, answer, input, write.owner);
-    if (undo !== undefined || !noticeUndoes(id)) showNotice(`Done: ${before.title}.`, undo, id, changed);
+    showMatterNotice(`Done: ${before.title}.`, before, answer, input, write.owner, changed);
   }
 
   const route = location.hash;
@@ -1230,30 +1257,55 @@ export function offersUndo(matter, answer, made, now) {
 
 // The Undo of a notice: the ordinary change of state back, recorded like any
 // other change. Undefined when there is nothing to undo.
-function undoFor(matter, answer, made, owner) {
-  if (!offersUndo(matter, answer, made, new Date())) {
-    return undefined;
-  }
-  return (returnFocus) => {
+function showMatterNotice(text, matter, answer, made, owner, done = false) {
+  const write = offersUndo(matter, answer, made, new Date()) ? newMatterWrite(answer.matter, null, 'Undo', owner) : null;
+  if (!write && made.to === 'done' && noticeUndoes(matter.id)) return;
+  const undo = write ? (returnFocus) => {
+    if (write.session !== drawn.session) return;
     if (returnFocus && made.to === 'done') focusMatterWrite(owner);
-    const input = { matter: matter.id, ...undoInput(matter, new Date()) };
     // Freeze the disposition when Undo is taken. A later retry must use
     // this exact request, even if its original snooze has since expired.
-    return runMatterWrite(newMatterWrite(answer.matter, input, 'Undo', owner));
-  };
+    write.input = { matter: matter.id, ...undoInput(matter, new Date()) };
+    return runMatterWrite(write);
+  } : undefined;
+  showNotice(text, undo, matter.id, done);
+  notice.matterUndo = write;
 }
 
-function confirmOtherMatterChange(matter, answer) {
+function confirmOtherMatterChange(matter, answer, prior) {
+  matterDispositionVersions.set(matter.id, answer.matter.version);
   if (answer.result === 'changed') {
-    const prior = matterWrites.get(matter.id);
-    if (prior) releaseMatterWrite(prior);
+    if (prior?.phase === 'uncertain') releaseMatterWrite(prior);
     if (noticeUndoes(matter.id)) {
       document.querySelector('[data-notice]').hidden = true;
       notice.about = null;
+      notice.matterUndo = null;
     }
     rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
   }
   return confirmedBriefCounts(matter, answer);
+}
+
+async function otherMatterChange(matter, input, confirmed) {
+  const session = drawn.session;
+  const prior = matterWrites.get(matter.id);
+  const answer = await change('matter_set_state', input);
+  if (session !== drawn.session || endedAnswer(answer)) return;
+  if (answer.result !== 'changed' && answer.result !== 'already_so') {
+    if (!olderDisposition(matter)) showAnswer(answer);
+    return;
+  }
+  if (olderDisposition(answer.matter)) return;
+  // A competing write may have landed without its reply reaching the page.
+  // Check before presenting this receipt or retiring an older recovery.
+  if (matterWrites.has(matter.id)) {
+    const current = await send('matter_get', { matter: matter.id }, AbortSignal.timeout(MATTER_REPLY_TIMEOUT));
+    if (session !== drawn.session || olderDisposition(answer.matter) || current.result !== 'matter' ||
+        !sameMatterDisposition(current.matter, answer.matter)) return;
+  }
+  const counts = confirmOtherMatterChange(matter, answer, prior);
+  confirmed?.(answer);
+  await rerender(counts, { stateRefresh: true });
 }
 
 // How a matter's page shows its state: the badge, whether its main control
@@ -1356,18 +1408,7 @@ async function chooseMore(choice) {
     words = `Snoozed until ${whenName(until)}: ${matter.title}.`;
   }
   sheet.hidePopover();
-  const session = drawn.session;
-  const answer = await change('matter_set_state', input);
-  if (session !== drawn.session || endedAnswer(answer)) {
-    return;
-  }
-  if (answer.result !== 'changed' && answer.result !== 'already_so') {
-    showAnswer(answer);
-    return;
-  }
-  const counts = confirmOtherMatterChange(matter, answer);
-  showNotice(words, undoFor(matter, answer, input));
-  await rerender(counts, { stateRefresh: true });
+  await otherMatterChange(matter, input, (answer) => showMatterNotice(words, matter, answer, input));
 }
 
 let githubIssueView = 0;
@@ -3384,12 +3425,13 @@ async function renderMatter(id, params, box, state, token) {
   // typed still in its control.
   async function save(field, value, sent) {
     const attempt = matterWrites.get(matter.id);
+    const undo = attempt?.action === 'Undo' ? attempt : notice.matterUndo;
     const answer = await change('matter_edit', { matter: matter.id, version: matter.version, [field]: value });
-    if (field === 'notes' && attempt?.action === 'Undo' && matterWrites.get(matter.id) === attempt &&
+    if (field === 'notes' && undo?.before.id === matter.id && (matterWrites.get(matter.id) === undo || notice.matterUndo === undo) &&
         answer.result === 'changed' && answer.matter.version === matter.version + 1 && sameMatterDisposition(answer.matter, matter)) {
       // matter_edit checked the version sent by this form. Its receipt
       // proves this particular revision was only a Notes save.
-      attempt.noteRevisions.add(matter.version);
+      undo.noteRevisions.add(matter.version);
     }
     return saved(draftKey(field), sent, answer);
   }
@@ -3426,16 +3468,7 @@ async function renderMatter(id, params, box, state, token) {
   }
 
   async function setState(to, until) {
-    const session = drawn.session;
-    const answer = await change('matter_set_state', until === undefined ? { matter: matter.id, to } : { matter: matter.id, to, until });
-    if (session !== drawn.session || endedAnswer(answer)) {
-      return;
-    }
-    if (answer.result !== 'changed' && answer.result !== 'already_so') {
-      showAnswer(answer);
-      return;
-    }
-    await rerender(confirmOtherMatterChange(matter, answer), { stateRefresh: true });
+    await otherMatterChange(matter, until === undefined ? { matter: matter.id, to } : { matter: matter.id, to, until });
   }
 
   const later = MAIN_ACTION_LATER[params.get('from') ?? ''];

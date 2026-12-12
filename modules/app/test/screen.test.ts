@@ -873,12 +873,16 @@ test('what the person is typing is kept across a redraw, and the control says wh
   assert.ok(save.includes(rebase));
   const other = source.slice(source.indexOf('function confirmOtherMatterChange('), source.indexOf('export function pageState('));
   assert.match(other, /if \(answer\.result === 'changed'\) \{[\s\S]*rebaseDrafts\(view\.drafts, matter\.id, matter\.version, answer\.matter\.version\);/);
-  assert.ok(source.includes('const counts = confirmOtherMatterChange(matter, answer);'));
-  assert.ok(source.includes('await rerender(confirmOtherMatterChange(matter, answer), { stateRefresh: true });'));
+  assert.ok(other.includes('const counts = confirmOtherMatterChange(matter, answer, prior);'));
+  assert.ok(other.includes('await rerender(counts, { stateRefresh: true });'));
+  assert.ok(source.includes('await otherMatterChange(matter, input, (answer) => showMatterNotice(words, matter, answer, input));'));
+  assert.ok(source.includes('await otherMatterChange(matter, until === undefined ? { matter: matter.id, to } : { matter: matter.id, to, until });'));
   // Done and Undo share the bounded write and only rebase when it changed state.
   const write = source.slice(source.indexOf('async function runMatterWrite('), source.indexOf('function markDone('));
   assert.match(write, /const changed = answer\.result === 'changed';\s+if \(changed\) rebaseDrafts\(view\.drafts, id, before\.version, answer\.matter\.version\);/);
-  assert.ok(source.includes("runMatterWrite(newMatterWrite(answer.matter, input, 'Undo', owner))"));
+  const undo = source.slice(source.indexOf('function showMatterNotice('), source.indexOf('function confirmOtherMatterChange('));
+  assert.ok(undo.includes("newMatterWrite(answer.matter, null, 'Undo', owner)"));
+  assert.ok(undo.includes('return runMatterWrite(write);'));
 });
 
 test('a save that was made lets a draft go only when nothing more was typed while it was on its way', async () => {
