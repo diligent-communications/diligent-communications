@@ -4199,6 +4199,11 @@ test("the person's fields: Add field gives the grid a column titled with the nam
       await page.until(() => q(page, '[data-panel-matter]').getAttribute('data-shows') === own.brief.matters.water, 'the matter beside the grid');
       await q(page, '[data-fields-open]').fire('click');
       assert.equal(sheet.popoverOpen, true);
+      const pictures = () => page.document.querySelectorAll('img').map((node) => ({
+        className: node.getAttribute('class'),
+        src: node.getAttribute('src'),
+      }));
+      const before = pictures();
       q(page, '[data-field-name]').value = markup;
       await buttonIn(sheet, 'Add field').fire('click');
       await page.until(() => notice.textContent === `Added the field "${markup}".`, 'the notice');
@@ -4207,7 +4212,12 @@ test("the person's fields: Add field gives the grid a column titled with the nam
       const panel = q(page, '[data-panel-matter]');
       await page.until(() => panel.querySelectorAll('.field-label').some((label) => label.textContent === markup), 'the field on the matter');
       // The name is words everywhere: no node was made from it.
-      assert.equal(page.document.querySelectorAll('img').length, 0);
+      // The pictures stay the ones this install already showed: its own two marks.
+      assert.deepEqual(pictures(), before);
+      assert.deepEqual(before, [
+        { className: 'home-mark', src: '/icon-small.svg' },
+        { className: 'signin-mark', src: '/icon-small.svg' },
+      ]);
       const [field] = (await own.atCommandLine.call('field_list')).fields as FieldOnScreen[];
       assert.equal((await own.atCommandLine.call('matter_field_set', { matter: own.brief.matters.water, version: ((await own.atCommandLine.call('matter_get', { matter: own.brief.matters.water })).matter as Matter).version, field: field!.id, field_version: field!.version, value: 'Kept' })).result, 'changed');
 

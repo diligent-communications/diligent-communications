@@ -1130,6 +1130,73 @@ test('the install serves the screen to anyone, with rules that let it load only 
   }
 });
 
+test("the mark is the pigeon with its cape and the conversation bubbles: the page, the tab and the manifest use files of this install, served as what they are, with the page's rules", async () => {
+  const served = await install.fetch('/');
+  const rules = served.headers.get('content-security-policy') ?? '';
+  assert.ok(rules.includes("img-src 'self'") && rules.includes("manifest-src 'self'"));
+  const files = [
+    ['/icon.svg', 'image/svg+xml'],
+    ['/icon-small.svg', 'image/svg+xml'],
+    ['/favicon.ico', 'image/'],
+    ['/icon-192.png', 'image/png'],
+    ['/icon-512.png', 'image/png'],
+    ['/apple-touch-icon.png', 'image/png'],
+    ['/manifest.webmanifest', 'application/'],
+  ] as const;
+  for (const [file, type] of files) {
+    const response = await install.fetch(file);
+    assert.equal(response.status, 200, file);
+    assert.ok((response.headers.get('content-type') ?? '').startsWith(type), `${file} is ${response.headers.get('content-type')}`);
+    assert.equal(response.headers.get('content-security-policy'), rules, file);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    assert.ok(bytes.equals(await readFile(path.join(publicFolder, file.slice(1)))), `${file} is served as it is on disk`);
+  }
+  // The pictures are the pigeon's: PNG and icon signatures, and the two SVGs draw paths, no text, script or link.
+  const png = await readFile(path.join(publicFolder, 'icon-512.png'));
+  assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [512, 512]);
+  // The touch icon is opaque and full-bleed: iOS fills transparency with black and applies its own mask. Colour type 2 is RGB, with no alpha.
+  const touch = await readFile(path.join(publicFolder, 'apple-touch-icon.png'));
+  assert.deepEqual([touch.readUInt32BE(16), touch.readUInt32BE(20), touch[25]], [180, 180, 2]);
+  const ico = await readFile(path.join(publicFolder, 'favicon.ico'));
+  assert.deepEqual([ico.readUInt16LE(0), ico.readUInt16LE(2), ico.readUInt16LE(4)], [0, 1, 3]);
+  for (const name of ['icon.svg', 'icon-small.svg']) {
+    const svg = await readFile(path.join(publicFolder, name), 'utf8');
+    assert.match(svg, /<svg [^>]*viewBox="0 0 500 500"/);
+    assert.ok(svg.includes('fill="#fb0113"'), `${name} has the red cape`);
+    assert.ok(svg.includes('fill="#49a9eb"'), `${name} has the bubbles`);
+    assert.equal(/<script|<text|<image|href=|\son\w+=/.test(svg), false, name);
+  }
+  // The page's mark is the small-size art, named for the link around it; the D is gone.
+  assert.match(page, /<a class="home" href="#\/"><img class="home-mark" src="\/icon-small\.svg" alt="" width="24" height="24">Diligent<\/a>/);
+  assert.equal(page.includes('>D</span>'), false);
+  // The manifest names the app as the page does, shows icons that are served, and does not ask to be installed as an app.
+  const manifest = JSON.parse(await readFile(path.join(publicFolder, 'manifest.webmanifest'), 'utf8')) as { name: string; short_name: string; display: string; icons: { src: string }[] };
+  assert.equal(manifest.name, 'Diligent');
+  assert.equal(manifest.short_name, 'Diligent');
+  assert.equal(manifest.display, 'browser');
+  for (const icon of manifest.icons) {
+    assert.equal((await install.fetch(icon.src)).status, 200, icon.src);
+  }
+});
+
+test('the sign-in step shows the same mark at 600 CSS px and narrower, and a phone still hides the header mark', async () => {
+  const signin = /<section data-step="signin"[\s\S]*?<\/section>/.exec(page)?.[0] ?? '';
+  assert.match(signin, /<h2 class="settings-group-title" id="step-signin"><img class="signin-mark" src="\/icon-small\.svg" alt="" width="24" height="24">Your password/);
+  assert.equal(page.slice(0, page.indexOf('data-step="signin"')).includes('signin-mark'), false);
+  const css = (await readFile(path.join(publicFolder, 'app.css'), 'utf8')).replaceAll('\r\n', '\n');
+  const rules = cssRules(css);
+  const declared = (media: string, selector: string, property: string) =>
+    rules
+      .filter((rule) => rule.media === media && rule.selectors.includes(selector))
+      .map((rule) => rule.declarations.get(property))
+      .findLast((value) => value !== undefined);
+  assert.equal(declared('', '.signin-mark', 'display'), 'none');
+  assert.equal(declared('(max-width: 600px)', '.signin-mark', 'display'), 'block');
+  assert.equal(declared('(max-width: 600px)', '.signin-mark', 'width'), declared('', '.home-mark', 'width'));
+  assert.equal(declared('(max-width: 600px)', '.home', 'display'), 'none');
+});
+
 test("every entry of the navigation has a name a screen reader says, on a phone too, where the Brief's is its short name", async () => {
   const css = await readFile(path.join(publicFolder, 'app.css'), 'utf8');
   // On a phone the Brief's long name is not shown, and its short one is.
