@@ -2048,9 +2048,19 @@
         <button type="button" class="button button-quiet" data-mail-write-drop-dismiss>Dismiss</button>
       </aside>
     </div>
-    <div class="notice" data-notice role="status" aria-live="polite" hidden>
-      <span data-notice-text></span>
-      <button type="button" class="notice-action" data-notice-undo hidden>Undo</button>
+    <span class="visually-hidden" data-brief-motion-status role="status"></span>
+    <div class="notice-stack">
+      <aside class="notice matter-recovery" data-matter-recovery aria-label="Matter changes to check" hidden></aside>
+      <div class="notice" data-notice role="status" aria-live="polite" hidden>
+        <span data-notice-mark aria-hidden="true" hidden>
+          <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <circle cx="8" cy="8" r="6.5" pathLength="1"/>
+            <path d="m5 8 2 2 4-4" pathLength="1" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <span data-notice-text></span>
+        <button type="button" class="notice-action" data-notice-undo hidden>Undo</button>
+      </div>
     </div>
   </body>
 </html>

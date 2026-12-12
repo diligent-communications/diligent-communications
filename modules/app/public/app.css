@@ -552,6 +552,57 @@ pre {
   color: var(--fgColor-default);
 }
 
+.brief-done {
+  position: relative;
+}
+
+.brief-done-visual {
+  display: inline-flex;
+  align-items: center;
+  gap: inherit;
+}
+
+.brief-done-pending {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  visibility: hidden;
+}
+
+.brief-done-pending::after {
+  content: "Saving…";
+}
+
+.brief-done[data-done-saving="yes"] {
+  cursor: progress;
+}
+
+.brief-done[data-done-saving="yes"] .brief-done-visual {
+  visibility: hidden;
+  transition: visibility 0s 500ms;
+}
+
+.brief-done[data-done-saving="yes"] .brief-done-pending {
+  visibility: visible;
+  transition: visibility 0s 500ms;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .brief-done-visual {
+    transition: transform 130ms ease-out;
+  }
+
+  .brief-done:not(:disabled, [aria-disabled="true"]):is(:active, [data-done-pressed="yes"]) .brief-done-visual {
+    transform: scale(.96);
+    transition-duration: 70ms;
+  }
+
+  .brief-done[data-done-saving="yes"] .brief-done-visual {
+    transition: transform 130ms ease-out, visibility 0s 500ms;
+  }
+}
+
 .button-plain:active {
   background: var(--control-bgColor-active);
   color: var(--fgColor-default);
@@ -615,6 +666,29 @@ pre {
   font-variant-numeric: tabular-nums;
 }
 
+.nav-link [data-nav-count] {
+  min-inline-size: max(var(--base-size-20), calc(2ch + 2 * var(--base-size-4)));
+}
+
+.brief-count-slot {
+  position: relative;
+  display: inline-grid;
+  inline-size: 1ch;
+  block-size: 1lh;
+  overflow: clip;
+  vertical-align: top;
+}
+
+.brief-count-old,
+.brief-count-new {
+  grid-area: 1 / 1;
+}
+
+.brief-count-old::before,
+.brief-count-new::before {
+  content: attr(data-brief-digit);
+}
+
 /* The status bar: a slim bar along the foot of the window on every view, as
    an editor's status bar. How fresh the Brief is: one short item for each
    mailbox and one for sorting; one that needs attention takes the attention
@@ -676,7 +750,7 @@ body:has(> .status-bar:not([hidden])) {
 }
 
 /* A notice sits above the bar, never over it. */
-body:has(> .status-bar:not([hidden])) > .notice {
+body:has(> .status-bar:not([hidden])) > .notice-stack {
   bottom: calc(var(--base-size-16) + var(--status-room) + var(--borderWidth-thin) + env(safe-area-inset-bottom));
 }
 
@@ -1748,28 +1822,69 @@ details.setup-again > summary {
 
 /* A short notice at the foot of the screen, with Undo when there is one. */
 
-.notice {
+.notice-stack {
   position: fixed;
   right: var(--base-size-16);
   bottom: calc(var(--base-size-16) + env(safe-area-inset-bottom));
   left: var(--base-size-16);
   z-index: 3;
+  display: grid;
+  gap: var(--base-size-4);
+  max-width: calc(var(--breakpoint-medium) - var(--base-size-32));
+  margin: 0 auto;
+  pointer-events: none;
+}
+
+body:has(> .notice-stack > .matter-recovery:not([hidden])) {
+  /* Stack height includes any confirmation and the gap between notices. */
+  --recovery-clearance: calc(var(--notice-stack-height, 0px) + var(--base-size-16) + var(--base-size-8));
+}
+
+@media (max-width: 999px) {
+  body:has(> .notice-stack > .matter-recovery:not([hidden])):has(.brief:not([hidden])) {
+    scroll-padding-block-end: var(--recovery-clearance);
+  }
+
+  main:has(> .brief:not([hidden])) {
+    padding-block-end: max(calc(var(--base-size-32) * 3), var(--recovery-clearance, 0px));
+  }
+}
+
+.notice {
   display: flex;
   align-items: center;
   gap: var(--base-size-12);
-  max-width: calc(var(--breakpoint-medium) - var(--base-size-32));
-  margin: 0 auto;
   padding: var(--base-size-4) var(--base-size-4) var(--base-size-4) var(--base-size-16);
   border-radius: var(--borderRadius-large);
   background: var(--bgColor-emphasis);
   color: var(--fgColor-onEmphasis);
   font-size: var(--base-text-size-sm);
   box-shadow: var(--shadow-floating-small);
+  pointer-events: auto;
+}
+
+.matter-recovery {
+  display: grid;
+  gap: 0;
+  max-height: 40vh;
+  overflow: auto;
+}
+
+.matter-recovery-row {
+  display: flex;
+  align-items: center;
+  gap: var(--base-size-8);
 }
 
 .notice span {
   flex: 1;
   padding: var(--base-size-12) 0;
+}
+
+.notice [data-notice-mark] {
+  flex: none;
+  padding: 0;
+  stroke-dasharray: 1;
 }
 
 .notice-action {
@@ -2983,6 +3098,8 @@ main > section[data-view="texts"] {
 
   .brief-rows {
     padding: 0 var(--base-size-16) var(--base-size-32);
+    padding-block-end: max(var(--base-size-32), var(--recovery-clearance, 0px));
+    scroll-padding-block-end: var(--recovery-clearance, 0px);
   }
 
   .panel {
@@ -3018,6 +3135,25 @@ main > section[data-view="texts"] {
 
 /* Fit the anchored menu to the current frame while it is open. The host
    measures the anchor and overrides the component's inline open-time fit. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-view="brief"] [data-brief-column-drag] {
+    position: relative;
+    isolation: isolate;
+  }
+
+  [data-view="brief"] [data-brief-column-drag]::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    transform: scale(1.02);
+    border-radius: var(--borderRadius-medium);
+    background: var(--control-bgColor-hover);
+    box-shadow: var(--shadow-floating-small);
+    pointer-events: none;
+  }
+}
+
 @media (min-width: 1000px) {
   :root[data-dilli-grid="on"] [data-grid-toolbar] [data-grid-columns] .dg-menu-panel {
     left: min(0px, calc(100vw - var(--base-size-12) - var(--frame-columns-anchor-right, 0px))) !important;

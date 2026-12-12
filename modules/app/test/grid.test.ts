@@ -251,8 +251,13 @@ test("each row's controls: its one main action when it has one, then Done and So
   // The script builds one row's cells: every control is named here, and no
   // other way to act on a matter, or on several at once, is added.
   const cells = source.slice(source.indexOf('function rowNodes('), source.indexOf('function gridRow('));
+  const next = source.slice(source.indexOf('function drawBriefNext('), source.indexOf('function updateBriefCalendar('));
   assert.deepEqual(Array.from(cells.matchAll(/^ {4}([a-z]+): \[/gm), ([, key]) => key), ['matter', 'person', 'wait', 'lane', 'timing', 'owes', 'next', 'done', 'from']);
-  assert.deepEqual(Array.from(cells.matchAll(/el\('(button|a)'/g), ([, tag]) => tag).sort(), ['a', 'a', 'a', 'button']);
+  assert.deepEqual(Array.from((cells + next).matchAll(/el\('(button|a)'/g), ([, tag]) => tag), ['a', 'a', 'a']);
+  assert.equal([...cells.matchAll(/\bdrawBriefNext\(/g)].length, 1);
+  assert.equal([...cells.matchAll(/\bdoneButton\(/g)].length, 1);
+  const done = source.slice(source.indexOf('function doneButton('), source.indexOf('function doneControls('));
+  assert.deepEqual(Array.from(done.matchAll(/el\('(button|a)'/g), ([, tag]) => tag), ['button']);
   assert.equal(/selectable|getSelected|selectRow/i.test(source), false, 'no row is selected for acting on several at once');
 });
 
@@ -948,8 +953,8 @@ test("the page's own controls take a thumb's tap 44 px tall: buttons, the naviga
   assert.equal(root('').get('--status-room'), FULL);
   assert.equal(root(MOUSE).get('--status-room'), rules.find((rule) => rule.media === MOUSE && rule.selectors.includes('.status-bar'))!.declarations.get('min-height'), 'with a mouse the room left is the bar as it is then');
   assert.equal(rules.find((rule) => rule.media === '(min-width: 1000px)' && rule.selectors.includes(`${shown} > .bar`))!.declarations.get('height'), 'var(--page-room)', 'the navigation column ends above the bar');
-  // A notice sits above the bar.
-  assert.equal(rules.find((rule) => rule.media === '' && rule.selectors.includes(`${shown} > .notice`))!.declarations.get('bottom'), 'calc(var(--base-size-16) + var(--status-room) + var(--borderWidth-thin) + env(safe-area-inset-bottom))');
+  // Notices and persistent recovery both sit above the bar.
+  assert.equal(rules.find((rule) => rule.media === '' && rule.selectors.includes(`${shown} > .notice-stack`))!.declarations.get('bottom'), 'calc(var(--base-size-16) + var(--status-room) + var(--borderWidth-thin) + env(safe-area-inset-bottom))');
 });
 
 test('"more" is a menu under the button that opened it only with a mouse on a screen wider than 600 px, in a browser that can anchor it; otherwise it is the sheet', () => {

@@ -533,21 +533,22 @@ test("a message's Source gives exact wording for unavailable sources and invalid
 
 test('every request goes through one place, and that one place ends the session on every answer that no one is signed in or that this device signed out', async () => {
   const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
-  const send = source.slice(source.indexOf('async function send(operation, input) {'), source.indexOf('async function call(operation, input = {}) {'));
+  const send = source.slice(source.indexOf('async function send('), source.indexOf('async function call('));
   // The only request the script makes, and it is in `send`.
   assert.deepEqual(Array.from(source.matchAll(/\bfetch\(/g)).length, 1);
-  assert.ok(send.includes('await fetch(path, init);'));
+  assert.ok(send.includes('const { path, init } = requestFor(operation, input);'));
+  assert.ok(send.includes('await fetch(path, signal === undefined ? init : { ...init, signal });'));
   // `call`, and through it `change`, every view and control, and Settings'
   // and Mailboxes' forms all send through it.
   assert.ok(source.includes('  return send(operation, sent);\n}'));
+  assert.ok(source.includes('const attempt = () => send(operation, sent, timeout === undefined ? undefined : AbortSignal.timeout(timeout));'));
   assert.ok(source.includes('const answer = await send(form.dataset.operation, input);'));
   assert.ok(/async function startConnect\(input, output\) \{\s+const answer = await call\('account_connect_start', input\);/.test(source));
   // It, and nothing else, ends the session on those two answers, and on an
   // answer that begins a new session in place of the old one.
   assert.ok(send.includes("if (answer?.result === 'not_signed_in') {\n    signInFirst();\n  } else if (answer?.result === 'signed_out' || beginsSession(operation, input, answer)) {\n    forgetSession();\n  }"));
-  for (const word of ["'not_signed_in'", "'signed_out'"]) {
-    assert.equal(source.split(word).length - 1, 1, `${word} is read in send only`);
-  }
+  assert.equal(Array.from(source.matchAll(/\bsignInFirst\(/g)).length, 2, 'only send calls signInFirst');
+  assert.equal(Array.from(source.matchAll(/\bforgetSession\(/g)).length, 3, 'only send and signInFirst call forgetSession');
   assert.deepEqual(Array.from(source.matchAll(/\bsignInFirst\(\);/g)).length, 1, 'signInFirst is called from send only');
   assert.deepEqual(Array.from(source.matchAll(/\bforgetSession\(\);/g)).length, 2, 'forgetSession is called from send and signInFirst only');
   // What forgetting takes away includes the list of lanes made from an answer.
@@ -867,11 +868,17 @@ test('what the person is typing is kept across a redraw, and the control says wh
   const save = source.slice(source.indexOf('async function save(field, value, sent)'), source.indexOf('async function setState('));
   // A save refused as changed gives its notice only while the box shows the matter: the matter's own words, or the field's.
   assert.ok(/answer\.result === 'changed_since'\) \{\s+if \(box\.getAttribute\('data-shows'\) === matter\.id\) \{\s+showNotice\(answer\.field === undefined \? 'Someone changed this matter first\. What you typed is kept\.' :/.test(save));
-  // Five changes the page makes itself: a save, a change of state on the
-  // matter's page, a choice in "more", Done in the grid, and Undo, which is
-  // made on the matter as the change it undoes left it.
-  assert.equal(Array.from(source.matchAll(/rebaseDrafts\(view\.drafts, matter\.id, matter\.version, answer\.matter\.version\);/g)).length, 4);
-  assert.equal(Array.from(source.matchAll(/rebaseDrafts\(view\.drafts, matter\.id, answer\.matter\.version, back\.matter\.version\);/g)).length, 1);
+  // Saves rebase on their own. More and Reopen share one confirmation path.
+  const rebase = 'rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);';
+  assert.ok(save.includes(rebase));
+  const other = source.slice(source.indexOf('function confirmOtherMatterChange('), source.indexOf('export function pageState('));
+  assert.match(other, /if \(answer\.result === 'changed'\) \{[\s\S]*rebaseDrafts\(view\.drafts, matter\.id, matter\.version, answer\.matter\.version\);/);
+  assert.ok(source.includes('const counts = confirmOtherMatterChange(matter, answer);'));
+  assert.ok(source.includes('await rerender(confirmOtherMatterChange(matter, answer), { stateRefresh: true });'));
+  // Done and Undo share the bounded write and only rebase when it changed state.
+  const write = source.slice(source.indexOf('async function runMatterWrite('), source.indexOf('function markDone('));
+  assert.match(write, /const changed = answer\.result === 'changed';\s+if \(changed\) rebaseDrafts\(view\.drafts, id, before\.version, answer\.matter\.version\);/);
+  assert.ok(source.includes("runMatterWrite(newMatterWrite(answer.matter, input, 'Undo', owner))"));
 });
 
 test('a save that was made lets a draft go only when nothing more was typed while it was on its way', async () => {

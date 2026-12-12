@@ -537,13 +537,13 @@ function beginsSession(operation, input, answer) {
 // view, a control, a form of Settings or Mailboxes. An answer that begins a
 // new session ends the one before it on the screen the same way, so nothing
 // asked for in it reaches the new one.
-async function send(operation, input) {
+async function send(operation, input, signal) {
   const session = drawn.session;
   const { path, init } = requestFor(operation, input);
   let answer;
   let framed = false;
   try {
-    const response = await fetch(path, init);
+    const response = await fetch(path, signal === undefined ? init : { ...init, signal });
     // A file comes as a file frame: whole, or not a file. Its bytes travel
     // beside the answer, under a name no answer field can have.
     if (response.headers.get('content-type') === FILE_FRAME_TYPE) {
@@ -585,10 +585,12 @@ async function call(operation, input = {}) {
 
 // Calls a change, and if the install did not answer, sends it once more with
 // the same request ID, which rule 5 of the target map makes safe.
-async function change(operation, input) {
-  const sent = { ...input, request_id: crypto.randomUUID() };
-  const first = await call(operation, sent);
-  return first.result === 'unavailable' ? call(operation, sent) : first;
+async function change(operation, input, requestId = crypto.randomUUID(), timeout) {
+  const sent = { ...input, request_id: requestId };
+  const attempt = () => send(operation, sent, timeout === undefined ? undefined : AbortSignal.timeout(timeout));
+  const first = await attempt();
+  if (first.result !== 'unavailable') return first;
+  return attempt();
 }
 
 // ---------------------------------------------------------------------------
@@ -685,7 +687,9 @@ const notice = { timer: 0, about: null };
 // another matter done; nothing is compared to tell it from a press the
 // person means. `donePressed` is when the last press was taken.
 export const DOUBLE_PRESS = 400;
+const MATTER_REPLY_TIMEOUT = 12_000;
 let donePressed = 0;
+const matterWrites = new Map();
 
 // Whether the notice on the screen offers to undo this matter's Done.
 function noticeUndoes(matter) {
@@ -695,8 +699,17 @@ function noticeUndoes(matter) {
 
 // A short notice at the foot of the screen, with an Undo when one is given.
 // `about` names the matter a Done's notice is for.
-function showNotice(text, undo, about = null) {
+function showNotice(text, undo, about = null, done = false) {
   const box = document.querySelector('[data-notice]');
+  const mark = box.querySelector('[data-notice-mark]');
+  mark.hidden = !done;
+  for (const animation of mark.getAnimations?.({ subtree: true }) ?? []) animation.cancel();
+  if (done && briefMotion() && mark.animate) {
+    const draw = [{ strokeDashoffset: 1 }, { strokeDashoffset: 0 }];
+    const [ring, tick] = mark.querySelectorAll('[pathLength]');
+    ring.animate(draw, { duration: 100, easing: 'ease-out' });
+    tick.animate(draw, { delay: 95, duration: 105, easing: 'ease-out', fill: 'backwards' });
+  }
   const button = box.querySelector('[data-notice-undo]');
   const words = box.querySelector('[data-notice-text]');
   words.textContent = text;
@@ -705,8 +718,9 @@ function showNotice(text, undo, about = null) {
   notice.about = undo === undefined ? null : about;
   button.hidden = undo === undefined;
   button.onclick = undo === undefined ? null : () => {
+    const returnFocus = document.activeElement === button;
     box.hidden = true;
-    void undo();
+    void undo(returnFocus);
   };
   box.hidden = false;
   clearTimeout(notice.timer);
@@ -732,7 +746,11 @@ function showAnswer(answer) {
 // `views` are the saved views view_list gave, or null when they could not be
 // loaded; `fields` the person's fields in use; and `from` the view last chosen
 // on this page, which Update offers once the layout has changed.
-const view = { waiting: false, lanes: [], picked: [], walkAgent: null, agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), mailboxAddresses: new Map(), lineLabels: new Map(), views: null, fields: [], from: null };
+const view = { waiting: false, lanes: [], picked: [], walkAgent: null, agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), mailboxAddresses: new Map(), lineLabels: new Map(), views: null, fields: [], from: null, calendar: new Map(), github: new Map() };
+let briefEntry = null;
+let pendingBriefBack = null;
+let briefScrollIntent = 0;
+let recoveryFocus = null;
 
 // Which draw of the screen is the latest, and which session. Each draw of a
 // view takes the next number, and so does signing out. What a draw loaded is
@@ -756,8 +774,16 @@ function forgetSession() {
   drawn.latest += 1;
   drawn.session += 1;
   callsPage?.clear();
-  Object.assign(view, { lanes: [], picked: [], walkAgent: null, agents: null, filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), mailboxAddresses: new Map(), lineLabels: new Map(), views: null, fields: [], from: null });
+  Object.assign(view, { lanes: [], picked: [], walkAgent: null, agents: null, filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), mailboxAddresses: new Map(), lineLabels: new Map(), views: null, fields: [], from: null, calendar: new Map() });
+  view.github.clear();
   view.drafts.clear();
+  matterWrites.clear();
+  drawMatterRecovery();
+  recoveryFocus = null;
+  donePressed = 0;
+  briefEntry = null;
+  pendingBriefBack = null;
+  document.querySelector('[data-brief-motion-status]').textContent = '';
   moreFor = null;
   agentTokenQueue.length = 0;
   closeAgentDialog(false);
@@ -878,41 +904,304 @@ function readRoute() {
   return { path: path || '/', params: new URLSearchParams(query) };
 }
 
-// One press on Done sends one change. No press on any Done is taken within
-// DOUBLE_PRESS of the last one taken, which is what stops a double tap.
-// Nothing else is held: a later press on a matter whose change has not been
-// drawn yet, or has not answered, sends a change of its own, with its own
-// request ID, which the install answers `already_so` when the first one
-// was made. That answer never takes away a notice that offers to undo the
-// matter's Done.
-async function markDone(matter) {
-  const now = Date.now();
-  if (now - donePressed < DOUBLE_PRESS) {
-    return;
+function briefMotion() {
+  return !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+}
+
+function setDonePhase(button, phase) {
+  button.setAttribute('aria-disabled', String(phase !== 'ready'));
+  button.setAttribute('data-done-saving', phase === 'saving' ? 'yes' : 'no');
+}
+
+function doneButton(matter, label = 'Done', plain = false) {
+  const button = el('button', {
+    type: 'button', class: `button brief-done${plain ? ' button-plain' : ''}`,
+    'aria-label': label, 'data-done-for': matter.id,
+    onclick: () => void markDone(matter, button),
+    onkeydown: (event) => {
+      if (event.key !== ' ' && event.key !== 'Enter') return;
+      if (event.repeat || button.getAttribute('aria-disabled') === 'true') event.preventDefault();
+      else button.setAttribute('data-done-pressed', 'yes');
+    },
+    onkeyup: (event) => {
+      if (event.key === ' ' || event.key === 'Enter') button.setAttribute('data-done-pressed', 'no');
+    },
+    onblur: () => button.setAttribute('data-done-pressed', 'no'),
+  },
+  el('span', { class: 'brief-done-visual' }, icon('done'), el('span', { text: 'Done' })),
+  el('span', { class: 'brief-done-pending', 'aria-hidden': 'true' }));
+  const phase = matterWrites.get(matter.id)?.phase;
+  setDonePhase(button, phase === 'uncertain' || !phase ? 'ready' : phase);
+  return button;
+}
+
+function doneControls(id) {
+  return [...document.querySelectorAll(`[data-done-for="${id}"]`)];
+}
+
+function doneRow(button) {
+  return button.closest('.tabulator-row, .fallback-row');
+}
+
+function visibleControl(node) {
+  return node?.checkVisibility?.() ?? Boolean(node && !node.closest('[hidden]'));
+}
+
+function visibleBriefTitles() {
+  return [...document.querySelectorAll('[data-view="brief"] .row-title')].filter(visibleControl);
+}
+
+function briefFocusFallback() {
+  const filter = document.querySelector('[data-filter]');
+  return visibleControl(filter) ? filter : document.querySelector('[data-nav][aria-current="page"]');
+}
+
+function briefRecoveryOverlap(link, rect = doneRow(link)?.getBoundingClientRect?.()) {
+  if (!visibleControl(document.querySelector('[data-matter-recovery]'))) return null;
+  if (!rect) return null;
+  const stack = document.querySelector('.notice-stack').getBoundingClientRect();
+  if (rect.right <= stack.left || rect.left >= stack.right) return null;
+  const wide = screenIs(WIDE);
+  const owner = wide ? document.querySelector('[data-scroll="rows"]') :
+    visibleControl(document.querySelector('[data-status-bar]')) ? document.body : document.scrollingElement;
+  const bottom = wide ? owner.getBoundingClientRect().bottom : (owner === document.body ? owner.clientHeight : window.innerHeight);
+  if (stack.top >= bottom) return null;
+  const top = wide ? owner.getBoundingClientRect().top : 0;
+  return { owner, covered: rect.bottom - stack.top, within: rect.bottom > top && rect.top < bottom };
+}
+
+function revealBriefRow(link) {
+  const overlap = briefRecoveryOverlap(link);
+  if (overlap?.covered > 0) overlap.owner.scrollTop += Math.ceil(overlap.covered);
+}
+
+function inBriefViewport(link) {
+  const rect = link.getBoundingClientRect?.();
+  if (!rect) return true;
+  const region = screenIs(WIDE) ? document.querySelector('[data-scroll="rows"]').getBoundingClientRect() : null;
+  return rect.bottom > (region?.top ?? 0) && rect.top < (region?.bottom ?? document.body.clientHeight) &&
+    !(briefRecoveryOverlap(link)?.covered > 0);
+}
+
+function briefTitlesNear(titles, original) {
+  const index = titles.indexOf(original);
+  return titles.map((link, at) => ({ link, at }))
+    .sort((a, b) => Math.abs(a.at - index) - Math.abs(b.at - index) || b.at - a.at)
+    .map(({ link }) => link);
+}
+
+// Follow the action if focus was on this row when it left. A focus move
+// during the request or the redraw takes precedence.
+function focusAfterDone(button) {
+  const active = document.activeElement;
+  const row = doneRow(button);
+  if (active !== button && (!row || row !== active?.closest('.tabulator-row, .fallback-row'))) return () => {};
+  const original = row?.querySelector('.row-title');
+  const destinations = briefTitlesNear(visibleBriefTitles(), original).map((link) => link.getAttribute('href'));
+  const details = button.closest('[data-panel-matter], [data-matter]');
+  return () => {
+    const focused = document.activeElement;
+    if (visibleControl(active) || (focused !== active && focused !== document.body)) return;
+    const shown = visibleBriefTitles();
+    const byHref = new Map(shown.map((link) => [link.getAttribute('href'), link]));
+    const neighbors = destinations.map((href) => byHref.get(href)).filter(Boolean);
+    const target = neighbors.find(inBriefViewport) ?? shown.find(inBriefViewport) ?? neighbors[0] ?? shown[0];
+    const reopen = details?.querySelector('[data-reopen]');
+    if (visibleControl(reopen)) {
+      reopen.focus({ preventScroll: true });
+    } else {
+      if (target) revealBriefRow(target);
+      (target ?? briefFocusFallback())?.focus({ preventScroll: true });
+    }
+  };
+}
+
+// One current Done or Undo per matter. The input and request ID belong
+// to the attempt, including any automatic retry and subsequent user retry.
+function newMatterWrite(before, input, action, owner) {
+  return { before, input, action, owner, request: crypto.randomUUID(), phase: 'ready', noteRevisions: new Set() };
+}
+
+function setMatterWritePhase(write, phase, focus) {
+  write.phase = phase;
+  for (const control of doneControls(write.before.id)) {
+    setDonePhase(control, phase === 'uncertain' ? 'ready' : phase);
   }
-  donePressed = now;
+  drawMatterRecovery(focus);
+}
+
+function releaseMatterWrite(write) {
+  if (matterWrites.get(write.before.id) !== write) return;
+  matterWrites.delete(write.before.id);
+  setMatterWritePhase(write, 'ready');
+}
+
+function drawMatterRecovery(focus) {
+  const box = document.querySelector('[data-matter-recovery]');
+  const waiting = new Map([...matterWrites.values()]
+    .filter((write) => write.phase === 'uncertain').map((write) => [write.request, write]));
+  // Keep surviving rows in place so another matter's reply can't blur them.
+  for (const row of [...box.children]) {
+    if (!waiting.delete(row.getAttribute('data-recovery-request'))) row.remove();
+  }
+  if (waiting.size && focus && focus.control === document.activeElement && focus.control?.closest('[data-view="brief"]') && doneRow(focus.control)) {
+    const rect = focus.control.getBoundingClientRect?.();
+    if (rect && !(briefRecoveryOverlap(focus.control, rect)?.covered > 0)) recoveryFocus = focus;
+  }
+  box.hidden = box.children.length === 0 && waiting.size === 0;
+  for (const write of waiting.values()) {
+    const label = `Retry ${write.action} for ${write.before.title}`;
+    box.append(el('div', { class: 'matter-recovery-row', role: 'status', 'data-recovery-request': write.request },
+      el('span', { text: `${write.action} for ${write.before.title} could not be confirmed.` }),
+      el('button', { type: 'button', class: 'notice-action', 'aria-label': label, text: `Retry ${write.action}`, onclick: (event) => {
+        if (document.activeElement === event.target) focusMatterWrite(write.owner);
+        if (write.phase === 'uncertain') void runMatterWrite(write);
+      } })));
+  }
+}
+
+function focusMatterWrite(owner) {
+  (visibleControl(owner) ? owner : briefFocusFallback())?.focus({ preventScroll: true });
+}
+
+function sameDisposition(matter, input) {
+  return matter.state === input.to && matter.snoozed_until === (input.until ?? null);
+}
+
+function unobservedRevisions(write, from, to) {
+  if (to < from) return Infinity;
+  let gap = to - from;
+  for (const version of write.noteRevisions) {
+    if (version >= from && version < to) gap -= 1;
+  }
+  return gap;
+}
+
+function sameMatterDisposition(current, previous) {
+  return sameDisposition(current, { to: previous.state, until: previous.snoozed_until });
+}
+
+// Leaving a disposition and coming back takes at least two changes that
+// weren't observed as Notes saves.
+function keptDisposition(current, previous, write) {
+  return sameMatterDisposition(current, previous) && unobservedRevisions(write, previous.version, current.version) <= 1;
+}
+
+async function runMatterWrite(write, button) {
+  const { before, input, action } = write;
+  const id = before.id;
+  let reconcile = write.phase === 'uncertain';
   const session = drawn.session;
-  const answer = await change('matter_set_state', { matter: matter.id, to: 'done' });
-  if (endedAnswer(answer)) {
-    return;
+  const focus = { control: document.activeElement, intent: briefScrollIntent, route: location.hash };
+  matterWrites.set(id, write);
+  setMatterWritePhase(write, 'saving');
+  const owned = () => session === drawn.session && matterWrites.get(id) === write;
+  const read = () => send('matter_get', { matter: id }, AbortSignal.timeout(MATTER_REPLY_TIMEOUT));
+  const unresolved = () => setMatterWritePhase(write, 'uncertain', focus);
+  const endOutdated = () => {
+    releaseMatterWrite(write);
+    showNotice(`${before.title} has changed since this ${action} attempt.`);
+    void rerender();
+  };
+  const unproven = () => action === 'Undo' ? unresolved() : endOutdated();
+  const sent = { ...input, request_id: write.request };
+  let answer;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (!owned()) return;
+    if (reconcile) {
+      const current = await read();
+      if (!owned()) return;
+      if (current.result === 'unavailable') break;
+      const starting = current.result === 'matter' && sameMatterDisposition(current.matter, before);
+      const target = current.result === 'matter' && sameDisposition(current.matter, input);
+      if (!starting && !target) {
+        endOutdated();
+        return;
+      }
+      // The retained ID may have no receipt yet. A possible landing can
+      // account for one extra change beyond the starting disposition.
+      const gap = unobservedRevisions(write, before.version, current.matter.version);
+      if (!(starting && gap <= 1) && !(target && gap >= 1 && gap <= 2)) {
+        unproven();
+        return;
+      }
+    }
+    answer = await send('matter_set_state', sent, AbortSignal.timeout(MATTER_REPLY_TIMEOUT));
+    if (answer.result !== 'unavailable') break;
+    reconcile = true;
   }
-  if (answer.result !== 'changed' && answer.result !== 'already_so') {
+  if (answer?.result === 'not_signed_in') {
     showAnswer(answer);
     return;
   }
-  // Only a change this page made moves a draft on: `already_so` made none.
-  if (answer.result === 'changed') {
-    rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
-  }
-  await rerender();
-  if (session !== drawn.session) {
+  if (!owned()) return;
+  if (!answer || answer.result === 'unavailable') {
+    unresolved();
     return;
   }
-  const undo = undoFor(matter, answer, { to: 'done' });
-  if (undo === undefined && noticeUndoes(matter.id)) {
+  if (answer.result !== 'changed' && answer.result !== 'already_so') {
+    releaseMatterWrite(write);
+    showAnswer(answer);
     return;
   }
-  showNotice(`Done: ${matter.title}.`, undo, matter.id);
+  if (reconcile) {
+    const current = await read();
+    if (!owned()) return;
+    if (current.result === 'unavailable') {
+      unresolved();
+      return;
+    }
+    if (current.result !== 'matter' || !sameDisposition(current.matter, input)) {
+      endOutdated();
+      return;
+    }
+    if (!keptDisposition(current.matter, answer.matter, write)) {
+      unproven();
+      return;
+    }
+  }
+
+  setMatterWritePhase(write, 'confirmed');
+  const changed = answer.result === 'changed';
+  if (changed) rebaseDrafts(view.drafts, id, before.version, answer.matter.version);
+
+  let restoreFocus;
+  if (action === 'Done') {
+    const controls = doneControls(id);
+    const current = controls.find((control) => control === document.activeElement) ?? controls.find(visibleControl) ?? button;
+    if (current) restoreFocus = focusAfterDone(current);
+    if (changed && briefMotion()) {
+      const row = controls.map(doneRow).find(visibleControl);
+      row?.animate?.([{ opacity: 1 }, { opacity: .3 }], { duration: 150, easing: 'ease-out', fill: 'forwards' });
+    }
+    const undo = undoFor(before, answer, input, write.owner);
+    if (undo !== undefined || !noticeUndoes(id)) showNotice(`Done: ${before.title}.`, undo, id, changed);
+  }
+
+  const route = location.hash;
+  const drawing = rerender(confirmedBriefCounts(before, answer), { stateRefresh: true });
+  const token = drawn.latest;
+  try {
+    await drawing;
+    if (owned() && latest(token) && location.hash === route) restoreFocus?.();
+  } finally {
+    releaseMatterWrite(write);
+  }
+}
+
+// A row still in its original disposition can check a missing Done reply.
+// An explicit Done after a confirmed Reopen is a new write.
+function markDone(matter, button) {
+  const now = Date.now();
+  const prior = matterWrites.get(matter.id);
+  if (button.disabled || (prior && prior.phase !== 'uncertain') || now - donePressed < DOUBLE_PRESS) return;
+  donePressed = now;
+  if (prior?.action === 'Done' && sameMatterDisposition(matter, prior.before)) {
+    void runMatterWrite(prior, button);
+    return;
+  }
+  const owner = button.closest('[data-scroll]') ?? document.querySelector('[data-scroll="rows"]');
+  void runMatterWrite(newMatterWrite(matter, { matter: matter.id, to: 'done' }, 'Done', owner), button);
 }
 
 // What Undo asks for to put a matter back as it was before a change: open,
@@ -941,23 +1230,30 @@ export function offersUndo(matter, answer, made, now) {
 
 // The Undo of a notice: the ordinary change of state back, recorded like any
 // other change. Undefined when there is nothing to undo.
-function undoFor(matter, answer, made) {
+function undoFor(matter, answer, made, owner) {
   if (!offersUndo(matter, answer, made, new Date())) {
     return undefined;
   }
-  return async () => {
-    const back = await change('matter_set_state', { matter: matter.id, ...undoInput(matter, new Date()) });
-    if (endedAnswer(back)) {
-      return;
-    }
-    if (back.result === 'changed') {
-      // Undo is a change this page made, on the matter as the change it undoes left it.
-      rebaseDrafts(view.drafts, matter.id, answer.matter.version, back.matter.version);
-    } else if (back.result !== 'already_so') {
-      showAnswer(back);
-    }
-    await rerender();
+  return (returnFocus) => {
+    if (returnFocus && made.to === 'done') focusMatterWrite(owner);
+    const input = { matter: matter.id, ...undoInput(matter, new Date()) };
+    // Freeze the disposition when Undo is taken. A later retry must use
+    // this exact request, even if its original snooze has since expired.
+    return runMatterWrite(newMatterWrite(answer.matter, input, 'Undo', owner));
   };
+}
+
+function confirmOtherMatterChange(matter, answer) {
+  if (answer.result === 'changed') {
+    const prior = matterWrites.get(matter.id);
+    if (prior) releaseMatterWrite(prior);
+    if (noticeUndoes(matter.id)) {
+      document.querySelector('[data-notice]').hidden = true;
+      notice.about = null;
+    }
+    rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
+  }
+  return confirmedBriefCounts(matter, answer);
 }
 
 // How a matter's page shows its state: the badge, whether its main control
@@ -1062,21 +1358,16 @@ async function chooseMore(choice) {
   sheet.hidePopover();
   const session = drawn.session;
   const answer = await change('matter_set_state', input);
-  if (endedAnswer(answer)) {
+  if (session !== drawn.session || endedAnswer(answer)) {
     return;
   }
   if (answer.result !== 'changed' && answer.result !== 'already_so') {
     showAnswer(answer);
     return;
   }
-  if (answer.result === 'changed') {
-    rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
-  }
-  await rerender();
-  if (session !== drawn.session) {
-    return;
-  }
+  const counts = confirmOtherMatterChange(matter, answer);
   showNotice(words, undoFor(matter, answer, input));
+  await rerender(counts, { stateRefresh: true });
 }
 
 let githubIssueView = 0;
@@ -1260,11 +1551,25 @@ async function openGitHubIssue(matter) {
   };
 }
 
+function drawBriefIssue(container, receipt, matter) {
+  const button = container.querySelector('.row-issue');
+  const valid = Number.isSafeInteger(receipt?.number) && receipt.number > 0;
+  if (!valid) {
+    if (button === document.activeElement) container.querySelector('.row-title')?.focus({ preventScroll: true });
+    button?.remove();
+  } else if (button) {
+    button.setAttribute('aria-label', `GitHub issue #${receipt.number}`);
+    button.textContent = `#${receipt.number}`;
+  } else {
+    container.append(el('button', { type: 'button', class: 'row-issue', 'aria-label': `GitHub issue #${receipt.number}`,
+      text: `#${receipt.number}`, onclick: () => void openGitHubIssue(matter) }));
+  }
+}
+
 function withGitHubIssue(title, receipt, matter) {
-  if (!Number.isSafeInteger(receipt?.number) || receipt.number < 1) return title;
-  const issue = el('button', { type: 'button', class: 'row-issue', 'aria-label': `GitHub issue #${receipt.number}`,
-    text: `#${receipt.number}`, onclick: () => void openGitHubIssue(matter) });
-  return el('span', { class: 'row-title-with-issue' }, title, issue);
+  const container = el('span', { class: 'row-title-with-issue', 'data-row-issue': matter.id }, title);
+  drawBriefIssue(container, receipt, matter);
+  return container;
 }
 
 // ---------------------------------------------------------------------------
@@ -1968,6 +2273,55 @@ function fromList(href) {
   return view.waiting ? `${href}${href.includes('?') ? '&' : '?'}show=waiting` : href;
 }
 
+function drawBriefNext(cell, main) {
+  const link = cell.querySelector('.row-main');
+  if (main === null) {
+    if (link && link === document.activeElement) {
+      cell.closest('.tabulator-row')?.querySelector('.row-title')?.focus({ preventScroll: true });
+    }
+    link?.remove();
+  } else if (link) {
+    link.setAttribute('href', fromList(main.href));
+    link.textContent = main.text;
+  } else {
+    cell.append(el('a', { class: 'button button-main row-main', href: fromList(main.href), text: main.text }));
+  }
+}
+
+function updateBriefCalendar() {
+  const changed = new Map();
+  for (const words of Object.values(view.brief).flat()) {
+    const calendar = view.calendar.get(words.id);
+    if (calendar === words.calendar) continue;
+    words.calendar = calendar;
+    changed.set(words.id, rowControls(words).main);
+  }
+  if (!changed.size) return;
+  // Include cells already assembled for the current grid render, which may
+  // still be waiting to attach them. No row or layout needs to be redrawn.
+  const cells = new Set([
+    ...document.querySelectorAll('[data-view="brief"] .cell-next'),
+    ...Object.values(grid.rows ?? {}).flatMap((rows) => rows.map((row) => row.nodes.next[0])),
+  ]);
+  for (const cell of cells) {
+    const id = cell.getAttribute('data-row');
+    if (changed.has(id)) drawBriefNext(cell, changed.get(id));
+  }
+}
+
+function updateBriefIssues() {
+  for (const words of Object.values(view.brief).flat()) words.github = view.github.get(words.id);
+  const containers = new Set([
+    ...document.querySelectorAll('[data-view="brief"] [data-row-issue]'),
+    ...Object.values(grid.rows ?? {}).flatMap((rows) => rows.map((row) => row.nodes.matter[0].querySelector('[data-row-issue]'))),
+  ]);
+  for (const container of containers) {
+    const id = container?.getAttribute('data-row-issue');
+    const matter = view.matters.get(id);
+    if (matter) drawBriefIssue(container, view.github.get(id), matter);
+  }
+}
+
 // The cells of one row, as nodes. Each carries the matter's ID, so a tap on
 // the row finds the matter. Done acts on the matter these words were made
 // from, kept with the row, so while a newer set of rows is on its way the
@@ -1985,11 +2339,13 @@ function rowNodes(words, sourceInMatter) {
   }
   const matter = cell(
     sourceInMatter && source !== null ? 'cell-matter cell-matter-source' : 'cell-matter',
-    withGitHubIssue(el('a', { class: 'row-title', href: page, text: words.title }), words.github, record),
+    withGitHubIssue(el('a', { class: 'row-title', href: page, 'data-tracker-control': 'matter-title', 'data-tracker-control-qid': words.id, text: words.title }), words.github, record),
     words.next === '' ? null : el('span', { class: 'row-next', text: words.next }),
     words.narrow === '' ? null : el('span', { class: 'row-narrow', text: words.narrow }),
     sourceInMatter ? source : null,
   );
+  const next = cell('cell-next');
+  drawBriefNext(next, controls.main);
   return {
     matter: [matter],
     person: [cell('cell-text', words.person === '' ? null : el('span', { class: words.proposed ? 'person-proposed' : null, text: words.person }), words.proposed ? el('span', { class: 'visually-hidden', text: ' (unconfirmed)' }) : null)],
@@ -1997,11 +2353,11 @@ function rowNodes(words, sourceInMatter) {
     lane: [cell('cell-lane', words.lane === '' ? null : el('span', { class: 'lane', text: words.lane }))],
     timing: [cell('cell-text', el('span', { text: words.timing }))],
     owes: [cell('cell-text', el('span', { text: words.owes }))],
-    next: [cell('cell-next', controls.main === null ? null : el('a', { class: 'button button-main row-main', href: list(controls.main.href), text: controls.main.text }))],
+    next: [next],
     done: [
       cell(
         'cell-done',
-        el('button', { type: 'button', class: 'button button-plain', 'aria-label': controls.done.label, onclick: () => void markDone(record) }, icon('done'), el('span', { text: controls.done.text })),
+        doneButton(record, controls.done.label, true),
       ),
     ],
     from: [cell('cell-source', source === null
@@ -2066,6 +2422,7 @@ async function drawGridNow(byKind, fence) {
   // Making the grid again empties the page for a moment, which takes it back
   // to its top: where it was scrolled to is kept, and put back.
   const scrolled = fitting ? { body: document.body.scrollTop, page: window.scrollY } : null;
+  const intent = briefScrollIntent;
   if (grid.instance !== null && (grid.mode !== mode || grid.shape !== shape || fitting)) {
     takeDownGrid(false);
   }
@@ -2132,7 +2489,7 @@ async function drawGridNow(byKind, fence) {
     return false;
   }
   trimColumnsMenu();
-  if (scrolled !== null) {
+  if (scrolled !== null && current() && intent === briefScrollIntent) {
     document.body.scrollTop = scrolled.body;
     window.scrollTo(0, scrolled.page);
   }
@@ -2148,7 +2505,7 @@ function fallbackList(rows) {
       'li',
       { class: 'fallback-row' },
       withGitHubIssue(el('a', { class: 'row-title', href: fromList(`#/matter/${words.id}`), text: words.title }), words.github, record),
-      el('button', { type: 'button', class: 'button button-plain', 'aria-label': rowControls(words).done.label, onclick: () => void markDone(record) }, icon('done'), el('span', { text: 'Done' })),
+      doneButton(record, rowControls(words).done.label, true),
     );
   });
 }
@@ -2174,10 +2531,13 @@ function drawViews() {
   // Save view and Add field are shown with the strip, with any Brief.
   document.querySelector('[data-brief-actions]').hidden = false;
   const strip = document.querySelector('[data-views]');
+  const active = document.activeElement;
+  const focused = active?.hasAttribute('data-brief-view') && active.closest('[data-views]') === strip;
   const narrow = screenIs(NARROW);
   document.querySelector('[data-views-open]').hidden = narrow || view.views === null;
   if (view.views === null) {
     strip.replaceChildren();
+    if (focused) document.querySelector('[data-filter]').focus({ preventScroll: true });
     return;
   }
   // A narrow screen only chooses: a sheet of views left open closes.
@@ -2187,9 +2547,31 @@ function drawViews() {
   }
   const mode = narrow ? 'narrow' : 'wide';
   const { device, first, columns, groups } = layoutNow(mode);
-  const tab = (name, chosen, choose) =>
-    el('button', { type: 'button', class: 'dg-tab', 'aria-pressed': isChosen(mode, device, chosen, first, columns, groups) ? 'true' : 'false', text: name, onclick: choose });
-  strip.replaceChildren(tab('Standard', null, () => chooseView(null)), ...view.views.map((one) => tab(one.name, one.layout, () => chooseView(one))));
+  const existing = new Map([...strip.children].map((button) => [button.getAttribute('data-brief-view'), button]));
+  let previous;
+  let index = 0;
+  for (const { id, name, layout } of [{ id: '', name: 'Standard', layout: null }, ...view.views]) {
+    const button = existing.get(id) ?? el('button', {
+      type: 'button', class: 'dg-tab', 'data-brief-view': id,
+      onclick: () => {
+        const chosen = view.views?.find((one) => one.id === id);
+        if (id === '' || chosen) chooseView(chosen ?? null);
+      },
+    });
+    existing.delete(id);
+    if (button.textContent !== name) button.textContent = name;
+    button.setAttribute('aria-pressed', String(isChosen(mode, device, layout, first, columns, groups)));
+    if (strip.children[index] !== button) {
+      if (previous) previous.after(button);
+      else strip.prepend(button);
+    }
+    previous = button;
+    index += 1;
+  }
+  for (const button of existing.values()) button.remove();
+  if (focused && document.activeElement !== active) {
+    (active.closest('[data-views]') === strip ? active : strip.children[0]).focus({ preventScroll: true });
+  }
 }
 
 // Choosing a view copies it into this device's layout, and the grid is made
@@ -2436,14 +2818,101 @@ function openFields() {
   name.focus();
 }
 
+const briefBadges = ['brief', 'waiting'];
+
+function announceBriefMotion(words) {
+  document.querySelector('[data-brief-motion-status]').textContent = words;
+}
+
+// A normal Brief read drives the final numbers. Roll only when it confirms
+// exactly the count change explained by this action.
+function confirmedBriefCounts(before, answer) {
+  if (answer.result !== 'changed') return null;
+  const now = new Date();
+  const membership = (matter) => ({
+    brief: Number(matter.state === 'open' || (matter.state === 'snoozed' && new Date(matter.snoozed_until) <= now)),
+    waiting: Number(matter.state === 'waiting'),
+  });
+  const was = membership(before);
+  const is = membership(answer.matter);
+  return { delta: Object.fromEntries(briefBadges.map((key) => [key, is[key] - was[key]])) };
+}
+
+function rollBriefCount(badge, old, value) {
+  const width = Math.max(old.length, value.length);
+  const was = old.padStart(width);
+  const next = value.padStart(width);
+  const accessible = el('span', { class: 'visually-hidden', text: value });
+  const visual = el('span', { class: 'brief-count-roll', 'aria-hidden': 'true' });
+  const direction = Number(value) > Number(old) ? -1 : 1;
+  const timing = { duration: 150, easing: 'ease-out' };
+  const finished = [];
+  visual.append(...Array.from(next, (digit, index) => {
+    const current = el('span', { class: 'brief-count-new', 'data-brief-digit': digit.trim() });
+    if (digit === was[index]) return current;
+    const former = el('span', { class: 'brief-count-old', 'data-brief-digit': was[index] });
+    const slot = el('span', { class: 'brief-count-slot' }, former, current);
+    finished.push(
+      former.animate([{ transform: 'none' }, { transform: `translateY(${direction * 100}%)` }], timing).finished,
+      current.animate([{ transform: `translateY(${direction * -100}%)` }, { transform: 'none' }], timing).finished,
+    );
+    return slot;
+  }));
+  badge.replaceChildren(accessible, visual);
+  // Each roll owns its nodes. A newer count or sign-out can replace them
+  // before the animations finish.
+  void Promise.allSettled(finished).then(() => {
+    if (badge.querySelector('.brief-count-roll') === visual) badge.textContent = value;
+  });
+}
+
+function drawBriefCounts(counts, confirmed) {
+  const badges = briefBadges.map((key) => {
+    const badge = document.querySelector(`[data-nav-count="${key}"]`);
+    return { key, badge, old: badge.textContent, value: String(counts[key]) };
+  });
+  const matches = confirmed && badges.every(({ key, old, value }) => old !== '' && Number(value) - Number(old) === confirmed.delta[key]);
+  const changed = badges.filter(({ old, value }) => old !== value);
+  for (const { badge, old, value } of changed) {
+    if (matches && badge.animate && briefMotion()) rollBriefCount(badge, old, value);
+    else badge.textContent = value;
+  }
+  if (matches && changed.length) {
+    announceBriefMotion(changed.map(({ key, value }) => `${key === 'brief' ? 'The Brief' : 'Waiting'} has ${value} ${value === '1' ? 'matter' : 'matters'}.`).join(' '));
+  }
+}
+
 // `token` is the number of the draw this belongs to, as for a matter: an
 // answer that comes back after a newer draw began is let go.
-async function renderBrief(token) {
+async function renderBrief(token, current, counts, stateRefresh) {
   const state = document.querySelector('[data-brief-state]');
   const retry = document.querySelector('[data-retry]');
-  const [answer, listed, settings, events, issues] = await Promise.all([call('brief_list', view.waiting ? { show: 'waiting' } : {}),
-    call('view_list'), call('settings_get'), call('event_list'), call('github_issue_status')]);
-  if (!latest(token)) {
+  const list = call('brief_list', view.waiting ? { show: 'waiting' } : {});
+  let rowsReady = false;
+  const viewsRead = call('view_list').then((listed) => {
+    if (!current()) return;
+    view.views = listed.result === 'listed' ? listed.views : null;
+    if (rowsReady) drawViews();
+  });
+  const settingsRead = call('settings_get').then((settings) => {
+    if (!current()) return;
+    view.picked = settings.result === 'settings' && Array.isArray(settings.settings?.lanes) ? settings.settings.lanes : [];
+  });
+  const eventsRead = call('event_list').then((events) => {
+    if (!current()) return;
+    view.calendar = waitingByMatter(events);
+    if (rowsReady) updateBriefCalendar();
+  });
+  const issuesRead = call('github_issue_status').then((issues) => {
+    if (!current()) return;
+    view.github = new Map(issues.result === 'issue_status' ? issues.issues.map((issue) => [issue.matter, issue]) : []);
+    if (rowsReady) updateBriefIssues();
+  });
+  // A confirmed state change can redraw from the winning Brief read and
+  // the context already in use. The sibling reads update their own controls.
+  if (!stateRefresh) await Promise.all([viewsRead, settingsRead, eventsRead, issuesRead]);
+  const answer = await list;
+  if (!current()) {
     return;
   }
   retry.hidden = true;
@@ -2460,19 +2929,20 @@ async function renderBrief(token) {
     return;
   }
   view.lanes = answer.lanes;
-  view.picked = settings.result === 'settings' && Array.isArray(settings.settings?.lanes) ? settings.settings.lanes : [];
   view.fields = Array.isArray(answer.fields) ? answer.fields : [];
-  view.views = listed.result === 'listed' ? listed.views : null;
-  document.querySelector('[data-nav-count="brief"]').textContent = String(answer.counts.brief);
-  document.querySelector('[data-nav-count="waiting"]').textContent = String(answer.counts.waiting);
-  await renderFreshness(token);
-  if (!latest(token)) {
+  drawBriefCounts(answer.counts, counts);
+  // Done and Undo keep the source labels already in use while the status
+  // bar refreshes. Its independent reads must not gate the row redraw.
+  const freshness = renderFreshness(token);
+  if (!stateRefresh) await freshness;
+  if (!current()) {
     return;
   }
-  const github = new Map(issues.result === 'issue_status' ? issues.issues.map((issue) => [issue.matter, issue]) : []);
   view.brief = briefRows(answer, { now: new Date(), labels: view.labels, mailboxAddresses: view.mailboxAddresses,
-    lineLabels: view.lineLabels, fields: view.fields, values: answer.values ?? {}, calendar: waitingByMatter(events), github });
+    lineLabels: view.lineLabels, fields: view.fields, values: answer.values ?? {}, calendar: view.calendar, github: view.github });
   view.matters = new Map(answer.groups.flatMap((group) => group.matters).map((matter) => [matter.id, matter]));
+  rowsReady = true;
+  if (pendingBriefBack?.origin === (location.hash || '#/')) pendingBriefBack.token = token;
   await drawBrief();
 }
 
@@ -2503,8 +2973,13 @@ async function drawBrief() {
   state.hidden = showing !== 0;
   drawViews();
   if (showing === 0) {
+    finishBriefBack();
     return;
   }
+  const region = document.querySelector('[data-scroll="rows"]');
+  const scrolled = region.scrollTop;
+  const bodyScroll = document.body.scrollTop;
+  const intent = briefScrollIntent;
   let first = true;
   for (const kind of KIND_ORDER) {
     const section = document.querySelector(`[data-kind-section="${kind}"]`);
@@ -2517,14 +2992,13 @@ async function drawBrief() {
   // which for a moment leaves their region with nothing to scroll. Where the
   // region was scrolled to is put back once they are drawn, so a matter
   // opened or closed beside the grid leaves the rows where they were.
-  const region = document.querySelector('[data-scroll="rows"]');
-  const scrolled = region.scrollTop;
   const gridDrawn = await drawGrid(shown);
   if (mine !== grid.draws || view.brief === null) {
     return;
   }
-  if (region.scrollTop !== scrolled) {
-    region.scrollTop = scrolled;
+  if (intent === briefScrollIntent) {
+    if (region.scrollTop !== scrolled) region.scrollTop = scrolled;
+    if (document.body.scrollTop !== bodyScroll) document.body.scrollTop = bodyScroll;
   }
   // The grid may have been made again, and other columns given way.
   document.querySelector('[data-filter-count]').textContent = toolsLine(showing, total, gridDrawn ? gaveTitles() : []);
@@ -2539,6 +3013,7 @@ async function drawBrief() {
     // hear the resize observer. Fit once against the room the rows now have.
     fitGridToRoom();
   }
+  if (mine === grid.draws) finishBriefBack();
 }
 
 // How fresh the Brief is, in the status bar along the foot of the window:
@@ -2785,7 +3260,7 @@ function editable({ label, shown, control, save, empty, key, version, fieldVersi
   // One row: the label, the value, and Edit at the right.
   row.append(el('span', { class: 'field-label', text: label }), value, edit);
   const open = (draft) => {
-    const form = el('form', { class: 'field-edit' });
+    const form = el('form', { class: 'field-edit', 'data-draft-key': key });
     const field = control();
     field.setAttribute('aria-label', label);
     if (draft !== undefined) {
@@ -2908,7 +3383,15 @@ async function renderMatter(id, params, box, state, token) {
   // the matter changed first, the page is shown as it is now with what was
   // typed still in its control.
   async function save(field, value, sent) {
-    return saved(draftKey(field), sent, await change('matter_edit', { matter: matter.id, version: matter.version, [field]: value }));
+    const attempt = matterWrites.get(matter.id);
+    const answer = await change('matter_edit', { matter: matter.id, version: matter.version, [field]: value });
+    if (field === 'notes' && attempt?.action === 'Undo' && matterWrites.get(matter.id) === attempt &&
+        answer.result === 'changed' && answer.matter.version === matter.version + 1 && sameMatterDisposition(answer.matter, matter)) {
+      // matter_edit checked the version sent by this form. Its receipt
+      // proves this particular revision was only a Notes save.
+      attempt.noteRevisions.add(matter.version);
+    }
+    return saved(draftKey(field), sent, answer);
   }
 
   // A value of one of the person's fields, on the same rule as a field of the matter's own.
@@ -2943,18 +3426,16 @@ async function renderMatter(id, params, box, state, token) {
   }
 
   async function setState(to, until) {
+    const session = drawn.session;
     const answer = await change('matter_set_state', until === undefined ? { matter: matter.id, to } : { matter: matter.id, to, until });
-    if (endedAnswer(answer)) {
+    if (session !== drawn.session || endedAnswer(answer)) {
       return;
     }
     if (answer.result !== 'changed' && answer.result !== 'already_so') {
       showAnswer(answer);
       return;
     }
-    if (answer.result === 'changed') {
-      rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
-    }
-    await rerender();
+    await rerender(confirmOtherMatterChange(matter, answer), { stateRefresh: true });
   }
 
   const later = MAIN_ACTION_LATER[params.get('from') ?? ''];
@@ -2966,9 +3447,9 @@ async function renderMatter(id, params, box, state, token) {
     { class: 'state-row' },
     el('span', { class: `badge badge-${shown.kind}`, text: shown.badge }),
     shown.main === 'reopen'
-      ? el('button', { type: 'button', class: 'button', text: 'Reopen', onclick: () => void setState('open') })
+      ? el('button', { type: 'button', class: 'button', 'data-reopen': '', text: 'Reopen', onclick: () => void setState('open') })
       : // Done here is the Brief's own Done, with its notice and Undo.
-        el('button', { type: 'button', class: 'button', onclick: () => void markDone(matter) }, icon('done'), el('span', { text: 'Done' })),
+        doneButton(matter),
     more,
   );
 
@@ -3170,6 +3651,12 @@ async function renderMatter(id, params, box, state, token) {
     el('section', { class: 'part', 'aria-labelledby': 'history-title' }, el('h2', { id: 'history-title', text: 'History' }), history),
   ];
   closeMore();
+  const active = document.activeElement;
+  const draft = box.getAttribute('data-shows') === id && active?.closest('[data-panel-matter], [data-matter]') === box
+    ? active.closest('[data-draft-key]') : null;
+  const selection = draft && typeof active.selectionStart === 'number'
+    ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
+  for (const animation of box.getAnimations?.() ?? []) animation.cancel();
   box.replaceChildren(...parts.filter((part) => part !== null));
   box.setAttribute('data-shows', matter.id);
   box.setAttribute('data-at', atMessages ? 'messages' : '');
@@ -3179,6 +3666,22 @@ async function renderMatter(id, params, box, state, token) {
   if (enterMessages) {
     box.querySelector('[id="messages-title"]').focus({ preventScroll: true });
     box.querySelector('[id="messages"]').scrollIntoView();
+  } else if (draft) {
+    const key = draft.getAttribute('data-draft-key');
+    const form = [...box.querySelectorAll('[data-draft-key]')].find((one) => one.getAttribute('data-draft-key') === key);
+    const control = form?.elements[[...draft.elements].indexOf(active)];
+    control?.focus({ preventScroll: true });
+    if (selection) control?.setSelectionRange?.(...selection);
+  }
+  if (briefEntry?.href === location.hash && !briefEntry.entered) {
+    briefEntry.entered = true;
+    if (briefMotion()) {
+      const beside = !document.querySelector('[data-panel]').hidden;
+      const direction = document.dir === 'rtl' ? -1 : 1;
+      const start = beside ? { opacity: .8, transform: `translateX(${direction * 8}px)` } : { opacity: .72 };
+      const finish = beside ? { opacity: 1, transform: 'none' } : { opacity: 1 };
+      box.animate?.([start, finish], { duration: beside ? 180 : 130, easing: 'ease-out' });
+    }
   }
 }
 
@@ -8619,10 +9122,114 @@ function navFor(path, params) {
   return path.startsWith('/start') ? 'start' : path.slice(1);
 }
 
-async function rerender() {
+function enteredBriefDetail(event) {
+  if (event.defaultPrevented || event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const link = event.target?.closest?.('a');
+  const href = link?.getAttribute('href');
+  if (link?.closest('[data-kind-section]')) rememberBriefEntry(href);
+}
+
+function rememberBriefEntry(href) {
+  if (!href?.startsWith('#/matter/') || href === location.hash) return;
+  const rows = document.querySelector('[data-scroll="rows"]');
+  const origin = fromList('#/');
+  const restoreScroll = !screenIs(MATTER_BESIDE);
+  briefEntry = { href, entered: false, origin, restoreScroll, page: window.scrollY, body: document.body.scrollTop, rows: rows.scrollTop };
+}
+
+function briefScrollPosition() {
+  return [document.querySelector('[data-scroll="rows"]').scrollTop, document.body.scrollTop, window.scrollY];
+}
+
+function restoreBriefEntry(entry) {
+  if ((location.hash || '#/') !== entry.origin) return;
+  const row = [...document.querySelectorAll('[data-view="brief"] .row-title')].find((link) =>
+    link.getAttribute('href').split('?')[0] === entry.href.split('?')[0] && visibleControl(link));
+  const active = document.activeElement;
+  // A remount can refocus the origin link before restoring the page's scroll.
+  // A different live control keeps the focus it already owns.
+  if (active !== row && active !== document.body && visibleControl(active) && !active.classList.contains('tabulator-cell')) return;
+  if (entry.restoreScroll && briefScrollPosition().some((value, at) => value !== entry.landing[at])) return;
+  if (entry.restoreScroll) {
+    document.querySelector('[data-scroll="rows"]').scrollTop = entry.rows;
+    document.body.scrollTop = entry.body;
+    window.scrollTo(0, entry.page);
+  }
+  if (row) revealBriefRow(row);
+  if (active !== row) (row ?? document.querySelector('[data-scroll="rows"]')).focus({ preventScroll: true });
+}
+
+function finishBriefBack() {
+  const entry = pendingBriefBack;
+  if (!entry || !latest(entry.token)) return;
+  pendingBriefBack = null;
+  restoreBriefEntry(entry);
+}
+
+// Observe the Brief's menu gesture around the grid's existing reorder. Only
+// displaced labels move. The grip, checkbox, pin and drop surface stay put.
+function wireBriefColumnMotion(toolbar) {
+  let dragging = null;
+  let latestMove = 0;
+  function clearDrag() {
+    dragging?.removeAttribute('data-brief-column-drag');
+    dragging = null;
+  }
+  toolbar.addEventListener('dragstart', (event) => {
+    const grip = event.target.closest('.dg-col-grip');
+    if (!grip) return;
+    clearDrag();
+    dragging = grip.closest('[data-grid-col]');
+    dragging.setAttribute('data-brief-column-drag', '');
+  }, true);
+  toolbar.addEventListener('dragend', clearDrag, true);
+  toolbar.addEventListener('toggle', (event) => {
+    if (event.target.hasAttribute('data-grid-columns') && !event.target.open) clearDrag();
+  }, true);
+  function moved(event) {
+    const row = event.target.closest('[data-grid-col]');
+    if (!row) return;
+    const panel = row.closest('.dg-columns-panel');
+    if (!panel) return;
+    const arrow = event.target.closest('.dg-col-grip') && ['ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight'].includes(event.key);
+    const drop = event.type === 'drop' && dragging && dragging !== row;
+    if (!arrow && !drop) return;
+    const key = (drop ? dragging : row).getAttribute('data-grid-col');
+    const previous = [...panel.querySelectorAll('[data-grid-col]')];
+    const keys = previous.map((item) => item.getAttribute('data-grid-col'));
+    const motion = briefMotion();
+    const before = motion ? previous.map((item) => item.getBoundingClientRect().top) : [];
+    if (drop) clearDrag();
+    const move = ++latestMove;
+    // A native key or drop can reach a microtask checkpoint between capture
+    // and the grid's target handler. Read the final menu in the next frame.
+    window.requestAnimationFrame(() => {
+      if (move !== latestMove) return;
+      const rows = [...toolbar.querySelectorAll('[data-grid-columns][open] [data-grid-col]')];
+      const current = rows.map((item) => item.getAttribute('data-grid-col'));
+      const index = current.indexOf(key);
+      if (index < 0 || index === keys.indexOf(key)) return;
+      const label = rows[index].querySelector('.dg-col-name').textContent;
+      announceBriefMotion(`${label}, column ${index + 1} of ${rows.length}.`);
+      if (!motion) return;
+      const after = rows.map((item) => item.getBoundingClientRect().top);
+      rows.forEach((item, position) => {
+        const offset = before[keys.indexOf(current[position])] - after[position];
+        if (current[position] === key || !offset) return;
+        item.querySelector('.dg-col-name').animate([{ transform: `translateY(${offset}px)` }, { transform: 'none' }], { duration: 140, easing: 'ease-out' });
+      });
+    });
+  }
+  toolbar.addEventListener('keydown', moved, true);
+  toolbar.addEventListener('drop', moved, true);
+}
+
+async function rerender(counts = null, { stateRefresh = false } = {}) {
   drawn.latest += 1;
   const token = drawn.latest;
   const session = drawn.session;
+  const route = location.hash;
+  const current = () => latest(token) && session === drawn.session && route === location.hash;
   const asked = { heard: drawn.heard, unanswered: drawn.unanswered };
   const { path, params } = readRoute();
   const beside = screenIs(MATTER_BESIDE);
@@ -8687,7 +9294,7 @@ async function rerender() {
     view.waiting = params.get('show') === 'waiting';
     view.open = open;
     document.querySelector('[data-panel-close]').setAttribute('href', view.waiting ? '#/?show=waiting' : '#/');
-    await renderBrief(token);
+    await renderBrief(token, current, counts, stateRefresh);
     if (open !== null && latest(token)) {
       await renderMatter(open, params, boxes[0].box, boxes[0].state, token);
     }
@@ -8709,7 +9316,11 @@ async function rerender() {
   } else if (views.matter) {
     view.open = null;
     document.querySelector('[data-matter-back]')?.setAttribute('href', params.get('show') === 'waiting' ? '#/?show=waiting' : '#/');
+    const badgeRead = stateRefresh ? call('brief_list').then((answer) => {
+      if (current() && answer.result === 'brief') drawBriefCounts(answer.counts, counts);
+    }) : null;
     await renderMatter(open, params, boxes[1].box, boxes[1].state, token);
+    await badgeRead;
   } else if (views.search) {
     await renderSearch(params.get('words') ?? '', token);
   } else if (views.held) {
@@ -8742,7 +9353,8 @@ async function rerender() {
         drawSignedOut();
       }
     } else if (!(drawn.unanswered > asked.unanswered && drawn.heard === asked.heard)) {
-      await renderFreshness(token);
+      const freshness = renderFreshness(token);
+      if (!stateRefresh) await freshness;
     }
   }
   // Any screen a signed-in person sees, the first-run walk apart: the mail
@@ -8797,7 +9409,9 @@ if (typeof document !== 'undefined') {
     const row = event.target.closest('.tabulator-row');
     const id = row?.querySelector('[data-row]')?.getAttribute('data-row') ?? undefined;
     if (id !== undefined) {
-      location.hash = `#/matter/${id}${view.waiting ? '?show=waiting' : ''}`;
+      const href = `#/matter/${id}${view.waiting ? '?show=waiting' : ''}`;
+      rememberBriefEntry(href);
+      location.hash = href;
     }
   });
   // The grids of the three kinds scroll sideways together, under the one
@@ -9007,6 +9621,26 @@ if (typeof document !== 'undefined') {
   // grid is fitted to it.
   if (typeof window.ResizeObserver === 'function') {
     new window.ResizeObserver(fitGridToRoom).observe(document.querySelector('[data-kinds]'));
+    const sheet = document.querySelector('link[href="/app.css"]')?.sheet;
+    if (sheet) {
+      const stack = document.querySelector('.notice-stack');
+      // Publish the measured geometry through the app's loaded stylesheet.
+      const rule = sheet.insertRule('body {}', sheet.cssRules.length);
+      const stackSize = sheet.cssRules[rule].style;
+      let previousHeight = 0;
+      new window.ResizeObserver(() => {
+        const height = Math.ceil(stack.getBoundingClientRect().height);
+        stackSize.setProperty('--notice-stack-height', `${height}px`);
+        const focus = recoveryFocus;
+        recoveryFocus = null;
+        if (height > previousHeight && focus && focus.control === document.activeElement && focus.intent === briefScrollIntent &&
+            focus.route === location.hash && visibleControl(focus.control)) {
+          const overlap = briefRecoveryOverlap(focus.control, focus.control.getBoundingClientRect());
+          if (overlap?.within && overlap.covered > 0) overlap.owner.scrollTop += Math.ceil(overlap.covered);
+        }
+        previousHeight = height;
+      }).observe(stack);
+    }
   }
   // The count of fits running starts again at each thing done from outside.
   window.addEventListener('resize', fitsStartAgain);
@@ -9017,7 +9651,10 @@ if (typeof document !== 'undefined') {
   document.addEventListener('change', fitsStartAgain, true);
   // The browser tells of each time the component draws its controls again,
   // and a phone's Columns menu is trimmed of Done's row.
-  document.querySelector('[data-view="brief"] [data-grid-toolbar]').addEventListener('toggle', fitColumnsMenu, true);
+  const briefToolbar = document.querySelector('[data-view="brief"] [data-grid-toolbar]');
+  briefToolbar.addEventListener('toggle', fitColumnsMenu, true);
+  wireBriefColumnMotion(briefToolbar);
+  document.querySelector('[data-view="brief"]').addEventListener('click', enteredBriefDetail);
   if (typeof window.MutationObserver === 'function') {
     new window.MutationObserver(trimColumnsMenu).observe(document.querySelector('[data-view="brief"] [data-grid-toolbar]'), { childList: true, subtree: true });
   }
@@ -9031,9 +9668,22 @@ if (typeof document !== 'undefined') {
   }
   document.querySelector('[data-view="texts"] [data-scroll="list"]')?.addEventListener('scroll', fitColumnsMenu);
   let shownBefore = readRoute();
+  for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'touchmove', 'input']) {
+    document.addEventListener(event, (interaction) => {
+      pendingBriefBack = null;
+      if (event !== 'input' && (event !== 'keydown' || SCROLL_KEYS.includes(interaction.key))) briefScrollIntent += 1;
+    }, { capture: true, passive: true });
+  }
+  document.addEventListener('focusin', (event) => {
+    if (pendingBriefBack && !event.target.closest('.tabulator-row')) pendingBriefBack = null;
+  });
   window.addEventListener('hashchange', () => {
     if (githubIssueRoute !== null && githubIssueRoute !== location.hash) closeGitHubIssue();
     const now = readRoute();
+    const restore = briefEntry && now.path === '/' && (location.hash || '#/') === briefEntry.origin
+      && shownBefore.path === briefEntry.href.split('?')[0].slice(1) ? briefEntry : null;
+    if (pendingBriefBack && (location.hash || '#/') !== pendingBriefBack.origin) pendingBriefBack = null;
+    if (!now.path.startsWith('/matter/')) briefEntry = null;
     closeMailPlaces(viewsFor(now.path, false).mail && Boolean(document.activeElement?.closest('[data-mail-places-box]')));
     const back = scrollResets(shownBefore, now, screenIs(WIDE), screenIs(MATTER_BESIDE));
     if (back === 'all') {
@@ -9048,6 +9698,7 @@ if (typeof document !== 'undefined') {
       }
     }
     shownBefore = now;
+    if (restore) pendingBriefBack = { ...restore, landing: briefScrollPosition() };
     void rerender();
   });
   void rerender();
