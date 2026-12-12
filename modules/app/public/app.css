@@ -274,6 +274,11 @@ pre {
   height: var(--base-size-24);
 }
 
+/* Hidden until a phone width. The header mark is the one shown on a wider sign-in screen. */
+.signin-mark {
+  display: none;
+}
+
 .nav {
   display: flex;
   margin-left: auto;
@@ -317,9 +322,17 @@ pre {
 
 @media (max-width: 600px) {
   /* On a phone the four links fill the bar, each with its icon over a short
-     name; "The Brief" is the way home. */
+     name; "The Brief" is the way home. The header mark stays hidden, and the
+     sign-in step shows that same mark. */
   .home {
     display: none;
+  }
+
+  .signin-mark {
+    display: block;
+    width: var(--base-size-24);
+    height: var(--base-size-24);
+    margin-bottom: var(--base-size-8);
   }
 
   .bar {

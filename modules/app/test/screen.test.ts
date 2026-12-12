@@ -1177,6 +1177,23 @@ test("the mark is the pigeon with its cape and the conversation bubbles: the pag
   }
 });
 
+test('the sign-in step shows the same mark at 600 CSS px and narrower, and a phone still hides the header mark', async () => {
+  const signin = /<section data-step="signin"[\s\S]*?<\/section>/.exec(page)?.[0] ?? '';
+  assert.match(signin, /<h2 class="settings-group-title" id="step-signin"><img class="signin-mark" src="\/icon-small\.svg" alt="" width="24" height="24">Your password/);
+  assert.equal(page.slice(0, page.indexOf('data-step="signin"')).includes('signin-mark'), false);
+  const css = (await readFile(path.join(publicFolder, 'app.css'), 'utf8')).replaceAll('\r\n', '\n');
+  const rules = cssRules(css);
+  const declared = (media: string, selector: string, property: string) =>
+    rules
+      .filter((rule) => rule.media === media && rule.selectors.includes(selector))
+      .map((rule) => rule.declarations.get(property))
+      .findLast((value) => value !== undefined);
+  assert.equal(declared('', '.signin-mark', 'display'), 'none');
+  assert.equal(declared('(max-width: 600px)', '.signin-mark', 'display'), 'block');
+  assert.equal(declared('(max-width: 600px)', '.signin-mark', 'width'), declared('', '.home-mark', 'width'));
+  assert.equal(declared('(max-width: 600px)', '.home', 'display'), 'none');
+});
+
 test("every entry of the navigation has a name a screen reader says, on a phone too, where the Brief's is its short name", async () => {
   const css = await readFile(path.join(publicFolder, 'app.css'), 'utf8');
   // On a phone the Brief's long name is not shown, and its short one is.
