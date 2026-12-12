@@ -31,7 +31,7 @@ const columns = [
   ['words', 'Words', 168], ['matter', 'On the Brief', 170],
 ].map(([key, title, width]) => ({ key, title, width, type: 'text', binding: { mode: 'source', summary: title } }));
 
-export function makeCallsView({ root, el, call, whenName, rerender, personNames = async () => new Map() }) {
+export function makeCallsView({ root, el, call, whenName, rerender, sourceGlyph, personNames = async () => new Map() }) {
   const find = (name) => root.querySelector(`[data-calls-${name}]`);
   const list = find('list');
   const gridPlace = find('grid');
@@ -118,11 +118,18 @@ export function makeCallsView({ root, el, call, whenName, rerender, personNames 
     : el('a', { class: 'row-title', href: `#/matter/${matter.id}`, text: matter.title });
   const time = (row) => el('time', { datetime: row.happened_at, text: whenName(row.happened_at) });
 
+  function directionNode(row, suffix = '') {
+    const text = `${directionResult(row)}${suffix}`;
+    return row.via === 'voicemail'
+      ? el('span', { class: 'calls-voicemail' }, sourceGlyph('voicemail'), text)
+      : el('span', { text });
+  }
+
   function compact(row) {
     return el('li', { class: 'calls-row' },
       el('a', { class: 'calls-row-link', href: `${callsHome}/${row.message}` },
         el('span', { class: 'calls-row-top' }, el('strong', { text: titleOf(row) }), time(row)),
-        el('span', { class: 'calls-row-bottom' }, el('span', { text: nameOfCall(row) !== null && row.number !== '' ? `${directionResult(row)} · ${row.number}` : directionResult(row) }),
+        el('span', { class: 'calls-row-bottom' }, directionNode(row, nameOfCall(row) !== null && row.number !== '' ? ` · ${row.number}` : ''),
           el('span', { class: 'calls-row-text', text: previewOf(row) }),
           row.matter === null ? null : el('span', { class: 'calls-row-matter', text: row.matter.title }))));
   }
@@ -139,7 +146,7 @@ export function makeCallsView({ root, el, call, whenName, rerender, personNames 
       nodes: {
         when: cell(time(row)),
         who: cell(callLink(row, party), numberShown(row) ? el('span', { class: 'muted calls-number', text: row.number }) : null),
-        direction: cell(direction), length: cell(length), words: cell(preview), matter: cell(matterLink(row.matter)),
+        direction: cell(directionNode(row)), length: cell(length), words: cell(preview), matter: cell(matterLink(row.matter)),
       },
     };
   }
@@ -223,7 +230,7 @@ export function makeCallsView({ root, el, call, whenName, rerender, personNames 
     setState('');
     const heading = el('h2', { class: 'calls-party', tabindex: '-1', text: titleOf(row) });
     detail.append(heading,
-      el('p', { class: 'muted calls-detail-meta' }, time(row), ` · ${directionResult(row)}`,
+      el('p', { class: 'muted calls-detail-meta' }, time(row), ' · ', directionNode(row),
         numberShown(row) ? ` · ${row.number}` : null,
         sentAs(row) === '' ? null : ` · Sent as ${sentAs(row)}`,
         row.duration_seconds === null ? null : ` · ${lengthOf(row.duration_seconds)}`),
@@ -257,11 +264,13 @@ export function makeCallsView({ root, el, call, whenName, rerender, personNames 
     const selected = file.files[0];
     if ((words.value.trim() !== '') === (selected !== undefined)) {
       saveStatus.textContent = 'Paste transcript words or choose one text file.';
+      words.focus();
       return;
     }
     const date = new Date(when.value);
     if (!Number.isFinite(date.getTime())) {
       saveStatus.textContent = 'Choose when the call happened.';
+      when.focus();
       return;
     }
     const data = new FormData(form);

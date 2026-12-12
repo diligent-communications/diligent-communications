@@ -233,14 +233,14 @@
                 <label>When <input name="happened_at" type="datetime-local" required></label>
                 <label>Direction <select name="direction"><option value="unknown">Unknown</option><option value="in">In</option><option value="out">Out</option></select></label>
               </div>
-              <label>Paste transcript<textarea name="words" rows="6" maxlength="20000"></textarea></label>
-              <label>Or choose a text file <input type="file" data-calls-file accept=".txt,text/plain"></label>
+              <label>Paste transcript<textarea name="words" rows="6" maxlength="20000" aria-describedby="calls-save-state"></textarea></label>
+              <label>Or choose a text file <input type="file" data-calls-file accept=".txt,text/plain" aria-describedby="calls-save-state"></label>
               <div class="calls-form-actions">
                 <button type="submit" class="button button-main">Add transcript</button>
                 <button type="button" class="button" data-calls-cancel>Cancel</button>
               </div>
             </fieldset>
-            <p data-calls-save-state role="status" class="state-line"></p>
+            <p id="calls-save-state" data-calls-save-state role="status" class="state-line"></p>
           </form>
           <div data-calls-list>
             <p class="muted calls-freshness" data-calls-freshness hidden></p>
@@ -329,39 +329,49 @@
         <div class="view-body" data-scroll="page" tabindex="-1">
           <p class="state-line" data-accounts-returned role="status" hidden></p>
 
-          <!-- The notice comes before every control that opens Google's page. -->
+          <!-- The scope and full notice stay ahead of every Google connection control. -->
           <section class="google-notice" data-google-notice aria-labelledby="before-google">
-            <h2 class="settings-group-title" id="before-google">Before you go to Google</h2>
-            <div class="settings-row">
-              <div class="settings-label">
-                <h3 class="settings-title">Your Google set-up</h3>
-                <p class="settings-description" data-says="own">The Google set-up is your own. You made it in your own Google account, and its two values stay locked away in this install, with the mailbox they are for.</p>
+            <details class="settings-more mailbox-permissions">
+              <summary class="settings-row" aria-describedby="google-permissions-summary">
+                <h2 id="before-google" aria-label="Google permissions">
+                  <span class="settings-label">
+                    <span class="settings-title">Google permissions</span>
+                    <span id="google-permissions-summary" class="settings-description">Identify the mailbox and read, organise and draft mail. Sending requires your action. Calendar access is separate, for its primary calendar.</span>
+                  </span>
+                  <span class="settings-description" aria-hidden="true">Details</span>
+                </h2>
+              </summary>
+              <div class="settings-row">
+                <div class="settings-label">
+                  <h3 class="settings-title">Your Google set-up</h3>
+                  <p class="settings-description" data-says="own">The Google set-up is your own. You made it in your own Google account, and its two values stay locked away in this install, with the mailbox they are for.</p>
+                </div>
               </div>
-            </div>
-            <div class="settings-row">
-              <div class="settings-label">
-                <h3 class="settings-title">Google permissions</h3>
-                <p class="settings-description" data-says="asks">Diligent asks Google which account this is and its address, and to read and organise its mail: archive, label, mark read or unread, star, move to Trash and mark as spam. Diligent can also save unsent drafts. Google's page says this permission can also compose and send mail. Diligent sends a draft only when the owner asks it to, and never permanently deletes sent or received mail. The owner's Discard permanently deletes only the owner's unsent draft.</p>
+              <div class="settings-row">
+                <div class="settings-label">
+                  <h3 class="settings-title">Google permissions</h3>
+                  <p class="settings-description" data-says="asks">Diligent asks Google which account this is and its address, and to read and organise its mail: archive, label, mark read or unread, star, move to Trash and mark as spam. Diligent can also save unsent drafts. Google's page says this permission can also compose and send mail. Diligent sends a draft only when the owner asks it to, and never permanently deletes sent or received mail. The owner's Discard permanently deletes only the owner's unsent draft.</p>
+                </div>
               </div>
-            </div>
-            <div class="settings-row">
-              <div class="settings-label">
-                <h3 class="settings-title">What Diligent keeps</h3>
-                <p class="settings-description" data-says="keeps">Diligent keeps no copy of a mail. It keeps a summary, a short quote and a link back to the mail.</p>
+              <div class="settings-row">
+                <div class="settings-label">
+                  <h3 class="settings-title">What Diligent keeps</h3>
+                  <p class="settings-description" data-says="keeps">Diligent keeps no copy of a mail. It keeps a summary, a short quote and a link back to the mail.</p>
+                </div>
               </div>
-            </div>
-            <div class="settings-row">
-              <div class="settings-label">
-                <h3 class="settings-title">What agents can see</h3>
-                <p class="settings-description" data-says="agent">An agent you have made may be handed a mail's words when the handover level is full. At reference it is handed only the mail's IDs. The handover level is in Settings, under Sorting.</p>
+              <div class="settings-row">
+                <div class="settings-label">
+                  <h3 class="settings-title">What agents can see</h3>
+                  <p class="settings-description" data-says="agent">An agent you have made may be handed a mail's words when the handover level is full. At reference it is handed only the mail's IDs. The handover level is in Settings, under Sorting.</p>
+                </div>
               </div>
-            </div>
-            <div class="settings-row">
-              <div class="settings-label">
-                <h3 class="settings-title">Disconnecting a mailbox</h3>
-                <p class="settings-description" data-says="disconnect">To disconnect, use Disconnect on the mailbox in Mailboxes. That erases Diligent's sign-in for it; the set-up stays locked away with it. To take back Google's permission as well, remove Diligent from the third-party connections in your Google account.</p>
+              <div class="settings-row">
+                <div class="settings-label">
+                  <h3 class="settings-title">Disconnecting a mailbox</h3>
+                  <p class="settings-description" data-says="disconnect">To disconnect, use Disconnect on the mailbox in Mailboxes. That erases Diligent's sign-in for it; the set-up stays locked away with it. To take back Google's permission as well, remove Diligent from the third-party connections in your Google account.</p>
+                </div>
               </div>
-            </div>
+            </details>
           </section>
 
           <h2 class="settings-group-title">Your mailboxes</h2>
@@ -762,8 +772,8 @@
                     <div class="settings-control">
                       <select id="agent-set-level" aria-describedby="agent-set-level-help" name="level">
                         <option value="">leave as it is</option>
-                        <option value="read">read</option>
-                        <option value="prepare">prepare</option>
+                        <option value="read">Read</option>
+                        <option value="prepare">Prepare</option>
                         <option value="act">Act for you</option>
                       </select>
                     </div>
@@ -792,7 +802,7 @@
               <p class="settings-section-note">Set when mail is checked and what sorting agents can use.</p>
 
               <!-- Each setting shows what it is now, from settings_get, beside the control that changes it. -->
-              <form data-operation="settings_set" data-request-id>
+              <form class="sorting-setting" data-operation="settings_set" data-sort-setting data-request-id>
                 <div class="settings-row">
                   <div class="settings-label">
                     <label class="settings-title" for="change-handover-level-handover-level">Mail handover</label>
@@ -800,17 +810,17 @@
                   </div>
                   <div class="settings-control">
                     <select id="change-handover-level-handover-level" aria-describedby="change-handover-level-handover-level-help" name="handover_level">
-                      <option value="">leave as it is</option>
+                      <option value="">Leave unchanged</option>
                       <option value="full">full: the words of each message</option>
                       <option value="reference">reference: only its IDs</option>
                     </select>
                     <button type="submit" class="button" aria-label="Save mail handover">Save</button>
                   </div>
+                  <output aria-live="polite"></output>
                 </div>
-                <output></output>
               </form>
 
-              <form data-operation="settings_set" data-request-id>
+              <form class="sorting-setting" data-operation="settings_set" data-sort-setting data-request-id>
                 <div class="settings-row">
                   <div class="settings-label">
                     <label class="settings-title" for="change-mail-check-minutes-mail-check-minutes">Check interval</label>
@@ -818,46 +828,47 @@
                   </div>
                   <div class="settings-control">
                     <select id="change-mail-check-minutes-mail-check-minutes" aria-describedby="change-mail-check-minutes-mail-check-minutes-help" name="mail_check_minutes" data-kind="count">
-                      <option value="">leave as it is</option>
+                      <option value="">Leave unchanged</option>
                       <option value="5">5 minutes</option>
                       <option value="10">10 minutes</option>
                       <option value="15">15 minutes</option>
                       <option value="20">20 minutes</option>
                       <option value="30">30 minutes</option>
-                      <option value="60">hour</option>
+                      <option value="60">60 minutes</option>
                     </select>
                     <button type="submit" class="button" aria-label="Save check interval">Save</button>
                   </div>
+                  <output aria-live="polite"></output>
                 </div>
-                <output></output>
               </form>
 
-              <form data-operation="settings_set" data-request-id>
+              <form class="sorting-setting" data-operation="settings_set" data-sort-setting data-request-id>
                 <div class="settings-row">
                   <div class="settings-label">
                     <label class="settings-title" for="change-lanes-lanes">Preferred lanes</label>
-                    <p class="settings-description" id="change-lanes-lanes-help">Use commas, or leave blank to pick none. <span class="settings-current">Now: <span data-setting-now="lanes"></span></span></p>
+                    <p class="settings-description" id="change-lanes-lanes-help">Separate lanes with commas. Save an empty field to clear all lanes. <span class="settings-current">Now: <span data-setting-now="lanes"></span></span></p>
                   </div>
                   <div class="settings-control">
                     <input id="change-lanes-lanes" aria-describedby="change-lanes-lanes-help" name="lanes" type="text" autocomplete="off" maxlength="400" placeholder="work, home" data-empty data-trim>
                     <button type="submit" class="button" aria-label="Save preferred lanes">Save</button>
                   </div>
+                  <output aria-live="polite"></output>
                 </div>
-                <output></output>
               </form>
 
-              <form data-operation="settings_set" data-request-id>
+              <form class="sorting-setting" data-operation="settings_set" data-sort-setting data-request-id>
                 <div class="settings-row">
                   <div class="settings-label">
                     <label class="settings-title" for="change-mail-look-back-days-mail-look-back-days">Mail look-back</label>
-                    <p class="settings-description" id="change-mail-look-back-days-mail-look-back-days-help">Set how far back to check new mailboxes. <span class="settings-current">Now: <span data-setting-now="mail_look_back_days"></span></span></p>
+                    <p class="settings-description" id="change-mail-look-back-days-mail-look-back-days-help">Check new mailboxes 1–90 days back. Leave blank to keep the current value. <span class="settings-current">Now: <span data-setting-now="mail_look_back_days"></span></span></p>
                   </div>
                   <div class="settings-control">
-                    <input id="change-mail-look-back-days-mail-look-back-days" aria-describedby="change-mail-look-back-days-mail-look-back-days-help" class="settings-input-narrow" name="mail_look_back_days" type="number" data-kind="count" min="1" max="90" placeholder="14">
+                    <input id="change-mail-look-back-days-mail-look-back-days" aria-describedby="change-mail-look-back-days-mail-look-back-days-help" class="settings-input-narrow" name="mail_look_back_days" type="number" data-kind="count" min="1" max="90">
+                    <span class="settings-description" aria-hidden="true">days</span>
                     <button type="submit" class="button" aria-label="Save mail look-back">Save</button>
                   </div>
+                  <output aria-live="polite"></output>
                 </div>
-                <output></output>
               </form>
 
               <form data-operation="settings_get">
@@ -1801,12 +1812,12 @@
                 <div class="settings-row">
                   <div class="settings-label">
                     <label class="settings-title" for="walk-agent-create-level">Level</label>
-                    <p class="settings-description" id="walk-agent-create-level-help">Choose read access or allow the agent to prepare the Brief.</p>
+                    <p class="settings-description" id="walk-agent-create-level-help">Read opens the Brief. Prepare also lets the agent sort mail.</p>
                   </div>
                   <div class="settings-control">
                     <select id="walk-agent-create-level" aria-describedby="walk-agent-create-level-help" name="level" required>
-                      <option value="prepare" selected>prepare: it may sort</option>
-                      <option value="read">read: it may only look</option>
+                      <option value="prepare" selected>Prepare</option>
+                      <option value="read">Read</option>
                     </select>
                   </div>
                 </div>
@@ -1893,8 +1904,8 @@
           </div>
           <div class="settings-control">
             <select id="new-agent-level" name="level" aria-describedby="new-agent-level-help" required>
-              <option value="read">read</option>
-              <option value="prepare">prepare</option>
+              <option value="read">Read</option>
+              <option value="prepare">Prepare</option>
             </select>
           </div>
         </div>

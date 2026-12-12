@@ -27,6 +27,7 @@ import { loadMails } from '../../sources/test/helpers/pretend-mailbox.ts';
 import { LATER } from '../../sources/test/helpers/pretend-mails.ts';
 import { openPage } from './helpers/stand-in-page.ts';
 import type { PageEvent, PageNode, StandInPage } from './helpers/stand-in-page.ts';
+import { loadBriefSources } from './helpers/brief-sources.ts';
 
 const publicFolder = path.join(import.meta.dirname, '..', 'public');
 const script = pathToFileURL(path.join(publicFolder, 'app.js'));
@@ -882,7 +883,7 @@ type PhoneGrid = {
   made(times: number, what: string): Promise<void>;
 };
 
-async function withPhoneGrid(local: ReturnType<typeof recordingStorage>, body: (phone: PhoneGrid) => Promise<void>): Promise<void> {
+async function withPhoneGrid(local: ReturnType<typeof recordingStorage>, body: (phone: PhoneGrid) => Promise<void>, room = 341, on?: OnPage): Promise<void> {
   let controlsDrawn: () => void = () => {};
   const watcher = class {
     constructor(heard: () => void) {
@@ -891,8 +892,8 @@ async function withPhoneGrid(local: ReturnType<typeof recordingStorage>, body: (
     observe(): void {}
   };
   const grid = componentGrid(() => controlsDrawn());
-  await withPage('#/', { wide: false, grid, window: { localStorage: local.storage, MutationObserver: watcher } }, async (page) => {
-    (q(page, '[data-kinds]') as PageNode & { clientWidth?: number }).clientWidth = 341;
+  await withPage('#/', { wide: false, grid, ...(on === undefined ? {} : { on }), window: { localStorage: local.storage, MutationObserver: watcher } }, async (page) => {
+    (q(page, '[data-kinds]') as PageNode & { clientWidth?: number }).clientWidth = room;
     await page.until(() => stubTitles(page).length > 0, 'the rows drawn');
     await page.idle();
     const start = grid.made.created;
@@ -934,6 +935,42 @@ function withLegacyPhoneGrid(local: ReturnType<typeof recordingStorage>, body: (
 }
 
 const boxOf = (model: ComponentModel, key: string): PageNode & { checked?: boolean; disabled?: boolean } => model.row(key)!.querySelector('input[type="checkbox"]')!;
+
+test('Source moves into the two-line row only when its chosen column does not fit', async () => {
+  const own = await startBriefInstall();
+  try {
+    await loadBriefSources(own.install, own.onScreen, 'a1b2');
+    const local = recordingStorage();
+    const check = (phone: PhoneGrid, placement: 'matter' | 'from' | null): void => {
+      const row = phone.grid.made.rows.do!.find((one) => one.values.matter === 'Check the site update')!;
+      assert.equal(row.values.from, 'Call', 'grouping still uses the source kind');
+      const sources = (cell: string): PageNode[] => phone.model().drawn().some(([key]) => cell === key)
+        ? row.nodes[cell]![0]!.querySelectorAll('.row-source') : [];
+      assert.deepEqual([sources('matter').length, sources('from').length], [Number(placement === 'matter'), Number(placement === 'from')]);
+      if (placement !== null) {
+        const link = sources(placement)[0]!;
+        assert.equal(link.getAttribute('href'), `#/matter/${row.id}?at=messages`);
+        assert.equal(link.getAttribute('aria-label'), 'Source for Check the site update: Call, Fixture dispatch');
+        assert.ok(link.querySelector('.source-glyph-call'), 'the Brief shows the call kind supplied by the public line');
+      }
+      assert.equal(row.nodes.done[0]!.querySelector('button')!.getAttribute('aria-label'), 'Done: Check the site update');
+    };
+
+    await withPhoneGrid(local, async (phone) => {
+      check(phone, 'matter');
+      assert.equal(phone.kept(), null, 'automatic fitting leaves the default choice alone');
+      await phone.tick('from', false);
+      check(phone, null);
+    }, 317, own);
+    await withPhoneGrid(local, async (phone) => {
+      check(phone, null);
+      await phone.tick('from', true);
+      check(phone, 'from');
+    }, 318, own);
+  } finally {
+    await own.close();
+  }
+});
 
 test("on a phone the Columns menu changes which columns are chosen and their order, and nothing else: it has no row for Done, no list of pins and no width field, and one line saying the screen sets them; a pin or a width the component is told of all the same is not left on the grid and not kept, and Done stays last", async () => {
   const local = recordingStorage();
@@ -1351,13 +1388,10 @@ test("on a phone the grid is fitted to its room: made again, once, for the room 
     kinds.clientWidth = inside;
     await page.until(() => stubTitles(page).length > 0, 'the rows drawn');
     await page.idle();
-    assert.deepEqual(widths(), [356 - 104 - 84 - 2], 'made for the room it had before any row was drawn');
     assert.equal(kinds.clientWidth, 341, 'the rows took the scrollbar\'s room');
 
-    // The browser tells of the room with the rows drawn: the grid is made for it.
-    roomChanged();
-    await page.until(() => base.made.created === 2 && stubTitles(page).length > 0, 'the grid made again for the room with its rows');
-    await page.idle();
+    // The first draw reconciles the scrollbar even when the observer has
+    // not yet reported the room with rows.
     assert.deepEqual(widths(), [356 - 104 - 84 - 2, 341 - 104 - 84 - 2], 'the room read with the rows drawn, not the wider one read while the new grid had none');
     assert.deepEqual([base.made.created, base.made.destroyed], [2, 1], 'made again once, and no more');
     assert.equal(page.document.querySelectorAll('.fallback-row').length, 0, 'the rows are in the grid, not the plain list');
@@ -2180,7 +2214,7 @@ test("a message's Source checks the source when pressed and offers Open in Gmail
       await withPage('#/', { wide, on: mail, grid }, async (page) => {
         await page.until(() => stubTitles(page).length > 0, 'Brief rows');
         const row = Object.values(grid.made.rows).flat().find((one) => one.id === fence.matter.id)!;
-        const entry = row.nodes.from![0]!.querySelector('a')!;
+        const entry = row.nodes[wide ? 'from' : 'matter']![0]!.querySelector('.row-source')!;
         assert.equal(entry.getAttribute('aria-label'), `Source for ${fence.matter.title}: Gmail, Work`);
         assert.equal(entry.getAttribute('href'), `${hash}?at=messages`);
         page.go(entry.getAttribute('href')!);
@@ -3356,6 +3390,27 @@ test("an answer to the walk's form that comes back after signing out writes noth
   }
 });
 
+test('a refused sign-in restores submit focus only when the browser dropped it', async () => {
+  await withPage(SIGN_IN_STEP, { wide: false }, async (page) => {
+    await page.until(() => inWalk(page, 'signin'), 'the sign-in step');
+    const form = walkForm(page, 'sign_in');
+    const password = form.querySelector('input[name="password"]')!;
+    const submit = form.querySelector('button[type="submit"]')!;
+    for (const target of [q(page, 'body'), password]) {
+      password.value = 'wrong-synthetic-password';
+      submit.focus();
+      const pending = page.hold('sign_in');
+      await form.fire('submit');
+      await pending.reached;
+      target.focus();
+      pending.release();
+      await page.idle();
+      assert.match(form.querySelector('output')!.textContent, /wrong_password/);
+      assert.equal(page.document.activeElement, target === password ? password : submit);
+    }
+  });
+});
+
 test("the walk's list of what is set up is drawn only while it is the latest draw: one left before its answers came is let go", async () => {
   await withPage('#/start/lanes', { wide: true }, async (page) => {
     await page.until(() => q(page, '[data-start-lanes]').textContent !== '', 'the lanes step');
@@ -3526,6 +3581,457 @@ test("the status bar is shown with every view, on a wide screen and on a phone: 
     });
   } finally {
     await mail.close();
+  }
+});
+
+test('sorting saves confirm their own current value and preserve drafts and exact retries', async () => {
+  const own = await startBriefInstall();
+  try {
+    await own.onScreen.call('settings_set', { lanes: 'work, home' });
+    await withPage('#/settings?part=sorting', { wide: false, on: own }, async (page) => {
+      const current = (name: string) => q(page, `[data-setting-now="${name}"]`);
+      const form = (name: string) => current(name).closest('form')!;
+      const control = (name: string) => form(name).querySelector(`[name="${name}"]`)!;
+      const message = (name: string) => form(name).querySelector('output')!.textContent;
+      const saves = () => page.requests.filter((request) => request.operation === 'settings_set').map((request) => request.input);
+      const check = 'mail_look_back_days';
+      const neighbor = 'mail_check_minutes';
+      const submitter = form(check).querySelector('button[type="submit"]')!;
+      await page.until(() => current(check).textContent === '14 days', 'current settings');
+      assert.equal(control(check).getAttribute('min'), '1');
+      assert.equal(control(check).getAttribute('max'), '90');
+
+      control(neighbor).value = '60';
+      await form(check).fire('submit');
+      assert.deepEqual(saves(), [], 'the unchanged choice sends nothing');
+      assert.equal(message(check), 'No change to save.');
+
+      page.rewrite('settings_set', () => { throw new TypeError('A test reply was lost'); });
+      control(check).value = '29';
+      await form(check).fire('submit', { submitter });
+      await page.until(() => message(check).includes('could not be confirmed'), 'only this row offers a retry');
+      assert.equal(Reflect.get(submitter, 'formNoValidate'), true);
+      assert.equal(current(check).textContent, '14 days');
+      assert.equal(control(neighbor).value, '60');
+      control(check).value = '91';
+
+      // The stand-in dispatches submit. The browser separately proves native
+      // range validation blocks Save and allows this exact retry.
+      await form(check).fire('submit', { submitter });
+      await page.until(() => message(check) === 'Earlier change saved. Your newer change is unsaved.', 'retry distinguishes the saved receipt from the draft');
+      assert.equal(Reflect.get(submitter, 'formNoValidate'), false);
+      assert.deepEqual(saves()[1], saves()[0], 'retry uses the exact submitted change');
+      assert.equal((saves()[0] as { mail_look_back_days: number }).mail_look_back_days, 29);
+      await page.until(() => current(check).textContent === '29 days', 'the read confirms the saved look-back');
+      assert.equal(control(check).value, '91', 'a newer invalid draft survives retry');
+      assert.equal(control(neighbor).value, '60', 'a neighboring draft survives retry');
+      control(check).value = '20';
+      await form(check).fire('input', { target: control(check) });
+      assert.equal(message(check), '', 'editing clears even a receipt for an earlier change');
+
+      const lanes = 'lanes';
+      control(lanes).value = 'work!';
+      await form(lanes).fire('submit');
+      await page.until(() => message(lanes).includes('Save was refused.'), 'the invalid lanes are refused');
+      assert.equal(control(lanes).value, 'work!');
+      assert.equal(current(lanes).textContent, 'Work, Home');
+      control(lanes).value = 'site, office';
+      await form(lanes).fire('submit');
+      await page.until(() => current(lanes).textContent === 'Site, Office', 'the lanes were changed');
+      await form(lanes).fire('submit');
+      await page.until(() => message(lanes) === 'Already saved.', 'repeating Save keeps the lanes');
+      control(lanes).value = '';
+      await form(lanes).fire('submit');
+      await page.until(() => current(lanes).textContent === 'none picked', 'blank lanes were explicitly saved');
+      assert.equal((saves().at(-1) as { lanes: string }).lanes, '');
+      assert.equal(control(neighbor).value, '60');
+    });
+    await withPage('#/settings?part=sorting', { wide: true, on: own }, async (page) => {
+      await page.until(() => q(page, '[data-setting-now="lanes"]').textContent === 'none picked', 'saved values reloaded');
+      assert.equal(q(page, '[data-setting-now="mail_check_minutes"]').textContent, 'every 15 minutes');
+      assert.equal(q(page, '[data-setting-now="mail_look_back_days"]').textContent, '29 days');
+    });
+  } finally {
+    await own.close();
+  }
+});
+
+test('sorting retry confirms the frozen save and reads the current Mail handover separately', async () => {
+  const own = await startBriefInstall();
+  try {
+    const name = 'handover_level';
+    const full = 'full: the words of each message';
+    const change = (level: string) => own.onScreen.call('settings_set', { [name]: level, request_id: crypto.randomUUID() });
+    await change('full');
+    await withPage('#/settings?part=sorting', { wide: false, on: own }, async (page) => {
+      const current = q(page, `[data-setting-now="${name}"]`);
+      const form = current.closest('form')!;
+      const input = form.querySelector(`[name="${name}"]`)!;
+      const output = form.querySelector('output')!;
+      const saves = () => page.requests.filter((request) => request.operation === 'settings_set').map((request) => request.input);
+      const loseReferenceReply = async () => {
+        page.rewrite('settings_set', () => { throw new TypeError('A test reply was lost'); });
+        input.value = 'reference';
+        await form.fire('submit');
+        await page.until(() => output.textContent.includes('could not be confirmed'), 'a lost Reference reply');
+        input.value = 'full';
+      };
+      await page.until(() => current.textContent === full, 'initial Full setting');
+      await loseReferenceReply();
+      assert.equal((await change('full')).result, 'changed');
+      page.go('#/settings?part=agents');
+      await page.idle();
+      await form.fire('submit');
+      await page.until(() => output.textContent.includes('Your newer change is unsaved.'), 'settled original save');
+      await page.until(() => current.textContent === full, 'the current read confirms Full after the older receipt');
+      assert.equal(input.value, 'full');
+      assert.deepEqual(saves()[1], saves()[0]);
+
+      // Let the retry read hold Reference while another Settings render sees Full.
+      await loseReferenceReply();
+      const held = page.hold('settings_get');
+      await form.fire('submit');
+      await held.reached;
+      try {
+        const button = form.querySelector('button[type="submit"]')! as PageNode & { disabled: boolean };
+        assert.equal(button.disabled, false, 'a confirmed retry releases Save while its current read is held');
+        assert.equal(button.textContent, 'Save');
+        assert.equal(output.textContent, 'Earlier change saved. Your newer change is unsaved.');
+        assert.equal((await change('full')).result, 'changed');
+        await own.onScreen.call('settings_set', { mail_check_minutes: 20 });
+        page.go('#/settings?part=sorting');
+        await page.until(() => q(page, '[data-setting-now="mail_check_minutes"]').textContent === 'every 20 minutes', 'the newer Settings read is displayed');
+      } finally {
+        held.release();
+      }
+      await page.idle();
+      await page.until(() => output.textContent.includes('Your newer change is unsaved.'), 'settled retry with a superseded read');
+      assert.equal(current.textContent, full);
+      assert.deepEqual(saves()[3], saves()[2]);
+
+      await loseReferenceReply();
+      assert.equal((await change('full')).result, 'changed');
+      page.rewrite('settings_get', () => { throw new TypeError('The current read failed'); });
+      await form.fire('submit');
+      await page.until(() => output.textContent.includes('Current value could not be checked.'), 'an honest current read failure');
+      assert.equal(current.textContent, 'could not be loaded');
+      assert.equal(input.value, 'full');
+      assert.deepEqual(saves()[5], saves()[4]);
+    });
+    await withPage('#/settings?part=sorting', { wide: true, on: own }, async (page) => {
+      const current = q(page, `[data-setting-now="${name}"]`);
+      await page.until(() => current.textContent === full, 'Full is durable on reload');
+    });
+  } finally {
+    await own.close();
+  }
+});
+
+for (const delivery of ['first send', 'retry'] as const) {
+  test(`sorting ${delivery} confirms Full before replacing a pre-landing Reference read`, async () => {
+    const own = await startBriefInstall();
+    try {
+      const name = 'handover_level';
+      const reference = 'reference: only its IDs';
+      const full = 'full: the words of each message';
+      const persisted = async () => ((await own.atCommandLine.call('settings_get')).settings as { handover_level: string }).handover_level;
+      await own.atCommandLine.call('settings_set', { [name]: 'reference' });
+      await withPage('#/settings?part=sorting', { wide: delivery === 'first send', on: own }, async (page) => {
+        const current = q(page, `[data-setting-now="${name}"]`);
+        const form = current.closest('form')!;
+        const input = form.querySelector(`[name="${name}"]`)!;
+        const button = form.querySelector('button[type="submit"]')! as PageNode & { disabled: boolean };
+        const output = form.querySelector('output')!;
+        const neighbor = q(page, '[data-sort-setting] [name="lanes"]');
+        const interval = q(page, '[data-setting-now="mail_check_minutes"]');
+        await page.until(() => current.textContent === reference, 'initial Reference');
+
+        const first = delivery === 'first send' ? page.hold('settings_set', undefined, undefined, 'before send') : null;
+        if (first === null) {
+          page.rewrite('settings_set', () => { throw new TypeError('The original request did not reach the install'); }, { unsent: true });
+        }
+        input.value = 'full';
+        await form.fire('submit');
+        try {
+          if (first !== null) await first.reached;
+          else await page.until(() => button.textContent === 'Retry save', 'retry offered for the dropped request');
+          assert.equal(await persisted(), 'reference', 'Full has not landed');
+
+          await own.atCommandLine.call('settings_set', { mail_check_minutes: 20 });
+          page.go('#/settings?part=agents');
+          await page.until(() => interval.textContent === 'every 20 minutes', 'a read after submission but before landing');
+          assert.equal(current.textContent, reference);
+
+          await own.atCommandLine.call('settings_set', { mail_check_minutes: 30 });
+          const preConfirmation = page.hold('settings_get');
+          page.go('#/settings?part=sorting');
+          await preConfirmation.reached;
+          try {
+            input.value = 'reference';
+            neighbor.value = 'Office, Draft';
+            neighbor.focus();
+            const currentRead = page.hold('settings_get');
+            if (first !== null) first.release();
+            else await form.fire('submit');
+            await currentRead.reached;
+            try {
+              assert.equal(await persisted(), 'full');
+              assert.equal(current.textContent, 'checking…', 'the visible pre-landing value cannot stand as current');
+              assert.equal(button.disabled, false);
+              assert.equal(output.textContent, 'Earlier change saved. Your newer change is unsaved.');
+              const saves = page.requests.filter((request) => request.operation === 'settings_set').map((request) => request.input);
+              assert.equal(saves.length, delivery === 'first send' ? 1 : 2);
+              assert.equal((saves[0] as { handover_level: string }).handover_level, 'full');
+              if (delivery === 'retry') assert.deepEqual(saves[1], saves[0], 'retry forwards the original unchanged request');
+
+              preConfirmation.release();
+              await page.until(() => interval.textContent === 'every 30 minutes', 'the delayed pre-confirmation read reaches the route');
+              assert.equal(current.textContent, 'checking…', 'the delayed route read cannot restore the stale value');
+              assert.equal(input.value, 'reference');
+              assert.equal(neighbor.value, 'Office, Draft');
+              assert.equal(page.document.activeElement, neighbor);
+            } finally {
+              currentRead.release();
+            }
+            await page.until(() => current.textContent === full, 'the post-confirmation read displays durable Full');
+            assert.equal(output.textContent, 'Earlier change saved. Your newer change is unsaved.');
+          } finally {
+            preConfirmation.release();
+          }
+        } finally {
+          first?.release();
+        }
+      });
+    } finally {
+      await own.close();
+    }
+  });
+}
+
+test('sorting first save reads current Mail handover after its delayed receipt', async () => {
+  const own = await startBriefInstall();
+  try {
+    const name = 'handover_level';
+    const full = 'full: the words of each message';
+    await own.atCommandLine.call('settings_set', { [name]: 'full' });
+    await withPage('#/settings?part=sorting', { wide: true, on: own }, async (page) => {
+      const current = q(page, `[data-setting-now="${name}"]`);
+      const form = current.closest('form')!;
+      const input = form.querySelector(`[name="${name}"]`)!;
+      const output = form.querySelector('output')!;
+      const neighbor = q(page, '[data-sort-setting] [name="lanes"]');
+      await page.until(() => current.textContent === full, 'initial Full setting');
+      const old = page.hold('settings_set');
+      input.value = 'reference';
+      await form.fire('submit');
+      await old.reached;
+      try {
+        const persisted = (await own.atCommandLine.call('settings_get')).settings as { handover_level: string };
+        assert.equal(persisted.handover_level, 'reference');
+        assert.equal((await own.atCommandLine.call('settings_set', { [name]: 'full' })).result, 'changed');
+        await own.atCommandLine.call('settings_set', { mail_check_minutes: 20 });
+        input.value = 'full';
+        neighbor.value = 'Office, Draft';
+        neighbor.focus();
+        page.go('#/settings?part=agents');
+        await page.until(() => q(page, '[data-setting-now="mail_check_minutes"]').textContent === 'every 20 minutes', 'the newer Settings read is displayed');
+        assert.equal(current.textContent, full);
+      } finally {
+        old.release();
+      }
+      await page.idle();
+      assert.equal(current.textContent, full, 'a first write receipt cannot undo a newer read');
+      assert.equal(output.textContent, 'Earlier change saved. Your newer change is unsaved.');
+      assert.equal(input.value, 'full');
+      assert.equal(neighbor.value, 'Office, Draft');
+      assert.equal(page.document.activeElement, neighbor);
+    });
+    await withPage('#/settings?part=sorting', { wide: true, on: own }, async (page) => {
+      await page.until(() => q(page, `[data-setting-now="${name}"]`).textContent === full, 'Full is durable on reload');
+    });
+  } finally {
+    await own.close();
+  }
+});
+
+test('sorting discards an earlier current read after a later same-row write starts', async () => {
+  const own = await startBriefInstall();
+  try {
+    const name = 'handover_level';
+    await own.atCommandLine.call('settings_set', { [name]: 'reference' });
+    await withPage('#/settings?part=sorting', { wide: true, on: own }, async (page) => {
+      const current = q(page, `[data-setting-now="${name}"]`);
+      const form = current.closest('form')!;
+      const input = form.querySelector(`[name="${name}"]`)!;
+      const output = form.querySelector('output')!;
+      await page.until(() => current.textContent.startsWith('reference:'), 'initial Reference');
+      const oldRead = page.hold('settings_get');
+      input.value = 'full';
+      await form.fire('submit');
+      await oldRead.reached;
+      try {
+        const laterWrite = page.hold('settings_set');
+        input.value = 'reference';
+        await form.fire('submit');
+        await laterWrite.reached;
+        try {
+          input.value = 'full';
+          input.focus();
+          oldRead.release();
+          // Give the released reply a turn while the later write stays held.
+          await new Promise<void>((resolve) => setTimeout(resolve, 150));
+          assert.equal(current.textContent, 'checking…');
+          assert.equal(output.textContent, 'Saving…');
+          assert.equal(form.getAttribute('aria-busy'), 'true');
+          assert.equal(input.value, 'full');
+          assert.equal(page.document.activeElement, input);
+        } finally {
+          laterWrite.release();
+        }
+        await page.until(() => current.textContent.startsWith('reference:'), 'the later read displays Reference');
+        assert.equal(output.textContent, 'Earlier change saved. Your newer change is unsaved.');
+        assert.equal(input.value, 'full');
+      } finally {
+        oldRead.release();
+      }
+    });
+  } finally {
+    await own.close();
+  }
+});
+
+test('sorting releases a confirmed write and discards held reads and writes across sign-out', async () => {
+  const install = await startInstall();
+  const onScreen = screen(install);
+  const password = madeUp('password');
+  try {
+    assert.equal((await onScreen.call('password_set', { code: install.setupCode, password })).result, 'set');
+    await withPage('#/settings?part=sorting', { wide: true, on: { install, onScreen }, keepCookies: true }, async (page) => {
+      const name = 'handover_level';
+      const current = q(page, `[data-setting-now="${name}"]`);
+      const form = current.closest('form')!;
+      const input = form.querySelector(`[name="${name}"]`)!;
+      const button = form.querySelector('button[type="submit"]')! as PageNode & { disabled: boolean };
+      const output = form.querySelector('output')!;
+      const neighbor = q(page, '[data-sort-setting] [name="lanes"]');
+      const saves = () => page.requests.filter((request) => request.operation === 'settings_set').map((request) => request.input);
+      await page.until(() => current.textContent.startsWith('full:'), 'initial Full setting');
+      page.rewrite('settings_set', () => { throw new TypeError('A test reply was lost'); });
+      input.value = 'reference';
+      await form.fire('submit');
+      await page.until(() => button.textContent === 'Retry save', 'a lost Reference reply');
+
+      const oldRead = page.hold('settings_get');
+      await form.fire('submit');
+      await oldRead.reached;
+      try {
+        assert.equal(button.disabled, false, 'the confirmed retry releases Save before the read');
+        assert.deepEqual(saves()[1], saves()[0]);
+        const oldWrite = page.hold('settings_set');
+        input.value = 'full';
+        await form.fire('submit');
+        await oldWrite.reached;
+        try {
+          const out = q(page, 'form[data-operation="sign_out"]');
+          await out.fire('submit');
+          await page.until(() => out.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out answered');
+          assert.equal(button.disabled, false, 'sign-out clears the old write lock');
+          assert.equal(form.dataset.requestId, '');
+          assert.equal(Reflect.get(button, 'formNoValidate'), false);
+          assert.equal(input.value, '');
+
+          const signIn = q(page, '[data-view="settings"] form[data-operation="sign_in"]');
+          signIn.querySelector('[name="password"]')!.value = password;
+          await signIn.fire('submit');
+          await page.until(() => !q(page, '[data-view="brief"]').hidden, 'the new sign-in');
+          page.go('#/settings?part=sorting');
+          await page.until(() => current.textContent.startsWith('full:'), 'the new session Settings read');
+          const newWrite = page.hold('settings_set');
+          input.value = 'reference';
+          await form.fire('submit');
+          await newWrite.reached;
+          try {
+            input.value = 'full';
+            neighbor.value = 'New session draft';
+            neighbor.focus();
+            oldRead.release();
+            oldWrite.release();
+            // Let the two old completions run while the new write stays held.
+            await new Promise<void>((resolve) => setTimeout(resolve, 150));
+            assert.equal(button.disabled, true);
+            assert.equal(current.textContent, 'full: the words of each message');
+            assert.equal(output.textContent, 'Saving…');
+            assert.equal(input.value, 'full');
+            assert.equal(neighbor.value, 'New session draft');
+            assert.equal(page.document.activeElement, neighbor);
+            assert.notDeepEqual(saves()[3], saves()[0], 'the new session submits its own request');
+          } finally {
+            newWrite.release();
+          }
+          await page.idle();
+          assert.equal(current.textContent, 'reference: only its IDs');
+          assert.equal(button.disabled, false);
+          assert.equal(output.textContent, 'Earlier change saved. Your newer change is unsaved.');
+          assert.equal(input.value, 'full');
+          assert.equal(neighbor.value, 'New session draft');
+          assert.equal(page.document.activeElement, neighbor);
+          const persisted = (await onScreen.call('settings_get')).settings as { handover_level: string };
+          assert.equal(persisted.handover_level, 'reference');
+        } finally {
+          oldWrite.release();
+        }
+      } finally {
+        oldRead.release();
+      }
+    });
+  } finally {
+    await install.close();
+  }
+});
+
+test('sorting success clears on edits in all four rows and an in-flight save describes only its own value', async () => {
+  const own = await startBriefInstall();
+  try {
+    await withPage('#/settings?part=sorting', { wide: true, on: own }, async (page) => {
+      const rows = [
+        ['handover_level', 'reference', 'full', 'reference: only its IDs'],
+        ['mail_check_minutes', '10', '20', 'every 10 minutes'],
+        ['lanes', 'build, office', 'home, draft', 'Build, Office'],
+        ['mail_look_back_days', '29', '37', '29 days'],
+      ] as const;
+      const setting = (name: string) => {
+        const current = q(page, `[data-setting-now="${name}"]`);
+        const form = current.closest('form')!;
+        return { current, form, input: form.querySelector(`[name="${name}"]`)!, output: form.querySelector('output')! };
+      };
+      for (const [name, value, draft, persisted] of rows) {
+        const { current, form, input, output } = setting(name);
+        input.value = value;
+        await form.fire('submit');
+        await page.until(() => output.textContent === 'Saved.' && current.textContent === persisted, `saved and read ${name}`);
+        input.value = draft;
+        await form.fire('input', { target: input });
+        assert.equal(output.textContent, '', `editing ${name} removes the old success`);
+        assert.equal(current.textContent, persisted);
+      }
+
+      const lanes = setting('lanes');
+      const neighbor = setting('mail_look_back_days');
+      const pending = page.hold('settings_set');
+      await lanes.form.fire('submit');
+      await pending.reached;
+      lanes.input.value = '';
+      await lanes.form.fire('input', { target: lanes.input });
+      neighbor.input.focus();
+      pending.release();
+      await page.until(() => lanes.output.textContent === 'Earlier change saved. Your newer change is unsaved.' && lanes.current.textContent === 'Home, Draft', 'blank lanes remain an unsaved clear');
+      assert.equal(lanes.current.textContent, 'Home, Draft');
+      assert.equal(lanes.input.value, '');
+      assert.equal(neighbor.input.value, '37');
+      assert.equal(page.document.activeElement, neighbor.input);
+    });
+  } finally {
+    await own.close();
   }
 });
 

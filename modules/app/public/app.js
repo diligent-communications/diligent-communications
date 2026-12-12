@@ -321,7 +321,7 @@ export const NO_CHOICE = 'No value';
 
 // The controls of one row, the same on every row: the main action when the
 // matter has one, then Done and Source. A narrow row keeps Done at its
-// right end and shows Source when its layout has room for it. A matter
+// right end and can put Source beside the matter's two lines. A matter
 // with an event proposal waiting on it has Calendar as its main action, which
 // opens the proposal beside the matter.
 export function rowControls(words) {
@@ -616,12 +616,27 @@ function el(tag, attributes = {}, ...children) {
 
 const SVG = 'http://www.w3.org/2000/svg';
 
-// The same channel glyphs as the Mail, Texts and Calls entries in the shell.
+// Original Diligent Communications channel glyphs
+// under this repository's license. They use no provider artwork.
 const SOURCE_ICONS = {
-  mail: 'M2.5 9.5h3l1 1.5h3l1-1.5h3M2.5 9.5 4 3.5h8l1.5 6v3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z',
-  text: 'M2.5 3.5h11a1 1 0 0 1 1 1v6.25a1 1 0 0 1-1 1H6.25L3 14v-2.25h-.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z',
-  call: 'M4.1 2.5H2.8c-.5 0-.8.4-.8.8 0 5.9 4.8 10.7 10.7 10.7.5 0 .8-.4.8-.8v-1.5l-3.5-1.5-1.2 1.2a9.7 9.7 0 0 1-4.2-4.2L6 5.9 4.7 2.8a.6.6 0 0 0-.6-.3Z',
+  mail: 'M2 3h12v1.1L8 8.3 2 4.1ZM1 5.3l6.6 4.6a.7.7 0 0 0 .8 0L15 5.3v6.2a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 11.5Z',
+  text: 'M4.5 2.5h7a3.5 3.5 0 0 1 3.5 3.5v2.5a3.5 3.5 0 0 1-3.5 3.5H6l-3.8 2V11A3.5 3.5 0 0 1 1 8.5V6a3.5 3.5 0 0 1 3.5-3.5ZM5.6 7.25a.8.8 0 1 0-1.6 0 .8.8 0 0 0 1.6 0Zm3.2 0a.8.8 0 1 0-1.6 0 .8.8 0 0 0 1.6 0Zm3.2 0a.8.8 0 1 0-1.6 0 .8.8 0 0 0 1.6 0Z',
+  call: 'M3.35 1.7h1.6c.4 0 .73.25.86.62l1.08 3.05a.9.9 0 0 1-.23.96L5.38 7.55a8.5 8.5 0 0 0 3.07 3.07l1.22-1.28a.9.9 0 0 1 .96-.23l3.05 1.08c.37.13.62.46.62.86v1.6c0 .91-.74 1.65-1.65 1.65C6.6 14.3 1.7 9.4 1.7 3.35c0-.91.74-1.65 1.65-1.65Z',
+  voicemail: 'M4.3 4.5a3.5 3.5 0 0 1 2.83 5.56h1.74a3.5 3.5 0 1 1 2.83 1.44H4.3a3.5 3.5 0 0 1 0-7Zm0 1.8a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 0 0 0-3.4Zm7.4 0a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 0 0 0-3.4Z',
 };
+
+function sourceGlyph(kind) {
+  const glyph = document.createElementNS(SVG, 'svg');
+  glyph.setAttribute('viewBox', '0 0 16 16');
+  glyph.setAttribute('aria-hidden', 'true');
+  glyph.setAttribute('class', `icon source-glyph source-glyph-${kind}`);
+  const shape = document.createElementNS(SVG, 'path');
+  shape.setAttribute('fill', 'currentColor');
+  shape.setAttribute('fill-rule', 'evenodd');
+  shape.setAttribute('d', SOURCE_ICONS[kind]);
+  glyph.append(shape);
+  return glyph;
+}
 
 // The screen's own icons, drawn as plain shapes: three dots for more, and
 // a check for Done.
@@ -798,8 +813,15 @@ function forgetSession() {
   captureBusy.clear();
   captureShown.clear();
   captureLinesBusy.clear();
+  sortingWrites.clear();
+  const sortingForms = document.querySelectorAll('[data-sort-setting]');
+  setBusy(sortingForms, false);
+  for (const form of sortingForms) {
+    sortingRetryLabel(form, false);
+  }
   for (const now of document.querySelectorAll('[data-setting-now]')) {
     now.textContent = '';
+    delete now.dataset.currentVersion;
   }
   for (const anchor of document.querySelectorAll('[data-more-anchor]')) {
     anchor.setAttribute('data-more-anchor', 'off');
@@ -1950,17 +1972,23 @@ function fromList(href) {
 // the row finds the matter. Done acts on the matter these words were made
 // from, kept with the row, so while a newer set of rows is on its way the
 // row on the screen and its Done always name the same matter.
-function rowNodes(words) {
+function rowNodes(words, sourceInMatter) {
   const controls = rowControls(words);
   const record = view.matters.get(words.id);
   const list = fromList;
   const page = list(`#/matter/${words.id}`);
   const cell = (cls, ...children) => el('div', { class: `cell ${cls}`, 'data-row': words.id }, ...children);
+  let source = null;
+  if (controls.source !== null) {
+    const { kind, label, href } = controls.source;
+    source = el('a', { class: 'button button-icon button-plain row-source', href: list(href), 'aria-label': label, title: label }, sourceGlyph(kind));
+  }
   const matter = cell(
-    'cell-matter',
+    sourceInMatter && source !== null ? 'cell-matter cell-matter-source' : 'cell-matter',
     withGitHubIssue(el('a', { class: 'row-title', href: page, text: words.title }), words.github, record),
     words.next === '' ? null : el('span', { class: 'row-next', text: words.next }),
     words.narrow === '' ? null : el('span', { class: 'row-narrow', text: words.narrow }),
+    sourceInMatter ? source : null,
   );
   return {
     matter: [matter],
@@ -1976,15 +2004,15 @@ function rowNodes(words) {
         el('button', { type: 'button', class: 'button button-plain', 'aria-label': controls.done.label, onclick: () => void markDone(record) }, icon('done'), el('span', { text: controls.done.text })),
       ),
     ],
-    from: [cell('cell-source', controls.source === null
+    from: [cell('cell-source', source === null
       ? el('span', { class: 'visually-hidden', text: 'No source recorded' })
-      : el('a', { class: 'button button-icon button-plain row-source', href: list(controls.source.href), 'aria-label': controls.source.label, title: controls.source.label }, icon('source', SOURCE_ICONS[controls.source.kind])))],
+      : sourceInMatter ? null : source)],
     ...Object.fromEntries(Object.entries(words.fields).map(([key, field]) => [key, [cell('cell-text', el('span', { text: field.words }))]])),
   };
 }
 
-function gridRow(words) {
-  return { key: words.id, kind: 'matter', id: words.id, values: gridValues(words), nodes: rowNodes(words), className: words.id === view.open ? 'row-open' : '' };
+function gridRow(words, sourceInMatter) {
+  return { key: words.id, kind: 'matter', id: words.id, values: gridValues(words), nodes: rowNodes(words, sourceInMatter), className: words.id === view.open ? 'row-open' : '' };
 }
 
 // Draws the rows in the grid, one start or draw at a time. False when the
@@ -2085,10 +2113,13 @@ async function drawGridNow(byKind, fence) {
   if (!current()) {
     return false;
   }
-  grid.rows = byKind;
+  // A column given way by fitting is still chosen. Build the one Source
+  // link in the matter cell only when the current fit dropped its column.
+  const sourceInMatter = grid.gave.includes('from');
+  grid.rows = Object.fromEntries(KIND_ORDER.map((kind) => [kind, byKind[kind].map((words) => gridRow(words, sourceInMatter))]));
   let drawnHere = false;
   try {
-    drawnHere = (await within(grid.instance.render(byKind, { kind: 'loaded' }), GRID_START_LIMIT)) === true;
+    drawnHere = (await within(grid.instance.render(grid.rows, { kind: 'loaded' }), GRID_START_LIMIT)) === true;
   } catch {
     drawnHere = false;
   }
@@ -2488,7 +2519,7 @@ async function drawBrief() {
   // opened or closed beside the grid leaves the rows where they were.
   const region = document.querySelector('[data-scroll="rows"]');
   const scrolled = region.scrollTop;
-  const gridDrawn = await drawGrid(Object.fromEntries(KIND_ORDER.map((kind) => [kind, shown[kind].map(gridRow)])));
+  const gridDrawn = await drawGrid(shown);
   if (mine !== grid.draws || view.brief === null) {
     return;
   }
@@ -2503,6 +2534,10 @@ async function drawBrief() {
   if (!gridDrawn) {
     state.textContent = 'The grid could not start. Each matter is listed below.';
     state.hidden = false;
+  } else {
+    // Drawing rows can add the page scrollbar before the grid is ready to
+    // hear the resize observer. Fit once against the room the rows now have.
+    fitGridToRoom();
   }
 }
 
@@ -3608,8 +3643,8 @@ export function googlePage(address, here) {
   return google || url.origin === here ? url.href : null;
 }
 
-// Starts a connection and opens Google's page. The notice is on the same
-// view, above every control that calls this.
+// Starts a connection and opens Google's page. The scope and full notice
+// are available above the mailbox controls.
 async function startConnect(input, output) {
   const answer = await call('account_connect_start', input);
   if (endedAnswer(answer)) {
@@ -3718,12 +3753,12 @@ async function renderAccounts(params, token) {
           { class: 'settings-label' },
           el('h3', { class: 'settings-title', text: line.title }),
           el('p', { class: 'settings-description', text: [line.address, `${line.state} since ${line.since}`].filter(Boolean).join(' · ') }),
+          line.tried === null ? null : el('p', { class: 'account-try', 'data-mail-try': '', text: line.tried }),
+          line.readOnly === null ? null : el('p', { class: 'account-try', 'data-mail-read-only': '', text: line.readOnly }),
           line.checked === null ? null : el('p', { class: 'settings-description', 'data-mail-checked': '', text: line.checked }),
           line.calendar === null ? null : el('p', { class: 'settings-description', 'data-calendar-granted': '', text: line.calendar }),
         ),
         el('div', { class: 'settings-control account-actions' }, ...buttons),
-        line.tried === null ? null : el('p', { class: 'account-try', 'data-mail-try': '', text: line.tried }),
-        line.readOnly === null ? null : el('p', { class: 'account-try', 'data-mail-read-only': '', text: line.readOnly }),
         output,
       );
     }),
@@ -3772,6 +3807,9 @@ async function submitConnect(form) {
 // of its own.
 
 const HANDOVER_WORDS = { full: 'full: the words of each message', reference: 'reference: only its IDs' };
+const SORTING_CHECKING = 'checking…';
+const sortingWrites = new Map();
+let sortingCurrentVersion = 0;
 
 // What each setting is now, in words, from what `settings_get` returned, or
 // null when it could not be loaded.
@@ -3788,12 +3826,36 @@ export function settingWords(answer) {
   };
 }
 
+function showSortingCurrent(now, words, version) {
+  if (Number(now.dataset.currentVersion ?? 0) > version) return false;
+  now.textContent = words?.[now.dataset.settingNow] ?? 'could not be loaded';
+  now.dataset.currentVersion = String(version);
+  return true;
+}
+
+function ownsSortingWrite(form, write) {
+  return write.session === drawn.session && sortingWrites.get(form) === write;
+}
+
+async function refreshSortingCurrent(form, write, current, output) {
+  const version = ++sortingCurrentVersion;
+  const answer = await call('settings_get');
+  if (!ownsSortingWrite(form, write)) return;
+  const words = settingWords(answer);
+  const shown = showSortingCurrent(current, words, version);
+  if (shown && words === null && output.dataset.state?.startsWith('saved')) {
+    output.textContent += ' Current value could not be checked.';
+    output.dataset.state = 'saved-unverified';
+  }
+}
+
 function scrollToSettingsPart(part) {
   const heading = document.getElementById(part);
   (heading?.closest?.('.settings-section-head') ?? heading)?.scrollIntoView({ block: 'start' });
 }
 
 async function renderSettings(token, params = new URLSearchParams()) {
+  const sortingVersion = ++sortingCurrentVersion;
   const [settings, agents, devices, capture, linesList, suggestions] = await Promise.all([
     call('settings_get'),
     call('agent_list'),
@@ -3807,7 +3869,7 @@ async function renderSettings(token, params = new URLSearchParams()) {
   }
   const words = settingWords(settings);
   for (const now of document.querySelectorAll('[data-setting-now]')) {
-    now.textContent = words === null ? 'could not be loaded' : words[now.getAttribute('data-setting-now')];
+    showSortingCurrent(now, words, sortingVersion);
   }
   drawAgents(agents);
   drawCapture(devices, capture, linesList);
@@ -4831,6 +4893,89 @@ function setBusy(forms, on) {
   }
 }
 
+// A browser can move focus to its body when a pending form disables its
+// submit button. Return it after the answer only if the person stayed here.
+function restoreSubmitFocus(form, button, route) {
+  if (button !== null && document.activeElement === document.body && location.hash === route && form.closest('[hidden]') === null) {
+    button.focus();
+  }
+}
+
+function sortingRetryLabel(form, retrying) {
+  const button = form.querySelector('button[type="submit"]');
+  const name = form.querySelector('label').textContent.toLowerCase();
+  button.textContent = retrying ? 'Retry save' : 'Save';
+  button.setAttribute('aria-label', retrying ? `Retry save for ${name}` : `Save ${name}`);
+  // Only a retry can bypass validation of the live draft. It sends the
+  // frozen request, which already went through the ordinary submit path.
+  button.formNoValidate = retrying;
+}
+
+async function submitSorting(form, input, submitButton, route) {
+  const current = form.querySelector('[data-setting-now]');
+  const name = current.dataset.settingNow;
+  const output = form.querySelector('output');
+  const control = form.querySelector(`[name="${name}"]`);
+  let attempt = sortingWrites.get(form)?.retry;
+  if (attempt === undefined) {
+    if (!Object.hasOwn(input, name)) {
+      output.textContent = 'No change to save.';
+      output.dataset.state = 'idle';
+      return;
+    }
+    attempt = { input: { ...input, request_id: crypto.randomUUID() }, typed: control.value };
+  }
+  const write = { session: drawn.session, retry: attempt };
+  sortingWrites.set(form, write);
+  form.dataset.requestId = attempt.input.request_id;
+
+  setBusy([form], true);
+  output.textContent = 'Saving…';
+  output.dataset.state = 'idle';
+  const answer = await send('settings_set', attempt.input);
+  if (!ownsSortingWrite(form, write)) return;
+  setBusy([form], false);
+  if (answer === NO_ANSWER) {
+    sortingRetryLabel(form, true);
+    output.textContent = 'Save could not be confirmed. Retry sends the same change and keeps any newer edit.';
+    output.dataset.state = 'error';
+    restoreSubmitFocus(form, submitButton, route);
+    if (current.textContent === SORTING_CHECKING) void refreshSortingCurrent(form, write, current, output);
+    return;
+  }
+
+  write.retry = undefined;
+  form.dataset.requestId = '';
+  sortingRetryLabel(form, false);
+  const saved = answer.result === 'changed' || answer.result === 'already_so';
+  if (saved) {
+    // Only a read started after confirmation can verify Now. A read started
+    // after submission could still have seen the value before the write landed.
+    current.textContent = SORTING_CHECKING;
+    current.dataset.currentVersion = String(++sortingCurrentVersion);
+    const stillSubmitted = control.value === attempt.typed && control.validity?.badInput !== true;
+    // A blank choice or day count leaves the setting unchanged. A blank
+    // lanes field can itself be a newer draft that clears the saved lanes.
+    const newerDraft = !stillSubmitted && (control.value !== '' || name === 'lanes' || control.validity?.badInput === true);
+    // Blank lanes are a separate write. Keep the saved text so pressing
+    // Save again cannot turn a successful edit into a clear.
+    if (name !== 'lanes' && stillSubmitted) control.value = '';
+    const changed = answer.result === 'changed';
+    let receipt = changed ? 'Saved.' : 'Already saved.';
+    if (newerDraft) receipt = changed ? 'Earlier change saved.' : 'Earlier choice was already saved.';
+    const draft = newerDraft ? 'Your newer change is unsaved.' : '';
+    output.textContent = [receipt, draft].filter(Boolean).join(' ');
+    output.dataset.state = newerDraft ? 'saved-with-draft' : 'saved';
+  } else {
+    const invalidLanes = answer.result === 'invalid_input' && name === 'lanes';
+    const advice = invalidLanes ? 'Use up to 12 lanes of 30 characters each, with letters, numbers or hyphens.' : answer.description;
+    output.textContent = ['Save was refused.', advice, ADVICE[answer.result]].filter(Boolean).join(' ');
+    output.dataset.state = 'error';
+  }
+  restoreSubmitFocus(form, submitButton, route);
+  if (saved || current.textContent === SORTING_CHECKING) void refreshSortingCurrent(form, write, current, output);
+}
+
 async function submit(form) {
   const output = form.querySelector('output');
   const agentDialog = 'agentCreate' in form.dataset ? document.querySelector('[data-agent-dialog]') : null;
@@ -4849,10 +4994,17 @@ async function submit(form) {
   if (together.some((one) => busy.has(one))) {
     return;
   }
+  const focused = document.activeElement;
+  const submitButton = focused?.getAttribute('type') === 'submit' && focused.closest('form') === form ? focused : null;
+  const route = location.hash;
   const fields = Array.from(form.elements)
     .filter((element) => element.name)
     .map((element) => ({ name: element.name, value: element.value, kind: element.dataset.kind ?? 'text', sendsEmpty: 'empty' in element.dataset, trims: 'trim' in element.dataset }));
   const input = inputOf(fields);
+  if ('sortSetting' in form.dataset) {
+    await submitSorting(form, input, submitButton, route);
+    return;
+  }
   if ('requestId' in form.dataset) {
     // The same ID is sent again until an answer arrives: rule 5 of the target map.
     form.dataset.requestId ||= crypto.randomUUID();
@@ -4895,6 +5047,7 @@ async function submit(form) {
   if (answer === NO_ANSWER) {
     // Nothing is known to have changed: the request ID is kept, to be sent again.
     show(output, answer);
+    restoreSubmitFocus(form, submitButton, route);
     return;
   }
   if ('requestId' in form.dataset) {
@@ -4920,6 +5073,9 @@ async function submit(form) {
     return;
   }
   show(output, handoffActToken(answer));
+  if (answer.result !== 'signed_in' && answer.result !== 'set') {
+    restoreSubmitFocus(form, submitButton, route);
+  }
   // Once the person is signed in, the Brief is the next thing to see; after
   // the first password, set with the set-up code, the walk's next step.
   if (answer.result === 'signed_in') {
@@ -8548,7 +8704,7 @@ async function rerender() {
   } else if (views.texts) {
     await renderTexts(path, params, token);
   } else if (views.calls) {
-    callsPage ??= makeCallsView({ root: document.querySelector('[data-view="calls"]'), el, call, whenName, rerender, personNames });
+    callsPage ??= makeCallsView({ root: document.querySelector('[data-view="calls"]'), el, call, whenName, rerender, personNames, sourceGlyph });
     await callsPage.render(path);
   } else if (views.matter) {
     view.open = null;
@@ -8606,6 +8762,15 @@ if (typeof document !== 'undefined') {
     document.querySelector('[data-agent-create]'),
     document.querySelector('[data-capture-pair-form]'),
   ]) {
+    if ('sortSetting' in form.dataset) {
+      const output = form.querySelector('output');
+      form.addEventListener('input', () => {
+        if (output.dataset.state?.startsWith('saved')) {
+          output.textContent = '';
+          output.dataset.state = 'idle';
+        }
+      });
+    }
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       void submit(form);

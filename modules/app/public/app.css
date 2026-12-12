@@ -1008,6 +1008,25 @@ body:has(> .status-bar:not([hidden])) > .notice {
   margin-top: var(--base-size-2);
 }
 
+.sorting-setting .settings-current {
+  color: var(--fgColor-default);
+}
+
+.sorting-setting output {
+  margin: 0;
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.sorting-setting output[data-state="saved"] {
+  color: var(--fgColor-success);
+}
+
+.sorting-setting output[data-state="error"] {
+  color: var(--fgColor-danger);
+}
+
 .settings-control,
 .settings-actions {
   display: flex;
@@ -1054,7 +1073,6 @@ body:has(> .status-bar:not([hidden])) > .notice {
 }
 
 .settings-row > output,
-.account-try,
 .agent-said {
   grid-column: 1 / -1;
 }
@@ -1376,14 +1394,32 @@ details.setup-again > form {
 }
 
 /* Mailbox health and the form for entering the Google set-up again. */
-.google-notice .settings-row {
+.google-notice .settings-row:not(summary) {
   grid-template-columns: minmax(0, 1fr);
 }
 
-.account-try {
+.mailbox-permissions > summary.settings-row {
+  display: block;
+}
+
+.mailbox-permissions > summary h2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--base-size-12);
   margin: 0;
+  font-size: var(--base-text-size-sm);
+  font-weight: var(--base-text-weight-normal);
+}
+
+.account-try {
+  margin: var(--base-size-4) 0;
   color: var(--fgColor-attention);
   font-size: var(--base-text-size-xs);
+}
+
+[data-mail-read-only] {
+  color: var(--fgColor-muted);
 }
 
 .account-actions:has(> details[open]) {
@@ -2701,6 +2737,20 @@ main > section[data-view="texts"] {
   border-radius: var(--borderRadius-full);
 }
 
+.row-source:focus-visible {
+  outline-offset: calc(var(--borderWidth-thin) * -2);
+}
+
+.source-glyph-mail { color: var(--fgColor-accent); }
+.source-glyph-text { color: var(--fgColor-success); }
+.source-glyph-call { color: var(--fgColor-attention); }
+.source-glyph-voicemail { color: var(--fgColor-done); }
+
+.calls-voicemail .source-glyph {
+  margin-inline-end: var(--base-size-4);
+  vertical-align: text-bottom;
+}
+
 [data-grid-host] .tabulator-row {
   cursor: pointer;
 }
@@ -2735,6 +2785,33 @@ main > section[data-view="texts"] {
 
   .row-narrow {
     display: block;
+  }
+
+  .cell-matter-source {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    align-content: center;
+    column-gap: var(--base-size-8);
+  }
+
+  .cell-matter-source > .row-title,
+  .cell-matter-source > .row-title-with-issue {
+    align-self: end;
+  }
+
+  .cell-matter-source .row-narrow {
+    align-self: start;
+  }
+
+  .cell-matter-source .row-source {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+
+  /* Fit the 44 px Source target inside the existing 52 px two-line row. */
+  [data-grid-host] .tabulator-row .tabulator-cell.dg-col-matter:has(.cell-matter-source) {
+    padding-block: 3.5px;
   }
 
   .cell-next,

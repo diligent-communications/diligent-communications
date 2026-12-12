@@ -8,6 +8,8 @@
 //
 //   node modules/app/test/look.ts looking-back
 //
+// Add `brief-sources` to load neutral-title channel samples in Fixture sources.
+//
 // It loads the made-up matters. Two pretend mailboxes are connected through
 // the pretend Google, whose page is on the install itself, and a mail check
 // notices their mail in the pretend Gmail. A pretend agent sorts it through
@@ -44,6 +46,7 @@ import { newAgent, sortAll } from '../../sorting/test/helpers/pretend-agent.ts';
 import { checkMail } from '../../sources/src/mail-check.ts';
 import { loadMails } from '../../sources/test/helpers/pretend-mailbox.ts';
 import { LATER } from '../../sources/test/helpers/pretend-mails.ts';
+import { loadBriefSources } from './helpers/brief-sources.ts';
 
 // The entry file is the test-only one, whose reader is the pretend mail
 // provider and whose Google is the pretend Google. A real install starts from
@@ -126,6 +129,9 @@ try {
   // to read: its mail is not checked, and Mail reads it live.
   const yard = await person.call('account_connect_start', { label: 'Yard', ...pretendSetup('look') });
   await returnFromGoogle(install, pretendAllow(String(yard.address), { as: PRETEND_ACCOUNTS.shapes, grant: `openid email ${GMAIL_READ}` }));
+  if (process.argv.includes('brief-sources')) {
+    await loadBriefSources(install, person, work!.id);
+  }
 
   process.stdout.write(`The made-up Brief is at ${install.origin}/\nSign in with this password, made for this run only:\n${password}\nStop with Ctrl+C.\n`);
 } catch (error) {

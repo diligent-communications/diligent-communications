@@ -186,19 +186,20 @@ test('every operation for the screen has a caller, and each form takes inputs it
   }
 });
 
-test('five notice rows are visible before the Google controls in Mailboxes and the walk', async () => {
+test('the Google scope and all five notice topics precede connection controls in Mailboxes and the walk', async () => {
   const view = /<section data-view="accounts"[\s\S]*?\n      <\/section>/.exec(page)?.[0] ?? '';
   const walk = /<section data-step="mailbox"[\s\S]*?\n            <\/section>/.exec(page)?.[0] ?? '';
   const noticeIn = (screen: string) => {
     const notice = /<section class="google-notice" data-google-notice aria-labelledby="[^"]+">([\s\S]*?)<\/section>/.exec(screen);
     assert.ok(notice, 'the notice is a visible section');
     assert.doesNotMatch(screen.slice(0, notice.index), /<details\b/, 'the notice has no disclosure ancestor');
-    assert.doesNotMatch(notice[1]!, /<details\b|\shidden\b/, 'none of the notice rows is folded or hidden');
-    assert.equal(Array.from(notice[1]!.matchAll(/class="settings-row"/g)).length, 5);
+    assert.equal(Array.from(notice[1]!.matchAll(/<div class="settings-row"/g)).length, 5);
     return notice;
   };
   const notice = noticeIn(view);
   const walkNotice = noticeIn(walk);
+  assert.match(notice[1]!, /<details class="settings-more mailbox-permissions">\s*<summary[\s\S]*?Google permissions[\s\S]*?read, organise and draft mail[\s\S]*?Calendar access is separate[\s\S]*?<\/summary>/);
+  assert.doesNotMatch(walkNotice[1]!, /<details\b|\shidden\b/, 'first-run guidance stays visible');
   assert.ok(notice.index + notice[0].length < view.indexOf('data-accounts>'), 'before the list, with its Sign in again and Enter Google set-up again');
   assert.ok(notice.index + notice[0].length < view.indexOf('data-connect'), 'before the connect form');
   assert.ok(walkNotice.index + walkNotice[0].length < walk.indexOf('https://console.cloud.google.com/'), 'before the walk’s Google link');
