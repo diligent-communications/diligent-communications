@@ -1237,6 +1237,10 @@ function newerConflictingDisposition(current, receipt) {
   return current?.id === receipt.id && current.version > receipt.version && !sameMatterDisposition(current, receipt);
 }
 
+function reflectsMatter(row, current) {
+  return row?.id === current.id && row.version >= current.version && sameMatterDisposition(row, current);
+}
+
 function rememberMatterRead(matter) {
   rememberMatterVersion(matter);
   if (olderObservation(matter)) return;
@@ -1506,10 +1510,11 @@ async function runMatterWrite(write, button) {
 function markDone(matter, button) {
   const now = Date.now();
   const prior = matterWrites.get(matter.id);
-  if (button.disabled || donePhase(matter.id, matter.version) !== 'ready' || now - donePressed < DOUBLE_PRESS) return;
-  donePressed = now;
   const input = { matter: matter.id, to: 'done' };
-  if (matchesMatterControl(prior, matter, input, 'Done')) {
+  const continuing = matchesMatterControl(prior, matter, input, 'Done');
+  if ((!continuing && staleMatterControl(matter)) || button.disabled || donePhase(matter.id, matter.version) !== 'ready' || now - donePressed < DOUBLE_PRESS) return;
+  donePressed = now;
+  if (continuing) {
     void runMatterWrite(prior, button);
     return;
   }
@@ -1569,10 +1574,17 @@ function showMatterNotice(text, matter, answer, made, owner, predecessor, done =
 
 const moreActionNames = { waiting: 'Mark waiting', dismissed: 'Dismiss', open: 'Back on the Brief', snoozed: 'Snooze' };
 
+function staleMatterControl(matter) {
+  return olderDisposition(matter) || newerConflictingDisposition(matterReads.get(matter.id), matter);
+}
+
 function otherMatterChange(matter, input, owner, confirmed) {
   const action = confirmed ? moreActionNames[input.to] : 'Reopen';
   const prior = matterAttempts(matter.id).find((write) => write.other && matchesMatterControl(write, matter, input, action));
   if (prior) return prior.phase === 'uncertain' ? runMatterWrite(prior) : undefined;
+  // A settled revision fences new sends; a retained attempt still has its
+  // own exact request and preflight.
+  if (staleMatterControl(matter)) return;
   const write = newMatterWrite(matter, input, action, owner, true);
   write.confirmed = confirmed;
   return runMatterWrite(write);
@@ -3246,10 +3258,33 @@ function drawBriefCounts(answer, confirmed) {
   }
 }
 
-function readBriefCounts(current, confirmed) {
-  return call('brief_list').then((answer) => {
-    if (current() && answer.result === 'brief') drawBriefCounts(answer, confirmed);
-  });
+async function readBriefCounts(current, confirmed, reply = call('brief_list'), detailReply = null) {
+  const answer = await reply;
+  if (!current()) return;
+  if (detailReply) {
+    const { receipt } = confirmed;
+    const row = answer.result === 'brief' ? answer.groups.flatMap((group) => group.matters).find((matter) => matter.id === receipt.id) : null;
+    // The phone reads both in parallel. An explicit returned row can
+    // confirm a count before detail arrives, as in Reopen. Otherwise wait.
+    const painted = reflectsMatter(row, receipt) && !newerConflictingDisposition(matterReads.get(receipt.id), receipt);
+    if (painted) drawBriefCounts(answer, confirmed);
+    const detail = await detailReply;
+    if (!current()) return;
+    if (detail.result === 'matter' && row?.version > detail.matter.version && !olderObservation(row) && !olderDisposition(row) &&
+        !currentMatterDetail(row)) {
+      if (!painted) drawBriefCounts(answer, confirmed);
+      // The list described a revision that the first detail read missed.
+      void rerender(null, { stateRefresh: true, keepMatter: { id: row.id, version: row.version } });
+      return;
+    }
+    if (detail.result === 'matter' && newerConflictingDisposition(detail.matter, receipt)) {
+      // A missing row cannot tell us which disposition this count includes.
+      if (!reflectsMatter(row, detail.matter)) return readBriefCounts(current, null);
+      confirmed = null;
+    }
+    if (painted) return;
+  }
+  if (answer.result === 'brief') drawBriefCounts(answer, confirmed);
 }
 
 // `token` is the number of the draw this belongs to, as for a matter: an
@@ -3710,9 +3745,9 @@ function currentMatterDetail(matter, box = document.querySelector(screenIs(MATTE
 // `token` is the number of the draw this belongs to. What it loads is drawn
 // only while that draw is still the latest, so an answer that comes back after
 // another matter was selected, or after signing out, is let go.
-async function renderMatter(id, params, box, state, token, stateRefresh, keepMatter) {
+async function renderMatter(id, params, box, state, token, stateRefresh, keepMatter, reply) {
   const route = location.hash;
-  const got = await call('matter_get', { matter: id });
+  const got = await (reply ?? call('matter_get', { matter: id }));
   if (!latest(token) || route !== location.hash) {
     return;
   }
@@ -9647,7 +9682,10 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
     location.hash = '#/';
     return;
   }
-  const badgeRead = stateRefresh && !views.brief ? readBriefCounts(current, counts) : null;
+  const open = path.startsWith('/matter/') ? path.slice('/matter/'.length) : null;
+  const badgeReply = stateRefresh && !views.brief ? call('brief_list') : null;
+  const matterReply = badgeReply && views.matter && counts?.receipt?.id === open ? call('matter_get', { matter: open }) : null;
+  const badgeRead = badgeReply && readBriefCounts(current, counts, badgeReply, matterReply);
   for (const [name, shown] of Object.entries(views)) {
     document.querySelector(`[data-view="${name}"]`).hidden = !shown;
   }
@@ -9674,7 +9712,6 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
   if (MORE_VIEWS.includes(here)) {
     document.querySelector('[data-nav="more"]').setAttribute('aria-current', 'page');
   }
-  const open = path.startsWith('/matter/') ? path.slice('/matter/'.length) : null;
   if (open !== sources.matter) {
     sources.matter = open;
     sources.states = new Map();
@@ -9708,6 +9745,13 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
     await renderBrief(token, current, counts, stateRefresh);
     if (open !== null && latest(token)) {
       await renderMatter(open, params, boxes[0].box, boxes[0].state, token, stateRefresh, keepMatter);
+      const receipt = counts?.receipt;
+      const detail = matterReads.get(open);
+      // The wide list can paint before the detail learns of the peer change.
+      if (receipt?.id === open && current() && newerConflictingDisposition(detail, receipt) &&
+          !reflectsMatter(view.matters.get(open), detail)) {
+        void rerender(null, { stateRefresh: true, keepMatter: { id: open, version: detail.version } });
+      }
     }
     // The person is signed in: mail is read ahead, once a session.
     if (view.brief !== null) {
@@ -9727,7 +9771,7 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
   } else if (views.matter) {
     view.open = null;
     document.querySelector('[data-matter-back]')?.setAttribute('href', params.get('show') === 'waiting' ? '#/?show=waiting' : '#/');
-    await renderMatter(open, params, boxes[1].box, boxes[1].state, token, stateRefresh, keepMatter);
+    await renderMatter(open, params, boxes[1].box, boxes[1].state, token, stateRefresh, keepMatter, matterReply);
   } else if (views.search) {
     await renderSearch(params.get('words') ?? '', token);
   } else if (views.held) {

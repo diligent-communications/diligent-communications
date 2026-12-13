@@ -967,52 +967,83 @@ test('sign-out ignores the held state check for a displaced Done with a lost rec
   }
 });
 
-for (const repeat of ['same revision', 'later revision', 'different action'] as const) {
-  test(`a stale More menu preserves only its matching Undo for a ${repeat}`, async () => {
+for (const [action, peerChanges] of [['Mark waiting', false], ['Mark waiting', true], ['Reopen', true]] as const) {
+  test(`a confirmed ${action} suppresses the old control ${peerChanges ? 'after a peer change' : 'while its redraw is held'}`, async () => {
     const id = it.brief.matters.registration!;
+    const reopens = action === 'Reopen';
+    const wide = !reopens && peerChanges;
+    const from = reopens ? 'done' : 'open';
+    const to = reopens ? 'open' : 'waiting';
+    if (reopens) await it.atCommandLine.call('matter_set_state', { matter: id, to: from });
     const before = await matterNow(id);
     try {
-      await withPage(`#/matter/${id}`, { wide: false }, async (page) => {
-        const detail = q(page, '[data-matter]');
+      await withPage('#/', { wide, grid: stubGrid(WORKS) }, async (page) => {
+        const detail = q(page, wide ? '[data-panel-matter]' : '[data-matter]');
         const undo = q(page, '[data-notice-undo]');
         const note = q(page, '[data-notice-text]');
-        await page.until(() => detail.querySelector('.badge-open') !== null, 'Open matter');
+        const counts = () => ['brief', 'waiting'].map((key) => Number(q(page, `[data-nav-count="${key}"]`).textContent));
+        const activate = async () => {
+          await detail.querySelector(reopens ? '[data-reopen]' : '[data-more-anchor]')!.fire('click');
+          if (!reopens) await chooseInSheet(page, 'waiting');
+        };
+        await page.until(() => q(page, '[data-nav-count="brief"]').textContent !== '', 'starting counts');
+        const base = counts();
+        page.go(`#/matter/${id}`);
+        await page.until(() => detail.querySelector(`.badge-${from}`) !== null, 'starting detail');
         await page.idle();
-        const draw = page.hold('matter_get', 5000, (input) => input.matter === id);
+        const draw = page.hold('matter_get', 5000, (input) => input.matter === id, 'before send');
         try {
-          await detail.querySelector('[data-more-anchor]')!.fire('click');
-          await chooseInSheet(page, 'waiting');
+          await activate();
           await draw.reached;
-          assert.equal(undo.hidden, false, 'first Waiting receipt offers Undo');
-          assert.ok(detail.querySelector('.badge-open'), 'the stale menu still offers Mark waiting');
-          if (repeat === 'later revision') {
-            const waiting = await matterNow(id);
-            await it.atCommandLine.call('matter_edit', { matter: id, version: waiting.version, notes: 'Another revision while Waiting.' });
+          assert.equal(undo.hidden, reopens);
+          assert.ok(detail.querySelector(`.badge-${from}`), 'the old detail is still visible');
+          const landed = await matterNow(id);
+          assert.equal(landed.state, to);
+          assert.equal(landed.version, before.version + 1);
+          if (peerChanges) {
+            const peer = await it.atCommandLine.call('matter_set_state', { matter: id, to: from });
+            assert.equal(peer.result, 'changed');
+            assert.equal((peer.matter as Matter).version, landed.version + 1);
           }
-          await detail.querySelector('[data-more-anchor]')!.fire('click');
-          await chooseInSheet(page, repeat === 'different action' ? 'dismissed' : 'waiting');
-          await page.until(() => detail.querySelector(repeat === 'different action' ? '.badge-dismissed' : '.badge-waiting') !== null, 'repeat settles while first draw is held');
-          if (repeat === 'later revision') {
-            assert.equal(undo.hidden, true, 'a new revision cannot revive the old inverse');
-          } else {
-            assert.equal(undo.hidden, false);
-            assert.match(note.textContent, repeat === 'different action' ? /^Dismissed:/ : /^Marked waiting:/);
-            await undo.fire('click');
-          }
+          await activate();
+          assert.equal(matterWritesOn(page, to).length, 1, 'the obsolete control did not send a write');
+          const stayed = await matterNow(id);
+          assert.equal(stayed.state, peerChanges ? from : to);
+          assert.equal(stayed.version, landed.version + Number(peerChanges));
         } finally {
           draw.release();
         }
         await page.idle();
+        const first = matterWritesOn(page, to);
+        assert.equal(q(page, '[data-notice]').hidden, peerChanges);
+        assert.equal(undo.hidden, peerChanges);
+        if (peerChanges) {
+          assert.ok(detail.querySelector(`.badge-${from}`));
+          assert.deepEqual(counts(), base, 'the count returns to the peer disposition');
+          if (!reopens) assert.equal(detail.querySelector('.brief-done')?.getAttribute('data-done-version'), String(before.version + 2));
+          await activate();
+          await page.idle();
+          const writes = matterWritesOn(page, to);
+          assert.equal(writes.length, 2);
+          assert.deepEqual(writes[0], first[0]);
+          assert.notEqual(writes[1]?.request_id, first[0]?.request_id);
+          assert.equal((await matterNow(id)).version, before.version + 3);
+        }
+        if (reopens) {
+          assert.equal((await matterNow(id)).state, 'open');
+          assert.equal(undo.hidden, true);
+          return;
+        }
+        assert.match(note.textContent, /^Marked waiting:/);
+        assert.equal(undo.hidden, false);
+        await undo.fire('click');
+        await page.idle();
         const final = await matterNow(id);
-        assert.equal(final.state, repeat === 'same revision' ? 'open' : 'waiting');
-        assert.equal(final.version, before.version + (repeat === 'different action' ? 3 : 2));
-        assert.equal(matterWritesOn(page, 'open').length, Number(repeat === 'same revision'));
-        assert.equal(matterWritesOn(page, 'waiting').length, 2);
-        assert.notEqual(matterWritesOn(page, 'waiting')[0]?.request_id, matterWritesOn(page, 'waiting')[1]?.request_id);
+        assert.equal(final.state, 'open');
+        assert.equal(final.version, before.version + (peerChanges ? 4 : 2));
+        assert.equal(matterWritesOn(page, 'open').length, 1);
       });
     } finally {
-      const current = await matterNow(id);
-      if (current.notes !== before.notes) await it.atCommandLine.call('matter_edit', { matter: id, version: current.version, notes: before.notes });
       await it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
     }
   });
@@ -2030,6 +2061,174 @@ test('the first Mark waiting receipt retires after its own phone refresh reads t
     await it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
   }
 });
+
+for (const [action, countsFirst] of [['Mark waiting', false], ['Mark waiting', true], ['Done', false], ['Reopen', false]] as const) {
+  test(`a phone ${action} refresh rejects superseded counts with ${countsFirst ? 'counts' : 'detail'} delivered first`, async () => {
+    const id = it.brief.matters.registration!;
+    const other = it.brief.matters.lumber!;
+    const reopens = action === 'Reopen';
+    const from = reopens ? 'done' : 'open';
+    const to = reopens ? 'open' : action === 'Done' ? 'done' : 'waiting';
+    if (reopens) await it.atCommandLine.call('matter_set_state', { matter: id, to: from });
+    const original = await matterNow(id);
+    const otherBefore = await matterNow(other);
+    try {
+      await withPage('#/', { wide: false, grid: stubGrid(WORKS) }, async (page) => {
+        const brief = q(page, '[data-nav-count="brief"]');
+        const waiting = q(page, '[data-nav-count="waiting"]');
+        const status = q(page, '[data-brief-motion-status]');
+        await page.until(() => brief.textContent !== '', 'initial counts');
+        const base = [Number(brief.textContent), Number(waiting.textContent)];
+        page.go(`#/matter/${id}`);
+        const detail = q(page, '[data-matter]');
+        await page.until(() => detail.querySelector(`.badge-${from}`) !== null, 'starting detail');
+        await page.idle();
+        const firstReopen = detail.querySelector('[data-reopen]');
+        const currentDetail = () => reopens ? detail.querySelector('[data-reopen]') !== firstReopen && detail.querySelector('.badge-done') !== null :
+          detail.querySelector('.brief-done')?.getAttribute('data-done-version') === String(original.version + 2);
+        const paint = [brief.replaced, waiting.replaced];
+        const announcements = status.replaced;
+        const snapshots: number[][] = [];
+        page.rewrite('brief_list', (answer) => {
+          snapshots.push([answer.counts.brief, answer.counts.waiting]);
+          return answer;
+        }, { times: 2 });
+        const counts = page.hold('brief_list', 5000);
+        const beforeRead = page.hold('matter_get', 5000, (input) => input.matter === id, 'before send');
+        let detailReply;
+        try {
+          await detail.querySelector(reopens ? '[data-reopen]' : action === 'Done' ? '.brief-done' : '[data-more-anchor]')!.fire('click');
+          if (action === 'Mark waiting') await chooseInSheet(page, 'waiting');
+          await Promise.all([counts.reached, beforeRead.reached]);
+          const landed = await matterNow(id);
+          assert.equal(landed.state, to);
+          assert.equal(landed.version, original.version + 1);
+          const stale = [base[0]! + (reopens ? 1 : -1), base[1]! + Number(to === 'waiting')];
+          assert.deepEqual(snapshots, [stale]);
+          const peer = await it.atCommandLine.call('matter_set_state', { matter: id, to: from });
+          assert.equal((peer.matter as Matter).version, original.version + 2);
+          if (countsFirst) {
+            assert.equal(otherBefore.state, 'open');
+            assert.equal((await it.atCommandLine.call('matter_set_state', { matter: other, to: 'done' })).result, 'changed');
+            detailReply = page.hold('matter_get', 5000, (input) => input.matter === id);
+          }
+          detail.querySelector('[aria-label="Edit kind"]')!.focus();
+          beforeRead.release();
+          if (detailReply) {
+            await detailReply.reached;
+            counts.release();
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            detailReply.release();
+          } else {
+            await page.until(currentDetail, 'accept the newer detail before counts');
+            assert.equal(q(page, '[data-notice-undo]').hidden, true);
+            counts.release();
+          }
+          await page.idle();
+          const expected = [base[0]! - Number(countsFirst), base[1]!];
+          assert.deepEqual([Number(brief.textContent), Number(waiting.textContent)], expected);
+          assert.deepEqual(snapshots, [stale, expected]);
+          assert.deepEqual([brief.replaced, waiting.replaced], [paint[0]! + Number(countsFirst), paint[1]]);
+          assert.equal(status.replaced, announcements, 'neither a roll nor a confirmation is due');
+          assert.equal(q(page, '[data-notice]').hidden, true);
+          assert.equal(q(page, '[data-notice-undo]').hidden, true);
+          assert.equal(page.document.activeElement?.getAttribute('aria-label'), 'Edit kind');
+          assert.equal(currentDetail(), true);
+          assert.equal(matterWritesOn(page, to).length, 1);
+          const final = await matterNow(id);
+          assert.equal(final.state, from);
+          assert.equal(final.version, original.version + 2);
+        } finally {
+          counts.release();
+          beforeRead.release();
+          detailReply?.release();
+        }
+      });
+    } finally {
+      if (countsFirst) await it.atCommandLine.call('matter_set_state', { matter: other, to: otherBefore.state });
+      await it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
+    }
+  });
+}
+
+for (const [action, wide] of [['Mark waiting', false], ['Done', false], ['Mark waiting', true], ['Done', true]] as const) {
+  test(`a ${action} refresh keeps the peer's detail, rows and totals together with ${wide ? 'list' : 'detail'} accepted first`, async () => {
+    const id = it.brief.matters.registration!;
+    const original = await matterNow(id);
+    const to = action === 'Done' ? 'done' : 'waiting';
+    try {
+      await withPage('#/', { wide, grid: stubGrid(WORKS) }, async (page) => {
+        const detail = q(page, wide ? '[data-panel-matter]' : '[data-matter]');
+        const row = () => page.document.querySelector(`.stub-row [data-done-for="${id}"]`);
+        const badges = () => ['brief', 'waiting'].map((key) => Number(q(page, `[data-nav-count="${key}"]`).textContent));
+        const status = q(page, '[data-brief-motion-status]');
+        const open = detail.querySelector.bind(detail);
+        await page.until(() => stubTitles(page).includes(original.title), 'starting Brief row');
+        const base = badges();
+        const initialRows = stubTitles(page).length;
+        const announcements = status.replaced;
+        page.go(`#/matter/${id}`);
+        await page.until(() => open('.badge-open') !== null, 'starting Open detail');
+        await page.idle();
+        const lag = page.hold(wide ? 'matter_get' : 'brief_list', 5000, () => true, 'before send');
+        try {
+          await open(action === 'Done' ? '.brief-done' : '[data-more-anchor]')!.fire('click');
+          if (action === 'Mark waiting') await chooseInSheet(page, 'waiting');
+          await lag.reached;
+          if (wide) {
+            await page.until(() => !stubTitles(page).includes(original.title), 'the first list omits the committed matter');
+            assert.equal(stubTitles(page).length, initialRows - 1);
+          } else {
+            await page.until(() => open(`.badge-${to}`) !== null, 'the first detail shows the committed state');
+            assert.deepEqual(badges(), base);
+          }
+          const committed = await matterNow(id);
+          assert.equal(committed.state, to);
+          assert.equal(committed.version, original.version + 1);
+          if (action === 'Done') {
+            await open('[aria-label="Edit notes"]')!.fire('click');
+            const editor = open('textarea')!;
+            editor.value = 'Unsubmitted synthetic notes';
+            await editor.fire('input');
+          } else {
+            open('[aria-label="Edit kind"]')!.focus();
+          }
+          const peer = await it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
+          assert.equal(peer.result, 'changed');
+          assert.equal((peer.matter as Matter).version, original.version + 2);
+        } finally {
+          lag.release();
+        }
+        await page.idle();
+        const final = await matterNow(id);
+        assert.equal(final.version, original.version + 2);
+        assert.equal(final.state, 'open');
+        assert.deepEqual(badges(), base);
+        assert.equal(open('.brief-done')?.getAttribute('data-done-version'), String(final.version));
+        assert.equal(open('.brief-done')?.getAttribute('aria-disabled'), 'false');
+        assert.equal(open('[data-reopen]'), null);
+        if (wide) {
+          assert.equal(stubTitles(page).length, initialRows);
+          assert.equal(row()?.getAttribute('data-done-version'), String(final.version));
+          assert.equal(row()?.getAttribute('aria-disabled'), 'false');
+        }
+        if (action === 'Done') {
+          assert.equal(open('textarea')?.value, 'Unsubmitted synthetic notes');
+          assert.equal(page.document.activeElement, open('textarea'));
+          assert.equal(final.notes, original.notes);
+        } else {
+          assert.equal(page.document.activeElement?.getAttribute('aria-label'), 'Edit kind');
+        }
+        assert.equal(status.replaced, announcements + Number(wide), 'only an earlier proved count can announce');
+        assert.equal(q(page, '[data-notice]').hidden, true);
+        assert.equal(q(page, '[data-notice-undo]').hidden, true);
+        assert.equal(matterWritesOn(page, to).length, 1);
+      });
+    } finally {
+      await it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
+    }
+  });
+}
 
 for (const filtered of [false, true]) {
   test(`the first row Done receipt needs a returned row when the list is ${filtered ? 'filtered' : 'unfiltered'}`, async () => {
