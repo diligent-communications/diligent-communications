@@ -7297,16 +7297,15 @@ test('sorting saves confirm their own current value and preserve drafts and exac
       control(check).value = '29';
       await form(check).fire('submit', { submitter });
       await page.until(() => message(check).includes('could not be confirmed'), 'only this row offers a retry');
-      assert.equal(Reflect.get(submitter, 'formNoValidate'), true);
+      assert.equal(submitter.getAttribute('type'), 'button');
       assert.equal(current(check).textContent, '14 days');
       assert.equal(control(neighbor).value, '60');
       control(check).value = '91';
 
-      // The stand-in dispatches submit. The browser separately proves native
-      // range validation blocks Save and allows this exact retry.
-      await form(check).fire('submit', { submitter });
+      // An explicit Retry works even though the live draft would fail native validation.
+      await submitter.fire('click');
       await page.until(() => message(check) === 'Earlier change saved. Your newer change is unsaved.', 'retry distinguishes the saved receipt from the draft');
-      assert.equal(Reflect.get(submitter, 'formNoValidate'), false);
+      assert.equal(submitter.getAttribute('type'), 'submit');
       assert.deepEqual(saves()[1], saves()[0], 'retry uses the exact submitted change');
       assert.equal((saves()[0] as { mail_look_back_days: number }).mail_look_back_days, 29);
       await page.until(() => current(check).textContent === '29 days', 'the read confirms the saved look-back');
@@ -7368,6 +7367,8 @@ for (const landed of [false, true]) {
         await input.fire('input');
         input.focus();
         await form.fire('submit', { submitter: button });
+        assert.equal(writes().length, 1, 'implicit submission cannot reuse the frozen change');
+        await button.fire('click');
         await page.idle();
         assert.deepEqual(writes(), [writes()[0], writes()[0]]);
         assert.equal((writes()[0] as Record<string, unknown>)[name], 29);
@@ -7391,6 +7392,121 @@ for (const landed of [false, true]) {
   });
 }
 
+test('sorting can leave an unresolved save and submit the edited draft as a new request', async () => {
+  const own = await startBriefInstall();
+  try {
+    await own.onScreen.call('settings_set', { lanes: 'work, home' });
+    await withPage('#/settings?part=sorting', { wide: false, on: own }, async (page) => {
+      const now = q(page, '[data-setting-now="lanes"]');
+      const form = now.closest('form')!;
+      const input = form.querySelector('[name="lanes"]')!;
+      const button = form.querySelector('button[type="submit"]')!;
+      const output = form.querySelector('output')!;
+      const writes = () => page.requests.filter(({ operation }) => operation === 'settings_set').map(({ input }) => input as { lanes: string; request_id: string });
+      await page.until(() => now.textContent === 'Work, Home', 'initial lanes');
+      page.rewrite('settings_set', unavailableMatterReply, { unsent: true });
+      input.value = 'office';
+      await form.fire('submit');
+      await page.until(() => output.textContent.includes('could not be confirmed'), 'the unresolved draft');
+
+      input.value = 'site';
+      input.focus();
+      await form.fire('submit');
+      input.value = '';
+      await form.fire('submit');
+      assert.equal(writes().length, 1, 'neither edit can implicitly retry, including a valid clear');
+      assert.equal(now.textContent, 'Work, Home');
+      const useDraft = form.querySelector('[data-sort-use-draft]')!;
+      assert.equal(useDraft.hidden, false);
+      useDraft.focus();
+      await useDraft.fire('click');
+      assert.equal(page.document.activeElement, button);
+      assert.equal(useDraft.hidden, true);
+      assert.equal(input.value, '');
+      assert.equal(form.dataset.requestId, '');
+      assert.equal(writes().length, 1, 'leaving recovery sends nothing');
+      assert.match(output.textContent, /Previous save could not be confirmed/);
+
+      await form.fire('submit');
+      await page.until(() => now.textContent === 'none picked', 'the current clear is verified');
+      const [first, second] = writes();
+      assert.equal(first.lanes, 'office');
+      assert.equal(second.lanes, '');
+      assert.notEqual(second.request_id, first.request_id);
+      assert.deepEqual(((await own.atCommandLine.call('settings_get')).settings as { lanes: string[] }).lanes, []);
+    });
+  } finally {
+    await own.close();
+  }
+});
+
+test('sorting bounds an unanswered save and ignores its late receipt after a newer save', async (t) => {
+  const own = await startBriefInstall();
+  try {
+    const persisted = async () => ((await own.atCommandLine.call('settings_get')).settings as { mail_look_back_days: number }).mail_look_back_days;
+    await withPage('#/settings?part=sorting', { wide: true, on: own }, async (page) => {
+      const name = 'mail_look_back_days';
+      const now = q(page, `[data-setting-now="${name}"]`);
+      const form = now.closest('form')!;
+      const input = form.querySelector(`[name="${name}"]`)!;
+      const button = form.querySelector('button[type="submit"]')! as PageNode & { disabled: boolean };
+      const output = form.querySelector('output')!;
+      const writes = () => page.requests.filter(({ operation }) => operation === 'settings_set').map(({ input }) => input as { mail_look_back_days: number; request_id: string });
+      await page.until(() => now.textContent === '14 days', 'initial look-back');
+      const deadline = new AbortController();
+      const timeout = t.mock.method(AbortSignal, 'timeout', (_milliseconds: number) => deadline.signal);
+      const held = page.hold('settings_set');
+      try {
+        input.value = '29';
+        await form.fire('submit');
+        await held.reached;
+        assert.equal(button.disabled, true);
+        assert.equal(output.textContent, 'Saving…');
+        assert.equal(await persisted(), 29, 'the first save has landed without a reply');
+        const deadlines = timeout.mock.calls;
+        assert.equal(deadlines.length, 1, 'the transport has a bounded wait');
+        const limit = deadlines[0].arguments[0];
+        assert.ok(Number.isFinite(limit) && limit > 0 && limit <= 15_000);
+        timeout.mock.restore();
+        input.value = '36';
+        input.focus();
+        deadline.abort(new DOMException('The reply deadline expired', 'TimeoutError'));
+        await page.until(() => output.textContent.includes('could not be confirmed'), 'deadline offers recovery');
+        assert.equal(button.disabled, false);
+        assert.equal(button.textContent, 'Retry save');
+        assert.equal(now.textContent, '14 days', 'Now still shows the last verified value');
+        assert.equal(page.document.activeElement, input);
+        assert.equal(writes().length, 1);
+
+        await form.querySelector('[data-sort-use-draft]')!.fire('click');
+        assert.equal(input.value, '36');
+        input.value = '';
+        await form.fire('submit');
+        assert.equal(output.textContent, 'No change to save.');
+        assert.equal(writes().length, 1);
+        input.value = '36';
+        await form.fire('submit');
+        await page.until(() => now.textContent === '36 days', 'new look-back is verified');
+        const [first, second] = writes();
+        assert.equal(first.mail_look_back_days, 29);
+        assert.equal(second.mail_look_back_days, 36);
+        assert.notEqual(second.request_id, first.request_id);
+      } finally {
+        timeout.mock.restore();
+        held.release();
+      }
+      await page.idle();
+      assert.equal(await persisted(), 36);
+      assert.equal(now.textContent, '36 days');
+      assert.equal(output.textContent, 'Saved.');
+      assert.equal(page.document.activeElement, input);
+      assert.equal(writes().length, 2);
+    });
+  } finally {
+    await own.close();
+  }
+});
+
 test('sorting retry confirms the frozen save and reads the current Mail handover separately', async () => {
   const own = await startBriefInstall();
   try {
@@ -7403,6 +7519,7 @@ test('sorting retry confirms the frozen save and reads the current Mail handover
       const form = current.closest('form')!;
       const input = form.querySelector(`[name="${name}"]`)!;
       const output = form.querySelector('output')!;
+      const retry = () => form.querySelector('[data-sort-save]')!.fire('click');
       const saves = () => page.requests.filter((request) => request.operation === 'settings_set').map((request) => request.input);
       const loseReferenceReply = async () => {
         page.rewrite('settings_set', () => { throw new TypeError('A test reply was lost'); });
@@ -7416,7 +7533,7 @@ test('sorting retry confirms the frozen save and reads the current Mail handover
       assert.equal((await change('full')).result, 'changed');
       page.go('#/settings?part=agents');
       await page.idle();
-      await form.fire('submit');
+      await retry();
       await page.until(() => output.textContent.includes('Your newer change is unsaved.'), 'settled original save');
       await page.until(() => current.textContent === full, 'the current read confirms Full after the older receipt');
       assert.equal(input.value, 'full');
@@ -7425,7 +7542,7 @@ test('sorting retry confirms the frozen save and reads the current Mail handover
       // Let the retry read hold Reference while another Settings render sees Full.
       await loseReferenceReply();
       const held = page.hold('settings_get');
-      await form.fire('submit');
+      await retry();
       await held.reached;
       try {
         const button = form.querySelector('button[type="submit"]')! as PageNode & { disabled: boolean };
@@ -7447,7 +7564,7 @@ test('sorting retry confirms the frozen save and reads the current Mail handover
       await loseReferenceReply();
       assert.equal((await change('full')).result, 'changed');
       page.rewrite('settings_get', () => { throw new TypeError('The current read failed'); });
-      await form.fire('submit');
+      await retry();
       await page.until(() => output.textContent.includes('Current value could not be checked.'), 'an honest current read failure');
       assert.equal(current.textContent, 'could not be loaded');
       assert.equal(input.value, 'full');
@@ -7507,7 +7624,7 @@ for (const delivery of ['first send', 'retry'] as const) {
             neighbor.focus();
             const currentRead = page.hold('settings_get');
             if (first !== null) first.release();
-            else await form.fire('submit');
+            else await button.fire('click');
             await currentRead.reached;
             try {
               assert.equal(await persisted(), 'full');
@@ -7657,7 +7774,7 @@ test('sorting releases a confirmed write and discards held reads and writes acro
       await page.until(() => button.textContent === 'Retry save', 'a lost Reference reply');
 
       const oldRead = page.hold('settings_get');
-      await form.fire('submit');
+      await button.fire('click');
       await oldRead.reached;
       try {
         assert.equal(button.disabled, false, 'the confirmed retry releases Save before the read');
@@ -7672,7 +7789,7 @@ test('sorting releases a confirmed write and discards held reads and writes acro
           await page.until(() => out.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out answered');
           assert.equal(button.disabled, false, 'sign-out clears the old write lock');
           assert.equal(form.dataset.requestId, '');
-          assert.equal(Reflect.get(button, 'formNoValidate'), false);
+          assert.equal(button.getAttribute('type'), 'submit');
           assert.equal(input.value, '');
 
           const signIn = q(page, '[data-view="settings"] form[data-operation="sign_in"]');

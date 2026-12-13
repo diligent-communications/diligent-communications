@@ -870,7 +870,7 @@ function forgetSession() {
   const sortingForms = document.querySelectorAll('[data-sort-setting]');
   setBusy(sortingForms, false);
   for (const form of sortingForms) {
-    sortingRetryLabel(form, false);
+    showSortingRetry(form, false);
   }
   for (const now of document.querySelectorAll('[data-setting-now]')) {
     now.textContent = '';
@@ -4910,6 +4910,7 @@ async function submitConnect(form) {
 
 const HANDOVER_WORDS = { full: 'full: the words of each message', reference: 'reference: only its IDs' };
 const SORTING_CHECKING = 'checking…';
+const SORTING_REPLY_TIMEOUT = 12_000;
 const sortingWrites = new Map();
 let sortingCurrentVersion = 0;
 
@@ -6003,22 +6004,22 @@ function restoreSubmitFocus(form, button, route) {
   }
 }
 
-function sortingRetryLabel(form, retrying) {
-  const button = form.querySelector('button[type="submit"]');
+function showSortingRetry(form, retrying) {
+  const button = form.querySelector('[data-sort-save]');
   const name = form.querySelector('label').textContent.toLowerCase();
   button.textContent = retrying ? 'Retry save' : 'Save';
   button.setAttribute('aria-label', retrying ? `Retry save for ${name}` : `Save ${name}`);
-  // Only a retry can bypass validation of the live draft. It sends the
-  // frozen request, which already went through the ordinary submit path.
-  button.formNoValidate = retrying;
+  // Enter in an edited field must not submit the previous choice. The
+  // explicit Retry button sends only the already validated request.
+  button.setAttribute('type', retrying ? 'button' : 'submit');
+  form.querySelector('[data-sort-use-draft]').hidden = !retrying;
 }
 
-async function submitSorting(form, input, submitButton, route) {
+async function submitSorting(form, input, submitButton, route, attempt) {
   const current = form.querySelector('[data-setting-now]');
   const name = current.dataset.settingNow;
   const output = form.querySelector('output');
   const control = form.querySelector(`[name="${name}"]`);
-  let attempt = sortingWrites.get(form)?.retry;
   if (attempt === undefined) {
     if (!Object.hasOwn(input, name)) {
       output.textContent = 'No change to save.';
@@ -6034,12 +6035,12 @@ async function submitSorting(form, input, submitButton, route) {
   setBusy([form], true);
   output.textContent = 'Saving…';
   output.dataset.state = 'idle';
-  const answer = await send('settings_set', attempt.input);
+  const answer = await send('settings_set', attempt.input, AbortSignal.timeout(SORTING_REPLY_TIMEOUT));
   if (!ownsSortingWrite(form, write)) return;
   setBusy([form], false);
   if (answer.result === 'unavailable') {
-    sortingRetryLabel(form, true);
-    output.textContent = 'Save could not be confirmed. Retry sends the same change and keeps any newer edit.';
+    showSortingRetry(form, true);
+    output.textContent = 'Save could not be confirmed. Retry sends the same change. Use the current draft to leave this retry.';
     output.dataset.state = 'error';
     restoreSubmitFocus(form, submitButton, route);
     if (current.textContent === SORTING_CHECKING) void refreshSortingCurrent(form, write, current, output);
@@ -6048,7 +6049,7 @@ async function submitSorting(form, input, submitButton, route) {
 
   write.retry = undefined;
   form.dataset.requestId = '';
-  sortingRetryLabel(form, false);
+  showSortingRetry(form, false);
   const saved = answer.result === 'changed' || answer.result === 'already_so';
   if (saved) {
     // Only a read started after confirmation can verify Now. A read started
@@ -6104,7 +6105,7 @@ async function submit(form) {
     .map((element) => ({ name: element.name, value: element.value, kind: element.dataset.kind ?? 'text', sendsEmpty: 'empty' in element.dataset, trims: 'trim' in element.dataset }));
   const input = inputOf(fields);
   if ('sortSetting' in form.dataset) {
-    await submitSorting(form, input, submitButton, route);
+    if (sortingWrites.get(form)?.retry === undefined) await submitSorting(form, input, submitButton, route);
     return;
   }
   if ('requestId' in form.dataset) {
@@ -9991,6 +9992,24 @@ if (typeof document !== 'undefined') {
   ]) {
     if ('sortSetting' in form.dataset) {
       const output = form.querySelector('output');
+      const save = form.querySelector('[data-sort-save]');
+      const useDraft = form.querySelector('[data-sort-use-draft]');
+      save.addEventListener('click', () => {
+        const attempt = sortingWrites.get(form)?.retry;
+        if (attempt === undefined || busy.has(form)) return;
+        void submitSorting(form, null, document.activeElement === save ? save : null, location.hash, attempt);
+      });
+      useDraft.addEventListener('click', () => {
+        const write = sortingWrites.get(form);
+        if (write?.retry === undefined || busy.has(form)) return;
+        const focused = document.activeElement === useDraft;
+        write.retry = undefined;
+        form.dataset.requestId = '';
+        showSortingRetry(form, false);
+        output.textContent = 'Previous save could not be confirmed. Save will send the current draft.';
+        output.dataset.state = 'idle';
+        if (focused) save.focus();
+      });
       form.addEventListener('input', () => {
         if (output.dataset.state?.startsWith('saved')) {
           output.textContent = '';

@@ -590,14 +590,27 @@ export async function openPage(options: {
 
   // The holds still waiting for their call: one for each operation at most.
   let waiting: { operation: string; when(input: Record<string, any>): boolean; timing: 'reply' | 'before send'; arrive(): void; gate: Promise<void> }[] = [];
-  function takeHold(target: unknown, input: Record<string, any>, timing: 'reply' | 'before send') {
+  function takeHold(target: unknown, input: Record<string, any>, timing: 'reply' | 'before send', signal?: AbortSignal | null) {
     if (typeof target !== 'string' || !target.startsWith('/')) return undefined;
     const mine = waiting.find((one) => one.timing === timing && target.endsWith(`/${one.operation}`) && one.when(input));
     if (mine !== undefined) {
       waiting = waiting.filter((one) => one !== mine);
       mine.arrive();
     }
-    return mine?.gate;
+    if (mine === undefined || !signal) return mine?.gate;
+    // A test hold delays delivery to the app, like an unanswered fetch.
+    return new Promise<void>((resolve, reject) => {
+      if (signal.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      const abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      void mine.gate.then(() => {
+        signal.removeEventListener('abort', abort);
+        resolve();
+      });
+    });
   }
   // Answers the test changes, one each, before the script reads them.
   let rewrites: { operation: string; when(input: Record<string, any>): boolean; times: number; unsent: boolean; change(answer: Record<string, any>): Record<string, any> }[] = [];
@@ -651,7 +664,7 @@ export async function openPage(options: {
     } catch {
       asked = {};
     }
-    const before = takeHold(target, asked, 'before send');
+    const before = takeHold(target, asked, 'before send', init?.signal);
     if (before !== undefined) await before;
     const unsent = typeof target === 'string' && target.startsWith('/') && rewrites.some((one) => one.unsent && target.endsWith(`/${one.operation}`) && one.when(asked));
     const response = unsent ? new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }) : await realFetch(new Request(given, { redirect: 'manual' }));
@@ -689,7 +702,7 @@ export async function openPage(options: {
       headers.delete('content-length');
       answered = new Response(text, { status: response.status, statusText: response.statusText, headers });
     }
-    const reply = takeHold(target, input, 'reply');
+    const reply = takeHold(target, input, 'reply', init?.signal);
     if (reply !== undefined) await reply;
     return answered;
   };
