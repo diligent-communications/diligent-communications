@@ -6027,7 +6027,13 @@ function showSortingRetry(form, retrying) {
   // Enter in an edited field must not submit the previous choice. The
   // explicit Retry button sends only the already validated request.
   button.setAttribute('type', retrying ? 'button' : 'submit');
-  form.querySelector('[data-sort-use-draft]').hidden = !retrying;
+}
+
+function sortingChoice(name, value) {
+  if (name === 'handover_level') return HANDOVER_WORDS[value] ?? value;
+  if (name === 'lanes') return value || 'clear preferred lanes';
+  const unit = name === 'mail_check_minutes' ? 'minute' : 'day';
+  return `${value} ${unit}${value === 1 ? '' : 's'}`;
 }
 
 async function submitSorting(form, input, submitButton, route, attempt) {
@@ -6035,6 +6041,7 @@ async function submitSorting(form, input, submitButton, route, attempt) {
   const name = current.dataset.settingNow;
   const output = form.querySelector('output');
   const control = form.querySelector(`[name="${name}"]`);
+  const retrying = attempt !== undefined;
   if (attempt === undefined) {
     if (!Object.hasOwn(input, name)) {
       output.textContent = 'No change to save.';
@@ -6053,9 +6060,15 @@ async function submitSorting(form, input, submitButton, route, attempt) {
   const answer = await send('settings_set', attempt.input, AbortSignal.timeout(SORTING_REPLY_TIMEOUT));
   if (!ownsSortingWrite(form, write)) return;
   setBusy([form], false);
-  if (answer.result === 'unavailable') {
+  const saved = answer.result === 'changed' || answer.result === 'already_so';
+  // A same-ID success is kept with its write. Invalid input also settles
+  // the exact attempt: settings validation depends only on its input.
+  // Other retry refusals may occur before the install checks that ID.
+  if (answer.result === 'unavailable' || (retrying && !saved && answer.result !== 'invalid_input')) {
     showSortingRetry(form, true);
-    output.textContent = 'Save could not be confirmed. Retry sends the same change. Use the current draft to leave this retry.';
+    const refused = answer.result === 'unavailable' ? '' : ['Retry was refused.', answer.description].filter(Boolean).join(' ') + ' ';
+    const choice = sortingChoice(name, attempt.input[name]);
+    output.textContent = `${refused}The earlier save could not be confirmed. Retry sends “${choice}”. Resolve that save before saving your current draft.`;
     output.dataset.state = 'error';
     restoreSubmitFocus(form, submitButton, route);
     if (current.textContent === SORTING_CHECKING) void refreshSortingCurrent(form, write, current, output);
@@ -6065,7 +6078,6 @@ async function submitSorting(form, input, submitButton, route, attempt) {
   write.retry = undefined;
   form.dataset.requestId = '';
   showSortingRetry(form, false);
-  const saved = answer.result === 'changed' || answer.result === 'already_so';
   if (saved) {
     // Only a read started after confirmation can verify Now. A read started
     // after submission could still have seen the value before the write landed.
@@ -10019,22 +10031,10 @@ if (typeof document !== 'undefined') {
     if ('sortSetting' in form.dataset) {
       const output = form.querySelector('output');
       const save = form.querySelector('[data-sort-save]');
-      const useDraft = form.querySelector('[data-sort-use-draft]');
       save.addEventListener('click', () => {
         const attempt = sortingWrites.get(form)?.retry;
         if (attempt === undefined || busy.has(form)) return;
         void submitSorting(form, null, document.activeElement === save ? save : null, location.hash, attempt);
-      });
-      useDraft.addEventListener('click', () => {
-        const write = sortingWrites.get(form);
-        if (write?.retry === undefined || busy.has(form)) return;
-        const focused = document.activeElement === useDraft;
-        write.retry = undefined;
-        form.dataset.requestId = '';
-        showSortingRetry(form, false);
-        output.textContent = 'Previous save could not be confirmed. Save will send the current draft.';
-        output.dataset.state = 'idle';
-        if (focused) save.focus();
       });
       form.addEventListener('input', () => {
         if (output.dataset.state?.startsWith('saved')) {
