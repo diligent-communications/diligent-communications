@@ -4996,8 +4996,10 @@ function withLegacyPhoneGrid(local: ReturnType<typeof recordingStorage>, body: (
 
 const boxOf = (model: ComponentModel, key: string): PageNode & { checked?: boolean; disabled?: boolean } => model.row(key)!.querySelector('input[type="checkbox"]')!;
 
-for (const choice of ['same intent', 'focus moved', 'deliberate scroll'] as const) {
-  test(`a pending row Done follows its phone refit: ${choice}`, async () => {
+const doneRefitCases = (['before replacement', 'after replacement'] as const).flatMap((order) =>
+  (['same intent', 'focus moved', 'deliberate scroll'] as const).map((choice) => [order, choice] as const));
+for (const [order, choice] of doneRefitCases) {
+  test(`a pending row Done follows its phone refit: ${order}, ${choice}`, async () => {
     const own = await startBriefInstall();
     try {
       const id = own.brief.matters.lumber!;
@@ -5009,7 +5011,11 @@ for (const choice of ['same intent', 'focus moved', 'deliberate scroll'] as cons
           if (target.hasAttribute('data-kinds')) fit = this.changed;
         }
       };
-      const grid = stubGrid(WORKS);
+      let finishMount: (() => void) | undefined;
+      let holdMount = false;
+      const grid = stubGrid({ ...WORKS, mount: () => holdMount
+        ? new Promise<boolean>((resolve) => { finishMount = () => resolve(true); })
+        : WORKS.mount() });
       await withPage('#/', { wide: false, grid, on: own, window: { ResizeObserver: observer, innerWidth: 390 } }, async (page) => {
         const kinds = q(page, '[data-kinds]') as PageNode & { clientWidth: number };
         kinds.clientWidth = 345;
@@ -5022,7 +5028,10 @@ for (const choice of ['same intent', 'focus moved', 'deliberate scroll'] as cons
         const index = rows.indexOf(done.closest('.stub-row')!.querySelector('.row-title')!);
         const next = rows[index + 1]!.getAttribute('href');
         const body = q(page, 'body') as PageNode & { scrollTop: number };
-        const filter = q(page, '[data-filter]');
+        const waiting = q(page, '[data-nav="waiting"]');
+        const briefCount = q(page, '[data-nav-count="brief"]');
+        const waitingCount = q(page, '[data-nav-count="waiting"]');
+        const [briefBefore, waitingBefore] = [Number(briefCount.textContent), waitingCount.textContent];
         const hold = page.hold('matter_set_state', 6000, (input) => input.matter === id && input.to === 'done');
         try {
           done.focus();
@@ -5030,21 +5039,34 @@ for (const choice of ['same intent', 'focus moved', 'deliberate scroll'] as cons
           await done.fire('keydown', { key: 'Enter' });
           await done.fire('click');
           await hold.reached;
-          // A browser loses focus to BODY as the grid destroys its button.
-          body.focus();
           kinds.clientWidth = 315;
           Object.assign((globalThis as typeof globalThis & { window: object }).window, { innerWidth: 360 });
-          fit();
-          await page.until(() => grid.made.created > made && kinds.querySelector(selector) !== null && kinds.querySelector(selector) !== done, 'the real app remount seam replaced the row');
-          assert.equal(kinds.querySelector(selector)!.getAttribute('data-done-saving'), 'yes');
+          if (order === 'before replacement') {
+            assert.equal(kinds.querySelector(selector), done);
+            assert.equal(page.document.activeElement, done);
+            // The confirming draw can queue a fit that is still mounting
+            // when the state refresh answers.
+            holdMount = true;
+            hold.release();
+            await page.until(() => finishMount !== undefined, 'the confirming draw started the replacement');
+            // In a browser, removal leaves focus on BODY.
+            if (!page.document.activeElement || page.document.activeElement === done) body.focus();
+          } else {
+            body.focus();
+            fit();
+            await page.until(() => grid.made.created > made && kinds.querySelector(selector) !== null && kinds.querySelector(selector) !== done, 'the real app remount seam replaced the row');
+            assert.equal(kinds.querySelector(selector)!.getAttribute('data-done-saving'), 'yes');
+          }
           if (choice === 'focus moved') {
-            filter.focus();
-            await page.document.fire('focusin', { target: filter });
+            waiting.focus();
+            await page.document.fire('focusin', { target: waiting });
           } else if (choice === 'deliberate scroll') {
             await page.document.fire('wheel');
             body.scrollTop = 23;
           }
         } finally {
+          holdMount = false;
+          finishMount?.();
           hold.release();
         }
         await page.idle();
@@ -5052,13 +5074,16 @@ for (const choice of ['same intent', 'focus moved', 'deliberate scroll'] as cons
         assert.equal(matterWritesOn(page, 'done').length, 1);
         const actual = (await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter;
         assert.equal(actual.state, 'done');
+        assert.equal(actual.version, 2);
+        assert.equal(Number(briefCount.textContent), briefBefore - 1);
+        assert.equal(waitingCount.textContent, waitingBefore);
         const active = page.document.activeElement;
         if (choice === 'same intent') {
           assert.equal(active?.getAttribute('href'), next, 'the confirming write resumes on the closest surviving row');
         } else if (choice === 'focus moved') {
-          assert.equal(active, filter);
+          assert.equal(active, waiting);
         } else {
-          assert.equal(active, body);
+          assert.ok(!active || active === body, 'scrolling does not move focus to a control');
           assert.equal(body.scrollTop, 23);
         }
       });

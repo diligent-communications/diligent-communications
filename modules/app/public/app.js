@@ -1731,15 +1731,6 @@ async function runMatterWrite(write, button) {
     const controls = doneControls(id);
     const current = controls.find((control) => control === document.activeElement) ?? controls.find(visibleControl) ?? button;
     if (current) restoreFocus = focusAfterDone(current);
-    // Only a phone grid fit can carry the initiating button after it left
-    // the page. A later focus move, scroll or route change takes precedence.
-    if (phoneDone && phoneDone.refits !== briefPhoneRefits && !button.closest('[data-view="brief"]')) {
-      const active = document.activeElement;
-      if (!active || active === document.body) restoreFocus = () => {
-        if (phoneDone.intent === briefFocusIntent && focus.intent === briefScrollIntent &&
-            focus.route === location.hash && screenIs(NARROW)) phoneDone.restore(true);
-      };
-    }
     if (changed && briefMotion()) {
       const row = controls.map(doneRow).find(visibleControl);
       row?.animate?.([{ opacity: 1 }, { opacity: .3 }], { duration: 150, easing: 'ease-out', fill: 'forwards' });
@@ -1760,8 +1751,23 @@ async function runMatterWrite(write, button) {
   try {
     const completed = await drawing;
     const stillDrawn = () => write.session === drawn.session && latest(completed ?? confirmation.token) && location.hash === route;
+    // The confirming draw can queue another fit when its rows change the
+    // room. Wait for it before looking for a neighbor or falling back to
+    // the filter.
+    if (phoneDone && stillDrawn()) {
+      let rows;
+      do {
+        rows = grid.drawing;
+        await rows;
+      } while (stillDrawn() && rows !== grid.drawing);
+    }
     if (stillDrawn()) {
-      restoreFocus?.();
+      if (phoneDone && phoneDone.refits !== briefPhoneRefits && screenIs(NARROW)) {
+        if (phoneDone.intent === briefFocusIntent && focus.intent === briefScrollIntent &&
+            focus.route === location.hash) phoneDone.restore(true);
+      } else {
+        restoreFocus?.();
+      }
       if (changed && action === 'Done') revealSourceAfterBriefDraw(() =>
         stillDrawn() && notice.matterReceipt === answer.matter && intent === briefScrollIntent);
     }
@@ -2641,7 +2647,8 @@ function revealInScrollport(port, element) {
 
 // The grid while it works: `broken` once it could not start or draw, after
 // which the Brief is the plain list until the page is loaded again. `queue`
-// keeps one start or draw at a time, and `draws` counts the Brief's draws.
+// keeps one component start or draw at a time, `drawing` is the latest app
+// draw including its layout work, and `draws` counts the Brief's draws.
 // `room` is the room the grid was made for; `fit` is a room it is to be made
 // for again, or null; `remake` says it is to be made again because its
 // columns changed; `fits` counts the times running it was made again for
@@ -2649,7 +2656,7 @@ function revealInScrollport(port, element) {
 // is the column whose box in the Columns menu the person has just ticked or
 // unticked on a phone, with which; a draft is undefined until the person
 // changes that screen's layout; and `menus` keeps open menus across a fit.
-const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), draws: 0, room: 0, fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, wideDraft: undefined, menus: {}, sourceFocus: null };
+const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), drawing: null, draws: 0, room: 0, fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, wideDraft: undefined, menus: {}, sourceFocus: null };
 
 // The titles of the columns that gave way, for the line beside the filter.
 function gaveTitles() {
@@ -3650,7 +3657,12 @@ async function renderBrief(token, current, counts, stateRefresh, deferCounts) {
 
 // Draws the rows already loaded, through the filter: on each load, and when
 // the filter or the width of the screen changes.
-async function drawBrief(current = null) {
+function drawBrief(current = null) {
+  grid.drawing = drawBriefRows(current);
+  return grid.drawing;
+}
+
+async function drawBriefRows(current) {
   const state = document.querySelector('[data-brief-state]');
   const kinds = document.querySelector('[data-kinds]');
   const tools = document.querySelector('[data-brief-tools]');
