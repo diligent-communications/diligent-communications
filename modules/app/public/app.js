@@ -2083,8 +2083,9 @@ export function fitLine(gave) {
 }
 
 // The line beside the filter: the count, then the columns that gave way.
-export function toolsLine(shown, total, gave) {
-  return [filterLine(shown, total), fitLine(gave)].filter((part) => part !== '').join(' · ');
+export function toolsLine(shown, total, gave, sourceInMatter = false) {
+  const source = sourceInMatter ? 'Source is in Matter at this width' : '';
+  return [filterLine(shown, total), source, fitLine(gave)].filter((part) => part !== '').join(' · ');
 }
 
 // The grid's columns, as the component takes them. Each says what it shows,
@@ -2510,7 +2511,7 @@ const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broke
 // The titles of the columns that gave way, for the line beside the filter.
 function gaveTitles() {
   const titles = new Map(gridColumns(view.fields).map((column) => [column.key, column.title]));
-  return grid.gave.map((key) => titles.get(key) ?? key);
+  return grid.gave.filter((key) => key !== 'from').map((key) => titles.get(key) ?? key);
 }
 
 // The room the grid has: the width inside the box of the kinds.
@@ -3341,13 +3342,17 @@ function briefRefreshMatter(refresh) {
   return refresh?.receipt ?? refresh?.observation?.matter;
 }
 
-function drawBriefCounts(answer, confirmed) {
-  const { counts } = answer;
+function rememberBriefMatterReads(answer) {
   // Only returned rows describe a matter. Absence from this list proves
   // nothing, even when the navigation shows a different total.
   for (const group of answer.groups) {
     for (const matter of group.matters) rememberMatterRead(matter);
   }
+}
+
+function drawBriefCounts(answer, confirmed) {
+  const { counts } = answer;
+  rememberBriefMatterReads(answer);
   const anchor = briefRefreshMatter(confirmed);
   if (anchor && newerConflictingDisposition(matterReads.get(anchor.id), anchor)) {
     confirmed = null;
@@ -3392,6 +3397,13 @@ function drawBriefCounts(answer, confirmed) {
   return badges.map(({ key, old, value }) => ({ key, old, value }));
 }
 
+function briefCountsConfirmedByDetail(refresh, detail, expected = briefRefreshMatter(refresh)) {
+  if (refresh?.delta && (detail?.result !== 'matter' || !expected || !reflectsMatter(detail.matter, expected))) {
+    return { ...refresh, delta: null };
+  }
+  return refresh;
+}
+
 async function readBriefCounts(current, refresh, reply = call('brief_list'), detailReply = null) {
   let detail;
   const read = detailReply?.then((answer) => { detail = answer; });
@@ -3400,7 +3412,7 @@ async function readBriefCounts(current, refresh, reply = call('brief_list'), det
   if (read) {
     const anchor = briefRefreshMatter(refresh);
     const row = answer.result === 'brief' ? answer.groups.flatMap((group) => group.matters).find((matter) => matter.id === anchor.id) : null;
-    const silent = refresh.delta ? { ...refresh, delta: null } : refresh;
+    const silent = briefCountsConfirmedByDetail(refresh);
     // A returned row can paint early. The animation and announcement are
     // reserved for counts reconciled with the detail read.
     const painted = !detail && reflectsMatter(row, anchor) && !newerConflictingDisposition(matterReads.get(anchor.id), anchor);
@@ -3422,7 +3434,7 @@ async function readBriefCounts(current, refresh, reply = call('brief_list'), det
       if (!reflectsMatter(row, detail.matter)) return readBriefCounts(current, null);
       refresh = null;
     }
-    if (detail.result !== 'matter') refresh = silent;
+    refresh = briefCountsConfirmedByDetail(refresh, detail);
     if (painted && !refresh?.delta) return;
   }
   if (answer.result === 'brief') drawBriefCounts(answer, refresh);
@@ -3430,7 +3442,7 @@ async function readBriefCounts(current, refresh, reply = call('brief_list'), det
 
 // `token` is the number of the draw this belongs to, as for a matter: an
 // answer that comes back after a newer draw began is let go.
-async function renderBrief(token, current, counts, stateRefresh) {
+async function renderBrief(token, current, counts, stateRefresh, deferCounts) {
   const state = document.querySelector('[data-brief-state]');
   const retry = document.querySelector('[data-retry]');
   const list = call('brief_list', view.waiting ? { show: 'waiting' } : {});
@@ -3477,7 +3489,8 @@ async function renderBrief(token, current, counts, stateRefresh) {
   }
   view.lanes = answer.lanes;
   view.fields = Array.isArray(answer.fields) ? answer.fields : [];
-  drawBriefCounts(answer, counts);
+  if (deferCounts) rememberBriefMatterReads(answer);
+  else drawBriefCounts(answer, counts);
   // Done and Undo keep the source labels already in use while the status
   // bar refreshes. Its independent reads must not gate the row redraw.
   const freshness = renderFreshness(token);
@@ -3491,6 +3504,7 @@ async function renderBrief(token, current, counts, stateRefresh) {
   rowsReady = true;
   if (pendingBriefBack?.origin === (location.hash || '#/')) pendingBriefBack.token = token;
   await drawBrief(stateRefresh ? current : null);
+  return answer;
 }
 
 // Draws the rows already loaded, through the filter: on each load, and when
@@ -3512,7 +3526,6 @@ async function drawBrief(current = null) {
   const showing = KIND_ORDER.reduce((sum, kind) => sum + shown[kind].length, 0);
   tools.hidden = total === 0;
   kinds.hidden = showing === 0;
-  document.querySelector('[data-filter-count]').textContent = toolsLine(showing, total, gaveTitles());
   if (total === 0) {
     state.textContent = emptyLine(view.waiting);
   } else if (showing === 0) {
@@ -3521,6 +3534,7 @@ async function drawBrief(current = null) {
   state.hidden = showing !== 0;
   drawViews();
   if (showing === 0) {
+    document.querySelector('[data-filter-count]').textContent = filterLine(showing, total);
     grid.refitSource = null;
     drawMatterPending();
     finishBriefBack();
@@ -3553,7 +3567,8 @@ async function drawBrief(current = null) {
     if (document.body.scrollTop !== bodyScroll) document.body.scrollTop = bodyScroll;
   }
   // The grid may have been made again, and other columns given way.
-  document.querySelector('[data-filter-count]').textContent = toolsLine(showing, total, gridDrawn ? gaveTitles() : []);
+  const sourceInMatter = gridDrawn && grid.gave.includes('from') && KIND_ORDER.some((kind) => shown[kind].some((row) => row.source !== null));
+  document.querySelector('[data-filter-count]').textContent = toolsLine(showing, total, gridDrawn ? gaveTitles() : [], sourceInMatter);
   for (const kind of KIND_ORDER) {
     document.querySelector(`[data-kind-section="${kind}"] [data-fallback]`).replaceChildren(...(gridDrawn ? [] : fallbackList(shown[kind])));
   }
@@ -9901,12 +9916,16 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
     view.open = open;
     document.querySelector('[data-panel-close]').setAttribute('href', view.waiting ? '#/?show=waiting' : '#/');
     const before = matterReads.get(open);
-    await renderBrief(token, current, counts, stateRefresh);
+    // The panel can disprove an attributable total even when the write
+    // concerned a different row. Mount the list while its detail loads.
+    const deferCounts = Boolean(counts?.delta && open !== null);
+    const list = await renderBrief(token, current, counts, stateRefresh, deferCounts);
     if (open !== null && current()) {
       const box = boxes[0].box;
       const row = view.matters.get(open);
       const baseline = row ?? (anchor?.id === open ? anchor : before);
-      await renderMatter(open, params, boxes[0].box, boxes[0].state, token, stateRefresh, keepMatter);
+      const reply = deferCounts ? call('matter_get', { matter: open }) : undefined;
+      await renderMatter(open, params, box, boxes[0].state, token, stateRefresh, keepMatter, reply);
       const detail = matterReads.get(open);
       // Either read may be newer. An omitted row only matters here when an
       // earlier explicit disposition and the newer detail prove a change.
@@ -9914,6 +9933,13 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
           (baseline && newerConflictingDisposition(detail, baseline) ||
            row && drawnMatterDetails.has(box) && !currentMatterDetail(row, box))) {
         return rerender(null, { stateRefresh: true, keepMatter: { id: open, version: detail.version }, reconcile: false });
+      }
+      if (deferCounts && list && current()) {
+        const answer = await reply;
+        const sameMatter = anchor.id === open;
+        const changedBesidesReceipt = !sameMatter && before && newerConflictingDisposition(detail, before);
+        const confirmed = changedBesidesReceipt ? null : briefCountsConfirmedByDetail(counts, answer, sameMatter ? anchor : baseline);
+        if (current()) drawBriefCounts(list, confirmed);
       }
     }
     // The person is signed in: mail is read ahead, once a session.

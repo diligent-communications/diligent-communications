@@ -59,7 +59,7 @@ type GridScript = {
   MATTER_LEAST: number;
   PHONE_WIDTH: number;
   fitLine(gave: string[]): string;
-  toolsLine(shown: number, total: number, gave: string[]): string;
+  toolsLine(shown: number, total: number, gave: string[], sourceInMatter?: boolean): string;
   keptLayout(layout: unknown, columns?: Column[], groups?: { key: string; label: string; empty: string }[], narrow?: boolean): Record<string, unknown> | null;
   viewsFor(path: string, wide: boolean): Record<string, boolean>;
   gridColumns(fields: Field[]): Column[];
@@ -417,6 +417,7 @@ test("what is kept of a phone's layout is which columns are chosen and their ord
   assert.equal(script.toolsLine(3, 11, []), 'Showing 3 of 11');
   assert.equal(script.toolsLine(3, 11, ['Person']), 'Showing 3 of 11 · Not shown at this width: Person');
   assert.equal(script.toolsLine(11, 11, ['Person']), 'Not shown at this width: Person');
+  assert.equal(script.toolsLine(3, 11, ['Person'], true), 'Showing 3 of 11 · Source is in Matter at this width · Not shown at this width: Person');
   assert.equal(script.PHONE_MENU_NOTE, 'On a phone the screen sets the widths and pins.');
 
   // The running screen keeps a phone's layout through phoneKept, hands the
@@ -682,7 +683,7 @@ test('a matter opens beside the grid on a wide screen, and on its own page other
   assert.equal(Array.from(source.matchAll(/await renderMatter\(/g)).length, 2);
   assert.ok(source.includes("{ box: panel.querySelector('[data-panel-matter]'), state: panel.querySelector('[data-panel-state]'), used: views.brief },"));
   assert.ok(source.includes("{ box: document.querySelector('[data-matter]'), state: document.querySelector('[data-matter-state]'), used: views.matter },"));
-  assert.ok(source.includes('await renderMatter(open, params, boxes[0].box, boxes[0].state, token, stateRefresh, keepMatter);'));
+  assert.match(source, /const box = boxes\[0\]\.box;[\s\S]*?await renderMatter\(open, params, box, boxes\[0\]\.state, [^;]+\);/);
   assert.match(source, /await renderMatter\(open, params, boxes\[1\]\.box, boxes\[1\]\.state, [^;]+\);/);
 });
 
