@@ -103,7 +103,7 @@ after(async () => {
 // The operations the script calls by name, read from its source.
 function calledByScript(source: string): Set<string> {
   // The Mail tab's reads go through mailRead, which paces them and then calls.
-  return new Set(Array.from(source.matchAll(/\b(?:call|change|mailRead)\('([a-z_]+)'/g), ([, name]) => name!));
+  return new Set(Array.from(source.matchAll(/\b(?:call|change|send|mailRead)\('([a-z_]+)'/g), ([, name]) => name!));
 }
 
 test('every operation for the screen has a caller, and each form takes inputs its operation takes', async () => {
@@ -168,11 +168,12 @@ test('every operation for the screen has a caller, and each form takes inputs it
   for (const name of called) {
     assert.ok(operationList.some((operation) => operation.name === name), `${name} is an operation`);
   }
-  // The main script makes request IDs for its own changes. The editor and
-  // send code carry their request IDs on their attempts so retries reuse them.
+  // Settings keeps its prepared ID on the save attempt instead of using the
+  // main script's operation table. Disposition sends also carry a prepared ID.
   assert.deepEqual(
     [...script.CHANGES].sort(),
-    operationList.filter((operation) => operation.request_id && mainCalls.has(operation.name)).map((operation) => operation.name).sort(),
+    operationList.filter((operation) => operation.request_id && mainCalls.has(operation.name) && operation.name !== 'settings_set')
+      .map((operation) => operation.name).sort(),
   );
   // A new password's shortest length is the one access sets.
   const lengths = Array.from(page.matchAll(/autocomplete="new-password" minlength="(\d+)"/g), ([, length]) => Number(length));
@@ -868,19 +869,18 @@ test('what the person is typing is kept across a redraw, and the control says wh
   const save = source.slice(source.indexOf('async function save(field, value, sent)'), source.indexOf('async function setState('));
   // A save refused as changed gives its notice only while the box shows the matter: the matter's own words, or the field's.
   assert.ok(/answer\.result === 'changed_since'\) \{\s+if \(box\.getAttribute\('data-shows'\) === matter\.id\) \{\s+showNotice\(answer\.field === undefined \? 'Someone changed this matter first\. What you typed is kept\.' :/.test(save));
-  // Saves rebase on their own. More and Reopen share one confirmation path.
+  // Saves rebase on their own. All disposition changes share one confirmation path.
   const rebase = 'rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);';
   assert.ok(save.includes(rebase));
-  const other = source.slice(source.indexOf('function confirmOtherMatterChange('), source.indexOf('export function pageState('));
-  assert.match(other, /if \(answer\.result === 'changed'\) \{[\s\S]*rebaseDrafts\(view\.drafts, matter\.id, matter\.version, answer\.matter\.version\);/);
-  assert.ok(other.includes('const counts = confirmOtherMatterChange(matter, answer, prior);'));
-  assert.ok(other.includes('const drawing = rerender(counts, { stateRefresh: true });'));
-  assert.match(source, /await otherMatterChange\(matter, input, \(answer\) => \{\s+showMatterNotice\(words, matter, answer, input, owner\);/);
+  const other = source.slice(source.indexOf('function otherMatterChange('), source.indexOf('export function pageState('));
+  assert.ok(other.includes('return runMatterWrite(write, undefined, confirmed);'));
+  assert.match(source, /await otherMatterChange\(matter, input, \(answer\) => \{\s+showMatterNotice\(answer\.result === 'changed' \? words : answer\.description, matter, answer, input, owner\);/);
   assert.ok(source.includes('await otherMatterChange(matter, until === undefined ? { matter: matter.id, to } : { matter: matter.id, to, until });'));
-  // Done and Undo share the bounded write and only rebase when it changed state.
+  // The bounded write rebases and draws counts only from its confirmed change.
   const write = source.slice(source.indexOf('async function runMatterWrite('), source.indexOf('function markDone('));
   assert.match(write, /const changed = answer\.result === 'changed';\s+if \(changed\) rebaseDrafts\(view\.drafts, id, before\.version, answer\.matter\.version\);/);
-  const undo = source.slice(source.indexOf('function showMatterNotice('), source.indexOf('function confirmOtherMatterChange('));
+  assert.ok(write.includes('const drawing = rerender(confirmedBriefCounts(before, answer, observed), { stateRefresh: true });'));
+  const undo = source.slice(source.indexOf('function showMatterNotice('), source.indexOf('function otherMatterChange('));
   assert.ok(undo.includes("newMatterWrite(answer.matter, null, 'Undo', owner)"));
   assert.ok(undo.includes('return runMatterWrite(write);'));
 });
