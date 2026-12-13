@@ -2639,7 +2639,7 @@ for (const mode of ['newer detail', 'peer Waiting', 'missing row Reopen', 'newer
   });
 }
 
-for (const intent of ['continue', 'choose another row', 'edit the filter'] as const) {
+for (const intent of ['continue', 'choose another row', 'edit the filter', 'scroll the rows'] as const) {
   test(`a corrective wide redraw preserves keyboard intent to ${intent}`, async () => {
     const a = it.brief.matters.registration!;
     let b: string | null = null;
@@ -2673,34 +2673,45 @@ for (const intent of ['continue', 'choose another row', 'edit the filter'] as co
         const announcements = status.replaced;
         const held = page.hold('matter_get', 5000, (input) => input.matter === b, 'before send');
         const filter = q(page, '[data-filter]');
+        const region = q(page, '[data-scroll="rows"]') as PageNode & { scrollTop: number };
+        const removeB = intent === 'continue' || intent === 'scroll the rows';
         try {
           row(a)!.focus();
           await row(a)!.fire('click');
           await held.reached;
           assert.equal(row(a), null);
           assert.ok(link(b));
+          assert.equal(page.document.activeElement, link(b), 'the first neighbor is focused while its detail is held');
           if (intent === 'choose another row') link(chosen)!.focus();
           if (intent === 'edit the filter') {
             filter.focus();
             filter.value = 'synthetic text matching no matter';
             await filter.fire('input');
           }
-          const peer = await it.atCommandLine.call('matter_set_state', { matter: b, to: intent === 'continue' ? 'done' : 'waiting' });
+          if (intent === 'scroll the rows') {
+            await page.document.fire('wheel');
+            region.scrollTop = 23;
+          }
+          const peer = await it.atCommandLine.call('matter_set_state', { matter: b, to: removeB ? 'done' : 'waiting' });
           assert.equal(peer.result, 'changed');
         } finally {
           held.release();
         }
         await page.idle();
         assert.equal(Number(q(page, '[data-nav-count="brief"]').textContent), initialBrief - 2);
-        assert.equal(Number(q(page, '[data-nav-count="waiting"]').textContent), initialWaiting + Number(intent !== 'continue'));
+        assert.equal(Number(q(page, '[data-nav-count="waiting"]').textContent), initialWaiting + Number(!removeB));
         assert.equal(status.replaced, announcements, 'the selected peer change prevents an attributable count announcement');
         assert.equal(q(page, '[data-notice-undo]').hidden, false);
         assert.equal(matterWritesOn(page, 'done').length, 1);
-        assert.equal((await matterNow(b)).state, intent === 'continue' ? 'done' : 'waiting');
+        assert.equal((await matterNow(b)).state, removeB ? 'done' : 'waiting');
         if (intent === 'edit the filter') {
           assert.equal(filter.value, 'synthetic text matching no matter');
           assert.equal(page.document.activeElement, filter);
           assert.equal(q(page, '[data-kinds]').hidden, true);
+        } else if (intent === 'scroll the rows') {
+          assert.equal(region.scrollTop, 23);
+          const active = page.document.activeElement;
+          assert.ok(!active || active === q(page, 'body'), 'a removed provisional link does not reclaim focus after deliberate scrolling');
         } else {
           assert.equal(rows().length, initialRows.length - 2);
           const survivor = link(intent === 'continue' ? next : chosen);

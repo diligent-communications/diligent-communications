@@ -1195,14 +1195,16 @@ function briefTitlesNear(titles, original) {
 
 // Follow the action if focus was on this row when it left. A focus move
 // during the request or the redraw takes precedence.
-function focusAfterDone(button, keepLink = false) {
+function focusAfterDone(button, keepLink = false, continuation = null) {
   const active = document.activeElement;
   const row = doneRow(button);
   if (active !== button && (!row || row !== active?.closest('.tabulator-row, .fallback-row'))) return () => {};
   const original = row?.querySelector('.row-title');
-  const destinations = briefTitlesNear(visibleBriefTitles(), original).map((link) => link.getAttribute('href'));
+  const destinations = continuation?.destinations ??
+    briefTitlesNear(visibleBriefTitles(), original).map((link) => link.getAttribute('href'));
   const details = button.closest('[data-panel-matter], [data-matter]');
   return (lostByRefit = false) => {
+    if (continuation && continuation.scrollIntent !== briefScrollIntent) return;
     const focused = document.activeElement;
     if (focused && ((!lostByRefit && visibleControl(active)) || (focused !== active && focused !== document.body))) return;
     const shown = visibleBriefTitles();
@@ -1216,18 +1218,24 @@ function focusAfterDone(button, keepLink = false) {
     } else {
       if (target) revealBriefRow(target);
       (target ?? briefFocusFallback())?.focus({ preventScroll: true });
+      if (target && document.activeElement === target) {
+        return { link: target, destinations, focusIntent: briefFocusIntent, scrollIntent: briefScrollIntent };
+      }
     }
   };
 }
 
-function preserveBriefRowFocus(current) {
+function preserveBriefRowFocus(current, continuation) {
   let restore;
   const remember = () => {
     const active = document.activeElement;
     if (!active || active === document.body) return;
     const issue = active.closest('.row-issue');
     const link = active.closest('.row-title') ?? issue?.closest('[data-row-issue]')?.querySelector('.row-title');
-    restore = link?.closest('[data-view="brief"]') ? focusAfterDone(link, true) : null;
+    // A provisional neighbor still carries the original Done row's order.
+    // A deliberate focus move instead starts from the user's new control.
+    const stillFollowing = active === continuation?.link && continuation.focusIntent === briefFocusIntent;
+    restore = link?.closest('[data-view="brief"]') ? focusAfterDone(link, true, stillFollowing ? continuation : null) : null;
   };
   remember();
   document.addEventListener('focusin', remember);
@@ -1755,11 +1763,11 @@ async function runMatterWrite(write, button) {
         await rows;
       } while (current() && rows !== grid.drawing);
     }
-    if (current() && focus.changes === briefFocusIntent && focus.intent === briefScrollIntent && focus.route === location.hash) {
-      if (phoneDone && phoneDone.refits !== briefPhoneRefits && screenIs(NARROW)) phoneDone.restore(true);
-      else restoreFocus?.();
-    }
+    const stillFollowing = current() && focus.changes === briefFocusIntent && focus.intent === briefScrollIntent && focus.route === location.hash;
+    const refitted = phoneDone && phoneDone.refits !== briefPhoneRefits && screenIs(NARROW);
+    const continuation = stillFollowing ? (refitted ? phoneDone.restore(true) : restoreFocus?.()) : null;
     restoreFocus = null;
+    return continuation;
   } : null;
   // The receipt settles the write. A delayed draw owns presentation only.
   releaseMatterWrite(write);
@@ -3597,7 +3605,7 @@ async function readBriefCounts(current, refresh, reply = call('brief_list'), det
 
 // `token` is the number of the draw this belongs to, as for a matter: an
 // answer that comes back after a newer draw began is let go.
-async function renderBrief(token, current, counts, stateRefresh, { deferCountEffects, prepaintCounts }) {
+async function renderBrief(token, current, counts, stateRefresh, { deferCountEffects, prepaintCounts, rowContinuation }) {
   const state = document.querySelector('[data-brief-state]');
   const retry = document.querySelector('[data-retry]');
   const list = call('brief_list', view.waiting ? { show: 'waiting' } : {});
@@ -3659,18 +3667,18 @@ async function renderBrief(token, current, counts, stateRefresh, { deferCountEff
   view.matters = new Map(answer.groups.flatMap((group) => group.matters).map((matter) => [matter.id, matter]));
   rowsReady = true;
   if (pendingBriefBack?.origin === (location.hash || '#/')) pendingBriefBack.token = token;
-  await drawBrief(stateRefresh ? current : null);
+  await drawBrief(stateRefresh ? current : null, rowContinuation);
   return { list: answer, prepainted: prepaintCounts && paint.some(({ old, value }) => old !== value) ? paint : null };
 }
 
 // Draws the rows already loaded, through the filter: on each load, and when
 // the filter or the width of the screen changes.
-function drawBrief(current = null) {
-  grid.drawing = drawBriefRows(current);
+function drawBrief(current = null, rowContinuation = null) {
+  grid.drawing = drawBriefRows(current, rowContinuation);
   return grid.drawing;
 }
 
-async function drawBriefRows(current) {
+async function drawBriefRows(current, rowContinuation) {
   const state = document.querySelector('[data-brief-state]');
   const kinds = document.querySelector('[data-kinds]');
   const tools = document.querySelector('[data-brief-tools]');
@@ -3681,7 +3689,7 @@ async function drawBriefRows(current) {
   // later, or one that finishes after signing out, writes nothing.
   grid.draws += 1;
   const mine = grid.draws;
-  const restoreRow = current && preserveBriefRowFocus(current);
+  const restoreRow = current && preserveBriefRowFocus(current, rowContinuation);
   const total = KIND_ORDER.reduce((sum, kind) => sum + view.brief[kind].length, 0);
   const shown = Object.fromEntries(KIND_ORDER.map((kind) => [kind, filterRows(view.brief[kind], view.filter)]));
   const showing = KIND_ORDER.reduce((sum, kind) => sum + shown[kind].length, 0);
@@ -10084,7 +10092,7 @@ function wireBriefColumnMotion(toolbar) {
   toolbar.addEventListener('drop', moved, true);
 }
 
-async function rerender(counts = null, { stateRefresh = false, keepMatter = null, reconcile = true, afterBrief = null } = {}) {
+async function rerender(counts = null, { stateRefresh = false, keepMatter = null, reconcile = true, afterBrief = null, rowContinuation = null } = {}) {
   drawn.latest += 1;
   const token = drawn.latest;
   const session = drawn.session;
@@ -10166,8 +10174,8 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
     // unrelated detail loads, leaving attribution until the reads agree.
     const deferCountEffects = Boolean(counts?.delta && open !== null);
     const prepaintCounts = deferCountEffects && anchor.id !== open;
-    const brief = await renderBrief(token, current, counts, stateRefresh, { deferCountEffects, prepaintCounts });
-    if (afterBrief && current()) await afterBrief(current);
+    const brief = await renderBrief(token, current, counts, stateRefresh, { deferCountEffects, prepaintCounts, rowContinuation });
+    const continuation = afterBrief && current() ? await afterBrief(current) : null;
     if (open !== null && current()) {
       const box = boxes[0].box;
       const row = view.matters.get(open);
@@ -10180,7 +10188,8 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
       if (stateRefresh && reconcile && current() && view.brief !== null &&
           (baseline && newerConflictingDisposition(detail, baseline) ||
            row && drawnMatterDetails.has(box) && !currentMatterDetail(row, box))) {
-        return rerender(null, { stateRefresh: true, keepMatter: { id: open, version: detail.version }, reconcile: false });
+        return rerender(null, { stateRefresh: true, keepMatter: { id: open, version: detail.version }, reconcile: false,
+          rowContinuation: continuation });
       }
       if (deferCountEffects && brief && current()) {
         const answer = await reply;
