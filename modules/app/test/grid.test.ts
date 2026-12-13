@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { before, test } from 'node:test';
-import { cssRules } from './helpers/css-rules.ts';
+import { cssPx, cssRules } from './helpers/css-rules.ts';
 
 // The Brief as a grid: the rows, kinds, order, columns and controls the
 // script gives the grid component, the narrow rows, the filter, and what is
@@ -954,8 +954,32 @@ test("the page's own controls take a thumb's tap 44 px tall: buttons, the naviga
   assert.equal(root('').get('--status-room'), FULL);
   assert.equal(root(MOUSE).get('--status-room'), rules.find((rule) => rule.media === MOUSE && rule.selectors.includes('.status-bar'))!.declarations.get('min-height'), 'with a mouse the room left is the bar as it is then');
   assert.equal(rules.find((rule) => rule.media === '(min-width: 1000px)' && rule.selectors.includes(`${shown} > .bar`))!.declarations.get('height'), 'var(--page-room)', 'the navigation column ends above the bar');
-  // Notices and persistent recovery both sit above the bar.
-  assert.equal(rules.find((rule) => rule.media === '' && rule.selectors.includes(`${shown} > .notice-stack`))!.declarations.get('bottom'), 'calc(var(--base-size-16) + var(--status-room) + var(--borderWidth-thin) + env(safe-area-inset-bottom))');
+  // The stack consumes the same inset for its position and its available height.
+  const stack = rules.find((rule) => rule.media === '' && rule.selectors.includes('.notice-stack'))!.declarations;
+  const aboveBar = rules.find((rule) => rule.media === '' && rule.selectors.includes(`${shown} > .notice-stack`))!.declarations;
+  const safeArea = 'env(safe-area-inset-bottom)';
+  const bottom = stack.get('bottom');
+  const cap = stack.get('max-height');
+  const hiddenInset = stack.get('--notice-bottom');
+  const visibleInset = aboveBar.get('--notice-bottom');
+  const frameBottom = root('').get('--frame-bottom');
+  assert.equal(bottom, 'var(--notice-bottom)');
+  assert.equal(cap, 'max(0px, calc(100dvh - var(--notice-top) - var(--notice-bottom)))');
+  assert.equal(aboveBar.has('bottom'), false, 'showing the bar changes the shared inset');
+  assert.equal(hiddenInset, `calc(var(--base-size-16) + ${safeArea})`);
+  assert.equal(visibleInset, 'calc(var(--base-size-16) + var(--frame-bottom))');
+  assert.equal(frameBottom, `calc(var(--status-room) + var(--borderWidth-thin) + ${safeArea})`);
+  const resolveBottom = (inset: string, safeAreaPx: number) => bottom
+    .replace('var(--notice-bottom)', inset)
+    .replace('var(--frame-bottom)', frameBottom)
+    .replace(safeArea, `${safeAreaPx}px`);
+  for (const safeAreaPx of [0, 34]) {
+    for (const [medias, width, statusHeight] of [[[], 390, 44], [[MOUSE], 1440, 24]] as const) {
+      const px = (inset: string) => cssPx(rules, [...medias], resolveBottom(inset, safeAreaPx), { width, height: 300 });
+      assert.equal(px(hiddenInset), 16 + safeAreaPx, 'hidden status leaves the margin and safe area');
+      assert.equal(px(visibleInset), 16 + statusHeight + 1 + safeAreaPx, 'visible status also leaves the bar and its border');
+    }
+  }
 });
 
 test('"more" is a menu under the button that opened it only with a mouse on a screen wider than 600 px, in a browser that can anchor it; otherwise it is the sheet', () => {
