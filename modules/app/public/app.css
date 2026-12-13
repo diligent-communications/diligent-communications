@@ -518,7 +518,8 @@ pre {
   background: var(--control-bgColor-active);
 }
 
-.button:disabled {
+.button:disabled,
+.button[data-matter-action-for][aria-disabled="true"]:not([data-done-saving="yes"]) {
   cursor: default;
   opacity: 0.6;
 }

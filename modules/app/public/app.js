@@ -940,11 +940,9 @@ function setDonePhase(button, phase) {
   button.setAttribute('data-done-saving', phase === 'saving' ? 'yes' : 'no');
 }
 
-function donePhase(id, version) {
-  if (matterWrites.get(id)?.phase === 'saving') return 'saving';
-  const current = matterReads.get(id);
-  if (version < (matterDispositionVersions.get(id) ?? 0) &&
-      (current?.state === 'done' || current?.state === 'dismissed')) return 'confirmed';
+function donePhase(matter, continuing = matchesMatterControl(matterWrites.get(matter.id), matter, { to: 'done' }, 'Done')) {
+  if (matterWrites.get(matter.id)?.phase === 'saving') return 'saving';
+  if (!continuing && staleMatterControl(matter)) return 'refreshing';
   return 'ready';
 }
 
@@ -965,7 +963,7 @@ function doneButton(matter, label = 'Done', plain = false) {
   },
   el('span', { class: 'brief-done-visual' }, icon('done'), el('span', { text: 'Done' })),
   el('span', { class: 'brief-done-pending', 'aria-hidden': 'true' }));
-  setDonePhase(button, donePhase(matter.id, matter.version));
+  registerMatterAction(button, matter);
   return button;
 }
 
@@ -1094,23 +1092,42 @@ function reopenSaving(id) {
   return matterAttempts(id).some((write) => write.action === 'Reopen' && savingMatterWrite(write));
 }
 
-function updateReopenControl(control, saving) {
-  const label = saving ? 'Reopening…' : 'Reopen';
-  const disabled = String(saving);
+const matterActionSnapshots = new WeakMap();
+
+function registerMatterAction(control, matter) {
+  control.setAttribute('data-matter-action-for', matter.id);
+  matterActionSnapshots.set(control, matter);
+  updateMatterAction(control);
+}
+
+function updateMatterAction(control) {
+  const matter = matterActionSnapshots.get(control);
+  if (control.hasAttribute('data-done-for')) {
+    setDonePhase(control, donePhase(matter));
+    return;
+  }
+  const stale = staleMatterControl(matter);
+  const reopen = control.hasAttribute('data-reopen-for');
+  const saving = reopen && reopenSaving(matter.id);
+  const disabled = String(stale || saving);
   if (control.getAttribute('aria-disabled') !== disabled) control.setAttribute('aria-disabled', disabled);
-  if (control.textContent !== label) control.textContent = label;
+  if (reopen) {
+    const label = saving ? 'Reopening…' : 'Reopen';
+    if (control.textContent !== label) control.textContent = label;
+  } else if (stale && control.getAttribute('data-more-anchor') === 'on') {
+    closeMore();
+  }
+}
+
+function updateMatterActions(id) {
+  for (const control of document.querySelectorAll(`[data-matter-action-for="${id}"]`)) updateMatterAction(control);
 }
 
 function setMatterWritePhase(write, phase, focus) {
   write.phase = phase;
   const id = write.before.id;
   keepMatterNotice(id);
-  for (const control of doneControls(id)) {
-    setDonePhase(control, donePhase(id, Number(control.getAttribute('data-done-version'))));
-  }
-  for (const control of document.querySelectorAll(`[data-reopen-for="${id}"]`)) {
-    updateReopenControl(control, reopenSaving(id));
-  }
+  updateMatterActions(id);
   drawMatterRecovery(focus);
 }
 
@@ -1244,7 +1261,9 @@ function reflectsMatter(row, current) {
 function rememberMatterRead(matter) {
   rememberMatterVersion(matter);
   if (olderObservation(matter)) return;
+  const previous = matterReads.get(matter.id);
   matterReads.set(matter.id, matter);
+  if (previous && newerConflictingDisposition(matter, previous)) updateMatterActions(matter.id);
   if (!notice.matterReceipt || !newerConflictingDisposition(matter, notice.matterReceipt)) return;
   const box = document.querySelector('[data-notice]');
   const undo = box.querySelector('[data-notice-undo]');
@@ -1276,14 +1295,7 @@ function observeMatterDisposition(current) {
   const observation = { matter, counts: null };
   matterObservations.set(matter.id, observation);
   rememberMatterRead(matter);
-  const counts = { observation };
-  if (currentMatterDetail(matter)) {
-    const { latest: token, session } = drawn;
-    const route = location.hash;
-    void readBriefCounts(() => latest(token) && session === drawn.session && route === location.hash, counts);
-  } else {
-    void rerender(counts, { stateRefresh: true, keepMatter: { id: matter.id } });
-  }
+  void rerender({ observation }, { stateRefresh: true, keepMatter: { id: matter.id, version: matter.version } });
 }
 
 async function checkDisplacedMatter(attempt, observed) {
@@ -1512,7 +1524,7 @@ function markDone(matter, button) {
   const prior = matterWrites.get(matter.id);
   const input = { matter: matter.id, to: 'done' };
   const continuing = matchesMatterControl(prior, matter, input, 'Done');
-  if ((!continuing && staleMatterControl(matter)) || button.disabled || donePhase(matter.id, matter.version) !== 'ready' || now - donePressed < DOUBLE_PRESS) return;
+  if (button.disabled || donePhase(matter, continuing) !== 'ready' || now - donePressed < DOUBLE_PRESS) return;
   donePressed = now;
   if (continuing) {
     void runMatterWrite(prior, button);
@@ -1568,7 +1580,7 @@ function showMatterNotice(text, matter, answer, made, owner, predecessor, done =
   } : undefined;
   showNotice(text, undo, matter.id, done);
   notice.matterUndo = write;
-  if (answer.result === 'changed') notice.matterReceipt = answer.matter;
+  notice.matterReceipt = answer.matter;
   keepMatterNotice(matter.id);
 }
 
@@ -1625,6 +1637,7 @@ let moreFor = null;
 // as a compact menu under the button that opened it: that button, and only
 // it, is the menu's anchor.
 function openMore(matter, button) {
+  if (staleMatterControl(matter)) return;
   moreFor = matter;
   for (const anchor of document.querySelectorAll('[data-more-anchor]')) {
     anchor.setAttribute('data-more-anchor', 'off');
@@ -1665,7 +1678,7 @@ function closeMore() {
 async function chooseMore(choice) {
   const sheet = document.getElementById('more');
   const matter = moreFor;
-  if (choice === 'cancel' || matter === null) {
+  if (choice === 'cancel' || matter === null || staleMatterControl(matter)) {
     sheet.hidePopover();
     return;
   }
@@ -3166,7 +3179,7 @@ function announceBriefMotion(words) {
 // A normal Brief read drives the final numbers. Roll only when it confirms
 // exactly the count change explained by this action.
 function confirmedBriefCounts(write, answer, observed) {
-  if (answer.result !== 'changed') return null;
+  if (answer.result !== 'changed') return { receipt: answer.matter };
   const now = new Date();
   const membership = (matter) => ({
     brief: Number(matter.state === 'open' || (matter.state === 'snoozed' && new Date(matter.snoozed_until) <= now)),
@@ -3209,6 +3222,10 @@ function rollBriefCount(badge, old, value) {
   });
 }
 
+function briefRefreshMatter(refresh) {
+  return refresh?.receipt ?? refresh?.observation?.matter;
+}
+
 function drawBriefCounts(answer, confirmed) {
   const { counts } = answer;
   // Only returned rows describe a matter. Absence from this list proves
@@ -3216,7 +3233,8 @@ function drawBriefCounts(answer, confirmed) {
   for (const group of answer.groups) {
     for (const matter of group.matters) rememberMatterRead(matter);
   }
-  if (confirmed?.receipt && newerConflictingDisposition(matterReads.get(confirmed.receipt.id), confirmed.receipt)) {
+  const anchor = briefRefreshMatter(confirmed);
+  if (anchor && newerConflictingDisposition(matterReads.get(anchor.id), anchor)) {
     confirmed = null;
   }
   const badges = briefBadges.map((key) => {
@@ -3258,33 +3276,33 @@ function drawBriefCounts(answer, confirmed) {
   }
 }
 
-async function readBriefCounts(current, confirmed, reply = call('brief_list'), detailReply = null) {
+async function readBriefCounts(current, refresh, reply = call('brief_list'), detailReply = null) {
   const answer = await reply;
   if (!current()) return;
   if (detailReply) {
-    const { receipt } = confirmed;
-    const row = answer.result === 'brief' ? answer.groups.flatMap((group) => group.matters).find((matter) => matter.id === receipt.id) : null;
+    const anchor = briefRefreshMatter(refresh);
+    const row = answer.result === 'brief' ? answer.groups.flatMap((group) => group.matters).find((matter) => matter.id === anchor.id) : null;
     // The phone reads both in parallel. An explicit returned row can
     // confirm a count before detail arrives, as in Reopen. Otherwise wait.
-    const painted = reflectsMatter(row, receipt) && !newerConflictingDisposition(matterReads.get(receipt.id), receipt);
-    if (painted) drawBriefCounts(answer, confirmed);
+    const painted = reflectsMatter(row, anchor) && !newerConflictingDisposition(matterReads.get(anchor.id), anchor);
+    if (painted) drawBriefCounts(answer, refresh);
     const detail = await detailReply;
     if (!current()) return;
     if (detail.result === 'matter' && row?.version > detail.matter.version && !olderObservation(row) && !olderDisposition(row) &&
         !currentMatterDetail(row)) {
-      if (!painted) drawBriefCounts(answer, confirmed);
+      if (!painted) drawBriefCounts(answer, refresh);
       // The list described a revision that the first detail read missed.
       void rerender(null, { stateRefresh: true, keepMatter: { id: row.id, version: row.version } });
       return;
     }
-    if (detail.result === 'matter' && newerConflictingDisposition(detail.matter, receipt)) {
+    if (detail.result === 'matter' && newerConflictingDisposition(detail.matter, anchor)) {
       // A missing row cannot tell us which disposition this count includes.
       if (!reflectsMatter(row, detail.matter)) return readBriefCounts(current, null);
-      confirmed = null;
+      refresh = null;
     }
     if (painted) return;
   }
-  if (answer.result === 'brief') drawBriefCounts(answer, confirmed);
+  if (answer.result === 'brief') drawBriefCounts(answer, refresh);
 }
 
 // `token` is the number of the draw this belongs to, as for a matter: an
@@ -3879,8 +3897,9 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
   const shown = pageState(matter, new Date());
   const more = shown.main === 'reopen' ? null : el('button', { type: 'button', class: 'button button-icon', 'aria-label': 'More for this matter', 'aria-haspopup': 'true', 'data-more-anchor': 'off' }, icon('more'));
   more?.addEventListener('click', () => openMore(matter, more));
+  if (more) registerMatterAction(more, matter);
   const reopen = shown.main === 'reopen' ? el('button', { type: 'button', class: 'button', 'data-reopen': '', 'data-reopen-for': matter.id, 'aria-label': 'Reopen', onclick: () => void setState('open') }) : null;
-  if (reopen) updateReopenControl(reopen, reopenSaving(matter.id));
+  if (reopen) registerMatterAction(reopen, matter);
   const stateRow = el(
     'div',
     { class: 'state-row' },
@@ -9684,7 +9703,8 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
   }
   const open = path.startsWith('/matter/') ? path.slice('/matter/'.length) : null;
   const badgeReply = stateRefresh && !views.brief ? call('brief_list') : null;
-  const matterReply = badgeReply && views.matter && counts?.receipt?.id === open ? call('matter_get', { matter: open }) : null;
+  const anchor = briefRefreshMatter(counts);
+  const matterReply = badgeReply && views.matter && anchor?.id === open ? call('matter_get', { matter: open }) : null;
   const badgeRead = badgeReply && readBriefCounts(current, counts, badgeReply, matterReply);
   for (const [name, shown] of Object.entries(views)) {
     document.querySelector(`[data-view="${name}"]`).hidden = !shown;
@@ -9745,10 +9765,9 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
     await renderBrief(token, current, counts, stateRefresh);
     if (open !== null && latest(token)) {
       await renderMatter(open, params, boxes[0].box, boxes[0].state, token, stateRefresh, keepMatter);
-      const receipt = counts?.receipt;
       const detail = matterReads.get(open);
       // The wide list can paint before the detail learns of the peer change.
-      if (receipt?.id === open && current() && newerConflictingDisposition(detail, receipt) &&
+      if (anchor?.id === open && current() && newerConflictingDisposition(detail, anchor) &&
           !reflectsMatter(view.matters.get(open), detail)) {
         void rerender(null, { stateRefresh: true, keepMatter: { id: open, version: detail.version } });
       }
