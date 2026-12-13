@@ -607,6 +607,10 @@ test('a desktop row Done continues on its neighbor while the open detail is held
       const index = rows.indexOf(done.closest('.stub-row')!.querySelector('.row-title')!);
       const next = rows[index + 1]!.getAttribute('href');
       const detail = q(page, '[data-panel-matter]');
+      const brief = q(page, '[data-nav-count="brief"]');
+      const before = Number(brief.textContent);
+      const status = q(page, '[data-brief-motion-status]');
+      const announcements = status.replaced;
       assert.equal(detail.getAttribute('data-shows'), open);
       const held = page.hold('matter_get', 6000, (input) => input.matter === open);
       try {
@@ -617,6 +621,8 @@ test('a desktop row Done continues on its neighbor while the open detail is held
         await held.reached;
         assert.equal(page.document.querySelector(`[data-view="brief"] [data-done-for="${id}"]`), null);
         assert.equal(page.document.activeElement?.getAttribute('href'), next, 'the mounted neighbor is ready before the held detail');
+        assert.equal(Number(brief.textContent), before - 1, 'the count follows the mounted list');
+        assert.equal(status.replaced, announcements);
         page.go(next!);
         await page.until(() => detail.getAttribute('data-shows') === next!.split('/').at(-1), 'the next matter opens before release');
         q(page, '[data-filter]').focus();
@@ -628,6 +634,8 @@ test('a desktop row Done continues on its neighbor while the open detail is held
       assert.equal(detail.getAttribute('data-shows'), next!.split('/').at(-1));
       assert.equal(page.document.activeElement, q(page, '[data-filter]'));
       assert.equal(matterWritesOn(page, 'done').length, 1);
+      assert.equal(Number(brief.textContent), before - 1);
+      assert.equal(status.replaced, announcements, 'the superseded detail cannot announce a count');
     });
   } finally {
     await own.close();
@@ -2540,7 +2548,8 @@ for (const mode of ['newer detail', 'peer Waiting', 'missing row Reopen', 'newer
       await withPage(list, { wide: true, grid: stubGrid(WORKS) }, async (page) => {
         const detail = q(page, '[data-panel-matter]');
         const row = (id: string) => page.document.querySelector(`.stub-row [data-done-for="${id}"]`);
-        const badges = () => ['brief', 'waiting'].map((key) => Number(q(page, `[data-nav-count="${key}"]`).textContent));
+        const badgeNodes = ['brief', 'waiting'].map((key) => q(page, `[data-nav-count="${key}"]`));
+        const badges = () => badgeNodes.map((badge) => Number(badge.textContent));
         const status = q(page, '[data-brief-motion-status]');
         const reads = () => page.requests.filter(({ operation, input }) => operation === 'matter_get' && (input as { matter: string }).matter === b).length;
         await page.until(() => row(a) !== null, 'starting row A');
@@ -2553,6 +2562,20 @@ for (const mode of ['newer detail', 'peer Waiting', 'missing row Reopen', 'newer
         const editor = detail.querySelector('textarea')!;
         const announcements = status.replaced;
         const initialReads = reads();
+        const listReads = () => page.requests.filter(({ operation }) => operation === 'brief_list').length;
+        const initialLists = listReads();
+        let digitAnimations = 0;
+        const animate = () => {
+          digitAnimations += 1;
+          return { finished: Promise.resolve() };
+        };
+        badgeNodes.forEach((badge) => Object.assign(badge, { animate }));
+        const doc = page.document as PageNode & { createElement(tag: string): PageNode };
+        const create = doc.createElement;
+        doc.createElement = (tag) => {
+          const node = create(tag);
+          return tag === 'span' ? Object.assign(node, { animate }) : node;
+        };
         const lag = page.hold(startsDone || heldList ? 'brief_list' : 'matter_get', 5000,
           (input) => startsDone || heldList || input.matter === b, heldList ? 'reply' : 'before send');
         try {
@@ -2561,6 +2584,10 @@ for (const mode of ['newer detail', 'peer Waiting', 'missing row Reopen', 'newer
           if (!startsDone && !heldList) {
             assert.equal(row(a), null, 'A is already removed by the first list');
             assert.equal(row(b) !== null, !filtered && !startsWaiting, 'the first list still represents B before the peer change');
+            assert.deepEqual(badges(), [base[0]! - Number(!filtered), base[1]! - Number(filtered)],
+              'the accepted list paints totals before its paired detail');
+            assert.equal(status.replaced, announcements, 'the first paint cannot attribute the delta');
+            assert.equal(digitAnimations, 0);
           }
           if (startsDone) page.rewrite('matter_get', () => staleDetail, { when: (input) => input.matter === b });
           if (changes) {
@@ -2590,7 +2617,9 @@ for (const mode of ['newer detail', 'peer Waiting', 'missing row Reopen', 'newer
         const peerWaitingDelta = Number(peer.state === 'waiting') - Number(original.state === 'waiting');
         assert.deepEqual(badges(), [base[0]! - Number(!filtered) + peerBriefDelta, base[1]! - Number(filtered) + peerWaitingDelta]);
         assert.equal(reads() - initialReads, startsDone || corrected ? 2 : 1, 'only a proved disagreement gets one corrective redraw');
+        if (mode === 'matching reads') assert.equal(listReads() - initialLists, 1, 'agreement needs no second list read');
         assert.equal(status.replaced, announcements + Number(!changes), 'only the attributable Done count announces');
+        assert.equal(digitAnimations, 0, 'matching detail can announce the count that is already visible, without replaying it');
         assert.match(q(page, '[data-notice-text]').textContent, /^Done:/);
         assert.equal(q(page, '[data-notice]').hidden, false);
         assert.equal(q(page, '[data-notice-undo]').hidden, false);

@@ -3502,7 +3502,7 @@ function rememberBriefMatterReads(answer) {
   }
 }
 
-function drawBriefCounts(answer, confirmed) {
+function drawBriefCounts(answer, confirmed, { deferEffects = false, alreadyPainted = false } = {}) {
   const { counts } = answer;
   rememberBriefMatterReads(answer);
   const anchor = briefRefreshMatter(confirmed);
@@ -3516,16 +3516,19 @@ function drawBriefCounts(answer, confirmed) {
   if (confirmed?.observation) {
     confirmed.observation.counts = badges.map(({ key, old, value }) => ({ key, old, value }));
   }
-  const delta = confirmed?.delta;
+  const delta = deferEffects ? null : confirmed?.delta;
   const matches = delta && badges.every(({ key, old, value }) => old !== '' && Number(value) - Number(old) === delta[key]);
   const changed = badges.filter(({ old, value }) => old !== value);
+  // A late confirmation may explain the visible totals, but cannot put
+  // back totals that another draw has replaced.
+  if (alreadyPainted && changed.length) return;
   const prepainted = confirmed?.prepainted;
   if (changed.length) {
     const pending = allMatterAttempts()
       .filter((write) => write.attempted && !write.displaced && (write.phase === 'saving' || write.phase === 'uncertain'));
     // A routine route read can paint the final counts before its receipt.
     // Retain only the most recent change with one possible local owner.
-    prepaintedBriefCounts = !delta && pending.length === 1 ? {
+    prepaintedBriefCounts = !deferEffects && !delta && pending.length === 1 ? {
       write: pending[0], counts: badges.map(({ key, old, value }) => ({ key, old, value })),
     } : null;
   }
@@ -3594,7 +3597,7 @@ async function readBriefCounts(current, refresh, reply = call('brief_list'), det
 
 // `token` is the number of the draw this belongs to, as for a matter: an
 // answer that comes back after a newer draw began is let go.
-async function renderBrief(token, current, counts, stateRefresh, deferCounts) {
+async function renderBrief(token, current, counts, stateRefresh, { deferCountEffects, prepaintCounts }) {
   const state = document.querySelector('[data-brief-state]');
   const retry = document.querySelector('[data-retry]');
   const list = call('brief_list', view.waiting ? { show: 'waiting' } : {});
@@ -3641,8 +3644,9 @@ async function renderBrief(token, current, counts, stateRefresh, deferCounts) {
   }
   view.lanes = answer.lanes;
   view.fields = Array.isArray(answer.fields) ? answer.fields : [];
-  if (deferCounts) rememberBriefMatterReads(answer);
-  else drawBriefCounts(answer, counts);
+  let paint;
+  if (deferCountEffects && !prepaintCounts) rememberBriefMatterReads(answer);
+  else paint = drawBriefCounts(answer, counts, { deferEffects: prepaintCounts });
   // Done and Undo keep the source labels already in use while the status
   // bar refreshes. Its independent reads must not gate the row redraw.
   const freshness = renderFreshness(token);
@@ -3656,7 +3660,7 @@ async function renderBrief(token, current, counts, stateRefresh, deferCounts) {
   rowsReady = true;
   if (pendingBriefBack?.origin === (location.hash || '#/')) pendingBriefBack.token = token;
   await drawBrief(stateRefresh ? current : null);
-  return answer;
+  return { list: answer, prepainted: prepaintCounts && paint.some(({ old, value }) => old !== value) ? paint : null };
 }
 
 // Draws the rows already loaded, through the filter: on each load, and when
@@ -10158,15 +10162,17 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
     document.querySelector('[data-panel-close]').setAttribute('href', view.waiting ? '#/?show=waiting' : '#/');
     const before = matterReads.get(open);
     // The panel can disprove an attributable total even when the write
-    // concerned a different row. Mount the list while its detail loads.
-    const deferCounts = Boolean(counts?.delta && open !== null);
-    const list = await renderBrief(token, current, counts, stateRefresh, deferCounts);
+    // concerned a different row. Let that list show its totals while the
+    // unrelated detail loads, leaving attribution until the reads agree.
+    const deferCountEffects = Boolean(counts?.delta && open !== null);
+    const prepaintCounts = deferCountEffects && anchor.id !== open;
+    const brief = await renderBrief(token, current, counts, stateRefresh, { deferCountEffects, prepaintCounts });
     if (afterBrief && current()) await afterBrief(current);
     if (open !== null && current()) {
       const box = boxes[0].box;
       const row = view.matters.get(open);
       const baseline = row ?? (anchor?.id === open ? anchor : before);
-      const reply = deferCounts ? call('matter_get', { matter: open }) : undefined;
+      const reply = deferCountEffects ? call('matter_get', { matter: open }) : undefined;
       await renderMatter(open, params, box, boxes[0].state, token, stateRefresh, keepMatter, reply);
       const detail = matterReads.get(open);
       // Either read may be newer. An omitted row only matters here when an
@@ -10176,12 +10182,15 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
            row && drawnMatterDetails.has(box) && !currentMatterDetail(row, box))) {
         return rerender(null, { stateRefresh: true, keepMatter: { id: open, version: detail.version }, reconcile: false });
       }
-      if (deferCounts && list && current()) {
+      if (deferCountEffects && brief && current()) {
         const answer = await reply;
         const sameMatter = anchor.id === open;
         const changedBesidesReceipt = !sameMatter && before && newerConflictingDisposition(detail, before);
-        const confirmed = changedBesidesReceipt ? null : briefCountsConfirmedByDetail(counts, answer, sameMatter ? anchor : baseline);
-        if (current()) drawBriefCounts(list, confirmed);
+        const refresh = brief.prepainted ? { ...counts, prepainted: brief.prepainted } : counts;
+        const confirmed = changedBesidesReceipt ? null : briefCountsConfirmedByDetail(refresh, answer, sameMatter ? anchor : baseline);
+        if (current() && (!prepaintCounts || confirmed?.delta)) {
+          drawBriefCounts(brief.list, confirmed, { alreadyPainted: prepaintCounts });
+        }
       }
     }
     // The person is signed in: mail is read ahead, once a session.
