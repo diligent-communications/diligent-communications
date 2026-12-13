@@ -1923,6 +1923,12 @@ details.setup-again > summary {
   .notice-stack {
     --notice-top: var(--notice-header-height, var(--frame-top));
   }
+
+  body:has(> .notice-stack > .matter-recovery:not([hidden])):has([data-view="matter"]:not([hidden])) > .notice-stack {
+    /* Leave room for a detail control and its focus ring above recovery. */
+    --notice-top: calc(var(--notice-header-height, var(--frame-top)) + var(--base-size-44) + var(--base-size-8) + var(--base-size-4));
+    scroll-padding-block: var(--base-size-4);
+  }
 }
 
 body:has(> .notice-stack > .matter-recovery:not([hidden])) {
@@ -1937,6 +1943,10 @@ body:has(> .notice-stack > .matter-recovery:not([hidden])) {
 
   main:has(> .brief:not([hidden])) {
     padding-block-end: max(calc(var(--base-size-32) * 3), var(--recovery-clearance, 0px));
+  }
+
+  body:has(> .notice-stack > .matter-recovery:not([hidden])) main:has(> [data-view="matter"]:not([hidden])) {
+    padding-block-end: var(--recovery-clearance);
   }
 }
 

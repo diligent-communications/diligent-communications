@@ -3758,6 +3758,85 @@ test('an unresolved exact replay blocks an unchanged matter through a Notes edit
   }
 });
 
+test('More reveals keyboard focus and Escape can find only its exact covered recovery', async () => {
+  const other = it.brief.matters.lumber!;
+  const id = it.brief.matters.registration!;
+  try {
+    await withPage(`#/matter/${other}`, { wide: false }, async (page) => {
+      const detail = q(page, '[data-matter]');
+      const begin = async (matter: string) => {
+        await page.until(() => detail.querySelector(`[data-done-for="${matter}"]`) !== null, 'the requested matter');
+        page.rewrite('matter_set_state', unavailableMatterReply, { times: 2, unsent: true, when: (input) => input.matter === matter });
+        await detail.querySelector('.brief-done')!.fire('click');
+        await page.idle();
+        const attempts = matterWritesOn(page, 'done').filter((write) => write.matter === matter);
+        assert.deepEqual(attempts, [attempts[0], attempts[0]]);
+        return attempts[0]!;
+      };
+      const first = await begin(other);
+      page.go(`#/matter/${id}`);
+      await afterDoublePress();
+      const current = await begin(id);
+      const recovery = q(page, '[data-matter-recovery]');
+      const elsewhere = q(page, `[data-recovery-request="${first.request_id}"] button`);
+      const exact = q(page, `[data-recovery-request="${current.request_id}"] button`);
+      const stack = q(page, '.notice-stack');
+      const opener = q(page, '[data-matter] [data-more-anchor]');
+      const rect = (left: number, top: number, width: number, height: number) =>
+        ({ left, top, width, height, right: left + width, bottom: top + height });
+      const body = Object.assign(q(page, 'body'), { clientHeight: 255, scrollTop: 0 });
+      Object.assign(q(page, 'html'), { clientWidth: 390 });
+      Object.assign(q(page, 'header.bar'), { getBoundingClientRect: () => rect(0, 0, 390, 53) });
+      Object.assign(q(page, '[data-status-bar]'), { getBoundingClientRect: () => rect(0, 255, 390, 45) });
+      const stackGeometry = Object.assign(stack, { getBoundingClientRect: () => rect(16, 109, 358, 130), scrollTop: 0 });
+      Object.assign(recovery, { getBoundingClientRect: () => rect(16, 109, 358, 190) });
+      Object.assign(exact, { getBoundingClientRect: () => rect(200, 250 - stackGeometry.scrollTop, 155, 44) });
+      const matches = opener.matches.bind(opener);
+      Object.assign(opener, {
+        getBoundingClientRect: () => rect(315, 105 - body.scrollTop, 44, 44),
+        matches: (selector: string) => selector === ':focus-visible' || matches(selector),
+      });
+      opener.focus();
+      await page.document.fire('focusin', { target: opener });
+      assert.equal(page.document.activeElement, opener);
+      assert.equal(body.scrollTop, 44, 'ordinary keyboard approach brings the entire outline above recovery');
+      const sheet = sheetOf(page);
+      const escape = async () => {
+        let prevented = false;
+        const event = { type: 'keydown', target: sheet.querySelector('.sheet-item')!, key: 'Escape', preventDefault: () => { prevented = true; } };
+        await Promise.all((sheet.listeners.get('keydown') ?? []).map((listener) => listener(event)));
+        return prevented;
+      };
+      await opener.fire('click');
+      assert.equal(await escape(), false, 'an exposed opener retains ordinary Escape behavior');
+      await chooseInSheet(page, 'cancel');
+      assert.equal(sheet.popoverOpen, false);
+      await opener.fire('click');
+      body.scrollTop = 0;
+      elsewhere.focus();
+      assert.equal(await escape(), false, 'an intentional focus move wins');
+      sheet.querySelector('.sheet-item')!.focus();
+      const row = exact.closest('[data-recovery-request]')!;
+      row.hidden = true;
+      assert.equal(await escape(), false, 'an unavailable exact Retry never redirects to another row');
+      row.hidden = false;
+      assert.equal(await escape(), true);
+      assert.equal(sheet.popoverOpen, false);
+      assert.equal(page.document.activeElement, exact, 'the matching request wins over the first Retry in the stack');
+      assert.equal(stackGeometry.scrollTop, 59, 'the Retry and its outline are brought inside the stack');
+      assert.deepEqual(matterWritesOn(page, 'done'), [first, first, current, current], 'Escape never sends');
+      await exact.fire('click');
+      await page.idle();
+      assert.deepEqual(matterWritesOn(page, 'done'), [first, first, current, current, current]);
+      assert.equal((await matterNow(id)).state, 'done');
+      assert.equal((await matterNow(other)).state, 'open');
+      assert.equal(recovery.querySelector('button'), elsewhere);
+    });
+  } finally {
+    await it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
+  }
+});
+
 for (const change of ['unsent', 'landed', 'unsent with Notes saves', 'landed with Notes saves', 'unobserved', 'superseded', 'returned'] as const) {
   test(`a retained Waiting Undo after ${change} checks disposition and the exact receipt`, async () => {
     const id = it.brief.matters.registration!;

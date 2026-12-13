@@ -505,6 +505,19 @@ test('the short notice stack has one scrollport between the visible header and f
   assert.equal(cssPx(rules, [MOUSE], desktop, { width: 1440, height: 300 }), 222);
 });
 
+test('phone matter recovery reserves a visible strip for keyboard focus', () => {
+  const narrow = '(max-width: 999px)';
+  const stack = 'body:has(> .notice-stack > .matter-recovery:not([hidden])):has([data-view="matter"]:not([hidden])) > .notice-stack';
+  const top = declared(narrow, stack, '--notice-top')!;
+  assert.equal(declared(narrow, stack, 'scroll-padding-block'), 'var(--base-size-4)');
+  const cap = declared('', '.notice-stack', 'max-height')!
+    .replace('var(--notice-top)', top.replace('var(--notice-header-height, var(--frame-top))', '53px'))
+    .replace('var(--notice-bottom)', declared('', 'body:has(> .status-bar:not([hidden])) > .notice-stack', '--notice-bottom')!);
+  for (const height of [300, 400]) {
+    assert.equal(cssPx(rules, [], cap, { width: 390, height }), height - 53 - 56 - 45 - 16);
+  }
+});
+
 test('the status bar is one line of one height, which is exactly the room the page keeps for it: what does not fit scrolls sideways with no scrollbar to make the bar taller', () => {
   const window = { width: 1000, height: 700 };
   for (const [medias, tall] of [[[MOUSE], 25], [[], 45]] as [string[], number][]) {

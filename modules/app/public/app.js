@@ -1074,11 +1074,12 @@ function focusedBriefSource() {
   return active?.matches('.row-source') && active.closest('[data-view="brief"]') && visibleControl(active) ? active : null;
 }
 
-function briefSourceRoom(source) {
-  // The Source focus ring is inset, so the whole ring fits with the link.
-  const rect = source.getBoundingClientRect?.();
-  if (!rect?.width || !rect.height || rect.left < 0 || rect.right > document.documentElement.clientWidth) return null;
-  const room = briefScrollRoom();
+function briefControlRoom(control, room = null, ring = 0) {
+  const bounds = control.getBoundingClientRect?.();
+  if (!bounds?.width || !bounds.height || bounds.left < 0 || bounds.right > document.documentElement.clientWidth) return null;
+  room ??= briefScrollRoom();
+  const rect = { left: bounds.left - ring, right: bounds.right + ring, top: bounds.top - ring,
+    bottom: bounds.bottom + ring, height: bounds.height + 2 * ring };
   const overlapping = (node) => {
     const box = visibleControl(node) && noticeBounds(node);
     return box && box.left < rect.right && box.right > rect.left ? box : null;
@@ -1091,7 +1092,7 @@ function briefSourceRoom(source) {
   return { rect, top, bottom, notices, owner: room.owner };
 }
 
-function briefSourceScroll({ rect, top, bottom, notices }) {
+function briefControlScroll({ rect, top, bottom, notices }) {
   let above = top;
   let closest = null;
   // Only consider the clear spans between overlapping notices and the bars.
@@ -1106,11 +1107,22 @@ function briefSourceScroll({ rect, top, bottom, notices }) {
   return closest;
 }
 
+function revealMatterRecoveryFocus(control) {
+  if (screenIs(WIDE) || !control?.closest('[data-matter]') || !control.getBoundingClientRect ||
+      !visibleControl(document.querySelector('[data-matter-recovery]')) ||
+      document.getElementById('more').matches(':popover-open') || !control.matches(':focus-visible')) return;
+  // Detail controls have a 2 px outline with a 2 px offset.
+  const room = briefControlRoom(control, briefScrollRoom(), 4);
+  const move = room && briefControlScroll(room);
+  if (move) room.owner.scrollTop += move > 0 ? Math.ceil(move) : Math.floor(move);
+}
+
 function rememberBriefSourcePosition(saved, source) {
-  const room = briefSourceRoom(source);
+  // The Source focus ring is inset, so the control itself is the extent.
+  const room = briefControlRoom(source);
   Object.assign(saved, {
     source, width: window.innerWidth, height: window.innerHeight, scroll: briefScrollPosition(),
-    visible: Boolean(room && briefSourceScroll(room) === 0),
+    visible: Boolean(room && briefControlScroll(room) === 0),
   });
 }
 
@@ -1193,9 +1205,9 @@ function finishBriefSourceResize(saved, width, height) {
     }
     const link = restoreBriefSourceFocus({ allowFallback: false, refitting: true });
     if (!link || saved.intent !== briefScrollIntent) return;
-    const room = saved.visible && briefSourceRoom(link);
+    const room = saved.visible && briefControlRoom(link);
     if (room) {
-      const move = briefSourceScroll(room);
+      const move = briefControlScroll(room);
       if (move) room.owner.scrollTop += move > 0 ? Math.ceil(move) : Math.floor(move);
     }
     rememberBriefSourcePosition(saved, link);
@@ -1512,6 +1524,10 @@ function drawMatterRecovery(focus) {
     setMatterReplayDescription(control, replay);
   }
   drawMatterPending();
+  if (waiting.size && focus && focus.control === document.activeElement && focus.changes === briefFocusIntent &&
+      focus.intent === briefScrollIntent && focus.route === location.hash) {
+    revealMatterRecoveryFocus(focus.control);
+  }
 }
 
 function focusMatterWrite(owner) {
@@ -2005,6 +2021,44 @@ export function personName(found) {
 }
 
 let moreFor = null;
+
+function exactMoreRetry(matter) {
+  const replay = matter && blockingMatterReplay(matter.id);
+  if (replay?.phase !== 'uncertain' || !ownsMatterWrite(replay)) return null;
+  const retry = document.querySelector(`[data-matter-recovery] [data-recovery-request="${replay.request}"] button`);
+  return visibleControl(retry) && retry.getAttribute('aria-disabled') !== 'true' ? retry : null;
+}
+
+function escapeMoreToRetry(event) {
+  const sheet = document.getElementById('more');
+  if (event.key !== 'Escape' || event.defaultPrevented || !sheet.matches(':popover-open') ||
+      document.activeElement?.closest('[id="more"]') !== sheet) return;
+  const matter = moreFor;
+  const opener = document.querySelector('[data-more-anchor="on"]');
+  if (!matter || opener?.getAttribute('data-matter-action-for') !== matter.id ||
+      readRoute().path !== `/matter/${matter.id}`) return;
+  const rect = opener.getBoundingClientRect?.();
+  const stack = document.querySelector('.notice-stack');
+  if (!rect || ![...stack.children].some((notice) => {
+    const bounds = visibleControl(notice) && noticeBounds(notice);
+    return bounds && overlapsRect(rect, bounds);
+  })) return;
+  const retry = exactMoreRetry(matter);
+  if (!retry) return;
+  event.preventDefault();
+  sheet.hidePopover();
+  const active = document.activeElement;
+  if ((active !== opener && active !== document.body && active?.closest('[id="more"]') !== sheet) ||
+      exactMoreRetry(matter) !== retry) return;
+  const bounds = stack.getBoundingClientRect?.();
+  const button = retry.getBoundingClientRect?.();
+  if (bounds && button) {
+    // Keep the same button and its ring in view, even in a stack of retries.
+    if (button.bottom + 4 > bounds.bottom) stack.scrollTop += Math.ceil(button.bottom + 4 - bounds.bottom);
+    else if (button.top - 4 < bounds.top) stack.scrollTop -= Math.ceil(bounds.top - button.top + 4);
+  }
+  retry.focus({ preventScroll: true });
+}
 
 function updateMoreReplay(id) {
   const sheet = document.getElementById('more');
@@ -10622,6 +10676,7 @@ if (typeof document !== 'undefined') {
       void chooseMore(choice.dataset.more);
     }
   });
+  document.getElementById('more').addEventListener('keydown', escapeMoreToRetry);
   const github = document.getElementById('github-issue');
   github?.querySelector('form').addEventListener('submit', (event) => event.preventDefault());
   github?.querySelector('[data-github-close]').addEventListener('click', closeGitHubIssue);
@@ -10747,6 +10802,7 @@ if (typeof document !== 'undefined') {
   document.addEventListener('focusin', (event) => {
     if (event.target !== document.body) {
       briefFocusIntent += 1;
+      revealMatterRecoveryFocus(event.target);
       rememberBriefSourceFocus();
       const done = event.target.closest('[data-tracker-control="matter-done"]');
       grid.doneFocus = done?.closest('[data-view="brief"]') ? { id: done.getAttribute('data-done-for'), version: done.getAttribute('data-done-version'),
