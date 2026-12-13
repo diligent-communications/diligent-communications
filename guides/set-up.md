@@ -66,7 +66,35 @@ What this exercise was tried with: a fresh trial and made-up data only. A small 
 
 ## 1. The install
 
-[Run it on a PC](../README.md#run-it-on-a-pc) says how to start an install on your own PC, and how to make its set-up code and the key mailbox sign-ins are kept with. Running it in your own Cloudflare account comes with the trial.
+These steps start an empty install on your PC. For a ready-made Brief, use the [local demo](../README.md#try-the-brief). For the first-run walk with a pretend mailbox, use the [empty-start trial](#try-it-first-with-made-up-mail).
+
+1. Install Node.js 24.12.0 or later with npm. From the repository root, run `npm ci --ignore-scripts`.
+
+2. Create a random setup code in `.dev.vars`, which Git ignores. The command leaves an existing file alone.
+
+   ```sh
+   node -e "require('node:fs').writeFileSync('.dev.vars', 'SETUP_CODE=' + require('node:crypto').randomBytes(32).toString('base64url') + '\n', { flag: 'wx' })"
+   ```
+
+   Add the key that protects saved mailbox sign-ins. Keep it with your local settings. If it changes or is lost, you will need to sign in to each mailbox again.
+
+   ```sh
+   node -e "const fs = require('node:fs'); if (!/^SIGN_IN_KEY=/m.test(fs.readFileSync('.dev.vars', 'utf8'))) fs.appendFileSync('.dev.vars', 'SIGN_IN_KEY=' + require('node:crypto').randomBytes(32).toString('base64url') + '\n')"
+   ```
+
+3. Start the local runtime. The setting keeps the tooling from recording request URLs, which can contain Google sign-in codes. On Linux or macOS, run:
+
+   ```sh
+   X_LOCAL_OBSERVABILITY=false npx wrangler dev
+   ```
+
+   In Windows PowerShell, run:
+
+   ```powershell
+   $env:X_LOCAL_OBSERVABILITY='false'; npx wrangler dev
+   ```
+
+   Open the address it prints, usually `http://localhost:8787`, and continue with the password step below. The database is under `.wrangler/`, which Git ignores. The local runtime needs a manual mail check. Use **Check now** in Mailboxes or run `node modules/cli/src/bin.ts mail_check` after signing in to the command line. Press **Ctrl+C** to stop the runtime.
 
 ## 2. The password: the walk's first step
 

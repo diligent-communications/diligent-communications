@@ -1,30 +1,26 @@
 # Contributing
 
-Thank you for looking. This page says what helps now and how changes are made. How far along Diligent is, is at the top of the [README](README.md).
+Welcome. You can help by trying the [local demo](README.md#try-the-brief) and telling us where the Brief is clear or confusing. For example, open the swim club follow-up and see whether you can find the message it came from.
 
-## What is welcome now
+## How to help
 
-- Bug reports, questions and ideas, each as an [issue](https://github.com/diligent-communications/diligent-communications/issues).
-- Use made-up data in an issue. Never paste real mail, names, addresses, phone numbers, passwords or tokens.
-- A security problem goes through the [security page](SECURITY.md), not an issue.
+- Share bug reports, questions and ideas in [GitHub issues](https://github.com/diligent-communications/diligent-communications/issues). For a bug, include the steps, what you expected and what happened.
+- Use made-up data. Leave real mail, names, addresses, phone numbers, passwords and tokens out of reports.
+- Use [private security reporting](SECURITY.md) for a security problem.
 
 ## Before you write code
 
-Open an issue first and say what you want to change. The design of the finished app is in the [target map](map/target.md). The [repository guide](CONTEXT.md) shows which folder holds each part and how code and tests are laid out.
+Open an issue first and say what you want to change. The [target map](map/target.md) shows the planned app. The [repository guide](CONTEXT.md) shows where code and tests belong.
 
-## How work is done here
-
-The maintainers' changes are written by AI agents under the owner's direction. Each change is reviewed independently before it merges, and the owner approves every merge.
-
-A pull request closes one issue and fills in the pull request template.
+The maintainers use AI agents under the owner's direction. A maintainer reviews each change independently, and the required checks pass before merge. A pull request closes one issue and follows the [pull request template](.github/pull_request_template.md), including how you checked the change and how you used AI.
 
 ## Set up
 
-Install what step 1 of [Run it on a PC](README.md#run-it-on-a-pc) says, and Python 3.10 or later.
+Use Node.js 24.12.0 or later with npm, and Python 3.10 or later. From the repository root, run `npm ci --ignore-scripts`. See [Run it on a PC](README.md#run-it-on-a-pc) for local setup options.
 
 ## Run the checks
 
-From the repository root, after `npm ci --ignore-scripts`:
+Run these commands from the repository root.
 
 ```sh
 npm test
@@ -34,27 +30,26 @@ python -I _tools/map.py --check
 python -I _tools/test_map.py
 ```
 
-- `npm test` runs every part's tests. They start the program on Cloudflare's local runtime on this PC, with made-up data. What they write, and where, is in the [repository guide](CONTEXT.md#code-and-tests).
+- `npm test` runs the existing tests. Tests that start the app use Cloudflare's local runtime with made-up data. See [code and tests](CONTEXT.md#code-and-tests) for what they write and where.
 - `npm run typecheck` checks the TypeScript.
-- `links.py` runs the link check. The top of [the script](_tools/links.py) says what it covers.
-- `map.py --check` checks that the [generated map](map/README.md) matches the folder contracts.
+- `links.py` checks local documentation links. See [the script](_tools/links.py) for what it covers.
+- `map.py --check` compares the [generated map](map/README.md) with the folder contracts.
 - `test_map.py` tests the map tool.
 
-All of them must pass. The same checks run on every pull request, on Linux and Windows.
+The repository checks run on pull requests on Linux and Windows.
 
 ## Rules every change keeps
 
-This repository is public. A change adds none of these, in a file, a commit message, a branch name or a pull request:
+Keep files, commit messages, branch names and pull requests suitable for a public repository. Leave out all of the following.
 
-- personal data: real names, mail addresses, phone numbers, customer data or mail;
-- passwords, tokens or other secrets;
-- local machine paths, or the names of private repositories;
-- the names of private tools or bots;
-- internal process notes;
-- code, text or files copied from another project, images and other assets included.
+- Real names, email addresses, phone numbers, customer data and mail.
+- Passwords, tokens and other secrets.
+- Local machine paths and the names of private repositories, tools or bots.
+- Internal process notes.
+- Code, text, images or other assets copied from another project.
 
-Tests, fixtures, examples and screenshots use made-up data only. Each statement has one home: say a thing in one file and link to it from the others. The repository guide has the rules for [working across folders](CONTEXT.md#working-across-folders).
+Use made-up data in tests, fixtures, examples and screenshots. Give each statement one home and link to it from the other documents. Follow the repository guide when [working across folders](CONTEXT.md#working-across-folders).
 
-## Licence
+## License
 
-A contribution you send is under the project's licence, the [Apache License 2.0](LICENSE).
+Contributions are under the [Apache License 2.0](LICENSE).
