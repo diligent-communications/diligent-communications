@@ -4532,8 +4532,11 @@ test('Source moves into the two-line row only when its chosen column does not fi
       assert.deepEqual([sources('matter').length, sources('from').length], [Number(placement === 'matter'), Number(placement === 'from')]);
       if (placement !== null) {
         const link = sources(placement)[0]!;
+        const title = row.nodes.matter[0]!.querySelector('.row-title')!;
         assert.equal(link.getAttribute('href'), `#/matter/${row.id}?at=messages`);
         assert.equal(link.getAttribute('aria-label'), 'Source for Check the site update: Call, Fixture dispatch');
+        assert.deepEqual([link.getAttribute('data-tracker-control'), link.getAttribute('data-tracker-control-qid')], ['matter-source', row.id]);
+        assert.deepEqual([title.getAttribute('data-tracker-control'), title.getAttribute('data-tracker-control-qid')], ['matter-title', row.id]);
         assert.ok(link.querySelector('.source-glyph-call'), 'the Brief shows the call kind supplied by the public line');
       }
       assert.equal(row.nodes.done[0]!.querySelector('button')!.getAttribute('aria-label'), 'Done: Check the site update');

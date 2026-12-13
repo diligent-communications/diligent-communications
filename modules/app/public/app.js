@@ -2753,7 +2753,8 @@ function rowNodes(words, sourceInMatter) {
   let source = null;
   if (controls.source !== null) {
     const { kind, label, href } = controls.source;
-    source = el('a', { class: 'button button-icon button-plain row-source', href: list(href), 'aria-label': label, title: label }, sourceGlyph(kind));
+    source = el('a', { class: 'button button-icon button-plain row-source', href: list(href), 'aria-label': label, title: label,
+      'data-tracker-control': 'matter-source', 'data-tracker-control-qid': words.id }, sourceGlyph(kind));
   }
   const matter = cell(
     sourceInMatter && source !== null ? 'cell-matter cell-matter-source' : 'cell-matter',
