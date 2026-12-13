@@ -1212,6 +1212,13 @@ function sameMatterDisposition(current, previous) {
   return sameDisposition(current, { to: previous.state, until: previous.snoozed_until });
 }
 
+// Only a control for the same revision can continue an attempt implicitly.
+// The separate Retry control keeps the original input and preflight.
+function matchesMatterControl(write, matter, input, action) {
+  return write?.action === action && !write.displaced && write.before.version === matter.version &&
+    sameMatterDisposition(matter, write.before) && write.input.to === input.to && write.input.until === input.until;
+}
+
 // Leaving a disposition and coming back takes at least two changes that
 // weren't observed as Notes saves.
 function keptDisposition(current, previous, write) {
@@ -1501,12 +1508,13 @@ function markDone(matter, button) {
   const prior = matterWrites.get(matter.id);
   if (button.disabled || donePhase(matter.id, matter.version) !== 'ready' || now - donePressed < DOUBLE_PRESS) return;
   donePressed = now;
-  if (prior?.action === 'Done' && sameMatterDisposition(matter, prior.before)) {
+  const input = { matter: matter.id, to: 'done' };
+  if (matchesMatterControl(prior, matter, input, 'Done')) {
     void runMatterWrite(prior, button);
     return;
   }
   const owner = button.closest('[data-scroll]') ?? document.querySelector('[data-scroll="rows"]');
-  void runMatterWrite(newMatterWrite(matter, { matter: matter.id, to: 'done' }, 'Done', owner), button);
+  void runMatterWrite(newMatterWrite(matter, input, 'Done', owner), button);
 }
 
 // What Undo asks for to put a matter back as it was before a change: open,
@@ -1562,10 +1570,10 @@ function showMatterNotice(text, matter, answer, made, owner, predecessor, done =
 const moreActionNames = { waiting: 'Mark waiting', dismissed: 'Dismiss', open: 'Back on the Brief', snoozed: 'Snooze' };
 
 function otherMatterChange(matter, input, owner, confirmed) {
-  const prior = matterAttempts(matter.id).find((write) => write.other && !write.displaced &&
-    write.input.to === input.to && write.input.until === input.until && sameMatterDisposition(matter, write.before));
+  const action = confirmed ? moreActionNames[input.to] : 'Reopen';
+  const prior = matterAttempts(matter.id).find((write) => write.other && matchesMatterControl(write, matter, input, action));
   if (prior) return prior.phase === 'uncertain' ? runMatterWrite(prior) : undefined;
-  const write = newMatterWrite(matter, input, confirmed ? moreActionNames[input.to] : 'Reopen', owner, true);
+  const write = newMatterWrite(matter, input, action, owner, true);
   write.confirmed = confirmed;
   return runMatterWrite(write);
 }
