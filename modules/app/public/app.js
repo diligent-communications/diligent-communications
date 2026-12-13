@@ -679,7 +679,7 @@ function say(target, answer) {
 }
 
 // `about` is the matter whose Done the notice on the screen offers to undo.
-const notice = { timer: 0, about: null, matterUndo: null, waiting: false };
+const notice = { timer: 0, about: null, matterUndo: null, matterReceipt: null, waiting: false };
 
 // After a press on Done is taken, every press on any Done is dropped for
 // this many milliseconds, on every screen. When a row leaves, the row below
@@ -709,6 +709,7 @@ function expireNotice(box) {
   notice.timer = setTimeout(() => {
     box.hidden = true;
     notice.matterUndo = null;
+    notice.matterReceipt = null;
   }, 8000);
 }
 
@@ -732,6 +733,7 @@ function showNotice(text, undo, about = null, done = false) {
   words.hidden = false;
   notice.about = undo === undefined ? null : about;
   notice.matterUndo = null;
+  notice.matterReceipt = null;
   notice.waiting = false;
   button.hidden = undo === undefined;
   button.onclick = undo === undefined ? null : () => {
@@ -801,6 +803,7 @@ function forgetSession() {
   matterConfirmationDraw = null;
   otherMatterWrites.clear();
   notice.matterUndo = null;
+  notice.matterReceipt = null;
   notice.waiting = false;
   drawMatterRecovery();
   recoveryFocus = null;
@@ -1127,23 +1130,33 @@ function releaseMatterWrite(write) {
 
 function drawMatterPending() {
   const box = document.querySelector('[data-matter-pending-rows]');
-  const saving = new Map([...allMatterAttempts(), ...displacedMatterChecks.values()]
-    .filter((write) => (write.check || write.action !== 'Done') && savingMatterWrite(write)).map((write) => [write.request, write]));
-  for (const row of [...box.children]) {
-    if (!saving.delete(row.getAttribute('data-pending-request'))) row.remove();
-  }
+  const visible = new Map();
   const announcements = [];
-  for (const write of saving.values()) {
+  let anySaving = false;
+  for (const write of [...allMatterAttempts(), ...displacedMatterChecks.values()]) {
+    if (!savingMatterWrite(write)) {
+      write.pendingAnnounced = false;
+      continue;
+    }
+    anySaving = true;
     const action = write.check ? 'Checking the status of' :
-      ({ Reopen: 'Reopening', Undo: 'Undoing the change to' }[write.action] ?? `Saving ${write.action.toLowerCase()} for`);
+      ({ Done: 'Saving Done for', Reopen: 'Reopening', Undo: 'Undoing the change to' }[write.action] ?? `Saving ${write.action.toLowerCase()} for`);
     const text = `${action} ${write.before.title}…`;
-    announcements.push(text);
+    if (!write.pendingAnnounced) announcements.push(text);
+    write.pendingAnnounced = true;
+    // Done already shows its saving state on the button.
+    if (write.check || write.action !== 'Done') visible.set(write.request, { write, text });
+  }
+  for (const row of [...box.children]) {
+    if (!visible.delete(row.getAttribute('data-pending-request'))) row.remove();
+  }
+  for (const { write, text } of visible.values()) {
     box.append(el('div', { class: 'matter-recovery-row', 'data-pending-request': write.request, 'data-matter-pending': write.action }, el('span', { text })));
   }
   box.hidden = box.children.length === 0;
   const status = document.querySelector('[data-matter-pending-status]');
   if (announcements.length) status.textContent = announcements.join(' ');
-  else if (box.hidden && status.textContent) status.textContent = '';
+  else if (!anySaving && status.textContent) status.textContent = '';
 }
 
 function drawMatterRecovery(focus) {
@@ -1213,9 +1226,28 @@ function olderObservation(matter) {
   return matter.version < (matterReads.get(matter.id)?.version ?? 0);
 }
 
+function newerConflictingDisposition(current, receipt) {
+  return current?.id === receipt.id && current.version > receipt.version && !sameMatterDisposition(current, receipt);
+}
+
 function rememberMatterRead(matter) {
   rememberMatterVersion(matter);
-  if (!olderObservation(matter)) matterReads.set(matter.id, matter);
+  if (olderObservation(matter)) return;
+  matterReads.set(matter.id, matter);
+  if (!notice.matterReceipt || !newerConflictingDisposition(matter, notice.matterReceipt)) return;
+  const box = document.querySelector('[data-notice]');
+  const undo = box.querySelector('[data-notice-undo]');
+  if (!box.hidden && document.activeElement === undo) {
+    focusMatterWrite(notice.matterUndo?.owner);
+  }
+  clearTimeout(notice.timer);
+  box.hidden = true;
+  undo.hidden = true;
+  undo.onclick = null;
+  notice.about = null;
+  notice.matterUndo = null;
+  notice.matterReceipt = null;
+  notice.waiting = false;
 }
 
 function rememberMatterVersion(matter) {
@@ -1429,6 +1461,7 @@ async function runMatterWrite(write, button) {
       document.querySelector('[data-notice]').hidden = true;
       notice.about = null;
       notice.matterUndo = null;
+      notice.matterReceipt = null;
       notice.waiting = false;
     }
     restoreFocus = confirmed?.(answer, predecessor);
@@ -1522,6 +1555,7 @@ function showMatterNotice(text, matter, answer, made, owner, predecessor, done =
   } : undefined;
   showNotice(text, undo, matter.id, done);
   notice.matterUndo = write;
+  if (answer.result === 'changed') notice.matterReceipt = answer.matter;
   keepMatterNotice(matter.id);
 }
 
@@ -3123,7 +3157,8 @@ function confirmedBriefCounts(write, answer, observed) {
   const observation = observed?.matter.version >= answer.matter.version &&
     sameMatterDisposition(observed.matter, answer.matter) ? observed : null;
   const prepainted = prepaintedBriefCounts?.write === write ? prepaintedBriefCounts.counts : null;
-  return { delta: Object.fromEntries(briefBadges.map((key) => [key, is[key] - was[key]])), observed: observation, prepainted };
+  return { delta: Object.fromEntries(briefBadges.map((key) => [key, is[key] - was[key]])), observed: observation, prepainted,
+    receipt: answer.matter };
 }
 
 function rollBriefCount(badge, old, value) {
@@ -3160,6 +3195,9 @@ function drawBriefCounts(answer, confirmed) {
   // nothing, even when the navigation shows a different total.
   for (const group of answer.groups) {
     for (const matter of group.matters) rememberMatterRead(matter);
+  }
+  if (confirmed?.receipt && newerConflictingDisposition(matterReads.get(confirmed.receipt.id), confirmed.receipt)) {
+    confirmed = null;
   }
   const badges = briefBadges.map((key) => {
     const badge = document.querySelector(`[data-nav-count="${key}"]`);
@@ -5801,7 +5839,7 @@ async function submitSorting(form, input, submitButton, route) {
   const answer = await send('settings_set', attempt.input);
   if (!ownsSortingWrite(form, write)) return;
   setBusy([form], false);
-  if (answer === NO_ANSWER) {
+  if (answer.result === 'unavailable') {
     sortingRetryLabel(form, true);
     output.textContent = 'Save could not be confirmed. Retry sends the same change and keeps any newer edit.';
     output.dataset.state = 'error';
