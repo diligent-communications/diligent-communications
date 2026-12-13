@@ -313,6 +313,11 @@ export class PageNode {
 
   scrollIntoView(): void {}
 
+  matches(selector: string): boolean {
+    if (selector === ':popover-open') return this.popoverOpen;
+    return selector.split(',').some((part) => this.#matches(compoundOf(part.trim())));
+  }
+
   #matches(compound: Compound): boolean {
     return (
       (compound.tag === null || compound.tag === this.tag) &&

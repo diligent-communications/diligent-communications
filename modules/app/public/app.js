@@ -1265,7 +1265,7 @@ async function runMatterWrite(write, button, confirmed) {
     if (!newerKnown() && !noticeUndoes(id)) showAnswer(answer);
     return;
   }
-  const observed = matterObservations.get(id);
+  let observed = matterObservations.get(id);
   const behindObservation = olderObservation(answer.matter);
   if (olderDisposition(answer.matter) || (behindObservation && !sameMatterDisposition(observed.matter, answer.matter))) {
     releaseMatterWrite(write);
@@ -1292,6 +1292,7 @@ async function runMatterWrite(write, button, confirmed) {
     }
   }
 
+  observed = matterObservations.get(id);
   matterDispositionVersions.set(id, answer.matter.version);
   write.receiptVersion = answer.matter.version;
   setMatterWritePhase(write, 'confirmed');
@@ -1323,7 +1324,9 @@ async function runMatterWrite(write, button, confirmed) {
   }
 
   const route = location.hash;
-  const drawing = rerender(confirmedBriefCounts(before, answer, observed), { stateRefresh: true });
+  const keepMatter = confirmed && current?.matter?.version === answer.matter.version &&
+    observed?.matter.version === answer.matter.version ? answer.matter : null;
+  const drawing = rerender(confirmedBriefCounts(before, answer, observed), { stateRefresh: true, keepMatter });
   const token = drawn.latest;
   try {
     await drawing;
@@ -1505,7 +1508,8 @@ async function chooseMore(choice) {
     if (!follow) return undefined;
     return () => {
       const active = document.activeElement;
-      if (route !== location.hash || (active && active !== document.body && active !== anchor && active.closest('[id="more"]') !== sheet)) return;
+      if (route !== location.hash || sheet.matches(':popover-open') ||
+          (active && active !== document.body && active !== anchor && active.closest('[id="more"]') !== sheet)) return;
       const detail = document.querySelector(`[data-shows="${matter.id}"]`);
       const next = detail?.querySelector('[data-more-anchor]') ?? detail?.querySelector('[data-reopen]');
       if (visibleControl(next)) next.focus({ preventScroll: true });
@@ -3489,12 +3493,12 @@ function editable({ label, shown, control, save, empty, key, version, fieldVersi
   return row;
 }
 
-const drawnMatterVersions = new WeakMap();
+const drawnMatterDetails = new WeakMap();
 
-function currentMatterDetail(matter) {
+function currentMatterDetail(matter, box = document.querySelector(screenIs(MATTER_BESIDE) ? '[data-panel-matter]' : '[data-matter]')) {
   if (readRoute().path !== `/matter/${matter.id}`) return false;
-  const box = document.querySelector(screenIs(MATTER_BESIDE) ? '[data-panel-matter]' : '[data-matter]');
-  return box.getAttribute('data-shows') === matter.id && drawnMatterVersions.get(box) >= matter.version;
+  const detail = drawnMatterDetails.get(box);
+  return box.getAttribute('data-shows') === matter.id && detail?.route === location.hash && detail.version >= matter.version;
 }
 
 // A matter, drawn into `box` with its state line `state`: its own page on a
@@ -3504,13 +3508,13 @@ function currentMatterDetail(matter) {
 // `token` is the number of the draw this belongs to. What it loads is drawn
 // only while that draw is still the latest, so an answer that comes back after
 // another matter was selected, or after signing out, is let go.
-async function renderMatter(id, params, box, state, token, stateRefresh) {
+async function renderMatter(id, params, box, state, token, stateRefresh, keepMatter) {
   const got = await call('matter_get', { matter: id });
   if (!latest(token)) {
     return;
   }
   if (got.result !== 'matter' || got.matter.id !== id) {
-    drawnMatterVersions.delete(box);
+    drawnMatterDetails.delete(box);
     say(state, got.result === 'unknown_matter' ? got : { result: '', description: 'The matter could not be loaded.' });
     closeMore();
     box.replaceChildren(el('button', { type: 'button', class: 'button', text: 'Try again', onclick: () => void rerender() }));
@@ -3524,13 +3528,16 @@ async function renderMatter(id, params, box, state, token, stateRefresh) {
   // Back to matter above it.
   const proposal = calendarOpened(params);
   if (proposal !== null) {
-    drawnMatterVersions.delete(box);
+    drawnMatterDetails.delete(box);
     closeMore();
     state.hidden = true;
     const back = `#/matter/${matter.id}${params.get('show') === 'waiting' ? '?show=waiting' : ''}`;
     await calendarOnMatterView.page(box, { matter, proposal, back });
     return;
   }
+  // The receipt confirms the detail this page already drew from observation.
+  // A newer detail still replaces it when this read finds a newer version.
+  if (keepMatter?.id === id && keepMatter.version === matter.version && currentMatterDetail(matter, box)) return;
   // A message no longer on the matter, or now gone, keeps nothing of a Source check.
   const checkable = new Set(got.messages.filter((message) => message.reachable !== 'gone').map((message) => message.link));
   for (const link of [...sources.states.keys()]) {
@@ -3552,11 +3559,17 @@ async function renderMatter(id, params, box, state, token, stateRefresh) {
   // Read focus after the asynchronous loads, just before replacing this
   // matter. The person may have moved from More while the draw was pending.
   const active = document.activeElement;
-  const sameDetail = box.getAttribute('data-shows') === id && active?.closest('[data-panel-matter], [data-matter]') === box;
+  const sameMatter = box.getAttribute('data-shows') === id;
+  const sameDetail = sameMatter && active?.closest('[data-panel-matter], [data-matter]') === box;
   const form = sameDetail ? active.closest('[data-draft-key]') : null;
   const formKey = form?.getAttribute('data-draft-key');
   const editKey = sameDetail ? active.getAttribute('data-edit-key') : null;
-  const actionFocus = sameDetail && stateRefresh ? active.closest('[data-more-anchor], .brief-done, [data-reopen]') : null;
+  const closingMore = sameMatter && stateRefresh && active?.closest('[id="more"]')?.matches(':popover-open');
+  let actionFocus = sameDetail && stateRefresh ? active.closest('[data-more-anchor], .brief-done, [data-reopen]') : null;
+  if (closingMore) {
+    // Closing More sends focus back to its anchor, which this draw replaces.
+    actionFocus = box.querySelector('[data-more-anchor="on"]');
+  }
   const controlIndex = form ? [...form.elements].indexOf(active) : -1;
   const editorTop = form ? active.scrollTop : null;
   const selection = form && typeof active.selectionStart === 'number'
@@ -3836,15 +3849,16 @@ async function renderMatter(id, params, box, state, token, stateRefresh) {
   for (const animation of box.getAnimations?.() ?? []) animation.cancel();
   box.replaceChildren(...parts.filter((part) => part !== null));
   box.setAttribute('data-shows', matter.id);
-  drawnMatterVersions.set(box, matter.version);
+  drawnMatterDetails.set(box, { version: matter.version, route: location.hash });
   box.setAttribute('data-at', atMessages ? 'messages' : '');
   state.hidden = true;
   void projectOnMatter.draw(projectBox, matter.id);
   void calendarOnMatterView.summary(calendarBox, matter.id);
+  const focused = document.activeElement;
   if (enterMessages) {
     box.querySelector('[id="messages-title"]').focus({ preventScroll: true });
     box.querySelector('[id="messages"]').scrollIntoView();
-  } else if (!document.activeElement || document.activeElement === document.body) {
+  } else if (!focused || focused === document.body || (closingMore && focused === active)) {
     let control = formKey ? box.querySelector(`[data-draft-key="${formKey}"]`)?.elements[controlIndex]
       : editKey ? box.querySelector(`[data-edit-key="${editKey}"]`) : null;
     if (actionFocus) {
@@ -9409,7 +9423,7 @@ function wireBriefColumnMotion(toolbar) {
   toolbar.addEventListener('drop', moved, true);
 }
 
-async function rerender(counts = null, { stateRefresh = false } = {}) {
+async function rerender(counts = null, { stateRefresh = false, keepMatter = null } = {}) {
   drawn.latest += 1;
   const token = drawn.latest;
   const session = drawn.session;
@@ -9473,7 +9487,7 @@ async function rerender(counts = null, { stateRefresh = false } = {}) {
         box.replaceChildren();
       }
       box.setAttribute('data-shows', '');
-      drawnMatterVersions.delete(box);
+      drawnMatterDetails.delete(box);
       state.hidden = true;
     }
   }
@@ -9483,7 +9497,7 @@ async function rerender(counts = null, { stateRefresh = false } = {}) {
     document.querySelector('[data-panel-close]').setAttribute('href', view.waiting ? '#/?show=waiting' : '#/');
     await renderBrief(token, current, counts, stateRefresh);
     if (open !== null && latest(token)) {
-      await renderMatter(open, params, boxes[0].box, boxes[0].state, token, stateRefresh);
+      await renderMatter(open, params, boxes[0].box, boxes[0].state, token, stateRefresh, keepMatter);
     }
     // The person is signed in: mail is read ahead, once a session.
     if (view.brief !== null) {
@@ -9503,7 +9517,7 @@ async function rerender(counts = null, { stateRefresh = false } = {}) {
   } else if (views.matter) {
     view.open = null;
     document.querySelector('[data-matter-back]')?.setAttribute('href', params.get('show') === 'waiting' ? '#/?show=waiting' : '#/');
-    await renderMatter(open, params, boxes[1].box, boxes[1].state, token, stateRefresh);
+    await renderMatter(open, params, boxes[1].box, boxes[1].state, token, stateRefresh, keepMatter);
   } else if (views.search) {
     await renderSearch(params.get('words') ?? '', token);
   } else if (views.held) {

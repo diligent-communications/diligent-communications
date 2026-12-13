@@ -879,7 +879,7 @@ test('what the person is typing is kept across a redraw, and the control says wh
   // The bounded write rebases and draws counts only from its confirmed change.
   const write = source.slice(source.indexOf('async function runMatterWrite('), source.indexOf('function markDone('));
   assert.match(write, /const changed = answer\.result === 'changed';\s+if \(changed\) rebaseDrafts\(view\.drafts, id, before\.version, answer\.matter\.version\);/);
-  assert.ok(write.includes('const drawing = rerender(confirmedBriefCounts(before, answer, observed), { stateRefresh: true });'));
+  assert.ok(write.includes('const drawing = rerender(confirmedBriefCounts(before, answer, observed), { stateRefresh: true, keepMatter });'));
   const undo = source.slice(source.indexOf('function showMatterNotice('), source.indexOf('function otherMatterChange('));
   assert.ok(undo.includes("newMatterWrite(answer.matter, null, 'Undo', owner)"));
   assert.ok(undo.includes('return runMatterWrite(write);'));

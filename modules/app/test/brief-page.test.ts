@@ -1109,6 +1109,134 @@ for (const editing of ['kind', 'notes', 'draft'] as const) {
   });
 }
 
+for (const [wide, continuation] of [
+  [true, 'date'], [false, 'date'], [false, 'menu'], [false, 'kind'], [true, 'notes'], [true, 'newer matter'],
+  [true, 'newer gap'], [false, 'newer gap'], [false, 'newer moved'],
+] as const) {
+  test(`a late Waiting receipt keeps the ${continuation} continuation on the ${wide ? 'panel' : 'page'}`, async () => {
+    const id = it.brief.matters.registration!;
+    const original = await matterNow(id);
+    const newer = continuation.startsWith('newer');
+    const gap = continuation === 'newer gap' || continuation === 'newer moved';
+    try {
+      await withPage('#/', { wide, grid: stubGrid(WORKS) }, async (page) => {
+        const brief = q(page, '[data-nav-count="brief"]');
+        const waiting = q(page, '[data-nav-count="waiting"]');
+        const status = q(page, '[data-brief-motion-status]');
+        const sheet = q(page, '[id="more"]') as PageNode & { scrollTop: number };
+        const date = q(page, '[data-more-day]');
+        await page.until(() => brief.textContent !== '', 'initial Brief counts');
+        const oldWaiting = Number(waiting.textContent);
+        page.go(`#/matter/${id}`);
+        const detail = q(page, wide ? '[data-panel-matter]' : '[data-matter]');
+        await page.until(() => detail.querySelector('.badge-open') !== null, 'open matter');
+        await page.idle();
+        const announcements = status.replaced;
+        const done = page.hold('matter_set_state', 5000, (input) => input.to === 'done');
+        let more: ReturnType<StandInPage['hold']> | undefined;
+        let read: ReturnType<StandInPage['hold']> | undefined;
+        let target: PageNode;
+        let badges: number[];
+        let replacements: number;
+        try {
+          await detail.querySelector('.brief-done')!.fire('click');
+          await done.reached;
+          more = page.hold('matter_set_state', 5000, (input) => input.to === 'waiting');
+          await detail.querySelector('[data-more-anchor]')!.fire('click');
+          await chooseInSheet(page, 'waiting');
+          await more.reached;
+          done.release();
+          await page.until(() => detail.querySelector('.badge-waiting') !== null &&
+            Number(waiting.textContent) === oldWaiting + 1, 'Waiting is drawn without a confirmation');
+          assert.equal(q(page, '[data-notice]').hidden, true);
+          assert.equal(status.replaced, announcements);
+          badges = [brief.replaced, waiting.replaced];
+          replacements = detail.replaced;
+
+          if (continuation === 'kind') {
+            target = detail.querySelector('[aria-label="Edit kind"]')!;
+          } else if (continuation === 'notes') {
+            await typeNotes(detail, 'Synthetic note during the held receipt');
+            target = detail.querySelector('textarea')!;
+          } else {
+            await detail.querySelector('[data-more-anchor]')!.fire('click');
+            sheet.scrollTop = 22;
+            target = continuation === 'menu' ? q(page, '[data-more="tomorrow"]') : date;
+            if (target === date) date.value = newer ? '2027-01-14' : '2027-06-17';
+          }
+          target.focus();
+          if (gap) {
+            for (const notes of ['First outside note', 'Newer Notes from another session']) {
+              const current = await matterNow(id);
+              assert.equal((await it.atCommandLine.call('matter_edit', {
+                matter: id, version: current.version, notes,
+              })).result, 'changed');
+            }
+            if (continuation === 'newer moved') {
+              target = q(page, '[data-nav="waiting"]');
+              target.focus();
+            }
+          }
+          if (continuation === 'newer matter') {
+            read = page.hold('matter_get', 5000, (input) => input.matter === id);
+            more.release();
+            await read.reached;
+            const current = await matterNow(id);
+            assert.equal((await it.atCommandLine.call('matter_edit', {
+              matter: id, version: current.version, notes: 'Newer Notes from another session',
+            })).result, 'changed');
+          }
+        } finally {
+          done.release();
+          more?.release();
+          read?.release();
+        }
+        await page.idle();
+        assert.equal(status.replaced, announcements + Number(!gap), 'an unverified gap does not announce');
+        assert.deepEqual([brief.replaced, waiting.replaced], badges, 'no second badge transition');
+        if (!gap) assert.match(q(page, '[data-notice-text]').textContent, /^Marked waiting:/);
+        assert.equal(q(page, '[data-notice-undo]').hidden, gap);
+        assert.equal(matterWritesOn(page, 'done').length, 1);
+        assert.equal(matterWritesOn(page, 'waiting').length, 1);
+        assert.equal(matterWritesOn(page, 'snoozed').length, 0);
+        if (newer) {
+          assert.equal(sheet.popoverOpen, false, 'a newer detail closes the old menu');
+          assert.match(detail.textContent, /Newer Notes from another session/);
+          const replacement = detail.querySelector('[data-more-anchor]')!;
+          assert.ok(page.document.activeElement === (continuation === 'newer moved' ? target : replacement),
+            'restore the replacement opener only when the closed menu still owned focus');
+          await replacement.fire('click');
+          assert.equal(sheet.popoverOpen, true);
+          assert.equal(date.value, '', 'the replacement More opens without the obsolete date');
+        } else {
+          assert.equal(sheet.popoverOpen, continuation !== 'kind' && continuation !== 'notes');
+          assert.ok(page.document.activeElement === target, 'the exact focused control remains');
+          assert.equal(detail.replaced, replacements, 'the already-current detail is not replaced');
+          if (continuation === 'kind') {
+            await target.fire('click');
+            assert.ok(page.document.activeElement === detail.querySelector('[aria-label="Kind"]'));
+          } else if (continuation === 'notes') {
+            assert.equal(target.value, 'Synthetic note during the held receipt');
+          } else {
+            assert.equal(sheet.scrollTop, 22);
+            assert.equal(date.value, continuation === 'date' ? '2027-06-17' : '');
+            await chooseInSheet(page, 'cancel');
+            assert.equal(sheet.popoverOpen, false, 'explicit Cancel still closes More');
+            await detail.querySelector('[data-more-anchor]')!.fire('click');
+            assert.equal(date.value, '', 'a new More opening starts without the canceled date');
+          }
+        }
+      });
+    } finally {
+      if (newer) {
+        const current = await matterNow(id);
+        await it.atCommandLine.call('matter_edit', { matter: id, version: current.version, notes: original.notes });
+      }
+      await it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
+    }
+  });
+}
+
 for (const landed of [false, true]) {
   test(`an older More with a ${landed ? 'landed' : 'pre-send'} lost reply cannot replay over a confirmed Done`, async () => {
     const id = it.brief.matters.registration!;
