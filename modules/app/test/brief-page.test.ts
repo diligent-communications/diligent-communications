@@ -2053,6 +2053,7 @@ for (const wide of [true, false]) {
         const indicator = () => page.document.querySelector('[data-matter-pending="Done"]');
         const inline = () => page.document.querySelector(`.stub-row [data-done-for="${id}"][data-done-saving="yes"]`);
         let clip = 0;
+        let labelTop = 30;
         const geometry = () => {
           const button = inline();
           const label = button?.querySelector('.brief-done-pending');
@@ -2061,7 +2062,7 @@ for (const wide of [true, false]) {
           Object.assign(q(page, 'html'), { clientWidth: 200, clientHeight: 200 });
           Object.assign(owner, { clientTop: 0, clientHeight: 100, getBoundingClientRect: () => ({ top: clip }) });
           Object.assign(button!, { parentElement: owner });
-          Object.assign(label, { getBoundingClientRect: () => ({ left: 40, right: 100, top: 30, bottom: 48, width: 60, height: 18 }) });
+          Object.assign(label, { getBoundingClientRect: () => ({ left: 40, right: 100, top: labelTop, bottom: labelTop + 18, width: 60, height: 18 }) });
         };
         await page.until(() => stubTitles(page).includes(original.title), 'the starting row');
         let activate = doneOf(page, original.title);
@@ -2105,6 +2106,17 @@ for (const wide of [true, false]) {
             await page.document.fire('scroll');
             await new Promise<void>((resolve) => setImmediate(resolve));
             assert.equal(indicator() !== null, showStack, `scroll region starts at ${top}px`);
+          }
+          if (!wide) {
+            clip = 0;
+            const header = q(page, 'header.bar');
+            Object.assign(header, { getBoundingClientRect: () => ({ left: 0, right: 200, top: 0, bottom: 53 }) });
+            for (const [top, showStack] of [[56, false], [42, true], [15, true], [56, false]] as const) {
+              labelTop = top;
+              await page.document.fire('scroll');
+              await new Promise<void>((resolve) => setImmediate(resolve));
+              assert.equal(indicator() !== null, showStack, `sticky header with a label at ${top}px`);
+            }
           }
           assert.equal(status.replaced, announcements + 1);
           const writes = matterWritesOn(page, 'done');

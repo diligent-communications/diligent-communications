@@ -1196,7 +1196,8 @@ function addMatterPendingRow(box, write, text) {
 
 function drawMatterPending() {
   const box = document.querySelector('[data-matter-pending-rows]');
-  const blockers = ['[data-matter-recovery]', '[data-notice]'].map((selector) => document.querySelector(selector))
+  const blockers = ['header.bar', '[data-status-bar]', '[data-matter-recovery]', '[data-notice]']
+    .map((selector) => document.querySelector(selector))
     .filter(visibleControl).map((notice) => notice.getBoundingClientRect?.()).filter(Boolean);
   const visible = new Map();
   const inlineDone = [];
