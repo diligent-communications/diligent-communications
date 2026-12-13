@@ -844,7 +844,7 @@ function forgetSession() {
     }
   }
   takeDownGrid(false);
-  Object.assign(grid, { fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, wideDraft: undefined, menus: {} });
+  Object.assign(grid, { fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, wideDraft: undefined, menus: {}, refitSource: null });
   document.querySelector('[data-filter]').value = '';
   document.getElementById('search-words').value = '';
   for (const count of document.querySelectorAll('[data-nav-count]')) {
@@ -1016,10 +1016,7 @@ function briefFocusFallback() {
   return visibleControl(filter) ? filter : document.querySelector('[data-nav][aria-current="page"]');
 }
 
-function briefRecoveryOverlap(link, rect = doneRow(link)?.getBoundingClientRect?.()) {
-  if (!visibleControl(document.querySelector('[data-matter-recovery]'))) return null;
-  if (!rect) return null;
-  const stack = document.querySelector('.notice-stack').getBoundingClientRect();
+function briefStackOverlap(rect, stack) {
   if (rect.right <= stack.left || rect.left >= stack.right) return null;
   const wide = screenIs(WIDE);
   const owner = wide ? document.querySelector('[data-scroll="rows"]') :
@@ -1028,6 +1025,47 @@ function briefRecoveryOverlap(link, rect = doneRow(link)?.getBoundingClientRect?
   if (stack.top >= bottom) return null;
   const top = wide ? owner.getBoundingClientRect().top : 0;
   return { owner, covered: rect.bottom - stack.top, within: rect.bottom > top && rect.top < bottom };
+}
+
+function briefRecoveryOverlap(link, rect = doneRow(link)?.getBoundingClientRect?.()) {
+  if (!rect || !visibleControl(document.querySelector('[data-matter-recovery]'))) return null;
+  return briefStackOverlap(rect, document.querySelector('.notice-stack').getBoundingClientRect());
+}
+
+function focusedBriefSource() {
+  const active = document.activeElement;
+  return active?.matches('.row-source') && active.closest('[data-view="brief"]') && visibleControl(active) ? active : null;
+}
+
+function revealSourceAfterBriefDraw(current) {
+  const queue = grid.queue;
+  void queue.then(() => {
+    if (!current()) return;
+    if (queue !== grid.queue) {
+      revealSourceAfterBriefDraw(current);
+      return;
+    }
+    const rect = focusedBriefSource()?.getBoundingClientRect?.();
+    if (!rect || !visibleControl(document.querySelector('[data-notice]'))) return;
+    const stack = document.querySelector('.notice-stack');
+    const covered = [...stack.children].some((notice) => {
+      const box = visibleControl(notice) && notice.getBoundingClientRect?.();
+      return box && overlapsRect(rect, box);
+    });
+    if (!covered) return;
+    const overlap = briefStackOverlap(rect, stack.getBoundingClientRect());
+    if (overlap?.within && overlap.covered > 0) overlap.owner.scrollTop += Math.ceil(overlap.covered);
+  });
+}
+
+function restoreRefitSource() {
+  const saved = grid.refitSource;
+  grid.refitSource = null;
+  const active = document.activeElement;
+  if (!saved || saved.session !== drawn.session || saved.route !== location.hash || (active && active !== document.body)) return;
+  const link = [...document.querySelectorAll('[data-view="brief"] .row-source')].find((source) =>
+    source.getAttribute('data-tracker-control-qid') === saved.id && visibleControl(source));
+  link?.focus({ preventScroll: true });
 }
 
 function revealBriefRow(link) {
@@ -1567,6 +1605,7 @@ async function runMatterWrite(write, button) {
   }
 
   const route = location.hash;
+  const intent = briefScrollIntent;
   const keepMatter = { id, version: confirmed && current?.matter?.version === answer.matter.version &&
     observed?.matter.version === answer.matter.version ? answer.matter.version : null };
   const counts = confirmedBriefCounts(write, answer, observed);
@@ -1577,7 +1616,12 @@ async function runMatterWrite(write, button) {
   matterConfirmationDraw = confirmation;
   try {
     const completed = await drawing;
-    if (write.session === drawn.session && latest(completed ?? confirmation.token) && location.hash === route) restoreFocus?.();
+    const stillDrawn = () => write.session === drawn.session && latest(completed ?? confirmation.token) && location.hash === route;
+    if (stillDrawn()) {
+      restoreFocus?.();
+      if (changed && action === 'Done') revealSourceAfterBriefDraw(() =>
+        stillDrawn() && notice.matterReceipt === answer.matter && intent === briefScrollIntent);
+    }
   } finally {
     if (matterConfirmationDraw === confirmation) matterConfirmationDraw = null;
   }
@@ -2461,7 +2505,7 @@ function revealInScrollport(port, element) {
 // is the column whose box in the Columns menu the person has just ticked or
 // unticked on a phone, with which; a draft is undefined until the person
 // changes that screen's layout; and `menus` keeps open menus across a fit.
-const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), draws: 0, room: 0, fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, wideDraft: undefined, menus: {} };
+const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), draws: 0, room: 0, fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, wideDraft: undefined, menus: {}, refitSource: null };
 
 // The titles of the columns that gave way, for the line beside the filter.
 function gaveTitles() {
@@ -2842,6 +2886,10 @@ async function drawGridNow(byKind, fence) {
   // to its top: where it was scrolled to is kept, and put back.
   const scrolled = fitting ? { body: document.body.scrollTop, page: window.scrollY } : null;
   const intent = briefScrollIntent;
+  if (fitting) {
+    const source = focusedBriefSource();
+    if (source) grid.refitSource = { id: source.getAttribute('data-tracker-control-qid'), session: fence.session, route: location.hash };
+  }
   if (grid.instance !== null && (grid.mode !== mode || grid.shape !== shape || fitting)) {
     takeDownGrid(false);
   }
@@ -3473,6 +3521,7 @@ async function drawBrief(current = null) {
   state.hidden = showing !== 0;
   drawViews();
   if (showing === 0) {
+    grid.refitSource = null;
     drawMatterPending();
     finishBriefBack();
     restoreRow?.(true);
@@ -3520,6 +3569,7 @@ async function drawBrief(current = null) {
   const won = mine === grid.draws;
   if (won) finishBriefBack();
   restoreRow?.(won);
+  if (won) restoreRefitSource();
 }
 
 // How fresh the Brief is, in the status bar along the foot of the window:
@@ -10249,10 +10299,12 @@ if (typeof document !== 'undefined') {
   for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'touchmove', 'input']) {
     document.addEventListener(event, (interaction) => {
       pendingBriefBack = null;
+      if (event === 'pointerdown') grid.refitSource = null;
       if (event !== 'input' && (event !== 'keydown' || SCROLL_KEYS.includes(interaction.key))) briefScrollIntent += 1;
     }, { capture: true, passive: true });
   }
   document.addEventListener('focusin', (event) => {
+    if (event.target !== document.body) grid.refitSource = null;
     if (pendingBriefBack && !event.target.closest('.tabulator-row')) pendingBriefBack = null;
   });
   window.addEventListener('hashchange', () => {

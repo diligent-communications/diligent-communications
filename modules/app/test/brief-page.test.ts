@@ -4519,6 +4519,106 @@ function withLegacyPhoneGrid(local: ReturnType<typeof recordingStorage>, body: (
 
 const boxOf = (model: ComponentModel, key: string): PageNode & { checked?: boolean; disabled?: boolean } => model.row(key)!.querySelector('input[type="checkbox"]')!;
 
+test('a phone refit restores the focused Source without taking focus from the filter', async () => {
+  const own = await startBriefInstall();
+  try {
+    await loadBriefSources(own.install, own.onScreen, 'a1b2');
+    let fit = () => {};
+    const observer = class {
+      readonly changed: () => void;
+      constructor(changed: () => void) { this.changed = changed; }
+      observe(target: PageNode) {
+        if (target.hasAttribute('data-kinds')) fit = this.changed;
+      }
+    };
+    const grid = stubGrid(WORKS);
+    await withPage('#/', { wide: false, grid, on: own, window: { ResizeObserver: observer } }, async (page) => {
+      const kinds = q(page, '[data-kinds]') as PageNode & { clientWidth: number };
+      kinds.clientWidth = 310;
+      await page.until(() => page.document.querySelector('.stub-row .row-source') !== null, 'a compact Source');
+      await page.idle();
+      const selected = q(page, '.stub-row .row-source');
+      const matter = selected.getAttribute('data-tracker-control-qid');
+      const body = q(page, 'body') as PageNode & { scrollTop: number };
+      body.scrollTop = 24;
+      selected.focus();
+      kinds.clientWidth = 315;
+      fit();
+      await page.idle();
+      const restored = page.document.activeElement;
+      assert.notEqual(restored, selected);
+      assert.equal(restored?.getAttribute('data-tracker-control'), 'matter-source');
+      assert.equal(restored?.getAttribute('data-tracker-control-qid'), matter);
+      assert.equal(body.scrollTop, 24);
+      const filter = q(page, '[data-filter]');
+      filter.focus();
+      kinds.clientWidth = 312;
+      fit();
+      await page.idle();
+      assert.equal(page.document.activeElement, filter);
+      assert.equal(body.scrollTop, 24);
+    });
+  } finally {
+    await own.close();
+  }
+});
+
+test('a Done confirmation reveals only the Source it actually covers', async () => {
+  const own = await startBriefInstall();
+  try {
+    await loadBriefSources(own.install, own.onScreen, 'a1b2');
+    const id = own.brief.matters.registration!;
+    const title = 'Renew the trailer registration';
+    for (const [position, expectedScroll] of [['covered', 62], ['clear', 24], ['outside', 24]] as const) {
+      let shown: StandInPage | null = null;
+      const grid = stubGrid({ ...WORKS, render: () => {
+        // The actual grid restores the focused link after replacing the rows.
+        if (shown && !stubTitles(shown).includes(title) && position !== 'outside') {
+          const body = q(shown, 'body') as PageNode & { scrollTop: number };
+          const link = q(shown, '.stub-row .row-source');
+          Object.assign(link, { getBoundingClientRect: () => {
+            const top = (position === 'covered' ? 732.5 : 680) - body.scrollTop;
+            return { left: 200, right: 244, top, bottom: top + 44 };
+          } });
+          link.focus();
+        }
+        return Promise.resolve(true);
+      } });
+      const original = (await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter;
+      try {
+        await withPage('#/', { wide: false, grid, on: own }, async (page) => {
+          shown = page;
+          (q(page, '[data-kinds]') as PageNode & { clientWidth: number }).clientWidth = 310;
+          const body = q(page, 'body') as PageNode & { scrollTop: number; clientHeight: number };
+          body.scrollTop = 24;
+          body.clientHeight = 805;
+          Object.assign(page.document, { scrollingElement: body });
+          const bounds = () => ({ left: 16, right: 374, top: 715, bottom: 789 });
+          const notice = q(page, '[data-notice]');
+          Object.assign(notice, { getBoundingClientRect: bounds });
+          Object.assign(q(page, '.notice-stack'), { getBoundingClientRect: bounds });
+          await page.until(() => stubTitles(page).includes(title) && page.document.querySelector('.stub-row .row-source') !== null, 'rows with Source');
+          await page.idle();
+          const filter = q(page, '[data-filter]');
+          (position === 'outside' ? filter : q(page, '.stub-row .row-source')).focus();
+          await doneOf(page, title).fire('click');
+          await page.until(() => !stubTitles(page).includes(title) && !notice.hidden, 'the sibling Done redraw');
+          await page.idle();
+          assert.equal(page.document.activeElement, position === 'outside' ? filter : q(page, '.stub-row .row-source'));
+          assert.equal(body.scrollTop, expectedScroll, position);
+          assert.equal(matterWritesOn(page, 'done').length, 1);
+          const saved = (await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter;
+          assert.equal(saved.version, original.version + 1);
+        });
+      } finally {
+        await own.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
+      }
+    }
+  } finally {
+    await own.close();
+  }
+});
+
 test('Source moves into the two-line row only when its chosen column does not fit', async () => {
   const own = await startBriefInstall();
   try {
