@@ -989,11 +989,11 @@ test('"more" is a menu under the button that opened it only with a mouse on a sc
   assert.equal(anchor?.media, ANCHORED);
   assert.equal(anchor?.declarations.get('anchor-name'), '--more');
   const menu = rules.filter((rule) => rule.selectors.includes('#more'));
-  assert.deepEqual(menu.map((rule) => rule.media), [ANCHORED], 'no other rule moves the sheet');
-  assert.deepEqual(['position-anchor', 'top', 'right'].map((name) => menu[0]!.declarations.get(name)), ['--more', 'anchor(bottom)', 'anchor(right)']);
-  // The sheet's own rule, for every other screen, is the one it always had.
-  const sheet = rules.find((rule) => rule.media === '' && rule.selectors.includes('.sheet'))!;
-  assert.equal(sheet.declarations.get('margin'), 'auto auto 0');
+  assert.deepEqual(menu.map((rule) => rule.media), ['', ANCHORED]);
+  const [sheet, anchored] = menu;
+  assert.equal(sheet!.declarations.get('position-anchor'), undefined);
+  assert.equal(sheet!.declarations.get('margin'), 'auto auto 0');
+  assert.deepEqual(['position-anchor', 'top', 'right'].map((name) => anchored!.declarations.get(name)), ['--more', 'anchor(bottom)', 'anchor(right)']);
 });
 
 // ---------------------------------------------------------------------------

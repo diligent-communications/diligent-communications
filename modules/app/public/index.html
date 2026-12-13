@@ -2005,16 +2005,18 @@
     <div id="more" class="sheet" popover aria-label="More for this matter">
       <p class="sheet-title" data-more-title></p>
       <p class="sheet-title" id="more-replay-status" data-more-replay role="status" hidden></p>
-      <button type="button" class="sheet-item" data-more="waiting" data-more-state>Mark waiting</button>
-      <button type="button" class="sheet-item" data-more="tomorrow">Snooze until tomorrow morning</button>
-      <button type="button" class="sheet-item" data-more="next-week">Snooze until Monday morning</button>
-      <div class="sheet-pick">
-        <label>Snooze until a day <input type="date" data-more-day></label>
-        <button type="button" class="button" data-more="day">Snooze</button>
+      <div class="more-actions">
+        <button type="button" class="sheet-item" data-more="waiting" data-more-state>Mark waiting</button>
+        <button type="button" class="sheet-item" data-more="tomorrow">Snooze until tomorrow morning</button>
+        <button type="button" class="sheet-item" data-more="next-week">Snooze until Monday morning</button>
+        <div class="sheet-pick">
+          <label>Snooze until a day <input type="date" data-more-day></label>
+          <button type="button" class="button" data-more="day">Snooze</button>
+        </div>
+        <button type="button" class="sheet-item" data-more="dismissed">Dismiss</button>
+        <button type="button" class="sheet-item" data-more="github">Create GitHub issue</button>
+        <button type="button" class="sheet-item sheet-cancel" data-more="cancel">Cancel</button>
       </div>
-      <button type="button" class="sheet-item" data-more="dismissed">Dismiss</button>
-      <button type="button" class="sheet-item" data-more="github">Create GitHub issue</button>
-      <button type="button" class="sheet-item sheet-cancel" data-more="cancel">Cancel</button>
     </div>
 
     <dialog class="agent-dialog" aria-labelledby="github-issue-heading" id="github-issue">

@@ -2010,7 +2010,9 @@ function updateMoreReplay(id) {
   const sheet = document.getElementById('more');
   const replay = blockingMatterReplay(id);
   const message = sheet.querySelector('[data-more-replay]');
-  const description = replay ? matterReplayDescription(replay) : '';
+  const description = replay?.phase === 'uncertain'
+    ? `Retry ${replay.action} in the recovery notice. Close More (Esc) to reach it.`
+    : replay ? matterReplayDescription(replay) : '';
   if (message.textContent !== description) message.textContent = description;
   message.hidden = !replay;
   for (const choice of sheet.querySelectorAll('[data-more]')) {

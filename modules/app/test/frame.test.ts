@@ -463,6 +463,31 @@ test("what opens over the frame stays between the header strip and the status ba
   assert.deepEqual(['top', 'bottom', 'align-self'].map((property) => declared(menu, '@position-try --more-at-foot', property)), ['var(--frame-top)', 'var(--frame-bottom)', 'end']);
 });
 
+test('the short More sheet keeps its guidance above the scrolling actions', () => {
+  const cap = declared('', '#more', 'max-height')!;
+  const top = declared('', '#more', '--more-top')!;
+  assert.equal(declared('', '#more', 'inset'), 'var(--more-top) 0 var(--frame-bottom)');
+  assert.equal(declared('', '#more', 'margin'), 'auto auto 0');
+  assert.equal(declared('', '#more:popover-open', 'display'), 'flex');
+  assert.equal(declared('', '#more:popover-open', 'flex-direction'), 'column');
+  assert.equal(declared('', '#more > .sheet-title', 'flex'), 'none');
+  assert.deepEqual(['min-height', 'overflow-y', 'overscroll-behavior-y', 'scroll-padding-block'].map(
+    (property) => declared('', '.more-actions', property)), ['0', 'auto', 'contain', 'var(--base-size-4)']);
+  assert.equal(declared('', '[data-more-replay]', 'white-space'), 'normal');
+  assert.equal(declared('', '[data-more-replay]', 'text-overflow'), 'clip');
+  assert.match(html, /data-more-replay role="status" hidden><\/p>\s*<div class="more-actions">/);
+  const room = declared('', ':root', '--page-room')!;
+  for (const height of [300, 400, 850]) {
+    const phone = { width: 390, height };
+    for (const [safeTop, safeBottom] of [[0, 0], [60, 34]] as const) {
+      const measured = top.replace('var(--notice-header-height, 0px)', '53px').replace('env(safe-area-inset-top)', `${safeTop}px`);
+      const available = room.replace('env(safe-area-inset-bottom)', `${safeBottom}px`);
+      assert.equal(cssPx(rules, [], cap.replace('var(--more-top)', measured).replace('var(--page-room)', available), phone),
+        height - Math.max(53, safeTop) - 45 - safeBottom);
+    }
+  }
+});
+
 test('the short notice stack has one scrollport between the visible header and footer', () => {
   const stack = '.notice-stack';
   const cap = declared('', stack, 'max-height')!;

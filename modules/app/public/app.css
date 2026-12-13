@@ -1646,6 +1646,32 @@ details.setup-again > summary {
   background: var(--overlay-backdrop-bgColor);
 }
 
+#more {
+  --more-top: max(var(--frame-top), var(--notice-header-height, 0px), env(safe-area-inset-top));
+  inset: var(--more-top) 0 var(--frame-bottom);
+  max-height: max(0px, calc(var(--page-room) - var(--more-top)));
+  margin: auto auto 0;
+  padding-block-end: var(--base-size-16);
+  overflow: hidden;
+}
+
+#more:popover-open {
+  display: flex;
+  flex-direction: column;
+}
+
+#more > .sheet-title {
+  flex: none;
+}
+
+.more-actions {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  padding-block: var(--base-size-4);
+  scroll-padding-block: var(--base-size-4);
+}
+
 .sheet-title {
   margin: var(--base-size-8) var(--base-size-12) var(--base-size-8);
   overflow: hidden;
@@ -1653,6 +1679,12 @@ details.setup-again > summary {
   font-size: var(--base-text-size-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+[data-more-replay] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
 }
 
 .sheet-item {
