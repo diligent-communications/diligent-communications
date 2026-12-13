@@ -857,6 +857,126 @@ for (const moreFirst of [true, false]) {
   });
 }
 
+for (const doneFirst of [true, false]) {
+  test(`Done then More commits keep Waiting when ${doneFirst ? 'Done' : 'More'} replies first`, async () => {
+    const id = it.brief.matters.registration!;
+    const { title } = await matterNow(id);
+    try {
+      await withPage('#/', { wide: doneFirst, grid: stubGrid(WORKS) }, async (page) => {
+        await page.until(() => q(page, '[data-nav-count="brief"]').textContent !== '', 'initial Brief count');
+        page.go(`#/matter/${id}`);
+        const detail = q(page, doneFirst ? '[data-panel-matter]' : '[data-matter]');
+        const note = q(page, '[data-notice-text]');
+        const status = q(page, '[data-brief-motion-status]');
+        const undo = q(page, '[data-notice-undo]');
+        const waitingNav = q(page, '[data-nav="waiting"]');
+        await page.until(() => detail.querySelector('.brief-done') !== null, 'open matter');
+        await page.idle();
+        const announcements = status.replaced;
+        const done = page.hold('matter_set_state', 5000, (input) => input.to === 'done');
+        let more: ReturnType<StandInPage['hold']> | undefined;
+        let redraw: ReturnType<StandInPage['hold']> | undefined;
+        try {
+          const control = detail.querySelector('.brief-done')!;
+          control.focus();
+          await control.fire('click');
+          await done.reached;
+          assert.equal((await matterNow(id)).state, 'done');
+          more = page.hold('matter_set_state', 5000, (input) => input.to === 'waiting');
+          await detail.querySelector('[data-more-anchor]')!.fire('click');
+          await q(page, '[id="more"]').fire('click', { target: q(page, '[data-more="waiting"]') });
+          await more.reached;
+          assert.equal((await matterNow(id)).state, 'waiting');
+          if (doneFirst) {
+            const reads = page.requests.filter(({ operation }) => operation === 'matter_get').length;
+            done.release();
+            await page.until(() => note.textContent.startsWith('Done:') || page.requests.filter(({ operation }) => operation === 'matter_get').length > reads, 'the older Done reply is handled');
+            assert.equal(note.textContent, '', 'a losing Done cannot display a success or Undo');
+            assert.equal(status.replaced, announcements);
+          } else {
+            redraw = page.hold('brief_list', 5000);
+            more.release();
+            await redraw.reached;
+            assert.equal(note.textContent, `Marked waiting: ${title}.`);
+            waitingNav.focus();
+            done.release();
+            await new Promise<void>((resolve) => setImmediate(resolve));
+          }
+        } finally {
+          done.release();
+          more?.release();
+          redraw?.release();
+        }
+        await page.idle();
+        assert.equal(note.textContent, `Marked waiting: ${title}.`);
+        assert.equal(q(page, '[data-notice-mark]').hidden, true);
+        assert.equal(undo.hidden, false);
+        assert.equal(status.replaced, announcements + 1);
+        assert.match(status.textContent, /^The Brief has \d+ matters?\. Waiting has \d+ matters?\.$/);
+        assert.equal(detail.querySelector('[data-reopen]'), null);
+        assert.ok(page.document.activeElement === (doneFirst ? detail.querySelector('[data-more-anchor]') : waitingNav),
+          'the winning More restores its control or preserves a deliberate focus move');
+        undo.focus();
+        await undo.fire('click');
+        await page.idle();
+        assert.equal((await matterNow(id)).state, 'open');
+        assert.notEqual(page.document.activeElement, undo, 'focus leaves the closed notice');
+        assert.equal(matterWritesOn(page, 'done').length, 1);
+        assert.equal(matterWritesOn(page, 'open').length, 1);
+      });
+    } finally {
+      await it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
+    }
+  });
+}
+
+test('winning More Undo stays usable past the notice lifetime while the older Done is held before sending', async () => {
+  const id = it.brief.matters.registration!;
+  const { title } = await matterNow(id);
+  try {
+    await withPage(`#/matter/${id}`, { wide: false }, async (page) => {
+      const detail = q(page, '[data-matter]');
+      const notice = q(page, '[data-notice]');
+      const undo = q(page, '[data-notice-undo]');
+      await page.until(() => detail.querySelector('.brief-done') !== null, 'open matter');
+      const done = page.hold('matter_set_state', 5000, (input) => input.to === 'done', 'before send');
+      page.rewrite('matter_set_state', unavailableMatterReply, { unsent: true, when: (input) => input.to === 'done' });
+      try {
+        await detail.querySelector('.brief-done')!.fire('click');
+        await done.reached;
+        await detail.querySelector('[data-more-anchor]')!.fire('click');
+        await q(page, '[id="more"]').fire('click', { target: q(page, '[data-more="waiting"]') });
+        await page.until(() => q(page, '[data-notice-text]').textContent === `Marked waiting: ${title}.`, 'confirmed More');
+        assert.equal((await matterNow(id)).state, 'waiting');
+        await new Promise((resolve) => setTimeout(resolve, 8200));
+        assert.equal(notice.hidden, false, 'the winning Undo survives the ordinary notice lifetime');
+        const expectedDone = matterWritesOn(page, 'done');
+        page.rewrite('matter_set_state', unavailableMatterReply, { when: (input) => input.to === 'open' });
+        undo.focus();
+        await undo.fire('click');
+        await eventually(async () => (await matterNow(id)).state === 'open', 'Undo lands before releasing Done');
+        await page.until(() => matterWritesOn(page, 'open').length === 2, 'Undo retries its lost reply while Done is held');
+        assert.notEqual(page.document.activeElement, undo);
+        assert.equal(notice.hidden, true);
+        const [sent, retry] = matterWritesOn(page, 'open');
+        assert.ok(sent?.request_id);
+        assert.equal(sent.matter, id);
+        assert.deepEqual(retry, sent);
+        assert.deepEqual(matterWritesOn(page, 'done'), expectedDone);
+      } finally {
+        done.release();
+      }
+      await page.idle();
+      assert.equal(matterWritesOn(page, 'done').length, 1, 'the displaced Done cannot resend');
+      assert.equal(matterWritesOn(page, 'open').length, 2);
+      assert.equal((await matterNow(id)).state, 'open');
+      assert.equal(notice.hidden, true, 'the older failure does not replace Undo feedback');
+    });
+  } finally {
+    await it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
+  }
+});
+
 test('committed More keeps its Undo when the competing Done is refused', async () => {
   const id = it.brief.matters.registration!;
   const { title } = await matterNow(id);
@@ -1074,10 +1194,12 @@ for (const change of ['unsent', 'landed', 'unsent with Notes saves', 'landed wit
           assert.match(recovery.textContent, /Undo .* could not be confirmed/);
           assert.equal(recovery.querySelector('[data-recovery-request]')?.getAttribute('data-recovery-request'), first?.request_id);
           assert.doesNotMatch(q(page, '[data-notice-text]').textContent, /has changed since this Undo attempt/);
-          await recovery.querySelector('button')!.fire('click');
+          const close = recovery.querySelector('[data-recovery-close]');
+          assert.ok(close, 'the same evidence cannot make progress through Retry');
+          await close.fire('click');
           await page.idle();
-          assert.deepEqual(matterWritesOn(page, 'waiting'), [first, first], 'checking an unresolved attempt made no write');
-          assert.equal(recovery.hidden, false);
+          assert.deepEqual(matterWritesOn(page, 'waiting'), [first, first], 'closing the unresolved attempt made no write');
+          assert.equal(recovery.hidden, true);
         }
       });
     } finally {
@@ -1087,6 +1209,71 @@ for (const change of ['unsent', 'landed', 'unsent with Notes saves', 'landed wit
     }
   });
 }
+
+test('landed Undo with external Notes becomes closeable and refreshes the matter and counts without replay', async () => {
+  const id = it.brief.matters.registration!;
+  const original = await matterNow(id);
+  try {
+    await it.atCommandLine.call('matter_set_state', { matter: id, to: 'waiting' });
+    await withPage('#/?show=waiting', { wide: false }, async (page) => {
+      const waiting = q(page, '[data-nav-count="waiting"]');
+      await page.until(() => waiting.textContent !== '', 'initial Waiting count');
+      const old = Number(waiting.textContent);
+      page.go(`#/matter/${id}?show=waiting`);
+      const detail = q(page, '[data-matter]');
+      await page.until(() => detail.querySelector('.brief-done') !== null, 'waiting matter');
+      await detail.querySelector('.brief-done')!.fire('click');
+      const undo = q(page, '[data-notice-undo]');
+      await page.until(() => !undo.hidden && Number(waiting.textContent) === old - 1, 'confirmed Done and count');
+      page.rewrite('matter_set_state', unavailableMatterReply, { times: 2, when: (input) => input.to === 'waiting' });
+      await undo.fire('click');
+      const recovery = q(page, '[data-matter-recovery]');
+      await page.until(() => !recovery.hidden, 'both Undo replies lost');
+      const sent = matterWritesOn(page, 'waiting');
+      assert.equal(sent.length, 2);
+      assert.deepEqual(sent[1], sent[0]);
+      for (const notes of ['First external note', 'Latest external note']) {
+        const current = await matterNow(id);
+        assert.equal((await it.atCommandLine.call('matter_edit', { matter: id, version: current.version, notes })).result, 'changed');
+      }
+      const status = q(page, '[data-brief-motion-status]');
+      const announcements = status.replaced;
+      page.rewrite('matter_get', unavailableMatterReply, { unsent: true, when: (input) => input.matter === id });
+      await recovery.querySelector('button')!.fire('click');
+      await page.idle();
+      assert.equal(recovery.querySelector('[data-recovery-close]'), null, 'a failed read still allows a safe Retry');
+      assert.deepEqual(matterWritesOn(page, 'waiting'), sent);
+      const badge = page.hold('brief_list', 4000);
+      // If recovery offers the wrong action, fail that assertion first.
+      void badge.reached.catch(() => {});
+      try {
+        await recovery.querySelector('button')!.fire('click');
+        await page.until(() => recovery.querySelector('[data-recovery-close]') !== null || recovery.querySelector('button') !== null, 'a recovery action is shown');
+        assert.ok(recovery.querySelector('[data-recovery-close]'), 'persistent ambiguity offers Close rather than Retry');
+        await badge.reached;
+        await page.until(() => detail.textContent.includes('Latest external note'), 'the current matter appears while counts are held');
+        assert.equal(Number(waiting.textContent), old - 1);
+        assert.equal(detail.querySelector('.badge-waiting')?.textContent, 'Waiting');
+      } finally {
+        badge.release();
+      }
+      await page.idle();
+      assert.equal(Number(waiting.textContent), old);
+      assert.equal(status.replaced, announcements, 'the observed count is not a confirmed Undo announcement');
+      assert.deepEqual(matterWritesOn(page, 'waiting'), sent, 'the ambiguous request was not replayed');
+      const close = recovery.querySelector('[data-recovery-close]')!;
+      close.focus();
+      await close.fire('click');
+      assert.equal(recovery.hidden, true);
+      assert.notEqual(page.document.activeElement, close);
+      assert.equal((await matterNow(id)).notes, 'Latest external note');
+    });
+  } finally {
+    const current = await matterNow(id);
+    await it.atCommandLine.call('matter_edit', { matter: id, version: current.version, notes: original.notes });
+    await it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
+  }
+});
 
 test('another recovery appearing or clearing leaves the same Retry and any deliberate focus alone', async () => {
   const first = it.brief.matters.lumber!;

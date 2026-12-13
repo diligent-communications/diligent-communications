@@ -874,8 +874,8 @@ test('what the person is typing is kept across a redraw, and the control says wh
   const other = source.slice(source.indexOf('function confirmOtherMatterChange('), source.indexOf('export function pageState('));
   assert.match(other, /if \(answer\.result === 'changed'\) \{[\s\S]*rebaseDrafts\(view\.drafts, matter\.id, matter\.version, answer\.matter\.version\);/);
   assert.ok(other.includes('const counts = confirmOtherMatterChange(matter, answer, prior);'));
-  assert.ok(other.includes('await rerender(counts, { stateRefresh: true });'));
-  assert.ok(source.includes('await otherMatterChange(matter, input, (answer) => showMatterNotice(words, matter, answer, input));'));
+  assert.ok(other.includes('const drawing = rerender(counts, { stateRefresh: true });'));
+  assert.match(source, /await otherMatterChange\(matter, input, \(answer\) => \{\s+showMatterNotice\(words, matter, answer, input, owner\);/);
   assert.ok(source.includes('await otherMatterChange(matter, until === undefined ? { matter: matter.id, to } : { matter: matter.id, to, until });'));
   // Done and Undo share the bounded write and only rebase when it changed state.
   const write = source.slice(source.indexOf('async function runMatterWrite('), source.indexOf('function markDone('));

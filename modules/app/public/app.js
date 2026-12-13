@@ -679,7 +679,7 @@ function say(target, answer) {
 }
 
 // `about` is the matter whose Done the notice on the screen offers to undo.
-const notice = { timer: 0, about: null, matterUndo: null };
+const notice = { timer: 0, about: null, matterUndo: null, waitsFor: null };
 
 // After a press on Done is taken, every press on any Done is dropped for
 // this many milliseconds, on every screen. When a row leaves, the row below
@@ -691,11 +691,20 @@ const MATTER_REPLY_TIMEOUT = 12_000;
 let donePressed = 0;
 const matterWrites = new Map();
 const matterDispositionVersions = new Map();
+const otherMatterWrites = new Map();
 
 // Whether the notice on the screen offers to undo this matter's Done.
 function noticeUndoes(matter) {
   const box = document.querySelector('[data-notice]');
   return notice.about === matter && !box.hidden && !box.querySelector('[data-notice-undo]').hidden;
+}
+
+function expireNotice(box) {
+  clearTimeout(notice.timer);
+  notice.timer = setTimeout(() => {
+    box.hidden = true;
+    notice.matterUndo = null;
+  }, 8000);
 }
 
 // A short notice at the foot of the screen, with an Undo when one is given.
@@ -718,19 +727,16 @@ function showNotice(text, undo, about = null, done = false) {
   words.hidden = false;
   notice.about = undo === undefined ? null : about;
   notice.matterUndo = null;
+  notice.waitsFor = null;
   button.hidden = undo === undefined;
   button.onclick = undo === undefined ? null : () => {
-    if (about !== null && matterWrites.get(about)?.phase === 'saving') return;
     const returnFocus = document.activeElement === button;
     box.hidden = true;
+    notice.waitsFor = null;
     void undo(returnFocus);
   };
   box.hidden = false;
-  clearTimeout(notice.timer);
-  notice.timer = setTimeout(() => {
-    box.hidden = true;
-    notice.matterUndo = null;
-  }, 8000);
+  expireNotice(box);
 }
 
 function showAnswer(answer) {
@@ -783,7 +789,9 @@ function forgetSession() {
   view.drafts.clear();
   matterWrites.clear();
   matterDispositionVersions.clear();
+  otherMatterWrites.clear();
   notice.matterUndo = null;
+  notice.waitsFor = null;
   drawMatterRecovery();
   recoveryFocus = null;
   donePressed = 0;
@@ -937,7 +945,7 @@ function doneButton(matter, label = 'Done', plain = false) {
   el('span', { class: 'brief-done-visual' }, icon('done'), el('span', { text: 'Done' })),
   el('span', { class: 'brief-done-pending', 'aria-hidden': 'true' }));
   const phase = matterWrites.get(matter.id)?.phase;
-  setDonePhase(button, phase === 'uncertain' || !phase ? 'ready' : phase);
+  setDonePhase(button, matterRecovery(phase) || !phase ? 'ready' : phase);
   return button;
 }
 
@@ -1028,10 +1036,19 @@ function newMatterWrite(before, input, action, owner) {
   return { before, input, action, owner, request: crypto.randomUUID(), session: drawn.session, phase: 'ready', attempted: false, noteRevisions: new Set() };
 }
 
+function matterRecovery(phase) {
+  return phase === 'uncertain' || phase === 'ambiguous';
+}
+
 function setMatterWritePhase(write, phase, focus) {
   write.phase = phase;
   for (const control of doneControls(write.before.id)) {
-    setDonePhase(control, phase === 'uncertain' ? 'ready' : phase);
+    setDonePhase(control, matterRecovery(phase) ? 'ready' : phase);
+  }
+  if (phase !== 'saving' && notice.waitsFor === write) {
+    notice.waitsFor = null;
+    const box = document.querySelector('[data-notice]');
+    if (!box.hidden) expireNotice(box);
   }
   drawMatterRecovery(focus);
 }
@@ -1045,7 +1062,7 @@ function releaseMatterWrite(write) {
 function drawMatterRecovery(focus) {
   const box = document.querySelector('[data-matter-recovery]');
   const waiting = new Map([...matterWrites.values()]
-    .filter((write) => write.phase === 'uncertain').map((write) => [write.request, write]));
+    .filter((write) => matterRecovery(write.phase)).map((write) => [write.request, write]));
   // Keep surviving rows in place so another matter's reply can't blur them.
   for (const row of [...box.children]) {
     if (!waiting.delete(row.getAttribute('data-recovery-request'))) row.remove();
@@ -1056,13 +1073,18 @@ function drawMatterRecovery(focus) {
   }
   box.hidden = box.children.length === 0 && waiting.size === 0;
   for (const write of waiting.values()) {
-    const label = `Retry ${write.action} for ${write.before.title}`;
+    const ambiguous = write.phase === 'ambiguous';
+    const words = `${write.action} for ${write.before.title} could not be confirmed.`;
+    const label = `${ambiguous ? 'Close notice for' : `Retry ${write.action} for`} ${write.before.title}`;
+    const control = el('button', { type: 'button', class: 'notice-action', 'aria-label': label, text: ambiguous ? 'Close' : `Retry ${write.action}`, onclick: (event) => {
+      if (document.activeElement === event.target) focusMatterWrite(write.owner);
+      if (ambiguous) releaseMatterWrite(write);
+      else if (write.phase === 'uncertain') void runMatterWrite(write);
+    } });
+    if (ambiguous) control.setAttribute('data-recovery-close', '');
     box.append(el('div', { class: 'matter-recovery-row', role: 'status', 'data-recovery-request': write.request },
-      el('span', { text: `${write.action} for ${write.before.title} could not be confirmed.` }),
-      el('button', { type: 'button', class: 'notice-action', 'aria-label': label, text: `Retry ${write.action}`, onclick: (event) => {
-        if (document.activeElement === event.target) focusMatterWrite(write.owner);
-        if (write.phase === 'uncertain') void runMatterWrite(write);
-      } })));
+      el('span', { text: ambiguous ? `${words} Review the current matter before making another change.` : words }),
+      control));
   }
 }
 
@@ -1114,7 +1136,13 @@ async function runMatterWrite(write, button) {
     if (!olderDisposition(before)) showNotice(`${before.title} has changed since this ${action} attempt.`);
     void rerender();
   };
-  const unproven = () => action === 'Undo' ? unresolved() : endOutdated();
+  const unproven = () => {
+    if (action !== 'Undo') return endOutdated();
+    // A successful read with an unexplained gap cannot establish whether
+    // this ID landed. Refresh the screen without replay or confirmation.
+    setMatterWritePhase(write, 'ambiguous', focus);
+    void rerender(null, { stateRefresh: true });
+  };
   const sent = { ...input, request_id: write.request };
   let answer;
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -1167,7 +1195,8 @@ async function runMatterWrite(write, button) {
     releaseMatterWrite(write);
     return;
   }
-  if (reconcile) {
+  const competing = otherMatterWrites.has(id);
+  if (reconcile || competing) {
     const current = await read();
     if (!owned()) return;
     if (current.result === 'unavailable') {
@@ -1175,7 +1204,8 @@ async function runMatterWrite(write, button) {
       return;
     }
     if (current.result !== 'matter' || !sameDisposition(current.matter, input)) {
-      endOutdated();
+      if (competing && current.result === 'matter') releaseMatterWrite(write);
+      else endOutdated();
       return;
     }
     if (!keptDisposition(current.matter, answer.matter, write)) {
@@ -1221,7 +1251,7 @@ async function runMatterWrite(write, button) {
 function markDone(matter, button) {
   const now = Date.now();
   const prior = matterWrites.get(matter.id);
-  if (button.disabled || (prior && prior.phase !== 'uncertain') || now - donePressed < DOUBLE_PRESS) return;
+  if (button.disabled || (prior && !matterRecovery(prior.phase)) || now - donePressed < DOUBLE_PRESS) return;
   donePressed = now;
   if (prior?.action === 'Done' && sameMatterDisposition(matter, prior.before)) {
     void runMatterWrite(prior, button);
@@ -1262,7 +1292,7 @@ function showMatterNotice(text, matter, answer, made, owner, done = false) {
   if (!write && made.to === 'done' && noticeUndoes(matter.id)) return;
   const undo = write ? (returnFocus) => {
     if (write.session !== drawn.session) return;
-    if (returnFocus && made.to === 'done') focusMatterWrite(owner);
+    if (returnFocus) focusMatterWrite(owner);
     // Freeze the disposition when Undo is taken. A later retry must use
     // this exact request, even if its original snooze has since expired.
     write.input = { matter: matter.id, ...undoInput(matter, new Date()) };
@@ -1270,16 +1300,24 @@ function showMatterNotice(text, matter, answer, made, owner, done = false) {
   } : undefined;
   showNotice(text, undo, matter.id, done);
   notice.matterUndo = write;
+  const waiting = matterWrites.get(matter.id);
+  if (write && waiting?.phase === 'saving') {
+    // Keep the confirmed Undo available until the competing write settles.
+    // Taking Undo gives the new attempt ownership of this matter's recovery.
+    clearTimeout(notice.timer);
+    notice.waitsFor = waiting;
+  }
 }
 
 function confirmOtherMatterChange(matter, answer, prior) {
   matterDispositionVersions.set(matter.id, answer.matter.version);
   if (answer.result === 'changed') {
-    if (prior?.phase === 'uncertain') releaseMatterWrite(prior);
+    if (matterRecovery(prior?.phase)) releaseMatterWrite(prior);
     if (noticeUndoes(matter.id)) {
       document.querySelector('[data-notice]').hidden = true;
       notice.about = null;
       notice.matterUndo = null;
+      notice.waitsFor = null;
     }
     rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
   }
@@ -1288,24 +1326,37 @@ function confirmOtherMatterChange(matter, answer, prior) {
 
 async function otherMatterChange(matter, input, confirmed) {
   const session = drawn.session;
-  const prior = matterWrites.get(matter.id);
-  const answer = await change('matter_set_state', input);
-  if (session !== drawn.session || endedAnswer(answer)) return;
-  if (answer.result !== 'changed' && answer.result !== 'already_so') {
-    if (!olderDisposition(matter)) showAnswer(answer);
-    return;
+  const id = matter.id;
+  const prior = matterWrites.get(id);
+  otherMatterWrites.set(id, (otherMatterWrites.get(id) ?? 0) + 1);
+  try {
+    const answer = await change('matter_set_state', input);
+    if (session !== drawn.session || endedAnswer(answer)) return;
+    if (answer.result !== 'changed' && answer.result !== 'already_so') {
+      if (!olderDisposition(matter)) showAnswer(answer);
+      return;
+    }
+    if (olderDisposition(answer.matter)) return;
+    // A competing write may have landed without its reply reaching the page.
+    if (matterWrites.has(id) || otherMatterWrites.get(id) > 1) {
+      const current = await send('matter_get', { matter: id }, AbortSignal.timeout(MATTER_REPLY_TIMEOUT));
+      if (session !== drawn.session || olderDisposition(answer.matter) || current.result !== 'matter' ||
+          !sameMatterDisposition(current.matter, answer.matter)) return;
+    }
+    const counts = confirmOtherMatterChange(matter, answer, prior);
+    const restoreFocus = confirmed?.(answer);
+    const drawing = rerender(counts, { stateRefresh: true });
+    const token = drawn.latest;
+    return drawing.then(() => {
+      if (latest(token) && session === drawn.session) restoreFocus?.();
+    });
+  } finally {
+    if (session === drawn.session) {
+      const remaining = otherMatterWrites.get(id) - 1;
+      if (remaining > 0) otherMatterWrites.set(id, remaining);
+      else otherMatterWrites.delete(id);
+    }
   }
-  if (olderDisposition(answer.matter)) return;
-  // A competing write may have landed without its reply reaching the page.
-  // Check before presenting this receipt or retiring an older recovery.
-  if (matterWrites.has(matter.id)) {
-    const current = await send('matter_get', { matter: matter.id }, AbortSignal.timeout(MATTER_REPLY_TIMEOUT));
-    if (session !== drawn.session || olderDisposition(answer.matter) || current.result !== 'matter' ||
-        !sameMatterDisposition(current.matter, answer.matter)) return;
-  }
-  const counts = confirmOtherMatterChange(matter, answer, prior);
-  confirmed?.(answer);
-  await rerender(counts, { stateRefresh: true });
 }
 
 // How a matter's page shows its state: the badge, whether its main control
@@ -1407,8 +1458,23 @@ async function chooseMore(choice) {
     input = { matter: matter.id, to: 'snoozed', until };
     words = `Snoozed until ${whenName(until)}: ${matter.title}.`;
   }
+  const anchor = document.querySelector('[data-more-anchor="on"]');
+  const owner = anchor?.closest('[data-scroll]') ?? document.querySelector('[data-scroll="rows"]');
+  const route = location.hash;
+  const focus = document.activeElement;
+  const follow = focus === anchor || focus?.closest('[id="more"]') === sheet;
   sheet.hidePopover();
-  await otherMatterChange(matter, input, (answer) => showMatterNotice(words, matter, answer, input));
+  await otherMatterChange(matter, input, (answer) => {
+    showMatterNotice(words, matter, answer, input, owner);
+    if (!follow) return undefined;
+    return () => {
+      const active = document.activeElement;
+      if (route !== location.hash || (active && active !== document.body && active !== anchor && active.closest('[id="more"]') !== sheet)) return;
+      const detail = document.querySelector(`[data-shows="${matter.id}"]`);
+      const next = detail?.querySelector('[data-more-anchor]') ?? detail?.querySelector('[data-reopen]');
+      if (visibleControl(next)) next.focus({ preventScroll: true });
+    };
+  });
 }
 
 let githubIssueView = 0;
@@ -9271,6 +9337,9 @@ async function rerender(counts = null, { stateRefresh = false } = {}) {
     location.hash = '#/';
     return;
   }
+  const badgeRead = stateRefresh && !views.brief ? call('brief_list').then((answer) => {
+    if (current() && answer.result === 'brief') drawBriefCounts(answer.counts, counts);
+  }) : null;
   for (const [name, shown] of Object.entries(views)) {
     document.querySelector(`[data-view="${name}"]`).hidden = !shown;
   }
@@ -9349,11 +9418,7 @@ async function rerender(counts = null, { stateRefresh = false } = {}) {
   } else if (views.matter) {
     view.open = null;
     document.querySelector('[data-matter-back]')?.setAttribute('href', params.get('show') === 'waiting' ? '#/?show=waiting' : '#/');
-    const badgeRead = stateRefresh ? call('brief_list').then((answer) => {
-      if (current() && answer.result === 'brief') drawBriefCounts(answer.counts, counts);
-    }) : null;
     await renderMatter(open, params, boxes[1].box, boxes[1].state, token);
-    await badgeRead;
   } else if (views.search) {
     await renderSearch(params.get('words') ?? '', token);
   } else if (views.held) {
@@ -9372,6 +9437,7 @@ async function rerender(counts = null, { stateRefresh = false } = {}) {
     state.hidden = state.textContent === '';
     await renderSettings(token, params);
   }
+  if (badgeRead) await badgeRead;
   // The status bar's items. The Brief asks for them with its rows. Every
   // other view asks once it is drawn, with two exceptions. The walk's first
   // step asks the install nothing: there the bar says that no one is signed
