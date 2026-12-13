@@ -595,6 +595,45 @@ for (const heldRead of ['sort_status', 'settings_get', 'event_list', 'brief_list
   });
 }
 
+test('a desktop row Done continues on its neighbor while the open detail is held', async () => {
+  const own = await startBriefInstall();
+  try {
+    const id = own.brief.matters.lumber!;
+    const open = own.brief.matters.deposit!;
+    await withPage(`#/matter/${open}`, { wide: true, grid: stubGrid(WORKS), on: own }, async (page) => {
+      await page.idle();
+      const done = q(page, `[data-view="brief"] [data-done-for="${id}"]`);
+      const rows = page.document.querySelectorAll('.stub-row .row-title');
+      const index = rows.indexOf(done.closest('.stub-row')!.querySelector('.row-title')!);
+      const next = rows[index + 1]!.getAttribute('href');
+      const detail = q(page, '[data-panel-matter]');
+      assert.equal(detail.getAttribute('data-shows'), open);
+      const held = page.hold('matter_get', 6000, (input) => input.matter === open);
+      try {
+        done.focus();
+        await page.document.fire('focusin', { target: done });
+        await done.fire('keydown', { key: 'Enter' });
+        await done.fire('click');
+        await held.reached;
+        assert.equal(page.document.querySelector(`[data-view="brief"] [data-done-for="${id}"]`), null);
+        assert.equal(page.document.activeElement?.getAttribute('href'), next, 'the mounted neighbor is ready before the held detail');
+        page.go(next!);
+        await page.until(() => detail.getAttribute('data-shows') === next!.split('/').at(-1), 'the next matter opens before release');
+        q(page, '[data-filter]').focus();
+        await page.document.fire('focusin', { target: q(page, '[data-filter]') });
+      } finally {
+        held.release();
+      }
+      await page.idle();
+      assert.equal(detail.getAttribute('data-shows'), next!.split('/').at(-1));
+      assert.equal(page.document.activeElement, q(page, '[data-filter]'));
+      assert.equal(matterWritesOn(page, 'done').length, 1);
+    });
+  } finally {
+    await own.close();
+  }
+});
+
 test('an issue receipt can arrive after Done redraws without moving focus from its matter link', async () => {
   const doneId = it.brief.matters.registration!;
   const doneMatter = await matterNow(doneId);
@@ -620,6 +659,66 @@ test('an issue receipt can arrive after Done redraws without moving focus from i
     }
   }).finally(() => it.atCommandLine.call('matter_set_state', { matter: doneId, to: 'open' }));
 });
+
+for (const receipt of ['kept', 'removed', 'moved'] as const) {
+  test(`a pending row Done redraw scopes issue receipt focus: ${receipt}`, async () => {
+    const own = await startBriefInstall();
+    try {
+      const doneId = own.brief.matters.lumber!;
+      const issueId = own.brief.matters.water!;
+      const other = own.brief.matters.deposit!;
+      const stub = stubGrid(WORKS);
+      await withPage('#/', { wide: false, grid: stub, on: own }, async (page) => {
+        await page.idle();
+        let issueRows = [issueId, other];
+        page.rewrite('github_issue_status', () => ({
+          result: 'issue_status', issues: issueRows.map((matter) => ({ matter, number: 12 })),
+        }), { times: 3 });
+        page.go('#/?show=waiting');
+        await page.idle();
+        page.go('#/');
+        await page.idle();
+        const done = q(page, `[data-done-for="${doneId}"]`);
+        const receiptOf = (id: string) => `[data-row-issue="${id}"] .row-issue`;
+        const initial = q(page, receiptOf(issueId));
+        const held = page.hold('matter_set_state', 6000, (input) => input.matter === doneId);
+        const filter = q(page, '[data-filter]');
+        try {
+          done.focus();
+          await done.fire('click');
+          await held.reached;
+          initial.focus();
+          await page.document.fire('focusin', { target: initial });
+          if (receipt === 'removed') issueRows = [other];
+          if (receipt === 'moved') {
+            filter.focus();
+            await page.document.fire('focusin', { target: filter });
+          }
+        } finally {
+          held.release();
+        }
+        await page.idle();
+        assert.equal(page.document.querySelector(`[data-done-for="${doneId}"]`), null);
+        assert.equal(matterWritesOn(page, 'done').length, 1);
+        if (receipt === 'kept') {
+          const button = q(page, receiptOf(issueId));
+          assert.notEqual(button, initial);
+          assert.equal(button.getAttribute('data-tracker-control'), 'matter-issue');
+          assert.equal(button.getAttribute('data-tracker-control-qid'), issueId);
+          assert.equal(q(page, receiptOf(other)).getAttribute('data-tracker-control-qid'), other);
+        } else if (receipt === 'removed') {
+          assert.equal(page.document.querySelector(receiptOf(issueId)), null);
+          assert.equal(page.document.activeElement?.getAttribute('href'), `#/matter/${issueId}`);
+          assert.equal(q(page, receiptOf(other)).getAttribute('aria-label'), 'GitHub issue #12');
+        } else {
+          assert.equal(page.document.activeElement, filter);
+        }
+      });
+    } finally {
+      await own.close();
+    }
+  });
+}
 
 test('Done focuses the filter when its last matching row still exists under the hidden grid', async () => {
   const id = it.brief.matters.registration!;

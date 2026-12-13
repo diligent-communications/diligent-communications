@@ -1225,7 +1225,8 @@ function preserveBriefRowFocus(current) {
   const remember = () => {
     const active = document.activeElement;
     if (!active || active === document.body) return;
-    const link = active.closest('.row-title');
+    const issue = active.closest('.row-issue');
+    const link = active.closest('.row-title') ?? issue?.closest('[data-row-issue]')?.querySelector('.row-title');
     restore = link?.closest('[data-view="brief"]') ? focusAfterDone(link, true) : null;
   };
   remember();
@@ -1551,9 +1552,10 @@ async function runMatterWrite(write, button) {
   if (write.session !== drawn.session || (retry && !ownsMatterWrite(write))) return;
   let reconcile = write.attempted;
   let current;
-  const focus = { control: document.activeElement, intent: briefScrollIntent, route: location.hash };
-  const phoneDone = action === 'Done' && button === focus.control && button?.closest('.tabulator-row') && screenIs(NARROW)
-    ? { refits: briefPhoneRefits, intent: briefFocusIntent, restore: focusAfterDone(button) }
+  const focus = { control: document.activeElement, changes: briefFocusIntent, intent: briefScrollIntent, route: location.hash };
+  const rowDone = action === 'Done' && button && doneRow(button);
+  const phoneDone = rowDone && button === focus.control && button.closest('.tabulator-row') && screenIs(NARROW)
+    ? { refits: briefPhoneRefits, restore: focusAfterDone(button) }
     : null;
   for (const other of matterAttempts(id)) {
     if (other === write) continue;
@@ -1743,31 +1745,32 @@ async function runMatterWrite(write, button) {
   const keepMatter = { id, version: confirmed && current?.matter?.version === answer.matter.version &&
     observed?.matter.version === answer.matter.version ? answer.matter.version : null };
   const counts = confirmedBriefCounts(write, answer, observed);
+  const afterBrief = rowDone ? async (current) => {
+    // A phone draw can queue another fit when its rows change the room.
+    // Look for a neighbor only after the final fitted rows are in place.
+    if (phoneDone) {
+      let rows;
+      do {
+        rows = grid.drawing;
+        await rows;
+      } while (current() && rows !== grid.drawing);
+    }
+    if (current() && focus.changes === briefFocusIntent && focus.intent === briefScrollIntent && focus.route === location.hash) {
+      if (phoneDone && phoneDone.refits !== briefPhoneRefits && screenIs(NARROW)) phoneDone.restore(true);
+      else restoreFocus?.();
+    }
+    restoreFocus = null;
+  } : null;
   // The receipt settles the write. A delayed draw owns presentation only.
   releaseMatterWrite(write);
-  const drawing = rerender(counts, { stateRefresh: true, keepMatter });
+  const drawing = rerender(counts, { stateRefresh: true, keepMatter, afterBrief });
   const confirmation = { id, version: answer.matter.version, token: drawn.latest };
   matterConfirmationDraw = confirmation;
   try {
     const completed = await drawing;
     const stillDrawn = () => write.session === drawn.session && latest(completed ?? confirmation.token) && location.hash === route;
-    // The confirming draw can queue another fit when its rows change the
-    // room. Wait for it before looking for a neighbor or falling back to
-    // the filter.
-    if (phoneDone && stillDrawn()) {
-      let rows;
-      do {
-        rows = grid.drawing;
-        await rows;
-      } while (stillDrawn() && rows !== grid.drawing);
-    }
     if (stillDrawn()) {
-      if (phoneDone && phoneDone.refits !== briefPhoneRefits && screenIs(NARROW)) {
-        if (phoneDone.intent === briefFocusIntent && focus.intent === briefScrollIntent &&
-            focus.route === location.hash) phoneDone.restore(true);
-      } else {
-        restoreFocus?.();
-      }
+      restoreFocus?.();
       if (changed && action === 'Done') revealSourceAfterBriefDraw(() =>
         stillDrawn() && notice.matterReceipt === answer.matter && intent === briefScrollIntent);
     }
@@ -2173,6 +2176,7 @@ function drawBriefIssue(container, receipt, matter) {
     button.textContent = `#${receipt.number}`;
   } else {
     container.append(el('button', { type: 'button', class: 'row-issue', 'aria-label': `GitHub issue #${receipt.number}`,
+      'data-tracker-control': 'matter-issue', 'data-tracker-control-qid': matter.id,
       text: `#${receipt.number}`, onclick: () => void openGitHubIssue(matter) }));
   }
 }
@@ -10076,7 +10080,7 @@ function wireBriefColumnMotion(toolbar) {
   toolbar.addEventListener('drop', moved, true);
 }
 
-async function rerender(counts = null, { stateRefresh = false, keepMatter = null, reconcile = true } = {}) {
+async function rerender(counts = null, { stateRefresh = false, keepMatter = null, reconcile = true, afterBrief = null } = {}) {
   drawn.latest += 1;
   const token = drawn.latest;
   const session = drawn.session;
@@ -10157,6 +10161,7 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
     // concerned a different row. Mount the list while its detail loads.
     const deferCounts = Boolean(counts?.delta && open !== null);
     const list = await renderBrief(token, current, counts, stateRefresh, deferCounts);
+    if (afterBrief && current()) await afterBrief(current);
     if (open !== null && current()) {
       const box = boxes[0].box;
       const row = view.matters.get(open);
