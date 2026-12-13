@@ -1024,7 +1024,7 @@ function briefTitlesNear(titles, original) {
 
 // Follow the action if focus was on this row when it left. A focus move
 // during the request or the redraw takes precedence.
-function focusAfterDone(button) {
+function focusAfterDone(button, keepLink = false) {
   const active = document.activeElement;
   const row = doneRow(button);
   if (active !== button && (!row || row !== active?.closest('.tabulator-row, .fallback-row'))) return () => {};
@@ -1033,11 +1033,12 @@ function focusAfterDone(button) {
   const details = button.closest('[data-panel-matter], [data-matter]');
   return () => {
     const focused = document.activeElement;
-    if (visibleControl(active) || (focused !== active && focused !== document.body)) return;
+    if (focused && (visibleControl(active) || (focused !== active && focused !== document.body))) return;
     const shown = visibleBriefTitles();
     const byHref = new Map(shown.map((link) => [link.getAttribute('href'), link]));
     const neighbors = destinations.map((href) => byHref.get(href)).filter(Boolean);
-    const target = neighbors.find(inBriefViewport) ?? shown.find(inBriefViewport) ?? neighbors[0] ?? shown[0];
+    const preferred = keepLink && original ? byHref.get(original.getAttribute('href')) : null;
+    const target = preferred ?? neighbors.find(inBriefViewport) ?? shown.find(inBriefViewport) ?? neighbors[0] ?? shown[0];
     const reopen = details?.querySelector('[data-reopen]');
     if (visibleControl(reopen)) {
       reopen.focus({ preventScroll: true });
@@ -1045,6 +1046,22 @@ function focusAfterDone(button) {
       if (target) revealBriefRow(target);
       (target ?? briefFocusFallback())?.focus({ preventScroll: true });
     }
+  };
+}
+
+function preserveBriefRowFocus(current) {
+  let restore;
+  const remember = () => {
+    const active = document.activeElement;
+    if (!active || active === document.body) return;
+    const link = active.closest('.row-title');
+    restore = link?.closest('[data-view="brief"]') ? focusAfterDone(link, true) : null;
+  };
+  remember();
+  document.addEventListener('focusin', remember);
+  return (drawn) => {
+    document.removeEventListener?.('focusin', remember);
+    if (drawn && current()) restore?.();
   };
 }
 
@@ -1161,8 +1178,9 @@ function drawMatterPending() {
     const text = `${action} ${write.before.title}…`;
     if (!write.pendingAnnounced) announcements.push(text);
     write.pendingAnnounced = true;
-    // Done already shows its saving state on the button.
-    if (write.check || write.action !== 'Done') visible.set(write.request, { write, text });
+    const inline = write.action === 'Done' && doneControls(write.before.id).some((button) =>
+      button.getAttribute('data-done-saving') === 'yes' && visibleControl(button));
+    if (write.check || !inline) visible.set(write.request, { write, text });
   }
   for (const row of [...box.children]) {
     if (!visible.delete(row.getAttribute('data-pending-request'))) row.remove();
@@ -1510,8 +1528,8 @@ async function runMatterWrite(write, button) {
   const confirmation = { id, version: answer.matter.version, token: drawn.latest };
   matterConfirmationDraw = confirmation;
   try {
-    await drawing;
-    if (write.session === drawn.session && latest(confirmation.token) && location.hash === route) restoreFocus?.();
+    const completed = await drawing;
+    if (write.session === drawn.session && latest(completed ?? confirmation.token) && location.hash === route) restoreFocus?.();
   } finally {
     if (matterConfirmationDraw === confirmation) matterConfirmationDraw = null;
   }
@@ -1907,7 +1925,7 @@ function drawBriefIssue(container, receipt, matter) {
   const button = container.querySelector('.row-issue');
   const valid = Number.isSafeInteger(receipt?.number) && receipt.number > 0;
   if (!valid) {
-    if (button === document.activeElement) container.querySelector('.row-title')?.focus({ preventScroll: true });
+    if (button && button === document.activeElement) container.querySelector('.row-title')?.focus({ preventScroll: true });
     button?.remove();
   } else if (button) {
     button.setAttribute('aria-label', `GitHub issue #${receipt.number}`);
@@ -3274,23 +3292,30 @@ function drawBriefCounts(answer, confirmed) {
     if (observed) observed.counts = null;
     announceBriefMotion(announce.map(({ key, value }) => `${key === 'brief' ? 'The Brief' : 'Waiting'} has ${value} ${value === '1' ? 'matter' : 'matters'}.`).join(' '));
   }
+  return badges.map(({ key, old, value }) => ({ key, old, value }));
 }
 
 async function readBriefCounts(current, refresh, reply = call('brief_list'), detailReply = null) {
+  let detail;
+  const read = detailReply?.then((answer) => { detail = answer; });
   const answer = await reply;
   if (!current()) return;
-  if (detailReply) {
+  if (read) {
     const anchor = briefRefreshMatter(refresh);
     const row = answer.result === 'brief' ? answer.groups.flatMap((group) => group.matters).find((matter) => matter.id === anchor.id) : null;
-    // The phone reads both in parallel. An explicit returned row can
-    // confirm a count before detail arrives, as in Reopen. Otherwise wait.
-    const painted = reflectsMatter(row, anchor) && !newerConflictingDisposition(matterReads.get(anchor.id), anchor);
-    if (painted) drawBriefCounts(answer, refresh);
-    const detail = await detailReply;
+    const silent = refresh.delta ? { ...refresh, delta: null } : refresh;
+    // A returned row can paint early. The animation and announcement are
+    // reserved for counts reconciled with the detail read.
+    const painted = !detail && reflectsMatter(row, anchor) && !newerConflictingDisposition(matterReads.get(anchor.id), anchor);
+    if (painted) {
+      const paint = drawBriefCounts(answer, silent);
+      if (refresh.delta && paint.some(({ old, value }) => old !== value)) refresh = { ...refresh, prepainted: paint };
+    }
+    await read;
     if (!current()) return;
     if (detail.result === 'matter' && row?.version > detail.matter.version && !olderObservation(row) && !olderDisposition(row) &&
         !currentMatterDetail(row)) {
-      if (!painted) drawBriefCounts(answer, refresh);
+      if (!painted) drawBriefCounts(answer, silent);
       // The list described a revision that the first detail read missed.
       void rerender(null, { stateRefresh: true, keepMatter: { id: row.id, version: row.version } });
       return;
@@ -3300,7 +3325,8 @@ async function readBriefCounts(current, refresh, reply = call('brief_list'), det
       if (!reflectsMatter(row, detail.matter)) return readBriefCounts(current, null);
       refresh = null;
     }
-    if (painted) return;
+    if (detail.result !== 'matter') refresh = silent;
+    if (painted && !refresh?.delta) return;
   }
   if (answer.result === 'brief') drawBriefCounts(answer, refresh);
 }
@@ -3349,6 +3375,7 @@ async function renderBrief(token, current, counts, stateRefresh) {
     document.querySelector('[data-brief-tools]').hidden = true;
     document.querySelector('[data-views-bar]').hidden = true;
     document.querySelector('[data-brief-actions]').hidden = true;
+    drawMatterPending();
     return;
   }
   view.lanes = answer.lanes;
@@ -3366,12 +3393,12 @@ async function renderBrief(token, current, counts, stateRefresh) {
   view.matters = new Map(answer.groups.flatMap((group) => group.matters).map((matter) => [matter.id, matter]));
   rowsReady = true;
   if (pendingBriefBack?.origin === (location.hash || '#/')) pendingBriefBack.token = token;
-  await drawBrief();
+  await drawBrief(stateRefresh ? current : null);
 }
 
 // Draws the rows already loaded, through the filter: on each load, and when
 // the filter or the width of the screen changes.
-async function drawBrief() {
+async function drawBrief(current = null) {
   const state = document.querySelector('[data-brief-state]');
   const kinds = document.querySelector('[data-kinds]');
   const tools = document.querySelector('[data-brief-tools]');
@@ -3382,6 +3409,7 @@ async function drawBrief() {
   // later, or one that finishes after signing out, writes nothing.
   grid.draws += 1;
   const mine = grid.draws;
+  const restoreRow = current && preserveBriefRowFocus(current);
   const total = KIND_ORDER.reduce((sum, kind) => sum + view.brief[kind].length, 0);
   const shown = Object.fromEntries(KIND_ORDER.map((kind) => [kind, filterRows(view.brief[kind], view.filter)]));
   const showing = KIND_ORDER.reduce((sum, kind) => sum + shown[kind].length, 0);
@@ -3396,7 +3424,9 @@ async function drawBrief() {
   state.hidden = showing !== 0;
   drawViews();
   if (showing === 0) {
+    drawMatterPending();
     finishBriefBack();
+    restoreRow?.(true);
     return;
   }
   const region = document.querySelector('[data-scroll="rows"]');
@@ -3417,6 +3447,7 @@ async function drawBrief() {
   // opened or closed beside the grid leaves the rows where they were.
   const gridDrawn = await drawGrid(shown);
   if (mine !== grid.draws || view.brief === null) {
+    restoreRow?.(false);
     return;
   }
   if (intent === briefScrollIntent) {
@@ -3436,7 +3467,10 @@ async function drawBrief() {
     // hear the resize observer. Fit once against the room the rows now have.
     fitGridToRoom();
   }
-  if (mine === grid.draws) finishBriefBack();
+  drawMatterPending();
+  const won = mine === grid.draws;
+  if (won) finishBriefBack();
+  restoreRow?.(won);
 }
 
 // How fresh the Brief is, in the status bar along the foot of the window:
@@ -3777,6 +3811,7 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
     closeMore();
     box.replaceChildren(el('button', { type: 'button', class: 'button', text: 'Try again', onclick: () => void rerender() }));
     box.setAttribute('data-shows', id);
+    drawMatterPending();
     return;
   }
   const { matter } = got;
@@ -3793,6 +3828,7 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
     state.hidden = true;
     const back = `#/matter/${matter.id}${params.get('show') === 'waiting' ? '?show=waiting' : ''}`;
     await calendarOnMatterView.page(box, { matter, proposal, back });
+    drawMatterPending();
     return;
   }
   // Preserve unrelated current detail and detail already drawn from a
@@ -4116,6 +4152,7 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
   drawnMatterDetails.set(box, { version: matter.version, route: location.hash });
   box.setAttribute('data-at', atMessages ? 'messages' : '');
   state.hidden = true;
+  drawMatterPending();
   void projectOnMatter.draw(projectBox, matter.id);
   void calendarOnMatterView.summary(calendarBox, matter.id);
   const focused = document.activeElement;
@@ -9687,7 +9724,7 @@ function wireBriefColumnMotion(toolbar) {
   toolbar.addEventListener('drop', moved, true);
 }
 
-async function rerender(counts = null, { stateRefresh = false, keepMatter = null } = {}) {
+async function rerender(counts = null, { stateRefresh = false, keepMatter = null, reconcile = true } = {}) {
   drawn.latest += 1;
   const token = drawn.latest;
   const session = drawn.session;
@@ -9758,18 +9795,25 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
       state.hidden = true;
     }
   }
+  drawMatterPending();
   if (views.brief) {
     view.waiting = params.get('show') === 'waiting';
     view.open = open;
     document.querySelector('[data-panel-close]').setAttribute('href', view.waiting ? '#/?show=waiting' : '#/');
+    const before = matterReads.get(open);
     await renderBrief(token, current, counts, stateRefresh);
-    if (open !== null && latest(token)) {
+    if (open !== null && current()) {
+      const box = boxes[0].box;
+      const row = view.matters.get(open);
+      const baseline = row ?? (anchor?.id === open ? anchor : before);
       await renderMatter(open, params, boxes[0].box, boxes[0].state, token, stateRefresh, keepMatter);
       const detail = matterReads.get(open);
-      // The wide list can paint before the detail learns of the peer change.
-      if (anchor?.id === open && current() && newerConflictingDisposition(detail, anchor) &&
-          !reflectsMatter(view.matters.get(open), detail)) {
-        void rerender(null, { stateRefresh: true, keepMatter: { id: open, version: detail.version } });
+      // Either read may be newer. An omitted row only matters here when an
+      // earlier explicit disposition and the newer detail prove a change.
+      if (stateRefresh && reconcile && current() && view.brief !== null &&
+          (baseline && newerConflictingDisposition(detail, baseline) ||
+           row && drawnMatterDetails.has(box) && !currentMatterDetail(row, box))) {
+        return rerender(null, { stateRefresh: true, keepMatter: { id: open, version: detail.version }, reconcile: false });
       }
     }
     // The person is signed in: mail is read ahead, once a session.
@@ -9833,6 +9877,7 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
   if (!views.start && session === drawn.session && drawn.answered === session) {
     void mailStart(session);
   }
+  return token;
 }
 
 if (typeof document !== 'undefined') {
