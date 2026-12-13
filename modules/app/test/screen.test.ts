@@ -874,12 +874,12 @@ test('what the person is typing is kept across a redraw, and the control says wh
   assert.ok(save.includes(rebase));
   const other = source.slice(source.indexOf('function otherMatterChange('), source.indexOf('export function pageState('));
   assert.ok(other.includes('write.confirmed = confirmed;') && other.includes('return runMatterWrite(write);'));
-  assert.match(source, /await otherMatterChange\(matter, input, owner, \(answer\) => \{\s+showMatterNotice\(answer\.result === 'changed' \? words : answer\.description, matter, answer, input, owner\);/);
+  assert.match(source, /await otherMatterChange\(matter, input, owner, \(answer, predecessor\) => \{\s+showMatterNotice\(answer\.result === 'changed' \? words : answer\.description, matter, answer, input, owner, predecessor\);/);
   assert.ok(source.includes("await otherMatterChange(matter, input, box.closest('[data-scroll]'));"));
   // The bounded write rebases and draws counts only from its confirmed change.
   const write = source.slice(source.indexOf('async function runMatterWrite('), source.indexOf('function markDone('));
   assert.match(write, /const changed = answer\.result === 'changed';\s+if \(changed\) \{[\s\S]*?rebaseDrafts\(view\.drafts, id, before\.version, answer\.matter\.version\);/);
-  assert.ok(write.includes('const drawing = rerender(confirmedBriefCounts(write, answer, observed), { stateRefresh: true, keepMatter });'));
+  assert.match(write, /const counts = confirmedBriefCounts\(write, answer, observed\);[\s\S]*?releaseMatterWrite\(write\);\s+const drawing = rerender\(counts, \{ stateRefresh: true, keepMatter \}\);/);
   const undo = source.slice(source.indexOf('function showMatterNotice('), source.indexOf('function otherMatterChange('));
   assert.ok(undo.includes("newMatterWrite(answer.matter, null, 'Undo', owner)"));
   assert.ok(undo.includes('return runMatterWrite(write);'));

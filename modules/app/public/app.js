@@ -694,6 +694,7 @@ const matterDispositionVersions = new Map();
 const matterObservations = new Map();
 const matterReads = new Map();
 let prepaintedBriefCounts = null;
+let matterConfirmationDraw = null;
 const otherMatterWrites = new Map();
 
 // Whether the notice on the screen offers to undo this matter's Done.
@@ -795,6 +796,7 @@ function forgetSession() {
   matterObservations.clear();
   matterReads.clear();
   prepaintedBriefCounts = null;
+  matterConfirmationDraw = null;
   otherMatterWrites.clear();
   notice.matterUndo = null;
   notice.waiting = false;
@@ -933,10 +935,18 @@ function setDonePhase(button, phase) {
   button.setAttribute('data-done-saving', phase === 'saving' ? 'yes' : 'no');
 }
 
+function donePhase(id, version) {
+  if (matterWrites.get(id)?.phase === 'saving') return 'saving';
+  const current = matterReads.get(id);
+  if (version < (matterDispositionVersions.get(id) ?? 0) &&
+      (current?.state === 'done' || current?.state === 'dismissed')) return 'confirmed';
+  return 'ready';
+}
+
 function doneButton(matter, label = 'Done', plain = false) {
   const button = el('button', {
     type: 'button', class: `button brief-done${plain ? ' button-plain' : ''}`,
-    'aria-label': label, 'data-done-for': matter.id,
+    'aria-label': label, 'data-done-for': matter.id, 'data-done-version': matter.version,
     onclick: () => void markDone(matter, button),
     onkeydown: (event) => {
       if (event.key !== ' ' && event.key !== 'Enter') return;
@@ -950,8 +960,7 @@ function doneButton(matter, label = 'Done', plain = false) {
   },
   el('span', { class: 'brief-done-visual' }, icon('done'), el('span', { text: 'Done' })),
   el('span', { class: 'brief-done-pending', 'aria-hidden': 'true' }));
-  const phase = matterWrites.get(matter.id)?.phase;
-  setDonePhase(button, matterRecovery(phase) || !phase ? 'ready' : phase);
+  setDonePhase(button, donePhase(matter.id, matter.version));
   return button;
 }
 
@@ -1039,7 +1048,10 @@ function focusAfterDone(button) {
 // One current Done or Undo per matter. The input and request ID belong
 // to the attempt, including any automatic retry and subsequent user retry.
 function newMatterWrite(before, input, action, owner, other = false) {
-  return { before, input, action, owner, other, request: crypto.randomUUID(), session: drawn.session, phase: 'ready', attempted: false, noteRevisions: new Set() };
+  const versions = new Map([[before.version, before]]);
+  const seen = matterReads.get(before.id);
+  if (seen) versions.set(seen.version, seen);
+  return { before, input, action, owner, other, request: crypto.randomUUID(), session: drawn.session, phase: 'ready', attempted: false, noteRevisions: new Set(), versions };
 }
 
 function matterRecovery(phase) {
@@ -1072,10 +1084,8 @@ function keepMatterNotice(id) {
 function setMatterWritePhase(write, phase, focus) {
   write.phase = phase;
   keepMatterNotice(write.before.id);
-  if (!write.other) {
-    for (const control of doneControls(write.before.id)) {
-      setDonePhase(control, matterRecovery(phase) ? 'ready' : phase);
-    }
+  for (const control of doneControls(write.before.id)) {
+    setDonePhase(control, donePhase(write.before.id, Number(control.getAttribute('data-done-version'))));
   }
   drawMatterRecovery(focus);
 }
@@ -1159,14 +1169,19 @@ function olderObservation(matter) {
 }
 
 function rememberMatterRead(matter) {
+  rememberMatterVersion(matter);
   if (!olderObservation(matter)) matterReads.set(matter.id, matter);
+}
+
+function rememberMatterVersion(matter) {
+  for (const write of matterAttempts(matter.id)) write.versions.set(matter.version, matter);
 }
 
 function observeMatterDisposition(current) {
   if (current.result !== 'matter') return;
   const { matter } = current;
   if (olderDisposition(matter) || olderObservation(matter) ||
-      matterAttempts(matter.id).some((write) => write.phase === 'confirmed' && write.receiptVersion === matter.version) ||
+      (matterConfirmationDraw?.id === matter.id && matterConfirmationDraw.version === matter.version && latest(matterConfirmationDraw.token)) ||
       matterObservations.get(matter.id)?.matter.version === matter.version) return;
   // This read describes the matter, but cannot identify the request that
   // changed it. Update detail and counts without a confirmation or Undo.
@@ -1236,12 +1251,20 @@ async function runMatterWrite(write, button) {
     void rerender(null, { stateRefresh: true });
   };
   const sent = { ...input, request_id: write.request };
+  const canSend = () => {
+    if (!owned()) return false;
+    if (action === 'Undo' && !write.attempted && write.followed) {
+      releaseMatterWrite(write);
+      return false;
+    }
+    return true;
+  };
   let answer;
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    if (!owned()) return;
+    if (!canSend()) return;
     if (reconcile || action === 'Undo') {
       current = await read();
-      if (!owned()) return;
+      if (!canSend()) return;
       if (current.result === 'unavailable') break;
       const starting = current.result === 'matter' && sameMatterDisposition(current.matter, before);
       const target = current.result === 'matter' && sameDisposition(current.matter, input);
@@ -1251,6 +1274,7 @@ async function runMatterWrite(write, button) {
         endOutdated(current);
         return;
       }
+      rememberMatterVersion(current.matter);
       if (target && !reconcile) {
         // No request with this ID could have landed. The desired disposition
         // is already current, including if an earlier preflight failed.
@@ -1285,6 +1309,9 @@ async function runMatterWrite(write, button) {
     if (!newerKnown() && !noticeUndoes(id)) showAnswer(answer);
     return;
   }
+  // Even a superseded receipt can prove what this exact version held.
+  // It does not become the current disposition unless it wins below.
+  rememberMatterVersion(answer.matter);
   const behindObservation = olderObservation(answer.matter);
   if (olderDisposition(answer.matter) || (behindObservation && !sameMatterDisposition(matterReads.get(id), answer.matter))) {
     releaseMatterWrite(write);
@@ -1314,8 +1341,8 @@ async function runMatterWrite(write, button) {
 
   const observed = matterObservations.get(id);
   matterDispositionVersions.set(id, answer.matter.version);
-  write.receiptVersion = answer.matter.version;
-  setMatterWritePhase(write, 'confirmed');
+  rememberMatterRead(answer.matter);
+  const predecessor = write.versions.get(answer.matter.version - 1);
   const changed = answer.result === 'changed';
   if (changed) {
     for (const previous of matterAttempts(id)) {
@@ -1334,7 +1361,7 @@ async function runMatterWrite(write, button) {
         notice.waiting = false;
       }
     }
-    restoreFocus = confirmed?.(answer);
+    restoreFocus = confirmed?.(answer, predecessor);
   }
   if (action === 'Done') {
     const controls = doneControls(id);
@@ -1344,19 +1371,23 @@ async function runMatterWrite(write, button) {
       const row = controls.map(doneRow).find(visibleControl);
       row?.animate?.([{ opacity: 1 }, { opacity: .3 }], { duration: 150, easing: 'ease-out', fill: 'forwards' });
     }
-    showMatterNotice(`Done: ${before.title}.`, before, answer, input, write.owner, changed);
+    showMatterNotice(`Done: ${before.title}.`, before, answer, input, write.owner, predecessor, changed);
   }
 
   const route = location.hash;
   const keepMatter = { id, version: confirmed && current?.matter?.version === answer.matter.version &&
     observed?.matter.version === answer.matter.version ? answer.matter.version : null };
-  const drawing = rerender(confirmedBriefCounts(write, answer, observed), { stateRefresh: true, keepMatter });
-  const token = drawn.latest;
+  const counts = confirmedBriefCounts(write, answer, observed);
+  // The receipt settles the write. A delayed draw owns presentation only.
+  releaseMatterWrite(write);
+  const drawing = rerender(counts, { stateRefresh: true, keepMatter });
+  const confirmation = { id, version: answer.matter.version, token: drawn.latest };
+  matterConfirmationDraw = confirmation;
   try {
     await drawing;
-    if (owned() && latest(token) && location.hash === route) restoreFocus?.();
+    if (write.session === drawn.session && latest(confirmation.token) && location.hash === route) restoreFocus?.();
   } finally {
-    releaseMatterWrite(write);
+    if (matterConfirmationDraw === confirmation) matterConfirmationDraw = null;
   }
 }
 
@@ -1365,7 +1396,7 @@ async function runMatterWrite(write, button) {
 function markDone(matter, button) {
   const now = Date.now();
   const prior = matterWrites.get(matter.id);
-  if (button.disabled || (prior && !matterRecovery(prior.phase)) || now - donePressed < DOUBLE_PRESS) return;
+  if (button.disabled || donePhase(matter.id, matter.version) !== 'ready' || now - donePressed < DOUBLE_PRESS) return;
   donePressed = now;
   if (prior?.action === 'Done' && sameMatterDisposition(matter, prior.before)) {
     void runMatterWrite(prior, button);
@@ -1380,8 +1411,8 @@ function markDone(matter, button) {
 // snooze whose time has come had put the matter on the Brief, so it goes back
 // open.
 export function undoInput(matter, now) {
-  if (matter.state === 'waiting') {
-    return { to: 'waiting' };
+  if (['waiting', 'done', 'dismissed'].includes(matter.state)) {
+    return { to: matter.state };
   }
   if (matter.state === 'snoozed' && new Date(matter.snoozed_until) > now) {
     return { to: 'snoozed', until: matter.snoozed_until };
@@ -1392,7 +1423,7 @@ export function undoInput(matter, now) {
 // Whether a notice offers Undo: only when the change was made and Undo would
 // change the matter back. A notice never offers an Undo that changes nothing.
 export function offersUndo(matter, answer, made, now) {
-  if (answer.result !== 'changed') {
+  if (!matter || answer.result !== 'changed') {
     return false;
   }
   const back = undoInput(matter, now);
@@ -1401,15 +1432,15 @@ export function offersUndo(matter, answer, made, now) {
 
 // The Undo of a notice: the ordinary change of state back, recorded like any
 // other change. Undefined when there is nothing to undo.
-function showMatterNotice(text, matter, answer, made, owner, done = false) {
-  const write = offersUndo(matter, answer, made, new Date()) ? newMatterWrite(answer.matter, null, 'Undo', owner) : null;
-  if (!write && made.to === 'done' && noticeUndoes(matter.id)) return;
+function showMatterNotice(text, matter, answer, made, owner, predecessor, done = false) {
+  const write = offersUndo(predecessor, answer, made, new Date()) ? newMatterWrite(answer.matter, null, 'Undo', owner) : null;
+  if (answer.result === 'already_so' && made.to === 'done' && noticeUndoes(matter.id)) return;
   const undo = write ? (returnFocus) => {
     if (write.session !== drawn.session) return;
     if (returnFocus) focusMatterWrite(owner);
     // Freeze the disposition when Undo is taken. A later retry must use
     // this exact request, even if its original snooze has since expired.
-    write.input = { matter: matter.id, ...undoInput(matter, new Date()) };
+    write.input = { matter: matter.id, ...undoInput(predecessor, new Date()) };
     return runMatterWrite(write);
   } : undefined;
   showNotice(text, undo, matter.id, done);
@@ -1533,8 +1564,8 @@ async function chooseMore(choice) {
   const focus = document.activeElement;
   const follow = focus === anchor || focus?.closest('[id="more"]') === sheet;
   sheet.hidePopover();
-  await otherMatterChange(matter, input, owner, (answer) => {
-    showMatterNotice(answer.result === 'changed' ? words : answer.description, matter, answer, input, owner);
+  await otherMatterChange(matter, input, owner, (answer, predecessor) => {
+    showMatterNotice(answer.result === 'changed' ? words : answer.description, matter, answer, input, owner, predecessor);
     if (!follow) return undefined;
     return () => {
       const active = document.activeElement;
@@ -3014,7 +3045,8 @@ function confirmedBriefCounts(write, answer, observed) {
   const is = membership(answer.matter);
   const observation = observed?.matter.version >= answer.matter.version &&
     sameMatterDisposition(observed.matter, answer.matter) ? observed : null;
-  return { write, delta: Object.fromEntries(briefBadges.map((key) => [key, is[key] - was[key]])), observed: observation };
+  const prepainted = prepaintedBriefCounts?.write === write ? prepaintedBriefCounts.counts : null;
+  return { delta: Object.fromEntries(briefBadges.map((key) => [key, is[key] - was[key]])), observed: observation, prepainted };
 }
 
 function rollBriefCount(badge, old, value) {
@@ -3062,7 +3094,7 @@ function drawBriefCounts(answer, confirmed) {
   const delta = confirmed?.delta;
   const matches = delta && badges.every(({ key, old, value }) => old !== '' && Number(value) - Number(old) === delta[key]);
   const changed = badges.filter(({ old, value }) => old !== value);
-  const prepainted = confirmed?.write && prepaintedBriefCounts?.write === confirmed.write ? prepaintedBriefCounts.counts : null;
+  const prepainted = confirmed?.prepainted;
   if (changed.length) {
     const pending = allMatterAttempts()
       .filter((write) => write.attempted && (write.phase === 'saving' || write.phase === 'uncertain'));
@@ -3087,7 +3119,6 @@ function drawBriefCounts(answer, confirmed) {
   }
   if (announce.length) {
     if (observed) observed.counts = null;
-    if (prepainted) prepaintedBriefCounts = null;
     announceBriefMotion(announce.map(({ key, value }) => `${key === 'brief' ? 'The Brief' : 'Waiting'} has ${value} ${value === '1' ? 'matter' : 'matters'}.`).join(' '));
   }
 }
@@ -3639,6 +3670,7 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
     const attempt = matterWrites.get(matter.id);
     const undo = attempt?.action === 'Undo' ? attempt : notice.matterUndo;
     const answer = await change('matter_edit', { matter: matter.id, version: matter.version, [field]: value });
+    if (answer.result === 'changed') rememberMatterRead(answer.matter);
     if (field === 'notes' && undo?.before.id === matter.id && (matterWrites.get(matter.id) === undo || notice.matterUndo === undo) &&
         answer.result === 'changed' && answer.matter.version === matter.version + 1 && sameMatterDisposition(answer.matter, matter)) {
       // matter_edit checked the version sent by this form. Its receipt
