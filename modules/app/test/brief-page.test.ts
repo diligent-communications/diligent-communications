@@ -4605,7 +4605,7 @@ function withLegacyPhoneGrid(local: ReturnType<typeof recordingStorage>, body: (
 
 const boxOf = (model: ComponentModel, key: string): PageNode & { checked?: boolean; disabled?: boolean } => model.row(key)!.querySelector('input[type="checkbox"]')!;
 
-test('a phone refit restores the focused Source without taking focus from the filter', async () => {
+test('a Brief refit restores the focused Source after the component drops focus first', async () => {
   const own = await startBriefInstall();
   try {
     await loadBriefSources(own.install, own.onScreen, 'a1b2');
@@ -4628,6 +4628,10 @@ test('a phone refit restores the focused Source without taking focus from the fi
       const body = q(page, 'body') as PageNode & { scrollTop: number };
       body.scrollTop = 24;
       selected.focus();
+      await page.document.fire('focusin', { target: selected });
+      // The real component can empty its rows before the app observes the room.
+      body.focus();
+      body.scrollTop = 0;
       kinds.clientWidth = 315;
       fit();
       await page.idle();
@@ -4636,13 +4640,46 @@ test('a phone refit restores the focused Source without taking focus from the fi
       assert.equal(restored?.getAttribute('data-tracker-control'), 'matter-source');
       assert.equal(restored?.getAttribute('data-tracker-control-qid'), matter);
       assert.equal(body.scrollTop, 24);
+
+      // Clearing the next table can clamp scroll during a second fit at the
+      // same viewport width. The original Source is still the focus intent.
+      body.scrollTop = 0;
+      await page.document.fire('focusin', { target: restored });
+      body.focus();
+      kinds.clientWidth = 313;
+      fit();
+      await page.idle();
+      assert.equal(page.document.activeElement?.getAttribute('data-tracker-control-qid'), matter);
+      assert.equal(body.scrollTop, 24, 'successive fits keep the original scroll');
+
+      await page.document.fire('wheel');
+      body.scrollTop = 36;
+      await page.document.fire('scroll', { target: body });
+      body.focus();
+      body.scrollTop = 0;
+      kinds.clientWidth = 314;
+      fit();
+      await page.idle();
+      assert.equal(page.document.activeElement?.getAttribute('data-tracker-control-qid'), matter);
+      assert.equal(body.scrollTop, 36, 'a deliberate scroll takes precedence');
       const filter = q(page, '[data-filter]');
       filter.focus();
+      await page.document.fire('focusin', { target: filter });
       kinds.clientWidth = 312;
       fit();
       await page.idle();
       assert.equal(page.document.activeElement, filter);
-      assert.equal(body.scrollTop, 24);
+      assert.equal(body.scrollTop, 36);
+
+      const next = q(page, '.stub-row .row-source');
+      next.focus();
+      await page.document.fire('focusin', { target: next });
+      body.focus();
+      const savedFilter = filter as PageNode & { value: string };
+      savedFilter.value = 'no matching matter';
+      await savedFilter.fire('input');
+      await page.idle();
+      assert.equal(page.document.activeElement, filter, 'a missing Source falls back to the visible filter');
     });
   } finally {
     await own.close();

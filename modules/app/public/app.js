@@ -844,7 +844,7 @@ function forgetSession() {
     }
   }
   takeDownGrid(false);
-  Object.assign(grid, { fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, wideDraft: undefined, menus: {}, refitSource: null });
+  Object.assign(grid, { fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, wideDraft: undefined, menus: {}, sourceFocus: null });
   document.querySelector('[data-filter]').value = '';
   document.getElementById('search-words').value = '';
   for (const count of document.querySelectorAll('[data-nav-count]')) {
@@ -1059,14 +1059,52 @@ function revealSourceAfterBriefDraw(current) {
   });
 }
 
-function restoreRefitSource() {
-  const saved = grid.refitSource;
-  grid.refitSource = null;
-  const active = document.activeElement;
-  if (!saved || saved.session !== drawn.session || saved.route !== location.hash || (active && active !== document.body)) return;
-  const link = [...document.querySelectorAll('[data-view="brief"] .row-source')].find((source) =>
+// The component can remove rows before the app sees the new width. Remember
+// the focused Source in the view itself, including where the person scrolled.
+function rememberBriefSourceFocus() {
+  const source = focusedBriefSource();
+  if (!source) {
+    grid.sourceFocus = null;
+    return;
+  }
+  const id = source.getAttribute('data-tracker-control-qid');
+  const saved = grid.sourceFocus;
+  // The same Source can regain focus between fits before the next table is
+  // cleared. Keep its original scroll until the person moves or scrolls.
+  if (saved?.id === id && saved.session === drawn.session && saved.route === location.hash &&
+      saved.intent === briefScrollIntent) return;
+  grid.sourceFocus = {
+    id, source, session: drawn.session, route: location.hash, width: window.innerWidth,
+    intent: briefScrollIntent, scroll: briefScrollPosition(),
+  };
+}
+
+function rememberBriefSourceScroll() {
+  const source = focusedBriefSource();
+  if (!source) return;
+  const saved = grid.sourceFocus;
+  if (!saved || saved.intent !== briefScrollIntent) rememberBriefSourceFocus();
+  else if (saved.source === source && saved.width === window.innerWidth) saved.scroll = briefScrollPosition();
+}
+
+function restoreBriefSourceFocus({ allowFallback = true, refitting = false } = {}) {
+  const saved = grid.sourceFocus;
+  if (!saved || saved.session !== drawn.session || saved.route !== location.hash) return;
+  const links = [...document.querySelectorAll('[data-view="brief"] .row-source')];
+  const link = links.find((source) =>
     source.getAttribute('data-tracker-control-qid') === saved.id && visibleControl(source));
-  link?.focus({ preventScroll: true });
+  const active = document.activeElement;
+  if (active && active !== document.body && active !== link) return;
+  if (!link && !allowFallback) return;
+  if ((refitting || saved.width !== window.innerWidth) && saved.intent === briefScrollIntent) {
+    const [rows, body, page] = saved.scroll;
+    document.querySelector('[data-scroll="rows"]').scrollTop = rows;
+    document.body.scrollTop = body;
+    if (window.scrollY !== page) window.scrollTo(0, page);
+  }
+  const target = link ?? visibleBriefTitles().find((title) =>
+    title.getAttribute('data-tracker-control-qid') === saved.id) ?? briefFocusFallback();
+  if (target !== active) target?.focus({ preventScroll: true });
 }
 
 function revealBriefRow(link) {
@@ -2507,7 +2545,7 @@ function revealInScrollport(port, element) {
 // is the column whose box in the Columns menu the person has just ticked or
 // unticked on a phone, with which; a draft is undefined until the person
 // changes that screen's layout; and `menus` keeps open menus across a fit.
-const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), draws: 0, room: 0, fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, wideDraft: undefined, menus: {}, refitSource: null };
+const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), draws: 0, room: 0, fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, wideDraft: undefined, menus: {}, sourceFocus: null };
 
 // The titles of the columns that gave way, for the line beside the filter.
 function gaveTitles() {
@@ -2888,10 +2926,7 @@ async function drawGridNow(byKind, fence) {
   // to its top: where it was scrolled to is kept, and put back.
   const scrolled = fitting ? { body: document.body.scrollTop, page: window.scrollY } : null;
   const intent = briefScrollIntent;
-  if (fitting) {
-    const source = focusedBriefSource();
-    if (source) grid.refitSource = { id: source.getAttribute('data-tracker-control-qid'), session: fence.session, route: location.hash };
-  }
+  if (focusedBriefSource()) rememberBriefSourceFocus();
   if (grid.instance !== null && (grid.mode !== mode || grid.shape !== shape || fitting)) {
     takeDownGrid(false);
   }
@@ -3536,10 +3571,10 @@ async function drawBrief(current = null) {
   drawViews();
   if (showing === 0) {
     document.querySelector('[data-filter-count]').textContent = filterLine(showing, total);
-    grid.refitSource = null;
     drawMatterPending();
     finishBriefBack();
     restoreRow?.(true);
+    restoreBriefSourceFocus();
     return;
   }
   const region = document.querySelector('[data-scroll="rows"]');
@@ -3558,6 +3593,7 @@ async function drawBrief(current = null) {
   // which for a moment leaves their region with nothing to scroll. Where the
   // region was scrolled to is put back once they are drawn, so a matter
   // opened or closed beside the grid leaves the rows where they were.
+  const refitting = grid.fit !== null || grid.remake;
   const gridDrawn = await drawGrid(shown);
   if (mine !== grid.draws || view.brief === null) {
     restoreRow?.(false);
@@ -3585,7 +3621,7 @@ async function drawBrief(current = null) {
   const won = mine === grid.draws;
   if (won) finishBriefBack();
   restoreRow?.(won);
-  if (won) restoreRefitSource();
+  if (won) restoreBriefSourceFocus({ refitting });
 }
 
 // How fresh the Brief is, in the status bar along the foot of the window:
@@ -10357,9 +10393,22 @@ if (typeof document !== 'undefined') {
     }
   }
   // The count of fits running starts again at each thing done from outside.
-  window.addEventListener('resize', fitsStartAgain);
+  window.addEventListener('resize', () => {
+    fitsStartAgain();
+    const saved = grid.sourceFocus;
+    if (saved && window.requestAnimationFrame) {
+      window.requestAnimationFrame(() => {
+        // Some widths only redraw the component's tables.
+        const queue = grid.queue;
+        void queue.then(() => {
+          if (grid.sourceFocus === saved && queue === grid.queue) restoreBriefSourceFocus({ allowFallback: false, refitting: true });
+        });
+      });
+    }
+  });
   window.addEventListener('resize', fitColumnsMenu);
   document.addEventListener('scroll', fitDonePending, { capture: true, passive: true });
+  document.addEventListener('scroll', rememberBriefSourceScroll, { capture: true, passive: true });
   window.addEventListener('resize', fitDonePending);
   document.addEventListener('pointerdown', fitsStartAgain, true);
   document.addEventListener('keydown', fitsStartAgain, true);
@@ -10387,15 +10436,16 @@ if (typeof document !== 'undefined') {
   for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'touchmove', 'input']) {
     document.addEventListener(event, (interaction) => {
       pendingBriefBack = null;
-      if (event === 'pointerdown') grid.refitSource = null;
+      if (event === 'pointerdown') grid.sourceFocus = null;
       if (event !== 'input' && (event !== 'keydown' || SCROLL_KEYS.includes(interaction.key))) briefScrollIntent += 1;
     }, { capture: true, passive: true });
   }
   document.addEventListener('focusin', (event) => {
-    if (event.target !== document.body) grid.refitSource = null;
+    if (event.target !== document.body) rememberBriefSourceFocus();
     if (pendingBriefBack && !event.target.closest('.tabulator-row')) pendingBriefBack = null;
   });
   window.addEventListener('hashchange', () => {
+    grid.sourceFocus = null;
     if (githubIssueRoute !== null && githubIssueRoute !== location.hash) closeGitHubIssue();
     const now = readRoute();
     const restore = briefEntry && now.path === '/' && (location.hash || '#/') === briefEntry.origin
