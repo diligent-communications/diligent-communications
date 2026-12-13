@@ -767,6 +767,8 @@ const view = { waiting: false, lanes: [], picked: [], walkAgent: null, agents: n
 let briefEntry = null;
 let pendingBriefBack = null;
 let briefScrollIntent = 0;
+let briefFocusIntent = 0;
+let briefPhoneRefits = 0;
 let recoveryFocus = null;
 
 // Which draw of the screen is the latest, and which session. Each draw of a
@@ -1200,9 +1202,9 @@ function focusAfterDone(button, keepLink = false) {
   const original = row?.querySelector('.row-title');
   const destinations = briefTitlesNear(visibleBriefTitles(), original).map((link) => link.getAttribute('href'));
   const details = button.closest('[data-panel-matter], [data-matter]');
-  return () => {
+  return (lostByRefit = false) => {
     const focused = document.activeElement;
-    if (focused && (visibleControl(active) || (focused !== active && focused !== document.body))) return;
+    if (focused && ((!lostByRefit && visibleControl(active)) || (focused !== active && focused !== document.body))) return;
     const shown = visibleBriefTitles();
     const byHref = new Map(shown.map((link) => [link.getAttribute('href'), link]));
     const neighbors = destinations.map((href) => byHref.get(href)).filter(Boolean);
@@ -1288,6 +1290,12 @@ function registerMatterAction(control, matter) {
 
 function updateMatterAction(control) {
   const matter = matterActionSnapshots.get(control);
+  if (control.hasAttribute('data-matter-save')) {
+    const refreshing = olderDisposition(matter);
+    control.setAttribute('aria-disabled', String(refreshing));
+    if (refreshing && !control.disabled) control.textContent = 'Refreshing…';
+    return;
+  }
   if (control.hasAttribute('data-done-for')) {
     setDonePhase(control, donePhase(matter));
     return;
@@ -1455,6 +1463,13 @@ function knownUndoStart(write, matter) {
     unobservedRevisions(write, before.version, matter.version) === 0;
 }
 
+function advanceMatterEditors(id, from, to) {
+  if (to !== from + 1) return;
+  for (const row of document.querySelectorAll(`[data-editor-for="${id}"][data-editor-draft-version="${from}"]`)) {
+    row.setAttribute('data-editor-draft-version', String(to));
+  }
+}
+
 function olderDisposition(matter) {
   return matter.version < (matterDispositionVersions.get(matter.id) ?? 0);
 }
@@ -1537,6 +1552,9 @@ async function runMatterWrite(write, button) {
   let reconcile = write.attempted;
   let current;
   const focus = { control: document.activeElement, intent: briefScrollIntent, route: location.hash };
+  const phoneDone = action === 'Done' && button === focus.control && button?.closest('.tabulator-row') && screenIs(NARROW)
+    ? { refits: briefPhoneRefits, intent: briefFocusIntent, restore: focusAfterDone(button) }
+    : null;
   for (const other of matterAttempts(id)) {
     if (other === write) continue;
     write.competing = other.competing = true;
@@ -1691,8 +1709,11 @@ async function runMatterWrite(write, button) {
     for (const previous of matterAttempts(id)) {
       if (matterRecovery(previous.phase) && olderDisposition(previous.before)) releaseMatterWrite(previous);
     }
-    if (action !== 'Undo') rebaseDrafts(view.drafts, id, before.version, answer.matter.version);
-    else if (knownUndoStart(write, predecessor)) rebaseDrafts(view.drafts, id, predecessor.version, answer.matter.version);
+    const base = action === 'Undo' ? predecessor : before;
+    if (action !== 'Undo' || knownUndoStart(write, base)) {
+      rebaseDrafts(view.drafts, id, base.version, answer.matter.version);
+      advanceMatterEditors(id, base.version, answer.matter.version);
+    }
   }
 
   let restoreFocus;
@@ -1710,6 +1731,15 @@ async function runMatterWrite(write, button) {
     const controls = doneControls(id);
     const current = controls.find((control) => control === document.activeElement) ?? controls.find(visibleControl) ?? button;
     if (current) restoreFocus = focusAfterDone(current);
+    // Only a phone grid fit can carry the initiating button after it left
+    // the page. A later focus move, scroll or route change takes precedence.
+    if (phoneDone && phoneDone.refits !== briefPhoneRefits && !button.closest('[data-view="brief"]')) {
+      const active = document.activeElement;
+      if (!active || active === document.body) restoreFocus = () => {
+        if (phoneDone.intent === briefFocusIntent && focus.intent === briefScrollIntent &&
+            focus.route === location.hash && screenIs(NARROW)) phoneDone.restore(true);
+      };
+    }
     if (changed && briefMotion()) {
       const row = controls.map(doneRow).find(visibleControl);
       row?.animate?.([{ opacity: 1 }, { opacity: .3 }], { duration: 150, easing: 'ease-out', fill: 'forwards' });
@@ -3001,6 +3031,7 @@ async function drawGridNow(byKind, fence) {
   const scrolled = fitting ? { body: document.body.scrollTop, page: window.scrollY } : null;
   const intent = briefScrollIntent;
   if (focusedBriefSource()) rememberBriefSourceFocus();
+  if (fitting && fit !== null) briefPhoneRefits += 1;
   if (grid.instance !== null && (grid.mode !== mode || grid.shape !== shape || fitting)) {
     takeDownGrid(false);
   }
@@ -3935,9 +3966,13 @@ export function whoName(who, agents) {
 // `fieldVersion` is given for one of the person's fields: the field's version
 // on this draw. A draft keeps the version of the field it was chosen against,
 // whatever redraws it, until the person chooses again.
-function editable({ label, shown, control, save, empty, key, version, fieldVersion, editing, shownAs = {} }) {
+function editable({ label, shown, control, save, empty, key, matter, version, fieldVersion, editing, shownAs = {} }) {
   const value = el('p', { ...shownAs, class: shown === '' ? 'field-value muted' : 'field-value', text: shown === '' ? empty : shown });
-  const row = el('div', { class: 'field' });
+  const row = el('div', { class: 'field', 'data-editor-for': matter.id, 'data-editor-draft-version': version });
+  // A new draft can start while the old detail is still shown. Only a
+  // proven adjacent change here advances the version it begins on.
+  const draftVersion = () => Number(row.getAttribute('data-editor-draft-version'));
+  const session = drawn.session;
   const edit = el('button', { type: 'button', class: 'button button-quiet field-button', 'aria-label': `Edit ${label.toLowerCase()}`, 'data-edit-key': key, text: 'Edit' });
   // One row: the label, the value, and Edit at the right.
   row.append(el('span', { class: 'field-label', text: label }), value, edit);
@@ -3954,19 +3989,22 @@ function editable({ label, shown, control, save, empty, key, version, fieldVersi
     const feedback = draft?.refusal ? el('p', { class: 'field-note', role: 'status', 'data-field-feedback': '' }) : null;
     if (feedback) say(feedback, draft.refusal);
     const cancel = el('button', { type: 'button', class: 'button', text: 'Cancel' });
+    const submit = el('button', { type: 'submit', class: 'button button-main', 'data-matter-save': '', disabled: draft?.saving === true, text: draft?.saving === true ? 'Saving…' : 'Save' });
+    registerMatterAction(submit, matter);
     // A note is there only when there is one: nothing is appended in its place.
     form.append(
       ...notes.map((note) => el('p', { class: 'field-note', role: 'status', text: note })),
       ...(feedback ? [feedback] : []),
       field,
-      el('div', { class: 'field-actions' }, el('button', { type: 'submit', class: 'button button-main', disabled: draft?.saving === true, text: draft?.saving === true ? 'Saving…' : 'Save' }), cancel),
+      el('div', { class: 'field-actions' }, submit, cancel),
     );
     const clearRefusal = (chosen) => {
       delete chosen.refusal;
       feedback?.remove();
     };
     field.addEventListener('input', () => {
-      keepDraft(view.drafts, key, field.value, version);
+      if (session !== drawn.session) return;
+      keepDraft(view.drafts, key, field.value, draftVersion());
       const chosen = view.drafts.get(key);
       clearRefusal(chosen);
       if (fieldVersion !== undefined) {
@@ -3977,24 +4015,24 @@ function editable({ label, shown, control, save, empty, key, version, fieldVersi
     });
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      keepDraft(view.drafts, key, field.value, version);
+      if (session !== drawn.session) return;
+      keepDraft(view.drafts, key, field.value, draftVersion());
       const draft = view.drafts.get(key);
+      // Wait for the owned disposition's detail redraw. A stale Save never
+      // sends or queues, even if Enter submits the form directly. A save
+      // already on its way still owns this draft until its answer arrives.
+      if (olderDisposition(matter) || draft.saving === true) return;
       if (fieldVersion !== undefined && draft.fieldVersion === undefined) {
         draft.fieldVersion = fieldVersion;
       }
       // Saved from a control that shows the conflict, with the field at the
       // version the refusal gave: the person confirms the choice against it.
-      if (draft.conflict !== undefined && draft.conflict === fieldVersion && draft.saving !== true) {
+      if (draft.conflict !== undefined && draft.conflict === fieldVersion) {
         draft.fieldVersion = fieldVersion;
         delete draft.conflict;
       }
-      // One save of a draft at a time: Save waits for the one on its way.
-      if (draft.saving === true) {
-        return;
-      }
       clearRefusal(draft);
       draft.saving = true;
-      const submit = form.querySelector('button[type="submit"]');
       submit.disabled = true;
       submit.textContent = 'Saving…';
       void save(field.value, { draft, value: field.value });
@@ -4104,7 +4142,7 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
   const editorTop = form ? active.scrollTop : null;
   const selection = form && typeof active.selectionStart === 'number'
     ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
-  const editField = (field) => editable({ ...field, editing: stateRefresh && formKey === field.key });
+  const editField = (field) => editable({ ...field, matter, editing: stateRefresh && formKey === field.key });
 
   function currentUndo() {
     const attempt = matterWrites.get(matter.id);
@@ -10534,10 +10572,14 @@ if (typeof document !== 'undefined') {
     }, { capture: true, passive: true });
   }
   document.addEventListener('focusin', (event) => {
-    if (event.target !== document.body) rememberBriefSourceFocus();
+    if (event.target !== document.body) {
+      briefFocusIntent += 1;
+      rememberBriefSourceFocus();
+    }
     if (pendingBriefBack && !event.target.closest('.tabulator-row')) pendingBriefBack = null;
   });
   window.addEventListener('hashchange', () => {
+    briefFocusIntent += 1;
     grid.sourceFocus = null;
     if (githubIssueRoute !== null && githubIssueRoute !== location.hash) closeGitHubIssue();
     const now = readRoute();

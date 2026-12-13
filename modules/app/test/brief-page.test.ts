@@ -3871,6 +3871,82 @@ async function editUndoField(box: PageNode, label: string, value: string): Promi
   return input;
 }
 
+for (const kind of ['Title', 'custom field', 'outside edit'] as const) {
+  test(`Done detail refresh holds the stale editor save: ${kind}`, async () => {
+    const own = await startBriefInstall();
+    try {
+      const id = own.brief.matters.water!;
+      const custom = kind === 'custom field';
+      const field = custom ? (await own.atCommandLine.call('field_add', { name: 'Reference', type: 'text' })).field as FieldOnScreen : null;
+      const label = field ? 'Reference' : 'Title';
+      const operation = field ? 'matter_field_set' : 'matter_edit';
+      const value = field ? 'Paper reference' : 'Water bill, revised';
+      const read = () => own.atCommandLine.call('matter_get', { matter: id });
+      const original = (await read()).matter as Matter;
+      await withPage(`#/matter/${id}`, { wide: false, on: own }, async (page) => {
+        const detail = q(page, '[data-matter]');
+        await page.until(() => detail.querySelector('.brief-done') !== null, 'open matter');
+        await page.idle();
+        if (kind === 'outside edit') {
+          assert.equal((await own.atCommandLine.call('matter_edit', { matter: id, version: original.version, notes: 'Outside notes' })).result, 'changed');
+        }
+        let oldInput: PageNode | null = null;
+        if (kind === 'Title') {
+          await detail.querySelector('[aria-label="Edit title"]')!.fire('click');
+          oldInput = detail.querySelector('.field-edit [aria-label="Title"]')!;
+          assert.notEqual(oldInput.parent!.querySelector('button[type="submit"]')!.getAttribute('aria-disabled'), 'true');
+        }
+        const held = page.hold('matter_get', 6000, (input) => input.matter === id);
+        try {
+          await detail.querySelector('.brief-done')!.fire('click');
+          await held.reached;
+          assert.match(q(page, '[data-notice-text]').textContent, /^Done:/);
+          assert.equal(q(page, '[data-notice-undo]').hidden, kind === 'outside edit');
+          if (oldInput === null) oldInput = await editUndoField(detail, label, value);
+          else {
+            oldInput.value = value;
+            await oldInput.fire('input');
+          }
+          oldInput.focus();
+          await oldInput.parent!.fire('submit');
+          await oldInput.parent!.fire('submit');
+          assert.equal(page.requests.filter((request) => request.operation === operation).length, 0, 'the stale form never sends or queues a write');
+          assert.equal(oldInput.parent!.querySelector('button[type="submit"]')!.getAttribute('aria-disabled'), 'true');
+          assert.equal(page.document.activeElement, oldInput);
+          assert.equal(oldInput.value, value);
+        } finally {
+          held.release();
+        }
+        await page.idle();
+        const current = detail.querySelector(`.field-edit [aria-label="${label}"]`)!;
+        assert.notEqual(current, oldInput);
+        assert.equal(current.value, value);
+        assert.equal(page.document.activeElement, current);
+        const beforeSave = (await read()).matter as Matter;
+        assert.equal(beforeSave.version, original.version + (kind === 'outside edit' ? 2 : 1));
+        assert.equal(beforeSave.state, 'done');
+        assert.equal(page.requests.filter((request) => request.operation === operation).length, 0);
+        assert.equal(noteOf(detail), kind === 'outside edit' ? NOTE : null);
+        await current.parent!.fire('submit');
+        await page.idle();
+        const attempts = page.requests.filter((request) => request.operation === operation).map((request) => request.input as Record<string, unknown>);
+        assert.equal(attempts.length, 1, 'only the deliberate save on a current editor sends');
+        assert.equal(attempts[0]!.version, beforeSave.version);
+        assert.equal(typeof attempts[0]!.request_id, 'string');
+        assert.notEqual(attempts[0]!.request_id, matterWritesOn(page, 'done')[0]!.request_id);
+        const final = await read();
+        const saved = final.matter as Matter;
+        assert.equal(saved.version, beforeSave.version + 1);
+        assert.equal(saved.state, 'done');
+        assert.equal(saved.notes, kind === 'outside edit' ? 'Outside notes' : original.notes);
+        assert.equal(field ? (final.values as Record<string, string>)[field.id] : saved.title, value);
+      });
+    } finally {
+      await own.close();
+    }
+  });
+}
+
 for (const kind of ['confirmed inverse', 'exact Retry', 'unexplained predecessor'] as const) {
   test(`Undo edit interaction keeps a later Notes draft: ${kind}`, async () => {
     const own = await startBriefInstall();
@@ -4919,6 +4995,78 @@ function withLegacyPhoneGrid(local: ReturnType<typeof recordingStorage>, body: (
 }
 
 const boxOf = (model: ComponentModel, key: string): PageNode & { checked?: boolean; disabled?: boolean } => model.row(key)!.querySelector('input[type="checkbox"]')!;
+
+for (const choice of ['same intent', 'focus moved', 'deliberate scroll'] as const) {
+  test(`a pending row Done follows its phone refit: ${choice}`, async () => {
+    const own = await startBriefInstall();
+    try {
+      const id = own.brief.matters.lumber!;
+      let fit = () => {};
+      const observer = class {
+        readonly changed: () => void;
+        constructor(changed: () => void) { this.changed = changed; }
+        observe(target: PageNode) {
+          if (target.hasAttribute('data-kinds')) fit = this.changed;
+        }
+      };
+      const grid = stubGrid(WORKS);
+      await withPage('#/', { wide: false, grid, on: own, window: { ResizeObserver: observer, innerWidth: 390 } }, async (page) => {
+        const kinds = q(page, '[data-kinds]') as PageNode & { clientWidth: number };
+        kinds.clientWidth = 345;
+        const selector = `[data-done-for="${id}"]`;
+        await page.until(() => kinds.querySelector(selector) !== null, 'initiating Done');
+        await page.idle();
+        const made = grid.made.created;
+        const done = kinds.querySelector(selector)!;
+        const rows = kinds.querySelectorAll('.stub-row .row-title');
+        const index = rows.indexOf(done.closest('.stub-row')!.querySelector('.row-title')!);
+        const next = rows[index + 1]!.getAttribute('href');
+        const body = q(page, 'body') as PageNode & { scrollTop: number };
+        const filter = q(page, '[data-filter]');
+        const hold = page.hold('matter_set_state', 6000, (input) => input.matter === id && input.to === 'done');
+        try {
+          done.focus();
+          await page.document.fire('focusin', { target: done });
+          await done.fire('keydown', { key: 'Enter' });
+          await done.fire('click');
+          await hold.reached;
+          // A browser loses focus to BODY as the grid destroys its button.
+          body.focus();
+          kinds.clientWidth = 315;
+          Object.assign((globalThis as typeof globalThis & { window: object }).window, { innerWidth: 360 });
+          fit();
+          await page.until(() => grid.made.created > made && kinds.querySelector(selector) !== null && kinds.querySelector(selector) !== done, 'the real app remount seam replaced the row');
+          assert.equal(kinds.querySelector(selector)!.getAttribute('data-done-saving'), 'yes');
+          if (choice === 'focus moved') {
+            filter.focus();
+            await page.document.fire('focusin', { target: filter });
+          } else if (choice === 'deliberate scroll') {
+            await page.document.fire('wheel');
+            body.scrollTop = 23;
+          }
+        } finally {
+          hold.release();
+        }
+        await page.idle();
+        assert.equal(kinds.querySelector(selector), null);
+        assert.equal(matterWritesOn(page, 'done').length, 1);
+        const actual = (await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter;
+        assert.equal(actual.state, 'done');
+        const active = page.document.activeElement;
+        if (choice === 'same intent') {
+          assert.equal(active?.getAttribute('href'), next, 'the confirming write resumes on the closest surviving row');
+        } else if (choice === 'focus moved') {
+          assert.equal(active, filter);
+        } else {
+          assert.equal(active, body);
+          assert.equal(body.scrollTop, 23);
+        }
+      });
+    } finally {
+      await own.close();
+    }
+  });
+}
 
 test('a Brief refit restores the focused Source after the component drops focus first', async () => {
   const own = await startBriefInstall();

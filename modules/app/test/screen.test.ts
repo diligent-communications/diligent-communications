@@ -861,7 +861,7 @@ test('what the person is typing is kept across a redraw, and the control says wh
   // opens again with it on a redraw, and Cancel lets it go.
   const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
   const editable = source.slice(source.indexOf('function editable('), source.indexOf('async function renderMatter('));
-  assert.ok(/field\.addEventListener\('input', \(\) => \{\s+keepDraft\(view\.drafts, key, field\.value, version\);/.test(editable));
+  assert.match(editable, /field\.addEventListener\('input', \(\) => \{\s+if \(session !== drawn\.session\) return;\s+keepDraft\(view\.drafts, key, field\.value, draftVersion\(\)\);/);
   assert.ok(editable.includes('const kept = view.drafts.get(key);') && editable.includes('open(kept);'));
   // The one place a draft is dropped outright is Cancel.
   assert.equal(Array.from(source.matchAll(/view\.drafts\.delete\(/g)).length, 1);
@@ -881,7 +881,7 @@ test('what the person is typing is kept across a redraw, and the control says wh
   assert.ok(source.includes("await otherMatterChange(matter, input, box.closest('[data-scroll]'));"));
   // The bounded write rebases and draws counts only from its confirmed change.
   const write = source.slice(source.indexOf('async function runMatterWrite('), source.indexOf('function markDone('));
-  assert.match(write, /const changed = answer\.result === 'changed';\s+if \(changed\) \{[\s\S]*?rebaseDrafts\(view\.drafts, id, before\.version, answer\.matter\.version\);/);
+  assert.match(write, /const changed = answer\.result === 'changed';\s+if \(changed\) \{[\s\S]*?rebaseDrafts\(view\.drafts, id, base\.version, answer\.matter\.version\);\s+advanceMatterEditors\(id, base\.version, answer\.matter\.version\);/);
   assert.match(write, /const counts = confirmedBriefCounts\(write, answer, observed\);[\s\S]*?releaseMatterWrite\(write\);\s+const drawing = rerender\(counts, \{ stateRefresh: true, keepMatter \}\);/);
   const undo = source.slice(source.indexOf('function showMatterNotice('), source.indexOf('function otherMatterChange('));
   assert.ok(undo.includes("newMatterWrite(answer.matter, null, 'Undo', owner)"));
@@ -919,7 +919,7 @@ test('a save that was made lets a draft go only when nothing more was typed whil
   assert.equal(save.includes('view.drafts.delete'), false);
   assert.equal(Array.from(source.matchAll(/save: \(value, sent\) => save\('(title|kind|lane|due|notes)', [^)]*\)?, sent\),/g)).length, 5);
   const editable = source.slice(source.indexOf('function editable('), source.indexOf('async function renderMatter('));
-  assert.ok(/keepDraft\(view\.drafts, key, field\.value, version\);\s+const draft = view\.drafts\.get\(key\);[\s\S]*?void save\(field\.value, \{ draft, value: field\.value \}\);/.test(editable));
+  assert.match(editable, /keepDraft\(view\.drafts, key, field\.value, draftVersion\(\)\);\s+const draft = view\.drafts\.get\(key\);[\s\S]*?if \(olderDisposition\(matter\) \|\| draft\.saving === true\) return;[\s\S]*?void save\(field\.value, \{ draft, value: field\.value \}\);/);
 });
 
 test('a late save settles only the draft it was sent from: a draft begun afresh is left, and a save that changed nothing moves no draft on', () => {
