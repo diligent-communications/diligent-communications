@@ -206,6 +206,10 @@ export class PageNode {
     this.attributes.set(name, String(value));
   }
 
+  removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
   getAttribute(name: string): string | null {
     return this.attributes.get(name) ?? null;
   }

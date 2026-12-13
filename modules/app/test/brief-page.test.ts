@@ -3586,6 +3586,75 @@ for (const local of [true, false]) {
   });
 }
 
+for (const [first, manual] of [['done', false], ['waiting', false], ['done', true], ['waiting', true]] as const) {
+  test(`a same-matter change waits for the issued ${first} ${manual ? 'explicit' : 'automatic'} retry`, async () => {
+    const id = it.brief.matters.registration!;
+    const before = await matterNow(id);
+    const second = first === 'done' ? 'waiting' : 'done';
+    try {
+      await withPage(`#/matter/${id}`, { wide: manual }, async (page) => {
+        const detail = q(page, manual ? '[data-panel-matter]' : '[data-matter]');
+        await page.until(() => detail.querySelector('.brief-done') !== null, 'the current Open detail');
+        await page.idle();
+        const activate = async (to: string) => {
+          if (to === 'done') await detail.querySelector('.brief-done')!.fire('click');
+          else {
+            await detail.querySelector('[data-more-anchor]')!.fire('click');
+            await chooseInSheet(page, 'waiting');
+          }
+        };
+        const losses = manual ? 2 : 1;
+        page.rewrite('matter_set_state', unavailableMatterReply, { times: losses, unsent: true, when: (input) => input.to === first });
+        let deliveries = 0;
+        const retry = page.hold('matter_set_state', 5000, (input) => input.to === first && ++deliveries === losses + 1, 'before send');
+        let blocked: string | null = null;
+        let during: Matter | undefined;
+        try {
+          await activate(first);
+          if (manual) {
+            const recovery = q(page, '[data-matter-recovery]');
+            await page.until(() => !recovery.hidden, 'the explicit exact Retry');
+            await recovery.querySelector('button')!.fire('click');
+          }
+          await retry.reached;
+          const otherControl = second === 'done' ? detail.querySelector('.brief-done')! : q(page, '[data-more="waiting"]');
+          if (second === 'waiting') await detail.querySelector('[data-more-anchor]')!.fire('click');
+          blocked = otherControl.getAttribute('aria-disabled');
+          if (second === 'done') await otherControl.fire('click');
+          else await chooseInSheet(page, 'waiting');
+          during = await matterNow(id);
+        } finally {
+          retry.release();
+        }
+        await page.idle();
+        const settled = await matterNow(id);
+        const deliveriesOfFirst = matterWritesOn(page, first);
+        assert.deepEqual(deliveriesOfFirst, Array.from({ length: losses + 1 }, () => deliveriesOfFirst[0]));
+        assert.deepEqual({ blocked, during: [during?.state, during?.version], state: [settled.state, settled.version],
+          competingRequests: matterWritesOn(page, second).length },
+        { blocked: 'true', during: ['open', before.version], state: [first, before.version + 1], competingRequests: 0 });
+        assert.equal(q(page, '[data-notice-undo]').hidden, false, 'the exact confirmed retry can be undone');
+        if (second === 'waiting') {
+          await detail.querySelector('[data-reopen]')!.fire('click');
+          await page.idle();
+        }
+        await afterDoublePress();
+        await activate(second);
+        await page.idle();
+        const fresh = matterWritesOn(page, second);
+        assert.equal(fresh.length, 1, 'a separate activation from a current control sends once');
+        assert.notEqual(fresh[0]!.request_id, deliveriesOfFirst[0]!.request_id);
+        const final = await matterNow(id);
+        assert.deepEqual([final.state, final.version], [second, before.version + (second === 'waiting' ? 3 : 2)]);
+        page.go(`#/matter/${id}?reload=1`);
+        await page.until(() => detail.querySelector(`.badge-${second}`) !== null, 'readback has the later explicit choice');
+      });
+    } finally {
+      await it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
+    }
+  });
+}
+
 test('an old Done receipt cannot confirm a later Done after the matter was reopened elsewhere', async () => {
   const id = it.brief.matters.lumber!;
   try {
@@ -3608,6 +3677,84 @@ test('an old Done receipt cannot confirm a later Done after the matter was reope
     });
   } finally {
     await it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
+  }
+});
+
+test('an unresolved exact replay blocks an unchanged matter through a Notes edit and leaves the other row usable', async () => {
+  const id = it.brief.matters.registration!;
+  const otherId = it.brief.matters.lumber!;
+  const before = await matterNow(id);
+  const other = await matterNow(otherId);
+  const route = `#/matter/${id}`;
+  const notes = 'Synthetic Notes during replay recovery.';
+  try {
+    await withPage(route, { wide: true, grid: stubGrid(WORKS) }, async (page) => {
+      const detail = q(page, '[data-panel-matter]');
+      const recovery = q(page, '[data-matter-recovery]');
+      const done = () => detail.querySelector('.brief-done')!;
+      await page.until(() => done() !== null, 'Open detail');
+      await page.idle();
+      page.rewrite('matter_set_state', unavailableMatterReply, { times: 2, unsent: true, when: (input) => input.matter === id });
+      await done().fire('click');
+      await page.until(() => !recovery.hidden, 'the issued replay is still unresolved');
+      const original = matterWritesOn(page, 'done')[0]!;
+      assert.deepEqual(matterWritesOn(page, 'done'), [original, original]);
+      const updated = await it.atCommandLine.call('matter_edit', { matter: id, version: before.version, notes });
+      assert.equal(updated.result, 'changed');
+      page.go(`${route}?current=1`);
+      await page.until(() => done()?.getAttribute('data-done-version') === String(before.version + 1), 'the current Notes revision');
+      await page.idle();
+      assert.equal(done().getAttribute('aria-disabled'), 'true', 'a Notes revision alone cannot unblock a different request ID');
+      assert.match(done().getAttribute('aria-description') ?? '', /^Retry Done/);
+      await detail.querySelector('[data-more-anchor]')!.fire('click');
+      const day = q(page, '[data-more-day]');
+      day.value = '2099-01-14';
+      day.focus();
+      await chooseInSheet(page, 'day');
+      assert.equal(sheetOf(page).popoverOpen, true);
+      assert.equal(day.value, '2099-01-14');
+      assert.equal(page.document.activeElement, day);
+      assert.match(q(page, '[data-more-replay]').textContent, /^Retry Done/);
+      assert.deepEqual(matterWritesOn(page, 'snoozed'), []);
+      assert.equal((await matterNow(id)).state, 'open');
+      await chooseInSheet(page, 'cancel');
+
+      await afterDoublePress();
+      await doneOf(page, other.title).fire('click');
+      await page.idle();
+      assert.equal((await matterNow(otherId)).version, other.version + 1);
+      assert.equal(q(page, '[data-notice-undo]').hidden, false, 'unrelated Undo remains available');
+      assert.deepEqual(matterWritesOn(page, 'done').filter((write) => write.matter === id), [original, original]);
+
+      await recovery.querySelector('button')!.fire('click');
+      await page.idle();
+      assert.equal(recovery.hidden, true);
+      assert.equal(q(page, '[data-notice-undo]').hidden, false);
+      assert.deepEqual(matterWritesOn(page, 'done').filter((write) => write.matter === id), [original, original, original]);
+      assert.deepEqual([(await matterNow(id)).state, (await matterNow(id)).version], ['done', before.version + 2]);
+      await q(page, '[data-notice-undo]').fire('click');
+      await page.idle();
+      await detail.querySelector('[data-more-anchor]')!.fire('click');
+      await chooseInSheet(page, 'waiting');
+      await page.idle();
+      assert.equal(matterWritesOn(page, 'waiting').length, 1);
+      assert.notEqual(matterWritesOn(page, 'waiting')[0]!.request_id, original.request_id);
+      const late = await it.onScreen.call('matter_set_state', original);
+      assert.equal(late.result, 'changed', 'the late original gets the already kept receipt for its ID');
+      assert.equal((late.matter as Matter).version, before.version + 2);
+      const db = await it.install.database();
+      const kept = await db.prepare('SELECT answer FROM operations_requests WHERE request_id = ?').bind(original.request_id).all<{ answer: string }>();
+      assert.deepEqual(kept.results.map((row) => JSON.parse(row.answer).matter.version), [before.version + 2]);
+      page.go(`${route}?readback=1`);
+      await page.until(() => detail.querySelector('.badge-waiting') !== null, 'the new choice survives a readback');
+      const final = await matterNow(id);
+      assert.deepEqual([final.state, final.version, final.notes], ['waiting', before.version + 4, notes]);
+    });
+  } finally {
+    await it.atCommandLine.call('matter_set_state', { matter: id, to: before.state });
+    await it.atCommandLine.call('matter_set_state', { matter: otherId, to: other.state });
+    const final = await matterNow(id);
+    if (final.notes !== before.notes) await it.atCommandLine.call('matter_edit', { matter: id, version: final.version, notes: before.notes });
   }
 });
 

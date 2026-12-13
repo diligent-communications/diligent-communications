@@ -736,7 +736,10 @@ function showNotice(text, undo, about = null, done = false) {
   notice.matterReceipt = null;
   notice.waiting = false;
   button.hidden = undo === undefined;
+  button.removeAttribute('aria-disabled');
+  setMatterReplayDescription(button, null);
   button.onclick = undo === undefined ? null : () => {
+    if (button.getAttribute('aria-disabled') === 'true') return;
     const returnFocus = document.activeElement === button;
     box.hidden = true;
     notice.waiting = false;
@@ -945,6 +948,7 @@ function setDonePhase(button, phase) {
 
 function donePhase(matter, continuing = matchesMatterControl(matterWrites.get(matter.id), matter, { to: 'done' }, 'Done')) {
   if (matterWrites.get(matter.id)?.phase === 'saving') return 'saving';
+  if (blockingMatterReplay(matter.id, continuing ? matterWrites.get(matter.id) : null)) return 'waiting';
   if (!continuing && staleMatterControl(matter)) return 'refreshing';
   return 'ready';
 }
@@ -1297,6 +1301,37 @@ function ownsMatterWrite(write) {
     (write.other ? otherMatterWrites.get(id)?.has(write) : matterWrites.get(id) === write);
 }
 
+function blockingMatterReplay(id, except = null) {
+  const currentVersion = matterReads.get(id)?.version ?? 0;
+  return matterAttempts(id).find((write) => {
+    if (write === except || !write.replayed || write.displaced) return false;
+    if (write.phase === 'saving') return true;
+    if (write.phase !== 'uncertain') return false;
+    // Reading the old disposition again, even at a newer edit revision,
+    // doesn't settle a replay. Keep the fresh-control path after a proven
+    // disposition change, including a return from an observed disposition.
+    return ![...write.versions.values()].some((matter) =>
+      matter.version > write.before.version && matter.version <= currentVersion && !sameMatterDisposition(matter, write.before));
+  });
+}
+
+function matterReplayDescription(write) {
+  return write.phase === 'saving'
+    ? `Waiting for ${write.action}. Choose again when it finishes.`
+    : `Retry ${write.action} in the recovery notice before choosing another action.`;
+}
+
+function setMatterReplayDescription(control, replay) {
+  if (replay) {
+    const description = matterReplayDescription(replay);
+    control.setAttribute('aria-description', description);
+    control.setAttribute('title', description);
+  } else if (control.hasAttribute('aria-description')) {
+    control.removeAttribute('aria-description');
+    control.removeAttribute('title');
+  }
+}
+
 function keepMatterNotice(id) {
   if (notice.about !== id || !notice.matterUndo || !noticeUndoes(id)) return;
   const waiting = matterAttempts(id).some(savingMatterWrite);
@@ -1332,14 +1367,19 @@ function updateMatterAction(control) {
   }
   if (control.hasAttribute('data-done-for')) {
     setDonePhase(control, donePhase(matter));
+    const continuing = matchesMatterControl(matterWrites.get(matter.id), matter, { to: 'done' }, 'Done');
+    setMatterReplayDescription(control, blockingMatterReplay(matter.id, continuing ? matterWrites.get(matter.id) : null));
     return;
   }
   const stale = staleMatterControl(matter);
   const reopen = control.hasAttribute('data-reopen-for');
   const saving = reopen && reopenSaving(matter.id);
-  const disabled = String(stale || saving);
+  const reopening = reopen ? matchingOtherMatterWrite(matter, { to: 'open' }, 'Reopen') : null;
+  const replay = reopen ? blockingMatterReplay(matter.id, reopening) : null;
+  const disabled = String(stale || saving || !!replay);
   if (control.getAttribute('aria-disabled') !== disabled) control.setAttribute('aria-disabled', disabled);
   if (reopen) {
+    setMatterReplayDescription(control, replay);
     const label = saving ? 'Reopening…' : 'Reopen';
     if (control.textContent !== label) control.textContent = label;
   } else if (stale && control.getAttribute('data-more-anchor') === 'on') {
@@ -1349,6 +1389,13 @@ function updateMatterAction(control) {
 
 function updateMatterActions(id) {
   for (const control of document.querySelectorAll(`[data-matter-action-for="${id}"]`)) updateMatterAction(control);
+  if (moreFor?.id === id) updateMoreReplay(id);
+  if (notice.matterUndo?.before.id === id) {
+    const undo = document.querySelector('[data-notice-undo]');
+    const replay = blockingMatterReplay(id);
+    undo.setAttribute('aria-disabled', String(!!replay));
+    setMatterReplayDescription(undo, replay);
+  }
 }
 
 function setMatterWritePhase(write, phase, focus) {
@@ -1427,8 +1474,9 @@ function drawMatterPending() {
 
 function drawMatterRecovery(focus) {
   const box = document.querySelector('[data-matter-recovery]');
-  const waiting = new Map([...allMatterAttempts(), ...displacedMatterChecks.values()]
+  const attempts = new Map([...allMatterAttempts(), ...displacedMatterChecks.values()]
     .filter((write) => !write.displaced && matterRecovery(write.phase)).map((write) => [write.request, write]));
+  const waiting = new Map(attempts);
   // Keep surviving rows in place so another matter's reply can't blur them.
   for (const row of [...box.children]) {
     if (!waiting.delete(row.getAttribute('data-recovery-request'))) row.remove();
@@ -1444,6 +1492,7 @@ function drawMatterRecovery(focus) {
     const text = write.check ? 'Check status' : ambiguous ? 'Close' : `Retry ${write.action}`;
     const label = `${ambiguous ? 'Close notice' : text} for ${write.before.title}`;
     const control = el('button', { type: 'button', class: 'notice-action', 'aria-label': label, text, onclick: (event) => {
+      if (!write.check && !ambiguous && blockingMatterReplay(write.before.id, write)) return;
       if (document.activeElement === event.target) focusMatterWrite(write.owner);
       if (write.check) void checkDisplacedMatter(write);
       else if (ambiguous) releaseMatterWrite(write);
@@ -1453,6 +1502,14 @@ function drawMatterRecovery(focus) {
     box.append(el('div', { class: 'matter-recovery-row', role: 'status', 'data-recovery-request': write.request },
       el('span', { text: ambiguous ? `${words} Review the current matter before making another change.` : words }),
       control));
+  }
+  for (const row of box.children) {
+    const write = attempts.get(row.getAttribute('data-recovery-request'));
+    if (write?.phase !== 'uncertain' || write.check) continue;
+    const control = row.querySelector('button');
+    const replay = blockingMatterReplay(write.before.id, write);
+    control.setAttribute('aria-disabled', String(!!replay));
+    setMatterReplayDescription(control, replay);
   }
   drawMatterPending();
 }
@@ -1521,11 +1578,15 @@ function reflectsMatter(row, current) {
 }
 
 function rememberMatterRead(matter) {
+  const blocked = blockingMatterReplay(matter.id);
   rememberMatterVersion(matter);
   if (olderObservation(matter)) return;
   const previous = matterReads.get(matter.id);
   matterReads.set(matter.id, matter);
-  if (previous && newerConflictingDisposition(matter, previous)) updateMatterActions(matter.id);
+  if (blocked !== blockingMatterReplay(matter.id) || (previous && newerConflictingDisposition(matter, previous))) {
+    updateMatterActions(matter.id);
+    if (blocked) drawMatterRecovery();
+  }
   if (!notice.matterReceipt || !newerConflictingDisposition(matter, notice.matterReceipt)) return;
   const box = document.querySelector('[data-notice]');
   const undo = box.querySelector('[data-notice-undo]');
@@ -1582,7 +1643,7 @@ async function runMatterWrite(write, button) {
   const { before, input, action, confirmed } = write;
   const id = before.id;
   const retry = write.phase === 'uncertain';
-  if (write.session !== drawn.session || (retry && !ownsMatterWrite(write))) return;
+  if (write.session !== drawn.session || (retry && !ownsMatterWrite(write)) || blockingMatterReplay(id, write)) return;
   let reconcile = write.attempted;
   let current;
   const focus = { control: document.activeElement, changes: briefFocusIntent, intent: briefScrollIntent, route: location.hash };
@@ -1682,6 +1743,17 @@ async function runMatterWrite(write, button) {
         return;
       }
     }
+    if (reconcile) {
+      if (blockingMatterReplay(id, write)) {
+        unresolved();
+        return;
+      }
+      // A first delivery can already be on the wire. Preserve that existing
+      // overlap, but do not let a new same-tab intent pass an issued replay.
+      write.replayed = true;
+      updateMatterActions(id);
+      drawMatterRecovery();
+    }
     write.attempted = true;
     answer = await send('matter_set_state', sent, AbortSignal.timeout(MATTER_REPLY_TIMEOUT));
     if (answer.result === 'not_signed_in') {
@@ -1717,6 +1789,7 @@ async function runMatterWrite(write, button) {
     current = await read();
     if (!owned() || write.displaced) return reconcileDisplaced(answer, current);
     if (current.result === 'unavailable') {
+      write.replayed = false; // The exact receipt has already settled the send.
       unresolved();
       return;
     }
@@ -1876,6 +1949,7 @@ function showMatterNotice(text, matter, answer, made, owner, predecessor, done =
   showNotice(text, undo, matter.id, done);
   notice.matterUndo = write;
   notice.matterReceipt = answer.matter;
+  if (write) updateMatterActions(matter.id);
   keepMatterNotice(matter.id);
 }
 
@@ -1885,9 +1959,13 @@ function staleMatterControl(matter) {
   return olderDisposition(matter) || newerConflictingDisposition(matterReads.get(matter.id), matter);
 }
 
+function matchingOtherMatterWrite(matter, input, action) {
+  return matterAttempts(matter.id).find((write) => write.other && matchesMatterControl(write, matter, input, action));
+}
+
 function otherMatterChange(matter, input, owner, confirmed) {
   const action = confirmed ? moreActionNames[input.to] : 'Reopen';
-  const prior = matterAttempts(matter.id).find((write) => write.other && matchesMatterControl(write, matter, input, action));
+  const prior = matchingOtherMatterWrite(matter, input, action);
   if (prior) return prior.phase === 'uncertain' ? runMatterWrite(prior) : undefined;
   // A settled revision fences new sends; a retained attempt still has its
   // own exact request and preflight.
@@ -1928,6 +2006,25 @@ export function personName(found) {
 
 let moreFor = null;
 
+function updateMoreReplay(id) {
+  const sheet = document.getElementById('more');
+  const replay = blockingMatterReplay(id);
+  const message = sheet.querySelector('[data-more-replay]');
+  const description = replay ? matterReplayDescription(replay) : '';
+  if (message.textContent !== description) message.textContent = description;
+  message.hidden = !replay;
+  for (const choice of sheet.querySelectorAll('[data-more]')) {
+    if (choice.dataset.more === 'cancel' || choice.dataset.more === 'github') continue;
+    if (replay) {
+      choice.setAttribute('aria-disabled', 'true');
+      choice.setAttribute('aria-describedby', message.getAttribute('id'));
+    } else {
+      choice.removeAttribute('aria-disabled');
+      choice.removeAttribute('aria-describedby');
+    }
+  }
+}
+
 // "More" opens as a sheet from the foot of a phone's screen, and with a mouse
 // as a compact menu under the button that opened it: that button, and only
 // it, is the menu's anchor.
@@ -1947,6 +2044,7 @@ function openMore(matter, button) {
   const waiting = sheet.querySelector('[data-more-state]');
   waiting.dataset.more = back ? 'open' : 'waiting';
   waiting.textContent = back ? 'Back on the Brief' : 'Mark waiting';
+  updateMoreReplay(matter.id);
   const day = sheet.querySelector('[data-more-day]');
   const now = new Date();
   const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
@@ -1982,6 +2080,7 @@ async function chooseMore(choice) {
     if (readRoute().path === `/matter/${matter.id}`) await openGitHubIssue(matter);
     return;
   }
+  if (blockingMatterReplay(matter.id)) return;
   let input;
   let words;
   if (choice === 'waiting' || choice === 'dismissed' || choice === 'open') {

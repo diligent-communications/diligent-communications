@@ -520,7 +520,9 @@ pre {
 }
 
 .button:disabled,
-.button[data-matter-action-for][aria-disabled="true"]:not([data-done-saving="yes"]) {
+.button[data-matter-action-for][aria-disabled="true"]:not([data-done-saving="yes"]),
+#more button[aria-disabled="true"],
+.notice-action[aria-disabled="true"] {
   cursor: default;
   opacity: 0.6;
 }
