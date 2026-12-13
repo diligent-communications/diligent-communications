@@ -3552,6 +3552,129 @@ for (const change of ['unsent', 'landed', 'unsent with Notes saves', 'landed wit
   });
 }
 
+for (const scenario of ['confirmed edits', 'exact Retry', 'custom field', 'external round trip'] as const) {
+  test(`Undo after same-tab matter edits: ${scenario}`, async () => {
+    const own = await startBriefInstall();
+    try {
+      const id = own.brief.matters.water!;
+      const field = scenario === 'custom field'
+        ? (await own.atCommandLine.call('field_add', { name: 'Reference', type: 'text' })).field as FieldOnScreen : null;
+      const read = () => own.atCommandLine.call('matter_get', { matter: id });
+      const before = (await read()).matter as Matter;
+      await withPage(`#/matter/${id}`, { wide: false, on: own }, async (page) => {
+        const box = q(page, '[data-matter]');
+        await page.until(() => box.querySelector('.brief-done') !== null, 'open matter');
+        await box.querySelector('.brief-done')!.fire('click');
+        await page.idle();
+        const undo = q(page, '[data-notice-undo]');
+        assert.equal(undo.hidden, false);
+        const title = 'Edited synthetic water bill';
+        const edits = [['Title', title], field ? ['Reference', 'Paper copy'] : ['Lane', 'household-test']] as const;
+        for (const [label, value] of edits) {
+          await box.querySelector(`button[aria-label="Edit ${label.toLowerCase()}"]`)!.fire('click');
+          const input = box.querySelector(`.field-edit [aria-label="${label}"]`)!;
+          input.value = value;
+          await input.fire('input');
+          await input.parent!.fire('submit');
+          await page.idle();
+        }
+        const changed = (await read()).matter as Matter;
+        assert.equal(changed.version, before.version + 3);
+        assert.equal(changed.state, 'done');
+        assert.equal(changed.title, title);
+        assert.equal(changed.lane, field ? before.lane : 'household-test');
+        assert.equal(undo.hidden, false);
+
+        const external = scenario === 'external round trip';
+        if (external) {
+          await own.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
+          await own.atCommandLine.call('matter_set_state', { matter: id, to: 'done' });
+        }
+        if (scenario === 'exact Retry') {
+          page.rewrite('matter_set_state', unavailableMatterReply, { times: 2, when: (input) => input.to === 'open' });
+        }
+        await undo.fire('click');
+        await page.idle();
+        const recovery = q(page, '[data-matter-recovery]');
+        if (external) {
+          assert.equal(matterWritesOn(page, 'open').length, 0, 'outside disposition changes remain unexplained');
+          assert.ok(recovery.querySelector('[data-recovery-close]'));
+        } else if (scenario === 'exact Retry') {
+          const attempts = matterWritesOn(page, 'open');
+          assert.equal(attempts.length, 2);
+          assert.deepEqual(attempts, [attempts[0], attempts[0]]);
+          assert.equal(recovery.hidden, false);
+          await recovery.querySelector('button')!.fire('click');
+          await page.idle();
+          assert.deepEqual(matterWritesOn(page, 'open'), [attempts[0], attempts[0], attempts[0]]);
+          assert.equal(recovery.hidden, true);
+        } else {
+          assert.equal(matterWritesOn(page, 'open').length, 1, 'Undo sends once after the two confirmed edits');
+          assert.equal(recovery.hidden, true);
+        }
+        const result = await read();
+        const final = result.matter as Matter;
+        assert.equal(final.state, external ? 'done' : 'open');
+        assert.equal(final.version, changed.version + (external ? 2 : 1));
+        assert.equal(final.snoozed_until, before.snoozed_until);
+        assert.equal(final.title, title);
+        assert.equal(final.lane, changed.lane);
+        if (field) assert.equal((result.values as Record<string, string>)[field.id], 'Paper copy');
+      });
+    } finally {
+      await own.close();
+    }
+  });
+}
+
+test('an older edit reply after leaving and returning cannot credit an unexplained Undo gap', async () => {
+  const own = await startBriefInstall();
+  try {
+    const id = own.brief.matters.water!;
+    const read = async () => (await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter;
+    await withPage(`#/matter/${id}`, { wide: false, on: own }, async (page) => {
+      const box = q(page, '[data-matter]');
+      await page.until(() => box.querySelector('.brief-done') !== null, 'open matter');
+      await box.querySelector('.brief-done')!.fire('click');
+      await page.idle();
+      const undo = q(page, '[data-notice-undo]');
+      assert.equal(undo.hidden, false);
+      await box.querySelector('button[aria-label="Edit title"]')!.fire('click');
+      const title = box.querySelector('.field-edit [aria-label="Title"]')!;
+      title.value = 'Held synthetic title';
+      await title.fire('input');
+      const held = page.hold('matter_edit');
+      try {
+        await title.parent!.fire('submit');
+        await held.reached;
+        const current = await read();
+        assert.equal(current.title, title.value);
+        assert.equal((await own.atCommandLine.call('matter_edit', {
+          matter: id, version: current.version, notes: 'A newer outside edit',
+        })).result, 'changed');
+        page.go('#/');
+        await page.until(() => !q(page, '[data-view="brief"]').hidden && q(page, '[data-view="matter"]').hidden, 'returned to Brief');
+        page.go(`#/matter/${id}`);
+        await page.until(() => box.querySelectorAll('.field-value').some((node) => node.textContent === 'A newer outside edit'), 'newer matter version rendered');
+      } finally {
+        held.release();
+      }
+      await page.idle();
+      assert.equal(undo.hidden, false);
+      await undo.fire('click');
+      await page.idle();
+      const final = await read();
+      assert.equal(final.state, 'done');
+      assert.equal(final.title, 'Held synthetic title');
+      assert.equal(final.notes, 'A newer outside edit');
+      assert.equal(matterWritesOn(page, 'open').length, 0);
+      assert.ok(q(page, '[data-matter-recovery]').querySelector('[data-recovery-close]'));
+    });
+  } finally {
+    await own.close();
+  }
+});
+
 test('landed Undo with external Notes becomes closeable and refreshes the matter and counts without replay', async () => {
   const id = it.brief.matters.registration!;
   const original = await matterNow(id);

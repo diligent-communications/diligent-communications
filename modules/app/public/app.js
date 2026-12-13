@@ -1240,7 +1240,7 @@ function newMatterWrite(before, input, action, owner, other = false) {
   const versions = new Map([[before.version, before]]);
   const seen = matterReads.get(before.id);
   if (seen) versions.set(seen.version, seen);
-  return { before, input, action, owner, other, request: crypto.randomUUID(), session: drawn.session, phase: 'ready', attempted: false, noteRevisions: new Set(), versions };
+  return { before, input, action, owner, other, request: crypto.randomUUID(), session: drawn.session, phase: 'ready', attempted: false, editRevisions: new Set(), versions };
 }
 
 function matterRecovery(phase) {
@@ -1426,7 +1426,7 @@ function sameDisposition(matter, input) {
 function unobservedRevisions(write, from, to) {
   if (to < from) return Infinity;
   let gap = to - from;
-  for (const version of write.noteRevisions) {
+  for (const version of write.editRevisions) {
     if (version >= from && version < to) gap -= 1;
   }
   return gap;
@@ -1444,7 +1444,7 @@ function matchesMatterControl(write, matter, input, action) {
 }
 
 // Leaving a disposition and coming back takes at least two changes that
-// weren't observed as Notes saves.
+// weren't confirmed as edits that kept the disposition.
 function keptDisposition(current, previous, write) {
   return sameMatterDisposition(current, previous) && unobservedRevisions(write, previous.version, current.version) <= 1;
 }
@@ -4087,6 +4087,24 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
     ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
   const editField = (field) => editable({ ...field, editing: stateRefresh && formKey === field.key });
 
+  function currentUndo() {
+    const attempt = matterWrites.get(matter.id);
+    if (attempt?.action === 'Undo' && !attempt.displaced) return attempt;
+    return noticeUndoes(matter.id) ? notice.matterUndo : null;
+  }
+
+  function rememberMatterEdit(undo, answer) {
+    if (answer.result !== 'changed' || answer.matter.id !== matter.id) return;
+    // Both edit operations check the version sent by the form. Credit only
+    // the exact transition while the same Undo still owns the evidence.
+    if (undo?.session === drawn.session && currentUndo() === undo &&
+        !olderObservation(answer.matter) && !olderDisposition(answer.matter) &&
+        answer.matter.version === matter.version + 1 && sameMatterDisposition(answer.matter, matter)) {
+      undo.editRevisions.add(matter.version);
+    }
+    rememberMatterRead(answer.matter);
+  }
+
   // Saves one field, and shows the matter as it now is. `sent` is the draft
   // the save was sent from and what it held then; a draft has one save on its
   // way at a time. What was typed is let go only when the save was made from
@@ -4094,22 +4112,17 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
   // the matter changed first, the page is shown as it is now with what was
   // typed still in its control.
   async function save(field, value, sent) {
-    const attempt = matterWrites.get(matter.id);
-    const undo = attempt?.action === 'Undo' ? attempt : notice.matterUndo;
+    const undo = currentUndo();
     const answer = await change('matter_edit', { matter: matter.id, version: matter.version, [field]: value });
-    if (answer.result === 'changed') rememberMatterRead(answer.matter);
-    if (field === 'notes' && undo?.before.id === matter.id && (matterWrites.get(matter.id) === undo || notice.matterUndo === undo) &&
-        answer.result === 'changed' && answer.matter.version === matter.version + 1 && sameMatterDisposition(answer.matter, matter)) {
-      // matter_edit checked the version sent by this form. Its receipt
-      // proves this particular revision was only a Notes save.
-      undo.noteRevisions.add(matter.version);
-    }
+    rememberMatterEdit(undo, answer);
     return saved(draftKey(field), sent, answer);
   }
 
   // A value of one of the person's fields, on the same rule as a field of the matter's own.
   async function saveValue(field, value, sent) {
+    const undo = currentUndo();
     const answer = await change('matter_field_set', { matter: matter.id, version: matter.version, field: field.id, field_version: sent.draft.fieldVersion ?? field.version, value });
+    rememberMatterEdit(undo, answer);
     // Refused because the field changed: kept on the draft, so whichever box
     // draws the matter next says so, and saving needs the person to confirm.
     if (answer.result === 'changed_since' && answer.field !== undefined && view.drafts.get(draftKey(fieldKey(field))) === sent.draft) {
