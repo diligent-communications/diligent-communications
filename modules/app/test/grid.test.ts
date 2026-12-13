@@ -682,8 +682,8 @@ test('a matter opens beside the grid on a wide screen, and on its own page other
   assert.equal(Array.from(source.matchAll(/await renderMatter\(/g)).length, 2);
   assert.ok(source.includes("{ box: panel.querySelector('[data-panel-matter]'), state: panel.querySelector('[data-panel-state]'), used: views.brief },"));
   assert.ok(source.includes("{ box: document.querySelector('[data-matter]'), state: document.querySelector('[data-matter-state]'), used: views.matter },"));
-  assert.ok(source.includes('await renderMatter(open, params, boxes[0].box, boxes[0].state, token);'));
-  assert.ok(source.includes('await renderMatter(open, params, boxes[1].box, boxes[1].state, token);'));
+  assert.ok(source.includes('await renderMatter(open, params, boxes[0].box, boxes[0].state, token, stateRefresh);'));
+  assert.ok(source.includes('await renderMatter(open, params, boxes[1].box, boxes[1].state, token, stateRefresh);'));
 });
 
 test("the page's rules do not loosen: _headers is as it was but for the frame the Mail tab needs and the page's own mark and manifest (frame-src, img-src and manifest-src, each 'self'), the page loads only files of this install, and the screen's own script never sets a style attribute, cssText or innerHTML", async () => {

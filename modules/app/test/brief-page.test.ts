@@ -977,6 +977,138 @@ test('winning More Undo stays usable past the notice lifetime while the older Do
   }
 });
 
+for (const outsideChange of [false, true]) {
+  test(`late unavailable Done preserves detail focus ${outsideChange ? 'through an external refresh' : 'without redrawing the winning detail'}`, async () => {
+    const id = it.brief.matters.registration!;
+    const wide = outsideChange;
+    try {
+      await withPage('#/', { wide, grid: stubGrid(WORKS) }, async (page) => {
+        await page.until(() => q(page, '[data-nav-count="brief"]').textContent !== '', 'initial counts');
+        page.go(`#/matter/${id}`);
+        const detail = q(page, wide ? '[data-panel-matter]' : '[data-matter]');
+        const status = q(page, '[data-brief-motion-status]');
+        await page.until(() => detail.querySelector('.brief-done') !== null, 'open matter');
+        await page.idle();
+        const announcements = status.replaced;
+        const done = page.hold('matter_set_state', 5000, (input) => input.to === 'done', 'before send');
+        page.rewrite('matter_set_state', unavailableMatterReply, { unsent: true, when: (input) => input.to === 'done' });
+        let active: PageNode;
+        let rendered: number;
+        try {
+          await detail.querySelector('.brief-done')!.fire('click');
+          await done.reached;
+          const more = detail.querySelector('[data-more-anchor]')!;
+          more.focus();
+          await more.fire('click');
+          await q(page, '[id="more"]').fire('click', { target: q(page, '[data-more="waiting"]') });
+          await page.until(() => detail.querySelector('.badge-waiting') !== null, 'Waiting has been drawn');
+          const edit = detail.querySelector(outsideChange ? '[aria-label="Edit notes"]' : '[aria-label="Edit kind"]')!;
+          if (outsideChange) {
+            await edit.fire('click');
+            active = detail.querySelector('textarea')!;
+            active.value = 'Synthetic draft from this screen';
+            await active.fire('input');
+            await it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
+          } else {
+            edit.focus();
+            active = edit;
+          }
+          rendered = detail.replaced;
+        } finally {
+          done.release();
+        }
+        await page.idle();
+        assert.equal(matterWritesOn(page, 'done').length, 1);
+        assert.equal(status.replaced, announcements + 1);
+        assert.match(q(page, '[data-notice-text]').textContent, /^Marked waiting:/);
+        assert.equal(q(page, '[data-notice-undo]').hidden, false);
+        if (outsideChange) {
+          const editor = detail.querySelector('textarea')!;
+          assert.ok(detail.querySelector('.badge-open'), 'the external disposition is shown');
+          assert.equal(editor.value, 'Synthetic draft from this screen');
+          assert.ok(page.document.activeElement === editor, 'the active editor keeps focus');
+          assert.notEqual(editor, active, 'the refresh applied the newer matter');
+        } else {
+          assert.equal(detail.replaced, rendered, 'the authoritative matter is already rendered');
+          assert.ok(page.document.activeElement === active, 'the original Edit kind keeps focus');
+          await active.fire('click');
+          assert.ok(page.document.activeElement === detail.querySelector('[aria-label="Kind"]'), 'Edit kind opens its editor');
+        }
+      });
+    } finally {
+      await it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
+    }
+  });
+}
+
+for (const editing of ['kind', 'notes', 'draft'] as const) {
+  test(`the winning redraw keeps deliberate ${editing} focus after the older Done reply`, async () => {
+    const id = it.brief.matters.registration!;
+    try {
+      await withPage('#/', { wide: true, grid: stubGrid(WORKS) }, async (page) => {
+        await page.until(() => q(page, '[data-nav-count="brief"]').textContent !== '', 'initial counts');
+        page.go(`#/matter/${id}`);
+        const detail = q(page, '[data-panel-matter]');
+        const status = q(page, '[data-brief-motion-status]');
+        await page.until(() => detail.querySelector('.brief-done') !== null, 'open matter');
+        await page.idle();
+        const announcements = status.replaced;
+        const done = page.hold('matter_set_state', 5000, (input) => input.to === 'done');
+        let redraw: ReturnType<StandInPage['hold']> | undefined;
+        const field = editing === 'kind' ? 'kind' : 'notes';
+        try {
+          await detail.querySelector('.brief-done')!.fire('click');
+          await done.reached;
+          assert.equal((await matterNow(id)).state, 'done');
+          redraw = page.hold('brief_list', 5000);
+          const more = detail.querySelector('[data-more-anchor]')!;
+          more.focus();
+          await more.fire('click');
+          await q(page, '[id="more"]').fire('click', { target: q(page, '[data-more="waiting"]') });
+          await redraw.reached;
+          assert.equal((await matterNow(id)).state, 'waiting');
+          if (editing === 'kind') {
+            done.release();
+            await page.until(() => detail.querySelector('.brief-done')?.getAttribute('aria-disabled') === 'false', 'the older Done retired');
+          }
+          const edit = detail.querySelector(`[aria-label="Edit ${field}"]`)!;
+          edit.focus();
+          if (editing === 'draft') {
+            await edit.fire('click');
+            const editor = detail.querySelector('textarea')!;
+            editor.value = 'Synthetic draft during the redraw';
+            await editor.fire('input');
+          }
+          done.release();
+          await page.until(() => detail.querySelector('.brief-done')?.getAttribute('aria-disabled') === 'false', 'the older Done retired');
+        } finally {
+          done.release();
+          redraw?.release();
+        }
+        await page.idle();
+        assert.ok(detail.querySelector('.badge-waiting'), 'the necessary redraw took place');
+        assert.equal(matterWritesOn(page, 'done').length, 1);
+        assert.equal(status.replaced, announcements + 1);
+        assert.match(q(page, '[data-notice-text]').textContent, /^Marked waiting:/);
+        assert.equal(q(page, '[data-notice-undo]').hidden, false);
+        if (editing === 'draft') {
+          const editor = detail.querySelector('textarea')!;
+          assert.equal(editor.value, 'Synthetic draft during the redraw');
+          assert.ok(page.document.activeElement === editor, 'the active editor keeps focus');
+        } else {
+          const edit = detail.querySelector(`[aria-label="Edit ${field}"]`)!;
+          assert.ok(page.document.activeElement === edit, `Edit ${field} keeps focus across replacement`);
+          await edit.fire('click');
+          assert.ok(page.document.activeElement === detail.querySelector(field === 'kind' ? 'select[aria-label="Kind"]' : 'textarea'),
+            `Edit ${field} opens its editor`);
+        }
+      });
+    } finally {
+      await it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
+    }
+  });
+}
+
 test('committed More keeps its Undo when the competing Done is refused', async () => {
   const id = it.brief.matters.registration!;
   const { title } = await matterNow(id);

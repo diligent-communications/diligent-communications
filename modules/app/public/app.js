@@ -1131,13 +1131,17 @@ async function runMatterWrite(write, button) {
   const owned = () => session === drawn.session && matterWrites.get(id) === write;
   const read = () => send('matter_get', { matter: id }, AbortSignal.timeout(MATTER_REPLY_TIMEOUT));
   const unresolved = () => setMatterWritePhase(write, 'uncertain', focus);
-  const endOutdated = () => {
+  const endOutdated = (current) => {
     releaseMatterWrite(write);
-    if (!olderDisposition(before)) showNotice(`${before.title} has changed since this ${action} attempt.`);
-    void rerender();
+    if (!olderDisposition(before)) {
+      showNotice(`${before.title} has changed since this ${action} attempt.`);
+    } else if (current.result === 'matter' && currentMatterDetail(current.matter)) {
+      return;
+    }
+    void rerender(null, { stateRefresh: true });
   };
-  const unproven = () => {
-    if (action !== 'Undo') return endOutdated();
+  const unproven = (current) => {
+    if (action !== 'Undo') return endOutdated(current);
     // A successful read with an unexplained gap cannot establish whether
     // this ID landed. Refresh the screen without replay or confirmation.
     setMatterWritePhase(write, 'ambiguous', focus);
@@ -1154,7 +1158,7 @@ async function runMatterWrite(write, button) {
       const starting = current.result === 'matter' && sameMatterDisposition(current.matter, before);
       const target = current.result === 'matter' && sameDisposition(current.matter, input);
       if ((!starting && !target) || (current.result === 'matter' && olderDisposition(current.matter))) {
-        endOutdated();
+        endOutdated(current);
         return;
       }
       if (target && !reconcile) {
@@ -1168,7 +1172,7 @@ async function runMatterWrite(write, button) {
       // account for one extra change beyond the starting disposition.
       const gap = unobservedRevisions(write, before.version, current.matter.version);
       if (!(starting && gap <= 1) && !(target && gap >= 1 && gap <= 2)) {
-        unproven();
+        unproven(current);
         return;
       }
     }
@@ -1205,11 +1209,11 @@ async function runMatterWrite(write, button) {
     }
     if (current.result !== 'matter' || !sameDisposition(current.matter, input)) {
       if (competing && current.result === 'matter') releaseMatterWrite(write);
-      else endOutdated();
+      else endOutdated(current);
       return;
     }
     if (!keptDisposition(current.matter, answer.matter, write)) {
-      unproven();
+      unproven(current);
       return;
     }
     if (olderDisposition(answer.matter)) {
@@ -3360,10 +3364,10 @@ export function whoName(who, agents) {
 // `fieldVersion` is given for one of the person's fields: the field's version
 // on this draw. A draft keeps the version of the field it was chosen against,
 // whatever redraws it, until the person chooses again.
-function editable({ label, shown, control, save, empty, key, version, fieldVersion, shownAs = {} }) {
+function editable({ label, shown, control, save, empty, key, version, fieldVersion, editing, shownAs = {} }) {
   const value = el('p', { ...shownAs, class: shown === '' ? 'field-value muted' : 'field-value', text: shown === '' ? empty : shown });
   const row = el('div', { class: 'field' });
-  const edit = el('button', { type: 'button', class: 'button button-quiet field-button', 'aria-label': `Edit ${label.toLowerCase()}`, text: 'Edit' });
+  const edit = el('button', { type: 'button', class: 'button button-quiet field-button', 'aria-label': `Edit ${label.toLowerCase()}`, 'data-edit-key': key, text: 'Edit' });
   // One row: the label, the value, and Edit at the right.
   row.append(el('span', { class: 'field-label', text: label }), value, edit);
   const open = (draft) => {
@@ -3426,10 +3430,20 @@ function editable({ label, shown, control, save, empty, key, version, fieldVersi
   };
   edit.addEventListener('click', () => open(undefined).focus());
   const kept = view.drafts.get(key);
-  if (kept !== undefined) {
+  if (kept !== undefined || editing) {
     open(kept);
   }
   return row;
+}
+
+const drawnMatterVersions = new WeakMap();
+
+function currentMatterDetail(matter) {
+  if (readRoute().path !== `/matter/${matter.id}`) return false;
+  const box = document.querySelector(screenIs(MATTER_BESIDE) ? '[data-panel-matter]' : '[data-matter]');
+  if (box.getAttribute('data-shows') === matter.id && drawnMatterVersions.get(box) >= matter.version) return true;
+  // The confirmed More can still be drawing the version the read found.
+  return otherMatterWrites.has(matter.id) && matterDispositionVersions.get(matter.id) === matter.version;
 }
 
 // A matter, drawn into `box` with its state line `state`: its own page on a
@@ -3439,12 +3453,13 @@ function editable({ label, shown, control, save, empty, key, version, fieldVersi
 // `token` is the number of the draw this belongs to. What it loads is drawn
 // only while that draw is still the latest, so an answer that comes back after
 // another matter was selected, or after signing out, is let go.
-async function renderMatter(id, params, box, state, token) {
+async function renderMatter(id, params, box, state, token, stateRefresh) {
   const got = await call('matter_get', { matter: id });
   if (!latest(token)) {
     return;
   }
   if (got.result !== 'matter' || got.matter.id !== id) {
+    drawnMatterVersions.delete(box);
     say(state, got.result === 'unknown_matter' ? got : { result: '', description: 'The matter could not be loaded.' });
     closeMore();
     box.replaceChildren(el('button', { type: 'button', class: 'button', text: 'Try again', onclick: () => void rerender() }));
@@ -3458,6 +3473,7 @@ async function renderMatter(id, params, box, state, token) {
   // Back to matter above it.
   const proposal = calendarOpened(params);
   if (proposal !== null) {
+    drawnMatterVersions.delete(box);
     closeMore();
     state.hidden = true;
     const back = `#/matter/${matter.id}${params.get('show') === 'waiting' ? '?show=waiting' : ''}`;
@@ -3482,6 +3498,18 @@ async function renderMatter(id, params, box, state, token) {
   view.agents = agents;
 
   const draftKey = (field) => `${matter.id}:${field}`;
+  // Read focus after the asynchronous loads, just before replacing this
+  // matter. The person may have moved from More while the draw was pending.
+  const active = document.activeElement;
+  const sameDetail = box.getAttribute('data-shows') === id && active?.closest('[data-panel-matter], [data-matter]') === box;
+  const form = sameDetail ? active.closest('[data-draft-key]') : null;
+  const formKey = form?.getAttribute('data-draft-key');
+  const editKey = sameDetail ? active.getAttribute('data-edit-key') : null;
+  const controlIndex = form ? [...form.elements].indexOf(active) : -1;
+  const editorTop = form ? active.scrollTop : null;
+  const selection = form && typeof active.selectionStart === 'number'
+    ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
+  const editField = (field) => editable({ ...field, editing: stateRefresh && formKey === field.key });
 
   // Saves one field, and shows the matter as it now is. `sent` is the draft
   // the save was sent from and what it held then; a draft has one save on its
@@ -3552,7 +3580,7 @@ async function renderMatter(id, params, box, state, token) {
     more,
   );
 
-  const title = editable({
+  const title = editField({
     label: 'Title',
     key: draftKey('title'),
     version: matter.version,
@@ -3564,7 +3592,7 @@ async function renderMatter(id, params, box, state, token) {
   });
   title.classList.add('field-title');
 
-  const kind = editable({
+  const kind = editField({
     label: 'Kind',
     key: draftKey('kind'),
     version: matter.version,
@@ -3579,7 +3607,7 @@ async function renderMatter(id, params, box, state, token) {
     },
     save: (value, sent) => save('kind', value, sent),
   });
-  const lane = editable({
+  const lane = editField({
     label: 'Lane',
     key: draftKey('lane'),
     version: matter.version,
@@ -3594,7 +3622,7 @@ async function renderMatter(id, params, box, state, token) {
     },
     save: (value, sent) => save('lane', laneOf(value), sent),
   });
-  const due = editable({
+  const due = editField({
     label: 'Due',
     key: draftKey('due'),
     version: matter.version,
@@ -3603,7 +3631,7 @@ async function renderMatter(id, params, box, state, token) {
     control: () => dateControl(matter.due ?? ''),
     save: (value, sent) => save('due', value, sent),
   });
-  const notes = editable({
+  const notes = editField({
     label: 'Notes',
     key: draftKey('notes'),
     version: matter.version,
@@ -3624,7 +3652,7 @@ async function renderMatter(id, params, box, state, token) {
   // The person's own fields, one row each, edited in place like the others.
   const values = got.values !== null && typeof got.values === 'object' ? got.values : {};
   const own = (Array.isArray(got.fields) ? got.fields : []).map((field) =>
-    editable({
+    editField({
       label: field.name,
       key: draftKey(fieldKey(field)),
       version: matter.version,
@@ -3749,15 +3777,14 @@ async function renderMatter(id, params, box, state, token) {
     el('section', { class: 'part', id: 'messages', 'aria-labelledby': 'messages-title' }, el('h2', { id: 'messages-title', tabindex: '-1', text: 'Messages' }), got.messages.length === 0 ? el('p', { class: 'muted', text: 'No messages are behind this matter now.' }) : messages),
     el('section', { class: 'part', 'aria-labelledby': 'history-title' }, el('h2', { id: 'history-title', text: 'History' }), history),
   ];
+  const scroll = formKey || editKey
+    ? [box.closest('[data-scroll]'), document.scrollingElement].filter(Boolean).map((node) => [node, node.scrollTop])
+    : [];
   closeMore();
-  const active = document.activeElement;
-  const draft = box.getAttribute('data-shows') === id && active?.closest('[data-panel-matter], [data-matter]') === box
-    ? active.closest('[data-draft-key]') : null;
-  const selection = draft && typeof active.selectionStart === 'number'
-    ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
   for (const animation of box.getAnimations?.() ?? []) animation.cancel();
   box.replaceChildren(...parts.filter((part) => part !== null));
   box.setAttribute('data-shows', matter.id);
+  drawnMatterVersions.set(box, matter.version);
   box.setAttribute('data-at', atMessages ? 'messages' : '');
   state.hidden = true;
   void projectOnMatter.draw(projectBox, matter.id);
@@ -3765,12 +3792,15 @@ async function renderMatter(id, params, box, state, token) {
   if (enterMessages) {
     box.querySelector('[id="messages-title"]').focus({ preventScroll: true });
     box.querySelector('[id="messages"]').scrollIntoView();
-  } else if (draft) {
-    const key = draft.getAttribute('data-draft-key');
-    const form = [...box.querySelectorAll('[data-draft-key]')].find((one) => one.getAttribute('data-draft-key') === key);
-    const control = form?.elements[[...draft.elements].indexOf(active)];
-    control?.focus({ preventScroll: true });
-    if (selection) control?.setSelectionRange?.(...selection);
+  } else if (!document.activeElement || document.activeElement === document.body) {
+    const control = formKey ? box.querySelector(`[data-draft-key="${formKey}"]`)?.elements[controlIndex]
+      : editKey ? box.querySelector(`[data-edit-key="${editKey}"]`) : null;
+    if (visibleControl(control)) {
+      control.focus({ preventScroll: true });
+      if (selection) control.setSelectionRange?.(...selection);
+      if (editorTop != null) control.scrollTop = editorTop;
+      for (const [node, top] of scroll) node.scrollTop = top;
+    }
   }
   if (briefEntry?.href === location.hash && !briefEntry.entered) {
     briefEntry.entered = true;
@@ -9389,6 +9419,7 @@ async function rerender(counts = null, { stateRefresh = false } = {}) {
         box.replaceChildren();
       }
       box.setAttribute('data-shows', '');
+      drawnMatterVersions.delete(box);
       state.hidden = true;
     }
   }
@@ -9398,7 +9429,7 @@ async function rerender(counts = null, { stateRefresh = false } = {}) {
     document.querySelector('[data-panel-close]').setAttribute('href', view.waiting ? '#/?show=waiting' : '#/');
     await renderBrief(token, current, counts, stateRefresh);
     if (open !== null && latest(token)) {
-      await renderMatter(open, params, boxes[0].box, boxes[0].state, token);
+      await renderMatter(open, params, boxes[0].box, boxes[0].state, token, stateRefresh);
     }
     // The person is signed in: mail is read ahead, once a session.
     if (view.brief !== null) {
@@ -9418,7 +9449,7 @@ async function rerender(counts = null, { stateRefresh = false } = {}) {
   } else if (views.matter) {
     view.open = null;
     document.querySelector('[data-matter-back]')?.setAttribute('href', params.get('show') === 'waiting' ? '#/?show=waiting' : '#/');
-    await renderMatter(open, params, boxes[1].box, boxes[1].state, token);
+    await renderMatter(open, params, boxes[1].box, boxes[1].state, token, stateRefresh);
   } else if (views.search) {
     await renderSearch(params.get('words') ?? '', token);
   } else if (views.held) {
