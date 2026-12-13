@@ -4686,6 +4686,118 @@ test('a Brief refit restores the focused Source after the component drops focus 
   }
 });
 
+test('viewport refits reveal a formerly visible Source by the smallest scroll', async () => {
+  const own = await startBriefInstall();
+  try {
+    await loadBriefSources(own.install, own.onScreen, 'a1b2');
+    const frames: ((time: number) => void)[] = [];
+    const requestAnimationFrame = (callback: (time: number) => void) => frames.push(callback);
+    await withPage('#/', { wide: false, grid: stubGrid(WORKS), on: own, window: { requestAnimationFrame } }, async (page) => {
+      Object.assign(q(page, '[data-kinds]'), { clientWidth: 310 });
+      await page.until(() => page.document.querySelector('.stub-row .row-source') !== null, 'the compact Source');
+      await page.idle();
+      const source = q(page, '.stub-row .row-source');
+      const filter = q(page, '[data-filter]');
+      const body = q(page, 'body') as PageNode & { scrollTop: number; clientHeight: number };
+      const header = q(page, 'header.bar');
+      const footer = q(page, '[data-status-bar]');
+      const retry = q(page, '[data-matter-recovery]');
+      let height = 800;
+      let contentTop = 946;
+      let scrollTop = 235;
+      let max = 400;
+      let retryLeft = 100;
+      const rect = (top: number, height: number) => ({ top, bottom: top + height, left: 0, right: 44, width: 44, height });
+      Object.defineProperty(body, 'scrollTop', {
+        get: () => scrollTop,
+        set: (value: number) => { scrollTop = Math.min(max, Math.max(0, value)); },
+      });
+      Object.assign(source, { getBoundingClientRect: () => rect(contentTop - scrollTop, 44) });
+      Object.assign(header, { getBoundingClientRect: () => rect(0, 53) });
+      Object.assign(footer, { getBoundingClientRect: () => rect(height - 45, 45) });
+      Object.assign(retry, { getBoundingClientRect: () => ({ ...rect(664, 95), left: retryLeft, right: retryLeft + 200 }) });
+      function viewport(width: number, nextHeight: number) {
+        height = nextHeight;
+        Object.assign((globalThis as typeof globalThis & { window: object }).window, { innerWidth: width, innerHeight: height });
+        Object.assign(q(page, 'html'), { clientWidth: width });
+        body.clientHeight = height - 45;
+      }
+      async function focus(node: PageNode) {
+        node.focus();
+        await page.document.fire('focusin', { target: node });
+      }
+      async function finishResize() {
+        while (frames.length) {
+          for (const callback of frames.splice(0)) callback(0);
+          await page.idle();
+        }
+      }
+      async function resize(width: number, nextHeight: number, top: number) {
+        viewport(width, nextHeight);
+        contentTop = top;
+        await page.windowEvent('resize', {});
+        await finishResize();
+        assert.equal(page.document.activeElement, source);
+      }
+      viewport(500, 800);
+      await focus(source);
+      await resize(360, 800, 959);
+      assert.equal(scrollTop, 248, 'the bottom edge clears the status bar');
+      await resize(500, 800, 946);
+      assert.equal(scrollTop, 248, 'the exact scroll survives when the whole link fits');
+
+      contentTop = 249;
+      body.scrollTop = 196;
+      await page.document.fire('scroll', { target: body });
+      await resize(360, 800, 238);
+      assert.equal(scrollTop, 185, 'the top edge clears the header');
+
+      await resize(360, 900, 946);
+      await page.document.fire('wheel');
+      contentTop = 946;
+      body.scrollTop = 216;
+      await page.document.fire('scroll', { target: body });
+      max = 230;
+      await resize(360, 740, 959);
+      assert.equal(scrollTop, 230, 'the scroll stops at the available end');
+
+      max = 400;
+      retry.hidden = false;
+      await resize(500, 900, 946);
+      await resize(360, 820, 959);
+      assert.equal(scrollTop, 230, 'a notice beside the link does not constrain it');
+      retryLeft = 0;
+      await resize(359, 820, 959);
+      assert.equal(scrollTop, 339, 'the link clears the overlapping Retry with the footer already clear');
+      retry.hidden = true;
+
+      await page.document.fire('wheel');
+      body.scrollTop = 100;
+      await page.document.fire('scroll', { target: body });
+      await resize(500, 800, 946);
+      assert.equal(scrollTop, 100, 'a deliberately offscreen link stays put');
+
+      body.scrollTop = 235;
+      await page.document.fire('scroll', { target: body });
+      viewport(360, 800);
+      contentTop = 959;
+      await page.windowEvent('resize', {});
+      await page.document.fire('wheel');
+      body.scrollTop = 190;
+      await page.document.fire('scroll', { target: body });
+      await finishResize();
+      assert.equal(scrollTop, 190, 'a wheel before the last fit takes precedence');
+      await focus(filter);
+      await page.windowEvent('resize', {});
+      await finishResize();
+      assert.equal(page.document.activeElement, filter);
+      assert.equal(scrollTop, 190);
+    });
+  } finally {
+    await own.close();
+  }
+});
+
 test('a Done confirmation reveals only the Source it actually covers', async () => {
   const own = await startBriefInstall();
   try {

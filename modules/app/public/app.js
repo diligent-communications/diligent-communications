@@ -1017,14 +1017,19 @@ function briefFocusFallback() {
   return visibleControl(filter) ? filter : document.querySelector('[data-nav][aria-current="page"]');
 }
 
-function briefStackOverlap(rect, stack) {
-  if (rect.right <= stack.left || rect.left >= stack.right) return null;
+function briefScrollRoom() {
   const wide = screenIs(WIDE);
   const owner = wide ? document.querySelector('[data-scroll="rows"]') :
     visibleControl(document.querySelector('[data-status-bar]')) ? document.body : document.scrollingElement;
   const bottom = wide ? owner.getBoundingClientRect().bottom : (owner === document.body ? owner.clientHeight : window.innerHeight);
-  if (stack.top >= bottom) return null;
   const top = wide ? owner.getBoundingClientRect().top : 0;
+  return { owner, top, bottom };
+}
+
+function briefStackOverlap(rect, stack) {
+  if (rect.right <= stack.left || rect.left >= stack.right) return null;
+  const { owner, top, bottom } = briefScrollRoom();
+  if (stack.top >= bottom) return null;
   return { owner, covered: rect.bottom - stack.top, within: rect.bottom > top && rect.top < bottom };
 }
 
@@ -1036,6 +1041,46 @@ function briefRecoveryOverlap(link, rect = doneRow(link)?.getBoundingClientRect?
 function focusedBriefSource() {
   const active = document.activeElement;
   return active?.matches('.row-source') && active.closest('[data-view="brief"]') && visibleControl(active) ? active : null;
+}
+
+function briefSourceRoom(source) {
+  // The Source focus ring is inset, so the whole ring fits with the link.
+  const rect = source.getBoundingClientRect?.();
+  if (!rect?.width || !rect.height || rect.left < 0 || rect.right > document.documentElement.clientWidth) return null;
+  const room = briefScrollRoom();
+  const overlapping = (node) => {
+    const box = visibleControl(node) && node.getBoundingClientRect?.();
+    return box && box.left < rect.right && box.right > rect.left ? box : null;
+  };
+  const top = Math.max(room.top, overlapping(document.querySelector('header.bar'))?.bottom ?? 0);
+  const bottom = Math.min(room.bottom, overlapping(document.querySelector('[data-status-bar]'))?.top ?? window.innerHeight);
+  const notices = [...document.querySelector('.notice-stack').children].map(overlapping)
+    .filter((box) => box && box.bottom > top && box.top < bottom)
+    .sort((a, b) => a.top - b.top);
+  return { rect, top, bottom, notices, owner: room.owner };
+}
+
+function briefSourceScroll({ rect, top, bottom, notices }) {
+  let above = top;
+  let closest = null;
+  // Only consider the clear spans between overlapping notices and the bars.
+  for (const box of [...notices, { top: bottom, bottom }]) {
+    if (box.top - above >= rect.height) {
+      const fitsAt = Math.max(above, Math.min(rect.top, box.top - rect.height));
+      const move = rect.top - fitsAt;
+      if (closest === null || Math.abs(move) < Math.abs(closest)) closest = move;
+    }
+    above = Math.max(above, box.bottom);
+  }
+  return closest;
+}
+
+function rememberBriefSourcePosition(saved, source) {
+  const room = briefSourceRoom(source);
+  Object.assign(saved, {
+    source, width: window.innerWidth, height: window.innerHeight, scroll: briefScrollPosition(),
+    visible: Boolean(room && briefSourceScroll(room) === 0),
+  });
 }
 
 function revealSourceAfterBriefDraw(current) {
@@ -1073,10 +1118,8 @@ function rememberBriefSourceFocus() {
   // cleared. Keep its original scroll until the person moves or scrolls.
   if (saved?.id === id && saved.session === drawn.session && saved.route === location.hash &&
       saved.intent === briefScrollIntent) return;
-  grid.sourceFocus = {
-    id, source, session: drawn.session, route: location.hash, width: window.innerWidth,
-    intent: briefScrollIntent, scroll: briefScrollPosition(),
-  };
+  grid.sourceFocus = { id, session: drawn.session, route: location.hash, intent: briefScrollIntent };
+  rememberBriefSourcePosition(grid.sourceFocus, source);
 }
 
 function rememberBriefSourceScroll() {
@@ -1084,7 +1127,7 @@ function rememberBriefSourceScroll() {
   if (!source) return;
   const saved = grid.sourceFocus;
   if (!saved || saved.intent !== briefScrollIntent) rememberBriefSourceFocus();
-  else if (saved.source === source && saved.width === window.innerWidth) saved.scroll = briefScrollPosition();
+  else if (saved.source === source && saved.width === window.innerWidth && saved.height === window.innerHeight) rememberBriefSourcePosition(saved, source);
 }
 
 function restoreBriefSourceFocus({ allowFallback = true, refitting = false } = {}) {
@@ -1105,6 +1148,27 @@ function restoreBriefSourceFocus({ allowFallback = true, refitting = false } = {
   const target = link ?? visibleBriefTitles().find((title) =>
     title.getAttribute('data-tracker-control-qid') === saved.id) ?? briefFocusFallback();
   if (target !== active) target?.focus({ preventScroll: true });
+  return link;
+}
+
+function finishBriefSourceResize(saved, width, height) {
+  const queue = grid.queue;
+  void queue.then(() => window.requestAnimationFrame(() => {
+    if (grid.sourceFocus !== saved || width !== window.innerWidth || height !== window.innerHeight) return;
+    // A scrollbar can queue another fit after the first draw.
+    if (queue !== grid.queue) {
+      finishBriefSourceResize(saved, width, height);
+      return;
+    }
+    const link = restoreBriefSourceFocus({ allowFallback: false, refitting: true });
+    if (!link || saved.intent !== briefScrollIntent) return;
+    const room = saved.visible && briefSourceRoom(link);
+    if (room) {
+      const move = briefSourceScroll(room);
+      if (move) room.owner.scrollTop += move > 0 ? Math.ceil(move) : Math.floor(move);
+    }
+    rememberBriefSourcePosition(saved, link);
+  }));
 }
 
 function revealBriefRow(link) {
@@ -10397,13 +10461,8 @@ if (typeof document !== 'undefined') {
     fitsStartAgain();
     const saved = grid.sourceFocus;
     if (saved && window.requestAnimationFrame) {
-      window.requestAnimationFrame(() => {
-        // Some widths only redraw the component's tables.
-        const queue = grid.queue;
-        void queue.then(() => {
-          if (grid.sourceFocus === saved && queue === grid.queue) restoreBriefSourceFocus({ allowFallback: false, refitting: true });
-        });
-      });
+      const { innerWidth: width, innerHeight: height } = window;
+      window.requestAnimationFrame(() => finishBriefSourceResize(saved, width, height));
     }
   });
   window.addEventListener('resize', fitColumnsMenu);
