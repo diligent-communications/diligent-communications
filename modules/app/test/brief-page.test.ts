@@ -2125,6 +2125,81 @@ for (const wide of [true, false]) {
   });
 }
 
+test('a pending Done follows the Retry stack without a scroll event', async () => {
+  const [a, b] = [it.brief.matters.registration!, it.brief.matters.lumber!];
+  const originalA = await matterNow(a);
+  const originalB = await matterNow(b);
+  try {
+    const window = { requestAnimationFrame: (frame: () => void) => setImmediate(frame) };
+    await withPage('#/', { wide: false, grid: stubGrid(WORKS), window }, async (page) => {
+      const pending = q(page, '[data-matter-pending-rows]');
+      const recovery = q(page, '[data-matter-recovery]');
+      const status = q(page, '[data-matter-pending-status]');
+      const rect = (top: number, bottom: number) => ({ left: 40, right: 100, top, bottom, width: 60, height: bottom - top });
+      const installBounds = (button: PageNode, top: () => number) => Object.assign(button.querySelector('.brief-done-pending')!, {
+        getBoundingClientRect: () => rect(top(), top() + 18),
+      });
+      const visible = (title: string) => pending.textContent.includes(`Saving Done for ${title}`);
+      await page.until(() => stubTitles(page).includes(originalB.title), 'starting Done rows');
+      page.rewrite('matter_set_state', unavailableMatterReply, { times: 2, unsent: true, when: (input) => input.matter === a });
+      await doneOf(page, originalA.title).fire('click');
+      await page.idle();
+      const retry = q(page, '[data-matter-recovery] button');
+      const old = matterWritesOn(page, 'done')[0];
+      let labelTop = 72;
+      Object.assign(q(page, 'html'), { clientWidth: 200, clientHeight: 100 });
+      Object.assign(recovery, { getBoundingClientRect: () => rect(68, 100) });
+      Object.assign(pending, { getBoundingClientRect: () => rect(95 - 22 * pending.children.length, 95) });
+      installBounds(doneOf(page, originalA.title), () => 105);
+      const action = doneOf(page, originalB.title);
+      installBounds(action, () => labelTop);
+      await afterDoublePress();
+      const held = page.hold('matter_set_state', 5000, (input) => input.matter === b, 'before send');
+      try {
+        action.focus();
+        await action.fire('click');
+        await held.reached;
+        assert.equal(visible(originalB.title), true, 'the Retry notice covers the in-view label');
+        const announcements = status.replaced;
+        for (const [top, fallback] of [[28, false], [104, true], [72, true]] as const) {
+          labelTop = top;
+          await page.document.fire('scroll');
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          assert.equal(visible(originalB.title), fallback);
+        }
+        assert.equal(page.document.activeElement, action);
+        assert.equal(status.replaced, announcements);
+
+        const heldRetry = page.hold('matter_set_state', 5000, (input) => input.matter === a);
+        try {
+          await retry.fire('click');
+          await heldRetry.reached;
+          assert.equal(recovery.hidden, true);
+          assert.equal(visible(originalA.title), true);
+          assert.equal(visible(originalB.title), true, 'the offscreen Retry now has its own pending cue covering the label');
+          assert.equal(page.document.activeElement, action);
+          assert.equal(status.replaced, announcements + 1);
+          assert.deepEqual(matterWritesOn(page, 'done').filter((input) => input.matter === a), [old, old, old]);
+        } finally {
+          heldRetry.release();
+        }
+        await page.until(() => !visible(originalB.title), 'the stack clears with only its own fallback left');
+        assert.equal(status.replaced, announcements + 1);
+      } finally {
+        held.release();
+      }
+      await page.idle();
+      assert.equal(pending.hidden, true);
+      assert.equal(matterWritesOn(page, 'done').filter((input) => input.matter === b).length, 1);
+      assert.equal((await matterNow(a)).version, originalA.version + 1);
+      assert.equal((await matterNow(b)).version, originalB.version + 1);
+    });
+  } finally {
+    await it.atCommandLine.call('matter_set_state', { matter: a, to: 'open' });
+    await it.atCommandLine.call('matter_set_state', { matter: b, to: 'open' });
+  }
+});
+
 test('the first Mark waiting receipt retires after its own phone refresh reads the peer Reopen', async () => {
   const id = it.brief.matters.registration!;
   const original = await matterNow(id);

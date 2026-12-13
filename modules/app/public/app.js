@@ -979,15 +979,22 @@ function visibleControl(node) {
   return node?.checkVisibility?.() ?? Boolean(node && !node.closest('[hidden]'));
 }
 
-function visibleDonePending(button) {
+function overlapsRect(rect, other) {
+  return rect.left < other.right && rect.right > other.left && rect.top < other.bottom && rect.bottom > other.top;
+}
+
+function donePendingRect(button) {
+  return button.querySelector('.brief-done-pending')?.getBoundingClientRect?.();
+}
+
+function visibleDonePending(button, blockers) {
   if (!visibleControl(button)) return false;
-  const rect = button.querySelector('.brief-done-pending')?.getBoundingClientRect?.();
+  const rect = donePendingRect(button);
   if (!rect) return true;
   const viewport = document.documentElement;
   if (!rect.width || !rect.height || rect.left < 0 || rect.top < 0 ||
-      rect.right > viewport.clientWidth || rect.bottom > viewport.clientHeight) return false;
-  // Use each clipping ancestor's client box. The fallback notice may cover
-  // the inline label for an instant as the row scrolls back into view.
+      rect.right > viewport.clientWidth || rect.bottom > viewport.clientHeight ||
+      blockers.some((other) => overlapsRect(rect, other))) return false;
   for (let clip = button.parentElement; clip && clip !== viewport; clip = clip.parentElement) {
     const { overflowX, overflowY } = window.getComputedStyle(clip);
     if (overflowX === 'visible' && overflowY === 'visible') continue;
@@ -1183,9 +1190,16 @@ function releaseMatterWrite(write) {
   setMatterWritePhase(write, 'ready');
 }
 
+function addMatterPendingRow(box, write, text) {
+  box.append(el('div', { class: 'matter-recovery-row', 'data-pending-request': write.request, 'data-matter-pending': write.action }, el('span', { text })));
+}
+
 function drawMatterPending() {
   const box = document.querySelector('[data-matter-pending-rows]');
+  const blockers = ['[data-matter-recovery]', '[data-notice]'].map((selector) => document.querySelector(selector))
+    .filter(visibleControl).map((notice) => notice.getBoundingClientRect?.()).filter(Boolean);
   const visible = new Map();
+  const inlineDone = [];
   const announcements = [];
   let anySaving = false;
   for (const write of [...allMatterAttempts(), ...displacedMatterChecks.values()]) {
@@ -1199,24 +1213,35 @@ function drawMatterPending() {
     const text = `${action} ${write.before.title}…`;
     if (!write.pendingAnnounced) announcements.push(text);
     write.pendingAnnounced = true;
-    const inline = write.action === 'Done' && doneControls(write.before.id).some((button) =>
-      button.getAttribute('data-done-saving') === 'yes' && visibleDonePending(button));
-    if (write.check || !inline) visible.set(write.request, { write, text });
+    const inline = write.action === 'Done' && !write.check ? doneControls(write.before.id).filter((button) =>
+      button.getAttribute('data-done-saving') === 'yes' && visibleDonePending(button, blockers)) : [];
+    if (inline.length) inlineDone.push({ write, text, labels: inline.map(donePendingRect) });
+    else visible.set(write.request, { write, text });
   }
   for (const row of [...box.children]) {
     if (!visible.delete(row.getAttribute('data-pending-request'))) row.remove();
   }
   for (const { write, text } of visible.values()) {
-    box.append(el('div', { class: 'matter-recovery-row', 'data-pending-request': write.request, 'data-matter-pending': write.action }, el('span', { text })));
+    addMatterPendingRow(box, write, text);
   }
   box.hidden = box.children.length === 0;
+  // Start with notices needed independently of this box. Adding another
+  // notice grows the box upwards, so each newly covered label joins once.
+  let uncovered = inlineDone;
+  while (!box.hidden && uncovered.length) {
+    const bounds = box.getBoundingClientRect?.();
+    if (!bounds) break;
+    const covered = uncovered.filter(({ labels }) => labels.every((rect) => rect && overlapsRect(rect, bounds)));
+    if (!covered.length) break;
+    for (const { write, text } of covered) addMatterPendingRow(box, write, text);
+    uncovered = uncovered.filter((entry) => !covered.includes(entry));
+  }
   const status = document.querySelector('[data-matter-pending-status]');
   if (announcements.length) status.textContent = announcements.join(' ');
   else if (!anySaving && status.textContent) status.textContent = '';
 }
 
 function drawMatterRecovery(focus) {
-  drawMatterPending();
   const box = document.querySelector('[data-matter-recovery]');
   const waiting = new Map([...allMatterAttempts(), ...displacedMatterChecks.values()]
     .filter((write) => !write.displaced && matterRecovery(write.phase)).map((write) => [write.request, write]));
@@ -1245,6 +1270,7 @@ function drawMatterRecovery(focus) {
       el('span', { text: ambiguous ? `${words} Review the current matter before making another change.` : words }),
       control));
   }
+  drawMatterPending();
 }
 
 function focusMatterWrite(owner) {
@@ -10156,6 +10182,16 @@ if (typeof document !== 'undefined') {
   }
   // The browser tells of each change of the room the grid has, and a narrow
   // grid is fitted to it.
+  let pendingFrame = false;
+  const fitDonePending = () => {
+    if (!window.requestAnimationFrame || pendingFrame ||
+        ![...matterWrites.values()].some((write) => write.action === 'Done' && savingMatterWrite(write))) return;
+    pendingFrame = true;
+    window.requestAnimationFrame(() => {
+      pendingFrame = false;
+      drawMatterPending();
+    });
+  };
   if (typeof window.ResizeObserver === 'function') {
     new window.ResizeObserver(fitGridToRoom).observe(document.querySelector('[data-kinds]'));
     const sheet = document.querySelector('link[href="/app.css"]')?.sheet;
@@ -10176,25 +10212,15 @@ if (typeof document !== 'undefined') {
           if (overlap?.within && overlap.covered > 0) overlap.owner.scrollTop += Math.ceil(overlap.covered);
         }
         previousHeight = height;
+        fitDonePending();
       }).observe(stack);
     }
   }
   // The count of fits running starts again at each thing done from outside.
   window.addEventListener('resize', fitsStartAgain);
   window.addEventListener('resize', fitColumnsMenu);
-  if (typeof window.requestAnimationFrame === 'function') {
-    let pendingFrame = false;
-    const fitDonePending = () => {
-      if (pendingFrame || ![...matterWrites.values()].some((write) => write.action === 'Done' && savingMatterWrite(write))) return;
-      pendingFrame = true;
-      window.requestAnimationFrame(() => {
-        pendingFrame = false;
-        drawMatterPending();
-      });
-    };
-    document.addEventListener('scroll', fitDonePending, { capture: true, passive: true });
-    window.addEventListener('resize', fitDonePending);
-  }
+  document.addEventListener('scroll', fitDonePending, { capture: true, passive: true });
+  window.addEventListener('resize', fitDonePending);
   document.addEventListener('pointerdown', fitsStartAgain, true);
   document.addEventListener('keydown', fitsStartAgain, true);
   document.addEventListener('click', fitsStartAgain, true);
