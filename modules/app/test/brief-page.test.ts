@@ -7561,6 +7561,122 @@ test('sorting keeps an edited lanes draft until its exact retry settles the earl
   }
 });
 
+for (const origin of ['Sorting', 'Your lanes'] as const) {
+  test(`Preferred lanes shares recovery from ${origin} with its other route`, async (t) => {
+    const own = await startBriefInstall();
+    const fromSorting = origin === 'Sorting';
+    const sortingUrl = '#/settings?part=sorting';
+    const setupUrl = '#/start/lanes';
+    const originUrl = fromSorting ? sortingUrl : setupUrl;
+    const otherUrl = fromSorting ? setupUrl : sortingUrl;
+    const newer = fromSorting ? 'next, orders' : '';
+    const persisted = async () => ((await own.atCommandLine.call('settings_get')).settings as { lanes: string[] }).lanes;
+    try {
+      await own.onScreen.call('settings_set', { lanes: 'work, home' });
+      await withPage(originUrl, { wide: fromSorting, on: own }, async (page) => {
+        const row = (inSorting: boolean) => {
+          const input = q(page, inSorting ? '[id="change-lanes-lanes"]' : '[id="walk-change-lanes-lanes"]');
+          const form = input.closest('form')!;
+          return {
+            input, form, output: form.querySelector('output')!,
+            button: form.querySelector('button')! as PageNode & { disabled: boolean },
+            now: form.querySelector(inSorting ? '[data-setting-now]' : '[data-start-lanes]')!,
+          };
+        };
+        const initial = row(fromSorting);
+        const other = row(!fromSorting);
+        const lanes = () => page.requests.filter(({ operation }) => operation === 'settings_set')
+          .map(({ input }) => input as { lanes?: string; request_id: string }).filter(({ lanes }) => lanes !== undefined);
+        const deadline = new AbortController();
+        const timeout = t.mock.method(AbortSignal, 'timeout', (_milliseconds: number) => deadline.signal);
+        const held = page.hold('settings_set', 5000, () => true, 'before send');
+        try {
+          initial.input.value = 'prior, tasks';
+          await initial.form.fire('input', { target: initial.input });
+          await initial.form.fire('submit');
+          await held.reached;
+          assert.equal(timeout.mock.calls[0]?.arguments[0], 12_000);
+          timeout.mock.restore();
+          const original = lanes()[0]!;
+          page.go(otherUrl);
+          await page.until(() => other.form.closest('[hidden]') === null && other.now.textContent.includes('Work, Home'), 'the sibling route loads');
+          assert.equal(other.button.disabled, true);
+          assert.equal(other.output.textContent, 'Saving “prior, tasks”…');
+          other.input.value = newer;
+          await other.form.fire('input', { target: other.input });
+          other.input.focus();
+          await other.form.fire('submit');
+          assert.deepEqual(lanes(), [original]);
+          assert.deepEqual(await persisted(), ['work', 'home']);
+
+          deadline.abort(new DOMException('The reply deadline expired', 'TimeoutError'));
+          await page.until(() => other.output.textContent.includes('Retry sends “prior, tasks”'), 'the sibling offers explicit recovery');
+          assert.equal(other.button.disabled, false);
+          assert.equal(other.button.getAttribute('type'), 'button');
+          assert.equal(initial.form.dataset.requestId, original.request_id);
+          assert.equal(other.form.dataset.requestId, original.request_id);
+          assert.equal(page.document.activeElement, other.input);
+          page.go(originUrl);
+          await page.until(() => initial.form.closest('[hidden]') === null, 'return to the original form');
+          page.go(sortingUrl);
+          await page.until(() => q(page, '[data-setting-now="mail_check_minutes"]').textContent.includes('minutes'), 'check interval is available');
+          const interval = q(page, '[data-setting-now="mail_check_minutes"]').closest('form')!;
+          interval.querySelector('[name="mail_check_minutes"]')!.value = '20';
+          await interval.fire('submit');
+          await page.until(() => q(page, '[data-setting-now="mail_check_minutes"]').textContent === 'every 20 minutes', 'other settings can save');
+          page.go(otherUrl);
+          await page.until(() => other.form.closest('[hidden]') === null, 'return to the retained draft');
+          assert.equal(other.input.value, newer);
+          await other.form.fire('submit');
+          assert.deepEqual(lanes(), [original], 'route reads and implicit activation send nothing');
+
+          page.rewrite('settings_set', unavailableMatterReply, { unsent: true });
+          await other.button.fire('click');
+          await page.until(() => other.output.textContent.includes('could not be confirmed'), 'another unavailable result keeps recovery');
+          page.rewrite('settings_set', () => ({ result: 'not_allowed', description: 'Refused before the request was applied.' }), { unsent: true });
+          await other.button.fire('click');
+          await page.until(() => other.output.textContent.includes('Retry was refused'), 'refusal keeps the unresolved request');
+          assert.equal(other.input.value, newer);
+          assert.deepEqual(lanes(), [original, original, original]);
+
+          other.input.focus();
+          await other.button.fire('click');
+          await page.until(() => other.now.textContent.includes('Prior, Tasks'), 'the exact ID settles and Now is read again');
+          assert.deepEqual(lanes(), [original, original, original, original]);
+          assert.match(other.output.textContent, /Your newer change is unsaved/);
+          assert.match(initial.now.textContent, /Prior, Tasks/);
+          assert.equal(other.button.getAttribute('type'), 'submit');
+          assert.equal(other.input.value, newer);
+          assert.equal(page.document.activeElement, other.input);
+          await other.form.fire('submit');
+          await page.until(() => other.output.textContent === 'Saved.' && !other.now.textContent.includes('checking'), 'the newer choice is verified');
+          const fresh = lanes().at(-1)!;
+          assert.equal(fresh.lanes, newer);
+          assert.notEqual(fresh.request_id, original.request_id);
+          const expected = fromSorting ? ['next', 'orders'] : [];
+          assert.deepEqual(await persisted(), expected);
+          assert.equal((await own.onScreen.call('settings_set', original)).result, 'changed', 'the forwarded original has its kept answer');
+
+          page.go(originUrl);
+          await page.until(() => initial.form.closest('[hidden]') === null && initial.now.textContent === (fromSorting ? 'Next, Orders' : 'No lanes are picked yet.'), 'the untouched original form reflects the sibling save');
+          assert.equal(initial.input.value, newer);
+          await initial.form.fire('submit');
+          await page.until(() => initial.output.textContent === 'Already saved.', 'a plain repeat does not revert the lanes');
+          const repeated = lanes().at(-1)!;
+          assert.equal(repeated.lanes, newer);
+          assert.notEqual(repeated.request_id, fresh.request_id);
+          assert.deepEqual(await persisted(), expected);
+        } finally {
+          timeout.mock.restore();
+          held.release();
+        }
+      });
+    } finally {
+      await own.close();
+    }
+  });
+}
+
 test('sorting keeps a timed-out Full request attached until an exact retry settles it', async (t) => {
   const own = await startBriefInstall();
   const from = 'reference: only its IDs';
@@ -7921,7 +8037,11 @@ test('sorting releases a confirmed write and discards held reads and writes acro
       const button = form.querySelector('button[type="submit"]')! as PageNode & { disabled: boolean };
       const output = form.querySelector('output')!;
       const neighbor = q(page, '[data-sort-setting] [name="lanes"]');
-      const saves = () => page.requests.filter((request) => request.operation === 'settings_set').map((request) => request.input);
+      const laneForm = neighbor.closest('form')!;
+      const setupLane = q(page, '[id="walk-change-lanes-lanes"]');
+      const setupForm = setupLane.closest('form')!;
+      const saves = () => page.requests.filter((request) => request.operation === 'settings_set')
+        .map(({ input }) => input as { handover_level?: string; request_id: string }).filter(({ handover_level }) => handover_level !== undefined);
       await page.until(() => current.textContent.startsWith('full:'), 'initial Full setting');
       page.rewrite('settings_set', () => { throw new TypeError('A test reply was lost'); });
       input.value = 'reference';
@@ -7938,7 +8058,13 @@ test('sorting releases a confirmed write and discards held reads and writes acro
         input.value = 'full';
         await form.fire('submit');
         await oldWrite.reached;
+        const oldLanes = page.hold('settings_set', 10_000, (request) => 'lanes' in request);
         try {
+          neighbor.value = 'old session';
+          await laneForm.fire('submit');
+          await oldLanes.reached;
+          assert.equal(setupForm.dataset.requestId, laneForm.dataset.requestId);
+          assert.equal(setupForm.getAttribute('aria-busy'), 'true');
           const out = q(page, 'form[data-operation="sign_out"]');
           await out.fire('submit');
           await page.until(() => out.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out answered');
@@ -7946,6 +8072,10 @@ test('sorting releases a confirmed write and discards held reads and writes acro
           assert.equal(form.dataset.requestId, '');
           assert.equal(button.getAttribute('type'), 'submit');
           assert.equal(input.value, '');
+          assert.equal(laneForm.dataset.requestId, '');
+          assert.equal(setupForm.dataset.requestId, '');
+          assert.equal(setupForm.getAttribute('aria-busy'), 'false');
+          assert.equal(setupLane.value, '');
 
           const signIn = q(page, '[data-view="settings"] form[data-operation="sign_in"]');
           signIn.querySelector('[name="password"]')!.value = password;
@@ -7963,6 +8093,7 @@ test('sorting releases a confirmed write and discards held reads and writes acro
             neighbor.focus();
             oldRead.release();
             oldWrite.release();
+            oldLanes.release();
             // Let the two old completions run while the new write stays held.
             await new Promise<void>((resolve) => setTimeout(resolve, 150));
             assert.equal(button.disabled, true);
@@ -7970,6 +8101,8 @@ test('sorting releases a confirmed write and discards held reads and writes acro
             assert.equal(output.textContent, 'Saving…');
             assert.equal(input.value, 'full');
             assert.equal(neighbor.value, 'New session draft');
+            assert.equal(setupLane.value, '');
+            assert.equal(setupForm.querySelector('output')!.textContent, '');
             assert.equal(page.document.activeElement, neighbor);
             assert.notDeepEqual(saves()[3], saves()[0], 'the new session submits its own request');
           } finally {
@@ -7986,6 +8119,7 @@ test('sorting releases a confirmed write and discards held reads and writes acro
           assert.equal(persisted.handover_level, 'reference');
         } finally {
           oldWrite.release();
+          oldLanes.release();
         }
       } finally {
         oldRead.release();

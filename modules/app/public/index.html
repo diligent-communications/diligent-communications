@@ -1865,18 +1865,18 @@
                 </summary>
                 <p>A lane is a tag you can filter or group by. The lanes you pick are offered first, and an agent may still use another.</p>
               </details>
-              <form data-operation="settings_set" data-request-id data-rerender>
+              <form class="sorting-setting" data-operation="settings_set" data-sort-setting data-request-id>
                 <div class="settings-row">
                   <div class="settings-label">
                     <label class="settings-title" for="walk-change-lanes-lanes">Preferred lanes</label>
-                    <p class="settings-description" id="walk-change-lanes-lanes-help">Separate lanes with commas, or leave empty to pick none. <span class="settings-current" data-start-lanes role="status"></span></p>
+                    <p class="settings-description" id="walk-change-lanes-lanes-help">Separate lanes with commas, or leave empty to pick none. <span class="settings-current" data-start-lanes data-setting-now="lanes" role="status"></span></p>
                   </div>
                   <div class="settings-control">
                     <input id="walk-change-lanes-lanes" aria-describedby="walk-change-lanes-lanes-help" name="lanes" type="text" autocomplete="off" maxlength="400" placeholder="work, home" data-empty data-trim>
-                    <button type="submit" class="button button-main">Pick these lanes</button>
+                    <button type="submit" class="button button-main" data-sort-save="Pick these lanes">Pick these lanes</button>
                   </div>
+                  <output aria-live="polite"></output>
                 </div>
-                <output></output>
               </form>
               <p class="settings-actions"><a class="button button-quiet" href="#/start">See what is set up</a> <a class="button button-quiet" href="#/">Open the Brief</a></p>
             </section>

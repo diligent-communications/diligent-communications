@@ -871,6 +871,7 @@ function forgetSession() {
   setBusy(sortingForms, false);
   for (const form of sortingForms) {
     showSortingRetry(form, false);
+    form.dataset.sortEdited = 'false';
   }
   for (const now of document.querySelectorAll('[data-setting-now]')) {
     now.textContent = '';
@@ -4925,7 +4926,9 @@ async function submitConnect(form) {
 
 const HANDOVER_WORDS = { full: 'full: the words of each message', reference: 'reference: only its IDs' };
 const SORTING_CHECKING = 'checking…';
+const NO_LANES_PICKED = 'none picked';
 const SORTING_REPLY_TIMEOUT = 12_000;
+// Both routes that edit lanes share one write and exact recovery per session.
 const sortingWrites = new Map();
 let sortingCurrentVersion = 0;
 
@@ -4939,31 +4942,44 @@ export function settingWords(answer) {
   return {
     handover_level: HANDOVER_WORDS[level] ?? String(level),
     mail_check_minutes: minutes === 60 ? 'every hour' : `every ${minutes} minutes`,
-    lanes: lanes.length === 0 ? 'none picked' : lanes.map(laneName).join(', '),
+    lanes: lanes.length === 0 ? NO_LANES_PICKED : lanes.map(laneName).join(', '),
     mail_look_back_days: days === 1 ? '1 day' : `${days} days`,
   };
 }
 
 function showSortingCurrent(now, words, version) {
   if (Number(now.dataset.currentVersion ?? 0) > version) return false;
-  now.textContent = words?.[now.dataset.settingNow] ?? 'could not be loaded';
+  const value = words?.[now.dataset.settingNow];
+  if ('startLanes' in now.dataset) {
+    now.textContent = value === undefined ? 'The lanes picked now could not be loaded.'
+      : value === NO_LANES_PICKED ? 'No lanes are picked yet.' : `Picked now: ${value}.`;
+  } else {
+    now.textContent = value ?? 'could not be loaded';
+  }
   now.dataset.currentVersion = String(version);
   return true;
 }
 
-function ownsSortingWrite(form, write) {
-  return write.session === drawn.session && sortingWrites.get(form) === write;
+function sortingCurrents(name) {
+  return Array.from(document.querySelectorAll(`[data-setting-now="${name}"]`));
 }
 
-async function refreshSortingCurrent(form, write, current, output) {
+function ownsSortingWrite(name, write) {
+  return write.session === drawn.session && sortingWrites.get(name) === write;
+}
+
+async function refreshSortingCurrent(name, write, currents) {
   const version = ++sortingCurrentVersion;
   const answer = await call('settings_get');
-  if (!ownsSortingWrite(form, write)) return;
+  if (!ownsSortingWrite(name, write)) return;
   const words = settingWords(answer);
-  const shown = showSortingCurrent(current, words, version);
-  if (shown && words === null && output.dataset.state?.startsWith('saved')) {
-    output.textContent += ' Current value could not be checked.';
-    output.dataset.state = 'saved-unverified';
+  for (const current of currents) {
+    const shown = showSortingCurrent(current, words, version);
+    const output = current.closest('form').querySelector('output');
+    if (shown && words === null && output.dataset.state?.startsWith('saved')) {
+      output.textContent += ' Current value could not be checked.';
+      output.dataset.state = 'saved-unverified';
+    }
   }
 }
 
@@ -6022,8 +6038,8 @@ function restoreSubmitFocus(form, button, route) {
 function showSortingRetry(form, retrying) {
   const button = form.querySelector('[data-sort-save]');
   const name = form.querySelector('label').textContent.toLowerCase();
-  button.textContent = retrying ? 'Retry save' : 'Save';
-  button.setAttribute('aria-label', retrying ? `Retry save for ${name}` : `Save ${name}`);
+  button.textContent = retrying ? 'Retry save' : button.dataset.sortSave || 'Save';
+  button.setAttribute('aria-label', retrying ? `Retry save for ${name}` : button.dataset.sortSave || `Save ${name}`);
   // Enter in an edited field must not submit the previous choice. The
   // explicit Retry button sends only the already validated request.
   button.setAttribute('type', retrying ? 'button' : 'submit');
@@ -6037,73 +6053,96 @@ function sortingChoice(name, value) {
 }
 
 async function submitSorting(form, input, submitButton, route, attempt) {
-  const current = form.querySelector('[data-setting-now]');
-  const name = current.dataset.settingNow;
-  const output = form.querySelector('output');
-  const control = form.querySelector(`[name="${name}"]`);
+  const name = form.querySelector('[data-setting-now]').dataset.settingNow;
+  const currents = sortingCurrents(name);
+  const forms = currents.map((now) => now.closest('form'));
   const retrying = attempt !== undefined;
   if (attempt === undefined) {
     if (!Object.hasOwn(input, name)) {
+      const output = form.querySelector('output');
       output.textContent = 'No change to save.';
       output.dataset.state = 'idle';
       return;
     }
-    attempt = { input: { ...input, request_id: crypto.randomUUID() }, typed: control.value };
+    const control = form.querySelector(`[name="${name}"]`);
+    attempt = { form, input: { ...input, request_id: crypto.randomUUID() }, typed: control.value };
   }
   const write = { session: drawn.session, retry: attempt };
-  sortingWrites.set(form, write);
-  form.dataset.requestId = attempt.input.request_id;
+  sortingWrites.set(name, write);
 
-  setBusy([form], true);
-  output.textContent = 'Saving…';
-  output.dataset.state = 'idle';
+  const choice = sortingChoice(name, attempt.input[name]);
+  setBusy(forms, true);
+  for (const row of forms) {
+    row.dataset.requestId = attempt.input.request_id;
+    const output = row.querySelector('output');
+    output.textContent = name === 'lanes' ? `Saving “${choice}”…` : 'Saving…';
+    output.dataset.state = 'idle';
+  }
   const answer = await send('settings_set', attempt.input, AbortSignal.timeout(SORTING_REPLY_TIMEOUT));
-  if (!ownsSortingWrite(form, write)) return;
-  setBusy([form], false);
+  if (!ownsSortingWrite(name, write)) return;
+  setBusy(forms, false);
   const saved = answer.result === 'changed' || answer.result === 'already_so';
   // A same-ID success is kept with its write. Invalid input also settles
   // the exact attempt: settings validation depends only on its input.
   // Other retry refusals may occur before the install checks that ID.
   if (answer.result === 'unavailable' || (retrying && !saved && answer.result !== 'invalid_input')) {
-    showSortingRetry(form, true);
     const refused = answer.result === 'unavailable' ? '' : ['Retry was refused.', answer.description].filter(Boolean).join(' ') + ' ';
-    const choice = sortingChoice(name, attempt.input[name]);
-    output.textContent = `${refused}The earlier save could not be confirmed. Retry sends “${choice}”. Resolve that save before saving your current draft.`;
-    output.dataset.state = 'error';
+    for (const row of forms) {
+      showSortingRetry(row, true);
+      const output = row.querySelector('output');
+      output.textContent = `${refused}The earlier save could not be confirmed. Retry sends “${choice}”. Resolve that save before saving your current draft.`;
+      output.dataset.state = 'error';
+    }
     restoreSubmitFocus(form, submitButton, route);
-    if (current.textContent === SORTING_CHECKING) void refreshSortingCurrent(form, write, current, output);
+    if (currents.some((now) => now.textContent === SORTING_CHECKING)) void refreshSortingCurrent(name, write, currents);
     return;
   }
 
   write.retry = undefined;
-  form.dataset.requestId = '';
-  showSortingRetry(form, false);
   if (saved) {
     // Only a read started after confirmation can verify Now. A read started
     // after submission could still have seen the value before the write landed.
-    current.textContent = SORTING_CHECKING;
-    current.dataset.currentVersion = String(++sortingCurrentVersion);
-    const stillSubmitted = control.value === attempt.typed && control.validity?.badInput !== true;
-    // A blank choice or day count leaves the setting unchanged. A blank
-    // lanes field can itself be a newer draft that clears the saved lanes.
-    const newerDraft = !stillSubmitted && (control.value !== '' || name === 'lanes' || control.validity?.badInput === true);
-    // Blank lanes are a separate write. Keep the saved text so pressing
-    // Save again cannot turn a successful edit into a clear.
-    if (name !== 'lanes' && stillSubmitted) control.value = '';
-    const changed = answer.result === 'changed';
-    let receipt = changed ? 'Saved.' : 'Already saved.';
-    if (newerDraft) receipt = changed ? 'Earlier change saved.' : 'Earlier choice was already saved.';
-    const draft = newerDraft ? 'Your newer change is unsaved.' : '';
-    output.textContent = [receipt, draft].filter(Boolean).join(' ');
-    output.dataset.state = newerDraft ? 'saved-with-draft' : 'saved';
-  } else {
+    const version = String(++sortingCurrentVersion);
+    for (const now of currents) {
+      now.textContent = SORTING_CHECKING;
+      now.dataset.currentVersion = version;
+    }
+  }
+  for (const row of forms) {
+    row.dataset.requestId = '';
+    showSortingRetry(row, false);
+    showSortingResult(row, name, attempt, answer, saved);
+  }
+  restoreSubmitFocus(form, submitButton, route);
+  if (saved || currents.some((now) => now.textContent === SORTING_CHECKING)) void refreshSortingCurrent(name, write, currents);
+}
+
+function showSortingResult(form, name, attempt, answer, saved) {
+  const output = form.querySelector('output');
+  if (!saved) {
     const invalidLanes = answer.result === 'invalid_input' && name === 'lanes';
     const advice = invalidLanes ? 'Use up to 12 lanes of 30 characters each, with letters, numbers or hyphens.' : answer.description;
     output.textContent = ['Save was refused.', advice, ADVICE[answer.result]].filter(Boolean).join(' ');
     output.dataset.state = 'error';
+    return;
   }
-  restoreSubmitFocus(form, submitButton, route);
-  if (saved || current.textContent === SORTING_CHECKING) void refreshSortingCurrent(form, write, current, output);
+  const control = form.querySelector(`[name="${name}"]`);
+  const badInput = control.validity?.badInput === true;
+  const stillSubmitted = control.value === attempt.typed && !badInput;
+  const hasDraft = form === attempt.form || form.dataset.sortEdited === 'true';
+  // An edited blank lanes field is a draft that clears the saved lanes.
+  const newerDraft = hasDraft && !stillSubmitted && (control.value !== '' || name === 'lanes' || badInput);
+  // A sibling form without a draft must repeat the confirmed choice.
+  if (name === 'lanes' && !hasDraft) control.value = attempt.typed;
+  if (stillSubmitted) {
+    form.dataset.sortEdited = 'false';
+    // Keep saved lanes in the field so pressing Save again cannot clear them.
+    if (name !== 'lanes') control.value = '';
+  }
+  const changed = answer.result === 'changed';
+  const receipt = newerDraft ? (changed ? 'Earlier change saved.' : 'Earlier choice was already saved.') : (changed ? 'Saved.' : 'Already saved.');
+  output.textContent = newerDraft ? `${receipt} Your newer change is unsaved.` : receipt;
+  output.dataset.state = newerDraft ? 'saved-with-draft' : 'saved';
 }
 
 async function submit(form) {
@@ -6132,7 +6171,8 @@ async function submit(form) {
     .map((element) => ({ name: element.name, value: element.value, kind: element.dataset.kind ?? 'text', sendsEmpty: 'empty' in element.dataset, trims: 'trim' in element.dataset }));
   const input = inputOf(fields);
   if ('sortSetting' in form.dataset) {
-    if (sortingWrites.get(form)?.retry === undefined) await submitSorting(form, input, submitButton, route);
+    const name = form.querySelector('[data-setting-now]').dataset.settingNow;
+    if (sortingWrites.get(name)?.retry === undefined) await submitSorting(form, input, submitButton, route);
     return;
   }
   if ('requestId' in form.dataset) {
@@ -6219,8 +6259,7 @@ async function submit(form) {
   } else if (['capture_set', 'capture_remove', 'line_set'].includes(form.dataset.operation) && ['changed', 'removed'].includes(answer.result)) {
     void rerender();
   } else if ('rerender' in form.dataset && (answer.result === 'changed' || answer.result === 'already_so' || answer.result === 'created')) {
-    // The walk's step is drawn again: the lanes picked now, asked for again,
-    // or the commands with the name of the agent just made.
+    // Draw the walk's step again with the commands for the agent just made.
     if (answer.result === 'created') {
       view.walkAgent = typeof answer.agent?.name === 'string' ? answer.agent.name : null;
     }
@@ -6355,13 +6394,15 @@ async function renderStart(path, params, token) {
     document.querySelector('[data-start-keep]').textContent = commands.keep;
     document.querySelector('[data-start-serve]').textContent = commands.serve;
   } else if (step === 'lanes') {
+    const sortingVersion = ++sortingCurrentVersion;
     const settings = await call('settings_get');
     if (!latest(token)) {
       return;
     }
-    const lanes = settings.result === 'settings' ? settings.settings.lanes : null;
-    document.querySelector('[data-start-lanes]').textContent =
-      lanes === null ? 'The lanes picked now could not be loaded.' : lanes.length === 0 ? 'No lanes are picked yet.' : `Picked now: ${lanes.map(laneName).join(', ')}.`;
+    const words = settingWords(settings);
+    for (const now of sortingCurrents('lanes')) {
+      showSortingCurrent(now, words, sortingVersion);
+    }
   } else if (step === 'overview') {
     const [accounts, agents, settings, status] = await Promise.all([call('account_list'), call('agent_list'), call('settings_get'), call('sort_status')]);
     if (!latest(token)) {
@@ -10031,12 +10072,14 @@ if (typeof document !== 'undefined') {
     if ('sortSetting' in form.dataset) {
       const output = form.querySelector('output');
       const save = form.querySelector('[data-sort-save]');
+      const name = form.querySelector('[data-setting-now]').dataset.settingNow;
       save.addEventListener('click', () => {
-        const attempt = sortingWrites.get(form)?.retry;
+        const attempt = sortingWrites.get(name)?.retry;
         if (attempt === undefined || busy.has(form)) return;
         void submitSorting(form, null, document.activeElement === save ? save : null, location.hash, attempt);
       });
       form.addEventListener('input', () => {
+        form.dataset.sortEdited = 'true';
         if (output.dataset.state?.startsWith('saved')) {
           output.textContent = '';
           output.dataset.state = 'idle';

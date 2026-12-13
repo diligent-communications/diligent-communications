@@ -795,7 +795,7 @@ test('each setting says what it is now in words, and that it could not be loaded
     /data-setting-now="([a-z_]+)"/.exec(body!)?.[1],
     /<(?:input|select)\b[^>]*\bname="([a-z_]+)"/.exec(body!)?.[1],
   ]);
-  assert.deepEqual(shown.filter(([now]) => now !== undefined), Object.keys(words!).map((name) => [name, name]));
+  assert.deepEqual(shown, [...Object.keys(words!).map((name) => [name, name]), ['lanes', 'lanes']]);
 });
 
 test('Stop names the run its line showed, so a stale Stop can never stop a later run', async () => {
