@@ -867,8 +867,11 @@ test('what the person is typing is kept across a redraw, and the control says wh
   assert.equal(Array.from(source.matchAll(/view\.drafts\.delete\(/g)).length, 1);
   assert.ok(/cancel\.addEventListener\('click', \(\) => \{\s+view\.drafts\.delete\(key\);/.test(editable));
   const save = source.slice(source.indexOf('async function save(field, value, sent)'), source.indexOf('async function setState('));
-  // A save refused as changed gives its notice only while the box shows the matter: the matter's own words, or the field's.
-  assert.ok(/answer\.result === 'changed_since'\) \{\s+if \(box\.getAttribute\('data-shows'\) === matter\.id\) \{\s+showNotice\(answer\.field === undefined \? 'Someone changed this matter first\. What you typed is kept\.' :/.test(save));
+  // A conflict belongs to the current matter and draft. Say it by the
+  // editor when replacing the notice would discard another action's feedback.
+  assert.match(save, /answer\.result === 'changed_since'\) \{\s+if \(box\.getAttribute\('data-shows'\) === matter\.id && view\.drafts\.get\(key\) === sent\.draft\)/);
+  assert.match(save, /const description = answer\.field === undefined \? 'Someone changed this matter first\. What you typed is kept\.' :/);
+  assert.match(save, /if \(document\.querySelector\('\[data-notice\]'\)\.hidden\) showNotice\(description\);\s+else sent\.draft\.refusal = \{ description \};/);
   // Saves rebase on their own. All disposition changes share one confirmation path.
   const rebase = 'rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);';
   assert.ok(save.includes(rebase));

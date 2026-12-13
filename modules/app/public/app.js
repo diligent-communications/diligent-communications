@@ -1449,6 +1449,12 @@ function keptDisposition(current, previous, write) {
   return sameMatterDisposition(current, previous) && unobservedRevisions(write, previous.version, current.version) <= 1;
 }
 
+function knownUndoStart(write, matter) {
+  const { before } = write;
+  return matter?.id === before.id && sameMatterDisposition(matter, before) &&
+    unobservedRevisions(write, before.version, matter.version) === 0;
+}
+
 function olderDisposition(matter) {
   return matter.version < (matterDispositionVersions.get(matter.id) ?? 0);
 }
@@ -1639,8 +1645,11 @@ async function runMatterWrite(write, button) {
     return;
   }
   if (answer.result !== 'changed' && answer.result !== 'already_so') {
+    const stale = action === 'Undo'
+      ? write.followed || olderDisposition(before) || (olderObservation(before) && !knownUndoStart(write, matterReads.get(id)))
+      : newerKnown();
     releaseMatterWrite(write);
-    if (!newerKnown() && !noticeUndoes(id)) showAnswer(answer);
+    if (!stale && !noticeUndoes(id)) showAnswer(answer);
     return;
   }
   // Even a superseded receipt can prove what this exact version held.
@@ -1682,7 +1691,8 @@ async function runMatterWrite(write, button) {
     for (const previous of matterAttempts(id)) {
       if (matterRecovery(previous.phase) && olderDisposition(previous.before)) releaseMatterWrite(previous);
     }
-    rebaseDrafts(view.drafts, id, before.version, answer.matter.version);
+    if (action !== 'Undo') rebaseDrafts(view.drafts, id, before.version, answer.matter.version);
+    else if (knownUndoStart(write, predecessor)) rebaseDrafts(view.drafts, id, predecessor.version, answer.matter.version);
   }
 
   let restoreFocus;
@@ -3941,18 +3951,26 @@ function editable({ label, shown, control, save, empty, key, version, fieldVersi
     // Each note that holds is said, the matter's and the field's both, so a
     // change of the field is never hidden behind a change of the matter.
     const notes = [draftNote(draft, version), fieldNote(draft, fieldVersion)].filter((one) => one !== null);
+    const feedback = draft?.refusal ? el('p', { class: 'field-note', role: 'status', 'data-field-feedback': '' }) : null;
+    if (feedback) say(feedback, draft.refusal);
     const cancel = el('button', { type: 'button', class: 'button', text: 'Cancel' });
     // A note is there only when there is one: nothing is appended in its place.
     form.append(
       ...notes.map((note) => el('p', { class: 'field-note', role: 'status', text: note })),
+      ...(feedback ? [feedback] : []),
       field,
       el('div', { class: 'field-actions' }, el('button', { type: 'submit', class: 'button button-main', disabled: draft?.saving === true, text: draft?.saving === true ? 'Saving…' : 'Save' }), cancel),
     );
+    const clearRefusal = (chosen) => {
+      delete chosen.refusal;
+      feedback?.remove();
+    };
     field.addEventListener('input', () => {
       keepDraft(view.drafts, key, field.value, version);
+      const chosen = view.drafts.get(key);
+      clearRefusal(chosen);
       if (fieldVersion !== undefined) {
         // Chosen now, against the field as this draw shows it.
-        const chosen = view.drafts.get(key);
         chosen.fieldVersion = fieldVersion;
         delete chosen.conflict;
       }
@@ -3974,6 +3992,7 @@ function editable({ label, shown, control, save, empty, key, version, fieldVersi
       if (draft.saving === true) {
         return;
       }
+      clearRefusal(draft);
       draft.saving = true;
       const submit = form.querySelector('button[type="submit"]');
       submit.disabled = true;
@@ -4137,11 +4156,13 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
       return;
     }
     if (answer.result === 'changed_since') {
-      if (box.getAttribute('data-shows') === matter.id) {
-        showNotice(answer.field === undefined ? 'Someone changed this matter first. What you typed is kept.' : `Someone changed the field "${answer.field.name}" first. What you chose is kept.`);
+      if (box.getAttribute('data-shows') === matter.id && view.drafts.get(key) === sent.draft) {
+        const description = answer.field === undefined ? 'Someone changed this matter first. What you typed is kept.' : `Someone changed the field "${answer.field.name}" first. What you chose is kept.`;
+        if (document.querySelector('[data-notice]').hidden) showNotice(description);
+        else sent.draft.refusal = { description };
       }
     } else if (answer.result !== 'changed' && answer.result !== 'already_so') {
-      showAnswer(answer);
+      if (view.drafts.get(key) === sent.draft && sent.draft.value === sent.value) sent.draft.refusal = answer;
     } else {
       settleDraft(view.drafts, key, sent, answer.result, answer.matter.version);
       if (answer.result === 'changed') {

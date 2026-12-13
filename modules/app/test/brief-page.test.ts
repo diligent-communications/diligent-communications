@@ -3863,6 +3863,198 @@ test('a conclusive Undo refusal reports the refusal and offers no uncertain retr
   }
 });
 
+async function editUndoField(box: PageNode, label: string, value: string): Promise<PageNode> {
+  await box.querySelector(`[aria-label="Edit ${label.toLowerCase()}"]`)!.fire('click');
+  const input = box.querySelector(`.field-edit [aria-label="${label}"]`)!;
+  input.value = value;
+  await input.fire('input');
+  return input;
+}
+
+for (const kind of ['confirmed inverse', 'exact Retry', 'unexplained predecessor'] as const) {
+  test(`Undo edit interaction keeps a later Notes draft: ${kind}`, async () => {
+    const own = await startBriefInstall();
+    try {
+      const id = own.brief.matters.water!;
+      const read = async () => (await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter;
+      await withPage(`#/matter/${id}`, { wide: false, on: own }, async (page) => {
+        const box = q(page, '[data-matter]');
+        await page.until(() => box.querySelector('.brief-done') !== null, 'open matter');
+        await box.querySelector('.brief-done')!.fire('click');
+        await page.idle();
+        const title = await editUndoField(box, 'Title', 'Revised water bill');
+        await title.parent!.fire('submit');
+        await page.idle();
+        const base = await read();
+        const draft = await editUndoField(box, 'Notes', 'Unsubmitted notes');
+        draft.focus();
+        const undo = q(page, '[data-notice-undo]');
+        assert.equal(undo.hidden, false);
+        if (kind === 'unexplained predecessor') {
+          assert.equal((await own.atCommandLine.call('matter_edit', { matter: id, version: base.version, lane: 'outside-edit' })).result, 'changed');
+        }
+        if (kind === 'exact Retry') {
+          page.rewrite('matter_set_state', unavailableMatterReply, { times: 2, when: (input) => input.to === 'open' });
+        }
+        await undo.fire('click');
+        await page.idle();
+        if (kind === 'exact Retry') {
+          const retained = matterWritesOn(page, 'open');
+          assert.equal(retained.length, 2);
+          await q(page, '[data-matter-recovery] button').fire('click');
+          await page.idle();
+          assert.deepEqual(matterWritesOn(page, 'open'), [retained[0], retained[0], retained[0]]);
+        }
+        const current = await read();
+        assert.equal(current.state, 'open');
+        assert.equal(current.version, base.version + (kind === 'unexplained predecessor' ? 2 : 1));
+        const field = box.querySelector('.field-edit [aria-label="Notes"]')!;
+        assert.equal(field.value, 'Unsubmitted notes');
+        assert.equal(page.document.activeElement, field);
+        const note = noteOf(box);
+        if (kind === 'unexplained predecessor') {
+          assert.equal(note, NOTE);
+        } else {
+          assert.equal(note, null, 'Undo rebases the draft from its proven preceding version');
+          await field.parent!.fire('submit');
+          await page.idle();
+          const saved = await read();
+          assert.equal(saved.notes, 'Unsubmitted notes');
+          assert.equal(saved.title, 'Revised water bill');
+          assert.equal(saved.version, current.version + 1);
+        }
+      });
+    } finally {
+      await own.close();
+    }
+  });
+}
+
+test('Undo edit interaction reports a refused expired Snooze Retry after a confirmed edit', async () => {
+  const own = await startBriefInstall();
+  try {
+    const id = own.brief.matters.water!;
+    const now = new Date();
+    const until = new Date(now.getTime() + 4000).toISOString();
+    assert.equal((await own.atCommandLine.call('matter_set_state', { matter: id, to: 'snoozed', until })).result, 'changed');
+    await atClock(now, () => withPage(`#/matter/${id}`, { wide: false, on: own }, async (page) => {
+      const box = q(page, '[data-matter]');
+      await page.until(() => box.querySelector('.brief-done') !== null, 'snoozed matter');
+      await box.querySelector('.brief-done')!.fire('click');
+      await page.idle();
+      const edit = await editUndoField(box, 'Title', 'Revised before retry');
+      await edit.parent!.fire('submit');
+      await page.idle();
+      const edited = (await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter;
+      const counts = () => page.document.querySelectorAll('[data-nav-count]').map((count) => count.textContent);
+      const beforeCounts = counts();
+      const sentNotice = q(page, '[data-notice-text]');
+      const shown = sentNotice.replaced;
+      page.rewrite('matter_set_state', unavailableMatterReply, { times: 2, unsent: true, when: (input) => input.to === 'snoozed' });
+      await q(page, '[data-notice-undo]').fire('click');
+      await page.idle();
+      const attempts = matterWritesOn(page, 'snoozed');
+      assert.equal(attempts.length, 2);
+      assert.equal(attempts[0]!.until, until);
+      const recovery = q(page, '[data-matter-recovery]');
+      assert.equal(recovery.hidden, false);
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, Date.parse(until) + 50 - Date.now())));
+      await recovery.querySelector('button')!.fire('click');
+      await page.idle();
+      assert.deepEqual(matterWritesOn(page, 'snoozed'), [attempts[0], attempts[0], attempts[0]]);
+      assert.equal(recovery.hidden, true);
+      assert.equal(q(page, '[data-matter-pending-rows]').hidden, true);
+      assert.match(sentNotice.textContent, /\buntil\b.*UTC time still to come/);
+      assert.equal(sentNotice.replaced, shown + 1, 'the refusal is announced once');
+      assert.deepEqual(counts(), beforeCounts);
+      const final = (await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter;
+      assert.equal(final.state, 'done');
+      assert.equal(final.title, 'Revised before retry');
+      assert.equal(final.version, edited.version);
+    }));
+  } finally {
+    await own.close();
+  }
+});
+
+for (const kind of ['invalid Lane', 'invalid custom field', 'unrelated Undo', 'expired Undo', 'outside change'] as const) {
+  test(`Undo edit interaction scopes field feedback: ${kind}`, async () => {
+    const own = await startBriefInstall();
+    try {
+      const id = own.brief.matters.water!;
+      const other = own.brief.matters.lumber!;
+      const unrelated = kind === 'unrelated Undo';
+      const outside = kind === 'outside change';
+      const expired = kind === 'expired Undo';
+      const custom = kind === 'invalid custom field';
+      if (custom) assert.equal((await own.atCommandLine.call('field_add', { name: 'Budget', type: 'number' })).result, 'added');
+      const read = async () => (await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter;
+      await withPage(`#/matter/${unrelated ? other : id}`, { wide: false, on: own }, async (page) => {
+        const box = q(page, '[data-matter]');
+        await page.until(() => box.querySelector('.brief-done') !== null, 'open matter');
+        await box.querySelector('.brief-done')!.fire('click');
+        await page.idle();
+        if (unrelated) {
+          page.go(`#/matter/${id}`);
+          await page.until(() => box.getAttribute('data-shows') === id, 'a different matter');
+          await page.idle();
+        }
+        const base = await read();
+        const undo = q(page, '[data-notice-undo]');
+        const original = q(page, '[data-notice-text]').textContent;
+        assert.equal(undo.hidden, false);
+        const label = custom ? 'Budget' : 'Lane';
+        const input = await editUndoField(box, label, '!');
+        input.focus();
+        if (outside) assert.equal((await own.atCommandLine.call('matter_set_state', { matter: id, to: 'open' })).result, 'changed');
+        const notice = q(page, '[data-notice]');
+        if (expired) {
+          const held = page.hold('matter_edit');
+          try {
+            await input.parent!.fire('submit');
+            await held.reached;
+            await page.until(() => notice.hidden, 'the usual Undo timer elapses');
+          } finally {
+            held.release();
+          }
+        } else {
+          await input.parent!.fire('submit');
+        }
+        await page.idle();
+        const control = box.querySelector(`.field-edit [aria-label="${label}"]`)!;
+        assert.equal(control.value, '!');
+        assert.equal(page.document.activeElement, control);
+        if (outside) {
+          assert.equal(undo.hidden, true);
+          assert.equal((await read()).version, base.version + 1);
+          assert.match(control.parent!.querySelector('[data-field-feedback]')?.textContent ?? q(page, '[data-notice-text]').textContent, /Someone changed this matter first/);
+        } else {
+          assert.equal(q(page, '[data-notice-text]').textContent, original);
+          assert.equal((await read()).version, base.version);
+          const error = control.parent!.querySelector('[data-field-feedback]')!;
+          assert.match(error.textContent, custom ? /must be a number/ : /lane.*lowercase/);
+          if (expired) {
+            assert.equal(notice.hidden, true, 'the refusal does not revive the expired notice');
+            assert.equal(matterWritesOn(page, 'open').length, 0);
+            const form = control.parent!;
+            await form.querySelectorAll('button').find((button) => button.textContent === 'Cancel')!.fire('click');
+            assert.equal(box.querySelector('[data-field-feedback]'), null);
+            return;
+          }
+          assert.equal(undo.hidden, false, 'a refused field save leaves the current notice and Undo alone');
+          await undo.fire('click');
+          await page.idle();
+          assert.equal(matterWritesOn(page, 'open').length, 1);
+          const final = (await own.atCommandLine.call('matter_get', { matter: unrelated ? other : id })).matter as Matter;
+          assert.equal(final.state, 'open');
+        }
+      });
+    } finally {
+      await own.close();
+    }
+  });
+}
+
 test('Done recovery survives a winning read removing its row and a later Reopen starts a new Done', async () => {
   const id = it.brief.matters.registration!;
   const { title } = await matterNow(id);
