@@ -5135,6 +5135,77 @@ function withLegacyPhoneGrid(local: ReturnType<typeof recordingStorage>, body: (
 
 const boxOf = (model: ComponentModel, key: string): PageNode & { checked?: boolean; disabled?: boolean } => model.row(key)!.querySelector('input[type="checkbox"]')!;
 
+for (const variant of ['desktop redraw', 'phone refit', 'removed row', 'deliberate move', 'deliberate scroll'] as const) {
+  test(`a surviving row Done keeps its own keyboard focus after a held Done: ${variant}`, async () => {
+    const own = await startBriefInstall();
+    const narrow = variant === 'phone refit' || variant === 'deliberate scroll';
+    const id = own.brief.matters.lumber!;
+    const nextId = own.brief.matters.water!;
+    let fit = () => {};
+    const observer = class {
+      readonly changed: () => void;
+      constructor(changed: () => void) { this.changed = changed; }
+      observe(target: PageNode) {
+        if (target.hasAttribute('data-kinds')) fit = this.changed;
+      }
+    };
+    try {
+      const grid = stubGrid(WORKS);
+      await withPage('#/', { wide: !narrow, grid, on: own, window: { ResizeObserver: observer, innerWidth: narrow ? 500 : 1440 } }, async (page) => {
+        const kinds = q(page, '[data-kinds]') as PageNode & { clientWidth: number };
+        const selector = (matter: string) => `[data-done-for="${matter}"]`;
+        const body = q(page, 'body');
+        const waiting = q(page, '[data-nav="waiting"]');
+        const focus = async (target: PageNode) => {
+          target.focus();
+          await page.document.fire('focusin', { target });
+        };
+        kinds.clientWidth = narrow ? 468 : 1200;
+        await page.idle();
+        const held = page.hold('matter_set_state', 6000, (input) => input.matter === id);
+        const original = q(page, selector(nextId));
+        try {
+          await focus(q(page, selector(id)));
+          await q(page, selector(id)).fire('click');
+          await held.reached;
+          await focus(original);
+          if (variant === 'deliberate move') await focus(waiting);
+          if (variant === 'removed row') await own.atCommandLine.call('matter_set_state', { matter: nextId, to: 'done' });
+          if (narrow) {
+            if (variant === 'deliberate scroll') await page.document.fire('wheel');
+            body.focus();
+            const oldGrid = grid.made.created;
+            kinds.clientWidth = 315;
+            Object.assign((globalThis as typeof globalThis & { window: object }).window, { innerWidth: 360 });
+            fit();
+            await page.until(() => grid.made.created > oldGrid && kinds.querySelector(selector(nextId)) !== null &&
+              kinds.querySelector(selector(nextId)) !== original, 'the app remount replaced the focused control');
+          }
+        } finally {
+          held.release();
+        }
+        await page.idle();
+        assert.equal(matterWritesOn(page, 'done').length, 1);
+        const active = page.document.activeElement;
+        if (variant === 'deliberate move') assert.equal(active, waiting);
+        else if (variant === 'deliberate scroll' || variant === 'removed row') {
+          assert.ok(!active || active === body, 'the former control cannot reclaim focus');
+          if (variant === 'removed row') assert.equal(kinds.querySelector(selector(nextId)), null);
+        } else {
+          const current = q(page, selector(nextId));
+          assert.notEqual(current, original);
+          assert.ok(active === current, 'focus stays on the replacement button for the same matter');
+          assert.equal(current.getAttribute('data-tracker-control'), 'matter-done');
+          assert.equal(current.getAttribute('data-tracker-control-qid'), nextId);
+          assert.equal(current.getAttribute('data-done-version'), original.getAttribute('data-done-version'));
+        }
+      });
+    } finally {
+      await own.close();
+    }
+  });
+}
+
 const doneRefitCases = (['before replacement', 'after replacement'] as const).flatMap((order) =>
   (['same intent', 'focus moved', 'deliberate scroll'] as const).map((choice) => [order, choice] as const));
 for (const [order, choice] of doneRefitCases) {

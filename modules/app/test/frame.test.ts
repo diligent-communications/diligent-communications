@@ -463,6 +463,23 @@ test("what opens over the frame stays between the header strip and the status ba
   assert.deepEqual(['top', 'bottom', 'align-self'].map((property) => declared(menu, '@position-try --more-at-foot', property)), ['var(--frame-top)', 'var(--frame-bottom)', 'end']);
 });
 
+test('the short notice stack has one scrollport between the visible header and footer', () => {
+  const stack = '.notice-stack';
+  const cap = declared('', stack, 'max-height')!;
+  const inset = declared('', 'body:has(> .status-bar:not([hidden])) > .notice-stack', '--notice-bottom')!;
+  assert.ok(html.includes('class="notice-stack" role="region" aria-label="Matter change notices"'), 'the scrollport has a region name');
+  assert.equal(declared('', stack, 'bottom'), 'var(--notice-bottom)');
+  assert.equal(declared('', stack, 'overflow-y'), 'auto');
+  assert.equal(declared('', stack, 'overscroll-behavior-y'), 'contain');
+  assert.equal(declared('(max-width: 999px)', stack, '--notice-top'), 'var(--notice-header-height, var(--frame-top))');
+  assert.deepEqual(['max-height', 'overflow'].map((property) => declared('(max-height: 450px)', '.matter-recovery', property)), ['none', 'visible']);
+  assert.equal(declared('', '.matter-recovery', 'max-height'), '40vh', 'tall frames still have independent notice panels');
+  const phone = cap.replace('var(--notice-top)', '53px').replace('var(--notice-bottom)', inset);
+  const desktop = cap.replace('var(--notice-top)', 'var(--frame-top)').replace('var(--notice-bottom)', inset);
+  assert.equal(cssPx(rules, [], phone, { width: 390, height: 300 }), 186);
+  assert.equal(cssPx(rules, [MOUSE], desktop, { width: 1440, height: 300 }), 222);
+});
+
 test('the status bar is one line of one height, which is exactly the room the page keeps for it: what does not fit scrolls sideways with no scrollbar to make the bar taller', () => {
   const window = { width: 1000, height: 700 };
   for (const [medias, tall] of [[[MOUSE], 25], [[], 45]] as [string[], number][]) {

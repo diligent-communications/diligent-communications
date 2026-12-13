@@ -953,6 +953,7 @@ function doneButton(matter, label = 'Done', plain = false) {
   const button = el('button', {
     type: 'button', class: `button brief-done${plain ? ' button-plain' : ''}`,
     'aria-label': label, 'data-done-for': matter.id, 'data-done-version': matter.version,
+    ...(plain ? { 'data-tracker-control': 'matter-done', 'data-tracker-control-qid': matter.id } : {}),
     onclick: () => void markDone(matter, button),
     onkeydown: (event) => {
       if (event.key !== ' ' && event.key !== 'Enter') return;
@@ -1040,6 +1041,30 @@ function briefRecoveryOverlap(link, rect = doneRow(link)?.getBoundingClientRect?
   return briefStackOverlap(rect, document.querySelector('.notice-stack').getBoundingClientRect());
 }
 
+function noticeBounds(notice) {
+  const rect = notice.getBoundingClientRect?.();
+  const stack = notice.closest('.notice-stack')?.getBoundingClientRect?.();
+  if (!rect || !stack) return rect;
+  const top = Math.max(rect.top, stack.top);
+  const bottom = Math.min(rect.bottom, stack.bottom);
+  return top < bottom ? { left: rect.left, right: rect.right, top, bottom } : null;
+}
+
+function restoreBriefDoneFocus() {
+  // The component restores tracked controls in an ordinary draw. A refit
+  // replaces the component itself and needs the app's remembered control.
+  const saved = grid.doneFocus;
+  const active = document.activeElement;
+  if (!saved || (active && active !== document.body) || saved.scroll !== briefScrollIntent ||
+      saved.session !== drawn.session || saved.route !== location.hash) return;
+  const button = doneControls(saved.id).find((control) =>
+    control.matches('[data-tracker-control="matter-done"]') &&
+    control.getAttribute('data-done-version') === saved.version &&
+    control.getAttribute('aria-disabled') !== 'true' && visibleControl(control));
+  if (button) button.focus({ preventScroll: true });
+  else grid.doneFocus = null;
+}
+
 function focusedBriefSource() {
   const active = document.activeElement;
   return active?.matches('.row-source') && active.closest('[data-view="brief"]') && visibleControl(active) ? active : null;
@@ -1051,7 +1076,7 @@ function briefSourceRoom(source) {
   if (!rect?.width || !rect.height || rect.left < 0 || rect.right > document.documentElement.clientWidth) return null;
   const room = briefScrollRoom();
   const overlapping = (node) => {
-    const box = visibleControl(node) && node.getBoundingClientRect?.();
+    const box = visibleControl(node) && noticeBounds(node);
     return box && box.left < rect.right && box.right > rect.left ? box : null;
   };
   const top = Math.max(room.top, overlapping(document.querySelector('header.bar'))?.bottom ?? 0);
@@ -1356,7 +1381,7 @@ function drawMatterPending() {
   const box = document.querySelector('[data-matter-pending-rows]');
   const blockers = ['header.bar', '[data-status-bar]', '[data-matter-recovery]', '[data-notice]']
     .map((selector) => document.querySelector(selector))
-    .filter(visibleControl).map((notice) => notice.getBoundingClientRect?.()).filter(Boolean);
+    .filter(visibleControl).map(noticeBounds).filter(Boolean);
   const visible = new Map();
   const inlineDone = [];
   const announcements = [];
@@ -1388,7 +1413,7 @@ function drawMatterPending() {
   // notice grows the box upwards, so each newly covered label joins once.
   let uncovered = inlineDone;
   while (!box.hidden && uncovered.length) {
-    const bounds = box.getBoundingClientRect?.();
+    const bounds = noticeBounds(box);
     if (!bounds) break;
     const covered = uncovered.filter(({ labels }) => labels.every((rect) => rect && overlapsRect(rect, bounds)));
     if (!covered.length) break;
@@ -2668,7 +2693,7 @@ function revealInScrollport(port, element) {
 // is the column whose box in the Columns menu the person has just ticked or
 // unticked on a phone, with which; a draft is undefined until the person
 // changes that screen's layout; and `menus` keeps open menus across a fit.
-const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), drawing: null, draws: 0, room: 0, fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, wideDraft: undefined, menus: {}, sourceFocus: null };
+const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), drawing: null, draws: 0, room: 0, fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, wideDraft: undefined, menus: {}, doneFocus: null, sourceFocus: null };
 
 // The titles of the columns that gave way, for the line beside the filter.
 function gaveTitles() {
@@ -3708,6 +3733,7 @@ async function drawBriefRows(current, rowContinuation) {
     finishBriefBack();
     restoreRow?.(true);
     restoreBriefSourceFocus();
+    grid.doneFocus = null;
     return;
   }
   const region = document.querySelector('[data-scroll="rows"]');
@@ -3754,7 +3780,10 @@ async function drawBriefRows(current, rowContinuation) {
   const won = mine === grid.draws;
   if (won) finishBriefBack();
   restoreRow?.(won);
-  if (won) restoreBriefSourceFocus({ refitting });
+  if (won) {
+    restoreBriefSourceFocus({ refitting });
+    restoreBriefDoneFocus();
+  }
 }
 
 // How fresh the Brief is, in the status bar along the foot of the window:
@@ -10544,9 +10573,17 @@ if (typeof document !== 'undefined') {
     const sheet = document.querySelector('link[href="/app.css"]')?.sheet;
     if (sheet) {
       const stack = document.querySelector('.notice-stack');
+      const header = document.querySelector('header.bar');
       // Publish the measured geometry through the app's loaded stylesheet.
       const rule = sheet.insertRule('body {}', sheet.cssRules.length);
       const stackSize = sheet.cssRules[rule].style;
+      const stackRoom = new window.ResizeObserver(() => {
+        stackSize.setProperty('--notice-header-height', `${header.offsetHeight}px`);
+        const scrolls = stack.scrollHeight > stack.clientHeight;
+        if (scrolls && !stack.hasAttribute('tabindex')) stack.setAttribute('tabindex', '0');
+        else if (!scrolls && stack.hasAttribute('tabindex')) stack.removeAttribute('tabindex');
+      });
+      for (const box of [header, stack, ...stack.children]) stackRoom.observe(box);
       let previousHeight = 0;
       new window.ResizeObserver(() => {
         const height = Math.ceil(stack.getBoundingClientRect().height);
@@ -10602,7 +10639,7 @@ if (typeof document !== 'undefined') {
   for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'touchmove', 'input']) {
     document.addEventListener(event, (interaction) => {
       pendingBriefBack = null;
-      if (event === 'pointerdown') grid.sourceFocus = null;
+      if (event === 'pointerdown') grid.sourceFocus = grid.doneFocus = null;
       if (event !== 'input' && (event !== 'keydown' || SCROLL_KEYS.includes(interaction.key))) briefScrollIntent += 1;
     }, { capture: true, passive: true });
   }
@@ -10610,12 +10647,15 @@ if (typeof document !== 'undefined') {
     if (event.target !== document.body) {
       briefFocusIntent += 1;
       rememberBriefSourceFocus();
+      const done = event.target.closest('[data-tracker-control="matter-done"]');
+      grid.doneFocus = done?.closest('[data-view="brief"]') ? { id: done.getAttribute('data-done-for'), version: done.getAttribute('data-done-version'),
+        scroll: briefScrollIntent, session: drawn.session, route: location.hash } : null;
     }
     if (pendingBriefBack && !event.target.closest('.tabulator-row')) pendingBriefBack = null;
   });
   window.addEventListener('hashchange', () => {
     briefFocusIntent += 1;
-    grid.sourceFocus = null;
+    grid.sourceFocus = grid.doneFocus = null;
     if (githubIssueRoute !== null && githubIssueRoute !== location.hash) closeGitHubIssue();
     const now = readRoute();
     const restore = briefEntry && now.path === '/' && (location.hash || '#/') === briefEntry.origin

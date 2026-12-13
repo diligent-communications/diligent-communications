@@ -788,7 +788,7 @@ body:has(> .status-bar:not([hidden])) {
 
 /* A notice sits above the bar, never over it. */
 body:has(> .status-bar:not([hidden])) > .notice-stack {
-  bottom: calc(var(--base-size-16) + var(--status-room) + var(--borderWidth-thin) + env(safe-area-inset-bottom));
+  --notice-bottom: calc(var(--base-size-16) + var(--frame-bottom));
 }
 
 .status-items {
@@ -1860,16 +1860,35 @@ details.setup-again > summary {
 /* A short notice at the foot of the screen, with Undo when there is one. */
 
 .notice-stack {
+  --notice-top: var(--frame-top);
+  --notice-bottom: calc(var(--base-size-16) + env(safe-area-inset-bottom));
   position: fixed;
   right: var(--base-size-16);
-  bottom: calc(var(--base-size-16) + env(safe-area-inset-bottom));
+  bottom: var(--notice-bottom);
   left: var(--base-size-16);
   z-index: 3;
   display: grid;
   gap: var(--base-size-4);
   max-width: calc(var(--breakpoint-medium) - var(--base-size-32));
+  max-height: max(0px, calc(100dvh - var(--notice-top) - var(--notice-bottom)));
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
   margin: 0 auto;
   pointer-events: none;
+}
+
+.notice-stack[tabindex="0"] {
+  pointer-events: auto;
+}
+
+.notice-stack:not(:has(> .notice:not([hidden]))) {
+  visibility: hidden;
+}
+
+@media (max-width: 999px) {
+  .notice-stack {
+    --notice-top: var(--notice-header-height, var(--frame-top));
+  }
 }
 
 body:has(> .notice-stack > .matter-recovery:not([hidden])) {
@@ -1905,6 +1924,15 @@ body:has(> .notice-stack > .matter-recovery:not([hidden])) {
   gap: 0;
   max-height: 40vh;
   overflow: auto;
+}
+
+/* In a short window the whole stack scrolls, so a person can read progress
+   and reach every Retry and Undo without entering nested scroll areas. */
+@media (max-height: 450px) {
+  .matter-recovery {
+    max-height: none;
+    overflow: visible;
+  }
 }
 
 .matter-recovery-row {
