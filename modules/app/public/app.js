@@ -693,6 +693,7 @@ const matterWrites = new Map();
 const matterDispositionVersions = new Map();
 const matterObservations = new Map();
 const matterReads = new Map();
+const displacedMatterChecks = new Map();
 let prepaintedBriefCounts = null;
 let matterConfirmationDraw = null;
 const otherMatterWrites = new Map();
@@ -795,6 +796,7 @@ function forgetSession() {
   matterDispositionVersions.clear();
   matterObservations.clear();
   matterReads.clear();
+  displacedMatterChecks.clear();
   prepaintedBriefCounts = null;
   matterConfirmationDraw = null;
   otherMatterWrites.clear();
@@ -1074,18 +1076,37 @@ function ownsMatterWrite(write) {
 
 function keepMatterNotice(id) {
   if (notice.about !== id || !notice.matterUndo || !noticeUndoes(id)) return;
-  const waiting = matterAttempts(id).some((write) => write.phase === 'saving');
+  const waiting = matterAttempts(id).some(savingMatterWrite);
   if (waiting === notice.waiting) return;
   notice.waiting = waiting;
   if (waiting) clearTimeout(notice.timer);
   else expireNotice(document.querySelector('[data-notice]'));
 }
 
+function savingMatterWrite(write) {
+  return write.phase === 'saving' && !write.displaced;
+}
+
+function reopenSaving(id) {
+  return matterAttempts(id).some((write) => write.action === 'Reopen' && savingMatterWrite(write));
+}
+
+function updateReopenControl(control, saving) {
+  const label = saving ? 'Reopening…' : 'Reopen';
+  const disabled = String(saving);
+  if (control.getAttribute('aria-disabled') !== disabled) control.setAttribute('aria-disabled', disabled);
+  if (control.textContent !== label) control.textContent = label;
+}
+
 function setMatterWritePhase(write, phase, focus) {
   write.phase = phase;
-  keepMatterNotice(write.before.id);
-  for (const control of doneControls(write.before.id)) {
-    setDonePhase(control, donePhase(write.before.id, Number(control.getAttribute('data-done-version'))));
+  const id = write.before.id;
+  keepMatterNotice(id);
+  for (const control of doneControls(id)) {
+    setDonePhase(control, donePhase(id, Number(control.getAttribute('data-done-version'))));
+  }
+  for (const control of document.querySelectorAll(`[data-reopen-for="${id}"]`)) {
+    updateReopenControl(control, reopenSaving(id));
   }
   drawMatterRecovery(focus);
 }
@@ -1104,10 +1125,32 @@ function releaseMatterWrite(write) {
   setMatterWritePhase(write, 'ready');
 }
 
+function drawMatterPending() {
+  const box = document.querySelector('[data-matter-pending-rows]');
+  const saving = new Map([...allMatterAttempts(), ...displacedMatterChecks.values()]
+    .filter((write) => (write.check || write.action !== 'Done') && savingMatterWrite(write)).map((write) => [write.request, write]));
+  for (const row of [...box.children]) {
+    if (!saving.delete(row.getAttribute('data-pending-request'))) row.remove();
+  }
+  const announcements = [];
+  for (const write of saving.values()) {
+    const action = write.check ? 'Checking the status of' :
+      ({ Reopen: 'Reopening', Undo: 'Undoing the change to' }[write.action] ?? `Saving ${write.action.toLowerCase()} for`);
+    const text = `${action} ${write.before.title}…`;
+    announcements.push(text);
+    box.append(el('div', { class: 'matter-recovery-row', 'data-pending-request': write.request, 'data-matter-pending': write.action }, el('span', { text })));
+  }
+  box.hidden = box.children.length === 0;
+  const status = document.querySelector('[data-matter-pending-status]');
+  if (announcements.length) status.textContent = announcements.join(' ');
+  else if (box.hidden && status.textContent) status.textContent = '';
+}
+
 function drawMatterRecovery(focus) {
+  drawMatterPending();
   const box = document.querySelector('[data-matter-recovery]');
-  const waiting = new Map(allMatterAttempts()
-    .filter((write) => matterRecovery(write.phase)).map((write) => [write.request, write]));
+  const waiting = new Map([...allMatterAttempts(), ...displacedMatterChecks.values()]
+    .filter((write) => !write.displaced && matterRecovery(write.phase)).map((write) => [write.request, write]));
   // Keep surviving rows in place so another matter's reply can't blur them.
   for (const row of [...box.children]) {
     if (!waiting.delete(row.getAttribute('data-recovery-request'))) row.remove();
@@ -1120,10 +1163,12 @@ function drawMatterRecovery(focus) {
   for (const write of waiting.values()) {
     const ambiguous = write.phase === 'ambiguous';
     const words = `${write.action} for ${write.before.title} could not be confirmed.`;
-    const label = `${ambiguous ? 'Close notice for' : `Retry ${write.action} for`} ${write.before.title}`;
-    const control = el('button', { type: 'button', class: 'notice-action', 'aria-label': label, text: ambiguous ? 'Close' : `Retry ${write.action}`, onclick: (event) => {
+    const text = write.check ? 'Check status' : ambiguous ? 'Close' : `Retry ${write.action}`;
+    const label = `${ambiguous ? 'Close notice' : text} for ${write.before.title}`;
+    const control = el('button', { type: 'button', class: 'notice-action', 'aria-label': label, text, onclick: (event) => {
       if (document.activeElement === event.target) focusMatterWrite(write.owner);
-      if (ambiguous) releaseMatterWrite(write);
+      if (write.check) void checkDisplacedMatter(write);
+      else if (ambiguous) releaseMatterWrite(write);
       else if (write.phase === 'uncertain') void runMatterWrite(write);
     } });
     if (ambiguous) control.setAttribute('data-recovery-close', '');
@@ -1194,7 +1239,25 @@ function observeMatterDisposition(current) {
     const route = location.hash;
     void readBriefCounts(() => latest(token) && session === drawn.session && route === location.hash, counts);
   } else {
-    void rerender(counts, { stateRefresh: true });
+    void rerender(counts, { stateRefresh: true, keepMatter: { id: matter.id } });
+  }
+}
+
+async function checkDisplacedMatter(attempt, observed) {
+  if (attempt.session !== drawn.session || attempt.phase === 'saving') return;
+  if (displacedMatterChecks.has(attempt.request)) {
+    attempt.phase = 'saving';
+    drawMatterRecovery();
+  }
+  const current = observed ?? await attempt.check();
+  if (attempt.session !== drawn.session) return;
+  if (current.result === 'matter' && current.matter.version >= attempt.minimumVersion) {
+    if (displacedMatterChecks.delete(attempt.request)) drawMatterRecovery();
+    observeMatterDisposition(current);
+  } else {
+    attempt.phase = 'uncertain';
+    displacedMatterChecks.set(attempt.request, attempt);
+    drawMatterRecovery();
   }
 }
 
@@ -1225,16 +1288,24 @@ async function runMatterWrite(write, button) {
   const owned = () => ownsMatterWrite(write);
   const read = () => send('matter_get', { matter: id }, AbortSignal.timeout(MATTER_REPLY_TIMEOUT));
   const newerKnown = () => olderDisposition(before) || olderObservation(before);
+  const reconcileDisplaced = async (answer, current) => {
+    releaseMatterWrite(write);
+    if (write.session !== drawn.session || !['changed', 'unavailable'].includes(answer?.result)) return;
+    const matter = answer.result === 'changed' ? answer.matter : null;
+    if (matter) {
+      rememberMatterVersion(matter);
+      if (olderDisposition(matter) || olderObservation(matter)) return;
+    }
+    // An issued request can still land after its send ownership has ended.
+    // Its recovery can read current state, even if its receipt never arrived.
+    return checkDisplacedMatter({ before, action, owner: write.owner, request: write.request, session: write.session,
+      minimumVersion: matter?.version ?? 0, phase: 'uncertain', check: read }, current);
+  };
   const unresolved = () => {
     if (action !== 'Undo' && current?.result === 'matter' && sameDisposition(current.matter, input)) {
       observeMatterDisposition(current);
     }
-    if (write.displaced) {
-      releaseMatterWrite(write);
-      if (!newerKnown() && !noticeUndoes(id)) showAnswer(NO_ANSWER);
-    } else {
-      setMatterWritePhase(write, 'uncertain', focus);
-    }
+    setMatterWritePhase(write, 'uncertain', focus);
   };
   const endOutdated = (observation) => {
     const report = !write.competing && !newerKnown();
@@ -1253,7 +1324,7 @@ async function runMatterWrite(write, button) {
   const sent = { ...input, request_id: write.request };
   const canSend = () => {
     if (!owned()) return false;
-    if (action === 'Undo' && !write.attempted && write.followed) {
+    if (write.displaced || (action === 'Undo' && !write.attempted && write.followed)) {
       releaseMatterWrite(write);
       return false;
     }
@@ -1270,7 +1341,7 @@ async function runMatterWrite(write, button) {
       const target = current.result === 'matter' && sameDisposition(current.matter, input);
       const lostTurn = reconcile && ((starting && write.followed) ||
         (olderDisposition(before) && (starting || matterDispositionVersions.get(id) === current.matter?.version)));
-      if ((!starting && !target) || olderDisposition(current.matter) || olderObservation(current.matter) || write.displaced || lostTurn) {
+      if ((!starting && !target) || olderDisposition(current.matter) || olderObservation(current.matter) || lostTurn) {
         endOutdated(current);
         return;
       }
@@ -1292,12 +1363,13 @@ async function runMatterWrite(write, button) {
     }
     write.attempted = true;
     answer = await send('matter_set_state', sent, AbortSignal.timeout(MATTER_REPLY_TIMEOUT));
+    if (answer.result === 'not_signed_in') {
+      showAnswer(answer);
+      return;
+    }
+    if (!owned() || write.displaced) return reconcileDisplaced(answer);
     if (answer.result !== 'unavailable') break;
     reconcile = true;
-  }
-  if (answer?.result === 'not_signed_in') {
-    showAnswer(answer);
-    return;
   }
   if (!owned()) return;
   if (!answer || answer.result === 'unavailable') {
@@ -1319,7 +1391,7 @@ async function runMatterWrite(write, button) {
   }
   if (reconcile || write.competing || behindObservation) {
     current = await read();
-    if (!owned()) return;
+    if (!owned() || write.displaced) return reconcileDisplaced(answer, current);
     if (current.result === 'unavailable') {
       unresolved();
       return;
@@ -1353,13 +1425,11 @@ async function runMatterWrite(write, button) {
 
   let restoreFocus;
   if (write.other) {
-    if (changed) {
-      if (noticeUndoes(id)) {
-        document.querySelector('[data-notice]').hidden = true;
-        notice.about = null;
-        notice.matterUndo = null;
-        notice.waiting = false;
-      }
+    if (!confirmed && noticeUndoes(id) && !keepsMatterUndo(answer)) {
+      document.querySelector('[data-notice]').hidden = true;
+      notice.about = null;
+      notice.matterUndo = null;
+      notice.waiting = false;
     }
     restoreFocus = confirmed?.(answer, predecessor);
   }
@@ -1432,9 +1502,16 @@ export function offersUndo(matter, answer, made, now) {
 
 // The Undo of a notice: the ordinary change of state back, recorded like any
 // other change. Undefined when there is nothing to undo.
+function keepsMatterUndo(answer) {
+  const previous = notice.matterUndo?.before;
+  const matter = answer.matter;
+  return answer.result === 'already_so' && !olderObservation(matter) && noticeUndoes(matter.id) &&
+    previous?.version === matter.version && sameMatterDisposition(previous, matter);
+}
+
 function showMatterNotice(text, matter, answer, made, owner, predecessor, done = false) {
+  if (keepsMatterUndo(answer)) return;
   const write = offersUndo(predecessor, answer, made, new Date()) ? newMatterWrite(answer.matter, null, 'Undo', owner) : null;
-  if (answer.result === 'already_so' && made.to === 'done' && noticeUndoes(matter.id)) return;
   const undo = write ? (returnFocus) => {
     if (write.session !== drawn.session) return;
     if (returnFocus) focusMatterWrite(owner);
@@ -1451,7 +1528,7 @@ function showMatterNotice(text, matter, answer, made, owner, predecessor, done =
 const moreActionNames = { waiting: 'Mark waiting', dismissed: 'Dismiss', open: 'Back on the Brief', snoozed: 'Snooze' };
 
 function otherMatterChange(matter, input, owner, confirmed) {
-  const prior = matterAttempts(matter.id).find((write) => write.other &&
+  const prior = matterAttempts(matter.id).find((write) => write.other && !write.displaced &&
     write.input.to === input.to && write.input.until === input.until && sameMatterDisposition(matter, write.before));
   if (prior) return prior.phase === 'uncertain' ? runMatterWrite(prior) : undefined;
   const write = newMatterWrite(matter, input, confirmed ? moreActionNames[input.to] : 'Reopen', owner, true);
@@ -3097,7 +3174,7 @@ function drawBriefCounts(answer, confirmed) {
   const prepainted = confirmed?.prepainted;
   if (changed.length) {
     const pending = allMatterAttempts()
-      .filter((write) => write.attempted && (write.phase === 'saving' || write.phase === 'uncertain'));
+      .filter((write) => write.attempted && !write.displaced && (write.phase === 'saving' || write.phase === 'uncertain'));
     // A routine route read can paint the final counts before its receipt.
     // Retain only the most recent change with one possible local owner.
     prepaintedBriefCounts = !delta && pending.length === 1 ? {
@@ -3712,6 +3789,7 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
   }
 
   async function setState(to, until) {
+    if (reopenSaving(matter.id)) return;
     const input = until === undefined ? { matter: matter.id, to } : { matter: matter.id, to, until };
     await otherMatterChange(matter, input, box.closest('[data-scroll]'));
   }
@@ -3720,14 +3798,14 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
   const shown = pageState(matter, new Date());
   const more = shown.main === 'reopen' ? null : el('button', { type: 'button', class: 'button button-icon', 'aria-label': 'More for this matter', 'aria-haspopup': 'true', 'data-more-anchor': 'off' }, icon('more'));
   more?.addEventListener('click', () => openMore(matter, more));
+  const reopen = shown.main === 'reopen' ? el('button', { type: 'button', class: 'button', 'data-reopen': '', 'data-reopen-for': matter.id, 'aria-label': 'Reopen', onclick: () => void setState('open') }) : null;
+  if (reopen) updateReopenControl(reopen, reopenSaving(matter.id));
   const stateRow = el(
     'div',
     { class: 'state-row' },
     el('span', { class: `badge badge-${shown.kind}`, text: shown.badge }),
-    shown.main === 'reopen'
-      ? el('button', { type: 'button', class: 'button', 'data-reopen': '', text: 'Reopen', onclick: () => void setState('open') })
-      : // Done here is the Brief's own Done, with its notice and Undo.
-        doneButton(matter),
+    // Done here is the Brief's own Done, with its notice and Undo.
+    reopen ?? doneButton(matter),
     more,
   );
 
