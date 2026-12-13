@@ -94,7 +94,7 @@ These steps start an empty install on your PC. For a ready-made Brief, use the [
    $env:X_LOCAL_OBSERVABILITY='false'; npx wrangler dev
    ```
 
-   Open the address it prints, usually `http://localhost:8787`, and continue with the password step below. The database is under `.wrangler/`, which Git ignores. The local runtime needs a manual mail check. Use **Check now** in Mailboxes or run `node modules/cli/src/bin.ts mail_check` after signing in to the command line. Press **Ctrl+C** to stop the runtime.
+   Open the address it prints, usually `http://localhost:8787`, and continue with the password step below. The database is under `.wrangler/`, which Git ignores. The local runtime needs a manual mail check. Use **Check now** in Mailboxes or, after signing in to the command line, run `node modules/cli/src/bin.ts --install <address> mail_check` with the address printed by the runtime. Press **Ctrl+C** to stop the runtime.
 
 ## 2. The password: the walk's first step
 

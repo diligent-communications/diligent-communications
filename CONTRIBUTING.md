@@ -1,6 +1,6 @@
 # Contributing
 
-Welcome. You can help by trying the [local demo](README.md#try-the-brief) and telling us where the Brief is clear or confusing. For example, open the swim club follow-up and see whether you can find the message it came from.
+Welcome. Try the [local demo](README.md#try-the-brief) and tell us where the Brief is clear or confusing. Open the swim club follow-up and look for the saved quote under **Messages**. Can you tell what the club is asking from the quote?
 
 ## How to help
 
