@@ -979,6 +979,27 @@ function visibleControl(node) {
   return node?.checkVisibility?.() ?? Boolean(node && !node.closest('[hidden]'));
 }
 
+function visibleDonePending(button) {
+  if (!visibleControl(button)) return false;
+  const rect = button.querySelector('.brief-done-pending')?.getBoundingClientRect?.();
+  if (!rect) return true;
+  const viewport = document.documentElement;
+  if (!rect.width || !rect.height || rect.left < 0 || rect.top < 0 ||
+      rect.right > viewport.clientWidth || rect.bottom > viewport.clientHeight) return false;
+  // Use each clipping ancestor's client box. The fallback notice may cover
+  // the inline label for an instant as the row scrolls back into view.
+  for (let clip = button.parentElement; clip && clip !== viewport; clip = clip.parentElement) {
+    const { overflowX, overflowY } = window.getComputedStyle(clip);
+    if (overflowX === 'visible' && overflowY === 'visible') continue;
+    const bounds = clip.getBoundingClientRect();
+    const left = bounds.left + clip.clientLeft;
+    const top = bounds.top + clip.clientTop;
+    if (overflowX !== 'visible' && (rect.left < left || rect.right > left + clip.clientWidth) ||
+        overflowY !== 'visible' && (rect.top < top || rect.bottom > top + clip.clientHeight)) return false;
+  }
+  return true;
+}
+
 function visibleBriefTitles() {
   return [...document.querySelectorAll('[data-view="brief"] .row-title')].filter(visibleControl);
 }
@@ -1179,7 +1200,7 @@ function drawMatterPending() {
     if (!write.pendingAnnounced) announcements.push(text);
     write.pendingAnnounced = true;
     const inline = write.action === 'Done' && doneControls(write.before.id).some((button) =>
-      button.getAttribute('data-done-saving') === 'yes' && visibleControl(button));
+      button.getAttribute('data-done-saving') === 'yes' && visibleDonePending(button));
     if (write.check || !inline) visible.set(write.request, { write, text });
   }
   for (const row of [...box.children]) {
@@ -10161,6 +10182,19 @@ if (typeof document !== 'undefined') {
   // The count of fits running starts again at each thing done from outside.
   window.addEventListener('resize', fitsStartAgain);
   window.addEventListener('resize', fitColumnsMenu);
+  if (typeof window.requestAnimationFrame === 'function') {
+    let pendingFrame = false;
+    const fitDonePending = () => {
+      if (pendingFrame || ![...matterWrites.values()].some((write) => write.action === 'Done' && savingMatterWrite(write))) return;
+      pendingFrame = true;
+      window.requestAnimationFrame(() => {
+        pendingFrame = false;
+        drawMatterPending();
+      });
+    };
+    document.addEventListener('scroll', fitDonePending, { capture: true, passive: true });
+    window.addEventListener('resize', fitDonePending);
+  }
   document.addEventListener('pointerdown', fitsStartAgain, true);
   document.addEventListener('keydown', fitsStartAgain, true);
   document.addEventListener('click', fitsStartAgain, true);

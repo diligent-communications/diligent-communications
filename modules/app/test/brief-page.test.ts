@@ -2044,10 +2044,25 @@ for (const wide of [true, false]) {
     const id = it.brief.matters.registration!;
     const original = await matterNow(id);
     try {
-      await withPage('#/', { wide, grid: stubGrid(WORKS) }, async (page) => {
+      const window = {
+        requestAnimationFrame: (frame: () => void) => setImmediate(frame),
+        getComputedStyle: () => ({ overflowX: 'visible', overflowY: 'auto' }),
+      };
+      await withPage('#/', { wide, grid: stubGrid(WORKS), window }, async (page) => {
         const status = q(page, '[data-matter-pending-status]');
         const indicator = () => page.document.querySelector('[data-matter-pending="Done"]');
         const inline = () => page.document.querySelector(`.stub-row [data-done-for="${id}"][data-done-saving="yes"]`);
+        let clip = 0;
+        const geometry = () => {
+          const button = inline();
+          const label = button?.querySelector('.brief-done-pending');
+          assert.ok(label);
+          const owner = q(page, wide ? '[data-scroll="rows"]' : 'body');
+          Object.assign(q(page, 'html'), { clientWidth: 200, clientHeight: 200 });
+          Object.assign(owner, { clientTop: 0, clientHeight: 100, getBoundingClientRect: () => ({ top: clip }) });
+          Object.assign(button!, { parentElement: owner });
+          Object.assign(label, { getBoundingClientRect: () => ({ left: 40, right: 100, top: 30, bottom: 48, width: 60, height: 18 }) });
+        };
         await page.until(() => stubTitles(page).includes(original.title), 'the starting row');
         let activate = doneOf(page, original.title);
         if (wide) {
@@ -2084,7 +2099,13 @@ for (const wide of [true, false]) {
             page.go('#/');
             await page.until(() => inline() !== null, 'the Brief restores the inline control');
           }
-          await page.until(() => indicator() === null, 'the inline Saving is now enough');
+          geometry();
+          for (const [top, showStack] of [[49, true], [36, true], [0, false], [49, true]] as const) {
+            clip = top;
+            await page.document.fire('scroll');
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            assert.equal(indicator() !== null, showStack, `scroll region starts at ${top}px`);
+          }
           assert.equal(status.replaced, announcements + 1);
           const writes = matterWritesOn(page, 'done');
           assert.equal(writes.length, wide ? 3 : 1);

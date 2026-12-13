@@ -566,6 +566,9 @@ pre {
 .brief-done-pending {
   position: absolute;
   inset: 0;
+  margin: auto;
+  width: max-content;
+  height: max-content;
   display: grid;
   place-items: center;
   visibility: hidden;
