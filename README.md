@@ -14,6 +14,8 @@ Diligent is a self-hosted app that brings email, texts, calls and voicemail into
 
 ## Try the Brief
 
+Open [Try-Diligent.html](modules/app/test/fixtures/Try-Diligent.html) in GitHub's file view and choose **Download raw file**. Open the downloaded file in a desktop browser and pick **Open the pour decision**.
+
 It's 6:50 on Thursday at Northbank Workshop. Leaving the 8:00 truck booked risks a $1,800 standby charge. Dispatch can offer 10:00 until 7:15, the crew needs a decision by 7:20, and inspection moved to 9:00 with clearance pending. The steel truck and a change order need attention too.
 
 The downloaded file opens a preloaded fictional sample offline. It needs no account and sends nothing. Try the decision yourself.
@@ -26,7 +28,7 @@ The downloaded file opens a preloaded fictional sample offline. It needs no acco
 
 ## Try the full app locally
 
-Use Node.js 24.12.0 or later with npm to run the full app with the same fictional scenario and local sample sources. This sample needs no account or API key.
+The full app runs here as a disposable development sample with the same fictional data. Use Git, Node.js 24.12.0 or later, and npm for the commands below. The clone and initial dependency install use the internet. The running sample needs no account or API key. Startup can fail if your environment blocks the local Worker process, its temporary files, or listening on a loopback port. Use the offline file above if startup is blocked.
 
 ```sh
 git clone https://github.com/diligent-communications/diligent-communications.git
@@ -43,7 +45,9 @@ Open the local URL printed in the terminal (`http://127.0.0.1:<port>/`). Under *
 
 Open **Save the Northbank slab pour** and find its three saved quotes under **Messages**. Read the full fictional dispatch email in Diligent's **Mail** tab by opening **Northbank slab truck slots**. For the text and voicemail transcript, choose **Source** beside the quote, then **Open in Texts** or **Open in Calls**. Use Back once from Texts or Calls, or twice from the email conversation, to return to the follow-up. You can save a note and move the item to Waiting here too.
 
-Press **Ctrl+C** to stop. Run `node modules/app/test/try-diligent.ts` again and use the new URL and password to start fresh. The sample starts with the pour back on the Brief and empty Notes.
+On a phone, the Brief and Waiting totals may lag after a move even though Notes and status save. Open **Waiting** or **The Brief** to refresh the totals.
+
+Press **Ctrl+C** to stop, or let the server stop on its own one hour after the sample is ready. Run `node modules/app/test/try-diligent.ts` again and use the new URL and password to start fresh. The sample starts with the pour back on the Brief and empty Notes.
 
 ## What works on main
 
