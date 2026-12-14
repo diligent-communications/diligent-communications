@@ -2013,9 +2013,10 @@
         <button type="button" class="sheet-item" data-more="tomorrow">Snooze until tomorrow morning</button>
         <button type="button" class="sheet-item" data-more="next-week">Snooze until Monday morning</button>
         <div class="sheet-pick">
-          <label>Snooze until a day <input type="date" data-more-day></label>
+          <label>Snooze until a day <input type="date" data-more-day aria-describedby="more-day-error"></label>
           <button type="button" class="button" data-more="day">Snooze</button>
         </div>
+        <p class="sheet-title" id="more-day-error" data-more-day-error role="status" hidden></p>
         <button type="button" class="sheet-item" data-more="dismissed">Dismiss</button>
         <button type="button" class="sheet-item" data-more="github">Create GitHub issue</button>
         <button type="button" class="sheet-item sheet-cancel" data-more="cancel">Cancel</button>
@@ -2059,6 +2060,7 @@
     <div class="notice-stack" role="region" aria-label="Matter change notices">
       <aside class="notice matter-recovery" data-matter-pending-rows aria-label="Matter changes in progress" hidden></aside>
       <aside class="notice matter-recovery" data-matter-recovery aria-label="Matter changes to check" hidden></aside>
+      <div class="notice" data-snooze-refusal role="status" hidden></div>
       <div class="notice" data-notice role="status" aria-live="polite" hidden>
         <span data-notice-mark aria-hidden="true" hidden>
           <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">

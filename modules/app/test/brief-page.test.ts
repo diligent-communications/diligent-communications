@@ -4845,6 +4845,186 @@ for (const followUp of ['same control', 'Notes-only retry', 'unexplained-gap ret
   });
 }
 
+for (const scenario of ['one Notes edit', 'two Notes edits', 'Notes and custom field', 'late edit across an outside round trip', 'competing Waiting'] as const) {
+  test('a lost Done uses only confirmed local edits: ' + scenario, async () => {
+    const own = await startBriefInstall();
+    const id = own.brief.matters.water!;
+    const read = async () => (await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter;
+    try {
+      const original = await read();
+      if (scenario === 'Notes and custom field') {
+        assert.ok((await own.atCommandLine.call('field_add', { name: 'Reference', type: 'text' })).field);
+      }
+      await withPage('#/matter/' + id, { wide: false, on: own }, async (page) => {
+        const detail = q(page, '[data-matter]');
+        const done = () => detail.querySelector('.brief-done');
+        const waitVersion = (version: number) => page.until(() =>
+          done()?.getAttribute('data-done-version') === String(version), 'the current edit revision');
+        const save = async (field: string, value: string, version: number) => {
+          const input = await editUndoField(detail, field, value);
+          await input.parent!.fire('submit');
+          await waitVersion(version);
+        };
+        await waitVersion(original.version);
+        await page.idle();
+        const held = page.hold('matter_set_state', 9000, (input) => input.to === 'done', 'before send');
+        page.rewrite('matter_set_state', unavailableMatterReply, { times: 2, unsent: true, when: (input) => input.to === 'done' });
+        let version = original.version;
+        let lateEdit: ReturnType<StandInPage['hold']> | undefined;
+        try {
+          await done()!.fire('click');
+          await held.reached;
+          if (scenario === 'late edit across an outside round trip') {
+            lateEdit = page.hold('matter_edit', 9000);
+            const input = await editUndoField(detail, 'Notes', 'First local note');
+            await input.parent!.fire('submit');
+            await lateEdit.reached;
+            assert.equal((await read()).version, ++version);
+            await own.atCommandLine.call('matter_set_state', { matter: id, to: 'waiting' });
+            await own.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
+            version += 2;
+            page.go('#/matter/' + id + '?current=1');
+            await waitVersion(version);
+            await save('Title', 'Water bill, revised', ++version);
+            lateEdit.release();
+          } else {
+            await save('Notes', 'First local note', ++version);
+            if (scenario === 'two Notes edits') await save('Notes', 'Second local note', ++version);
+            if (scenario === 'Notes and custom field') await save('Reference', 'Paper copy', ++version);
+            if (scenario === 'competing Waiting') {
+              await q(page, '[data-matter] [data-more-anchor]').fire('click');
+              await chooseInSheet(page, 'waiting');
+              await page.until(() => detail.querySelector('.badge-waiting') !== null, 'the competing choice is confirmed');
+            }
+          }
+        } finally {
+          lateEdit?.release();
+          held.release();
+        }
+        await page.idle();
+        const recovery = q(page, '[data-matter-recovery]');
+        const first = matterWritesOn(page, 'done');
+        assert.ok(first[0]?.request_id);
+        if (scenario === 'late edit across an outside round trip' || scenario === 'competing Waiting') {
+          const final = await read();
+          assert.deepEqual(first, [first[0]], 'the lost Done cannot pass a change of disposition');
+          assert.equal(recovery.hidden, true);
+          assert.equal(final.state, scenario === 'competing Waiting' ? 'waiting' : 'open');
+          assert.equal(final.version, version + (scenario === 'competing Waiting' ? 1 : 0));
+          assert.equal(final.notes, 'First local note');
+          assert.equal(q(page, '[data-notice-undo]').hidden, scenario !== 'competing Waiting');
+          return;
+        }
+        assert.equal(recovery.hidden, false, 'Retry stays available after local saves');
+        assert.deepEqual(first, [first[0], first[0]]);
+        const retry = recovery.querySelector('button')!;
+        retry.focus();
+        await retry.fire('click');
+        await page.idle();
+        const final = await read();
+        assert.deepEqual(matterWritesOn(page, 'done'), [first[0], first[0], first[0]]);
+        assert.equal(recovery.hidden, true);
+        assert.equal(final.version, version + 1);
+        assert.equal(final.state, 'done');
+        assert.equal(final.notes, scenario === 'two Notes edits' ? 'Second local note' : 'First local note');
+        assert.equal(q(page, '[data-notice-undo]').hidden, false);
+        assert.notEqual(page.document.activeElement, retry, 'focus leaves the removed Retry control');
+      });
+    } finally {
+      await own.close();
+    }
+  });
+}
+
+for (const scenario of ['invalid phone date', 'invalid desktop date', 'refusal with Undo', 'expiry while pending', 'superseded refusal'] as const) {
+  test('Snooze preserves the prior Undo: ' + scenario, async (t) => {
+    const id = it.brief.matters.registration!;
+    const wide = scenario === 'invalid desktop date' || scenario === 'expiry while pending';
+    try {
+      await withPage('#/matter/' + id, { wide }, async (page) => {
+        const detail = q(page, wide ? '[data-panel-matter]' : '[data-matter]');
+        const notice = q(page, '[data-notice]');
+        const undo = q(page, '[data-notice-undo]');
+        const openMore = () => detail.querySelector('[data-more-anchor]')!.fire('click');
+        await page.until(() => detail.querySelector('[data-more-anchor]') !== null, 'the matter is ready');
+        await openMore();
+        await chooseInSheet(page, 'waiting');
+        await page.idle();
+        const waiting = await matterNow(id);
+        const words = q(page, '[data-notice-text]').textContent;
+        assert.equal(waiting.state, 'waiting');
+        assert.equal(undo.hidden, false);
+
+        if (scenario.startsWith('invalid')) {
+          await openMore();
+          const day = q(page, '[data-more-day]');
+          day.value = '2000-01-01';
+          await chooseInSheet(page, 'day');
+          assert.equal(sheetOf(page).popoverOpen, true, 'the date can be corrected in More');
+          assert.equal(page.document.activeElement, day);
+          assert.equal(day.getAttribute('aria-invalid'), 'true');
+          assert.match(q(page, '[data-more-day-error]').textContent, /tomorrow or a later day/);
+          assert.equal(matterWritesOn(page, 'snoozed').length, 0);
+          assert.equal(undo.hidden, false);
+          await chooseInSheet(page, 'cancel');
+        } else {
+          const hold = scenario === 'refusal with Undo' ? null :
+            page.hold('matter_set_state', 13_000, (input) => input.to === 'snoozed');
+          try {
+            // The browser's chosen day is valid on its clock. The local
+            // install uses real time and refuses the already passed instant.
+            t.mock.timers.enable({ apis: ['Date'], now: Date.now() - 3 * 86_400_000 });
+            try {
+              await openMore();
+              const day = q(page, '[data-more-day]') as PageNode & { min: string };
+              day.value = day.min;
+              await chooseInSheet(page, 'day');
+            } finally {
+              t.mock.timers.reset();
+            }
+            if (hold) await hold.reached;
+            if (scenario === 'expiry while pending') {
+              await page.until(() => notice.hidden, 'the original Undo expires while Snooze is pending');
+              assert.equal(q(page, '[data-snooze-refusal]').hidden, true);
+            }
+            if (scenario === 'superseded refusal') {
+              await openMore();
+              await chooseInSheet(page, 'open');
+              await page.until(() => detail.querySelector('.badge-open') !== null, 'the newer choice wins');
+            }
+          } finally {
+            hold?.release();
+          }
+          await page.idle();
+          assert.equal(matterWritesOn(page, 'snoozed').length, 1);
+          const refusal = q(page, '[data-snooze-refusal]');
+          if (scenario === 'superseded refusal') {
+            assert.equal(refusal.hidden, true);
+            assert.match(q(page, '[data-notice-text]').textContent, /^Back on the Brief:/);
+            assert.equal((await matterNow(id)).state, 'open');
+            return;
+          }
+          assert.equal(refusal.hidden, false);
+          assert.match(refusal.textContent, /could not snooze.*time still to come/i);
+          assert.equal((await matterNow(id)).version, waiting.version);
+          if (scenario === 'expiry while pending') {
+            assert.equal(notice.hidden, true);
+            return;
+          }
+        }
+        assert.equal(notice.hidden, false);
+        assert.equal(q(page, '[data-notice-text]').textContent, words);
+        await undo.fire('click');
+        await page.idle();
+        assert.equal((await matterNow(id)).state, 'open');
+        assert.equal((await matterNow(id)).version, waiting.version + 1);
+      });
+    } finally {
+      await it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
+    }
+  });
+}
+
 test('phone matter badges announce confirmed Done, Undo, More and Reopen before Back', async () => {
   const id = it.brief.matters.registration!;
   await it.atCommandLine.call('matter_set_state', { matter: id, to: 'waiting' });

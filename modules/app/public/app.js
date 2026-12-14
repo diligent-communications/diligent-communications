@@ -349,6 +349,11 @@ export function snoozeOnDay(day) {
   return new Date(year, month - 1, date, 8).toISOString();
 }
 
+function firstSnoozeDay(now) {
+  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+}
+
 function whenName(at) {
   return new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
@@ -680,6 +685,7 @@ function say(target, answer) {
 
 // `about` is the matter whose Done the notice on the screen offers to undo.
 const notice = { timer: 0, about: null, matterUndo: null, matterReceipt: null, waiting: false };
+const snoozeRefusal = { timer: 0, matter: null };
 
 // After a press on Done is taken, every press on any Done is dropped for
 // this many milliseconds, on every screen. When a row leaves, the row below
@@ -756,6 +762,24 @@ function showAnswer(answer) {
   showNotice([answer.description, ADVICE[answer.result]].filter(Boolean).join(' '));
 }
 
+function clearSnoozeRefusal() {
+  if (snoozeRefusal.matter === null) return;
+  clearTimeout(snoozeRefusal.timer);
+  snoozeRefusal.matter = null;
+  const box = document.querySelector('[data-snooze-refusal]');
+  box.hidden = true;
+  box.textContent = '';
+}
+
+function showSnoozeRefusal(matter, answer) {
+  clearSnoozeRefusal();
+  const box = document.querySelector('[data-snooze-refusal]');
+  box.hidden = false;
+  box.textContent = ['Diligent could not snooze ' + matter.title + '.', answer.description].filter(Boolean).join(' ');
+  snoozeRefusal.matter = matter.id;
+  snoozeRefusal.timer = setTimeout(clearSnoozeRefusal, 8000);
+}
+
 // ---------------------------------------------------------------------------
 // The Brief.
 
@@ -810,6 +834,7 @@ function forgetSession() {
   notice.matterUndo = null;
   notice.matterReceipt = null;
   notice.waiting = false;
+  clearSnoozeRefusal();
   drawMatterRecovery();
   recoveryFocus = null;
   donePressed = 0;
@@ -830,6 +855,7 @@ function forgetSession() {
   }
   sheet.querySelector('[data-more-title]').textContent = '';
   sheet.querySelector('[data-more-day]').value = '';
+  clearMoreDayError(sheet);
   // The views and fields sheets are closed and hold nothing, what was typed
   // into them included.
   sheets.pending = null;
@@ -1364,7 +1390,8 @@ function setMatterReplayDescription(control, replay) {
 
 function keepMatterNotice(id) {
   if (notice.about !== id || !notice.matterUndo || !noticeUndoes(id)) return;
-  const waiting = matterAttempts(id).some(savingMatterWrite);
+  // The Snooze refusal has its own notice. Its wait cannot renew an Undo.
+  const waiting = matterAttempts(id).some((write) => write.action !== 'Snooze' && savingMatterWrite(write));
   if (waiting === notice.waiting) return;
   notice.waiting = waiting;
   if (waiting) clearTimeout(notice.timer);
@@ -1456,7 +1483,7 @@ function addMatterPendingRow(box, write, text) {
 
 function drawMatterPending() {
   const box = document.querySelector('[data-matter-pending-rows]');
-  const blockers = ['header.bar', '[data-status-bar]', '[data-matter-recovery]', '[data-notice]']
+  const blockers = ['header.bar', '[data-status-bar]', '[data-matter-recovery]', '[data-snooze-refusal]', '[data-notice]']
     .map((selector) => document.querySelector(selector))
     .filter(visibleControl).map(noticeBounds).filter(Boolean);
   const visible = new Map();
@@ -1678,6 +1705,7 @@ async function runMatterWrite(write, button) {
   const id = before.id;
   const retry = write.phase === 'uncertain';
   if (write.session !== drawn.session || (retry && !ownsMatterWrite(write)) || blockingMatterReplay(id, write)) return;
+  if (snoozeRefusal.matter === id) clearSnoozeRefusal();
   let reconcile = write.attempted;
   let current;
   const focus = { control: document.activeElement, changes: briefFocusIntent, intent: briefScrollIntent, route: location.hash };
@@ -1804,6 +1832,13 @@ async function runMatterWrite(write, button) {
     return;
   }
   if (answer.result !== 'changed' && answer.result !== 'already_so') {
+    if (action === 'Snooze') {
+      const seen = matterReads.get(id);
+      const stale = write.followed || olderDisposition(before) || (seen && newerConflictingDisposition(seen, before));
+      releaseMatterWrite(write);
+      if (!stale && focus.route === location.hash) showSnoozeRefusal(before, answer);
+      return;
+    }
     const stale = action === 'Undo'
       ? write.followed || olderDisposition(before) || (olderObservation(before) && !knownUndoStart(write, matterReads.get(id)))
       : newerKnown();
@@ -2120,12 +2155,18 @@ function openMore(matter, button) {
   waiting.textContent = back ? 'Back on the Brief' : 'Mark waiting';
   updateMoreReplay(matter.id);
   const day = sheet.querySelector('[data-more-day]');
-  const now = new Date();
-  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-  day.min = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
+  day.min = firstSnoozeDay(new Date());
   day.value = '';
+  clearMoreDayError(sheet);
   sheet.showPopover();
   sheet.querySelector('.sheet-item').focus();
+}
+
+function clearMoreDayError(sheet) {
+  sheet.querySelector('[data-more-day]').removeAttribute('aria-invalid');
+  const error = sheet.querySelector('[data-more-day-error]');
+  error.hidden = true;
+  error.textContent = '';
 }
 
 // "More" is closed when the button that opened it goes: when its matter's box
@@ -2161,12 +2202,21 @@ async function chooseMore(choice) {
     input = { matter: matter.id, to: choice };
     words = { waiting: `Marked waiting: ${matter.title}.`, dismissed: `Dismissed: ${matter.title}.`, open: `Back on the Brief: ${matter.title}.` }[choice];
   } else {
-    const day = sheet.querySelector('[data-more-day]').value;
-    if (choice === 'day' && day === '') {
-      sheet.querySelector('[data-more-day]').focus();
-      return;
+    const now = new Date();
+    const day = sheet.querySelector('[data-more-day]');
+    if (choice === 'day') {
+      day.min = firstSnoozeDay(now);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day.value) || day.value < day.min || day.validity?.valid === false) {
+        const error = sheet.querySelector('[data-more-day-error]');
+        day.setAttribute('aria-invalid', 'true');
+        error.hidden = false;
+        error.textContent = 'Choose tomorrow or a later day.';
+        day.focus();
+        return;
+      }
+      clearMoreDayError(sheet);
     }
-    const until = choice === 'day' ? snoozeOnDay(day) : snoozeTimes(new Date())[choice];
+    const until = choice === 'day' ? snoozeOnDay(day.value) : snoozeTimes(now)[choice];
     input = { matter: matter.id, to: 'snoozed', until };
     words = `Snoozed until ${whenName(until)}: ${matter.title}.`;
   }
@@ -4386,14 +4436,20 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
     return noticeUndoes(matter.id) ? notice.matterUndo : null;
   }
 
-  function rememberMatterEdit(undo, answer) {
+  function currentDone() {
+    const attempt = matterWrites.get(matter.id);
+    return attempt?.action === 'Done' && attempt.attempted && !attempt.displaced && !attempt.followed &&
+      matter.version >= attempt.before.version && sameMatterDisposition(matter, attempt.before) ? attempt : null;
+  }
+
+  function rememberMatterEdit({ undo, done }, answer) {
     if (answer.result !== 'changed' || answer.matter.id !== matter.id) return;
     // Both edit operations check the version sent by the form. Credit only
-    // the exact transition while the same Undo still owns the evidence.
-    if (undo?.session === drawn.session && currentUndo() === undo &&
-        !olderObservation(answer.matter) && !olderDisposition(answer.matter) &&
+    // the exact transition while the same attempt still owns the evidence.
+    if (!olderObservation(answer.matter) && !olderDisposition(answer.matter) &&
         answer.matter.version === matter.version + 1 && sameMatterDisposition(answer.matter, matter)) {
-      undo.editRevisions.add(matter.version);
+      if (undo?.session === drawn.session && currentUndo() === undo) undo.editRevisions.add(matter.version);
+      if (done?.session === drawn.session && currentDone() === done) done.editRevisions.add(matter.version);
     }
     rememberMatterRead(answer.matter);
   }
@@ -4405,17 +4461,17 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
   // the matter changed first, the page is shown as it is now with what was
   // typed still in its control.
   async function save(field, value, sent) {
-    const undo = currentUndo();
+    const writing = { undo: currentUndo(), done: currentDone() };
     const answer = await change('matter_edit', { matter: matter.id, version: matter.version, [field]: value });
-    rememberMatterEdit(undo, answer);
+    rememberMatterEdit(writing, answer);
     return saved(draftKey(field), sent, answer);
   }
 
   // A value of one of the person's fields, on the same rule as a field of the matter's own.
   async function saveValue(field, value, sent) {
-    const undo = currentUndo();
+    const writing = { undo: currentUndo(), done: currentDone() };
     const answer = await change('matter_field_set', { matter: matter.id, version: matter.version, field: field.id, field_version: sent.draft.fieldVersion ?? field.version, value });
-    rememberMatterEdit(undo, answer);
+    rememberMatterEdit(writing, answer);
     // Refused because the field changed: kept on the draft, so whichever box
     // draws the matter next says so, and saving needs the person to confirm.
     if (answer.result === 'changed_since' && answer.field !== undefined && view.drafts.get(draftKey(fieldKey(field))) === sent.draft) {
@@ -10701,6 +10757,7 @@ if (typeof document !== 'undefined') {
     }
   });
   document.getElementById('more').addEventListener('keydown', escapeMoreToRetry);
+  document.querySelector('[data-more-day]').addEventListener('input', () => clearMoreDayError(document.getElementById('more')));
   const github = document.getElementById('github-issue');
   github?.querySelector('form').addEventListener('submit', (event) => event.preventDefault());
   github?.querySelector('[data-github-close]').addEventListener('click', closeGitHubIssue);
@@ -10841,6 +10898,7 @@ if (typeof document !== 'undefined') {
     if (pendingBriefBack && !event.target.closest('.tabulator-row')) pendingBriefBack = null;
   });
   window.addEventListener('hashchange', () => {
+    clearSnoozeRefusal();
     briefFocusIntent += 1;
     grid.sourceFocus = grid.doneFocus = grid.issueFocus = null;
     if (githubIssueRoute !== null && githubIssueRoute !== location.hash) closeGitHubIssue();
