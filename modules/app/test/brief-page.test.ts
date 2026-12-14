@@ -781,9 +781,8 @@ const doneOf = (page: StandInPage, title: string): PageNode => page.document.que
 // another row inside that time, is lost too, and is pressed again.
 // The test goes through the real sequence: the first press, the row gone and
 // the list drawn again with new rows, and then the tap on the row that moved
-// up. How long the install took to answer is taken out of it: once the list
-// is drawn again, the screen's clock is set to a known time after the first
-// press, and runs on from there.
+// up. Each press has a fixed time. Reads, redraws and assertions use real
+// time outside the synchronous click dispatch.
 for (const wide of [false, true]) {
   test(`on a ${wide ? 'wide screen' : 'phone'}, after a press on Done is taken, a press on any Done within 400 ms sends nothing: the second tap of a double tap, on the row that moved up once the first row was gone and the list was drawn again, at another place on the screen, and a press on another row; and a press 400 ms after the first is taken`, async () => {
     const three = threeMatters();
@@ -792,6 +791,14 @@ for (const wide of [false, true]) {
     const put = (button: PageNode, top: number): PageNode => Object.assign(button, { getBoundingClientRect: () => ({ left: 269, top }) });
     assert.equal(screenScript.DOUBLE_PRESS, 400);
     const real = Date.now;
+    const pressAt = (button: PageNode, at: number): Promise<void> => {
+      Date.now = () => at;
+      try {
+        return button.fire('click');
+      } finally {
+        Date.now = real;
+      }
+    };
     await withPage('#/', { wide, grid: stubGrid(WORKS) }, async (page) => {
       await page.until(() => stubTitles(page).length > 0, 'the rows drawn');
       await page.idle();
@@ -800,7 +807,7 @@ for (const wide of [false, true]) {
 
       // The first tap.
       const pressed = real();
-      await put(doneOf(page, titles[0]!), 300).fire('click');
+      await pressAt(put(doneOf(page, titles[0]!), 300), pressed);
       // Its row leaves, and the list is drawn again: the row below is a new
       // row, moved up, with a new button.
       await page.until(() => !stubTitles(page).includes(titles[0]!), 'the first row gone');
@@ -809,25 +816,16 @@ for (const wide of [false, true]) {
       const movedUp = put(doneOf(page, titles[1]!), 325);
       assert.notEqual(movedUp, before, 'the list was drawn again between the two taps');
 
-      // The second tap, 380 ms after the first, lands on that button, 25 px
-      // lower than the first was. And a press on the third row, which the
-      // person means, comes inside the 400 ms too.
-      const setClock = (sincePress: number): void => {
-        const from = real();
-        Date.now = () => pressed + sincePress + (real() - from);
-      };
-      setClock(380);
-      await movedUp.fire('click');
-      await put(doneOf(page, titles[2]!), 377).fire('click');
-      Date.now = real;
+      // The moved-up row and a deliberately different choice are both
+      // inside the window, including its last millisecond.
+      await pressAt(movedUp, pressed + 380);
+      await pressAt(put(doneOf(page, titles[2]!), 377), pressed + 399);
       await page.idle();
-      assert.equal(sent(), 1, 'neither press sent anything');
+      assert.equal(sent(), 1, 'neither press sent anything through 399 ms');
       assert.deepEqual(await three.states(), ['done', 'open', 'open'], 'the matter that moved up is not marked done');
 
-      // The same button, 400 ms and a little after the first press: taken.
-      setClock(430);
-      await movedUp.fire('click');
-      Date.now = real;
+      // The same intended button is accepted at exactly 400 ms.
+      await pressAt(movedUp, pressed + 400);
       await page.until(() => !stubTitles(page).includes(titles[1]!), 'the second row gone');
       await page.idle();
       assert.equal(sent(), 2);
