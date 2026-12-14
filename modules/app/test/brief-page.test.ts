@@ -1358,9 +1358,15 @@ test('a fresh phone Done after Reopen owns its write while the first Done count 
       const detail = q(page, '[data-matter]');
       await page.until(() => detail.querySelector('.brief-done') !== null, 'initial Done');
       await page.idle();
-      const oldCount = page.hold('brief_list', 5000);
+      const firstDone = page.hold('matter_set_state', undefined, (input) => input.matter === id && input.to === 'done');
+      let oldCount: ReturnType<StandInPage['hold']> | undefined;
       try {
         await detail.querySelector('.brief-done')!.fire('click');
+        await firstDone.reached;
+        // The count follows this receipt. Start its wait before delivering
+        // the receipt so time spent on Done does not count against the list.
+        oldCount = page.hold('brief_list', 5000);
+        firstDone.release();
         await oldCount.reached;
         await page.until(() => detail.querySelector('[data-reopen]') !== null, 'Done detail independently of counts');
         await detail.querySelector('[data-reopen]')!.fire('click');
@@ -1382,7 +1388,8 @@ test('a fresh phone Done after Reopen owns its write while the first Done count 
         assert.equal((await matterNow(id)).state, 'done');
         assert.equal(q(page, '[data-notice-undo]').hidden, false);
       } finally {
-        oldCount.release();
+        firstDone.release();
+        oldCount?.release();
       }
     });
   } finally {
@@ -7791,6 +7798,94 @@ test('a save still on its way settles only the draft it was sent from: one begun
     await own.close();
   }
 });
+
+for (const scenario of ['refused', 'unconfirmed', 'cancelled'] as const) {
+  test(`a delayed Notes save reports its outcome to the draft it was sent from: ${scenario}`, async () => {
+    const own = await startBriefInstall();
+    const id = own.brief.matters.water!;
+    const read = async () => (await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter;
+    const sent = 'First synthetic note';
+    try {
+      await withPage(`#/matter/${id}`, { wide: false, on: own }, async (page) => {
+        const box = q(page, '[data-matter]');
+        await page.until(() => box.querySelector('.brief-done') !== null, 'the matter');
+        await box.querySelector('.brief-done')!.fire('click');
+        await page.idle();
+        const before = await read();
+        const undo = q(page, '[data-notice-undo]');
+        const notice = q(page, '[data-notice-text]').textContent;
+        assert.equal(undo.hidden, false);
+        assert.equal(before.state, 'done');
+        const field = () => box.querySelector('.field-edit [aria-label="Notes"]')!;
+        const feedback = () => field().parent!.querySelector('[data-field-feedback]');
+        const saves = () => page.requests.filter(({ operation }) => operation === 'matter_edit').map(({ input }) =>
+          input as { matter: string; request_id: string; notes: string; version: number });
+        const unconfirmed = scenario === 'unconfirmed';
+        if (unconfirmed) {
+          // The original edit lands. Neither of its two answers confirms it to the page.
+          page.rewrite('matter_edit', unavailableMatterReply, { times: 2 });
+        } else {
+          page.rewrite('matter_edit', () => ({ result: 'invalid_input', description: 'The sample note was refused.' }), { unsent: true });
+        }
+        await typeNotes(box, sent);
+        const held = page.hold('matter_edit');
+        let newer = 'First synthetic note, with a second thought';
+        try {
+          await field().parent!.fire('submit');
+          await held.reached;
+          assert.equal(field().parent!.querySelector('[data-matter-save]')!.textContent, 'Saving…');
+          assert.equal(saves().length, 1);
+          if (scenario === 'cancelled') {
+            await field().parent!.querySelectorAll('button').find((button) => button.textContent === 'Cancel')!.fire('click');
+            await typeNotes(box, sent);
+            newer = sent;
+          } else {
+            field().value = newer;
+            await field().fire('input');
+          }
+          field().focus();
+        } finally {
+          held.release();
+        }
+        await page.idle();
+        assert.equal(field().value, newer);
+        assert.equal(page.document.activeElement, field());
+        assert.equal(field().parent!.querySelector('[data-matter-save]')!.textContent, 'Save');
+        assert.equal(q(page, '[data-notice-text]').textContent, notice);
+        assert.equal(undo.hidden, false, 'the field feedback leaves the original Undo available');
+        assert.equal(saves().length, unconfirmed ? 2 : 1, 'only the earlier text was sent');
+        assert.equal(saves()[0]!.notes, sent);
+        if (unconfirmed) assert.deepEqual(saves()[1], saves()[0], 'the unavailable attempt retried the same request');
+        const settled = await read();
+        assert.equal(settled.version, before.version + Number(unconfirmed));
+        assert.equal(settled.notes, unconfirmed ? sent : before.notes);
+        if (scenario === 'cancelled') {
+          assert.equal(feedback(), null, 'the old refusal never attaches to the replacement draft');
+          return;
+        }
+        const outcome = unconfirmed ? /previous save could not be confirmed/i : /previous save was refused/i;
+        assert.equal(feedback()?.getAttribute('role'), 'status');
+        assert.match(feedback()!.textContent, outcome);
+        if (!unconfirmed) assert.match(feedback()!.textContent, /The sample note was refused\./);
+        newer += '.';
+        field().value = newer;
+        await field().fire('input');
+        assert.match(feedback()!.textContent, outcome, 'typing more still leaves the earlier outcome available');
+        assert.equal(saves().length, unconfirmed ? 2 : 1);
+        await field().parent!.fire('submit');
+        await page.idle();
+        assert.equal(box.querySelector('[data-field-feedback]'), null);
+        assert.equal(box.querySelector('.field-edit [aria-label="Notes"]'), null);
+        assert.equal(saves().length, unconfirmed ? 3 : 2);
+        assert.notEqual(saves().at(-1)!.request_id, saves()[0]!.request_id);
+        assert.equal(saves().at(-1)!.notes, newer);
+        assert.equal((await read()).notes, newer);
+      });
+    } finally {
+      await own.close();
+    }
+  });
+}
 
 test("Undo on this page moves what is typed on across its own one change, so it says nothing changed while it was typed", async () => {
   const own = await startBriefInstall();

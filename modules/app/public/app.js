@@ -4366,7 +4366,6 @@ function editable({ label, shown, control, save, empty, key, matter, version, fi
       if (session !== drawn.session) return;
       keepDraft(view.drafts, key, field.value, draftVersion());
       const chosen = view.drafts.get(key);
-      clearRefusal(chosen);
       if (fieldVersion !== undefined) {
         // Chosen now, against the field as this draw shows it.
         chosen.fieldVersion = fieldVersion;
@@ -4570,7 +4569,11 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
         else sent.draft.refusal = { description };
       }
     } else if (answer.result !== 'changed' && answer.result !== 'already_so') {
-      if (view.drafts.get(key) === sent.draft && sent.draft.value === sent.value) sent.draft.refusal = answer;
+      if (view.drafts.get(key) === sent.draft) {
+        const description = answer.result === 'unavailable' ? 'The previous save could not be confirmed.'
+          : ['The previous save was refused.', answer.description].filter(Boolean).join(' ');
+        sent.draft.refusal = { result: answer.result, description };
+      }
     } else {
       settleDraft(view.drafts, key, sent, answer.result, answer.matter.version);
       if (answer.result === 'changed') {
