@@ -801,6 +801,7 @@ let briefScrollIntent = 0;
 let briefFocusIntent = 0;
 let briefPhoneRefits = 0;
 let recoveryFocus = null;
+let fitShortNotesEditor = () => {};
 
 // Which draw of the screen is the latest, and which session. Each draw of a
 // view takes the next number, and so does signing out. What a draw loaded is
@@ -1148,6 +1149,35 @@ function shortMatterDetail(control) {
 function followsMatterNotice(focus) {
   return focus && focus.control === document.activeElement && focus.changes === briefFocusIntent &&
     focus.intent === briefScrollIntent && focus.route === location.hash;
+}
+
+function notesBeforeRetry(id, focus) {
+  const key = `${id}:notes`;
+  const form = document.querySelector(`[data-matter][data-shows="${id}"] [data-draft-key="${key}"]`);
+  if (!shortMatterDetail(form) || !visibleControl(form)) return null;
+  const room = briefControlRoom(form, briefScrollRoom(), 4);
+  if (!room || briefControlScroll(room) !== 0) return null;
+  return { key, focus, top: form.getBoundingClientRect().top, scroll: room.owner.scrollTop, session: drawn.session,
+    width: window.innerWidth, height: window.innerHeight };
+}
+
+function keepNotesInView(box, previous) {
+  const form = box.querySelector(`[data-draft-key="${previous.key}"]:has(> .field-messages)`);
+  if (!shortMatterDetail(form) || !visibleControl(form)) return;
+  const ring = 4;
+  const room = briefControlRoom(form, briefScrollRoom(), ring);
+  if (!room) return;
+  const style = window.getComputedStyle(form);
+  const actions = form.querySelector('.field-actions');
+  const editor = Math.max(Number.parseFloat(style.getPropertyValue('--base-size-44')), actions.getBoundingClientRect().height);
+  const message = Number.parseFloat(style.getPropertyValue('--editor-message-min'));
+  const bottom = Math.min(room.bottom, ...room.notices.map((notice) => notice.top));
+  const minimum = editor + message + Number.parseFloat(style.rowGap) + ring * 2;
+  // Restore the former position only when the new warning and title still
+  // leave part of the same editor covered after fitting it in place.
+  if (!Number.isFinite(minimum) || (room.rect.top >= room.top && bottom - room.rect.top >= minimum)) return;
+  room.owner.scrollTop += form.getBoundingClientRect().top - previous.top;
+  fitShortNotesEditor();
 }
 
 function queueShortMatterNoticeFocus(control) {
@@ -1741,6 +1771,7 @@ async function runMatterWrite(write, button) {
   let reconcile = write.attempted;
   let current;
   const focus = { control: document.activeElement, changes: briefFocusIntent, intent: briefScrollIntent, route: location.hash };
+  const shortNotes = retry && action === 'Done' ? notesBeforeRetry(id, focus) : null;
   const rowDone = action === 'Done' && button && doneRow(button);
   const phoneDone = rowDone && button === focus.control && button.closest('.tabulator-row') && screenIs(NARROW)
     ? { refits: briefPhoneRefits, restore: focusAfterDone(button) }
@@ -1950,7 +1981,7 @@ async function runMatterWrite(write, button) {
 
   const route = location.hash;
   const intent = briefScrollIntent;
-  const keepMatter = { id, version: confirmed && current?.matter?.version === answer.matter.version &&
+  const keepMatter = { id, shortNotes, version: confirmed && current?.matter?.version === answer.matter.version &&
     observed?.matter.version === answer.matter.version ? answer.matter.version : null };
   const counts = confirmedBriefCounts(write, answer, observed);
   const afterBrief = rowDone ? async (current) => {
@@ -4450,6 +4481,10 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
   // matter. The person may have moved from More while the draw was pending.
   const active = document.activeElement;
   const sameMatter = box.getAttribute('data-shows') === id;
+  const shortNotes = sameMatter && keepMatter?.id === id ? keepMatter.shortNotes : null;
+  const keepNotes = shortNotes && shortNotes.session === drawn.session && followsMatterNotice(shortNotes.focus) &&
+    window.innerWidth === shortNotes.width && window.innerHeight === shortNotes.height &&
+    briefScrollRoom().owner.scrollTop === shortNotes.scroll;
   const sameDetail = sameMatter && active?.closest('[data-panel-matter], [data-matter]') === box;
   const form = sameDetail ? active.closest('[data-draft-key]') : null;
   const formKey = form?.getAttribute('data-draft-key');
@@ -4788,6 +4823,8 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
       for (const [node, top] of scroll) node.scrollTop = top;
     }
   }
+  fitShortNotesEditor();
+  if (keepNotes) keepNotesInView(box, shortNotes);
   if (briefEntry?.href === location.hash && !briefEntry.entered) {
     briefEntry.entered = true;
     if (briefMotion()) {
@@ -10850,11 +10887,25 @@ if (typeof document !== 'undefined') {
       // Publish the measured geometry through the app's loaded stylesheet.
       const rule = sheet.insertRule('body {}', sheet.cssRules.length);
       const stackSize = sheet.cssRules[rule].style;
+      fitShortNotesEditor = () => {
+        if (window.innerHeight > 450 || screenIs(WIDE)) return;
+        const form = document.querySelector('[data-view="matter"]:not([hidden]) .field-edit:has(> .field-messages)');
+        if (form) {
+          const height = `${Math.ceil(stack.getBoundingClientRect().height)}px`;
+          if (stackSize.getPropertyValue('--notice-stack-height') !== height) stackSize.setProperty('--notice-stack-height', height);
+        }
+        // An outside title edit can wrap above the form. Read its new start
+        // without moving the page or taking focus from the person.
+        const offset = form ? Math.max(0, Math.ceil(form.getBoundingClientRect().top - header.getBoundingClientRect().bottom - 4)) : 0;
+        const next = `${offset}px`;
+        if (stackSize.getPropertyValue('--editor-top-offset') !== next) stackSize.setProperty('--editor-top-offset', next);
+      };
       const stackRoom = new window.ResizeObserver(() => {
         stackSize.setProperty('--notice-header-height', `${header.offsetHeight}px`);
         const scrolls = stack.scrollHeight > stack.clientHeight;
         if (scrolls && !stack.hasAttribute('tabindex')) stack.setAttribute('tabindex', '0');
         else if (!scrolls && stack.hasAttribute('tabindex')) stack.removeAttribute('tabindex');
+        fitShortNotesEditor();
       });
       for (const box of [header, stack, ...stack.children]) stackRoom.observe(box);
       let previousHeight = 0;
@@ -10888,6 +10939,10 @@ if (typeof document !== 'undefined') {
     }
   });
   window.addEventListener('resize', fitColumnsMenu);
+  window.addEventListener('resize', fitShortNotesEditor);
+  document.addEventListener('scroll', (event) => {
+    if (event.target === document.body || event.target === document.scrollingElement || event.target === document) fitShortNotesEditor();
+  }, { capture: true, passive: true });
   document.addEventListener('scroll', fitDonePending, { capture: true, passive: true });
   document.addEventListener('scroll', rememberBriefSourceScroll, { capture: true, passive: true });
   window.addEventListener('resize', fitDonePending);

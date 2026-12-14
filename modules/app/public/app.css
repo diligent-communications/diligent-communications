@@ -1997,16 +1997,28 @@ body:has(> .notice-stack > .matter-recovery:not([hidden])) {
     /* The warning uses the full row. The editor and actions share the next
        one so the notice still has room for an independent scrollport. */
     --editor-room: calc(var(--page-room) - var(--notice-header-height, var(--frame-top)) -
-      var(--detail-notice-inset, var(--base-size-8)));
+      var(--detail-notice-inset, var(--base-size-8)) - var(--editor-top-offset, 0px));
+    --editor-message-min: var(--base-size-24);
     --editor-height: clamp(var(--base-size-44), calc(var(--editor-room) - var(--base-size-44) - var(--base-size-12)),
       calc(var(--base-size-44) * 2));
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
   }
 
+  [data-view="matter"]:not([hidden]) .field:has(> .field-edit > .field-messages) > .field-label {
+    grid-area: 1 / 1;
+    align-self: start;
+    margin-block-start: var(--base-size-4);
+  }
+
+  [data-view="matter"]:not([hidden]) .field > .field-edit:has(> .field-messages) {
+    grid-area: 1 / 1 / 2 / -1;
+  }
+
   [data-view="matter"]:not([hidden]) .field-edit > .field-messages {
     grid-column: 1 / -1;
-    max-height: max(var(--base-size-24), calc(var(--editor-room) - var(--editor-height) - var(--base-size-8)));
+    margin-inline-start: calc(var(--base-size-32) * 2 + var(--base-size-8));
+    max-height: max(var(--editor-message-min), calc(var(--editor-room) - var(--editor-height) - var(--base-size-8)));
     overflow-y: auto;
     overscroll-behavior-y: contain;
   }
