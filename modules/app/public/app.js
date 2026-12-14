@@ -753,6 +753,7 @@ function showNotice(text, undo, about = null, done = false) {
   };
   box.hidden = false;
   expireNotice(box);
+  fitNotesEditor();
 }
 
 function showAnswer(answer) {
@@ -801,7 +802,7 @@ let briefScrollIntent = 0;
 let briefFocusIntent = 0;
 let briefPhoneRefits = 0;
 let recoveryFocus = null;
-let fitShortNotesEditor = () => {};
+let fitNotesEditor = () => {};
 
 // Which draw of the screen is the latest, and which session. Each draw of a
 // view takes the next number, and so does signing out. What a draw loaded is
@@ -1183,7 +1184,7 @@ function keepNotesInView(box, previous) {
   // leave part of the same editor covered after fitting it in place.
   if (!Number.isFinite(minimum) || (room.rect.top >= room.top && bottom - room.rect.top >= minimum)) return;
   room.owner.scrollTop += form.getBoundingClientRect().top - previous.top;
-  fitShortNotesEditor();
+  fitNotesEditor();
 }
 
 function queueShortMatterNoticeFocus(control) {
@@ -1593,7 +1594,7 @@ function drawMatterPending() {
   const status = document.querySelector('[data-matter-pending-status]');
   if (announcements.length) status.textContent = announcements.join(' ');
   else if (!anySaving && status.textContent) status.textContent = '';
-  fitShortNotesEditor();
+  fitNotesEditor();
 }
 
 function drawMatterRecovery(focus) {
@@ -4348,12 +4349,14 @@ function editable({ label, shown, control, save, empty, key, matter, version, fi
     const cancel = el('button', { type: 'button', class: 'button', text: 'Cancel' });
     const submit = el('button', { type: 'submit', class: 'button button-main', 'data-matter-save': '', disabled: draft?.saving === true, text: draft?.saving === true ? 'Saving…' : 'Save' });
     registerMatterAction(submit, matter);
-    const messages = [
-      ...notes.map((note) => el('p', { class: 'field-note', role: 'status', text: note })),
-      ...(feedback ? [feedback] : []),
-    ];
+    const messages = notes.map((note) => el('p', { class: 'field-note', role: 'status', text: note }));
+    const multiline = field.matches('textarea');
+    if (feedback) {
+      if (multiline) messages.unshift(feedback);
+      else messages.push(feedback);
+    }
     // In a short view the textarea's messages can scroll together.
-    const messageBox = messages.length && field.matches('textarea')
+    const messageBox = messages.length && multiline
       ? el('div', { class: 'field-messages', role: 'region', 'aria-label': `${label} editor messages` }, ...messages)
       : null;
     form.append(...(messageBox ? [messageBox] : messages), field, el('div', { class: 'field-actions' }, submit, cancel));
@@ -4570,7 +4573,8 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
       }
     } else if (answer.result !== 'changed' && answer.result !== 'already_so') {
       if (view.drafts.get(key) === sent.draft) {
-        const description = answer.result === 'unavailable' ? 'The previous save could not be confirmed.'
+        const description = answer.result === 'unavailable'
+          ? key === draftKey('notes') ? 'The last save is unconfirmed.' : 'The previous save could not be confirmed.'
           : ['The previous save was refused.', answer.description].filter(Boolean).join(' ');
         sent.draft.refusal = { result: answer.result, description };
       }
@@ -4833,7 +4837,7 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
       for (const [node, top] of scroll) node.scrollTop = top;
     }
   }
-  fitShortNotesEditor();
+  fitNotesEditor();
   if (keepNotes) keepNotesInView(box, shortNotes);
   if (briefEntry?.href === location.hash && !briefEntry.entered) {
     briefEntry.entered = true;
@@ -10897,29 +10901,38 @@ if (typeof document !== 'undefined') {
       // Publish the measured geometry through the app's loaded stylesheet.
       const rule = sheet.insertRule('body {}', sheet.cssRules.length);
       const stackSize = sheet.cssRules[rule].style;
-      fitShortNotesEditor = () => {
-        if (window.innerHeight > 450 || screenIs(WIDE)) return;
-        const form = document.querySelector('[data-view="matter"]:not([hidden]) .field-edit:has(> .field-messages)');
-        const formTop = form?.getBoundingClientRect().top;
+      fitNotesEditor = () => {
+        if (screenIs(WIDE)) return;
+        const form = document.querySelector('[data-view="matter"]:not([hidden]) .field-edit[data-draft-key$=":notes"]');
+        if (!form) return;
+        const before = form.getBoundingClientRect();
+        const stackBounds = stack.getBoundingClientRect();
+        const notices = stack.querySelector('.notice:not([hidden])');
+        const obstructed = before.top < stackBounds.top && before.bottom + 4 > stackBounds.top;
+        // Keep the compact form through this notice so fitting it cannot
+        // expand it into the same obstruction on the next measurement.
+        const shortWarning = window.innerHeight <= 450 && form.querySelector('.field-messages') !== null;
+        const compact = shortWarning || Boolean(notices && (obstructed || form.hasAttribute('data-notes-fit')));
+        form.toggleAttribute('data-notes-fit', compact);
+        if (!compact) return;
+        const formTop = form.getBoundingClientRect().top;
         const headerBottom = header.getBoundingClientRect().bottom;
         // Reserve only the warning, controls and their rings at a visible
         // editor's current position. Their fitted height depends on the
         // stack, so using it here would feed one resize back into the other.
         let editorEdge = 0;
-        if (form && formTop >= headerBottom) {
+        if (formTop >= headerBottom) {
           const room = shortNotesRoom(form);
           const edge = Math.ceil(formTop + room.editor);
           if (edge + room.notice <= stack.getBoundingClientRect().bottom) editorEdge = edge;
         }
         const noticeTop = `${editorEdge}px`;
         if (stackSize.getPropertyValue('--notes-notice-top') !== noticeTop) stackSize.setProperty('--notes-notice-top', noticeTop);
-        if (form) {
-          const height = `${Math.ceil(stack.getBoundingClientRect().height)}px`;
-          if (stackSize.getPropertyValue('--notice-stack-height') !== height) stackSize.setProperty('--notice-stack-height', height);
-        }
+        const height = `${Math.ceil(stack.getBoundingClientRect().height)}px`;
+        if (stackSize.getPropertyValue('--notice-stack-height') !== height) stackSize.setProperty('--notice-stack-height', height);
         // An outside title edit can wrap above the form. Read its new start
         // without moving the page or taking focus from the person.
-        const offset = form ? Math.max(0, Math.ceil(formTop - headerBottom - 4)) : 0;
+        const offset = Math.max(0, Math.ceil(formTop - headerBottom - 4));
         const next = `${offset}px`;
         if (stackSize.getPropertyValue('--editor-top-offset') !== next) stackSize.setProperty('--editor-top-offset', next);
       };
@@ -10928,7 +10941,7 @@ if (typeof document !== 'undefined') {
         const scrolls = stack.scrollHeight > stack.clientHeight;
         if (scrolls && !stack.hasAttribute('tabindex')) stack.setAttribute('tabindex', '0');
         else if (!scrolls && stack.hasAttribute('tabindex')) stack.removeAttribute('tabindex');
-        fitShortNotesEditor();
+        fitNotesEditor();
       });
       for (const box of [header, stack, ...stack.children]) stackRoom.observe(box);
       let previousHeight = 0;
@@ -10962,9 +10975,9 @@ if (typeof document !== 'undefined') {
     }
   });
   window.addEventListener('resize', fitColumnsMenu);
-  window.addEventListener('resize', fitShortNotesEditor);
+  window.addEventListener('resize', fitNotesEditor);
   document.addEventListener('scroll', (event) => {
-    if (event.target === document.body || event.target === document.scrollingElement || event.target === document) fitShortNotesEditor();
+    if (event.target === document.body || event.target === document.scrollingElement || event.target === document) fitNotesEditor();
   }, { capture: true, passive: true });
   document.addEventListener('scroll', fitDonePending, { capture: true, passive: true });
   document.addEventListener('scroll', rememberBriefSourceScroll, { capture: true, passive: true });

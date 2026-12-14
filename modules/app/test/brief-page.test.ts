@@ -7863,9 +7863,12 @@ for (const scenario of ['refused', 'unconfirmed', 'cancelled'] as const) {
           assert.equal(feedback(), null, 'the old refusal never attaches to the replacement draft');
           return;
         }
-        const outcome = unconfirmed ? /previous save could not be confirmed/i : /previous save was refused/i;
+        const outcome = unconfirmed ? /last save is unconfirmed/i : /previous save was refused/i;
         assert.equal(feedback()?.getAttribute('role'), 'status');
         assert.match(feedback()!.textContent, outcome);
+        const messages = field().parent!.querySelector('.field-messages')!;
+        assert.equal(messages.children[0], feedback(), 'the earlier save result is visible before the general draft warning');
+        if (unconfirmed) assert.match(messages.textContent, /This matter changed while you were typing/);
         if (!unconfirmed) assert.match(feedback()!.textContent, /The sample note was refused\./);
         newer += '.';
         field().value = newer;

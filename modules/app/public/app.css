@@ -1987,17 +1987,27 @@ body:has(> .notice-stack > .matter-recovery:not([hidden])) {
     scroll-padding-block: var(--base-size-4);
   }
 
-  body:has(> .notice-stack > .notice:not([hidden])):has([data-view="matter"]:not([hidden]) .field-edit > .field-messages) > .notice-stack {
-    --notice-top: max(calc(var(--notice-header-height, var(--frame-top)) + var(--detail-notice-room)), var(--notes-notice-top, 0px));
-  }
-
   body:has(> .notice-stack > .notice:not([hidden])) [data-view="matter"]:not([hidden]) .field-edit textarea {
     /* An open editor still needs its actions when focus moves to Retry or Undo. */
     max-height: max(var(--base-size-44), calc(var(--page-room) - var(--notice-header-height, var(--frame-top)) -
       var(--detail-notice-inset) - var(--base-size-44) - var(--base-size-8)));
   }
+}
 
-  [data-view="matter"]:not([hidden]) .field-edit:has(> .field-messages) {
+/* Use the same fitted editor whenever a phone notice would cover its controls. */
+@media (max-width: 999px) {
+  body:has(> .notice-stack > .notice:not([hidden])):has([data-view="matter"]:not([hidden]) .field-edit[data-notes-fit]) {
+    --detail-notice-room: calc(var(--base-size-44) * 2 + var(--base-size-24));
+    --detail-notice-inset: calc(var(--notice-stack-height, 0px) + var(--base-size-16) + var(--base-size-8));
+    scroll-padding-block-end: var(--detail-notice-inset);
+  }
+
+  body:has(> .notice-stack > .notice:not([hidden])):has([data-view="matter"]:not([hidden]) .field-edit[data-notes-fit]) > .notice-stack {
+    --notice-top: max(calc(var(--notice-header-height, var(--frame-top)) + var(--detail-notice-room)), var(--notes-notice-top, 0px));
+    scroll-padding-block: var(--base-size-4);
+  }
+
+  [data-view="matter"]:not([hidden]) .field-edit[data-notes-fit] {
     /* The warning uses the full row. The editor and actions share the next
        one so the notice still has room for an independent scrollport. */
     --editor-room: calc(var(--page-room) - var(--notice-header-height, var(--frame-top)) -
@@ -2009,17 +2019,17 @@ body:has(> .notice-stack > .matter-recovery:not([hidden])) {
     align-items: center;
   }
 
-  [data-view="matter"]:not([hidden]) .field:has(> .field-edit > .field-messages) > .field-label {
+  [data-view="matter"]:not([hidden]) .field:has(> .field-edit[data-notes-fit]) > .field-label {
     grid-area: 1 / 1;
     align-self: start;
     margin-block-start: var(--base-size-4);
   }
 
-  [data-view="matter"]:not([hidden]) .field > .field-edit:has(> .field-messages) {
+  [data-view="matter"]:not([hidden]) .field > .field-edit[data-notes-fit] {
     grid-area: 1 / 1 / 2 / -1;
   }
 
-  [data-view="matter"]:not([hidden]) .field-edit > .field-messages {
+  [data-view="matter"]:not([hidden]) .field-edit[data-notes-fit] > .field-messages {
     grid-column: 1 / -1;
     margin-inline-start: calc(var(--base-size-32) * 2 + var(--base-size-8));
     max-height: max(var(--editor-message-min), calc(var(--editor-room) - var(--editor-height) - var(--base-size-8)));
@@ -2027,7 +2037,12 @@ body:has(> .notice-stack > .matter-recovery:not([hidden])) {
     overscroll-behavior-y: contain;
   }
 
-  [data-view="matter"]:not([hidden]) .field-edit:has(> .field-messages) textarea {
+  [data-view="matter"]:not([hidden]) .field-edit[data-notes-fit]:not(:has(> .field-messages)) {
+    /* Keep the label above the controls before a pending save has a result. */
+    padding-block-start: calc(var(--editor-message-min) + var(--base-size-8));
+  }
+
+  [data-view="matter"]:not([hidden]) .field-edit[data-notes-fit] textarea {
     height: var(--editor-height);
     max-height: var(--editor-height);
   }

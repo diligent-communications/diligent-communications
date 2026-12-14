@@ -537,27 +537,31 @@ test('a short phone keeps room for an open editor and both actions through confi
   }
 });
 
-test('a short Notes warning leaves room for the textarea and both actions', () => {
-  const short = '(max-width: 999px) and (max-height: 450px)';
+test('a fitted Notes warning leaves room for the textarea and both actions', () => {
+  const phone = '(max-width: 999px)';
   const editor = '[data-view="matter"]:not([hidden]) .field-edit';
-  const compact = `${editor}:has(> .field-messages)`;
-  const warning = `${editor} > .field-messages`;
-  const room = declared(short, compact, '--editor-room');
-  const textarea = declared(short, compact, '--editor-height');
-  const messageMin = declared(short, compact, '--editor-message-min');
-  const warningLimit = declared(short, warning, 'max-height');
+  const compact = `${editor}[data-notes-fit]`;
+  const warning = `${compact} > .field-messages`;
+  const room = declared(phone, compact, '--editor-room');
+  const textarea = declared(phone, compact, '--editor-height');
+  const messageMin = declared(phone, compact, '--editor-message-min');
+  const warningLimit = declared(phone, warning, 'max-height');
   assert.ok(room && textarea && warningLimit && messageMin);
-  assert.equal(declared(short, compact, 'grid-template-columns'), 'minmax(0, 1fr) auto');
-  assert.equal(declared(short, '[data-view="matter"]:not([hidden]) .field > .field-edit:has(> .field-messages)', 'grid-area'), '1 / 1 / 2 / -1');
-  assert.equal(declared(short, warning, 'grid-column'), '1 / -1');
-  assert.equal(declared(short, warning, 'margin-inline-start'), 'calc(var(--base-size-32) * 2 + var(--base-size-8))');
-  assert.equal(declared(short, warning, 'overflow-y'), 'auto');
-  assert.equal(declared(short, `${compact} textarea`, 'max-height'), 'var(--editor-height)');
+  assert.equal(declared(phone, compact, 'grid-template-columns'), 'minmax(0, 1fr) auto');
+  assert.equal(declared(phone, '[data-view="matter"]:not([hidden]) .field > .field-edit[data-notes-fit]', 'grid-area'), '1 / 1 / 2 / -1');
+  assert.equal(declared(phone, warning, 'grid-column'), '1 / -1');
+  assert.equal(declared(phone, warning, 'margin-inline-start'), 'calc(var(--base-size-32) * 2 + var(--base-size-8))');
+  assert.equal(declared(phone, warning, 'overflow-y'), 'auto');
+  assert.equal(declared(phone, `${compact} textarea`, 'max-height'), 'var(--editor-height)');
+  assert.equal(declared(phone, `${compact}:not(:has(> .field-messages))`, 'padding-block-start'),
+    'calc(var(--editor-message-min) + var(--base-size-8))');
   for (const [width, height, stackHeight, offset, editorHeight, warningHeight] of [
     [390, 300, 53, 0, 69, 48],
     [320, 300, 74, 0, 48, 48],
     [360, 340, 74, 36, 52, 48],
     [390, 300, 53, 36, 44, 37],
+    [390, 451, 74, 118, 81, 48],
+    [390, 490, 74, 184, 54, 48],
   ] as const) {
     const viewport = { width, height };
     const available = cssPx(rules, [], room.replace('var(--notice-header-height, var(--frame-top))', '53px')
@@ -572,15 +576,15 @@ test('a short Notes warning leaves room for the textarea and both actions', () =
   }
 });
 
-test('a short warned Notes editor keeps its lower ring clear when pending notices grow', () => {
-  const short = '(max-width: 999px) and (max-height: 450px)';
-  const noticeWithEditor = 'body:has(> .notice-stack > .notice:not([hidden])):has([data-view="matter"]:not([hidden]) .field-edit > .field-messages)';
+test('a fitted Notes editor keeps its lower ring clear when pending notices grow', () => {
+  const phone = '(max-width: 999px)';
+  const noticeWithEditor = 'body:has(> .notice-stack > .notice:not([hidden])):has([data-view="matter"]:not([hidden]) .field-edit[data-notes-fit])';
   const stack = '.notice-stack';
   const cap = declared('', stack, 'max-height')!;
   const bottom = declared('', 'body:has(> .status-bar:not([hidden])) > .notice-stack', '--notice-bottom')!;
-  const top = declared(short, `${noticeWithEditor} > ${stack}`, '--notice-top');
+  const top = declared(phone, `${noticeWithEditor} > ${stack}`, '--notice-top');
   assert.ok(top, 'every visible notice respects the warned editor, including pending Undo');
-  for (const [width, height, formTop, screenTop] of [[360, 340, 93, 177], [320, 300, 57, 165]]) {
+  for (const [width, height, formTop, screenTop] of [[360, 340, 93, 177], [320, 300, 57, 165], [390, 490, 171, 255]]) {
     const viewport = { width, height };
     // The editor reserves the compact warning, one row of thumb-sized
     // controls, their gap and the focus clearance at its measured position.
