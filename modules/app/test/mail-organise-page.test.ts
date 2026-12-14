@@ -742,10 +742,15 @@ test('Close from the Mail reader preserves the mailbox and the list route that o
       const close = q(page, '[data-mail-back]');
       assert.equal(close.getAttribute('href'), list);
       close.focus();
+      const closeRequests = page.requests.length;
       page.go(close.getAttribute('href')!);
       await page.until(() => q(page, '[data-mail-reading]').hidden && q(page, '[data-mail-place-title]').textContent === title, 'the original list is shown');
       assert.equal(q(page, '[data-mail-box]').value, account);
       assert.equal(q(page, '[data-mail-words]').value, where.search ?? '');
+      // The list can appear before its refresh and the view's status read.
+      // Let this draw reach the status read before withMail drains the page.
+      await page.until(() => page.requests.slice(closeRequests).some(({ operation }) => operation === 'sort_status'),
+        'the status read after Close finishes drawing the list');
     });
   }
 });
@@ -856,18 +861,25 @@ async function withRefreshAfterClose(body: (page: StandInPage, thread: string, r
     const close = q(page, '[data-mail-back]');
     close.focus();
     kept(idb, 'place').find((record) => record.key === 'primary')!.data.mark = '1';
+    // The reading ahead can still list other places while Close refreshes Primary.
+    const firstPrimary = (input: Record<string, unknown>) =>
+      input.account === it.account && input.place === 'primary' && input.page === undefined;
     if (removeThread) {
-      page.rewrite('mail_list', (answer) => ({
-        ...answer,
-        order: answer.order.filter((id: string) => id !== thread),
-        rows: answer.rows.filter((row: { thread: string }) => row.thread !== thread),
-      }));
+      page.rewrite('mail_list', (answer) => {
+        assert.equal(answer.result, 'listed');
+        assert.ok(answer.order.includes(thread), 'the refreshed Primary result includes the selected conversation before removal');
+        return {
+          ...answer,
+          order: answer.order.filter((id: string) => id !== thread),
+          rows: answer.rows.filter((row: { thread: string }) => row.thread !== thread),
+        };
+      }, { when: firstPrimary });
     }
-    const pending = page.hold('mail_list', 10_000);
+    const pending = page.hold('mail_list', 10_000, firstPrimary);
     try {
       page.go(close.getAttribute('href')!);
       await pending.reached;
-      assert.equal(page.document.activeElement, link(), 'the cached list returns focus');
+      assert.equal(page.document.activeElement === link(), true, 'the cached list returns focus to the same conversation link');
       await body(page, thread, pending.release);
     } finally {
       pending.release();
@@ -892,7 +904,7 @@ test('the labels refresh after Close restores focus to Starred or the current pl
       resume();
       await page.until(() => page.document.querySelector(selector) !== before, 'the places are redrawn');
       await page.idle();
-      assert.equal(page.document.activeElement, q(page, keep ? selector : '[data-mail-place="primary"]'));
+      assert.equal(page.document.activeElement === q(page, keep ? selector : '[data-mail-place="primary"]'), true, 'the refreshed Places picker owns focus');
     });
   }
 });
@@ -907,7 +919,8 @@ test('the list refresh after Close restores a focused bulk Archive button or fal
       resume();
       await page.until(() => page.document.querySelector(selector) !== before, 'the bulk toolbar is redrawn');
       await page.idle();
-      assert.equal(page.document.activeElement, q(page, keep ? selector : '[data-mail-pick-all]'));
+      assert.equal(page.document.activeElement === q(page, keep ? selector : '[data-mail-pick-all]'), true, 'the refreshed bulk toolbar owns focus');
+      assert.equal(picks(page).includes(thread), keep, 'the selected conversation is present only when it survived the refresh');
       assert.equal(q(page, '[data-mail-actions]').getAttribute('data-picked'), keep ? 'yes' : 'no');
       assert.deepEqual(changes(page), [], 'focus recovery sends no change');
     }, !keep);

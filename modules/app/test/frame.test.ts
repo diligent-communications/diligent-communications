@@ -463,6 +463,140 @@ test("what opens over the frame stays between the header strip and the status ba
   assert.deepEqual(['top', 'bottom', 'align-self'].map((property) => declared(menu, '@position-try --more-at-foot', property)), ['var(--frame-top)', 'var(--frame-bottom)', 'end']);
 });
 
+test('the short More sheet keeps its guidance above the scrolling actions', () => {
+  const cap = declared('', '#more', 'max-height')!;
+  const top = declared('', '#more', '--more-top')!;
+  assert.equal(declared('', '#more', 'inset'), 'var(--more-top) 0 var(--frame-bottom)');
+  assert.equal(declared('', '#more', 'margin'), 'auto auto 0');
+  assert.equal(declared('', '#more:popover-open', 'display'), 'flex');
+  assert.equal(declared('', '#more:popover-open', 'flex-direction'), 'column');
+  assert.equal(declared('', '#more > .sheet-title', 'flex'), 'none');
+  assert.deepEqual(['min-height', 'overflow-y', 'overscroll-behavior-y', 'scroll-padding-block'].map(
+    (property) => declared('', '.more-actions', property)), ['0', 'auto', 'contain', 'var(--base-size-4)']);
+  assert.equal(declared('', '[data-more-replay]', 'white-space'), 'normal');
+  assert.equal(declared('', '[data-more-replay]', 'text-overflow'), 'clip');
+  assert.match(html, /data-more-replay role="status" hidden><\/p>\s*<div class="more-actions">/);
+  const room = declared('', ':root', '--page-room')!;
+  for (const height of [300, 400, 850]) {
+    const phone = { width: 390, height };
+    for (const [safeTop, safeBottom] of [[0, 0], [60, 34]] as const) {
+      const measured = top.replace('var(--notice-header-height, 0px)', '53px').replace('env(safe-area-inset-top)', `${safeTop}px`);
+      const available = room.replace('env(safe-area-inset-bottom)', `${safeBottom}px`);
+      assert.equal(cssPx(rules, [], cap.replace('var(--more-top)', measured).replace('var(--page-room)', available), phone),
+        height - Math.max(53, safeTop) - 45 - safeBottom);
+    }
+  }
+});
+
+test('the short notice stack has one scrollport between the visible header and footer', () => {
+  const stack = '.notice-stack';
+  const cap = declared('', stack, 'max-height')!;
+  const inset = declared('', 'body:has(> .status-bar:not([hidden])) > .notice-stack', '--notice-bottom')!;
+  assert.ok(html.includes('class="notice-stack" role="region" aria-label="Matter change notices"'), 'the scrollport has a region name');
+  assert.equal(declared('', stack, 'bottom'), 'var(--notice-bottom)');
+  assert.equal(declared('', stack, 'overflow-y'), 'auto');
+  assert.equal(declared('', stack, 'overscroll-behavior-y'), 'contain');
+  assert.equal(declared('(max-width: 999px)', stack, '--notice-top'), 'var(--notice-header-height, var(--frame-top))');
+  assert.deepEqual(['max-height', 'overflow'].map((property) => declared('(max-height: 450px)', '.matter-recovery', property)), ['none', 'visible']);
+  assert.equal(declared('', '.matter-recovery', 'max-height'), '40vh', 'tall frames still have independent notice panels');
+  const phone = cap.replace('var(--notice-top)', '53px').replace('var(--notice-bottom)', inset);
+  const desktop = cap.replace('var(--notice-top)', 'var(--frame-top)').replace('var(--notice-bottom)', inset);
+  assert.equal(cssPx(rules, [], phone, { width: 390, height: 300 }), 186);
+  assert.equal(cssPx(rules, [MOUSE], desktop, { width: 1440, height: 300 }), 222);
+});
+
+test('phone matter recovery reserves a visible strip for keyboard focus', () => {
+  const narrow = '(max-width: 999px)';
+  const stack = 'body:has(> .notice-stack > .matter-recovery:not([hidden])):has([data-view="matter"]:not([hidden])) > .notice-stack';
+  const top = declared(narrow, stack, '--notice-top')!;
+  assert.equal(declared(narrow, stack, 'scroll-padding-block'), 'var(--base-size-4)');
+  const cap = declared('', '.notice-stack', 'max-height')!
+    .replace('var(--notice-top)', top.replace('var(--notice-header-height, var(--frame-top))', '53px'))
+    .replace('var(--notice-bottom)', declared('', 'body:has(> .status-bar:not([hidden])) > .notice-stack', '--notice-bottom')!);
+  for (const height of [300, 400]) {
+    assert.equal(cssPx(rules, [], cap, { width: 390, height }), height - 53 - 56 - 45 - 16);
+  }
+});
+
+test('a short phone keeps room for an open editor and both actions through confirmation', () => {
+  const short = '(max-width: 999px) and (max-height: 450px)';
+  const phone = { width: 390, height: 300 };
+  const editor = '[data-view="matter"]:not([hidden]) .field-edit';
+  const notices = 'body:has(> .notice-stack > .notice:not([hidden]))';
+  const confirming = `body:has(> .notice-stack > [data-notice]:not([hidden])):has(${editor})`;
+  const reserve = declared(short, `${notices}:has(${editor})`, '--detail-notice-room');
+  const bottomInset = declared(short, confirming, '--detail-notice-inset');
+  const stackTop = declared(short, `${confirming} > .notice-stack`, '--notice-top');
+  const editorCap = declared(short, `${notices} ${editor} textarea`, 'max-height');
+  assert.ok(reserve && bottomInset && stackTop && editorCap, 'confirmation keeps the open-editor layout even when focus is on Retry or Undo');
+  const header = 'var(--notice-header-height, var(--frame-top))';
+  assert.equal(cssPx(rules, [], stackTop.replace(header, '53px').replace('var(--detail-notice-room)', reserve), phone), 165);
+  for (const [noticeHeight, textareaHeight] of [[74, 52], [53, 73]]) {
+    const inset: string = bottomInset.replace('var(--notice-stack-height, 0px)', `${noticeHeight}px`);
+    assert.equal(cssPx(rules, [], editorCap.replace(header, '53px').replace('var(--detail-notice-inset)', inset), phone), textareaHeight);
+  }
+});
+
+test('a fitted Notes warning leaves room for the textarea and both actions', () => {
+  const phone = '(max-width: 999px)';
+  const editor = '[data-view="matter"]:not([hidden]) .field-edit';
+  const compact = `${editor}[data-notes-fit]`;
+  const warning = `${compact} > .field-messages`;
+  const room = declared(phone, compact, '--editor-room');
+  const textarea = declared(phone, compact, '--editor-height');
+  const messageMin = declared(phone, compact, '--editor-message-min');
+  const warningLimit = declared(phone, warning, 'max-height');
+  assert.ok(room && textarea && warningLimit && messageMin);
+  assert.equal(declared(phone, compact, 'grid-template-columns'), 'minmax(0, 1fr) auto');
+  assert.equal(declared(phone, '[data-view="matter"]:not([hidden]) .field > .field-edit[data-notes-fit]', 'grid-area'), '1 / 1 / 2 / -1');
+  assert.equal(declared(phone, warning, 'grid-column'), '1 / -1');
+  assert.equal(declared(phone, warning, 'margin-inline-start'), 'calc(var(--base-size-32) * 2 + var(--base-size-8))');
+  assert.equal(declared(phone, warning, 'overflow-y'), 'auto');
+  assert.equal(declared(phone, `${compact} textarea`, 'max-height'), 'var(--editor-height)');
+  assert.equal(declared(phone, `${compact}:not(:has(> .field-messages))`, 'padding-block-start'),
+    'calc(var(--editor-message-min) + var(--base-size-8))');
+  for (const [width, height, stackHeight, offset, editorHeight, warningHeight] of [
+    [390, 300, 53, 0, 69, 48],
+    [320, 300, 74, 0, 48, 48],
+    [360, 340, 74, 36, 52, 48],
+    [390, 300, 53, 36, 44, 37],
+    [390, 451, 74, 118, 81, 48],
+    [390, 490, 74, 184, 54, 48],
+  ] as const) {
+    const viewport = { width, height };
+    const available = cssPx(rules, [], room.replace('var(--notice-header-height, var(--frame-top))', '53px')
+      .replace('var(--detail-notice-inset, var(--base-size-8))', `${stackHeight + 24}px`)
+      .replace('var(--editor-top-offset, 0px)', `${offset}px`), viewport);
+    assert.equal(available, height - 45 - 53 - 24 - stackHeight - offset);
+    const area = cssPx(rules, [], textarea.replace('var(--editor-room)', `${available}px`), viewport);
+    const message = cssPx(rules, [], warningLimit.replace('var(--editor-room)', `${available}px`)
+      .replace('var(--editor-height)', `${area}px`).replace('var(--editor-message-min)', messageMin), viewport);
+    assert.deepEqual([area, message], [editorHeight, warningHeight]);
+    assert.equal(area + message + 8, available);
+  }
+});
+
+test('a fitted Notes editor keeps its lower ring clear when pending notices grow', () => {
+  const phone = '(max-width: 999px)';
+  const noticeWithEditor = 'body:has(> .notice-stack > .notice:not([hidden])):has([data-view="matter"]:not([hidden]) .field-edit[data-notes-fit])';
+  const stack = '.notice-stack';
+  const cap = declared('', stack, 'max-height')!;
+  const bottom = declared('', 'body:has(> .status-bar:not([hidden])) > .notice-stack', '--notice-bottom')!;
+  const top = declared(phone, `${noticeWithEditor} > ${stack}`, '--notice-top');
+  assert.ok(top, 'every visible notice respects the warned editor, including pending Undo');
+  for (const [width, height, formTop, screenTop] of [[360, 340, 93, 177], [320, 300, 57, 165], [390, 490, 171, 255]]) {
+    const viewport = { width, height };
+    // The editor reserves the compact warning, one row of thumb-sized
+    // controls, their gap and the focus clearance at its measured position.
+    const edge = formTop + 24 + 44 + 8 + 8;
+    const occupied: string = top.replace('var(--notice-header-height, var(--frame-top))', '53px')
+      .replace('var(--detail-notice-room)', '112px').replace('var(--notes-notice-top, 0px)', `${edge}px`);
+    assert.equal(cssPx(rules, [], occupied, viewport), screenTop);
+    assert.ok(cssPx(rules, [], cap.replace('var(--notice-top)', occupied).replace('var(--notice-bottom)', bottom), viewport) >= 52);
+    assert.equal(cssPx(rules, [], occupied.replace(`${edge}px`, '0px'), viewport), 165);
+  }
+});
+
 test('the status bar is one line of one height, which is exactly the room the page keeps for it: what does not fit scrolls sideways with no scrollbar to make the bar taller', () => {
   const window = { width: 1000, height: 700 };
   for (const [medias, tall] of [[[MOUSE], 25], [[], 45]] as [string[], number][]) {

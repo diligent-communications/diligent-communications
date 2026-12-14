@@ -206,6 +206,10 @@ export class PageNode {
     this.attributes.set(name, String(value));
   }
 
+  removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
   getAttribute(name: string): string | null {
     return this.attributes.get(name) ?? null;
   }
@@ -312,6 +316,11 @@ export class PageNode {
   }
 
   scrollIntoView(): void {}
+
+  matches(selector: string): boolean {
+    if (selector === ':popover-open') return this.popoverOpen;
+    return selector.split(',').some((part) => this.#matches(compoundOf(part.trim())));
+  }
 
   #matches(compound: Compound): boolean {
     return (
@@ -438,8 +447,9 @@ export type StandInPage = {
   // fails, saying what it waited for, and nothing is held any more. Several
   // operations may be held at once; a second hold of one operation replaces
   // the first.
-  // With `when`, only a call whose input it takes is held.
-  hold(operation: string, within?: number, when?: (input: Record<string, any>) => boolean): { reached: Promise<void>; release(): void };
+  // With `when`, only a call whose input it takes is held. Use 'before send'
+  // to hold the original request before it reaches the install.
+  hold(operation: string, within?: number, when?: (input: Record<string, any>) => boolean, timing?: 'reply' | 'before send'): { reached: Promise<void>; release(): void };
   // Changes the install's answer to the script's next call of `operation`,
   // once, before the script reads it: an answer the test install cannot be
   // made to give, such as a change Gmail reports or a conversation gone.
@@ -583,7 +593,29 @@ export async function openPage(options: {
   };
 
   // The holds still waiting for their call: one for each operation at most.
-  let waiting: { operation: string; when(input: Record<string, any>): boolean; arrive(): void; gate: Promise<void> }[] = [];
+  let waiting: { operation: string; when(input: Record<string, any>): boolean; timing: 'reply' | 'before send'; arrive(): void; gate: Promise<void> }[] = [];
+  function takeHold(target: unknown, input: Record<string, any>, timing: 'reply' | 'before send', signal?: AbortSignal | null) {
+    if (typeof target !== 'string' || !target.startsWith('/')) return undefined;
+    const mine = waiting.find((one) => one.timing === timing && target.endsWith(`/${one.operation}`) && one.when(input));
+    if (mine !== undefined) {
+      waiting = waiting.filter((one) => one !== mine);
+      mine.arrive();
+    }
+    if (mine === undefined || !signal) return mine?.gate;
+    // A test hold delays delivery to the app, like an unanswered fetch.
+    return new Promise<void>((resolve, reject) => {
+      if (signal.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      const abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      void mine.gate.then(() => {
+        signal.removeEventListener('abort', abort);
+        resolve();
+      });
+    });
+  }
   // Answers the test changes, one each, before the script reads them.
   let rewrites: { operation: string; when(input: Record<string, any>): boolean; times: number; unsent: boolean; change(answer: Record<string, any>): Record<string, any> }[] = [];
   // A fetch of its own, listed in host's routes test: while the page is open,
@@ -636,6 +668,8 @@ export async function openPage(options: {
     } catch {
       asked = {};
     }
+    const before = takeHold(target, asked, 'before send', init?.signal);
+    if (before !== undefined) await before;
     const unsent = typeof target === 'string' && target.startsWith('/') && rewrites.some((one) => one.unsent && target.endsWith(`/${one.operation}`) && one.when(asked));
     const response = unsent ? new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }) : await realFetch(new Request(given, { redirect: 'manual' }));
     // The app never redirects. A redirect is refused, and not followed. Here
@@ -672,12 +706,8 @@ export async function openPage(options: {
       headers.delete('content-length');
       answered = new Response(text, { status: response.status, statusText: response.statusText, headers });
     }
-    const mine = waiting.find((one) => target.endsWith(`/${one.operation}`) && one.when(input));
-    if (mine !== undefined) {
-      waiting = waiting.filter((one) => one !== mine);
-      mine.arrive();
-      await mine.gate;
-    }
+    const reply = takeHold(target, input, 'reply', init?.signal);
+    if (reply !== undefined) await reply;
     return answered;
   };
   // Every request the page started that has not yet been answered or
@@ -812,12 +842,12 @@ export async function openPage(options: {
         },
       };
     },
-    hold(operation, within = 60_000, when = () => true) {
+    hold(operation, within = 60_000, when = () => true, timing = 'reply') {
       let arrive!: () => void;
       let release!: () => void;
       const arrived = new Promise<void>((resolve) => (arrive = resolve));
       const gate = new Promise<void>((resolve) => (release = resolve));
-      const mine = { operation, when, arrive, gate };
+      const mine = { operation, when, timing, arrive, gate };
       waiting = [...waiting.filter((one) => one.operation !== operation), mine];
       // The wait has a deadline. When it passes, the hold is taken away, so a
       // later call is not held by a wait that has already failed.

@@ -25,7 +25,7 @@ type ScreenScript = {
   laneName(lane: string): string;
   laneOf(typed: string): string;
   snoozeTimes(now: Date): Record<string, string>;
-  snoozeOnDay(day: string): string;
+  snoozeOnDay(day: string): string | null;
   undoInput(matter: { state: string; snoozed_until: string | null }, now: Date): { to: string; until?: string };
   offersUndo(matter: { state: string; snoozed_until: string | null }, answer: { result: string }, made: { to: string; until?: string }, now: Date): boolean;
   agentNamesFor(whos: string[], kept: Map<string, string> | null, load: () => Promise<Map<string, string> | null>): Promise<Map<string, string> | null>;
@@ -103,7 +103,7 @@ after(async () => {
 // The operations the script calls by name, read from its source.
 function calledByScript(source: string): Set<string> {
   // The Mail tab's reads go through mailRead, which paces them and then calls.
-  return new Set(Array.from(source.matchAll(/\b(?:call|change|mailRead)\('([a-z_]+)'/g), ([, name]) => name!));
+  return new Set(Array.from(source.matchAll(/\b(?:call|change|send|mailRead)\('([a-z_]+)'/g), ([, name]) => name!));
 }
 
 test('every operation for the screen has a caller, and each form takes inputs its operation takes', async () => {
@@ -168,11 +168,12 @@ test('every operation for the screen has a caller, and each form takes inputs it
   for (const name of called) {
     assert.ok(operationList.some((operation) => operation.name === name), `${name} is an operation`);
   }
-  // The main script makes request IDs for its own changes. The editor and
-  // send code carry their request IDs on their attempts so retries reuse them.
+  // Settings keeps its prepared ID on the save attempt instead of using the
+  // main script's operation table. Disposition sends also carry a prepared ID.
   assert.deepEqual(
     [...script.CHANGES].sort(),
-    operationList.filter((operation) => operation.request_id && mainCalls.has(operation.name)).map((operation) => operation.name).sort(),
+    operationList.filter((operation) => operation.request_id && mainCalls.has(operation.name) && operation.name !== 'settings_set')
+      .map((operation) => operation.name).sort(),
   );
   // A new password's shortest length is the one access sets.
   const lengths = Array.from(page.matchAll(/autocomplete="new-password" minlength="(\d+)"/g), ([, length]) => Number(length));
@@ -186,19 +187,30 @@ test('every operation for the screen has a caller, and each form takes inputs it
   }
 });
 
-test('five notice rows are visible before the Google controls in Mailboxes and the walk', async () => {
+test('the Google scope and all five notice topics precede connection controls in Mailboxes and the walk', async () => {
   const view = /<section data-view="accounts"[\s\S]*?\n      <\/section>/.exec(page)?.[0] ?? '';
   const walk = /<section data-step="mailbox"[\s\S]*?\n            <\/section>/.exec(page)?.[0] ?? '';
   const noticeIn = (screen: string) => {
     const notice = /<section class="google-notice" data-google-notice aria-labelledby="[^"]+">([\s\S]*?)<\/section>/.exec(screen);
     assert.ok(notice, 'the notice is a visible section');
     assert.doesNotMatch(screen.slice(0, notice.index), /<details\b/, 'the notice has no disclosure ancestor');
-    assert.doesNotMatch(notice[1]!, /<details\b|\shidden\b/, 'none of the notice rows is folded or hidden');
-    assert.equal(Array.from(notice[1]!.matchAll(/class="settings-row"/g)).length, 5);
+    assert.equal(Array.from(notice[1]!.matchAll(/<div class="settings-row"/g)).length, 5);
     return notice;
   };
   const notice = noticeIn(view);
   const walkNotice = noticeIn(walk);
+  const summary = /<ul class="mailbox-summary" data-google-summary>([\s\S]*?)<\/ul>/.exec(notice[1]!);
+  assert.ok(summary, 'Mailboxes keeps the short disclosure visible');
+  assert.ok(summary.index < notice[1]!.indexOf('<details'), 'the short disclosure is outside Details');
+  assert.doesNotMatch(summary[0], /<details\b|\shidden\b/);
+  const topics = Array.from(summary[1]!.matchAll(/<li>(.*?)<\/li>/g), ([, text]) => text);
+  assert.equal(topics.length, 5);
+  assert.match(topics[0]!, /your own Google account/);
+  assert.match(topics[1]!, /identify the mailbox, read and organise mail, draft and send.*only when you ask.*Calendar access is separate/);
+  assert.match(topics[2]!, /summaries, short quotes and links.*this device.*24 hours/);
+  assert.match(topics[3]!, /Full handover.*full mail.*Reference.*IDs/);
+  assert.match(topics[4]!, /Disconnect.*Google account/);
+  assert.doesNotMatch(walkNotice[1]!, /<details\b|\shidden\b/, 'first-run guidance stays visible');
   assert.ok(notice.index + notice[0].length < view.indexOf('data-accounts>'), 'before the list, with its Sign in again and Enter Google set-up again');
   assert.ok(notice.index + notice[0].length < view.indexOf('data-connect'), 'before the connect form');
   assert.ok(walkNotice.index + walkNotice[0].length < walk.indexOf('https://console.cloud.google.com/'), 'before the walk’s Google link');
@@ -210,7 +222,8 @@ test('five notice rows are visible before the Google controls in Mailboxes and t
   assert.match(says.own!, /Google set-up is your own/);
   assert.match(says.asks!, /which account this is and its address, and to read and organise its mail: archive, label, mark read or unread, star, move to Trash and mark as spam\./);
   assert.match(says.asks!, /can also compose and send mail\. Diligent sends a draft only when the owner asks it to, and never permanently deletes sent or received mail\. The owner's Discard permanently deletes only the owner's unsent draft\./);
-  assert.match(says.keeps!, /no copy of a mail.*a summary, a short quote and a link/);
+  assert.match(says.keeps!, /server keeps a summary, a short quote and a link.*this device.*24 hours/);
+  assert.match(says.keeps!, /Signing out removes these copies from this device\. Disconnecting removes that mailbox's copy\./);
   assert.match(says.agent!, /handed a mail's words when the handover level is full/);
   assert.match(says.disconnect!, /Disconnect/);
   // Only this view starts a connection: no Settings form does, and the script
@@ -532,21 +545,22 @@ test("a message's Source gives exact wording for unavailable sources and invalid
 
 test('every request goes through one place, and that one place ends the session on every answer that no one is signed in or that this device signed out', async () => {
   const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
-  const send = source.slice(source.indexOf('async function send(operation, input) {'), source.indexOf('async function call(operation, input = {}) {'));
+  const send = source.slice(source.indexOf('async function send('), source.indexOf('async function call('));
   // The only request the script makes, and it is in `send`.
   assert.deepEqual(Array.from(source.matchAll(/\bfetch\(/g)).length, 1);
-  assert.ok(send.includes('await fetch(path, init);'));
+  assert.ok(send.includes('const { path, init } = requestFor(operation, input);'));
+  assert.ok(send.includes('await fetch(path, signal === undefined ? init : { ...init, signal });'));
   // `call`, and through it `change`, every view and control, and Settings'
   // and Mailboxes' forms all send through it.
   assert.ok(source.includes('  return send(operation, sent);\n}'));
+  assert.ok(source.includes('const attempt = () => send(operation, sent, timeout === undefined ? undefined : AbortSignal.timeout(timeout));'));
   assert.ok(source.includes('const answer = await send(form.dataset.operation, input);'));
   assert.ok(/async function startConnect\(input, output\) \{\s+const answer = await call\('account_connect_start', input\);/.test(source));
   // It, and nothing else, ends the session on those two answers, and on an
   // answer that begins a new session in place of the old one.
   assert.ok(send.includes("if (answer?.result === 'not_signed_in') {\n    signInFirst();\n  } else if (answer?.result === 'signed_out' || beginsSession(operation, input, answer)) {\n    forgetSession();\n  }"));
-  for (const word of ["'not_signed_in'", "'signed_out'"]) {
-    assert.equal(source.split(word).length - 1, 1, `${word} is read in send only`);
-  }
+  assert.equal(Array.from(source.matchAll(/\bsignInFirst\(/g)).length, 2, 'only send calls signInFirst');
+  assert.equal(Array.from(source.matchAll(/\bforgetSession\(/g)).length, 3, 'only send and signInFirst call forgetSession');
   assert.deepEqual(Array.from(source.matchAll(/\bsignInFirst\(\);/g)).length, 1, 'signInFirst is called from send only');
   assert.deepEqual(Array.from(source.matchAll(/\bforgetSession\(\);/g)).length, 2, 'forgetSession is called from send and signInFirst only');
   // What forgetting takes away includes the list of lanes made from an answer.
@@ -792,7 +806,7 @@ test('each setting says what it is now in words, and that it could not be loaded
     /data-setting-now="([a-z_]+)"/.exec(body!)?.[1],
     /<(?:input|select)\b[^>]*\bname="([a-z_]+)"/.exec(body!)?.[1],
   ]);
-  assert.deepEqual(shown.filter(([now]) => now !== undefined), Object.keys(words!).map((name) => [name, name]));
+  assert.deepEqual(shown, [...Object.keys(words!).map((name) => [name, name]), ['lanes', 'lanes']]);
 });
 
 test('Stop names the run its line showed, so a stale Stop can never stop a later run', async () => {
@@ -858,19 +872,37 @@ test('what the person is typing is kept across a redraw, and the control says wh
   // opens again with it on a redraw, and Cancel lets it go.
   const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
   const editable = source.slice(source.indexOf('function editable('), source.indexOf('async function renderMatter('));
-  assert.ok(/field\.addEventListener\('input', \(\) => \{\s+keepDraft\(view\.drafts, key, field\.value, version\);/.test(editable));
+  assert.match(editable, /field\.addEventListener\('input', \(\) => \{\s+if \(session !== drawn\.session\) return;\s+keepDraft\(view\.drafts, key, field\.value, draftVersion\(\)\);/);
   assert.ok(editable.includes('const kept = view.drafts.get(key);') && editable.includes('open(kept);'));
   // The one place a draft is dropped outright is Cancel.
   assert.equal(Array.from(source.matchAll(/view\.drafts\.delete\(/g)).length, 1);
   assert.ok(/cancel\.addEventListener\('click', \(\) => \{\s+view\.drafts\.delete\(key\);/.test(editable));
   const save = source.slice(source.indexOf('async function save(field, value, sent)'), source.indexOf('async function setState('));
-  // A save refused as changed gives its notice only while the box shows the matter: the matter's own words, or the field's.
-  assert.ok(/answer\.result === 'changed_since'\) \{\s+if \(box\.getAttribute\('data-shows'\) === matter\.id\) \{\s+showNotice\(answer\.field === undefined \? 'Someone changed this matter first\. What you typed is kept\.' :/.test(save));
-  // Five changes the page makes itself: a save, a change of state on the
-  // matter's page, a choice in "more", Done in the grid, and Undo, which is
-  // made on the matter as the change it undoes left it.
-  assert.equal(Array.from(source.matchAll(/rebaseDrafts\(view\.drafts, matter\.id, matter\.version, answer\.matter\.version\);/g)).length, 4);
-  assert.equal(Array.from(source.matchAll(/rebaseDrafts\(view\.drafts, matter\.id, answer\.matter\.version, back\.matter\.version\);/g)).length, 1);
+  // A conflict belongs to the current matter and draft. Say it by the
+  // editor when replacing the notice would discard another action's feedback.
+  assert.match(save, /answer\.result === 'changed_since'\) \{\s+if \(box\.getAttribute\('data-shows'\) === matter\.id && view\.drafts\.get\(key\) === sent\.draft\)/);
+  assert.match(save, /const description = answer\.field === undefined \? 'Someone changed this matter first\. What you typed is kept\.' :/);
+  assert.match(save, /if \(document\.querySelector\('\[data-notice\]'\)\.hidden\) showNotice\(description\);\s+else sent\.draft\.refusal = \{ description \};/);
+  // Saves rebase on their own. All disposition changes share one confirmation path.
+  const rebase = 'rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);';
+  assert.ok(save.includes(rebase));
+  const other = source.slice(source.indexOf('function otherMatterChange('), source.indexOf('export function pageState('));
+  assert.ok(other.includes('write.confirmed = confirmed;') && other.includes('return runMatterWrite(write);'));
+  assert.match(source, /await otherMatterChange\(matter, input, owner, \(answer, predecessor\) => \{\s+showMatterNotice\(answer\.result === 'changed' \? words : answer\.description, matter, answer, input, owner, predecessor\);/);
+  assert.ok(source.includes("await otherMatterChange(matter, input, box.closest('[data-scroll]'));"));
+  // The bounded write rebases and draws counts only from its confirmed change.
+  const write = source.slice(source.indexOf('async function runMatterWrite('), source.indexOf('function markDone('));
+  assert.match(write, /const changed = answer\.result === 'changed';\s+if \(changed\) \{[\s\S]*?rebaseDrafts\(view\.drafts, id, base\.version, answer\.matter\.version\);\s+advanceMatterEditors\(id, base\.version, answer\.matter\.version\);/);
+  const fitConfirmedRetry = /if \(retry && changed && action === 'Done' && noticeUndoes\(id\) && focus\.intent === briefScrollIntent && focus\.route === location\.hash\) \{\s+const undo = document\.querySelector\('\[data-notice-undo\]'\);\s+const active = document\.activeElement;\s+fitRecoveryAction\(active\?\.closest\('\[data-recovery-request\]'\) \? active : undo, undo\);\s+\}/;
+  // The receipt releases the write before the guarded focus fit and before drawing.
+  assert.match(write, new RegExp([
+    /const counts = confirmedBriefCounts\(write, answer, observed\);[\s\S]*?releaseMatterWrite\(write\);\s+/.source,
+    fitConfirmedRetry.source,
+    /\s+const drawing = rerender\(counts, \{ stateRefresh: true, keepMatter, afterBrief \}\);/.source,
+  ].join('')));
+  const undo = source.slice(source.indexOf('function showMatterNotice('), source.indexOf('function otherMatterChange('));
+  assert.ok(undo.includes("newMatterWrite(answer.matter, null, 'Undo', owner)"));
+  assert.ok(undo.includes('return runMatterWrite(write);'));
 });
 
 test('a save that was made lets a draft go only when nothing more was typed while it was on its way', async () => {
@@ -904,7 +936,7 @@ test('a save that was made lets a draft go only when nothing more was typed whil
   assert.equal(save.includes('view.drafts.delete'), false);
   assert.equal(Array.from(source.matchAll(/save: \(value, sent\) => save\('(title|kind|lane|due|notes)', [^)]*\)?, sent\),/g)).length, 5);
   const editable = source.slice(source.indexOf('function editable('), source.indexOf('async function renderMatter('));
-  assert.ok(/keepDraft\(view\.drafts, key, field\.value, version\);\s+const draft = view\.drafts\.get\(key\);[\s\S]*?void save\(field\.value, \{ draft, value: field\.value \}\);/.test(editable));
+  assert.match(editable, /keepDraft\(view\.drafts, key, field\.value, draftVersion\(\)\);\s+const draft = view\.drafts\.get\(key\);[\s\S]*?if \(olderDisposition\(matter\) \|\| draft\.saving === true\) return;[\s\S]*?void save\(field\.value, \{ draft, value: field\.value \}\);/);
 });
 
 test('a late save settles only the draft it was sent from: a draft begun afresh is left, and a save that changed nothing moves no draft on', () => {
@@ -948,7 +980,8 @@ test('a control with no note holds no stray text', async () => {
   const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
   const editable = source.slice(source.indexOf('function editable('), source.indexOf('async function renderMatter('));
   assert.ok(editable.includes('.filter((one) => one !== null);'));
-  assert.ok(editable.includes("...notes.map((note) => el('p', { class: 'field-note', role: 'status', text: note })),"));
+  assert.ok(editable.includes("const messages = notes.map((note) => el('p', { class: 'field-note', role: 'status', text: note }));"));
+  assert.match(editable, /if \(feedback\) \{\s*if \(multiline\) messages\.unshift\(feedback\);\s*else messages\.push\(feedback\);\s*\}/);
   for (const [, call] of source.matchAll(/\.(?:append|prepend|replaceChildren)\(([^;]*?)\);/gs)) {
     assert.equal(/\? null :|: null[,)]/.test(call!), false, `a native call is handed a null: ${call!.slice(0, 80)}`);
   }
@@ -1020,7 +1053,12 @@ test('a snooze comes back at 8 in the morning, tomorrow, on the next Monday, or 
   assert.equal(new Date(times['next-week']).getTime(), new Date(2026, 11, 7, 8).getTime());
   // On a Monday, the next Monday is a week on.
   assert.equal(new Date(script.snoozeTimes(new Date(2026, 11, 7, 9))['next-week']).getTime(), new Date(2026, 11, 14, 8).getTime());
-  assert.equal(new Date(script.snoozeOnDay('2026-12-20')).getTime(), new Date(2026, 11, 20, 8).getTime());
+  assert.equal(script.snoozeOnDay('2026-12-20'), new Date(2026, 11, 20, 8).toISOString());
+  assert.equal(script.snoozeOnDay('2027-03-14'), new Date(2027, 2, 14, 8).toISOString());
+  assert.equal(script.snoozeOnDay('2100-01-01'), new Date(2100, 0, 1, 8).toISOString());
+  for (const invalid of ['', '2026-2-01', '2026-02-29', '2026-13-01', '0000-01-01']) {
+    assert.equal(script.snoozeOnDay(invalid), null, invalid);
+  }
 });
 
 test('the screen calls an operation at its address, as JSON, and never runs anything else', () => {

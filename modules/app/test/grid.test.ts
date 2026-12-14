@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { before, test } from 'node:test';
-import { cssRules } from './helpers/css-rules.ts';
+import { cssPx, cssRules } from './helpers/css-rules.ts';
 
 // The Brief as a grid: the rows, kinds, order, columns and controls the
 // script gives the grid component, the narrow rows, the filter, and what is
@@ -59,7 +59,7 @@ type GridScript = {
   MATTER_LEAST: number;
   PHONE_WIDTH: number;
   fitLine(gave: string[]): string;
-  toolsLine(shown: number, total: number, gave: string[]): string;
+  toolsLine(shown: number, total: number, gave: string[], sourceInMatter?: boolean): string;
   keptLayout(layout: unknown, columns?: Column[], groups?: { key: string; label: string; empty: string }[], narrow?: boolean): Record<string, unknown> | null;
   viewsFor(path: string, wide: boolean): Record<string, boolean>;
   gridColumns(fields: Field[]): Column[];
@@ -251,8 +251,13 @@ test("each row's controls: its one main action when it has one, then Done and So
   // The script builds one row's cells: every control is named here, and no
   // other way to act on a matter, or on several at once, is added.
   const cells = source.slice(source.indexOf('function rowNodes('), source.indexOf('function gridRow('));
+  const next = source.slice(source.indexOf('function drawBriefNext('), source.indexOf('function updateBriefCalendar('));
   assert.deepEqual(Array.from(cells.matchAll(/^ {4}([a-z]+): \[/gm), ([, key]) => key), ['matter', 'person', 'wait', 'lane', 'timing', 'owes', 'next', 'done', 'from']);
-  assert.deepEqual(Array.from(cells.matchAll(/el\('(button|a)'/g), ([, tag]) => tag), ['a', 'a', 'button', 'a']);
+  assert.deepEqual(Array.from((cells + next).matchAll(/el\('(button|a)'/g), ([, tag]) => tag), ['a', 'a', 'a']);
+  assert.equal([...cells.matchAll(/\bdrawBriefNext\(/g)].length, 1);
+  assert.equal([...cells.matchAll(/\bdoneButton\(/g)].length, 1);
+  const done = source.slice(source.indexOf('function doneButton('), source.indexOf('function doneControls('));
+  assert.deepEqual(Array.from(done.matchAll(/el\('(button|a)'/g), ([, tag]) => tag), ['button']);
   assert.equal(/selectable|getSelected|selectRow/i.test(source), false, 'no row is selected for acting on several at once');
 });
 
@@ -412,6 +417,7 @@ test("what is kept of a phone's layout is which columns are chosen and their ord
   assert.equal(script.toolsLine(3, 11, []), 'Showing 3 of 11');
   assert.equal(script.toolsLine(3, 11, ['Person']), 'Showing 3 of 11 · Not shown at this width: Person');
   assert.equal(script.toolsLine(11, 11, ['Person']), 'Not shown at this width: Person');
+  assert.equal(script.toolsLine(3, 11, ['Person'], true), 'Showing 3 of 11 · Source is in Matter at this width · Not shown at this width: Person');
   assert.equal(script.PHONE_MENU_NOTE, 'On a phone the screen sets the widths and pins.');
 
   // The running screen keeps a phone's layout through phoneKept, hands the
@@ -677,8 +683,8 @@ test('a matter opens beside the grid on a wide screen, and on its own page other
   assert.equal(Array.from(source.matchAll(/await renderMatter\(/g)).length, 2);
   assert.ok(source.includes("{ box: panel.querySelector('[data-panel-matter]'), state: panel.querySelector('[data-panel-state]'), used: views.brief },"));
   assert.ok(source.includes("{ box: document.querySelector('[data-matter]'), state: document.querySelector('[data-matter-state]'), used: views.matter },"));
-  assert.ok(source.includes('await renderMatter(open, params, boxes[0].box, boxes[0].state, token);'));
-  assert.ok(source.includes('await renderMatter(open, params, boxes[1].box, boxes[1].state, token);'));
+  assert.match(source, /const box = boxes\[0\]\.box;[\s\S]*?await renderMatter\(open, params, box, boxes\[0\]\.state, [^;]+\);/);
+  assert.match(source, /await renderMatter\(open, params, boxes\[1\]\.box, boxes\[1\]\.state, [^;]+\);/);
 });
 
 test("the page's rules do not loosen: _headers is as it was but for the frame the Mail tab needs and the page's own mark and manifest (frame-src, img-src and manifest-src, each 'self'), the page loads only files of this install, and the screen's own script never sets a style attribute, cssText or innerHTML", async () => {
@@ -948,8 +954,32 @@ test("the page's own controls take a thumb's tap 44 px tall: buttons, the naviga
   assert.equal(root('').get('--status-room'), FULL);
   assert.equal(root(MOUSE).get('--status-room'), rules.find((rule) => rule.media === MOUSE && rule.selectors.includes('.status-bar'))!.declarations.get('min-height'), 'with a mouse the room left is the bar as it is then');
   assert.equal(rules.find((rule) => rule.media === '(min-width: 1000px)' && rule.selectors.includes(`${shown} > .bar`))!.declarations.get('height'), 'var(--page-room)', 'the navigation column ends above the bar');
-  // A notice sits above the bar.
-  assert.equal(rules.find((rule) => rule.media === '' && rule.selectors.includes(`${shown} > .notice`))!.declarations.get('bottom'), 'calc(var(--base-size-16) + var(--status-room) + var(--borderWidth-thin) + env(safe-area-inset-bottom))');
+  // The stack consumes the same inset for its position and its available height.
+  const stack = rules.find((rule) => rule.media === '' && rule.selectors.includes('.notice-stack'))!.declarations;
+  const aboveBar = rules.find((rule) => rule.media === '' && rule.selectors.includes(`${shown} > .notice-stack`))!.declarations;
+  const safeArea = 'env(safe-area-inset-bottom)';
+  const bottom = stack.get('bottom');
+  const cap = stack.get('max-height');
+  const hiddenInset = stack.get('--notice-bottom');
+  const visibleInset = aboveBar.get('--notice-bottom');
+  const frameBottom = root('').get('--frame-bottom');
+  assert.equal(bottom, 'var(--notice-bottom)');
+  assert.equal(cap, 'max(0px, calc(100dvh - var(--notice-top) - var(--notice-bottom)))');
+  assert.equal(aboveBar.has('bottom'), false, 'showing the bar changes the shared inset');
+  assert.equal(hiddenInset, `calc(var(--base-size-16) + ${safeArea})`);
+  assert.equal(visibleInset, 'calc(var(--base-size-16) + var(--frame-bottom))');
+  assert.equal(frameBottom, `calc(var(--status-room) + var(--borderWidth-thin) + ${safeArea})`);
+  const resolveBottom = (inset: string, safeAreaPx: number) => bottom
+    .replace('var(--notice-bottom)', inset)
+    .replace('var(--frame-bottom)', frameBottom)
+    .replace(safeArea, `${safeAreaPx}px`);
+  for (const safeAreaPx of [0, 34]) {
+    for (const [medias, width, statusHeight] of [[[], 390, 44], [[MOUSE], 1440, 24]] as const) {
+      const px = (inset: string) => cssPx(rules, [...medias], resolveBottom(inset, safeAreaPx), { width, height: 300 });
+      assert.equal(px(hiddenInset), 16 + safeAreaPx, 'hidden status leaves the margin and safe area');
+      assert.equal(px(visibleInset), 16 + statusHeight + 1 + safeAreaPx, 'visible status also leaves the bar and its border');
+    }
+  }
 });
 
 test('"more" is a menu under the button that opened it only with a mouse on a screen wider than 600 px, in a browser that can anchor it; otherwise it is the sheet', () => {
@@ -959,11 +989,11 @@ test('"more" is a menu under the button that opened it only with a mouse on a sc
   assert.equal(anchor?.media, ANCHORED);
   assert.equal(anchor?.declarations.get('anchor-name'), '--more');
   const menu = rules.filter((rule) => rule.selectors.includes('#more'));
-  assert.deepEqual(menu.map((rule) => rule.media), [ANCHORED], 'no other rule moves the sheet');
-  assert.deepEqual(['position-anchor', 'top', 'right'].map((name) => menu[0]!.declarations.get(name)), ['--more', 'anchor(bottom)', 'anchor(right)']);
-  // The sheet's own rule, for every other screen, is the one it always had.
-  const sheet = rules.find((rule) => rule.media === '' && rule.selectors.includes('.sheet'))!;
-  assert.equal(sheet.declarations.get('margin'), 'auto auto 0');
+  assert.deepEqual(menu.map((rule) => rule.media), ['', ANCHORED]);
+  const [sheet, anchored] = menu;
+  assert.equal(sheet!.declarations.get('position-anchor'), undefined);
+  assert.equal(sheet!.declarations.get('margin'), 'auto auto 0');
+  assert.deepEqual(['position-anchor', 'top', 'right'].map((name) => anchored!.declarations.get(name)), ['--more', 'anchor(bottom)', 'anchor(right)']);
 });
 
 // ---------------------------------------------------------------------------

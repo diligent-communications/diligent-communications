@@ -341,6 +341,7 @@ pre {
 
   .nav {
     flex: 1;
+    flex-wrap: wrap;
     justify-content: space-between;
     margin-left: 0;
   }
@@ -518,7 +519,10 @@ pre {
   background: var(--control-bgColor-active);
 }
 
-.button:disabled {
+.button:disabled,
+.button[data-matter-action-for][aria-disabled="true"]:not([data-done-saving="yes"]),
+#more button[aria-disabled="true"],
+.notice-action[aria-disabled="true"] {
   cursor: default;
   opacity: 0.6;
 }
@@ -550,6 +554,60 @@ pre {
 .button-plain:hover {
   background: var(--control-bgColor-hover);
   color: var(--fgColor-default);
+}
+
+.brief-done {
+  position: relative;
+}
+
+.brief-done-visual {
+  display: inline-flex;
+  align-items: center;
+  gap: inherit;
+}
+
+.brief-done-pending {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: max-content;
+  height: max-content;
+  display: grid;
+  place-items: center;
+  visibility: hidden;
+}
+
+.brief-done-pending::after {
+  content: "Saving…";
+}
+
+.brief-done[data-done-saving="yes"] {
+  cursor: progress;
+}
+
+.brief-done[data-done-saving="yes"] .brief-done-visual {
+  visibility: hidden;
+  transition: visibility 0s 500ms;
+}
+
+.brief-done[data-done-saving="yes"] .brief-done-pending {
+  visibility: visible;
+  transition: visibility 0s 500ms;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .brief-done-visual {
+    transition: transform 130ms ease-out;
+  }
+
+  .brief-done:not(:disabled, [aria-disabled="true"]):is(:active, [data-done-pressed="yes"]) .brief-done-visual {
+    transform: scale(.96);
+    transition-duration: 70ms;
+  }
+
+  .brief-done[data-done-saving="yes"] .brief-done-visual {
+    transition: transform 130ms ease-out, visibility 0s 500ms;
+  }
 }
 
 .button-plain:active {
@@ -615,6 +673,61 @@ pre {
   font-variant-numeric: tabular-nums;
 }
 
+.nav-link [data-nav-count] {
+  min-inline-size: max(var(--base-size-20), calc(2ch + 2 * var(--base-size-4)));
+}
+
+@media (max-width: 600px) {
+  .nav-link [data-nav-count] {
+    /* Include the phone badge padding in the two-digit reserve. */
+    box-sizing: border-box;
+  }
+}
+
+@media (max-width: 375px) {
+  .nav-link {
+    padding-inline: calc(var(--base-size-2) / 2);
+  }
+}
+
+@media (max-width: 355px) {
+  .nav-link {
+    padding-inline: 0;
+  }
+
+  /* At the tightest widths, the icon and count share the top line. */
+  .nav-link:has([data-nav-count]:not(:empty)) .icon {
+    grid-column: 1;
+  }
+
+  .nav-link:has([data-nav-count]:not(:empty)) :is(.nav-name, .nav-short) {
+    grid-area: 2 / 1 / 3 / -1;
+  }
+
+  .nav-link [data-nav-count] {
+    grid-area: 1 / 2;
+  }
+}
+
+.brief-count-slot {
+  position: relative;
+  display: inline-grid;
+  inline-size: 1ch;
+  block-size: 1lh;
+  overflow: clip;
+  vertical-align: top;
+}
+
+.brief-count-old,
+.brief-count-new {
+  grid-area: 1 / 1;
+}
+
+.brief-count-old::before,
+.brief-count-new::before {
+  content: attr(data-brief-digit);
+}
+
 /* The status bar: a slim bar along the foot of the window on every view, as
    an editor's status bar. How fresh the Brief is: one short item for each
    mailbox and one for sorting; one that needs attention takes the attention
@@ -676,8 +789,8 @@ body:has(> .status-bar:not([hidden])) {
 }
 
 /* A notice sits above the bar, never over it. */
-body:has(> .status-bar:not([hidden])) > .notice {
-  bottom: calc(var(--base-size-16) + var(--status-room) + var(--borderWidth-thin) + env(safe-area-inset-bottom));
+body:has(> .status-bar:not([hidden])) > .notice-stack {
+  --notice-bottom: calc(var(--base-size-16) + var(--frame-bottom));
 }
 
 .status-items {
@@ -1008,6 +1121,25 @@ body:has(> .status-bar:not([hidden])) > .notice {
   margin-top: var(--base-size-2);
 }
 
+.sorting-setting .settings-current {
+  color: var(--fgColor-default);
+}
+
+.sorting-setting output {
+  margin: 0;
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.sorting-setting output[data-state="saved"] {
+  color: var(--fgColor-success);
+}
+
+.sorting-setting output[data-state="error"] {
+  color: var(--fgColor-danger);
+}
+
 .settings-control,
 .settings-actions {
   display: flex;
@@ -1054,7 +1186,6 @@ body:has(> .status-bar:not([hidden])) > .notice {
 }
 
 .settings-row > output,
-.account-try,
 .agent-said {
   grid-column: 1 / -1;
 }
@@ -1376,14 +1507,28 @@ details.setup-again > form {
 }
 
 /* Mailbox health and the form for entering the Google set-up again. */
-.google-notice .settings-row {
+.google-notice .settings-row:not(summary) {
   grid-template-columns: minmax(0, 1fr);
 }
 
+.mailbox-summary {
+  margin: 0 0 var(--base-size-12);
+  padding-inline-start: var(--base-size-24);
+  font-size: var(--base-text-size-sm);
+}
+
+.mailbox-summary li + li {
+  margin-block-start: var(--base-size-4);
+}
+
 .account-try {
-  margin: 0;
+  margin: var(--base-size-4) 0;
   color: var(--fgColor-attention);
   font-size: var(--base-text-size-xs);
+}
+
+[data-mail-read-only] {
+  color: var(--fgColor-muted);
 }
 
 .account-actions:has(> details[open]) {
@@ -1414,6 +1559,11 @@ details.setup-again > summary {
   margin: 0;
   color: var(--fgColor-attention);
   font-size: var(--base-text-size-sm);
+}
+
+.field-messages {
+  display: grid;
+  gap: var(--base-size-8);
 }
 
 .state-line {
@@ -1497,6 +1647,32 @@ details.setup-again > summary {
   background: var(--overlay-backdrop-bgColor);
 }
 
+#more {
+  --more-top: max(var(--frame-top), var(--notice-header-height, 0px), env(safe-area-inset-top));
+  inset: var(--more-top) 0 var(--frame-bottom);
+  max-height: max(0px, calc(var(--page-room) - var(--more-top)));
+  margin: auto auto 0;
+  padding-block-end: var(--base-size-16);
+  overflow: hidden;
+}
+
+#more:popover-open {
+  display: flex;
+  flex-direction: column;
+}
+
+#more > .sheet-title {
+  flex: none;
+}
+
+.more-actions {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  padding-block: var(--base-size-4);
+  scroll-padding-block: var(--base-size-4);
+}
+
 .sheet-title {
   margin: var(--base-size-8) var(--base-size-12) var(--base-size-8);
   overflow: hidden;
@@ -1504,6 +1680,13 @@ details.setup-again > summary {
   font-size: var(--base-text-size-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+[data-more-replay],
+[data-more-day-error] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
 }
 
 .sheet-item {
@@ -1712,28 +1895,215 @@ details.setup-again > summary {
 
 /* A short notice at the foot of the screen, with Undo when there is one. */
 
-.notice {
+.notice-stack {
+  --notice-top: var(--frame-top);
+  --notice-bottom: calc(var(--base-size-16) + env(safe-area-inset-bottom));
   position: fixed;
   right: var(--base-size-16);
-  bottom: calc(var(--base-size-16) + env(safe-area-inset-bottom));
+  bottom: var(--notice-bottom);
   left: var(--base-size-16);
   z-index: 3;
+  display: grid;
+  gap: var(--base-size-4);
+  max-width: calc(var(--breakpoint-medium) - var(--base-size-32));
+  max-height: max(0px, calc(100dvh - var(--notice-top) - var(--notice-bottom)));
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  margin: 0 auto;
+  pointer-events: none;
+}
+
+.notice-stack[tabindex="0"] {
+  pointer-events: auto;
+}
+
+.notice-stack:not(:has(> .notice:not([hidden]))) {
+  visibility: hidden;
+}
+
+@media (max-width: 999px) {
+  .notice-stack {
+    --notice-top: var(--notice-header-height, var(--frame-top));
+  }
+
+  body:has(> .notice-stack > .matter-recovery:not([hidden])):has([data-view="matter"]:not([hidden])) > .notice-stack {
+    /* Leave room for a detail control and its focus ring above recovery. */
+    --notice-top: calc(var(--notice-header-height, var(--frame-top)) + var(--base-size-44) + var(--base-size-8) + var(--base-size-4));
+    scroll-padding-block: var(--base-size-4);
+  }
+}
+
+body:has(> .notice-stack > .matter-recovery:not([hidden])) {
+  /* Stack height includes any confirmation and the gap between notices. */
+  --recovery-clearance: calc(var(--notice-stack-height, 0px) + var(--base-size-16) + var(--base-size-8));
+}
+
+@media (max-width: 999px) {
+  body:has(> .notice-stack > .matter-recovery:not([hidden])):has(.brief:not([hidden])) {
+    scroll-padding-block-end: var(--recovery-clearance);
+  }
+
+  main:has(> .brief:not([hidden])) {
+    padding-block-end: max(calc(var(--base-size-32) * 3), var(--recovery-clearance, 0px));
+  }
+
+  body:has(> .notice-stack > .matter-recovery:not([hidden])) main:has(> [data-view="matter"]:not([hidden])) {
+    padding-block-end: var(--recovery-clearance);
+  }
+}
+
+.notice {
   display: flex;
   align-items: center;
   gap: var(--base-size-12);
-  max-width: calc(var(--breakpoint-medium) - var(--base-size-32));
-  margin: 0 auto;
   padding: var(--base-size-4) var(--base-size-4) var(--base-size-4) var(--base-size-16);
   border-radius: var(--borderRadius-large);
   background: var(--bgColor-emphasis);
   color: var(--fgColor-onEmphasis);
   font-size: var(--base-text-size-sm);
   box-shadow: var(--shadow-floating-small);
+  pointer-events: auto;
+}
+
+[data-snooze-refusal] {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 999px) and (max-height: 450px) {
+  body:has(> .notice-stack > :is(.matter-recovery, [data-snooze-refusal]):not([hidden])):has([data-view="matter"]:not([hidden])),
+  body:has(> .notice-stack > [data-notice]:not([hidden])):has([data-view="matter"]:not([hidden]) .field-edit) {
+    --detail-notice-room: calc(var(--base-size-44) + var(--base-size-12));
+    --detail-notice-inset: calc(var(--notice-stack-height, 0px) + var(--base-size-16) + var(--base-size-8));
+    scroll-padding-block-end: var(--detail-notice-inset);
+  }
+
+  body:has(> .notice-stack > .matter-recovery:not([hidden])):has([data-view="matter"]:not([hidden]) [data-at="summary"]) {
+    --detail-notice-room: calc(var(--base-size-44) + var(--base-size-24) + var(--base-size-4));
+  }
+
+  body:has(> .notice-stack > .notice:not([hidden])):has([data-view="matter"]:not([hidden]) .field-edit) {
+    --detail-notice-room: calc(var(--base-size-44) * 2 + var(--base-size-24));
+  }
+
+  body:has(> .notice-stack > :is(.matter-recovery, [data-snooze-refusal]):not([hidden])):has([data-view="matter"]:not([hidden])) > .notice-stack,
+  body:has(> .notice-stack > [data-notice]:not([hidden])):has([data-view="matter"]:not([hidden]) .field-edit) > .notice-stack {
+    --notice-top: calc(var(--notice-header-height, var(--frame-top)) + var(--detail-notice-room));
+    scroll-padding-block: var(--base-size-4);
+  }
+
+  body:has(> .notice-stack > .notice:not([hidden])) [data-view="matter"]:not([hidden]) .field-edit textarea {
+    /* An open editor still needs its actions when focus moves to Retry or Undo. */
+    max-height: max(var(--base-size-44), calc(var(--page-room) - var(--notice-header-height, var(--frame-top)) -
+      var(--detail-notice-inset) - var(--base-size-44) - var(--base-size-8)));
+  }
+}
+
+/* Use the same fitted editor whenever a phone notice would cover its controls. */
+@media (max-width: 999px) {
+  body:has(> .notice-stack > .notice:not([hidden])):has([data-view="matter"]:not([hidden]) .field-edit[data-notes-fit]) {
+    --detail-notice-room: calc(var(--base-size-44) * 2 + var(--base-size-24));
+    --detail-notice-inset: calc(var(--notice-stack-height, 0px) + var(--base-size-16) + var(--base-size-8));
+    scroll-padding-block-end: var(--detail-notice-inset);
+  }
+
+  body:has(> .notice-stack > .notice:not([hidden])):has([data-view="matter"]:not([hidden]) .field-edit[data-notes-fit]) > .notice-stack {
+    --notice-top: max(calc(var(--notice-header-height, var(--frame-top)) + var(--detail-notice-room)), var(--notes-notice-top, 0px));
+    scroll-padding-block: var(--base-size-4);
+  }
+
+  [data-view="matter"]:not([hidden]) .field-edit[data-notes-fit] {
+    /* The warning uses the full row. The editor and actions share the next
+       one so the notice still has room for an independent scrollport. */
+    --editor-room: calc(var(--page-room) - var(--notice-header-height, var(--frame-top)) -
+      var(--detail-notice-inset, var(--base-size-8)) - var(--editor-top-offset, 0px));
+    --editor-message-min: var(--base-size-24);
+    --editor-height: clamp(var(--base-size-44), calc(var(--editor-room) - var(--base-size-44) - var(--base-size-12)),
+      calc(var(--base-size-44) * 2));
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  [data-view="matter"]:not([hidden]) .field:has(> .field-edit[data-notes-fit]) > .field-label {
+    grid-area: 1 / 1;
+    align-self: start;
+    margin-block-start: var(--base-size-4);
+  }
+
+  [data-view="matter"]:not([hidden]) .field > .field-edit[data-notes-fit] {
+    grid-area: 1 / 1 / 2 / -1;
+  }
+
+  [data-view="matter"]:not([hidden]) .field-edit[data-notes-fit] > .field-messages {
+    grid-column: 1 / -1;
+    margin-inline-start: calc(var(--base-size-32) * 2 + var(--base-size-8));
+    max-height: max(var(--editor-message-min), calc(var(--editor-room) - var(--editor-height) - var(--base-size-8)));
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+
+  [data-view="matter"]:not([hidden]) .field-edit[data-notes-fit]:not(:has(> .field-messages)) {
+    /* Keep the label above the controls before a pending save has a result. */
+    padding-block-start: calc(var(--editor-message-min) + var(--base-size-8));
+  }
+
+  [data-view="matter"]:not([hidden]) .field-edit[data-notes-fit] textarea {
+    height: var(--editor-height);
+    max-height: var(--editor-height);
+  }
+}
+
+.matter-recovery {
+  display: grid;
+  gap: 0;
+  max-height: 40vh;
+  overflow: auto;
+}
+
+/* In a short window the whole stack scrolls, so a person can read progress
+   and reach every Retry and Undo without entering nested scroll areas. */
+@media (max-height: 450px) {
+  .matter-recovery {
+    max-height: none;
+    overflow: visible;
+  }
+}
+
+.matter-recovery-row {
+  display: flex;
+  align-items: center;
+  gap: var(--base-size-8);
+}
+
+.matter-recovery-row[data-recovery-request] > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.matter-recovery-row a {
+  color: inherit;
+}
+
+@media (max-width: 999px) and (max-height: 450px) {
+  .matter-recovery-row:has([data-recovery-reference]:not([hidden])) {
+    /* Put the matter reference beside the action in a short scrollport. */
+    align-items: end;
+  }
+}
+
+[data-recovery-reference]:not([hidden]) {
+  display: block;
+  font: inherit;
 }
 
 .notice span {
   flex: 1;
   padding: var(--base-size-12) 0;
+}
+
+.notice [data-notice-mark] {
+  flex: none;
+  padding: 0;
+  stroke-dasharray: 1;
 }
 
 .notice-action {
@@ -2701,6 +3071,20 @@ main > section[data-view="texts"] {
   border-radius: var(--borderRadius-full);
 }
 
+.row-source:focus-visible {
+  outline-offset: calc(var(--borderWidth-thin) * -2);
+}
+
+.source-glyph-mail { color: var(--fgColor-accent); }
+.source-glyph-text { color: var(--fgColor-success); }
+.source-glyph-call { color: var(--fgColor-attention); }
+.source-glyph-voicemail { color: var(--fgColor-done); }
+
+.calls-voicemail .source-glyph {
+  margin-inline-end: var(--base-size-4);
+  vertical-align: text-bottom;
+}
+
 [data-grid-host] .tabulator-row {
   cursor: pointer;
 }
@@ -2735,6 +3119,33 @@ main > section[data-view="texts"] {
 
   .row-narrow {
     display: block;
+  }
+
+  .cell-matter-source {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    align-content: center;
+    column-gap: var(--base-size-8);
+  }
+
+  .cell-matter-source > .row-title,
+  .cell-matter-source > .row-title-with-issue {
+    align-self: end;
+  }
+
+  .cell-matter-source .row-narrow {
+    align-self: start;
+  }
+
+  .cell-matter-source .row-source {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+
+  /* Fit the 44 px Source target inside the existing 52 px two-line row. */
+  [data-grid-host] .tabulator-row .tabulator-cell.dg-col-matter:has(.cell-matter-source) {
+    padding-block: 3.5px;
   }
 
   .cell-next,
@@ -2906,6 +3317,8 @@ main > section[data-view="texts"] {
 
   .brief-rows {
     padding: 0 var(--base-size-16) var(--base-size-32);
+    padding-block-end: max(var(--base-size-32), var(--recovery-clearance, 0px));
+    scroll-padding-block-end: var(--recovery-clearance, 0px);
   }
 
   .panel {
@@ -2941,6 +3354,25 @@ main > section[data-view="texts"] {
 
 /* Fit the anchored menu to the current frame while it is open. The host
    measures the anchor and overrides the component's inline open-time fit. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-view="brief"] [data-brief-column-drag] {
+    position: relative;
+    isolation: isolate;
+  }
+
+  [data-view="brief"] [data-brief-column-drag]::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    transform: scale(1.02);
+    border-radius: var(--borderRadius-medium);
+    background: var(--control-bgColor-hover);
+    box-shadow: var(--shadow-floating-small);
+    pointer-events: none;
+  }
+}
+
 @media (min-width: 1000px) {
   :root[data-dilli-grid="on"] [data-grid-toolbar] [data-grid-columns] .dg-menu-panel {
     left: min(0px, calc(100vw - var(--base-size-12) - var(--frame-columns-anchor-right, 0px))) !important;
