@@ -30,6 +30,8 @@ The downloaded file opens a preloaded fictional sample offline. It needs no acco
 
 The full app runs here as a disposable development sample with the same fictional data. Use Git, Node.js 24.12.0 or later, and npm for the commands below. The clone and initial dependency install use the internet. The running sample needs no account or API key. Startup can fail if your environment blocks the local Worker process, its temporary files, or listening on a loopback port. Use the offline file above if startup is blocked.
 
+Before running the sample, create a separate, clean browser profile and keep it signed out of personal accounts. Use it only for the sample. Browsers share sign-in cookies across ports on `127.0.0.1`, so the sample can replace another local Diligent session in the same profile.
+
 ```sh
 git clone https://github.com/diligent-communications/diligent-communications.git
 cd diligent-communications
@@ -37,17 +39,17 @@ npm ci --ignore-scripts
 node modules/app/test/try-diligent.ts
 ```
 
-Open the local URL printed in the terminal (`http://127.0.0.1:<port>/`). Under **Already set up**, sign in with the temporary password printed below it.
+In the separate sample profile, open the local URL printed in the terminal (`http://127.0.0.1:<port>/`). Under **Already set up**, sign in with the temporary password printed below it.
 
 ![The Brief shows the pour alongside the steel delivery and change order, with quotes from the inspector, site lead and dispatch open beside the list.](.github/brief-demo.png)
 
 [Open the full-size screenshot](.github/brief-demo.png)
 
-Open **Save the Northbank slab pour** and find its three saved quotes under **Messages**. Read the full fictional dispatch email in Diligent's **Mail** tab by opening **Northbank slab truck slots**. For the text and voicemail transcript, choose **Source** beside the quote, then **Open in Texts** or **Open in Calls**. Use Back once from Texts or Calls, or twice from the email conversation, to return to the follow-up. You can save a note and move the item to Waiting here too.
+Open **Save the Northbank slab pour** and find its three saved quotes under **Messages**. Choose **Source** beside the dispatch quote to read the full fictional email right there. For the text and voicemail, choose **Source** beside each quote, then **Open in Texts** or **Open in Calls**. Use your browser’s Back button once to return to the follow-up. You can save a note and move the item to Waiting here too.
 
 On a phone, the Brief and Waiting totals may lag after a move even though Notes and status save. Open **Waiting** or **The Brief** to refresh the totals.
 
-Press **Ctrl+C** to stop, or let the server stop on its own one hour after the sample is ready. Run `node modules/app/test/try-diligent.ts` again and use the new URL and password to start fresh. The sample starts with the pour back on the Brief and empty Notes.
+Press **Ctrl+C** to stop, or let the server stop on its own one hour after the sample is ready. Close the sample tab. To start fresh, run `node modules/app/test/try-diligent.ts` again and use the new URL and password in the separate sample profile. The sample starts with the pour back on the Brief and empty Notes.
 
 ## What works on main
 

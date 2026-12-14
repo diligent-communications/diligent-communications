@@ -7,7 +7,7 @@ import { agentConnection, post, screen } from '../../host/test/helpers/ways.ts';
 import { returnFromGoogle } from '../../connections/test/helpers/connect.ts';
 import { PRETEND_ACCOUNTS, pretendAllow, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
 import { passReachEnds } from '../../sources/test/helpers/mail-install.ts';
-import { northbank, northbankMorning } from './fixtures/northbank.ts';
+import { northbank, northbankMailboxAddress, northbankMorning } from './fixtures/northbank.ts';
 
 export async function startNorthbank() {
   const install = await startInstall({ pretendGoogle: true, testEntry: 'modules/app/test/helpers/northbank-entry.ts' });
@@ -20,7 +20,7 @@ export async function startNorthbank() {
     const mailbox = await person.call('account_connect_start', { label: northbank.mailbox, ...pretendSetup('northbank') });
     assert.equal(mailbox.result, 'open_this');
     const returned = await returnFromGoogle(install, pretendAllow(String(mailbox.address), {
-      as: PRETEND_ACCOUNTS.work, email: 'office@northbank-workshop.example',
+      as: PRETEND_ACCOUNTS.work, email: northbankMailboxAddress,
     }));
     assert.equal(returned.location, '/#/accounts?returned=connected', 'The sample mailbox could not connect.');
     // A completed check can require several calls while the mailbox looks back.
@@ -111,5 +111,13 @@ if (import.meta.main) {
     process.once(signal, () => void stop().catch(() => { process.exitCode = 1; }));
   }
   setTimeout(() => void stop().catch(() => { process.exitCode = 1; }), 60 * 60_000).unref();
-  process.stdout.write(`Try Diligent at ${install.origin}/\nTemporary sample password:\n${password}\nStop with Ctrl+C. Run the same command again to start fresh.\n`);
+  process.stdout.write([
+    'Open this disposable sample only in a separate, clean browser profile. Keep the profile signed out of personal accounts.',
+    'Browsers share sign-in cookies across ports on 127.0.0.1, so the sample can replace another local Diligent session in the same profile.',
+    `Try Diligent at ${install.origin}/`,
+    'Temporary sample password:',
+    password,
+    'Stop with Ctrl+C or wait for the server to stop after one hour, then close the sample tab.',
+    'To start fresh, run the same command again and use its new URL and password in the separate sample profile.',
+  ].join('\n') + '\n');
 }

@@ -7,6 +7,8 @@ export function northbankMorning(now = new Date()): number {
   return morning.getTime() > now.getTime() ? morning.getTime() - 7 * 86_400_000 : morning.getTime();
 }
 
+export const northbankMailboxAddress = 'office@northbank-workshop.example';
+
 export const northbank = {
   mailbox: 'Workshop office',
   line: 'Workshop site line',
