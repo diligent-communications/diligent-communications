@@ -5406,6 +5406,142 @@ for (const scenario of ['refusal first', 'read first', 'newer Snooze', 'Done lan
   });
 }
 
+for (const [choice, to, label, from, later, laterTo, outcome, entry] of [
+  ['waiting', 'waiting', 'Mark waiting', 'open', 'tomorrow', 'snoozed', 'refusal first', 'notice'],
+  ['waiting', 'waiting', 'Mark waiting', 'open', 'tomorrow', 'snoozed', 'read first', 'same control'],
+  ['waiting', 'waiting', 'Mark waiting', 'open', 'tomorrow', 'snoozed', 'first landed', 'notice'],
+  ['waiting', 'waiting', 'Mark waiting', 'open', 'tomorrow', 'snoozed', 'later confirmed', 'notice'],
+  ['dismissed', 'dismissed', 'Dismiss', 'open', 'tomorrow', 'snoozed', 'refusal first', 'notice'],
+  ['tomorrow', 'snoozed', 'Snooze', 'open', 'waiting', 'waiting', 'refusal first', 'notice'],
+  ['open', 'open', 'Back on the Brief', 'waiting', 'tomorrow', 'snoozed', 'refusal first', 'same control'],
+] as const) {
+  test(`an unconfirmed ${label} followed by another choice: ${outcome}`, async () => {
+    const own = await startBriefInstall();
+    const id = own.brief.matters.water!;
+    const read = async () => (await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter;
+    try {
+      if (from !== 'open') await own.atCommandLine.call('matter_set_state', { matter: id, to: from });
+      const original = await read();
+      await withPage(`#/matter/${id}`, { wide: false, grid: stubGrid(WORKS), on: own }, async (page) => {
+        const detail = q(page, '[data-matter]');
+        const recovery = q(page, '[data-matter-recovery]');
+        const undo = q(page, '[data-notice-undo]');
+        const notice = q(page, '[data-notice-text]');
+        const feedback = laterTo === 'snoozed' ? q(page, '[data-snooze-refusal]') : notice;
+        const waitForReply = async (check: () => boolean, label: string) => {
+          const deadline = Date.now() + 6000;
+          await page.until(() => check() || Date.now() >= deadline, label);
+          assert.ok(check(), label);
+        };
+        const openMore = () => detail.querySelector('[data-more-anchor]')!.fire('click');
+        const choose = async (action: string) => {
+          await openMore();
+          await chooseInSheet(page, action);
+        };
+        await page.until(() => detail.querySelector('[data-more-anchor]') !== null, 'the matter is ready');
+        await page.idle();
+        const isFirst = (input: Record<string, unknown>) => input.matter === id && input.to === to;
+        const isLater = (input: Record<string, unknown>) => input.matter === id && input.to === laterTo;
+        const landed = outcome === 'first landed';
+        const confirmed = outcome === 'later confirmed';
+        page.rewrite('matter_set_state', unavailableMatterReply, { unsent: !landed, when: isFirst });
+        const first = page.hold('matter_set_state', 6000, isFirst, 'before send');
+        let check: ReturnType<StandInPage['hold']> | undefined;
+        let response: ReturnType<StandInPage['hold']> | undefined;
+        let choosingFirst: Promise<void> | undefined;
+        let choosingLater: Promise<void> | undefined;
+        let focusedRetry: PageNode | null = null;
+        try {
+          choosingFirst = choose(choice);
+          await first.reached;
+          const request = matterWritesOn(page, to)[0]!.request_id;
+          const pendingSelector = `[data-pending-request="${request}"]`;
+          assert.ok(page.document.querySelector(pendingSelector), 'the first request is still pending');
+          check = page.hold('matter_get', 6000, (input) => input.matter === id);
+          first.release();
+          await check.reached;
+          if (!confirmed) {
+            page.rewrite('matter_set_state', () => ({ result: 'not_allowed', description: 'The later choice was refused.' }), {
+              unsent: true, when: isLater,
+            });
+          }
+          response = page.hold('matter_set_state', 6000, isLater);
+          choosingLater = choose(later);
+          await response.reached;
+          if (outcome === 'read first') {
+            check.release();
+            await waitForReply(() => page.document.querySelector(pendingSelector) === null, 'the first recovery read settles');
+            const pending = recovery.querySelector('button');
+            assert.equal(pending?.textContent, `Retry ${label}`, 'the held reply leaves an exact Retry');
+            assert.equal(pending?.getAttribute('aria-disabled'), 'true');
+            assert.match(pending?.getAttribute('aria-description') ?? '', /^Waiting for Snooze/);
+            await openMore();
+            assert.equal(q(page, '[data-more="waiting"]').getAttribute('aria-disabled'), 'true');
+            await chooseInSheet(page, 'waiting');
+            await chooseInSheet(page, 'cancel');
+            pending!.focus();
+            await pending!.fire('click');
+            assert.ok(page.document.activeElement === pending, 'blocked activation keeps focus');
+            assert.equal(matterWritesOn(page, to).length, 1);
+            focusedRetry = pending;
+          }
+          response.release();
+          await waitForReply(() => confirmed ? !undo.hidden && /^Snoozed until/.test(notice.textContent) :
+            feedback.textContent.includes('The later choice was refused'), 'the later choice settles');
+        } finally {
+          first.release();
+          check?.release();
+          response?.release();
+          await Promise.all([choosingFirst, choosingLater]);
+        }
+        await page.idle();
+        const sent = matterWritesOn(page, to);
+        assert.equal(sent.length, 1, 'the earlier choice does not replay after a later choice starts');
+        assert.equal(matterWritesOn(page, laterTo).length, 1);
+        const current = await read();
+        if (confirmed) {
+          assert.equal(current.state, laterTo);
+          assert.equal(current.version, original.version + 1);
+          assert.equal(recovery.hidden, true);
+          assert.equal(undo.hidden, false);
+          assert.match(q(page, '[data-notice-text]').textContent, /^Snoozed until/);
+          await undo.fire('click');
+          await page.idle();
+          const undone = await read();
+          assert.equal(undone.state, from, 'Undo belongs to the confirmed newer Snooze');
+          assert.equal(undone.version, original.version + 2);
+          return;
+        }
+        assert.equal(current.state, landed ? to : from);
+        assert.equal(current.version, original.version + (landed ? 1 : 0));
+        assert.equal(undo.hidden, true, 'an unconfirmed receipt cannot own Undo');
+        assert.match(feedback.textContent, /The later choice was refused/);
+        const retrySelector = `[data-recovery-request="${sent[0]!.request_id}"] button`;
+        const retry = recovery.querySelector(retrySelector);
+        assert.equal(retry?.textContent, `Retry ${label}`, 'the refused later choice leaves the original request');
+        assert.equal(retry?.getAttribute('aria-disabled'), 'false');
+        if (focusedRetry) assert.ok(page.document.activeElement === retry && focusedRetry === retry, 'the refusal keeps the focused Retry');
+        if (entry === 'same control') await choose(choice);
+        else {
+          page.go('#/');
+          await page.idle();
+          assert.ok(recovery.querySelector(retrySelector) === retry, 'Back keeps the exact Retry');
+          await retry!.fire('click');
+        }
+        await page.idle();
+        assert.deepEqual(matterWritesOn(page, to), [sent[0], sent[0]]);
+        const final = await read();
+        assert.equal(final.state, to);
+        assert.equal(final.version, original.version + 1, 'the exact request takes effect once');
+        assert.equal(recovery.hidden, true);
+        assert.equal(undo.hidden, false);
+      });
+    } finally {
+      await own.close();
+    }
+  });
+}
+
 test('phone matter badges announce confirmed Done, Undo, More and Reopen before Back', async () => {
   const id = it.brief.matters.registration!;
   await it.atCommandLine.call('matter_set_state', { matter: id, to: 'waiting' });

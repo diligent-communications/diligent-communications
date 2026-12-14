@@ -1443,11 +1443,15 @@ function ownsMatterWrite(write) {
     (write.other ? otherMatterWrites.get(id)?.has(write) : matterWrites.get(id) === write);
 }
 
+function followedRetry(write) {
+  return write?.phase === 'uncertain' && !write.displaced && write.followed && write.action !== 'Undo';
+}
+
 function blockingMatterReplay(id, except = null) {
   const currentVersion = matterReads.get(id)?.version ?? 0;
   return matterAttempts(id).find((write) => {
     if (write === except || write.displaced) return false;
-    if (except?.action === 'Done' && except.phase === 'uncertain' && except.followed && savingMatterWrite(write)) return true;
+    if (followedRetry(except) && savingMatterWrite(write)) return true;
     if (!write.replayed) return false;
     if (write.phase === 'saving') return true;
     if (write.phase !== 'uncertain') return false;
@@ -1900,8 +1904,8 @@ async function runMatterWrite(write, button, keyboardDone = false) {
   const id = before.id;
   const retry = write.phase === 'uncertain';
   if (write.session !== drawn.session || (retry && !ownsMatterWrite(write)) || blockingMatterReplay(id, write)) return;
-  // An explicit Done Retry is a fresh choice for the retained request ID.
-  if (retry && action === 'Done') write.followed = false;
+  // An explicit Retry is a fresh choice for the retained request ID.
+  if (retry && action !== 'Undo') write.followed = false;
   if (snoozeRefusal.matter === id) clearSnoozeRefusal();
   let reconcile = write.attempted;
   let current;
@@ -1988,8 +1992,8 @@ async function runMatterWrite(write, button, keyboardDone = false) {
       if (current.result === 'unavailable') break;
       const starting = current.result === 'matter' && sameMatterDisposition(current.matter, before);
       const target = current.result === 'matter' && sameDisposition(current.matter, input);
-      const followedDone = reconcile && action === 'Done' && write.followed;
-      const lostTurn = reconcile && ((starting && write.followed && !followedDone) ||
+      const followedChange = reconcile && action !== 'Undo' && write.followed;
+      const lostTurn = reconcile && ((starting && write.followed && action === 'Undo') ||
         (olderDisposition(before) && (starting || matterDispositionVersions.get(id) === current.matter?.version)));
       if ((!starting && !target) || olderDisposition(current.matter) || olderObservation(current.matter) || lostTurn) {
         endOutdated(current);
@@ -2010,9 +2014,9 @@ async function runMatterWrite(write, button, keyboardDone = false) {
         unproven(current);
         return;
       }
-      if (followedDone) {
+      if (followedChange) {
         // A later choice stopped the automatic replay. The starting revision
-        // or a possible landing still leaves this exact Done unconfirmed.
+        // or a possible landing still leaves this exact request unconfirmed.
         if (starting && gap !== 0) endOutdated(current);
         else unresolved();
         return;
@@ -2332,9 +2336,17 @@ function escapeMoreToRetry(event) {
   retry.focus({ preventScroll: true });
 }
 
+function blockingMoreReplay(id) {
+  const replay = blockingMatterReplay(id);
+  if (replay) return replay;
+  // The sheet can reach the same retained More request as the notice.
+  const writes = matterAttempts(id);
+  if (writes.some((write) => write.other && followedRetry(write))) return writes.find(savingMatterWrite);
+}
+
 function updateMoreReplay(id) {
   const sheet = document.getElementById('more');
-  const replay = blockingMatterReplay(id);
+  const replay = blockingMoreReplay(id);
   const message = sheet.querySelector('[data-more-replay]');
   const description = replay?.phase === 'uncertain'
     ? `Retry ${replay.action} in the recovery notice. Close More (Esc) to reach it.`
@@ -2414,7 +2426,7 @@ async function chooseMore(choice) {
     if (readRoute().path === `/matter/${matter.id}`) await openGitHubIssue(matter);
     return;
   }
-  if (blockingMatterReplay(matter.id)) return;
+  if (blockingMoreReplay(matter.id)) return;
   let input;
   let words;
   if (choice === 'waiting' || choice === 'dismissed' || choice === 'open') {
