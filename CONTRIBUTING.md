@@ -1,6 +1,6 @@
 # Contributing
 
-Welcome. Try the [local Northbank sample](README.md#try-the-brief) and tell us where the Brief is clear or confusing. Can you find the three sources for the pour, save a backup plan in **Notes**, then find the item under **Waiting** and bring it back to the Brief?
+Welcome. Try the [Northbank sample without installing anything](README.md#try-the-brief) and tell us where the Brief is clear or confusing. Can you find the three sources for the pour, save a backup plan in **Notes**, then find the item under **Waiting** and bring it back to the Brief?
 
 ## How to help
 

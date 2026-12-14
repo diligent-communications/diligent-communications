@@ -4,15 +4,29 @@
 
 **Your concrete truck is booked for 8. The inspector just called. Can you save the pour?**
 
-Diligent is a self-hosted app that brings email, texts, calls and voicemail into one follow-up list, the **Brief**. [Try the sample](#try-the-brief) to see how it brings three messages about a fictional construction job into one decision.
+**[Try Diligent without installing](modules/app/test/fixtures/Try-Diligent.html)**
 
-[Run it on a PC](#run-it-on-a-pc) · [Project direction](#where-its-going) · [Contribute](CONTRIBUTING.md)
+In the GitHub file view, choose **Download raw file**. Open the downloaded `Try-Diligent.html` in a desktop browser and pick **Open the pour decision**.
+
+Diligent is a self-hosted app that brings email, texts, calls and voicemail into one follow-up list, the **Brief**.
+
+[Full local sample](#try-the-full-app-locally) · [Run it on a PC](#run-it-on-a-pc) · [Project direction](#where-its-going) · [Contribute](CONTRIBUTING.md)
 
 ## Try the Brief
 
 It's 6:50 on Thursday at Northbank Workshop. Leaving the 8:00 truck booked risks a $1,800 standby charge. Dispatch can offer 10:00 until 7:15, the crew needs a decision by 7:20, and inspection moved to 9:00 with clearance pending. The steel truck and a change order need attention too.
 
-Use Node.js 24.12.0 or later with npm. The sample runs on your computer and needs no account or API key.
+The downloaded file opens a preloaded fictional sample offline. It needs no account and sends nothing. Try the decision yourself.
+
+1. In **Messages**, choose **Read sample** for the dispatch email, site lead text, and inspector voicemail.
+2. Return to the Brief, open the pour by its title, and save a backup plan in **Notes**. If dispatch holds 10:00, confirm the pump and crew by 7:20. Wait for inspection clearance before pouring.
+3. Choose **More** and **Mark waiting**. Open the pour from **Waiting** and choose **More** and **Back on the Brief**. Your note stays with the follow-up until you use **Reset sample** or reload the file.
+
+![The full app at phone width shows the pour in Waiting and the saved backup plan in Notes.](.github/brief-waiting.png)
+
+## Try the full app locally
+
+Use Node.js 24.12.0 or later with npm to run the full app with the same fictional scenario and local sample sources. This sample needs no account or API key.
 
 ```sh
 git clone https://github.com/diligent-communications/diligent-communications.git
@@ -27,11 +41,7 @@ Open the local URL printed in the terminal (`http://127.0.0.1:<port>/`). Under *
 
 [Open the full-size screenshot](.github/brief-demo.png)
 
-1. Open **Save the Northbank slab pour** and find three saved quotes under **Messages**. To read the full sample email, open **Northbank slab truck slots** in **Mail**. For the text and voicemail transcript, choose **Source** beside the quote, then **Open in Texts** or **Open in Calls**. Use your browser's Back button once from Texts or Calls, or twice from the email conversation, to return to the follow-up.
-2. Save a backup plan in **Notes**. For example, if dispatch holds 10:00, confirm the pump and crew by 7:20. Wait for inspection clearance before pouring.
-3. Open **More** and choose **Mark waiting**. Find the pour in **Waiting**, then use **More** and **Back on the Brief** to reopen it. Your note stays with the follow-up.
-
-![On a phone, the pour is marked Waiting and the backup plan is saved in Notes.](.github/brief-waiting.png)
+Open **Save the Northbank slab pour** and find its three saved quotes under **Messages**. Read the full fictional dispatch email in Diligent's **Mail** tab by opening **Northbank slab truck slots**. For the text and voicemail transcript, choose **Source** beside the quote, then **Open in Texts** or **Open in Calls**. Use Back once from Texts or Calls, or twice from the email conversation, to return to the follow-up. You can save a note and move the item to Waiting here too.
 
 Press **Ctrl+C** to stop. Run `node modules/app/test/try-diligent.ts` again and use the new URL and password to start fresh. The sample starts with the pour back on the Brief and empty Notes.
 
@@ -57,7 +67,7 @@ Use the [empty-start trial](guides/set-up.md#try-it-first-with-made-up-mail) to 
 
 ### Look at the Brief with made-up matters
 
-The [Northbank sample](#try-the-brief) starts with the follow-ups and their sources already in place. For development, `node modules/app/test/look.ts` opens a separate diagnostic fixture.
+The [offline sample](#try-the-brief) and the [full local app sample](#try-the-full-app-locally) start with the follow-ups and their sources already in place. For development, `node modules/app/test/look.ts` opens a separate diagnostic fixture.
 
 ## Help improve Diligent
 
