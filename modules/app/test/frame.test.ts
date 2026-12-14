@@ -532,8 +532,33 @@ test('a short phone keeps room for an open editor and both actions through confi
   const header = 'var(--notice-header-height, var(--frame-top))';
   assert.equal(cssPx(rules, [], stackTop.replace(header, '53px').replace('var(--detail-notice-room)', reserve), phone), 165);
   for (const [noticeHeight, textareaHeight] of [[74, 52], [53, 73]]) {
-    const inset = bottomInset.replace('var(--notice-stack-height, 0px)', `${noticeHeight}px`);
+    const inset: string = bottomInset.replace('var(--notice-stack-height, 0px)', `${noticeHeight}px`);
     assert.equal(cssPx(rules, [], editorCap.replace(header, '53px').replace('var(--detail-notice-inset)', inset), phone), textareaHeight);
+  }
+});
+
+test('a short Notes warning leaves room for the textarea and both actions', () => {
+  const short = '(max-width: 999px) and (max-height: 450px)';
+  const editor = '[data-view="matter"]:not([hidden]) .field-edit';
+  const compact = `${editor}:has(> .field-messages)`;
+  const warning = `${editor} > .field-messages`;
+  const room = declared(short, compact, '--editor-room');
+  const textarea = declared(short, compact, '--editor-height');
+  const warningLimit = declared(short, warning, 'max-height');
+  assert.ok(room && textarea && warningLimit);
+  assert.equal(declared(short, compact, 'grid-template-columns'), 'minmax(0, 1fr) auto');
+  assert.equal(declared(short, warning, 'grid-column'), '1 / -1');
+  assert.equal(declared(short, warning, 'overflow-y'), 'auto');
+  assert.equal(declared(short, `${compact} textarea`, 'max-height'), 'var(--editor-height)');
+  for (const [width, height, stackHeight] of [[390, 300, 53], [390, 300, 74], [360, 340, 74]] as const) {
+    const viewport = { width, height };
+    const available = cssPx(rules, [], room.replace('var(--notice-header-height, var(--frame-top))', '53px')
+      .replace('var(--detail-notice-inset, var(--base-size-8))', `${stackHeight + 24}px`), viewport);
+    const area = cssPx(rules, [], textarea.replace('var(--editor-room)', `${available}px`), viewport);
+    const message = cssPx(rules, [], warningLimit.replace('var(--editor-room)', `${available}px`)
+      .replace('var(--editor-height)', `${area}px`), viewport);
+    assert.ok(area >= 44 && message >= 42);
+    assert.equal(area + message + 8, available);
   }
 });
 

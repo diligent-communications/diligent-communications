@@ -1561,6 +1561,11 @@ details.setup-again > summary {
   font-size: var(--base-text-size-sm);
 }
 
+.field-messages {
+  display: grid;
+  gap: var(--base-size-8);
+}
+
 .state-line {
   margin: var(--base-size-12) 0 var(--base-size-8);
   color: var(--fgColor-muted);
@@ -1986,6 +1991,29 @@ body:has(> .notice-stack > .matter-recovery:not([hidden])) {
     /* An open editor still needs its actions when focus moves to Retry or Undo. */
     max-height: max(var(--base-size-44), calc(var(--page-room) - var(--notice-header-height, var(--frame-top)) -
       var(--detail-notice-inset) - var(--base-size-44) - var(--base-size-8)));
+  }
+
+  [data-view="matter"]:not([hidden]) .field-edit:has(> .field-messages) {
+    /* The warning uses the full row. The editor and actions share the next
+       one so the notice still has room for an independent scrollport. */
+    --editor-room: calc(var(--page-room) - var(--notice-header-height, var(--frame-top)) -
+      var(--detail-notice-inset, var(--base-size-8)));
+    --editor-height: clamp(var(--base-size-44), calc(var(--editor-room) - var(--base-size-44) - var(--base-size-12)),
+      calc(var(--base-size-44) * 2));
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  [data-view="matter"]:not([hidden]) .field-edit > .field-messages {
+    grid-column: 1 / -1;
+    max-height: max(var(--base-size-24), calc(var(--editor-room) - var(--editor-height) - var(--base-size-8)));
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+
+  [data-view="matter"]:not([hidden]) .field-edit:has(> .field-messages) textarea {
+    height: var(--editor-height);
+    max-height: var(--editor-height);
   }
 }
 

@@ -4950,6 +4950,9 @@ for (const scenario of ['one Notes edit', 'two Notes edits', 'Notes and custom f
             assert.equal(page.document.activeElement, draft);
             assert.equal(draft.parent!.textContent.includes('changed while you were typing'), outsideEdit,
               'only an outside edit makes the third draft conflict');
+            const messages = draft.parent!.querySelector('.field-messages');
+            assert.equal(messages?.getAttribute('aria-label'), outsideEdit ? 'Notes editor messages' : undefined);
+            if (messages) assert.match(messages.querySelector('[role="status"]')!.textContent, /changed while you were typing/);
           };
           checkDraft();
           await q(page, '[data-notice-undo]').fire('click');

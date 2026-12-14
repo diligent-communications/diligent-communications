@@ -4310,16 +4310,19 @@ function editable({ label, shown, control, save, empty, key, matter, version, fi
     const cancel = el('button', { type: 'button', class: 'button', text: 'Cancel' });
     const submit = el('button', { type: 'submit', class: 'button button-main', 'data-matter-save': '', disabled: draft?.saving === true, text: draft?.saving === true ? 'Saving…' : 'Save' });
     registerMatterAction(submit, matter);
-    // A note is there only when there is one: nothing is appended in its place.
-    form.append(
+    const messages = [
       ...notes.map((note) => el('p', { class: 'field-note', role: 'status', text: note })),
       ...(feedback ? [feedback] : []),
-      field,
-      el('div', { class: 'field-actions' }, submit, cancel),
-    );
+    ];
+    // In a short view the textarea's messages can scroll together.
+    const messageBox = messages.length && field.matches('textarea')
+      ? el('div', { class: 'field-messages', role: 'region', 'aria-label': `${label} editor messages` }, ...messages)
+      : null;
+    form.append(...(messageBox ? [messageBox] : messages), field, el('div', { class: 'field-actions' }, submit, cancel));
     const clearRefusal = (chosen) => {
       delete chosen.refusal;
       feedback?.remove();
+      if (messageBox && !messageBox.querySelector('.field-note')) messageBox.remove();
     };
     field.addEventListener('input', () => {
       if (session !== drawn.session) return;
