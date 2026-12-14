@@ -217,14 +217,13 @@ test('the Google scope and all five notice topics precede connection controls in
   assert.ok(walkNotice.index + walkNotice[0].length < walk.indexOf('Continue to Mailboxes'), 'before continuing to Mailboxes');
   const rows = (noticeBody: string) => Object.fromEntries(Array.from(noticeBody.matchAll(/<p class="settings-description" data-says="([a-z]+)">([^<]+)<\/p>/g), ([, key, text]) => [key!, text!]));
   const says = rows(notice[1]!);
-  const walkSays = rows(walkNotice[1]!);
-  assert.deepEqual({ ...walkSays, keeps: says.keeps }, says);
-  assert.match(walkSays.keeps!, /no copy of a mail.*a summary, a short quote and a link/);
+  assert.deepEqual(rows(walkNotice[1]!), says);
   assert.deepEqual(Object.keys(says), ['own', 'asks', 'keeps', 'agent', 'disconnect']);
   assert.match(says.own!, /Google set-up is your own/);
   assert.match(says.asks!, /which account this is and its address, and to read and organise its mail: archive, label, mark read or unread, star, move to Trash and mark as spam\./);
   assert.match(says.asks!, /can also compose and send mail\. Diligent sends a draft only when the owner asks it to, and never permanently deletes sent or received mail\. The owner's Discard permanently deletes only the owner's unsent draft\./);
-  assert.match(says.keeps!, /summary, a short quote and a link.*this device.*24 hours/);
+  assert.match(says.keeps!, /server keeps a summary, a short quote and a link.*this device.*24 hours/);
+  assert.match(says.keeps!, /Signing out removes these copies from this device\. Disconnecting removes that mailbox's copy\./);
   assert.match(says.agent!, /handed a mail's words when the handover level is full/);
   assert.match(says.disconnect!, /Disconnect/);
   // Only this view starts a connection: no Settings form does, and the script
