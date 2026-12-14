@@ -5976,10 +5976,15 @@ for (const variant of ['desktop redraw', 'phone refit', 'removed row', 'delibera
   });
 }
 
-const doneRefitCases = (['before replacement', 'after replacement'] as const).flatMap((order) =>
-  (['same intent', 'focus moved', 'deliberate scroll'] as const).map((choice) => [order, choice] as const));
-for (const [order, choice] of doneRefitCases) {
-  test(`a pending row Done follows its phone refit: ${order}, ${choice}`, async () => {
+const doneRefitCases = [
+  ...(['before replacement', 'after replacement'] as const).flatMap((order) =>
+    (['same intent', 'focus moved', 'deliberate scroll'] as const).map((choice) => [order, choice, 'confirmed'] as const)),
+  ...(['same intent', 'focus moved', 'deliberate scroll', 'navigated', 'pointer'] as const).map((choice) =>
+    ['after replacement', choice, 'lost'] as const),
+];
+for (const [order, choice, result] of doneRefitCases) {
+  test(result === 'lost' ? `a lost row Done after a phone refit leaves Retry available: ${choice}` :
+    `a pending row Done follows its phone refit: ${order}, ${choice}`, async () => {
     const own = await startBriefInstall();
     try {
       const id = own.brief.matters.lumber!;
@@ -6012,12 +6017,15 @@ for (const [order, choice] of doneRefitCases) {
         const briefCount = q(page, '[data-nav-count="brief"]');
         const waitingCount = q(page, '[data-nav-count="waiting"]');
         const [briefBefore, waitingBefore] = [Number(briefCount.textContent), waitingCount.textContent];
-        const hold = page.hold('matter_set_state', 6000, (input) => input.matter === id && input.to === 'done');
+        const isDone = (input: Record<string, unknown>) => input.matter === id && input.to === 'done';
+        if (result === 'lost') page.rewrite('matter_set_state', unavailableMatterReply, { unsent: true, times: 2, when: isDone });
+        const hold = page.hold('matter_set_state', 6000, isDone);
         try {
           done.focus();
           await page.document.fire('focusin', { target: done });
-          await done.fire('keydown', { key: 'Enter' });
-          await done.fire('click');
+          if (choice !== 'pointer') await done.fire('keydown', { key: 'Enter' });
+          await done.fire('click', { detail: choice === 'pointer' ? 1 : 0 });
+          if (choice !== 'pointer') await done.fire('keyup', { key: 'Enter' });
           await hold.reached;
           kinds.clientWidth = 315;
           Object.assign((globalThis as typeof globalThis & { window: object }).window, { innerWidth: 360 });
@@ -6043,6 +6051,9 @@ for (const [order, choice] of doneRefitCases) {
           } else if (choice === 'deliberate scroll') {
             await page.document.fire('wheel');
             body.scrollTop = 23;
+          } else if (choice === 'navigated') {
+            page.go('#/?show=waiting');
+            await page.until(() => kinds.querySelector(selector) === null, 'the Waiting route replaced the Brief rows');
           }
         } finally {
           holdMount = false;
@@ -6050,6 +6061,28 @@ for (const [order, choice] of doneRefitCases) {
           hold.release();
         }
         await page.idle();
+        if (result === 'lost') {
+          const attempts = matterWritesOn(page, 'done');
+          assert.equal(attempts.length, 2, 'continuing focus sends no extra request');
+          assert.equal(attempts[0]!.matter, id);
+          assert.deepEqual(attempts[1], attempts[0], 'the automatic replay used the original request');
+          const retry = q(page, `[data-recovery-request="${attempts[0]!.request_id}"] button`);
+          assert.equal(retry.textContent, 'Retry Done');
+          assert.equal(retry.closest('[hidden]'), null);
+          assert.equal(retry.getAttribute('aria-disabled'), 'false');
+          const active = page.document.activeElement;
+          if (choice === 'same intent') {
+            assert.ok(active === retry, `lost Done should focus its exact Retry, found ${active?.tag ?? 'no focus'}`);
+          } else if (choice === 'focus moved') {
+            assert.ok(active === waiting, 'the new focus stays in place');
+          } else {
+            assert.ok(active !== retry, `${choice} leaves the Retry in the notice without moving focus`);
+          }
+          if (choice === 'deliberate scroll') assert.equal(body.scrollTop, 23);
+          assert.equal(Number(briefCount.textContent), briefBefore);
+          assert.equal(waitingCount.textContent, waitingBefore);
+          return;
+        }
         assert.equal(kinds.querySelector(selector), null);
         assert.equal(matterWritesOn(page, 'done').length, 1);
         const actual = (await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter;

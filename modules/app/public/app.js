@@ -1009,7 +1009,7 @@ function doneButton(matter, label = 'Done', plain = false) {
     type: 'button', class: `button brief-done${plain ? ' button-plain' : ''}`,
     'aria-label': label, 'data-done-for': matter.id, 'data-done-version': matter.version,
     ...(plain ? { 'data-tracker-control': 'matter-done', 'data-tracker-control-qid': matter.id } : {}),
-    onclick: () => void markDone(matter, button),
+    onclick: (event) => void markDone(matter, button, event.detail === 0),
     onkeydown: (event) => {
       if (event.key !== ' ' && event.key !== 'Enter') return;
       if (event.repeat || button.getAttribute('aria-disabled') === 'true') event.preventDefault();
@@ -1893,7 +1893,7 @@ async function checkDisplacedMatter(attempt, observed) {
   }
 }
 
-async function runMatterWrite(write, button) {
+async function runMatterWrite(write, button, keyboardDone = false) {
   const { before, input, action, confirmed } = write;
   const id = before.id;
   const retry = write.phase === 'uncertain';
@@ -1944,6 +1944,13 @@ async function runMatterWrite(write, button) {
       observeMatterDisposition(current);
     }
     setMatterWritePhase(write, 'uncertain', focus);
+    // A phone refit removed the initiating control while Done was pending.
+    // Continue at this request's Retry if the person has kept their place.
+    if (!keyboardDone || !phoneDone || phoneDone.refits === briefPhoneRefits || !screenIs(NARROW) ||
+        focus.changes !== briefFocusIntent || focus.intent !== briefScrollIntent || focus.route !== location.hash ||
+        document.activeElement !== document.body || doneControls(id).includes(button)) return;
+    const control = document.querySelector(`[data-recovery-request="${write.request}"] button`);
+    if (visibleControl(control) && control.getAttribute('aria-disabled') !== 'true') control.focus({ preventScroll: true });
   };
   const endOutdated = (observation) => {
     const report = !write.competing && !newerKnown();
@@ -2156,7 +2163,7 @@ async function runMatterWrite(write, button) {
 
 // A row still in its original disposition can check a missing Done reply.
 // An explicit Done after a confirmed Reopen is a new write.
-function markDone(matter, button) {
+function markDone(matter, button, keyboard) {
   const now = Date.now();
   const prior = matterWrites.get(matter.id);
   const input = { matter: matter.id, to: 'done' };
@@ -2164,11 +2171,11 @@ function markDone(matter, button) {
   if (button.disabled || donePhase(matter, continuing) !== 'ready' || now - donePressed < DOUBLE_PRESS) return;
   donePressed = now;
   if (continuing) {
-    void runMatterWrite(prior, button);
+    void runMatterWrite(prior, button, keyboard);
     return;
   }
   const owner = button.closest('[data-scroll]') ?? document.querySelector('[data-scroll="rows"]');
-  void runMatterWrite(newMatterWrite(matter, input, 'Done', owner), button);
+  void runMatterWrite(newMatterWrite(matter, input, 'Done', owner), button, keyboard);
 }
 
 // What Undo asks for to put a matter back as it was before a change: open,
