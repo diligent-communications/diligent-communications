@@ -7840,6 +7840,7 @@ for (const scenario of ['refused', 'unconfirmed', 'cancelled'] as const) {
           };
         }
         await typeNotes(box, sent);
+        assert.equal(field().parent!.textContent, 'SaveCancel', 'an editor with no note or feedback renders only its controls');
         const held = page.hold('matter_edit');
         let newer = 'First synthetic note, with a second thought';
         try {
@@ -7850,6 +7851,15 @@ for (const scenario of ['refused', 'unconfirmed', 'cancelled'] as const) {
           if (scenario === 'cancelled') {
             await cancel().fire('click');
             await typeNotes(box, sent);
+            const reopened = field();
+            // Start the same words again while the original save and Undo are
+            // both outstanding. Only the original submission owns its reply.
+            await cancel().fire('click');
+            await typeNotes(box, sent);
+            assert.notEqual(field(), reopened);
+            assert.equal(undo.hidden, false);
+            assert.equal(feedback(), null);
+            assert.equal(saves().length, 1);
             newer = sent;
           } else {
             field().value = newer;
@@ -7877,6 +7887,7 @@ for (const scenario of ['refused', 'unconfirmed', 'cancelled'] as const) {
         assert.equal(settled.notes, unconfirmed ? sent : before.notes);
         if (scenario === 'cancelled') {
           assert.equal(feedback(), null, 'the old refusal never attaches to the replacement draft');
+          assert.equal(field().parent!.textContent, 'SaveCancel', 'the fresh editor has no stray message text');
           return;
         }
         const outcome = unconfirmed ? /last save is unconfirmed/i : /previous save was refused/i;

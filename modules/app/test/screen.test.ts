@@ -974,7 +974,8 @@ test('a control with no note holds no stray text', async () => {
   const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
   const editable = source.slice(source.indexOf('function editable('), source.indexOf('async function renderMatter('));
   assert.ok(editable.includes('.filter((one) => one !== null);'));
-  assert.ok(editable.includes("...notes.map((note) => el('p', { class: 'field-note', role: 'status', text: note })),"));
+  assert.ok(editable.includes("const messages = notes.map((note) => el('p', { class: 'field-note', role: 'status', text: note }));"));
+  assert.match(editable, /if \(feedback\) \{\s*if \(multiline\) messages\.unshift\(feedback\);\s*else messages\.push\(feedback\);\s*\}/);
   for (const [, call] of source.matchAll(/\.(?:append|prepend|replaceChildren)\(([^;]*?)\);/gs)) {
     assert.equal(/\? null :|: null[,)]/.test(call!), false, `a native call is handed a null: ${call!.slice(0, 80)}`);
   }

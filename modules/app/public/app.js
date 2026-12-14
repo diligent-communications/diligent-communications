@@ -4408,7 +4408,11 @@ function editable({ label, shown, control, save, empty, key, matter, version, fi
     edit.hidden = true;
     return field;
   };
-  edit.addEventListener('click', () => open(undefined).focus());
+  edit.addEventListener('click', () => {
+    const field = open(undefined);
+    if (field.matches('textarea')) fitNotesEditor();
+    field.focus();
+  });
   const kept = view.drafts.get(key);
   if (kept !== undefined || editing) {
     open(kept);
