@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import { URL } from 'node:url';
+import type { Account } from '../../../contracts/account.ts';
+import type { Matter } from '../../../contracts/matter.ts';
+import { screen } from '../../host/test/helpers/ways.ts';
+import { northbank } from './fixtures/northbank.ts';
+import { openPage } from './helpers/stand-in-page.ts';
+import { startNorthbank } from './try-diligent.ts';
+
+test('the Northbank sample keeps three readable sources on one follow-up and supports the Waiting exercise', async (t) => {
+  const { install, password, matters } = await startNorthbank();
+  t.after(() => install.close());
+  const visitor = screen(install);
+  const matter = matters.get('pour')!;
+  assert.ok(matter);
+  assert.equal((await visitor.call('matter_get', { matter })).result, 'not_signed_in');
+  assert.equal((await visitor.call('sign_in', { password })).result, 'signed_in');
+
+  async function titles(show: 'brief' | 'waiting') {
+    const result = await visitor.call('brief_list', { show });
+    assert.equal(result.result, 'brief');
+    return (result.groups as { matters: Matter[] }[]).flatMap((one) => one.matters.map((row) => row.title)).sort();
+  }
+  const all = Object.values(northbank.matters).map((one) => one.title).sort();
+  assert.deepEqual(await titles('brief'), all);
+  assert.deepEqual(await titles('waiting'), []);
+
+  const gathered = await visitor.call('matter_get', { matter });
+  const details = gathered.matter as Matter;
+  const messages = gathered.messages as { sender: string; quote: string; message: string }[];
+  assert.equal(details.next_action, northbank.matters.pour.next_action);
+  assert.equal(details.notes, '');
+  const [dispatch] = northbank.mail;
+  const { text, voicemail } = northbank;
+  assert.deepEqual(messages.map((one) => [one.sender, one.quote]).sort(),
+    [dispatch, text, voicemail].map((one) => [one.sender, one.quote]).sort());
+
+  const accounts = (await visitor.call('account_list')).accounts as Account[];
+  assert.equal(accounts.length, 1);
+  assert.equal(accounts[0]!.state, 'connected');
+  const capture = await visitor.call('capture_status');
+  assert.equal(capture.result, 'status');
+  assert.deepEqual((capture.lines as { state: string }[]).map((one) => one.state), ['fresh']);
+  const email = await visitor.call('thread_get', { account: accounts[0]!.id, thread: dispatch.id });
+  assert.equal(email.result, 'thread');
+  assert.ok(JSON.stringify(email).includes(dispatch.body));
+  for (const { message } of messages) {
+    const denied = await screen(install).call('source_open', { message });
+    assert.equal(denied.result, 'not_signed_in');
+    assert.equal(denied.address, undefined);
+  }
+
+  const hash = `#/matter/${matter}`;
+  const notes = 'Backup plan: keep the crew and pump until noon, pending dispatch and inspection clearance.';
+  const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
+  for (const wide of [true, false]) {
+    const page = await openPage({
+      html, hash, origin: install.origin, script: new URL('../public/app.js', import.meta.url),
+      headers: () => ({
+        origin: install.origin,
+        'sec-fetch-site': 'same-origin',
+        cookie: Array.from(visitor.cookies, ([name, value]) => `${name}=${value}`).join('; '),
+      }),
+      media: (query) => ['(min-width: 1000px)', '(min-width: 1024px)', '(min-width: 1152px)'].includes(query) ? wide : query === '(max-width: 600px)' && !wide,
+    });
+    try {
+      // The Calls screen uses HTMLFormControlsCollection.namedItem.
+      const callsForm = page.document.querySelector('[data-calls-form]')!;
+      const controls = callsForm.elements;
+      Object.defineProperty(callsForm, 'elements', { value: Object.assign(controls, {
+        namedItem: (name: string) => controls.find((control) => control.name === name) ?? null,
+      }) });
+      const button = (sender: string) => page.document.querySelector(`button[aria-label="Source: message from ${sender}"]`);
+      await page.until(() => button(dispatch.sender) !== null, 'the pour’s Source buttons');
+      const dispatchPlace = button(dispatch.sender)!.closest('[data-message-source]')!.getAttribute('data-message-source');
+      await button(dispatch.sender)!.fire('click');
+      const inline = page.document.querySelector(`[data-message-source="${dispatchPlace}"]`)!;
+      assert.equal(inline.querySelector('[role="status"]')!.textContent, `${dispatch.subject}. ${dispatch.body}`);
+      assert.equal(inline.querySelector('a'), null, 'the complete sample email stays in the matter');
+
+      for (const [source, label, route] of [[text, 'Open in Texts', '#/texts/'], [voicemail, 'Open in Calls', '#/calls/']] as const) {
+        const choose = button(source.sender)!;
+        const link = choose.closest('[data-message-source]')!.getAttribute('data-message-source');
+        await choose.fire('click');
+        const open = page.document.querySelector(`[data-message-source="${link}"] a`)!;
+        assert.equal(open.textContent, label);
+        const destination = new URL(open.getAttribute('href')!, install.origin);
+        const message = messages.find((one) => one.sender === source.sender)!.message;
+        assert.equal(destination.origin, install.origin);
+        assert.ok(destination.hash.startsWith(route) && destination.hash.endsWith(`/${message}`), 'the link opens this original on the local install');
+        page.go(destination.hash);
+        await page.until(() => page.document.textContent.includes(source.body), `the full source from ${source.sender}`);
+        page.go(hash);
+        await page.until(() => button(source.sender) !== null, 'the same matter after going back');
+      }
+      assert.deepEqual(page.requests.filter((one) => one.operation === 'source_open').map((one) => one.input),
+        [dispatch, text, voicemail].map(({ sender }) => ({ message: messages.find((one) => one.sender === sender)!.message })));
+
+      if (!wide) {
+        const choose = async (state: 'waiting' | 'open') => {
+          await page.document.querySelector('button[aria-label="More for this matter"]')!.fire('click');
+          const menu = page.document.querySelector('[id="more"]')!;
+          const item = menu.querySelector(`[data-more="${state}"]`)!;
+          assert.equal(item.textContent, state === 'waiting' ? 'Mark waiting' : 'Back on the Brief');
+          await menu.fire('click', { target: item });
+        };
+        await page.document.querySelector('button[aria-label="Edit notes"]')!.fire('click');
+        const input = page.document.querySelector('textarea[aria-label="Notes"]')!;
+        input.value = notes;
+        await input.fire('input');
+        await input.closest('form')!.fire('submit');
+        await page.until(() => page.document.textContent.includes(notes), 'the saved note');
+        await choose('waiting');
+        await page.until(() => page.document.querySelector('[data-notice-text]')!.textContent.startsWith('Marked waiting:'), 'the Waiting confirmation');
+        page.go(page.document.querySelector('[data-nav="waiting"]')!.getAttribute('href')!);
+        const waitingRow = () => page.document.querySelectorAll('[data-fallback] a.row-title')
+          .find((row) => row.textContent === northbank.matters.pour.title);
+        await page.until(() => waitingRow() !== undefined, 'the pour in Waiting');
+        page.go(waitingRow()!.getAttribute('href')!);
+        await page.until(() => button(dispatch.sender) !== null, 'the pour reopened from Waiting');
+        assert.ok(page.document.textContent.includes(notes));
+        await choose('open');
+        await page.until(() => page.document.querySelector('[data-notice-text]')!.textContent.startsWith('Back on the Brief:'), 'the open confirmation');
+      }
+      assert.deepEqual(page.failures, []);
+    } finally {
+      await page.close();
+    }
+  }
+
+  assert.deepEqual(await titles('brief'), all);
+  assert.deepEqual(await titles('waiting'), []);
+  assert.equal(((await visitor.call('matter_get', { matter })).matter as Matter).notes, notes);
+});
+
+test('a fresh Northbank launch starts with the pour open and blank Notes', async (t) => {
+  const { install, password, matters } = await startNorthbank();
+  t.after(() => install.close());
+  const visitor = screen(install);
+  assert.equal((await visitor.call('sign_in', { password })).result, 'signed_in');
+  const { matter } = await visitor.call('matter_get', { matter: matters.get('pour')! });
+  assert.deepEqual([(matter as Matter).state, (matter as Matter).notes], ['open', '']);
+});
