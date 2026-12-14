@@ -1446,7 +1446,9 @@ function ownsMatterWrite(write) {
 function blockingMatterReplay(id, except = null) {
   const currentVersion = matterReads.get(id)?.version ?? 0;
   return matterAttempts(id).find((write) => {
-    if (write === except || !write.replayed || write.displaced) return false;
+    if (write === except || write.displaced) return false;
+    if (except?.action === 'Done' && except.phase === 'uncertain' && except.followed && savingMatterWrite(write)) return true;
+    if (!write.replayed) return false;
     if (write.phase === 'saving') return true;
     if (write.phase !== 'uncertain') return false;
     // Reading the old disposition again, even at a newer edit revision,
@@ -1898,6 +1900,8 @@ async function runMatterWrite(write, button, keyboardDone = false) {
   const id = before.id;
   const retry = write.phase === 'uncertain';
   if (write.session !== drawn.session || (retry && !ownsMatterWrite(write)) || blockingMatterReplay(id, write)) return;
+  // An explicit Done Retry is a fresh choice for the retained request ID.
+  if (retry && action === 'Done') write.followed = false;
   if (snoozeRefusal.matter === id) clearSnoozeRefusal();
   let reconcile = write.attempted;
   let current;
@@ -1984,7 +1988,8 @@ async function runMatterWrite(write, button, keyboardDone = false) {
       if (current.result === 'unavailable') break;
       const starting = current.result === 'matter' && sameMatterDisposition(current.matter, before);
       const target = current.result === 'matter' && sameDisposition(current.matter, input);
-      const lostTurn = reconcile && ((starting && write.followed) ||
+      const followedDone = reconcile && action === 'Done' && write.followed;
+      const lostTurn = reconcile && ((starting && write.followed && !followedDone) ||
         (olderDisposition(before) && (starting || matterDispositionVersions.get(id) === current.matter?.version)));
       if ((!starting && !target) || olderDisposition(current.matter) || olderObservation(current.matter) || lostTurn) {
         endOutdated(current);
@@ -2003,6 +2008,13 @@ async function runMatterWrite(write, button, keyboardDone = false) {
       const gap = unobservedRevisions(write, before.version, current.matter.version);
       if (!(starting && gap <= 1) && !(target && gap >= 1 && gap <= 2)) {
         unproven(current);
+        return;
+      }
+      if (followedDone) {
+        // A later choice stopped the automatic replay. The starting revision
+        // or a possible landing still leaves this exact Done unconfirmed.
+        if (starting && gap !== 0) endOutdated(current);
+        else unresolved();
         return;
       }
     }

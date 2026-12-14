@@ -5308,6 +5308,104 @@ for (const scenario of ['invalid phone date', 'invalid desktop date', 'refusal w
   });
 }
 
+for (const scenario of ['refusal first', 'read first', 'newer Snooze', 'Done landed'] as const) {
+  test(`a row Done with a held recovery read and a competing Snooze: ${scenario}`, async () => {
+    const own = await startBriefInstall();
+    const id = own.brief.matters.water!;
+    const read = async () => (await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter;
+    try {
+      const original = await read();
+      await withPage('#/', { wide: false, grid: stubGrid(WORKS), on: own }, async (page) => {
+        const selector = `[data-done-for="${id}"]`;
+        await page.until(() => page.document.querySelector(selector) !== null, 'the initiating row Done');
+        await page.idle();
+        const detail = q(page, '[data-matter]');
+        const recovery = q(page, '[data-matter-recovery]');
+        const refusal = q(page, '[data-snooze-refusal]');
+        const undo = q(page, '[data-notice-undo]');
+        const isDone = (input: Record<string, unknown>) => input.matter === id && input.to === 'done';
+        const isSnooze = (input: Record<string, unknown>) => input.matter === id && input.to === 'snoozed';
+        const landed = scenario === 'Done landed';
+        page.rewrite('matter_set_state', unavailableMatterReply, { unsent: !landed, when: isDone });
+        const done = page.hold('matter_set_state', 6000, isDone, 'before send');
+        let check: ReturnType<StandInPage['hold']> | undefined;
+        let snooze: ReturnType<StandInPage['hold']> | undefined;
+        let snoozing: Promise<void> | undefined;
+        try {
+          await q(page, selector).fire('click');
+          await done.reached;
+          page.go(`#/matter/${id}`);
+          await page.until(() => detail.querySelector('[data-more-anchor]') !== null, 'More on the same matter');
+          check = page.hold('matter_get', 6000, (input) => input.matter === id);
+          done.release();
+          await check.reached;
+          if (scenario !== 'newer Snooze') {
+            page.rewrite('matter_set_state', () => ({ result: 'not_allowed', description: 'This caller cannot snooze the matter.' }), {
+              unsent: true, when: isSnooze,
+            });
+          }
+          snooze = page.hold('matter_set_state', 6000, isSnooze);
+          await detail.querySelector('[data-more-anchor]')!.fire('click');
+          snoozing = chooseInSheet(page, 'tomorrow');
+          await snooze.reached;
+          if (scenario === 'read first') {
+            check.release();
+            await page.until(() => detail.querySelector(selector)?.getAttribute('data-done-saving') === 'no', 'Done stops waiting for its recovery read');
+            const pending = recovery.querySelector('button');
+            assert.equal(pending?.textContent, 'Retry Done', 'the original Done remains visible while Snooze is pending');
+            assert.equal(pending?.getAttribute('aria-disabled'), 'true');
+            await pending?.fire('click');
+            assert.equal(matterWritesOn(page, 'done').length, 1, 'a pending Snooze still owns its send');
+          }
+          snooze.release();
+          await snoozing;
+        } finally {
+          done.release();
+          check?.release();
+          snooze?.release();
+          await snoozing;
+        }
+        await page.idle();
+        const attempts = matterWritesOn(page, 'done');
+        assert.equal(attempts.length, 1, 'the older choice never replays automatically');
+        assert.equal(matterWritesOn(page, 'snoozed').length, 1);
+        const current = await read();
+        if (scenario === 'newer Snooze') {
+          assert.equal(current.state, 'snoozed');
+          assert.equal(current.version, original.version + 1);
+          assert.equal(recovery.hidden, true);
+          assert.equal(refusal.hidden, true);
+          assert.equal(undo.hidden, false, 'the confirmed Snooze owns Undo');
+          assert.match(q(page, '[data-notice-text]').textContent, /^Snoozed until/);
+          return;
+        }
+        assert.equal(current.state, landed ? 'done' : 'open');
+        assert.equal(current.version, original.version + (landed ? 1 : 0));
+        assert.equal(refusal.hidden, false);
+        assert.match(refusal.textContent, /This caller cannot snooze the matter/);
+        assert.equal(undo.hidden, true);
+        const retrySelector = `[data-recovery-request="${attempts[0]!.request_id}"] button`;
+        const retry = recovery.querySelector(retrySelector);
+        assert.equal(retry?.textContent, 'Retry Done', 'the unconfirmed Done retains its exact request');
+        assert.equal(retry?.getAttribute('aria-disabled'), 'false');
+        page.go('#/');
+        await page.idle();
+        assert.ok(recovery.querySelector(retrySelector) === retry, 'Back keeps the same Retry available');
+        await retry!.fire('click');
+        await page.idle();
+        assert.deepEqual(matterWritesOn(page, 'done'), [attempts[0], attempts[0]], 'only deliberate Retry sends the retained request');
+        const final = await read();
+        assert.equal(final.state, 'done');
+        assert.equal(final.version, original.version + 1, 'the chosen Done takes effect once');
+        assert.equal(recovery.hidden, true);
+        assert.equal(undo.hidden, false, 'the deliberate Done now owns Undo');
+      });
+    } finally {
+      await own.close();
+    }
+  });
+}
+
 test('phone matter badges announce confirmed Done, Undo, More and Reopen before Back', async () => {
   const id = it.brief.matters.registration!;
   await it.atCommandLine.call('matter_set_state', { matter: id, to: 'waiting' });
