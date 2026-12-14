@@ -431,7 +431,7 @@ export function heldLine(message, agents) {
 // What the person is typing into a field of a matter's page, kept while the
 // page is redrawn. The key names the matter and the field. Each draft notes
 // the version of the matter it was begun on. A draft is one and the same
-// object from its first keystroke until it is let go, so a save that comes
+// object from opening the editor until it is let go, so a save that comes
 // back can tell it from a draft begun afresh after Cancel.
 export function keepDraft(drafts, key, value, version) {
   const begun = drafts.get(key);
@@ -720,9 +720,15 @@ function expireNotice(box) {
 }
 
 // A short notice at the foot of the screen, with an Undo when one is given.
-// `about` names the matter a Done's notice is for.
-function showNotice(text, undo, about = null, done = false) {
+function showNotice(text, undo, matter = null, done = false) {
   const box = document.querySelector('[data-notice]');
+  const button = box.querySelector('[data-notice-undo]');
+  // The single notice can offer a different inverse even with the same words.
+  // Give up the old action's focus before changing what its button would do.
+  if (document.activeElement === button) {
+    briefFocusFallback()?.focus({ preventScroll: true });
+    if (document.activeElement === button) button.blur?.();
+  }
   const mark = box.querySelector('[data-notice-mark]');
   mark.hidden = !done;
   for (const animation of mark.getAnimations?.({ subtree: true }) ?? []) animation.cancel();
@@ -732,16 +738,17 @@ function showNotice(text, undo, about = null, done = false) {
     ring.animate(draw, { duration: 100, easing: 'ease-out' });
     tick.animate(draw, { delay: 95, duration: 105, easing: 'ease-out', fill: 'backwards' });
   }
-  const button = box.querySelector('[data-notice-undo]');
   const words = box.querySelector('[data-notice-text]');
   words.textContent = text;
   // Clearing the screen hides the line; a notice shows it again.
   words.hidden = false;
-  notice.about = undo === undefined ? null : about;
+  notice.about = undo === undefined ? null : matter?.id ?? null;
   notice.matterUndo = null;
   notice.matterReceipt = null;
   notice.waiting = false;
   button.hidden = undo === undefined;
+  if (undo !== undefined && matter) button.setAttribute('aria-label', `Undo change to ${matter.title}`);
+  else button.removeAttribute('aria-label');
   button.removeAttribute('aria-disabled');
   setMatterReplayDescription(button, null);
   button.onclick = undo === undefined ? null : () => {
@@ -2087,7 +2094,7 @@ function showMatterNotice(text, matter, answer, made, owner, predecessor, done =
     write.input = { matter: matter.id, ...undoInput(predecessor, new Date()) };
     return runMatterWrite(write);
   } : undefined;
-  showNotice(text, undo, matter.id, done);
+  showNotice(text, undo, answer.matter, done);
   notice.matterUndo = write;
   notice.matterReceipt = answer.matter;
   if (write) updateMatterActions(matter.id);
@@ -4410,6 +4417,7 @@ function editable({ label, shown, control, save, empty, key, matter, version, fi
   };
   edit.addEventListener('click', () => {
     const field = open(undefined);
+    keepDraft(view.drafts, key, field.value, draftVersion());
     if (field.matches('textarea')) fitNotesEditor();
     field.focus();
   });
@@ -4582,6 +4590,9 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
         else sent.draft.refusal = { description };
       }
     } else if (answer.result !== 'changed' && answer.result !== 'already_so') {
+      // A refusal that changed nothing belongs only to the editor that sent it.
+      // An unconfirmed write can still have landed and needs a fresh read.
+      if (view.drafts.get(key) !== sent.draft && answer.result !== 'unavailable') return;
       if (view.drafts.get(key) === sent.draft) {
         const description = answer.result === 'unavailable'
           ? key === draftKey('notes') ? 'The last save is unconfirmed.' : 'The previous save could not be confirmed.'

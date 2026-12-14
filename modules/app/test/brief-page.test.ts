@@ -4193,6 +4193,69 @@ test('landed Undo with external Notes becomes closeable and refreshes the matter
   }
 });
 
+for (const firstReply of ['water', 'deposit'] as const) {
+  for (const equalTitles of [false, true]) {
+    test(`a new Done confirmation releases the focused Undo: ${firstReply} first, ${equalTitles ? 'equal' : 'distinct'} titles`, async () => {
+      const own = await startBriefInstall();
+      const ids = { water: own.brief.matters.water!, deposit: own.brief.matters.deposit! };
+      const get = async (id: string) => (await own.atCommandLine.call('matter_get', { matter: id })).matter as Matter;
+      const order = firstReply === 'water' ? [ids.water, ids.deposit] : [ids.deposit, ids.water];
+      try {
+        if (equalTitles) {
+          for (const id of Object.values(ids)) {
+            assert.equal((await own.atCommandLine.call('matter_edit', { matter: id, version: (await get(id)).version,
+              title: 'Same synthetic title' })).result, 'changed');
+          }
+        }
+        await withPage('#/', { wide: false, grid: stubGrid(WORKS), on: own }, async (page) => {
+          const row = (id: string) => page.document.querySelector(`[data-done-for="${id}"]`);
+          const undo = q(page, '[data-notice-undo]');
+          const line = q(page, '[data-notice-text]');
+          await page.until(() => row(ids.water) !== null && row(ids.deposit) !== null, 'both Done controls');
+          const water = page.hold('matter_set_state', 5000, (input) => input.matter === ids.water);
+          let deposit: ReturnType<StandInPage['hold']> | undefined;
+          try {
+            await row(ids.water)!.fire('click');
+            await water.reached;
+            await afterDoublePress();
+            deposit = page.hold('matter_set_state', 5000, (input) => input.matter === ids.deposit);
+            await row(ids.deposit)!.fire('click');
+            await deposit.reached;
+            const firstTitle = (await get(order[0]!)).title;
+            const nextTitle = (await get(order[1]!)).title;
+            [water, deposit][firstReply === 'water' ? 0 : 1]!.release();
+            await page.until(() => !undo.hidden && row(order[0]!) === null, 'first Undo and row redraw');
+            assert.equal(line.textContent, `Done: ${firstTitle}.`);
+            undo.focus();
+            const previousNotice = line.replaced;
+            [water, deposit][firstReply === 'water' ? 1 : 0]!.release();
+            await page.until(() => line.replaced > previousNotice, 'the next confirmation');
+            await page.idle();
+            assert.equal(line.textContent, `Done: ${nextTitle}.`);
+            assert.ok(page.document.activeElement !== undo, 'the active Undo did not become another matter’s action');
+            assert.ok(page.document.activeElement === q(page, '[data-filter]'), 'focus returned to the Brief filter');
+            assert.equal(undo.getAttribute('aria-label'), `Undo change to ${nextTitle}`);
+            assert.equal(undo.hidden, false, 'the new confirmation still offers Undo');
+            assert.deepEqual(matterWritesOn(page, 'done').map((input) => input.matter), [ids.water, ids.deposit]);
+            assert.deepEqual(matterWritesOn(page, 'open'), []);
+            undo.focus();
+            await undo.fire('click');
+            await page.idle();
+            assert.deepEqual(matterWritesOn(page, 'open').map((input) => input.matter), [order[1]]);
+            assert.equal((await get(order[0]!)).state, 'done');
+            assert.equal((await get(order[1]!)).state, 'open');
+          } finally {
+            water.release();
+            deposit?.release();
+          }
+        });
+      } finally {
+        await own.close();
+      }
+    });
+  }
+}
+
 test('another recovery appearing or clearing leaves the same Retry and any deliberate focus alone', async () => {
   const first = it.brief.matters.lumber!;
   const second = it.brief.matters.registration!;
@@ -7799,7 +7862,7 @@ test('a save still on its way settles only the draft it was sent from: one begun
   }
 });
 
-for (const scenario of ['refused', 'unconfirmed', 'cancelled'] as const) {
+for (const scenario of ['refused', 'unconfirmed', 'cancelled', 'untouched'] as const) {
   test(`a delayed Notes save reports its outcome to the draft it was sent from: ${scenario}`, async () => {
     const own = await startBriefInstall();
     const id = own.brief.matters.water!;
@@ -7848,7 +7911,11 @@ for (const scenario of ['refused', 'unconfirmed', 'cancelled'] as const) {
           await held.reached;
           assert.equal(field().parent!.querySelector('[data-matter-save]')!.textContent, 'Saving…');
           assert.equal(saves().length, 1);
-          if (scenario === 'cancelled') {
+          if (scenario === 'untouched') {
+            await cancel().fire('click');
+            await box.querySelector('[aria-label="Edit notes"]')!.fire('click');
+            newer = before.notes;
+          } else if (scenario === 'cancelled') {
             await cancel().fire('click');
             await typeNotes(box, sent);
             const reopened = field();
@@ -7885,9 +7952,18 @@ for (const scenario of ['refused', 'unconfirmed', 'cancelled'] as const) {
         const settled = await read();
         assert.equal(settled.version, before.version + Number(unconfirmed));
         assert.equal(settled.notes, unconfirmed ? sent : before.notes);
-        if (scenario === 'cancelled') {
+        if (scenario === 'cancelled' || scenario === 'untouched') {
           assert.equal(feedback(), null, 'the old refusal never attaches to the replacement draft');
           assert.equal(field().parent!.textContent, 'SaveCancel', 'the fresh editor has no stray message text');
+          if (scenario === 'untouched') {
+            field().value += 'X';
+            await field().fire('input');
+            await field().parent!.fire('submit');
+            await page.idle();
+            assert.equal((await read()).notes, newer + 'X');
+            assert.equal(saves().length, 2);
+            assert.notEqual(saves()[0]!.request_id, saves()[1]!.request_id);
+          }
           return;
         }
         const outcome = unconfirmed ? /last save is unconfirmed/i : /previous save was refused/i;
