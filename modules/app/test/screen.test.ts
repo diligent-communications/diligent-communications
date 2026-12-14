@@ -199,7 +199,17 @@ test('the Google scope and all five notice topics precede connection controls in
   };
   const notice = noticeIn(view);
   const walkNotice = noticeIn(walk);
-  assert.match(notice[1]!, /<details class="settings-more mailbox-permissions">\s*<summary[\s\S]*?Google permissions[\s\S]*?read, organise and draft mail[\s\S]*?Calendar access is separate[\s\S]*?<\/summary>/);
+  const summary = /<ul class="mailbox-summary" data-google-summary>([\s\S]*?)<\/ul>/.exec(notice[1]!);
+  assert.ok(summary, 'Mailboxes keeps the short disclosure visible');
+  assert.ok(summary.index < notice[1]!.indexOf('<details'), 'the short disclosure is outside Details');
+  assert.doesNotMatch(summary[0], /<details\b|\shidden\b/);
+  const topics = Array.from(summary[1]!.matchAll(/<li>(.*?)<\/li>/g), ([, text]) => text);
+  assert.equal(topics.length, 5);
+  assert.match(topics[0]!, /your own Google account/);
+  assert.match(topics[1]!, /identify the mailbox, read and organise mail, draft and send.*only when you ask.*Calendar access is separate/);
+  assert.match(topics[2]!, /summaries, short quotes and links.*this device.*24 hours/);
+  assert.match(topics[3]!, /Full handover.*full mail.*Reference.*IDs/);
+  assert.match(topics[4]!, /Disconnect.*Google account/);
   assert.doesNotMatch(walkNotice[1]!, /<details\b|\shidden\b/, 'first-run guidance stays visible');
   assert.ok(notice.index + notice[0].length < view.indexOf('data-accounts>'), 'before the list, with its Sign in again and Enter Google set-up again');
   assert.ok(notice.index + notice[0].length < view.indexOf('data-connect'), 'before the connect form');
@@ -207,12 +217,14 @@ test('the Google scope and all five notice topics precede connection controls in
   assert.ok(walkNotice.index + walkNotice[0].length < walk.indexOf('Continue to Mailboxes'), 'before continuing to Mailboxes');
   const rows = (noticeBody: string) => Object.fromEntries(Array.from(noticeBody.matchAll(/<p class="settings-description" data-says="([a-z]+)">([^<]+)<\/p>/g), ([, key, text]) => [key!, text!]));
   const says = rows(notice[1]!);
-  assert.deepEqual(rows(walkNotice[1]!), says);
+  const walkSays = rows(walkNotice[1]!);
+  assert.deepEqual({ ...walkSays, keeps: says.keeps }, says);
+  assert.match(walkSays.keeps!, /no copy of a mail.*a summary, a short quote and a link/);
   assert.deepEqual(Object.keys(says), ['own', 'asks', 'keeps', 'agent', 'disconnect']);
   assert.match(says.own!, /Google set-up is your own/);
   assert.match(says.asks!, /which account this is and its address, and to read and organise its mail: archive, label, mark read or unread, star, move to Trash and mark as spam\./);
   assert.match(says.asks!, /can also compose and send mail\. Diligent sends a draft only when the owner asks it to, and never permanently deletes sent or received mail\. The owner's Discard permanently deletes only the owner's unsent draft\./);
-  assert.match(says.keeps!, /no copy of a mail.*a summary, a short quote and a link/);
+  assert.match(says.keeps!, /summary, a short quote and a link.*this device.*24 hours/);
   assert.match(says.agent!, /handed a mail's words when the handover level is full/);
   assert.match(says.disconnect!, /Disconnect/);
   // Only this view starts a connection: no Settings form does, and the script

@@ -668,7 +668,7 @@ test('an issue receipt can arrive after Done redraws without moving focus from i
   }).finally(() => it.atCommandLine.call('matter_set_state', { matter: doneId, to: 'open' }));
 });
 
-for (const receipt of ['kept', 'removed', 'moved'] as const) {
+for (const receipt of ['kept', 'removed', 'moved', 'refit', 'refit with moved focus'] as const) {
   test(`a pending row Done redraw scopes issue receipt focus: ${receipt}`, async () => {
     const own = await startBriefInstall();
     try {
@@ -676,7 +676,17 @@ for (const receipt of ['kept', 'removed', 'moved'] as const) {
       const issueId = own.brief.matters.water!;
       const other = own.brief.matters.deposit!;
       const stub = stubGrid(WORKS);
-      await withPage('#/', { wide: false, grid: stub, on: own }, async (page) => {
+      let fit = () => {};
+      const observer = class {
+        readonly changed: () => void;
+        constructor(changed: () => void) { this.changed = changed; }
+        observe(node: PageNode) {
+          if (node.hasAttribute('data-kinds')) fit = this.changed;
+        }
+      };
+      await withPage('#/', { wide: false, grid: stub, on: own, window: { ResizeObserver: observer, innerWidth: 500 } }, async (page) => {
+        const kinds = q(page, '[data-kinds]') as PageNode & { clientWidth: number };
+        kinds.clientWidth = 468;
         await page.idle();
         let issueRows = [issueId, other];
         page.rewrite('github_issue_status', () => ({
@@ -698,7 +708,17 @@ for (const receipt of ['kept', 'removed', 'moved'] as const) {
           initial.focus();
           await page.document.fire('focusin', { target: initial });
           if (receipt === 'removed') issueRows = [other];
-          if (receipt === 'moved') {
+          if (receipt === 'refit' || receipt === 'refit with moved focus') {
+            q(page, 'body').focus();
+            const mounted = stub.made.created;
+            kinds.clientWidth = 315;
+            Object.assign((globalThis as typeof globalThis & { window: object }).window, { innerWidth: 360 });
+            fit();
+            await page.until(() => stub.made.created > mounted && kinds.querySelector(receiptOf(issueId)) !== null &&
+              kinds.querySelector(receiptOf(issueId)) !== initial, 'the remount replaced the issue button');
+            await page.until(() => page.document.activeElement === kinds.querySelector(receiptOf(issueId)), 'the same issue stays focused through the remount');
+          }
+          if (receipt === 'moved' || receipt === 'refit with moved focus') {
             filter.focus();
             await page.document.fire('focusin', { target: filter });
           }
@@ -708,12 +728,12 @@ for (const receipt of ['kept', 'removed', 'moved'] as const) {
         await page.idle();
         assert.equal(page.document.querySelector(`[data-done-for="${doneId}"]`), null);
         assert.equal(matterWritesOn(page, 'done').length, 1);
-        if (receipt === 'kept') {
+        if (receipt === 'kept' || receipt === 'refit') {
           const button = q(page, receiptOf(issueId));
           assert.notEqual(button, initial);
           assert.equal(button.getAttribute('data-tracker-control'), 'matter-issue');
-          assert.equal(button.getAttribute('data-tracker-control-qid'), issueId);
-          assert.equal(q(page, receiptOf(other)).getAttribute('data-tracker-control-qid'), other);
+          assert.equal(page.document.activeElement, button);
+          assert.notEqual(button.getAttribute('data-tracker-control-qid'), q(page, receiptOf(other)).getAttribute('data-tracker-control-qid'));
         } else if (receipt === 'removed') {
           assert.equal(page.document.querySelector(receiptOf(issueId)), null);
           assert.equal(page.document.activeElement?.getAttribute('href'), `#/matter/${issueId}`);
@@ -725,6 +745,69 @@ for (const receipt of ['kept', 'removed', 'moved'] as const) {
     } finally {
       await own.close();
     }
+  });
+}
+
+for (const receipt of ['kept', 'removed', 'replaced'] as const) {
+  test('a plain Brief redraw continues from the focused issue: ' + receipt, async () => {
+    const doneId = it.brief.matters.lumber!;
+    const issueId = it.brief.matters.water!;
+    const otherId = it.brief.matters.deposit!;
+    const repository = 'example-org/synthetic-issues';
+    const selector = (matter: string) => '[data-row-issue="' + matter + '"]';
+    await withPage('#/', { wide: false }, async (page) => {
+      let number: number | null = 12;
+      page.rewrite('github_issue_status', () => ({
+        result: 'issue_status', destination: null, can_create: false, issues: [
+          ...(number === null ? [] : [{ matter: issueId, number, repository }]),
+          { matter: otherId, number: 12, repository },
+        ],
+      }), { times: 5 });
+      page.rewrite('github_issue_lookup', () => ({
+        result: 'issue_found', number: 12, repository, url: 'https://github.com/' + repository + '/issues/12',
+      }), { when: (input) => input.matter === issueId });
+      page.go('#/?show=waiting');
+      await page.idle();
+      page.go('#/');
+      await page.idle();
+      const initial = q(page, selector(issueId) + ' .row-issue');
+      const running = q(page, '[data-done-for="' + doneId + '"]');
+      const held = page.hold('matter_set_state', 6000, (input) => input.matter === doneId);
+      try {
+        running.focus();
+        await running.fire('click');
+        await held.reached;
+        q(page, selector(issueId) + ' .row-title').focus();
+        await page.document.fire('keydown', { key: 'Tab' });
+        initial.focus();
+        await page.document.fire('focusin', { target: initial });
+        if (receipt === 'removed') number = null;
+        if (receipt === 'replaced') number = 13;
+      } finally {
+        held.release();
+      }
+      await page.idle();
+      const active = page.document.activeElement;
+      assert.notEqual(active, initial);
+      assert.equal(page.document.querySelector('[data-done-for="' + doneId + '"]'), null);
+      assert.equal(matterWritesOn(page, 'done').length, 1);
+      assert.equal(q(page, selector(otherId) + ' .row-issue').getAttribute('aria-label'), 'GitHub issue #12');
+      if (receipt === 'kept') {
+        assert.equal(active, q(page, selector(issueId) + ' .row-issue'));
+        await active?.fire('click');
+        await page.idle();
+        assert.equal(q(page, '[id="github-issue"]').open, true);
+        assert.equal(q(page, '[id="github-issue"] [data-github-status] a').getAttribute('href'), 'https://github.com/' + repository + '/issues/12');
+        assert.deepEqual(page.requests.filter(({ operation }) => operation === 'github_issue_lookup').map(({ input }) => input), [{ matter: issueId }]);
+      } else {
+        const button = page.document.querySelector(selector(issueId) + ' .row-issue');
+        assert.equal(button?.getAttribute('aria-label') ?? null, number === null ? null : 'GitHub issue #13');
+        assert.equal(active, q(page, selector(issueId) + ' .row-title'));
+        assert.equal(active?.getAttribute('href'), '#/matter/' + issueId);
+        assert.equal(q(page, '[id="github-issue"]').open, false);
+      }
+      assert.equal(page.requests.some(({ operation }) => ['github_issue_create', 'github_issue_attach'].includes(operation)), false);
+    }).finally(() => it.atCommandLine.call('matter_set_state', { matter: doneId, to: 'open' }));
   });
 }
 

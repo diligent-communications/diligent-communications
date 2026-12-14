@@ -1511,18 +1511,14 @@ details.setup-again > form {
   grid-template-columns: minmax(0, 1fr);
 }
 
-.mailbox-permissions > summary.settings-row {
-  display: block;
+.mailbox-summary {
+  margin: 0 0 var(--base-size-12);
+  padding-inline-start: var(--base-size-24);
+  font-size: var(--base-text-size-sm);
 }
 
-.mailbox-permissions > summary h2 {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--base-size-12);
-  margin: 0;
-  font-size: var(--base-text-size-sm);
-  font-weight: var(--base-text-weight-normal);
+.mailbox-summary li + li {
+  margin-block-start: var(--base-size-4);
 }
 
 .account-try {

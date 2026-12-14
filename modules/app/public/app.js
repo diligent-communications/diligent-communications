@@ -849,7 +849,7 @@ function forgetSession() {
     }
   }
   takeDownGrid(false);
-  Object.assign(grid, { fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, wideDraft: undefined, menus: {}, sourceFocus: null });
+  Object.assign(grid, { fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, wideDraft: undefined, menus: {}, sourceFocus: null, issueFocus: null });
   document.querySelector('[data-filter]').value = '';
   document.getElementById('search-words').value = '';
   for (const count of document.querySelectorAll('[data-nav-count]')) {
@@ -1271,8 +1271,7 @@ function preserveBriefRowFocus(current, continuation) {
   const remember = () => {
     const active = document.activeElement;
     if (!active || active === document.body) return;
-    const issue = active.closest('.row-issue');
-    const link = active.closest('.row-title') ?? issue?.closest('[data-row-issue]')?.querySelector('.row-title');
+    const link = active.closest('.row-title');
     // A provisional neighbor still carries the original Done row's order.
     // A deliberate focus move instead starts from the user's new control.
     const stillFollowing = active === continuation?.link && continuation.focusIntent === briefFocusIntent;
@@ -1284,6 +1283,25 @@ function preserveBriefRowFocus(current, continuation) {
     document.removeEventListener?.('focusin', remember);
     if (drawn && current()) restore?.();
   };
+}
+
+function restoreBriefIssueFocus() {
+  // Unlike an ordinary grid redraw, a remount or plain list draw does not
+  // remember the focused control. Restore only its receipt or its own title.
+  const saved = grid.issueFocus;
+  const active = document.activeElement;
+  if (!saved || (active && active !== document.body) || saved.scroll !== briefScrollIntent ||
+      saved.session !== drawn.session || saved.route !== location.hash) return;
+  const row = document.querySelector('[data-view="brief"] [data-row-issue="' + saved.matter + '"]');
+  const issue = row?.querySelector('.row-issue');
+  const control = issue?.getAttribute('data-tracker-control-qid') === saved.receipt
+    ? issue : row?.querySelector('.row-title');
+  if (!visibleControl(control)) {
+    grid.issueFocus = null;
+    return;
+  }
+  revealBriefRow(control);
+  control.focus({ preventScroll: true });
 }
 
 // One current Done or Undo per matter. The input and request ID belong
@@ -2356,15 +2374,20 @@ async function openGitHubIssue(matter) {
 function drawBriefIssue(container, receipt, matter) {
   const button = container.querySelector('.row-issue');
   const valid = Number.isSafeInteger(receipt?.number) && receipt.number > 0;
+  const issueKey = valid ? JSON.stringify([matter.id, receipt.repository, receipt.number]) : null;
   if (!valid) {
     if (button && button === document.activeElement) container.querySelector('.row-title')?.focus({ preventScroll: true });
     button?.remove();
   } else if (button) {
+    if (button.getAttribute('data-tracker-control-qid') !== issueKey) {
+      if (button === document.activeElement) container.querySelector('.row-title')?.focus({ preventScroll: true });
+      button.setAttribute('data-tracker-control-qid', issueKey);
+    }
     button.setAttribute('aria-label', `GitHub issue #${receipt.number}`);
     button.textContent = `#${receipt.number}`;
   } else {
     container.append(el('button', { type: 'button', class: 'row-issue', 'aria-label': `GitHub issue #${receipt.number}`,
-      'data-tracker-control': 'matter-issue', 'data-tracker-control-qid': matter.id,
+      'data-tracker-control': 'matter-issue', 'data-tracker-control-qid': issueKey,
       text: `#${receipt.number}`, onclick: () => void openGitHubIssue(matter) }));
   }
 }
@@ -2848,7 +2871,7 @@ function revealInScrollport(port, element) {
 // is the column whose box in the Columns menu the person has just ticked or
 // unticked on a phone, with which; a draft is undefined until the person
 // changes that screen's layout; and `menus` keeps open menus across a fit.
-const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), drawing: null, draws: 0, room: 0, fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, wideDraft: undefined, menus: {}, doneFocus: null, sourceFocus: null };
+const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broken: false, queue: Promise.resolve(), drawing: null, draws: 0, room: 0, fit: null, remake: false, fits: 0, gave: [], touched: null, narrowDraft: undefined, wideDraft: undefined, menus: {}, doneFocus: null, sourceFocus: null, issueFocus: null };
 
 // The titles of the columns that gave way, for the line beside the filter.
 function gaveTitles() {
@@ -3888,7 +3911,7 @@ async function drawBriefRows(current, rowContinuation) {
     finishBriefBack();
     restoreRow?.(true);
     restoreBriefSourceFocus();
-    grid.doneFocus = null;
+    grid.doneFocus = grid.issueFocus = null;
     return;
   }
   const region = document.querySelector('[data-scroll="rows"]');
@@ -3936,6 +3959,7 @@ async function drawBriefRows(current, rowContinuation) {
   if (won) finishBriefBack();
   restoreRow?.(won);
   if (won) {
+    if (!current || current()) restoreBriefIssueFocus();
     restoreBriefSourceFocus({ refitting });
     restoreBriefDoneFocus();
   }
@@ -10795,7 +10819,7 @@ if (typeof document !== 'undefined') {
   for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'touchmove', 'input']) {
     document.addEventListener(event, (interaction) => {
       pendingBriefBack = null;
-      if (event === 'pointerdown') grid.sourceFocus = grid.doneFocus = null;
+      if (event === 'pointerdown') grid.sourceFocus = grid.doneFocus = grid.issueFocus = null;
       if (event !== 'input' && (event !== 'keydown' || SCROLL_KEYS.includes(interaction.key))) briefScrollIntent += 1;
     }, { capture: true, passive: true });
   }
@@ -10807,12 +10831,18 @@ if (typeof document !== 'undefined') {
       const done = event.target.closest('[data-tracker-control="matter-done"]');
       grid.doneFocus = done?.closest('[data-view="brief"]') ? { id: done.getAttribute('data-done-for'), version: done.getAttribute('data-done-version'),
         scroll: briefScrollIntent, session: drawn.session, route: location.hash } : null;
+      const issue = event.target.closest('.row-issue');
+      grid.issueFocus = issue?.closest('[data-view="brief"]') ? {
+        matter: issue.closest('[data-row-issue]').getAttribute('data-row-issue'),
+        receipt: issue.getAttribute('data-tracker-control-qid'),
+        scroll: briefScrollIntent, session: drawn.session, route: location.hash,
+      } : null;
     }
     if (pendingBriefBack && !event.target.closest('.tabulator-row')) pendingBriefBack = null;
   });
   window.addEventListener('hashchange', () => {
     briefFocusIntent += 1;
-    grid.sourceFocus = grid.doneFocus = null;
+    grid.sourceFocus = grid.doneFocus = grid.issueFocus = null;
     if (githubIssueRoute !== null && githubIssueRoute !== location.hash) closeGitHubIssue();
     const now = readRoute();
     const restore = briefEntry && now.path === '/' && (location.hash || '#/') === briefEntry.origin

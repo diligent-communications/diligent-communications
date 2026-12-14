@@ -329,17 +329,20 @@
         <div class="view-body" data-scroll="page" tabindex="-1">
           <p class="state-line" data-accounts-returned role="status" hidden></p>
 
-          <!-- The scope and full notice stay ahead of every Google connection control. -->
+          <!-- The notice stays visible ahead of every Google connection control. -->
           <section class="google-notice" data-google-notice aria-labelledby="before-google">
+            <h2 class="settings-group-title" id="before-google">Google permissions</h2>
+            <ul class="mailbox-summary" data-google-summary>
+              <li>Use the Google set-up you made in your own Google account.</li>
+              <li>Google lets Diligent identify the mailbox, read and organise mail, draft and send. Diligent sends only when you ask. Calendar access is separate.</li>
+              <li>The Brief keeps summaries, short quotes and links. Mail can show a copy on this device for up to 24 hours after reading it from Gmail.</li>
+              <li>With Full handover, agents you create can read full mail. Reference gives them only message IDs.</li>
+              <li>Use Disconnect in Mailboxes. To revoke permission as well, remove Diligent in your Google account.</li>
+            </ul>
             <details class="settings-more mailbox-permissions">
-              <summary class="settings-row" aria-describedby="google-permissions-summary">
-                <h2 id="before-google" aria-label="Google permissions">
-                  <span class="settings-label">
-                    <span class="settings-title">Google permissions</span>
-                    <span id="google-permissions-summary" class="settings-description">Identify the mailbox and read, organise and draft mail. Sending requires your action. Calendar access is separate, for its primary calendar.</span>
-                  </span>
-                  <span class="settings-description" aria-hidden="true">Details</span>
-                </h2>
+              <summary class="settings-row">
+                <span class="settings-title">Details</span>
+                <span class="settings-control" aria-hidden="true"></span>
               </summary>
               <div class="settings-row">
                 <div class="settings-label">
@@ -356,7 +359,7 @@
               <div class="settings-row">
                 <div class="settings-label">
                   <h3 class="settings-title">What Diligent keeps</h3>
-                  <p class="settings-description" data-says="keeps">Diligent keeps no copy of a mail. It keeps a summary, a short quote and a link back to the mail.</p>
+                  <p class="settings-description" data-says="keeps">The Brief keeps a summary, a short quote and a link back to the mail. The Mail view can show a temporary copy on this device for up to 24 hours after reading it from Gmail. Signing out or disconnecting removes it from this device.</p>
                 </div>
               </div>
               <div class="settings-row">
