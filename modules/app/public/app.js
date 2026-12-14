@@ -818,6 +818,8 @@ let briefScrollIntent = 0;
 let briefFocusIntent = 0;
 let briefPhoneRefits = 0;
 let recoveryFocus = null;
+let recoveryInspection = null;
+let recoveryAction = null;
 let fitNotesEditor = () => {};
 
 // Which draw of the screen is the latest, and which session. Each draw of a
@@ -859,6 +861,7 @@ function forgetSession() {
   clearSnoozeRefusal();
   drawMatterRecovery();
   recoveryFocus = null;
+  recoveryInspection = recoveryAction = null;
   donePressed = 0;
   briefEntry = null;
   pendingBriefBack = null;
@@ -1613,6 +1616,11 @@ function drawMatterPending() {
   fitNotesEditor();
 }
 
+function recoveryActionControl(target) {
+  const control = target?.closest?.('a, button');
+  return control?.closest('[data-recovery-request]') || control?.matches('[data-notice-undo]') ? control : null;
+}
+
 function recoveryReference(control) {
   const reference = control?.closest('[data-recovery-request]')?.querySelector('[data-recovery-reference]');
   return visibleControl(reference) ? reference : null;
@@ -1649,6 +1657,43 @@ function fitRecoveryAction(control, undo = null) {
   if (stack.scrollHeight > stack.clientHeight) {
     stack.scrollTop += noticeActionOffset(stack, control, reference, undo);
   }
+}
+
+// Focus and an inspection own their layout only until a deliberate move.
+// A refit looks at the current geometry and does not retake either one.
+function fitRecoveryRoom() {
+  const active = document.activeElement;
+  const action = recoveryActionControl(active);
+  const route = location.hash;
+  const intent = briefScrollIntent;
+  const inspection = recoveryInspection;
+  if (inspection?.ready && inspection.route === route && inspection.intent === intent &&
+      (action || active === document.body) && !screenIs(WIDE) && window.innerHeight <= 450) {
+    const recovery = document.querySelector('[data-matter-recovery]');
+    const detail = document.querySelector('[data-view="matter"]');
+    const box = visibleControl(detail) ? detail.querySelector('[data-matter][data-at="summary"]') : null;
+    if (visibleControl(recovery) && box?.getAttribute('data-shows') === inspection.matter && !box.querySelector('.field-edit')) {
+      const summary = box.querySelector('[aria-labelledby="summary"]');
+      const heading = summary?.querySelector('h2')?.getBoundingClientRect?.();
+      const text = summary?.querySelector('p')?.getBoundingClientRect?.();
+      const notices = document.querySelector('.notice-stack').getBoundingClientRect?.();
+      const header = document.querySelector('header.bar').getBoundingClientRect?.();
+      if (heading && text && notices && header && (heading.top < header.bottom || text.bottom > notices.top)) {
+        const move = Math.floor(heading.top - header.bottom - 4);
+        if (move) briefScrollRoom().owner.scrollTop += move;
+      }
+    }
+  }
+  if (action && recoveryAction?.control === action && recoveryAction.route === route && recoveryAction.intent === intent) {
+    const undo = document.querySelector('[data-notice-undo]');
+    fitRecoveryAction(action, visibleControl(undo) && undo !== action ? undo : null);
+  }
+}
+
+function refitRecoveryRoom() {
+  if (!recoveryInspection && !recoveryAction) return;
+  fitRecoveryRoom();
+  window.requestAnimationFrame?.(fitRecoveryRoom);
 }
 
 function drawMatterRecovery(focus) {
@@ -4526,7 +4571,9 @@ function currentMatterDetail(matter, box = document.querySelector(screenIs(MATTE
 async function renderMatter(id, params, box, state, token, stateRefresh, keepMatter, reply) {
   const route = location.hash;
   const atSummary = params.get('at') === 'summary';
-  const arrival = atSummary && { control: document.activeElement, changes: briefFocusIntent, intent: briefScrollIntent, route };
+  if (atSummary && recoveryInspection?.route !== route) {
+    recoveryInspection = { matter: id, control: document.activeElement, changes: briefFocusIntent, intent: briefScrollIntent, route, ready: false };
+  }
   const got = await (reply ?? call('matter_get', { matter: id }));
   if (!latest(token) || route !== location.hash) {
     return;
@@ -4924,17 +4971,13 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
   void projectOnMatter.draw(projectBox, matter.id);
   void calendarOnMatterView.summary(calendarBox, matter.id);
   const focused = document.activeElement;
-  if (enterSummary && followsMatterNotice(arrival) && !screenIs(WIDE) && window.innerHeight <= 450 &&
-      visibleControl(document.querySelector('[data-matter-recovery]'))) {
-    const summary = box.querySelector('[aria-labelledby="summary"]');
-    const heading = summary.querySelector('h2').getBoundingClientRect?.();
-    const stack = document.querySelector('.notice-stack').getBoundingClientRect?.();
-    if (heading && stack && summary.querySelector('p').getBoundingClientRect().bottom > stack.top) {
-      const header = document.querySelector('header.bar').getBoundingClientRect();
-      briefScrollRoom().owner.scrollTop += Math.max(0, Math.floor(heading.top - header.bottom - 4));
+  if (enterSummary && followsMatterNotice(recoveryInspection)) {
+    recoveryInspection.ready = true;
+    if (focused?.closest('[data-recovery-request]')) {
+      recoveryAction = { control: focused, intent: briefScrollIntent, route };
     }
-    if (focused?.closest('[data-recovery-request]')) fitRecoveryAction(focused);
   }
+  if (atSummary) fitRecoveryRoom();
   if (enterMessages) {
     box.querySelector('[id="messages-title"]').focus({ preventScroll: true });
     box.querySelector('[id="messages"]').scrollIntoView();
@@ -11080,6 +11123,7 @@ if (typeof document !== 'undefined') {
           if (overlap?.within && overlap.covered > 0) overlap.owner.scrollTop += Math.ceil(overlap.covered);
         }
         previousHeight = height;
+        fitRecoveryRoom();
         fitDonePending();
       });
       for (const box of [stack, document.querySelector('[data-matter-recovery]'), document.querySelector('[data-snooze-refusal]')]) {
@@ -11090,6 +11134,7 @@ if (typeof document !== 'undefined') {
   // The count of fits running starts again at each thing done from outside.
   window.addEventListener('resize', () => {
     fitsStartAgain();
+    refitRecoveryRoom();
     const saved = grid.sourceFocus;
     if (saved && window.requestAnimationFrame) {
       const { innerWidth: width, innerHeight: height } = window;
@@ -11131,20 +11176,27 @@ if (typeof document !== 'undefined') {
     document.addEventListener(event, (interaction) => {
       pendingBriefBack = null;
       if (event === 'pointerdown') grid.sourceFocus = grid.doneFocus = grid.issueFocus = null;
-      if (event !== 'input' && (event !== 'keydown' || SCROLL_KEYS.includes(interaction.key))) briefScrollIntent += 1;
+      if (event !== 'input' && (event !== 'keydown' || SCROLL_KEYS.includes(interaction.key))) {
+        const before = briefScrollIntent++;
+        // A pointer press, or Space on the focused button, can be midway
+        // through activation when the viewport changes. Neither is a scroll.
+        const activation = event === 'pointerdown' || event === 'touchstart' || interaction.key === ' ';
+        const action = activation && recoveryActionControl(interaction.target);
+        if (action && action === document.activeElement && (event !== 'keydown' || action.matches('button'))) {
+          if (recoveryAction?.control === action && recoveryAction.intent === before) recoveryAction.intent = briefScrollIntent;
+          if (recoveryInspection?.intent === before) recoveryInspection.intent = briefScrollIntent;
+        }
+      }
     }, { capture: true, passive: true });
   }
   document.addEventListener('focusin', (event) => {
     if (event.target !== document.body) {
       briefFocusIntent += 1;
       revealMatterRecoveryFocus(event.target);
-      if (event.target.closest('[data-recovery-request]')) {
-        const action = event.target;
-        const intent = briefScrollIntent;
-        fitRecoveryAction(action);
-        window.requestAnimationFrame?.(() => {
-          if (document.activeElement === action && briefScrollIntent === intent) fitRecoveryAction(action);
-        });
+      const action = recoveryActionControl(event.target);
+      if (action) {
+        recoveryAction = { control: action, intent: briefScrollIntent, route: location.hash };
+        refitRecoveryRoom();
       }
       rememberBriefSourceFocus();
       const done = event.target.closest('[data-tracker-control="matter-done"]');
@@ -11162,6 +11214,7 @@ if (typeof document !== 'undefined') {
   window.addEventListener('hashchange', () => {
     clearSnoozeRefusal();
     briefFocusIntent += 1;
+    recoveryInspection = recoveryAction = null;
     grid.sourceFocus = grid.doneFocus = grid.issueFocus = null;
     if (githubIssueRoute !== null && githubIssueRoute !== location.hash) closeGitHubIssue();
     const now = readRoute();

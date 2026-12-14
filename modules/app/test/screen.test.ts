@@ -893,7 +893,13 @@ test('what the person is typing is kept across a redraw, and the control says wh
   // The bounded write rebases and draws counts only from its confirmed change.
   const write = source.slice(source.indexOf('async function runMatterWrite('), source.indexOf('function markDone('));
   assert.match(write, /const changed = answer\.result === 'changed';\s+if \(changed\) \{[\s\S]*?rebaseDrafts\(view\.drafts, id, base\.version, answer\.matter\.version\);\s+advanceMatterEditors\(id, base\.version, answer\.matter\.version\);/);
-  assert.match(write, /const counts = confirmedBriefCounts\(write, answer, observed\);[\s\S]*?releaseMatterWrite\(write\);\s+const drawing = rerender\(counts, \{ stateRefresh: true, keepMatter, afterBrief \}\);/);
+  const fitConfirmedRetry = /if \(retry && changed && action === 'Done' && noticeUndoes\(id\) && focus\.intent === briefScrollIntent && focus\.route === location\.hash\) \{\s+const undo = document\.querySelector\('\[data-notice-undo\]'\);\s+const active = document\.activeElement;\s+fitRecoveryAction\(active\?\.closest\('\[data-recovery-request\]'\) \? active : undo, undo\);\s+\}/;
+  // The receipt releases the write before the guarded focus fit and before drawing.
+  assert.match(write, new RegExp([
+    /const counts = confirmedBriefCounts\(write, answer, observed\);[\s\S]*?releaseMatterWrite\(write\);\s+/.source,
+    fitConfirmedRetry.source,
+    /\s+const drawing = rerender\(counts, \{ stateRefresh: true, keepMatter, afterBrief \}\);/.source,
+  ].join('')));
   const undo = source.slice(source.indexOf('function showMatterNotice('), source.indexOf('function otherMatterChange('));
   assert.ok(undo.includes("newMatterWrite(answer.matter, null, 'Undo', owner)"));
   assert.ok(undo.includes('return runMatterWrite(write);'));

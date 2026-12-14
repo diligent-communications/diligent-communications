@@ -4319,6 +4319,29 @@ for (const wide of [true, false]) {
           await page.idle();
           assert.equal(q(page, wide ? '[data-panel-matter]' : '[data-matter]').getAttribute('data-at'), 'summary');
           assert.equal(matterWritesOn(page, 'done').length, 4, 'inspection sends no write');
+
+          if (!wide) {
+            // The stand-in gives the scrollport and surviving control only
+            // their geometry. The resize goes through the normal app handler.
+            const stack = Object.assign(q(page, '.notice-stack'), { scrollTop: 0, scrollHeight: 320, clientHeight: 175 });
+            const reference = row(leading)!.querySelector('[data-recovery-reference]')!;
+            const rect = (top: number, bottom: number) => ({ top: top - stack.scrollTop, bottom: bottom - stack.scrollTop, height: bottom - top });
+            Object.assign(stack, { getBoundingClientRect: () => ({ top: 100, bottom: 100 + stack.clientHeight, height: stack.clientHeight }) });
+            Object.assign(original, { getBoundingClientRect: () => rect(215, 259) });
+            Object.assign(reference, { getBoundingClientRect: () => rect(226, 250) });
+            original.focus();
+            await page.document.fire('focusin', { target: original });
+            assert.equal(stack.scrollTop, 0, 'the larger starting window already fits');
+            await page.document.fire('pointerdown', { target: original });
+            stack.clientHeight = 100;
+            await page.windowEvent('resize', {});
+            assert.equal(stack.scrollTop, 63, 'shortening the scrollport fits the existing Retry and ring');
+            assert.ok(page.document.activeElement === original, 'resize keeps the original request control');
+            await page.document.fire('wheel', { target: stack });
+            stack.scrollTop = 0;
+            await page.windowEvent('resize', {});
+            assert.equal(stack.scrollTop, 0, 'resize respects an intervening scroll');
+          }
           const other = page.hold('matter_set_state', 9000, (input) => input.matter === trailing);
           try {
             await row(trailing)!.querySelector('button')!.fire('click');
