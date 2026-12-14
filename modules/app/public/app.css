@@ -1965,23 +1965,25 @@ body:has(> .notice-stack > .matter-recovery:not([hidden])) {
 }
 
 @media (max-width: 999px) and (max-height: 450px) {
-  body:has(> .notice-stack > :is(.matter-recovery, [data-snooze-refusal]):not([hidden])):has([data-view="matter"]:not([hidden])) {
+  body:has(> .notice-stack > :is(.matter-recovery, [data-snooze-refusal]):not([hidden])):has([data-view="matter"]:not([hidden])),
+  body:has(> .notice-stack > [data-notice]:not([hidden])):has([data-view="matter"]:not([hidden]) .field-edit) {
     --detail-notice-room: calc(var(--base-size-44) + var(--base-size-12));
     --detail-notice-inset: calc(var(--notice-stack-height, 0px) + var(--base-size-16) + var(--base-size-8));
     scroll-padding-block-end: var(--detail-notice-inset);
   }
 
-  body:has(> .notice-stack > :is(.matter-recovery, [data-snooze-refusal]):not([hidden])):has([data-view="matter"]:not([hidden]) .field-edit:focus-within) {
+  body:has(> .notice-stack > .notice:not([hidden])):has([data-view="matter"]:not([hidden]) .field-edit) {
     --detail-notice-room: calc(var(--base-size-44) * 2 + var(--base-size-24));
   }
 
-  body:has(> .notice-stack > :is(.matter-recovery, [data-snooze-refusal]):not([hidden])):has([data-view="matter"]:not([hidden])) > .notice-stack {
+  body:has(> .notice-stack > :is(.matter-recovery, [data-snooze-refusal]):not([hidden])):has([data-view="matter"]:not([hidden])) > .notice-stack,
+  body:has(> .notice-stack > [data-notice]:not([hidden])):has([data-view="matter"]:not([hidden]) .field-edit) > .notice-stack {
     --notice-top: calc(var(--notice-header-height, var(--frame-top)) + var(--detail-notice-room));
     scroll-padding-block: var(--base-size-4);
   }
 
-  body:has(> .notice-stack > :is(.matter-recovery, [data-snooze-refusal]):not([hidden])) [data-view="matter"]:not([hidden]) .field-edit:focus-within textarea {
-    /* Keep the active editor and its actions together above the notices. */
+  body:has(> .notice-stack > .notice:not([hidden])) [data-view="matter"]:not([hidden]) .field-edit textarea {
+    /* An open editor still needs its actions when focus moves to Retry or Undo. */
     max-height: max(var(--base-size-44), calc(var(--page-room) - var(--notice-header-height, var(--frame-top)) -
       var(--detail-notice-inset) - var(--base-size-44) - var(--base-size-8)));
   }

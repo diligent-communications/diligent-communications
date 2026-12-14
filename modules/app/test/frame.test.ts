@@ -518,6 +518,25 @@ test('phone matter recovery reserves a visible strip for keyboard focus', () => 
   }
 });
 
+test('a short phone keeps room for an open editor and both actions through confirmation', () => {
+  const short = '(max-width: 999px) and (max-height: 450px)';
+  const phone = { width: 390, height: 300 };
+  const editor = '[data-view="matter"]:not([hidden]) .field-edit';
+  const notices = 'body:has(> .notice-stack > .notice:not([hidden]))';
+  const confirming = `body:has(> .notice-stack > [data-notice]:not([hidden])):has(${editor})`;
+  const reserve = declared(short, `${notices}:has(${editor})`, '--detail-notice-room');
+  const bottomInset = declared(short, confirming, '--detail-notice-inset');
+  const stackTop = declared(short, `${confirming} > .notice-stack`, '--notice-top');
+  const editorCap = declared(short, `${notices} ${editor} textarea`, 'max-height');
+  assert.ok(reserve && bottomInset && stackTop && editorCap, 'confirmation keeps the open-editor layout even when focus is on Retry or Undo');
+  const header = 'var(--notice-header-height, var(--frame-top))';
+  assert.equal(cssPx(rules, [], stackTop.replace(header, '53px').replace('var(--detail-notice-room)', reserve), phone), 165);
+  for (const [noticeHeight, textareaHeight] of [[74, 52], [53, 73]]) {
+    const inset = bottomInset.replace('var(--notice-stack-height, 0px)', `${noticeHeight}px`);
+    assert.equal(cssPx(rules, [], editorCap.replace(header, '53px').replace('var(--detail-notice-inset)', inset), phone), textareaHeight);
+  }
+});
+
 test('the status bar is one line of one height, which is exactly the room the page keeps for it: what does not fit scrolls sideways with no scrollbar to make the bar taller', () => {
   const window = { width: 1000, height: 700 };
   for (const [medias, tall] of [[[MOUSE], 25], [[], 45]] as [string[], number][]) {
