@@ -1613,16 +1613,50 @@ function drawMatterPending() {
   fitNotesEditor();
 }
 
-function recoveryControlInView(control, box) {
+function recoveryReference(control) {
+  const reference = control?.closest('[data-recovery-request]')?.querySelector('[data-recovery-reference]');
+  return visibleControl(reference) ? reference : null;
+}
+
+// Keep the focused action and its reference inside the same scrollport. If
+// another action fits there too, reveal it without losing the first one.
+function noticeActionOffset(clip, control, ...companions) {
+  const room = clip.getBoundingClientRect?.();
   const rect = control.getBoundingClientRect?.();
-  const bounds = noticeBounds(box);
-  return rect?.height && bounds && bounds.top <= rect.top && rect.bottom <= bounds.bottom;
+  if (!room?.height || !rect?.height) return 0;
+  const ring = 4;
+  let top = rect.top - ring;
+  let bottom = rect.bottom + ring;
+  for (const companion of companions) {
+    if (!companion || (clip.matches('[data-matter-recovery]') && companion.closest('[data-matter-recovery]') !== clip)) continue;
+    const bounds = companion.getBoundingClientRect?.();
+    if (!bounds?.height) continue;
+    const start = Math.min(top, bounds.top - ring);
+    const end = Math.max(bottom, bounds.bottom + ring);
+    if (end - start <= room.height) [top, bottom] = [start, end];
+  }
+  return top < room.top ? Math.floor(top - room.top) : Math.max(0, Math.ceil(bottom - room.bottom));
+}
+
+function fitRecoveryAction(control, undo = null) {
+  const stack = control?.closest('.notice-stack');
+  const recovery = stack?.querySelector('[data-matter-recovery]');
+  if (!visibleControl(recovery) || !visibleControl(control)) return;
+  const reference = recoveryReference(control);
+  if (control.closest('[data-matter-recovery]') === recovery && recovery.scrollHeight > recovery.clientHeight) {
+    recovery.scrollTop += noticeActionOffset(recovery, control, reference);
+  }
+  if (stack.scrollHeight > stack.clientHeight) {
+    stack.scrollTop += noticeActionOffset(stack, control, reference, undo);
+  }
 }
 
 function drawMatterRecovery(focus) {
   const box = document.querySelector('[data-matter-recovery]');
   const active = document.activeElement;
-  const keepInView = active?.closest('[data-recovery-request]') && recoveryControlInView(active, box);
+  const keepInView = active?.closest('[data-recovery-request]') &&
+    noticeActionOffset(box, active, recoveryReference(active)) === 0 &&
+    noticeActionOffset(box.closest('.notice-stack'), active, recoveryReference(active)) === 0;
   const attempts = new Map([...allMatterAttempts(), ...displacedMatterChecks.values()]
     .filter((write) => !write.displaced && matterRecovery(write.phase)).map((write) => [write.request, write]));
   const titled = new Map();
@@ -1647,7 +1681,7 @@ function drawMatterRecovery(focus) {
   for (const write of waiting.values()) {
     const ambiguous = write.phase === 'ambiguous';
     const matter = write.before;
-    const link = el('a', { href: `#/matter/${matter.id}`, text: matter.title });
+    const link = el('a', { href: `#/matter/${matter.id}?at=summary`, text: matter.title });
     const text = write.check ? 'Check status' : ambiguous ? 'Close' : `Retry ${write.action}`;
     const label = `${ambiguous ? 'Close notice' : text} for ${matter.title}`;
     const control = el('button', { type: 'button', class: 'notice-action', 'aria-label': label, text, onclick: (event) => {
@@ -1683,9 +1717,7 @@ function drawMatterRecovery(focus) {
     setMatterReplayDescription(control, replay);
   }
   drawMatterPending();
-  if (keepInView && active === document.activeElement && !recoveryControlInView(active, box)) {
-    active.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-  }
+  if (keepInView && active === document.activeElement) fitRecoveryAction(active);
   if (waiting.size && followsMatterNotice(focus) && !recoveryFocus?.detail) {
     revealMatterRecoveryFocus(focus.control);
   }
@@ -2056,6 +2088,11 @@ async function runMatterWrite(write, button) {
   } : null;
   // The receipt settles the write. A delayed draw owns presentation only.
   releaseMatterWrite(write);
+  if (retry && changed && action === 'Done' && noticeUndoes(id) && focus.intent === briefScrollIntent && focus.route === location.hash) {
+    const undo = document.querySelector('[data-notice-undo]');
+    const active = document.activeElement;
+    fitRecoveryAction(active?.closest('[data-recovery-request]') ? active : undo, undo);
+  }
   const drawing = rerender(counts, { stateRefresh: true, keepMatter, afterBrief });
   const confirmation = { id, version: answer.matter.version, token: drawn.latest };
   matterConfirmationDraw = confirmation;
@@ -4488,6 +4525,8 @@ function currentMatterDetail(matter, box = document.querySelector(screenIs(MATTE
 // another matter was selected, or after signing out, is let go.
 async function renderMatter(id, params, box, state, token, stateRefresh, keepMatter, reply) {
   const route = location.hash;
+  const atSummary = params.get('at') === 'summary';
+  const arrival = atSummary && { control: document.activeElement, changes: briefFocusIntent, intent: briefScrollIntent, route };
   const got = await (reply ?? call('matter_get', { matter: id }));
   if (!latest(token) || route !== location.hash) {
     return;
@@ -4508,6 +4547,7 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
   rememberMatterRead(matter);
   const atMessages = params.get('at') === 'messages';
   const enterMessages = atMessages && (box.getAttribute('data-shows') !== id || box.getAttribute('data-at') !== 'messages');
+  const enterSummary = atSummary && (box.getAttribute('data-shows') !== id || box.getAttribute('data-at') !== 'summary');
   // An event proposal opened on the matter takes the matter's place, with
   // Back to matter above it.
   const proposal = calendarOpened(params);
@@ -4878,12 +4918,23 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
   box.replaceChildren(...parts.filter((part) => part !== null));
   box.setAttribute('data-shows', matter.id);
   drawnMatterDetails.set(box, { version: matter.version, route: location.hash });
-  box.setAttribute('data-at', atMessages ? 'messages' : '');
+  box.setAttribute('data-at', atSummary ? 'summary' : atMessages ? 'messages' : '');
   state.hidden = true;
   drawMatterPending();
   void projectOnMatter.draw(projectBox, matter.id);
   void calendarOnMatterView.summary(calendarBox, matter.id);
   const focused = document.activeElement;
+  if (enterSummary && followsMatterNotice(arrival) && !screenIs(WIDE) && window.innerHeight <= 450 &&
+      visibleControl(document.querySelector('[data-matter-recovery]'))) {
+    const summary = box.querySelector('[aria-labelledby="summary"]');
+    const heading = summary.querySelector('h2').getBoundingClientRect?.();
+    const stack = document.querySelector('.notice-stack').getBoundingClientRect?.();
+    if (heading && stack && summary.querySelector('p').getBoundingClientRect().bottom > stack.top) {
+      const header = document.querySelector('header.bar').getBoundingClientRect();
+      briefScrollRoom().owner.scrollTop += Math.max(0, Math.floor(heading.top - header.bottom - 4));
+    }
+    if (focused?.closest('[data-recovery-request]')) fitRecoveryAction(focused);
+  }
   if (enterMessages) {
     box.querySelector('[id="messages-title"]').focus({ preventScroll: true });
     box.querySelector('[id="messages"]').scrollIntoView();
@@ -11087,6 +11138,14 @@ if (typeof document !== 'undefined') {
     if (event.target !== document.body) {
       briefFocusIntent += 1;
       revealMatterRecoveryFocus(event.target);
+      if (event.target.closest('[data-recovery-request]')) {
+        const action = event.target;
+        const intent = briefScrollIntent;
+        fitRecoveryAction(action);
+        window.requestAnimationFrame?.(() => {
+          if (document.activeElement === action && briefScrollIntent === intent) fitRecoveryAction(action);
+        });
+      }
       rememberBriefSourceFocus();
       const done = event.target.closest('[data-tracker-control="matter-done"]');
       grid.doneFocus = done?.closest('[data-view="brief"]') ? { id: done.getAttribute('data-done-for'), version: done.getAttribute('data-done-version'),

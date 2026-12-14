@@ -742,10 +742,15 @@ test('Close from the Mail reader preserves the mailbox and the list route that o
       const close = q(page, '[data-mail-back]');
       assert.equal(close.getAttribute('href'), list);
       close.focus();
+      const closeRequests = page.requests.length;
       page.go(close.getAttribute('href')!);
       await page.until(() => q(page, '[data-mail-reading]').hidden && q(page, '[data-mail-place-title]').textContent === title, 'the original list is shown');
       assert.equal(q(page, '[data-mail-box]').value, account);
       assert.equal(q(page, '[data-mail-words]').value, where.search ?? '');
+      // The list can appear before its refresh and the view's status read.
+      // Let this draw reach the status read before withMail drains the page.
+      await page.until(() => page.requests.slice(closeRequests).some(({ operation }) => operation === 'sort_status'),
+        'the status read after Close finishes drawing the list');
     });
   }
 });

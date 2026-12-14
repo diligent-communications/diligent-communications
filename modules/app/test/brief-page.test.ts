@@ -4301,7 +4301,7 @@ for (const wide of [true, false]) {
           for (const id of [first, second]) {
             const link = row(id)!.querySelector('a')!;
             const reference = row(id)!.querySelector('[data-recovery-reference]')!;
-            assert.equal(link.getAttribute('href'), `#/matter/${id}`);
+            assert.equal(link.getAttribute('href'), `#/matter/${id}?at=summary`);
             assert.match(link.getAttribute('aria-label')!, new RegExp(id));
             assert.match(row(id)!.querySelector('button')!.getAttribute('aria-label')!, new RegExp(id));
             assert.equal(reference.hidden, false);
@@ -4317,6 +4317,7 @@ for (const wide of [true, false]) {
           await page.until(() => page.requests.some(({ operation, input }) =>
             operation === 'matter_get' && (input as { matter: string }).matter === trailing), 'the inspected matter request');
           await page.idle();
+          assert.equal(q(page, wide ? '[data-panel-matter]' : '[data-matter]').getAttribute('data-at'), 'summary');
           assert.equal(matterWritesOn(page, 'done').length, 4, 'inspection sends no write');
           const other = page.hold('matter_set_state', 9000, (input) => input.matter === trailing);
           try {
