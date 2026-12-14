@@ -4845,7 +4845,8 @@ for (const followUp of ['same control', 'Notes-only retry', 'unexplained-gap ret
   });
 }
 
-for (const scenario of ['one Notes edit', 'two Notes edits', 'Notes and custom field', 'late edit across an outside round trip', 'competing Waiting'] as const) {
+for (const scenario of ['one Notes edit', 'two Notes edits', 'Notes and custom field', 'third draft', 'third draft with an outside edit',
+  'late edit across an outside round trip', 'competing Waiting'] as const) {
   test('a lost Done uses only confirmed local edits: ' + scenario, async () => {
     const own = await startBriefInstall();
     const id = own.brief.matters.water!;
@@ -4870,6 +4871,9 @@ for (const scenario of ['one Notes edit', 'two Notes edits', 'Notes and custom f
         const held = page.hold('matter_set_state', 9000, (input) => input.to === 'done', 'before send');
         page.rewrite('matter_set_state', unavailableMatterReply, { times: 2, unsent: true, when: (input) => input.to === 'done' });
         let version = original.version;
+        const thirdDraft = scenario === 'third draft' || scenario === 'third draft with an outside edit';
+        const outsideEdit = scenario === 'third draft with an outside edit';
+        const draftValue = 'The third note is still a draft';
         let lateEdit: ReturnType<StandInPage['hold']> | undefined;
         try {
           await done()!.fire('click');
@@ -4889,8 +4893,18 @@ for (const scenario of ['one Notes edit', 'two Notes edits', 'Notes and custom f
             lateEdit.release();
           } else {
             await save('Notes', 'First local note', ++version);
-            if (scenario === 'two Notes edits') await save('Notes', 'Second local note', ++version);
+            if (scenario === 'two Notes edits' || thirdDraft) await save('Notes', 'Second local note', ++version);
             if (scenario === 'Notes and custom field') await save('Reference', 'Paper copy', ++version);
+            if (thirdDraft) {
+              const draft = await editUndoField(detail, 'Notes', draftValue);
+              draft.focus();
+              if (outsideEdit) {
+                assert.equal((await own.atCommandLine.call('matter_edit', {
+                  matter: id, version, title: 'Title edited elsewhere',
+                })).result, 'changed');
+                version += 1;
+              }
+            }
             if (scenario === 'competing Waiting') {
               await q(page, '[data-matter] [data-more-anchor]').fire('click');
               await chooseInSheet(page, 'waiting');
@@ -4918,7 +4932,7 @@ for (const scenario of ['one Notes edit', 'two Notes edits', 'Notes and custom f
         assert.equal(recovery.hidden, false, 'Retry stays available after local saves');
         assert.deepEqual(first, [first[0], first[0]]);
         const retry = recovery.querySelector('button')!;
-        retry.focus();
+        if (!thirdDraft) retry.focus();
         await retry.fire('click');
         await page.idle();
         const final = await read();
@@ -4926,9 +4940,30 @@ for (const scenario of ['one Notes edit', 'two Notes edits', 'Notes and custom f
         assert.equal(recovery.hidden, true);
         assert.equal(final.version, version + 1);
         assert.equal(final.state, 'done');
-        assert.equal(final.notes, scenario === 'two Notes edits' ? 'Second local note' : 'First local note');
+        assert.equal(final.notes, scenario === 'two Notes edits' || thirdDraft ? 'Second local note' : 'First local note');
         assert.equal(q(page, '[data-notice-undo]').hidden, false);
         assert.notEqual(page.document.activeElement, retry, 'focus leaves the removed Retry control');
+        if (thirdDraft) {
+          const checkDraft = () => {
+            const draft = detail.querySelector('.field-edit [aria-label="Notes"]')!;
+            assert.equal(draft.value, draftValue);
+            assert.equal(page.document.activeElement, draft);
+            assert.equal(draft.parent!.textContent.includes('changed while you were typing'), outsideEdit,
+              'only an outside edit makes the third draft conflict');
+          };
+          checkDraft();
+          await q(page, '[data-notice-undo]').fire('click');
+          await page.idle();
+          checkDraft();
+          const restored = await read();
+          assert.equal(restored.state, 'open');
+          assert.equal(restored.version, final.version + 1);
+          assert.equal(restored.notes, 'Second local note');
+          if (outsideEdit) assert.equal(restored.title, 'Title edited elsewhere');
+          assert.deepEqual(page.requests.filter(({ operation }) => operation === 'matter_edit')
+            .map(({ input }) => (input as { notes: string }).notes), ['First local note', 'Second local note']);
+          assert.equal(matterWritesOn(page, 'open').length, 1);
+        }
       });
     } finally {
       await own.close();
@@ -4936,7 +4971,8 @@ for (const scenario of ['one Notes edit', 'two Notes edits', 'Notes and custom f
   });
 }
 
-for (const scenario of ['invalid phone date', 'invalid desktop date', 'refusal with Undo', 'expiry while pending', 'superseded refusal'] as const) {
+for (const scenario of ['invalid phone date', 'invalid desktop date', 'refusal with Undo', 'other refusal with Undo',
+  'expiry while pending', 'superseded refusal'] as const) {
   test('Snooze preserves the prior Undo: ' + scenario, async (t) => {
     const id = it.brief.matters.registration!;
     const wide = scenario === 'invalid desktop date' || scenario === 'expiry while pending';
@@ -4968,7 +5004,13 @@ for (const scenario of ['invalid phone date', 'invalid desktop date', 'refusal w
           assert.equal(undo.hidden, false);
           await chooseInSheet(page, 'cancel');
         } else {
-          const hold = scenario === 'refusal with Undo' ? null :
+          const otherRefusal = scenario === 'other refusal with Undo';
+          if (otherRefusal) {
+            page.rewrite('matter_set_state', () => ({ result: 'not_allowed', description: 'This caller cannot change the matter.' }), {
+              unsent: true, when: (input) => input.to === 'snoozed',
+            });
+          }
+          const hold = scenario === 'refusal with Undo' || otherRefusal ? null :
             page.hold('matter_set_state', 13_000, (input) => input.to === 'snoozed');
           try {
             // The browser's chosen day is valid on its clock. The local
@@ -5005,7 +5047,8 @@ for (const scenario of ['invalid phone date', 'invalid desktop date', 'refusal w
             return;
           }
           assert.equal(refusal.hidden, false);
-          assert.match(refusal.textContent, /could not snooze.*time still to come/i);
+          if (otherRefusal) assert.match(refusal.textContent, /^Could not snooze .+\. This caller cannot change the matter\.$/);
+          else assert.equal(refusal.textContent, 'Could not snooze. Choose a later time.');
           assert.equal((await matterNow(id)).version, waiting.version);
           if (scenario === 'expiry while pending') {
             assert.equal(notice.hidden, true);

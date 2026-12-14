@@ -771,11 +771,15 @@ function clearSnoozeRefusal() {
   box.textContent = '';
 }
 
-function showSnoozeRefusal(matter, answer) {
+function showSnoozeRefusal(matter, answer, focus) {
+  const active = document.activeElement;
+  if (followsMatterNotice(focus) || active?.closest('.field-edit')) queueShortMatterNoticeFocus(active);
   clearSnoozeRefusal();
   const box = document.querySelector('[data-snooze-refusal]');
   box.hidden = false;
-  box.textContent = ['Diligent could not snooze ' + matter.title + '.', answer.description].filter(Boolean).join(' ');
+  box.textContent = answer.result === 'invalid_input'
+    ? 'Could not snooze. Choose a later time.'
+    : [`Could not snooze ${matter.title}.`, answer.description].filter(Boolean).join(' ');
   snoozeRefusal.matter = matter.id;
   snoozeRefusal.timer = setTimeout(clearSnoozeRefusal, 8000);
 }
@@ -1100,12 +1104,16 @@ function focusedBriefSource() {
   return active?.matches('.row-source') && active.closest('[data-view="brief"]') && visibleControl(active) ? active : null;
 }
 
-function briefControlRoom(control, room = null, ring = 0) {
+function briefControlRoom(control, room = null, ring = 0, actions = null) {
   const bounds = control.getBoundingClientRect?.();
   if (!bounds?.width || !bounds.height || bounds.left < 0 || bounds.right > document.documentElement.clientWidth) return null;
   room ??= briefScrollRoom();
-  const rect = { left: bounds.left - ring, right: bounds.right + ring, top: bounds.top - ring,
-    bottom: bounds.bottom + ring, height: bounds.height + 2 * ring };
+  const actionBounds = actions?.getBoundingClientRect();
+  const topEdge = Math.min(bounds.top, actionBounds?.top ?? bounds.top) - ring;
+  const bottomEdge = Math.max(bounds.bottom, actionBounds?.bottom ?? bounds.bottom) + ring;
+  const rect = { left: Math.min(bounds.left, actionBounds?.left ?? bounds.left) - ring,
+    right: Math.max(bounds.right, actionBounds?.right ?? bounds.right) + ring,
+    top: topEdge, bottom: bottomEdge, height: bottomEdge - topEdge };
   const overlapping = (node) => {
     const box = visibleControl(node) && noticeBounds(node);
     return box && box.left < rect.right && box.right > rect.left ? box : null;
@@ -1133,12 +1141,34 @@ function briefControlScroll({ rect, top, bottom, notices }) {
   return closest;
 }
 
+function shortMatterDetail(control) {
+  return window.innerHeight <= 450 && !screenIs(WIDE) && control?.closest('[data-matter]');
+}
+
+function followsMatterNotice(focus) {
+  return focus && focus.control === document.activeElement && focus.changes === briefFocusIntent &&
+    focus.intent === briefScrollIntent && focus.route === location.hash;
+}
+
+function queueShortMatterNoticeFocus(control) {
+  if (!shortMatterDetail(control) || !visibleControl(control)) return;
+  const room = briefControlRoom(control);
+  // The existing confirmation may already cover part of this control.
+  // Leave a control that the person has scrolled outside the view alone.
+  if (!room || room.rect.top < room.top || room.rect.bottom > room.bottom) return;
+  recoveryFocus = { control, detail: true, changes: briefFocusIntent, intent: briefScrollIntent, route: location.hash };
+}
+
 function revealMatterRecoveryFocus(control) {
+  const short = shortMatterDetail(control);
+  const recovery = visibleControl(document.querySelector('[data-matter-recovery]'));
+  const refusal = short && visibleControl(document.querySelector('[data-snooze-refusal]'));
   if (screenIs(WIDE) || !control?.closest('[data-matter]') || !control.getBoundingClientRect ||
-      !visibleControl(document.querySelector('[data-matter-recovery]')) ||
-      document.getElementById('more').matches(':popover-open') || !control.matches(':focus-visible')) return;
+      (!recovery && !refusal) || document.getElementById('more').matches(':popover-open') ||
+      (!short && !control.matches(':focus-visible'))) return;
   // Detail controls have a 2 px outline with a 2 px offset.
-  const room = briefControlRoom(control, briefScrollRoom(), 4);
+  const actions = short ? control.closest('.field-edit')?.querySelector('.field-actions') : null;
+  const room = briefControlRoom(control, briefScrollRoom(), 4, actions);
   const move = room && briefControlScroll(room);
   if (move) room.owner.scrollTop += move > 0 ? Math.ceil(move) : Math.floor(move);
 }
@@ -1538,6 +1568,9 @@ function drawMatterRecovery(focus) {
   for (const row of [...box.children]) {
     if (!waiting.delete(row.getAttribute('data-recovery-request'))) row.remove();
   }
+  if (waiting.size && document.activeElement?.closest('.field-edit')) {
+    queueShortMatterNoticeFocus(document.activeElement);
+  }
   if (waiting.size && focus && focus.control === document.activeElement && focus.control?.closest('[data-view="brief"]') && doneRow(focus.control)) {
     const rect = focus.control.getBoundingClientRect?.();
     if (rect && !(briefRecoveryOverlap(focus.control, rect)?.covered > 0)) recoveryFocus = focus;
@@ -1569,8 +1602,7 @@ function drawMatterRecovery(focus) {
     setMatterReplayDescription(control, replay);
   }
   drawMatterPending();
-  if (waiting.size && focus && focus.control === document.activeElement && focus.changes === briefFocusIntent &&
-      focus.intent === briefScrollIntent && focus.route === location.hash) {
+  if (waiting.size && followsMatterNotice(focus) && !recoveryFocus?.detail) {
     revealMatterRecoveryFocus(focus.control);
   }
 }
@@ -1609,7 +1641,7 @@ function keptDisposition(current, previous, write) {
   return sameMatterDisposition(current, previous) && unobservedRevisions(write, previous.version, current.version) <= 1;
 }
 
-function knownUndoStart(write, matter) {
+function knownMatterWriteStart(write, matter) {
   const { before } = write;
   return matter?.id === before.id && sameMatterDisposition(matter, before) &&
     unobservedRevisions(write, before.version, matter.version) === 0;
@@ -1836,11 +1868,11 @@ async function runMatterWrite(write, button) {
       const seen = matterReads.get(id);
       const stale = write.followed || olderDisposition(before) || (seen && newerConflictingDisposition(seen, before));
       releaseMatterWrite(write);
-      if (!stale && focus.route === location.hash) showSnoozeRefusal(before, answer);
+      if (!stale && focus.route === location.hash) showSnoozeRefusal(before, answer, focus);
       return;
     }
     const stale = action === 'Undo'
-      ? write.followed || olderDisposition(before) || (olderObservation(before) && !knownUndoStart(write, matterReads.get(id)))
+      ? write.followed || olderDisposition(before) || (olderObservation(before) && !knownMatterWriteStart(write, matterReads.get(id)))
       : newerKnown();
     releaseMatterWrite(write);
     if (!stale && !noticeUndoes(id)) showAnswer(answer);
@@ -1886,8 +1918,9 @@ async function runMatterWrite(write, button) {
     for (const previous of matterAttempts(id)) {
       if (matterRecovery(previous.phase) && olderDisposition(previous.before)) releaseMatterWrite(previous);
     }
-    const base = action === 'Undo' ? predecessor : before;
-    if (action !== 'Undo' || knownUndoStart(write, base)) {
+    const proven = knownMatterWriteStart(write, predecessor);
+    const base = action === 'Undo' || (action === 'Done' && proven) ? predecessor : before;
+    if (action !== 'Undo' || proven) {
       rebaseDrafts(view.drafts, id, base.version, answer.matter.version);
       advanceMatterEditors(id, base.version, answer.matter.version);
     }
@@ -10822,19 +10855,24 @@ if (typeof document !== 'undefined') {
       });
       for (const box of [header, stack, ...stack.children]) stackRoom.observe(box);
       let previousHeight = 0;
-      new window.ResizeObserver(() => {
+      const stackContent = new window.ResizeObserver(() => {
         const height = Math.ceil(stack.getBoundingClientRect().height);
         stackSize.setProperty('--notice-stack-height', `${height}px`);
         const focus = recoveryFocus;
         recoveryFocus = null;
-        if (height > previousHeight && focus && focus.control === document.activeElement && focus.intent === briefScrollIntent &&
-            focus.route === location.hash && visibleControl(focus.control)) {
+        if (focus?.detail && followsMatterNotice(focus) && visibleControl(focus.control)) {
+          revealMatterRecoveryFocus(focus.control);
+        } else if (!focus?.detail && height > previousHeight && focus && focus.control === document.activeElement &&
+            focus.intent === briefScrollIntent && focus.route === location.hash && visibleControl(focus.control)) {
           const overlap = briefRecoveryOverlap(focus.control, focus.control.getBoundingClientRect());
           if (overlap?.within && overlap.covered > 0) overlap.owner.scrollTop += Math.ceil(overlap.covered);
         }
         previousHeight = height;
         fitDonePending();
-      }).observe(stack);
+      });
+      for (const box of [stack, document.querySelector('[data-matter-recovery]'), document.querySelector('[data-snooze-refusal]')]) {
+        stackContent.observe(box);
+      }
     }
   }
   // The count of fits running starts again at each thing done from outside.
