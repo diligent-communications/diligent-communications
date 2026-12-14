@@ -2070,6 +2070,20 @@ body:has(> .notice-stack > .matter-recovery:not([hidden])) {
   gap: var(--base-size-8);
 }
 
+.matter-recovery-row[data-recovery-request] > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.matter-recovery-row a {
+  color: inherit;
+}
+
+[data-recovery-reference]:not([hidden]) {
+  display: block;
+  font: inherit;
+}
+
 .notice span {
   flex: 1;
   padding: var(--base-size-12) 0;

@@ -25,7 +25,7 @@ type ScreenScript = {
   laneName(lane: string): string;
   laneOf(typed: string): string;
   snoozeTimes(now: Date): Record<string, string>;
-  snoozeOnDay(day: string): string;
+  snoozeOnDay(day: string): string | null;
   undoInput(matter: { state: string; snoozed_until: string | null }, now: Date): { to: string; until?: string };
   offersUndo(matter: { state: string; snoozed_until: string | null }, answer: { result: string }, made: { to: string; until?: string }, now: Date): boolean;
   agentNamesFor(whos: string[], kept: Map<string, string> | null, load: () => Promise<Map<string, string> | null>): Promise<Map<string, string> | null>;
@@ -1047,7 +1047,12 @@ test('a snooze comes back at 8 in the morning, tomorrow, on the next Monday, or 
   assert.equal(new Date(times['next-week']).getTime(), new Date(2026, 11, 7, 8).getTime());
   // On a Monday, the next Monday is a week on.
   assert.equal(new Date(script.snoozeTimes(new Date(2026, 11, 7, 9))['next-week']).getTime(), new Date(2026, 11, 14, 8).getTime());
-  assert.equal(new Date(script.snoozeOnDay('2026-12-20')).getTime(), new Date(2026, 11, 20, 8).getTime());
+  assert.equal(script.snoozeOnDay('2026-12-20'), new Date(2026, 11, 20, 8).toISOString());
+  assert.equal(script.snoozeOnDay('2027-03-14'), new Date(2027, 2, 14, 8).toISOString());
+  assert.equal(script.snoozeOnDay('2100-01-01'), new Date(2100, 0, 1, 8).toISOString());
+  for (const invalid of ['', '2026-2-01', '2026-02-29', '2026-13-01', '0000-01-01']) {
+    assert.equal(script.snoozeOnDay(invalid), null, invalid);
+  }
 });
 
 test('the screen calls an operation at its address, as JSON, and never runs anything else', () => {

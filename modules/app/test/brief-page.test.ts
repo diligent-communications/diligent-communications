@@ -4256,6 +4256,94 @@ for (const firstReply of ['water', 'deposit'] as const) {
   }
 }
 
+for (const wide of [true, false]) {
+  test(`two same-title Done recoveries identify the exact matter on ${wide ? 'desktop' : 'phone'}`, async () => {
+    const own = await startBriefInstall();
+    const first = own.brief.matters.water!;
+    const second = own.brief.matters.deposit!;
+    const title = 'Same synthetic matter';
+    const leading = wide ? first : second;
+    const trailing = wide ? second : first;
+    try {
+      for (const [matter, lane] of [[first, 'field'], [second, wide ? 'office' : 'field']]) {
+        const read = await own.atCommandLine.call('matter_get', { matter });
+        assert.equal((await own.atCommandLine.call('matter_edit', {
+          matter, lane, title, version: (read.matter as Matter).version,
+        })).result, 'changed');
+      }
+      await withPage('#/', { wide, grid: stubGrid(WORKS), on: own }, async (page) => {
+        const recovery = q(page, '[data-matter-recovery]');
+        const done = (id: string) => page.document.querySelector(`[data-done-for="${id}"]`);
+        const writes = (id: string) => matterWritesOn(page, 'done').filter((input) => input.matter === id);
+        const row = (id: string) => recovery.querySelector(`[data-recovery-request="${writes(id)[0]!.request_id}"]`);
+        await page.until(() => done(first) !== null && done(second) !== null, 'both synthetic matters');
+        page.rewrite('matter_set_state', unavailableMatterReply, {
+          times: 4, unsent: true, when: (input) => input.to === 'done' && [first, second].includes(input.matter),
+        });
+        const heldFirst = page.hold('matter_set_state', 9000, (input) => input.matter === first);
+        let heldSecond: typeof heldFirst | undefined;
+        try {
+          await done(first)!.fire('click');
+          await heldFirst.reached;
+          await afterDoublePress();
+          heldSecond = page.hold('matter_set_state', 9000, (input) => input.matter === second);
+          await done(second)!.fire('click');
+          await heldSecond.reached;
+          (wide ? heldFirst : heldSecond).release();
+          await page.until(() => row(leading) !== null, 'the first recovery reply');
+          const original = row(leading)!.querySelector('button')!;
+          original.focus();
+          (wide ? heldSecond : heldFirst).release();
+          await page.until(() => row(trailing) !== null, 'the other recovery reply');
+          assert.ok(page.document.activeElement === original, 'the earlier Retry still owns focus');
+          assert.ok(recovery.querySelector('button') === original, 'the earlier Retry remains first');
+          assert.notEqual(writes(first)[0]!.request_id, writes(second)[0]!.request_id);
+          for (const id of [first, second]) {
+            const link = row(id)!.querySelector('a')!;
+            const reference = row(id)!.querySelector('[data-recovery-reference]')!;
+            assert.equal(link.getAttribute('href'), `#/matter/${id}`);
+            assert.match(link.getAttribute('aria-label')!, new RegExp(id));
+            assert.match(row(id)!.querySelector('button')!.getAttribute('aria-label')!, new RegExp(id));
+            assert.equal(reference.hidden, false);
+            assert.equal(reference.textContent, `${wide && id === second ? 'Office' : 'Field'} · Matter ${id}`);
+            assert.deepEqual(writes(id), [writes(id)[0], writes(id)[0]]);
+          }
+
+          page.go('#/search');
+          await page.until(() => q(page, '[data-view="brief"]').hidden, 'away from the Brief');
+          const inspect = row(trailing)!.querySelector('a')!;
+          inspect.focus();
+          page.go(inspect.getAttribute('href')!);
+          await page.until(() => page.requests.some(({ operation, input }) =>
+            operation === 'matter_get' && (input as { matter: string }).matter === trailing), 'the inspected matter request');
+          await page.idle();
+          assert.equal(matterWritesOn(page, 'done').length, 4, 'inspection sends no write');
+          const other = page.hold('matter_set_state', 9000, (input) => input.matter === trailing);
+          try {
+            await row(trailing)!.querySelector('button')!.fire('click');
+            await other.reached;
+            original.focus();
+          } finally {
+            other.release();
+          }
+          await page.idle();
+          assert.deepEqual(writes(trailing), [writes(trailing)[0], writes(trailing)[0], writes(trailing)[0]]);
+          assert.deepEqual(writes(leading), [writes(leading)[0], writes(leading)[0]]);
+          assert.ok(page.document.activeElement === original && recovery.querySelector('button') === original,
+            'the surviving Retry stays focused and keeps its original control');
+          assert.match(original.getAttribute('aria-label')!, new RegExp(leading));
+          assert.equal(q(page, '[data-notice-undo]').hidden, false);
+        } finally {
+          heldFirst.release();
+          heldSecond?.release();
+        }
+      });
+    } finally {
+      await own.close();
+    }
+  });
+}
+
 test('another recovery appearing or clearing leaves the same Retry and any deliberate focus alone', async () => {
   const first = it.brief.matters.lumber!;
   const second = it.brief.matters.registration!;
@@ -5044,6 +5132,61 @@ for (const scenario of ['one Notes edit', 'two Notes edits', 'Notes and custom f
   });
 }
 
+for (const boundary of ['before', 'at', 'after', 'crossed', 'midnight'] as const) {
+  test(`custom Snooze uses the local 8 a.m. boundary: ${boundary}`, async () => {
+    const id = it.brief.matters.registration!;
+    const before = new Date(2099, 11, 31, 7, 59, 59);
+    const eight = new Date(2099, 11, 31, 8);
+    const after = new Date(eight.getTime() + 1000);
+    const midnight = new Date(2100, 0, 1);
+    const openAt = boundary === 'at' ? eight : boundary === 'after' ? after : boundary === 'midnight' ? midnight : before;
+    const submitAt = boundary === 'crossed' ? eight : openAt;
+    const allowed = boundary === 'before' || boundary === 'midnight';
+    const today = boundary === 'midnight' ? '2100-01-01' : '2099-12-31';
+    try {
+      await withPage(`#/matter/${id}`, { wide: boundary === 'before' }, async (page) => {
+        const detail = q(page, boundary === 'before' ? '[data-panel-matter]' : '[data-matter]');
+        const more = () => q(page, `${boundary === 'before' ? '[data-panel-matter]' : '[data-matter]'} [data-more-anchor]`);
+        await page.until(() => detail.querySelector('[data-more-anchor]') !== null, 'the matter is ready');
+        if (!allowed) {
+          await more().fire('click');
+          await chooseInSheet(page, 'waiting');
+          await page.idle();
+        }
+        const undo = q(page, '[data-notice-undo]');
+        const notice = q(page, '[data-notice-text]').textContent;
+        if (!allowed) assert.equal(undo.hidden, false);
+        await atClock(openAt, () => more().fire('click'));
+        const day = q(page, '[data-more-day]') as PageNode & { min: string };
+        assert.equal(day.min, boundary === 'at' || boundary === 'after' ? '2100-01-01' : today);
+        day.value = today;
+        await atClock(submitAt, () => chooseInSheet(page, 'day'));
+        await page.idle();
+        if (allowed) {
+          const target = boundary === 'midnight' ? new Date(2100, 0, 1, 8) : eight;
+          assert.deepEqual(matterWritesOn(page, 'snoozed').map((input) => input.until), [target.toISOString()]);
+          assert.equal((await matterNow(id)).snoozed_until, target.toISOString());
+        } else {
+          assert.equal(day.min, '2100-01-01');
+          assert.equal(day.getAttribute('aria-invalid'), 'true');
+          assert.equal(q(page, '[data-more-day-error]').textContent, 'Choose tomorrow or a later day.');
+          assert.ok(page.document.activeElement === day, 'the invalid date keeps focus');
+          assert.equal(sheetOf(page).popoverOpen, true);
+          assert.deepEqual(matterWritesOn(page, 'snoozed'), []);
+          assert.equal(undo.hidden, false);
+          assert.equal(q(page, '[data-notice-text]').textContent, notice);
+          await chooseInSheet(page, 'cancel');
+          await undo.fire('click');
+          await page.idle();
+          assert.equal((await matterNow(id)).state, 'open');
+        }
+      });
+    } finally {
+      await it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
+    }
+  });
+}
+
 for (const scenario of ['invalid phone date', 'invalid desktop date', 'refusal with Undo', 'other refusal with Undo',
   'expiry while pending', 'superseded refusal'] as const) {
   test('Snooze preserves the prior Undo: ' + scenario, async (t) => {
@@ -5072,7 +5215,7 @@ for (const scenario of ['invalid phone date', 'invalid desktop date', 'refusal w
           assert.equal(sheetOf(page).popoverOpen, true, 'the date can be corrected in More');
           assert.equal(page.document.activeElement, day);
           assert.equal(day.getAttribute('aria-invalid'), 'true');
-          assert.match(q(page, '[data-more-day-error]').textContent, /tomorrow or a later day/);
+          assert.match(q(page, '[data-more-day-error]').textContent, /Choose (today|tomorrow) or a later day/);
           assert.equal(matterWritesOn(page, 'snoozed').length, 0);
           assert.equal(undo.hidden, false);
           await chooseInSheet(page, 'cancel');

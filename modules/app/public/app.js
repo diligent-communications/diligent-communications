@@ -345,13 +345,22 @@ export function snoozeTimes(now) {
 }
 
 export function snoozeOnDay(day) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
   const [year, month, date] = day.split('-').map(Number);
-  return new Date(year, month - 1, date, 8).toISOString();
+  const target = new Date(0);
+  target.setHours(8, 0, 0, 0);
+  target.setFullYear(year, month - 1, date);
+  return year > 0 && target.getFullYear() === year && target.getMonth() === month - 1 && target.getDate() === date
+    ? target.toISOString() : null;
 }
 
 function firstSnoozeDay(now) {
-  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-  return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+  const day = new Date(now);
+  day.setHours(8, 0, 0, 0);
+  const today = day > now;
+  if (!today) day.setDate(day.getDate() + 1);
+  const min = `${String(day.getFullYear()).padStart(4, '0')}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+  return { min, today };
 }
 
 function whenName(at) {
@@ -1604,10 +1613,24 @@ function drawMatterPending() {
   fitNotesEditor();
 }
 
+function recoveryControlInView(control, box) {
+  const rect = control.getBoundingClientRect?.();
+  const bounds = noticeBounds(box);
+  return rect?.height && bounds && bounds.top <= rect.top && rect.bottom <= bounds.bottom;
+}
+
 function drawMatterRecovery(focus) {
   const box = document.querySelector('[data-matter-recovery]');
+  const active = document.activeElement;
+  const keepInView = active?.closest('[data-recovery-request]') && recoveryControlInView(active, box);
   const attempts = new Map([...allMatterAttempts(), ...displacedMatterChecks.values()]
     .filter((write) => !write.displaced && matterRecovery(write.phase)).map((write) => [write.request, write]));
+  const titled = new Map();
+  const sharedTitles = new Set();
+  for (const { before: { id, title } } of attempts.values()) {
+    if (titled.has(title) && titled.get(title) !== id) sharedTitles.add(title);
+    titled.set(title, id);
+  }
   const waiting = new Map(attempts);
   // Keep surviving rows in place so another matter's reply can't blur them.
   for (const row of [...box.children]) {
@@ -1623,9 +1646,10 @@ function drawMatterRecovery(focus) {
   box.hidden = box.children.length === 0 && waiting.size === 0;
   for (const write of waiting.values()) {
     const ambiguous = write.phase === 'ambiguous';
-    const words = `${write.action} for ${write.before.title} could not be confirmed.`;
+    const matter = write.before;
+    const link = el('a', { href: `#/matter/${matter.id}`, text: matter.title });
     const text = write.check ? 'Check status' : ambiguous ? 'Close' : `Retry ${write.action}`;
-    const label = `${ambiguous ? 'Close notice' : text} for ${write.before.title}`;
+    const label = `${ambiguous ? 'Close notice' : text} for ${matter.title}`;
     const control = el('button', { type: 'button', class: 'notice-action', 'aria-label': label, text, onclick: (event) => {
       if (!write.check && !ambiguous && blockingMatterReplay(write.before.id, write)) return;
       if (document.activeElement === event.target) focusMatterWrite(write.owner);
@@ -1635,18 +1659,33 @@ function drawMatterRecovery(focus) {
     } });
     if (ambiguous) control.setAttribute('data-recovery-close', '');
     box.append(el('div', { class: 'matter-recovery-row', role: 'status', 'data-recovery-request': write.request },
-      el('span', { text: ambiguous ? `${words} Review the current matter before making another change.` : words }),
+      el('span', {}, `${write.action} for `, link, ambiguous
+        ? ' could not be confirmed. Review the current matter before making another change.' : ' could not be confirmed.',
+      el('small', { 'data-recovery-reference': '', hidden: true })),
       control));
   }
   for (const row of box.children) {
     const write = attempts.get(row.getAttribute('data-recovery-request'));
-    if (write?.phase !== 'uncertain' || write.check) continue;
     const control = row.querySelector('button');
+    const reference = row.querySelector('[data-recovery-reference]');
+    const { id, lane, title } = write.before;
+    // Keep the reference once it has identified this action, even as others resolve.
+    if (reference.hidden && sharedTitles.has(title)) {
+      const detail = [lane && laneName(lane), `Matter ${id}`].filter(Boolean).join(' · ');
+      reference.textContent = detail;
+      reference.hidden = false;
+      row.querySelector('a').setAttribute('aria-label', `${title}, ${detail}`);
+      control.setAttribute('aria-label', `${control.getAttribute('aria-label')}, ${detail}`);
+    }
+    if (write.phase !== 'uncertain' || write.check) continue;
     const replay = blockingMatterReplay(write.before.id, write);
     control.setAttribute('aria-disabled', String(!!replay));
     setMatterReplayDescription(control, replay);
   }
   drawMatterPending();
+  if (keepInView && active === document.activeElement && !recoveryControlInView(active, box)) {
+    active.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }
   if (waiting.size && followsMatterNotice(focus) && !recoveryFocus?.detail) {
     revealMatterRecoveryFocus(focus.control);
   }
@@ -2234,7 +2273,7 @@ function openMore(matter, button) {
   waiting.textContent = back ? 'Back on the Brief' : 'Mark waiting';
   updateMoreReplay(matter.id);
   const day = sheet.querySelector('[data-more-day]');
-  day.min = firstSnoozeDay(new Date());
+  day.min = firstSnoozeDay(new Date()).min;
   day.value = '';
   clearMoreDayError(sheet);
   sheet.showPopover();
@@ -2282,20 +2321,24 @@ async function chooseMore(choice) {
     words = { waiting: `Marked waiting: ${matter.title}.`, dismissed: `Dismissed: ${matter.title}.`, open: `Back on the Brief: ${matter.title}.` }[choice];
   } else {
     const now = new Date();
-    const day = sheet.querySelector('[data-more-day]');
+    let until;
     if (choice === 'day') {
-      day.min = firstSnoozeDay(now);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(day.value) || day.value < day.min || day.validity?.valid === false) {
+      const day = sheet.querySelector('[data-more-day]');
+      const { min, today } = firstSnoozeDay(now);
+      day.min = min;
+      until = snoozeOnDay(day.value);
+      if (until === null || Date.parse(until) <= now.getTime() || day.validity?.valid === false) {
         const error = sheet.querySelector('[data-more-day-error]');
         day.setAttribute('aria-invalid', 'true');
         error.hidden = false;
-        error.textContent = 'Choose tomorrow or a later day.';
+        error.textContent = today ? 'Choose today or a later day.' : 'Choose tomorrow or a later day.';
         day.focus();
         return;
       }
       clearMoreDayError(sheet);
+    } else {
+      until = snoozeTimes(now)[choice];
     }
-    const until = choice === 'day' ? snoozeOnDay(day.value) : snoozeTimes(now)[choice];
     input = { matter: matter.id, to: 'snoozed', until };
     words = `Snoozed until ${whenName(until)}: ${matter.title}.`;
   }
