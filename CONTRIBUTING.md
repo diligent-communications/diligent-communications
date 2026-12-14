@@ -1,6 +1,6 @@
 # Contributing
 
-Welcome. Try the [local demo](README.md#try-the-brief) and tell us where the Brief is clear or confusing. Open the swim club follow-up and look for the saved quote under **Messages**. Can you tell what the club is asking from the quote?
+Welcome. Try the [local Northbank sample](README.md#try-the-brief) and tell us where the Brief is clear or confusing. Can you find the three sources for the pour, save a backup plan in **Notes**, then find the item under **Waiting** and bring it back to the Brief?
 
 ## How to help
 
