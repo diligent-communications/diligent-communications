@@ -4508,6 +4508,12 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
   const editorTop = form ? active.scrollTop : null;
   const selection = form && typeof active.selectionStart === 'number'
     ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
+  // Notes can redraw while Cancel, Undo or another control has focus.
+  const notesSelector = `[data-draft-key="${draftKey('notes')}"] textarea`;
+  const restingNotes = sameMatter ? box.querySelector(notesSelector) : null;
+  const notesPosition = restingNotes !== active && typeof restingNotes?.selectionStart === 'number'
+    ? { range: [restingNotes.selectionStart, restingNotes.selectionEnd, restingNotes.selectionDirection], top: restingNotes.scrollTop }
+    : null;
   const editField = (field) => editable({ ...field, matter, editing: stateRefresh && formKey === field.key });
 
   function currentUndo() {
@@ -4835,6 +4841,13 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
       if (selection) control.setSelectionRange?.(...selection);
       if (editorTop != null) control.scrollTop = editorTop;
       for (const [node, top] of scroll) node.scrollTop = top;
+    }
+  }
+  if (notesPosition) {
+    const nextNotes = box.querySelector(notesSelector);
+    if (nextNotes) {
+      nextNotes.setSelectionRange(...notesPosition.range);
+      nextNotes.scrollTop = notesPosition.top;
     }
   }
   fitNotesEditor();

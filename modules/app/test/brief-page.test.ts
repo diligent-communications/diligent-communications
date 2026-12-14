@@ -7817,6 +7817,7 @@ for (const scenario of ['refused', 'unconfirmed', 'cancelled'] as const) {
         assert.equal(undo.hidden, false);
         assert.equal(before.state, 'done');
         const field = () => box.querySelector('.field-edit [aria-label="Notes"]')!;
+        const cancel = () => field().parent!.querySelector('button[type="button"]')!;
         const feedback = () => field().parent!.querySelector('[data-field-feedback]');
         const saves = () => page.requests.filter(({ operation }) => operation === 'matter_edit').map(({ input }) =>
           input as { matter: string; request_id: string; notes: string; version: number });
@@ -7827,6 +7828,17 @@ for (const scenario of ['refused', 'unconfirmed', 'cancelled'] as const) {
         } else {
           page.rewrite('matter_edit', () => ({ result: 'invalid_input', description: 'The sample note was refused.' }), { unsent: true });
         }
+        const moveToCancel = scenario === 'refused';
+        const restored: unknown[][] = [];
+        if (moveToCancel) {
+          const dom = page.document as PageNode & { createElement(tag: string): PageNode };
+          const create = dom.createElement.bind(dom);
+          dom.createElement = (tag) => {
+            const node = create(tag);
+            if (tag === 'textarea') Object.assign(node, { setSelectionRange: (...range: unknown[]) => restored.push(range) });
+            return node;
+          };
+        }
         await typeNotes(box, sent);
         const held = page.hold('matter_edit');
         let newer = 'First synthetic note, with a second thought';
@@ -7836,20 +7848,24 @@ for (const scenario of ['refused', 'unconfirmed', 'cancelled'] as const) {
           assert.equal(field().parent!.querySelector('[data-matter-save]')!.textContent, 'Saving…');
           assert.equal(saves().length, 1);
           if (scenario === 'cancelled') {
-            await field().parent!.querySelectorAll('button').find((button) => button.textContent === 'Cancel')!.fire('click');
+            await cancel().fire('click');
             await typeNotes(box, sent);
             newer = sent;
           } else {
             field().value = newer;
             await field().fire('input');
           }
-          field().focus();
+          if (moveToCancel) {
+            Object.assign(field(), { selectionStart: 6, selectionEnd: 12, selectionDirection: 'backward' });
+            cancel().focus();
+          } else field().focus();
         } finally {
           held.release();
         }
         await page.idle();
         assert.equal(field().value, newer);
-        assert.equal(page.document.activeElement, field());
+        assert.equal(page.document.activeElement, moveToCancel ? cancel() : field());
+        if (moveToCancel) assert.deepEqual(restored, [[6, 12, 'backward']], 'the inactive Notes selection survives the refusal');
         assert.equal(field().parent!.querySelector('[data-matter-save]')!.textContent, 'Save');
         assert.equal(q(page, '[data-notice-text]').textContent, notice);
         assert.equal(undo.hidden, false, 'the field feedback leaves the original Undo available');
