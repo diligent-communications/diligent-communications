@@ -5542,6 +5542,145 @@ for (const [choice, to, label, from, later, laterTo, outcome, entry] of [
   });
 }
 
+for (const variant of ['Notes', 'custom field after Done', 'landed Mark waiting', 'outside edit', 'unconfirmed save',
+  'unrelated matter', 'newer disposition and Undo'] as const) {
+  test(`a followed Brief request uses only eligible confirmed field edits: ${variant}`, async () => {
+    const own = await startBriefInstall();
+    try {
+      const id = own.brief.matters.water!;
+      const other = own.brief.matters.deposit!;
+      const route = `#/matter/${id}`;
+      const read = () => own.atCommandLine.call('matter_get', { matter: id });
+      const original = (await read()).matter as Matter;
+      const custom = variant === 'custom field after Done';
+      const field = custom ? (await own.atCommandLine.call('field_add', { name: 'Reference', type: 'text' })).field as FieldOnScreen : null;
+      const to = custom ? 'done' : 'waiting';
+      const landed = variant === 'landed Mark waiting';
+      const winner = variant === 'newer disposition and Undo';
+      const retained = variant === 'Notes' || custom || landed;
+      const value = 'Confirmed local field';
+      await withPage(route, { wide: false, on: own }, async (page) => {
+        const detail = q(page, '[data-matter]');
+        const recovery = q(page, '[data-matter-recovery]');
+        const undo = q(page, '[data-notice-undo]');
+        const wait = async (ready: () => boolean, text: string) => {
+          const deadline = Date.now() + 6500;
+          await page.until(() => ready() || Date.now() >= deadline, text);
+          assert.ok(ready(), text);
+        };
+        const choose = async (choice: string) => {
+          await detail.querySelector('[data-more-anchor]')!.fire('click');
+          await chooseInSheet(page, choice);
+        };
+        const go = async (hash: string, shown: string) => {
+          page.go(hash);
+          await wait(() => detail.getAttribute('data-shows') === shown && detail.querySelector('[data-more-anchor]') !== null,
+            'the selected detail shows More');
+        };
+        const save = async (label: string, words: string) => {
+          const input = await editUndoField(detail, label, words);
+          await input.parent!.fire('submit');
+        };
+        const version = (number: number) => wait(() => detail.querySelector('.brief-done')?.getAttribute('data-done-version') === String(number),
+          `the detail shows revision ${number}`);
+        await version(original.version);
+        await page.idle();
+        const isFirst = (input: Record<string, unknown>) => input.matter === id && input.to === to;
+        page.rewrite('matter_set_state', unavailableMatterReply, { unsent: !landed, when: isFirst });
+        const first = page.hold('matter_set_state', 6000, isFirst);
+        let lateEdit: ReturnType<StandInPage['hold']> | undefined;
+        try {
+          if (custom) await detail.querySelector('.brief-done')!.fire('click');
+          else await choose('waiting');
+          await first.reached;
+          if (!winner) page.rewrite('matter_set_state', () => ({ result: 'not_allowed', description: 'Snooze was refused.' }), {
+            unsent: true, when: (input) => input.to === 'snoozed',
+          });
+          await choose('tomorrow');
+          if (winner) {
+            await wait(() => !undo.hidden && detail.querySelector('.badge-snoozed') !== null, 'the newer Snooze owns Undo');
+            await save('Notes', value);
+            await version(original.version + 2);
+            await save('Title', 'Confirmed local title');
+            await version(original.version + 3);
+            lateEdit = page.hold('matter_edit', 6000, (input) => input.matter === id);
+            await save('Notes', 'Late confirmed Notes');
+            await lateEdit.reached;
+            await undo.fire('click');
+            await wait(() => detail.querySelector('.badge-open') !== null, 'Undo displaces the older request before the edit receipt');
+            lateEdit.release();
+          } else {
+            await wait(() => !q(page, '[data-snooze-refusal]').hidden, 'Snooze is refused before the edit');
+            if (landed) {
+              await go(`${route}?observed=1`, id);
+              await version(original.version + 1);
+            }
+            if (variant === 'outside edit' || variant === 'unrelated matter') {
+              assert.equal((await own.atCommandLine.call('matter_edit', { matter: id, version: original.version, notes: value })).result, 'changed');
+              if (variant === 'unrelated matter') {
+                await go(`#/matter/${other}`, other);
+                await save('Notes', 'A different matter changed');
+                await wait(() => detail.textContent.includes('A different matter changed') && !detail.querySelector('.field-edit'), 'the other matter saved');
+                await go(route, id);
+              }
+            } else {
+              if (variant === 'unconfirmed save') page.rewrite('matter_edit', unavailableMatterReply, { times: 2, when: (input) => input.matter === id });
+              await save(field ? 'Reference' : 'Notes', value);
+              await version(original.version + (landed ? 2 : 1));
+              if (variant === 'unconfirmed save') {
+                await wait(() => detail.textContent.includes('The last save is unconfirmed'), 'the edit has no confirmed receipt');
+              }
+              if (landed) {
+                await save('Title', 'Confirmed local title');
+                await version(original.version + 3);
+              }
+            }
+          }
+        } finally {
+          first.release();
+          lateEdit?.release();
+        }
+        await page.idle();
+        const firstSends = matterWritesOn(page, to);
+        assert.equal(firstSends.length, 1, 'the followed request was not automatically resent');
+        assert.equal(matterWritesOn(page, 'snoozed').length, 1);
+        const beforeRetry = (await read()).matter as Matter;
+        if (winner) {
+          assert.equal(matterWritesOn(page, 'open').length, 1);
+          assert.equal(beforeRetry.state, 'open');
+          assert.equal(beforeRetry.version, original.version + 5);
+          assert.equal(beforeRetry.notes, 'Late confirmed Notes');
+          assert.equal(beforeRetry.title, 'Confirmed local title');
+          assert.equal(recovery.hidden, true, 'a late edit receipt cannot restore the displaced request');
+          return;
+        }
+        assert.equal(beforeRetry.state, landed ? 'waiting' : 'open');
+        assert.equal(beforeRetry.version, original.version + (landed ? 3 : 1));
+        if (!retained) {
+          assert.equal(recovery.hidden, true, 'the unexplained revision is not credited to the original request');
+          assert.equal(beforeRetry.notes, value);
+          return;
+        }
+        const retry = recovery.querySelector(`[data-recovery-request="${firstSends[0]!.request_id}"] button`);
+        assert.equal(retry?.textContent, custom ? 'Retry Done' : 'Retry Mark waiting');
+        assert.equal(retry?.getAttribute('aria-disabled'), 'false');
+        await retry!.fire('click');
+        await page.idle();
+        assert.deepEqual(matterWritesOn(page, to), [firstSends[0], firstSends[0]]);
+        const result = await read();
+        const final = result.matter as Matter;
+        assert.equal(final.state, to);
+        assert.equal(final.version, beforeRetry.version + (landed ? 0 : 1));
+        assert.equal(field ? (result.values as Record<string, string>)[field.id] : final.notes, value);
+        if (landed) assert.equal(final.title, 'Confirmed local title');
+        assert.equal(recovery.hidden, true);
+      });
+    } finally {
+      await own.close();
+    }
+  });
+}
+
 test('phone matter badges announce confirmed Done, Undo, More and Reopen before Back', async () => {
   const id = it.brief.matters.registration!;
   await it.atCommandLine.call('matter_set_state', { matter: id, to: 'waiting' });

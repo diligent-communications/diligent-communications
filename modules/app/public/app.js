@@ -4689,26 +4689,26 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
     : null;
   const editField = (field) => editable({ ...field, matter, editing: stateRefresh && formKey === field.key });
 
-  function currentUndo() {
-    const attempt = matterWrites.get(matter.id);
-    if (attempt?.action === 'Undo' && !attempt.displaced) return attempt;
-    return noticeUndoes(matter.id) ? notice.matterUndo : null;
+  function fieldEditAttempts() {
+    const attempts = matterAttempts(matter.id).filter((write) =>
+      (savingMatterWrite(write) || matterRecovery(write.phase)) && (write.attempted || write.action === 'Undo'));
+    const undo = noticeUndoes(matter.id) ? notice.matterUndo : null;
+    if (undo && !attempts.includes(undo)) attempts.push(undo);
+    return attempts.filter((write) =>
+      write.session === drawn.session && !write.displaced && !olderDisposition(write.before) &&
+      matter.version >= write.before.version &&
+      (sameMatterDisposition(matter, write.before) || sameDisposition(matter, write.input)));
   }
 
-  function currentDone() {
-    const attempt = matterWrites.get(matter.id);
-    return attempt?.action === 'Done' && attempt.attempted && !attempt.displaced && !attempt.followed &&
-      matter.version >= attempt.before.version && sameMatterDisposition(matter, attempt.before) ? attempt : null;
-  }
-
-  function rememberMatterEdit({ undo, done }, answer) {
+  function rememberMatterEdit(writing, answer) {
     if (answer.result !== 'changed' || answer.matter.id !== matter.id) return;
     // Both edit operations check the version sent by the form. Credit only
     // the exact transition while the same attempt still owns the evidence.
     if (!olderObservation(answer.matter) && !olderDisposition(answer.matter) &&
         answer.matter.version === matter.version + 1 && sameMatterDisposition(answer.matter, matter)) {
-      if (undo?.session === drawn.session && currentUndo() === undo) undo.editRevisions.add(matter.version);
-      if (done?.session === drawn.session && currentDone() === done) done.editRevisions.add(matter.version);
+      for (const write of fieldEditAttempts()) {
+        if (writing.includes(write)) write.editRevisions.add(matter.version);
+      }
     }
     rememberMatterRead(answer.matter);
   }
@@ -4720,7 +4720,7 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
   // the matter changed first, the page is shown as it is now with what was
   // typed still in its control.
   async function save(field, value, sent) {
-    const writing = { undo: currentUndo(), done: currentDone() };
+    const writing = fieldEditAttempts();
     const answer = await change('matter_edit', { matter: matter.id, version: matter.version, [field]: value });
     rememberMatterEdit(writing, answer);
     return saved(draftKey(field), sent, answer);
@@ -4728,7 +4728,7 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
 
   // A value of one of the person's fields, on the same rule as a field of the matter's own.
   async function saveValue(field, value, sent) {
-    const writing = { undo: currentUndo(), done: currentDone() };
+    const writing = fieldEditAttempts();
     const answer = await change('matter_field_set', { matter: matter.id, version: matter.version, field: field.id, field_version: sent.draft.fieldVersion ?? field.version, value });
     rememberMatterEdit(writing, answer);
     // Refused because the field changed: kept on the draft, so whichever box
