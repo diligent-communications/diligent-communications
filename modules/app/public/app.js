@@ -1161,18 +1161,24 @@ function notesBeforeRetry(id, focus) {
     width: window.innerWidth, height: window.innerHeight };
 }
 
+function shortNotesRoom(form) {
+  const style = window.getComputedStyle(form);
+  const rem = Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize);
+  const target = Number.parseFloat(style.getPropertyValue('--base-size-44')) * rem;
+  const warning = Number.parseFloat(style.getPropertyValue('--editor-message-min')) * rem;
+  const actions = form.querySelector('.field-actions');
+  const editor = Math.max(target, actions.getBoundingClientRect().height);
+  // The 2 px outline and 2 px offset need room on both sides.
+  return { editor: editor + warning + Number.parseFloat(style.rowGap) + 8, notice: target + 8 };
+}
+
 function keepNotesInView(box, previous) {
   const form = box.querySelector(`[data-draft-key="${previous.key}"]:has(> .field-messages)`);
   if (!shortMatterDetail(form) || !visibleControl(form)) return;
-  const ring = 4;
-  const room = briefControlRoom(form, briefScrollRoom(), ring);
+  const room = briefControlRoom(form, briefScrollRoom(), 4);
   if (!room) return;
-  const style = window.getComputedStyle(form);
-  const actions = form.querySelector('.field-actions');
-  const editor = Math.max(Number.parseFloat(style.getPropertyValue('--base-size-44')), actions.getBoundingClientRect().height);
-  const message = Number.parseFloat(style.getPropertyValue('--editor-message-min'));
   const bottom = Math.min(room.bottom, ...room.notices.map((notice) => notice.top));
-  const minimum = editor + message + Number.parseFloat(style.rowGap) + ring * 2;
+  const minimum = shortNotesRoom(form).editor;
   // Restore the former position only when the new warning and title still
   // leave part of the same editor covered after fitting it in place.
   if (!Number.isFinite(minimum) || (room.rect.top >= room.top && bottom - room.rect.top >= minimum)) return;
@@ -1587,6 +1593,7 @@ function drawMatterPending() {
   const status = document.querySelector('[data-matter-pending-status]');
   if (announcements.length) status.textContent = announcements.join(' ');
   else if (!anySaving && status.textContent) status.textContent = '';
+  fitShortNotesEditor();
 }
 
 function drawMatterRecovery(focus) {
@@ -10890,13 +10897,26 @@ if (typeof document !== 'undefined') {
       fitShortNotesEditor = () => {
         if (window.innerHeight > 450 || screenIs(WIDE)) return;
         const form = document.querySelector('[data-view="matter"]:not([hidden]) .field-edit:has(> .field-messages)');
+        const formTop = form?.getBoundingClientRect().top;
+        const headerBottom = header.getBoundingClientRect().bottom;
+        // Reserve only the warning, controls and their rings at a visible
+        // editor's current position. Their fitted height depends on the
+        // stack, so using it here would feed one resize back into the other.
+        let editorEdge = 0;
+        if (form && formTop >= headerBottom) {
+          const room = shortNotesRoom(form);
+          const edge = Math.ceil(formTop + room.editor);
+          if (edge + room.notice <= stack.getBoundingClientRect().bottom) editorEdge = edge;
+        }
+        const noticeTop = `${editorEdge}px`;
+        if (stackSize.getPropertyValue('--notes-notice-top') !== noticeTop) stackSize.setProperty('--notes-notice-top', noticeTop);
         if (form) {
           const height = `${Math.ceil(stack.getBoundingClientRect().height)}px`;
           if (stackSize.getPropertyValue('--notice-stack-height') !== height) stackSize.setProperty('--notice-stack-height', height);
         }
         // An outside title edit can wrap above the form. Read its new start
         // without moving the page or taking focus from the person.
-        const offset = form ? Math.max(0, Math.ceil(form.getBoundingClientRect().top - header.getBoundingClientRect().bottom - 4)) : 0;
+        const offset = form ? Math.max(0, Math.ceil(formTop - headerBottom - 4)) : 0;
         const next = `${offset}px`;
         if (stackSize.getPropertyValue('--editor-top-offset') !== next) stackSize.setProperty('--editor-top-offset', next);
       };

@@ -572,6 +572,27 @@ test('a short Notes warning leaves room for the textarea and both actions', () =
   }
 });
 
+test('a short warned Notes editor keeps its lower ring clear when pending notices grow', () => {
+  const short = '(max-width: 999px) and (max-height: 450px)';
+  const noticeWithEditor = 'body:has(> .notice-stack > .notice:not([hidden])):has([data-view="matter"]:not([hidden]) .field-edit > .field-messages)';
+  const stack = '.notice-stack';
+  const cap = declared('', stack, 'max-height')!;
+  const bottom = declared('', 'body:has(> .status-bar:not([hidden])) > .notice-stack', '--notice-bottom')!;
+  const top = declared(short, `${noticeWithEditor} > ${stack}`, '--notice-top');
+  assert.ok(top, 'every visible notice respects the warned editor, including pending Undo');
+  for (const [width, height, formTop, screenTop] of [[360, 340, 93, 177], [320, 300, 57, 165]]) {
+    const viewport = { width, height };
+    // The editor reserves the compact warning, one row of thumb-sized
+    // controls, their gap and the focus clearance at its measured position.
+    const edge = formTop + 24 + 44 + 8 + 8;
+    const occupied: string = top.replace('var(--notice-header-height, var(--frame-top))', '53px')
+      .replace('var(--detail-notice-room)', '112px').replace('var(--notes-notice-top, 0px)', `${edge}px`);
+    assert.equal(cssPx(rules, [], occupied, viewport), screenTop);
+    assert.ok(cssPx(rules, [], cap.replace('var(--notice-top)', occupied).replace('var(--notice-bottom)', bottom), viewport) >= 52);
+    assert.equal(cssPx(rules, [], occupied.replace(`${edge}px`, '0px'), viewport), 165);
+  }
+});
+
 test('the status bar is one line of one height, which is exactly the room the page keeps for it: what does not fit scrolls sideways with no scrollbar to make the bar taller', () => {
   const window = { width: 1000, height: 700 };
   for (const [medias, tall] of [[[MOUSE], 25], [[], 45]] as [string[], number][]) {

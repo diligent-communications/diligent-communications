@@ -1987,6 +1987,10 @@ body:has(> .notice-stack > .matter-recovery:not([hidden])) {
     scroll-padding-block: var(--base-size-4);
   }
 
+  body:has(> .notice-stack > .notice:not([hidden])):has([data-view="matter"]:not([hidden]) .field-edit > .field-messages) > .notice-stack {
+    --notice-top: max(calc(var(--notice-header-height, var(--frame-top)) + var(--detail-notice-room)), var(--notes-notice-top, 0px));
+  }
+
   body:has(> .notice-stack > .notice:not([hidden])) [data-view="matter"]:not([hidden]) .field-edit textarea {
     /* An open editor still needs its actions when focus moves to Retry or Undo. */
     max-height: max(var(--base-size-44), calc(var(--page-room) - var(--notice-header-height, var(--frame-top)) -
