@@ -9,3 +9,4 @@ This repository is building an app that shows one Brief of what needs the person
 - Start a part contract from the [blank template](_templates/module-CONTEXT.md).
 
 Bot PRs: on (set 2026-12-01, Orca item 317)
+Build phase: Build (set 2026-12-16, Orca item 800)
