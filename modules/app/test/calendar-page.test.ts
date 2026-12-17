@@ -475,7 +475,7 @@ test('a refusal made before anything was sent asks the calendar nothing and neve
   await withScreen('#/accounts', async (page) => {
     await page.until(() => page.document.querySelectorAll('[data-accounts] li').length > 0, 'the mailboxes');
     const row = page.document.querySelectorAll('[data-accounts] li').find((li) => li.querySelector('h3')?.textContent === 'Personal')!;
-    assert.deepEqual(row.querySelectorAll('button').map((one) => one.textContent.trim()), ['Grant calendar', 'Disconnect']);
+    assert.deepEqual(row.querySelectorAll('button').filter((one) => one.closest('details') === null).map((one) => one.textContent.trim()), ['Grant calendar', 'Disconnect']);
     assert.equal(row.querySelector('[data-calendar-granted]'), null);
   });
 
@@ -487,7 +487,7 @@ test('a refusal made before anything was sent asks the calendar nothing and neve
     await page.until(() => page.document.querySelector('[data-calendar-granted]') !== null, 'the granted line');
     const row = page.document.querySelectorAll('[data-accounts] li').find((li) => li.querySelector('h3')?.textContent === 'Personal')!;
     assert.equal(row.querySelector('[data-calendar-granted]')!.textContent, 'Calendar granted: events you add go to its primary calendar.');
-    assert.deepEqual(row.querySelectorAll('button').map((one) => one.textContent.trim()), ['Disconnect']);
+    assert.deepEqual(row.querySelectorAll('button').filter((one) => one.closest('details') === null).map((one) => one.textContent.trim()), ['Disconnect']);
   });
   const inserts = (await seen()).inserts.length;
   const added = await person.call('event_add', { request_id: crypto.randomUUID(), proposal, version: 1 });
