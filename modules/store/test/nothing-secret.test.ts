@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import type { Answer } from '../../../contracts/operation.ts';
+import { loadMadeUpBrief } from '../../brief/test/helpers/made-up.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { agentConnection, commandLine, post, screen } from '../../host/test/helpers/ways.ts';
@@ -89,6 +90,17 @@ test('after every kind of sign-in has been made and used, none is in the databas
   assert.equal(typeof grant.token, 'string');
   await onScreen.call('agent_set', grantRequest);
   answers.push((await post(running, 'whoami', {}, { authorization: `Bearer ${String(grant.token)}` })).answer);
+  const brief = await loadMadeUpBrief(await running.database(), 'you');
+  const actConnection = await agentConnection(running, String(grant.token));
+  try {
+    const act = watched(actConnection);
+    const matter = brief.matters.registration!;
+    const done = await act.call('matter_done', { matter, version: 1 });
+    assert.equal(done.result, 'changed');
+    assert.equal((await act.call('matter_undo_done', { matter, done_version: done.done_version })).result, 'changed');
+  } finally {
+    await actConnection.close();
+  }
 
   // Two capture devices, one paired from the screen and one at the command
   // line: a repeat of each start, a wrong code, a code tried a second time,
@@ -184,6 +196,7 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'access_setup_codes',
     'access_tries',
     'activity',
+    'brief_done_changes',
     'brief_field_values',
     'brief_fields',
     'brief_history',
@@ -194,6 +207,8 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'connections_pending',
     'effects_calendar_claims',
     'effects_calendar_proposals',
+    'effects_github_comment_attempts',
+    'effects_github_comments',
     'effects_github_issues',
     'effects_github_requests',
     'effects_prepared_replies',

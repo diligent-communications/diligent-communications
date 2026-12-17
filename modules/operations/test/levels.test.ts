@@ -76,6 +76,6 @@ test('the catalog matches the closed lists of operations at You, none and Act', 
       'view_save',
     ],
     none: ['account_connect_finish', 'capture_pair_finish', 'password_set', 'sign_in'],
-    act: ['person_add', 'person_reach_add'],
+    act: ['matter_done', 'matter_undo_done', 'person_add', 'person_reach_add'],
   });
 });

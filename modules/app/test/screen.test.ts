@@ -119,6 +119,9 @@ test('every operation for the screen has a caller, and each form takes inputs it
   assert.equal(script.RETURN_PATH, RETURN_PATH);
   const reachedByReturn = new Set(['account_connect_finish']);
   const withoutScreenEntry = new Set([
+    // Agents use the versioned Done contract. The owner screen uses its normal disposition control.
+    'matter_done',
+    'matter_undo_done',
     // An agent proposes a reply. The screen can read and discard it.
     'action_prepare',
     // An agent suggests a dated step. The person accepts or declines it on

@@ -83,6 +83,15 @@ export const briefTables: Tables = {
     ) STRICT`,
     'CREATE UNIQUE INDEX brief_fields_live_name ON brief_fields (lower(name)) WHERE archived = 0',
     'CREATE TABLE brief_field_values (matter TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL CHECK (length(value) BETWEEN 1 AND 200), PRIMARY KEY (matter, field)) STRICT',
+    `CREATE TABLE brief_done_changes (
+      matter TEXT NOT NULL,
+      done_version INTEGER NOT NULL CHECK (done_version >= 2),
+      who TEXT NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('open', 'waiting', 'dismissed', 'snoozed')),
+      snoozed_until TEXT,
+      PRIMARY KEY (matter, done_version),
+      CHECK ((state = 'snoozed') = (snoozed_until IS NOT NULL))
+    ) STRICT`,
   ],
 };
 
@@ -217,6 +226,31 @@ function stateLine(from: MatterState, to: MatterState, until: string | null): st
     case 'open':
       return from === 'done' || from === 'dismissed' ? 'Reopened.' : 'Back on the Brief.';
   }
+}
+
+function stateChange(matter: Matter, to: MatterState, until: string | null, who: Who, now: Date, undoDone = false): Outcome & { writes: Write[] } {
+  const at = now.toISOString();
+  const after: Matter = { ...matter, version: matter.version + 1, state: to, snoozed_until: until };
+  const line = stateLine(matter.state, to, until);
+  return {
+    on: `matter:${matter.id}`,
+    answer: { result: 'changed', description: `The matter "${matter.title}" is now ${to}.`, matter: after },
+    writes: [
+      stillAt(matter),
+      {
+        sql: 'UPDATE brief_matters SET version = ?, state = ?, snoozed_until = ?, state_as_of = ? WHERE id = ? AND version = ?',
+        values: [after.version, to, until, at, matter.id, matter.version],
+      },
+      historyWrite(matter.id, { at, who, what: undoDone ? `Undid Done. ${line}` : line }),
+    ],
+  };
+}
+
+function dispositionChanged(matter: Matter): Outcome {
+  return {
+    on: `matter:${matter.id}`,
+    answer: { result: 'changed_since', description: 'The matter changed first. Read it again.', matter },
+  };
 }
 
 // The line of each matter shown, by its ID: since when it has waited, the
@@ -498,21 +532,64 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
       if (matter.state === to && matter.snoozed_until === until) {
         return { on, answer: { result: 'already_so', description: `The matter was already ${to}.`, matter } };
       }
+      return stateChange(matter, to, until, whoOf(caller)!, now);
+    },
+
+    async matter_done({ caller, input, now }) {
+      const matter = await matterById(store, String(input.matter));
+      if (matter === undefined) {
+        return unknownMatter();
+      }
+      if (matter.version !== input.version) {
+        return dispositionChanged(matter);
+      }
+      if (matter.state === 'done') {
+        return {
+          on: `matter:${matter.id}`,
+          answer: { result: 'already_so', description: 'The matter was already done.', matter },
+          writes: [stillAt(matter)],
+        };
+      }
       const who = whoOf(caller)!;
-      const after: Matter = { ...matter, version: matter.version + 1, state: to, snoozed_until: until };
+      const doneVersion = matter.version + 1;
+      const change = stateChange(matter, 'done', null, who, now);
       return {
-        on,
-        answer: { result: 'changed', description: `The matter "${matter.title}" is now ${to}.`, matter: after },
+        ...change,
+        answer: { ...change.answer, done_version: doneVersion },
         writes: [
-          stillAt(matter),
+          ...change.writes,
           {
-            // The person set this state now, so it is as of now.
-            sql: 'UPDATE brief_matters SET version = ?, state = ?, snoozed_until = ?, state_as_of = ? WHERE id = ? AND version = ?',
-            values: [after.version, to, until, now.toISOString(), matter.id, matter.version],
+            sql: 'INSERT INTO brief_done_changes (matter, done_version, who, state, snoozed_until) VALUES (?, ?, ?, ?, ?)',
+            values: [matter.id, doneVersion, who, matter.state, matter.snoozed_until],
           },
-          historyWrite(matter.id, { at: now.toISOString(), who, what: stateLine(matter.state, to, until) }),
         ],
       };
+    },
+
+    async matter_undo_done({ caller, input, now }) {
+      const matter = await matterById(store, String(input.matter));
+      if (matter === undefined) {
+        return unknownMatter();
+      }
+      if (matter.version !== input.done_version) {
+        return dispositionChanged(matter);
+      }
+      const who = whoOf(caller)!;
+      const [before] = await store.rows<Pick<Matter, 'state' | 'snoozed_until'>>(
+        'SELECT state, snoozed_until FROM brief_done_changes WHERE matter = ? AND done_version = ? AND who = ?',
+        matter.id, matter.version, who,
+      );
+      if (matter.state !== 'done' || before === undefined) {
+        return {
+          on: `matter:${matter.id}`,
+          answer: { result: 'not_own_done', description: 'There is no Done change by this caller to undo at that matter version.' },
+          writes: [stillAt(matter)],
+        };
+      }
+      if (before.snoozed_until !== null && new Date(before.snoozed_until) <= now) {
+        return stateChange(matter, 'open', null, who, now, true);
+      }
+      return stateChange(matter, before.state, before.snoozed_until, who, now, true);
     },
 
     async link_move_message({ caller, input, now }) {

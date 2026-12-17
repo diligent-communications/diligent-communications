@@ -226,13 +226,14 @@ export async function startInstall(
 // for tests, `createTestHarness`, keeps the database in memory only. When a
 // later wrangler drops the older call, this helper starts the local runtime
 // as a child process with its data folder set, and stops it the same way.
-export async function startInstallOnDisk(folder: string, setupCode: string): Promise<Pick<Install, 'origin' | 'setupCode' | 'fetch' | 'close'>> {
+export async function startInstallOnDisk(folder: string, setupCode: string, testEntry?: string): Promise<Pick<Install, 'origin' | 'setupCode' | 'fetch' | 'close'>> {
   if (!path.resolve(folder).startsWith(testFolder + path.sep)) {
     throw new Error('The database file must be kept inside the test folder.');
   }
   const { unstable_startWorker } = await import('wrangler');
   const worker = await unstable_startWorker({
     config: path.join(REPOSITORY, 'wrangler.jsonc'),
+    ...(testEntry === undefined ? {} : { entrypoint: path.join(REPOSITORY, testEntry) }),
     // Secrets only from what the test hands it: a secrets-file list that names
     // one file in the test folder that does not exist, so the checkout's own
     // secrets file is not read.

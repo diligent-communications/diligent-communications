@@ -202,7 +202,7 @@ export const githubIssueOperations: readonly Operation[] = [
     input: {
       matter: { ...matter, required: true },
       issue_id: { kind: 'text', required: true, max: 256, meaning: 'The verified GitHub issue node shown to the owner.' },
-      title: editTitle, original_title: { ...editTitle, keep_space: true, meaning: 'The issue title the owner saw.' },
+      title: editTitle, original_title: { ...editTitle, lines: 'many', keep_space: true, meaning: 'The issue title the owner saw.' },
       description: editDescription, original_description: { ...editDescription, meaning: 'The issue description the owner saw.' },
       confirm: confirmWrite,
     },
@@ -224,7 +224,7 @@ export const githubIssueOperations: readonly Operation[] = [
     meaning: 'Confirm one addition or removal on the verified linked issue, keeping unrelated assignees and labels.',
     input: { ...memberTarget, confirm: confirmWrite,
       node: { kind: 'text', required: true, max: 256, meaning: 'The selected choice node returned by GitHub.' },
-      name: { kind: 'text', required: true, max: 50, keep_space: true, meaning: 'The login or label name shown to the owner.' } },
+      name: { kind: 'text', required: true, max: 50, lines: 'many', keep_space: true, meaning: 'The login or label name shown to the owner.' } },
     results: { issue_updated: results.issue_updated, issue_member_unavailable: results.issue_member_unavailable,
       issue_member_unchanged: results.issue_member_unchanged, issue_member_unknown: results.issue_member_unknown,
       issue_refused: results.issue_refused, issue_sync_held: results.issue_sync_held, ...commonResults },

@@ -17,6 +17,8 @@ import type { Answer } from '../../../contracts/operation.ts';
 import { isAgent } from '../../../contracts/agent.ts';
 import type { Agent } from '../../../contracts/agent.ts';
 import type { ActivityEntry } from '../../../contracts/activity.ts';
+import type { HistoryLine, Matter } from '../../../contracts/matter.ts';
+import { loadMadeUpBrief } from '../../brief/test/helpers/made-up.ts';
 import { connect } from '../../connections/test/helpers/connect.ts';
 import { PRETEND_ACCOUNTS, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
 import { AGENT_CONNECTION_PATH } from '../../mcp/src/address.ts';
@@ -262,6 +264,103 @@ test('a named Act agent adds a confirmed person and phone through the CLI bridge
   assert.equal((await bridge.call('person_add', add)).result, 'not_allowed');
   assert.equal((await mcp.call('person_reach_add', reach)).result, 'not_allowed');
   assert.deepEqual((await owner.call('person_reach_list', { person: person.id })).reach, listed.reach);
+});
+
+test('a named Act agent can mark Done and undo across the CLI bridge and MCP', async (t) => {
+  const install = await startInstall();
+  t.after(() => install.close());
+  const person = screen(install);
+  const password = madeUp('password');
+  assert.equal((await person.call('password_set', { code: install.setupCode, password })).result, 'set');
+  assert.equal((await person.call('sign_in', { password })).result, 'signed_in');
+  const parts = await loadMadeUpBrief(await install.database(), 'you');
+  const matter = parts.matters.registration!;
+  const waiting = await person.call('matter_set_state', { matter, to: 'waiting' });
+  assert.equal(waiting.result, 'changed');
+
+  async function makeAgent(name: string, level: 'act' | 'read' | 'prepare') {
+    const created = await person.call('agent_create', { name, level: level === 'act' ? 'prepare' : level });
+    assert.equal(created.result, 'created');
+    const agent = created.agent as Agent;
+    const granted = level === 'act' ? await person.call('agent_set', { agent: agent.id, level }) : created;
+    assert.equal(granted.result, level === 'act' ? 'act_granted' : 'created');
+    const token = String(granted.token);
+    const mcp = await agentConnection(install, token, 'newer');
+    t.after(() => mcp.close());
+    const identified = (await mcp.call('whoami')).agent as Agent;
+    assert.deepEqual({ id: identified.id, name: identified.name, level: identified.level }, { id: agent.id, name, level });
+    return { who: `agent:${agent.id}`, token, mcp };
+  }
+
+  const actor = await makeAgent('Fictional project agent', 'act');
+  const peer = await makeAgent('Fictional peer agent', 'act');
+  const reader = await makeAgent('Fictional reader', 'read');
+  const preparer = await makeAgent('Fictional preparer', 'prepare');
+  const cli = commandLine(install);
+  assert.equal(await cli.run(['--install', install.origin, 'mcp', '--token'], [actor.token]), 0);
+  const bridge = await startBridge(cli.home);
+  t.after(() => bridge.close());
+  assert.equal(`agent:${((await bridge.call('whoami')).agent as Agent).id}`, actor.who);
+
+  const detail = async () => {
+    const answer = await person.call('matter_get', { matter });
+    assert.equal(answer.result, 'matter');
+    return { matter: answer.matter as Matter, history: answer.history as HistoryLine[] };
+  };
+  const before = await detail();
+  const done = { matter, version: before.matter.version, request_id: madeUp('done-request') };
+  const undo = { matter, done_version: before.matter.version + 1, request_id: madeUp('undo-request') };
+  for (const client of [reader.mcp, preparer.mcp]) {
+    assert.equal((await client.call('matter_done', done)).result, 'not_allowed');
+    assert.equal((await client.call('matter_undo_done', undo)).result, 'not_allowed');
+  }
+  assert.deepEqual(await detail(), before);
+  assert.equal((await actor.mcp.call('matter_set_state', { matter, to: 'dismissed' })).result, 'not_allowed');
+
+  // Drop the first transport response after the install has handled the call.
+  const lost = newerCall(1, 'matter_done', done);
+  const response = await install.fetch(AGENT_CONNECTION_PATH, {
+    method: 'POST', body: lost.body,
+    headers: { ...lost.headers, authorization: `Bearer ${actor.token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+  });
+  await response.body?.cancel();
+  const afterDone = await detail();
+  assert.equal(afterDone.matter.state, 'done');
+  assert.equal(afterDone.matter.version, undo.done_version);
+  assert.deepEqual(afterDone.history.slice(1), before.history);
+  assert.deepEqual(afterDone.history[0], { at: afterDone.history[0]!.at, who: actor.who, what: 'Marked done.' });
+
+  const recovered = await bridge.call('matter_done', done);
+  assert.equal(recovered.result, 'changed');
+  assert.equal(recovered.done_version, undo.done_version);
+  assert.deepEqual(await actor.mcp.call('matter_done', done), recovered);
+  assert.equal((await actor.mcp.call('matter_done', { ...done, version: undo.done_version })).result, 'request_id_reused');
+  const noop = await actor.mcp.call('matter_done', { matter, version: undo.done_version });
+  assert.equal(noop.result, 'already_so');
+  assert.equal(Object.hasOwn(noop, 'done_version'), false);
+  assert.equal((await peer.mcp.call('matter_undo_done', { matter, done_version: undo.done_version })).result, 'not_own_done');
+  assert.deepEqual(await detail(), afterDone);
+
+  const restored = await actor.mcp.call('matter_undo_done', undo);
+  assert.equal(restored.result, 'changed');
+  assert.deepEqual(await bridge.call('matter_undo_done', undo), restored);
+  const afterUndo = await detail();
+  assert.deepEqual(restored.matter, { ...before.matter, version: undo.done_version + 1 });
+  assert.deepEqual(afterUndo.matter, restored.matter);
+  assert.deepEqual(afterUndo.history.slice(1), afterDone.history);
+  assert.deepEqual(afterUndo.history[0], { at: afterUndo.history[0]!.at, who: actor.who, what: 'Undid Done. Marked waiting.' });
+
+  const entries = (await person.call('activity_list', { limit: 100 })).entries as ActivityEntry[];
+  const actions = entries.filter((entry) => entry.operation === 'matter_done' || entry.operation === 'matter_undo_done');
+  for (const who of [reader.who, preparer.who]) {
+    assert.deepEqual(actions.filter((entry) => entry.who === who).map(({ result, on }) => ({ result, on })), [
+      { result: 'not_allowed', on: null }, { result: 'not_allowed', on: null },
+    ]);
+  }
+  assert.deepEqual(actions.filter((entry) => entry.who === actor.who && entry.result === 'changed')
+    .map(({ operation, on }) => ({ operation, on })).reverse(), [
+    { operation: 'matter_done', on: `matter:${matter}` }, { operation: 'matter_undo_done', on: `matter:${matter}` },
+  ]);
 });
 
 test('agent reads agree on the screen request path, command-line bridge and agent connection', async (t) => {

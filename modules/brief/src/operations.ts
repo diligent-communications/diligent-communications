@@ -10,7 +10,9 @@ export const WORDS_LIMIT = 200;
 export const THREADS_LIMIT = 100;
 
 const matterInput = { kind: 'text', meaning: 'The ID of the matter.', required: true, max: 64 } as const;
-const versionOf = (what: string, required: boolean) => ({ kind: 'count', meaning: `The version of the ${what} that was shown.`, required, min: 1, max: 2_147_483_647 }) as const;
+const versionOf = (what: string, required: boolean, max = 2_147_483_647) => ({ kind: 'count', meaning: `The version of the ${what} that was shown.`, required, min: 1, max }) as const;
+// Leave one safe integer for the version written by Undo.
+const MAX_DONE_VERSION = Number.MAX_SAFE_INTEGER - 1;
 const fieldInput = { kind: 'text', meaning: 'The ID of the field.', required: true, max: 64 } as const;
 const choicesMeaning = `One choice to a line, at most ${FIELD_LIMITS.choices}, each 1 to ${FIELD_LIMITS.choice} characters.`;
 
@@ -105,6 +107,38 @@ export const briefOperations: readonly Operation[] = [
       already_so: 'The matter was already in that state. Nothing was changed.',
       unknown_matter: unknownMatter,
     },
+  },
+  {
+    name: 'matter_done',
+    part: 'brief',
+    meaning: 'Mark the version of a matter you read Done. Only a change returns a done_version for matter_undo_done.',
+    level: 'act',
+    changes: true,
+    request_id: true,
+    input: { matter: matterInput, version: versionOf('matter', true, MAX_DONE_VERSION - 1) },
+    results: {
+      changed: 'The matter was marked Done. Keep done_version to undo this change.',
+      already_so: 'The matter was already Done. Nothing was changed.',
+      unknown_matter: unknownMatter,
+    },
+  },
+  {
+    name: 'matter_undo_done',
+    part: 'brief',
+    meaning: 'Undo your own exact matter_done change if the matter is still at that version. An elapsed snooze returns to Open.',
+    level: 'act',
+    changes: true,
+    request_id: true,
+    input: {
+      matter: matterInput,
+      done_version: { ...versionOf('matter', true, MAX_DONE_VERSION), meaning: 'The done_version returned by your matter_done change.' },
+    },
+    results: {
+      changed: 'The matter returned to its prior disposition, or to Open if its snooze elapsed.',
+      not_own_done: 'There is no Done change by this caller to undo at that matter version.',
+      unknown_matter: unknownMatter,
+    },
+    refusals: ['not_own_done'],
   },
   {
     // The work is brief's: it knows whether the matter the message goes to
