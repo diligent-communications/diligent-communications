@@ -349,6 +349,7 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
   function summary(row: IssueRow, values: SyncValues) {
     return {
       matter: row.matter, repository: row.repository, repository_id: row.repository_id, number: row.number,
+      issue_id: row.issue_node,
       state: values.seen_state ?? values.agreed_state,
       close_reason: values.seen_state === null ? values.agreed_reason : values.seen_reason,
       pending: pendingOf(values),

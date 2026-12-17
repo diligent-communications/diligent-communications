@@ -3037,6 +3037,11 @@ main > section[data-view="texts"] {
   display: none;
 }
 
+[data-github-sync] li {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .row-next,
 .row-narrow {
   max-width: 100%;

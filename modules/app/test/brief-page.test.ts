@@ -811,6 +811,78 @@ for (const receipt of ['kept', 'removed', 'replaced'] as const) {
   });
 }
 
+test('the linked GitHub issue shows its own state and literal comments, and clears them when the view ends', async () => {
+  const matter = it.brief.matters.water!;
+  const repository = 'example-org/synthetic-issues';
+  const issueId = 'I_linked_issue';
+  const number = 12;
+  const words = '<img src=x> The gate was repaired.';
+  for (const wide of [true, false]) {
+    await withPage('#/', { wide }, async (page) => {
+      const forMatter = (input: Record<string, unknown>) => input.matter === matter;
+      page.rewrite('github_issue_status', () => ({
+        result: 'issue_status', destination: null, can_create: false, issues: [{ matter, number, repository }],
+      }), { times: 12 });
+      page.rewrite('github_issue_lookup', () => ({
+        result: 'issue_found', issue_id: issueId, number, repository, url: 'https://github.com/' + repository + '/issues/12',
+      }), { when: forMatter, times: 4 });
+      const read = { result: 'issue_read', matter, issue_id: issueId, number, state: 'closed', comments_fresh: true,
+        comments: [{ id: 'C_one', body: words, direction: 'in' }] };
+      const row = '[data-row-issue="' + matter + '"] .row-issue';
+      const dialog = q(page, '[id="github-issue"]');
+      const sync = q(page, '[data-github-sync]');
+      const open = () => q(page, row).fire('click');
+      const close = () => q(page, '[data-github-close]').fire('click');
+      await page.idle();
+      page.go('#/?show=waiting');
+      await page.idle();
+      page.go('#/');
+      await page.until(() => page.document.querySelector(row) !== null, 'the issue link on its Brief row');
+
+      page.rewrite('github_issue_read', () => read, { when: forMatter });
+      await open();
+      await page.until(() => sync.textContent.includes(words), 'the linked issue status and comment');
+      assert.equal(dialog.open, true);
+      assert.equal(q(page, '[data-github-status] a').getAttribute('href'), 'https://github.com/' + repository + '/issues/12');
+      assert.ok(sync.textContent.includes('Closed on GitHub'));
+      assert.equal(sync.querySelector('li')?.textContent, words);
+      assert.equal(sync.querySelector('img'), null);
+      await close();
+      assert.equal(sync.textContent, '');
+
+      page.rewrite('github_issue_read', () => ({ ...read, result: 'issue_stale', comments: undefined }), { when: forMatter });
+      await open();
+      await page.until(() => sync.textContent.includes('Last known status'), 'the stale state');
+      assert.equal(sync.querySelector('li'), null);
+      await close();
+
+      page.rewrite('github_issue_read', () => ({ ...read, issue_id: 'I_different_issue' }), { when: forMatter });
+      await open();
+      await page.until(() => q(page, '[data-github-status]').textContent.includes('could not verify'), 'the mismatched issue refusal');
+      assert.equal(q(page, '[data-github-status]').querySelector('a'), null);
+      assert.equal(sync.textContent, '');
+      await close();
+
+      page.rewrite('github_issue_read', () => read, { when: forMatter });
+      const held = page.hold('github_issue_read', 10_000, forMatter);
+      const opening = open();
+      try {
+        await held.reached;
+        page.go('#/?show=waiting');
+      } finally {
+        held.release();
+      }
+      await opening;
+      await page.idle();
+      assert.equal(dialog.open, false);
+      assert.equal(sync.textContent, '');
+      assert.deepEqual(page.requests.filter(({ operation }) => operation === 'github_issue_read').map(({ input }) => input),
+        [{ matter }, { matter }, { matter }, { matter }]);
+      assert.equal(page.requests.some(({ operation }) => ['github_issue_create', 'github_issue_update', 'github_issue_comment'].includes(operation)), false);
+    });
+  }
+});
+
 test('Done focuses the filter when its last matching row still exists under the hidden grid', async () => {
   const id = it.brief.matters.registration!;
   const { title } = await matterNow(id);

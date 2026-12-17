@@ -421,6 +421,8 @@ It never talks to the database or to Google, and it never calls a model. It neve
 
 The selected matter's More menu opens an owner dialog which identifies the selected matter. Leaving that route or signing out closes the dialog and clears its confirmation. On an install that can create issues, the dialog shows the private destination, pre-fills the editable issue title, and starts with a blank editable body. Activating Create asks [Effects](../effects/CONTEXT.md#github-issues-from-the-brief) to send. A confirmed issue number remains in the same Brief row, including in Waiting and the fallback list. Activating the number verifies the current address before the screen offers a link. For unresolved creation, the owner can review a verified existing issue then select Attach existing issue.
 
+After the receipt is verified, the same dialog calls `github_issue_read` for the selected matter. It shows the state and shared comments only when the response names the same issue. GitHub comments are rendered as text and stay separate from the matter's Notes. If refresh fails, the dialog reports what it last knew and clears that information when it closes. A response after navigation or sign-out cannot fill another dialog.
+
 ## Still to come in piece one (draft)
 
 Draft. Editing a field's value inside a grid cell, a contact field, and the component's own views and field endpoints are not written. A person's page is not written either. The [target map](../../map/target.md#the-parts) is the plan for them.

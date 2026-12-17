@@ -2492,6 +2492,7 @@ function closeGitHubIssue() {
   recovery.querySelector('input').value = '';
   form.reset();
   dialog.querySelector('[data-github-status]').replaceChildren();
+  dialog.querySelector('[data-github-sync]').replaceChildren();
   dialog.querySelector('[data-github-destination]').textContent = '';
   dialog.querySelector('[data-github-matter]').textContent = '';
 }
@@ -2515,6 +2516,7 @@ async function openGitHubIssue(matter) {
   const submit = form.querySelector('[data-github-confirm]');
   const close = form.querySelector('[data-github-close]');
   const status = form.querySelector('[data-github-status]');
+  const sync = form.querySelector('[data-github-sync]');
   const destination = dialog.querySelector('[data-github-destination]');
   const heading = document.getElementById('github-issue-heading');
   const opened = ++githubIssueView;
@@ -2533,6 +2535,42 @@ async function openGitHubIssue(matter) {
     if (read.result === 'issue_found') destination.textContent = `Private destination · ${read.repository}`;
     const link = read.result === 'issue_found' ? githubIssueLink(read) : null;
     status.replaceChildren(link ?? document.createTextNode('Diligent could not verify this issue in the original private repository.'));
+    if (link === null) return;
+
+    const details = el('p', { role: 'status', text: 'Loading issue status and comments…' });
+    sync.replaceChildren(details);
+    const issue = await call('github_issue_read', { matter: matter.id });
+    if (!current() || endedAnswer(issue)) return;
+    const hasState = issue.result === 'issue_read' || issue.result === 'issue_stale';
+    if (issue.result === 'issue_unverified' || (hasState && (
+      typeof read.issue_id !== 'string' || issue.issue_id !== read.issue_id ||
+      issue.number !== read.number || issue.matter !== matter.id
+    ))) {
+      sync.replaceChildren();
+      status.textContent = 'Diligent could not verify this issue in the original private repository.';
+      return;
+    }
+    if (!hasState) {
+      details.textContent = 'Issue details could not be loaded.';
+      return;
+    }
+    const state = issue.state === 'open' ? 'Open' : issue.state === 'closed' ? 'Closed' : '';
+    if (issue.result === 'issue_stale') {
+      details.textContent = state === '' ? 'GitHub issue status is unavailable.' : `Last known status · ${state}. GitHub could not be reached.`;
+      return;
+    }
+    details.textContent = state === '' ? 'GitHub issue status is unavailable.' : `${state} on GitHub`;
+    if (issue.sync === 'conflict' || issue.sync === 'unknown') {
+      sync.append(el('p', { text: 'A status change still needs to be resolved.' }));
+    }
+    const comments = Array.isArray(issue.comments)
+      ? issue.comments.filter((comment) => typeof comment?.body === 'string')
+      : [];
+    if (comments.length !== 0) {
+      sync.append(el('h4', { text: issue.comments_fresh === true ? 'GitHub comments' : 'Saved GitHub comments' }),
+        el('ul', {}, ...comments.map((comment) => el('li', { text: comment.body }))));
+    }
+    if (issue.comments_fresh !== true) sync.append(el('p', { text: 'GitHub comments could not be refreshed.' }));
   }
 
   function showRecovery(issue) {
@@ -2591,6 +2629,7 @@ async function openGitHubIssue(matter) {
 
   form.reset();
   submit.onclick = null;
+  sync.replaceChildren();
   recovery.hidden = true;
   fields.disabled = submit.disabled = recovery.disabled = review.disabled = false;
   submit.textContent = 'Create GitHub issue';
