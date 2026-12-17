@@ -1,16 +1,40 @@
 import { isRecord } from '../../../contracts/record-fields.ts';
+import type { GitHubIssueWrite } from '../../../contracts/github-issue-sync.ts';
 
 type Destination = { repository: string; id: number };
 export type GitHubRepository = Destination & { node: string };
 export type GitHubIssue = { id: string; number: number; title: string; url: string; repository: GitHubRepository };
 type Creation = { kind: 'created'; issue: GitHubIssue } | { kind: 'held' | 'unverified' | 'refused' | 'unknown' };
 
+// One answer to one issue write. `edited` is the issue as the provider says it
+// now is, in the repository this adapter pinned. A refusal is definite. An
+// unknown answer may follow a write that landed.
+export type GitHubIssueEditOutcome =
+  | { kind: 'edited'; issue: { id: string; number: number; state: string; close_reason: string | null; repository: GitHubRepository } }
+  | { kind: 'refused' }
+  | { kind: 'unverified' }
+  | { kind: 'unknown' };
+
+export type GitHubCommentOutcome =
+  | { kind: 'commented'; comment: { id: string; body: string } }
+  | { kind: 'refused' }
+  | { kind: 'unknown' };
+
 export type GitHubIssues = {
   destination: Destination;
   canCreate: boolean;
+  canWrite: boolean;
   repository(): Promise<GitHubRepository | null>;
   create(repository: GitHubRepository, title: string, body: string): Promise<Creation>;
   issue(repository: GitHubRepository, number: number): Promise<GitHubIssue | null>;
+  // The normalized payload the shared issue check reads: one issue, or what
+  // stands in its place. It never signs in and never decides a Brief line.
+  read(repository: GitHubRepository, number: number): Promise<unknown>;
+  // The pages of one issue's comments, reached by the issue node itself, as
+  // the shared check walks them.
+  comments(repository: GitHubRepository, issue: string): Promise<unknown>;
+  edit(repository: GitHubRepository, request: GitHubIssueWrite): Promise<GitHubIssueEditOutcome>;
+  comment(repository: GitHubRepository, issue: string, body: string): Promise<GitHubCommentOutcome>;
 };
 
 export type GitHubIssueBindings = {
@@ -23,6 +47,7 @@ export type GitHubIssueBindings = {
 const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/;
 const DEFINITE_REFUSALS = [400, 401, 403, 404, 410, 422, 429];
 const REPOSITORY_FIELDS = 'id fullDatabaseId nameWithOwner visibility hasIssuesEnabled';
+const REPOSITORY_IDENTITY_FIELDS = 'id fullDatabaseId nameWithOwner visibility';
 const ISSUE_FIELDS = `id number title url repository { ${REPOSITORY_FIELDS} }`;
 const REPOSITORY_QUERY = `query Destination($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) { ${REPOSITORY_FIELDS} }
@@ -36,6 +61,32 @@ const ISSUE_QUERY = `query Receipt($id: ID!, $number: Int!) {
 const CREATE_MUTATION = `mutation Create($input: CreateIssueInput!) {
   createIssue(input: $input) { issue { ${ISSUE_FIELDS} } }
 }`;
+const READ_ISSUE_QUERY = `query ReadIssue($id: ID!, $number: Int!) {
+  node(id: $id) { ... on Repository { ${REPOSITORY_IDENTITY_FIELDS}
+    issue(number: $number) { id number title body url state stateReason } } }
+}`;
+const MEMBER_QUERIES = {
+  assignees: `query ReadAssignees($id: ID!, $number: Int!, $after: String) {
+    node(id: $id) { ... on Repository { ${REPOSITORY_IDENTITY_FIELDS}
+      issue(number: $number) { id assignees(first: 100, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { login id } } } } }
+  }`,
+  labels: `query ReadLabels($id: ID!, $number: Int!, $after: String) {
+    node(id: $id) { ... on Repository { ${REPOSITORY_IDENTITY_FIELDS}
+      issue(number: $number) { id labels(first: 100, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { name id } } } } }
+  }`,
+} as const;
+const COMMENTS_QUERY = `query ReadComments($issue: ID!, $after: String) {
+  node(id: $issue) { ... on Issue { id repository { ${REPOSITORY_IDENTITY_FIELDS} }
+    comments(first: 100, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { id body } } } }
+}`;
+const EDIT_MUTATION = `mutation EditIssue($input: UpdateIssueInput!) {
+  updateIssue(input: $input) { issue { id number state stateReason repository { ${REPOSITORY_IDENTITY_FIELDS} } } }
+}`;
+const COMMENT_MUTATION = `mutation AddComment($input: AddCommentInput!) {
+  addComment(input: $input) { commentEdge { node { id body } } }
+}`;
+// A walk that never ends is refused rather than followed forever.
+const PAGE_LIMIT = 50;
 
 function isRepositoryName(value: unknown): value is string {
   return typeof value === 'string' && REPOSITORY.test(value) && !/\/\.{1,2}$/.test(value);
@@ -49,6 +100,29 @@ function privateRepository(value: unknown, expectedId: number, expectedNode?: st
   return { id: expectedId, node: value.id, repository: value.nameWithOwner };
 }
 
+// The repository a page or issue answer names, exactly as it named it. The
+// shared check decides whether it is the pinned one.
+function namedRepository(value: unknown): { repository: string; id: number; node: string; visibility: string } | null {
+  if (!isRecord(value) || typeof value.id !== 'string' || !value.id || !isRepositoryName(value.nameWithOwner) ||
+      (typeof value.fullDatabaseId !== 'number' && typeof value.fullDatabaseId !== 'string')) return null;
+  const id = Number(value.fullDatabaseId);
+  if (!Number.isSafeInteger(id) || id < 1) return null;
+  return { repository: value.nameWithOwner, id, node: value.id, visibility: typeof value.visibility === 'string' ? value.visibility : '' };
+}
+
+function identityOf(repository: { repository: string; id: number; node: string }): { repository: string; id: number; node: string } {
+  return { repository: repository.repository, id: repository.id, node: repository.node };
+}
+
+function reasonOf(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  return typeof value === 'string' ? value.toLowerCase() : String(value);
+}
+
+function stateOf(value: unknown): unknown {
+  return value === 'OPEN' ? 'open' : value === 'CLOSED' ? 'closed' : value;
+}
+
 function verifiedIssue(value: unknown, pinned: GitHubRepository, number?: number): GitHubIssue | null {
   if (!isRecord(value) || typeof value.id !== 'string' || !value.id || typeof value.title !== 'string' ||
       typeof value.number !== 'number' || !Number.isInteger(value.number) || value.number < 1 || value.number > 2_147_483_647 ||
@@ -56,6 +130,48 @@ function verifiedIssue(value: unknown, pinned: GitHubRepository, number?: number
   const repository = privateRepository(value.repository, pinned.id, pinned.node);
   if (repository === null || value.url !== `https://github.com/${repository.repository}/issues/${value.number}`) return null;
   return { id: value.id, number: value.number, title: value.title, url: value.url, repository };
+}
+
+function observationId(): string {
+  return crypto.randomUUID();
+}
+
+// One page of a member or comment walk, in the shape the shared check reads.
+// A malformed entry is handed on as an empty record so the check records it
+// as unreadable and keeps the rest of the page.
+function pageOf(
+  collection: 'assignees' | 'labels' | 'comments',
+  source: { repository: string; id: number; node: string },
+  issue: string,
+  requested: string | null,
+  connection: unknown,
+  observation: string,
+): unknown | null {
+  if (!isRecord(connection) || !isRecord(connection.pageInfo)) return null;
+  const { hasNextPage, endCursor } = connection.pageInfo;
+  if (typeof hasNextPage !== 'boolean' || (endCursor !== null && typeof endCursor !== 'string')) return null;
+  if (!Array.isArray(connection.nodes)) return null;
+  const entries = connection.nodes.map((node) => {
+    if (collection === 'comments') {
+      return isRecord(node) && typeof node.id === 'string' && typeof node.body === 'string' ? { id: node.id, body: node.body } : {};
+    }
+    if (collection === 'assignees') {
+      return isRecord(node) && typeof node.login === 'string' && typeof node.id === 'string' ? { login: node.login, node: node.id } : {};
+    }
+    return isRecord(node) && typeof node.name === 'string' && typeof node.id === 'string' ? { name: node.name, node: node.id } : {};
+  });
+  return {
+    collection,
+    type: 'issue',
+    repository: identityOf(source),
+    issue,
+    requested,
+    returned: endCursor,
+    has_next_page: hasNextPage,
+    ...(typeof connection.totalCount === 'number' ? { total_count: connection.totalCount } : {}),
+    ...(collection === 'comments' ? { comments: entries } : { values: entries }),
+    observation,
+  };
 }
 
 // Creation requires an explicit deployment opt-in and complete bindings.
@@ -83,9 +199,73 @@ export function githubIssues(bindings: GitHubIssueBindings, send: (request: Requ
     return isRecord(value) && value.errors === undefined && isRecord(value.data) ? value.data : null;
   }
 
+  // One walk of one collection. Every page is stamped with one fresh
+  // observation id, and the cursor asked for and the one that came back are
+  // kept as the provider gave them. A page the provider says is another
+  // repository is kept as a marker that carries nothing of it.
+  async function walk(
+    pinned: GitHubRepository,
+    collection: 'assignees' | 'labels' | 'comments',
+    subject: { number: number } | { issue: string },
+  ): Promise<unknown[]> {
+    const observation = observationId();
+    const pages: unknown[] = [];
+    let requested: string | null = null;
+    for (let count = 0; count < PAGE_LIMIT; count += 1) {
+      const query = collection === 'comments' ? COMMENTS_QUERY : MEMBER_QUERIES[collection];
+      const variables = 'issue' in subject ? { issue: subject.issue, after: requested } : { id: pinned.node, number: subject.number, after: requested };
+      let response: Response;
+      try {
+        response = await sendGraphQL(query, variables);
+      } catch {
+        pages.push({ failed: true });
+        return pages;
+      }
+      const node = (await dataOf(response))?.node;
+      if (!isRecord(node)) {
+        pages.push({ failed: true });
+        return pages;
+      }
+      // A member walk reads the repository node; a comment walk reads the issue node, whose repository it names.
+      const named = namedRepository(collection === 'comments' ? node.repository : node);
+      if (named === null) {
+        pages.push({ failed: true });
+        return pages;
+      }
+      if (named.id !== pinned.id || named.node !== pinned.node) {
+        pages.push({ rejected: true });
+        return pages;
+      }
+      const issue = collection === 'comments' ? node : node.issue;
+      if (!isRecord(issue) || typeof issue.id !== 'string' || !issue.id) {
+        pages.push({ failed: true });
+        return pages;
+      }
+      const page = pageOf(collection, named, issue.id, requested, issue[collection], observation);
+      if (page === null) {
+        pages.push({ failed: true });
+        return pages;
+      }
+      pages.push(page);
+      const connection = issue[collection] as { pageInfo: { hasNextPage: boolean; endCursor: string | null } };
+      if (!connection.pageInfo.hasNextPage) return pages;
+      const next = connection.pageInfo.endCursor;
+      if (typeof next !== 'string' || next === requested) {
+        pages.push({ failed: true });
+        return pages;
+      }
+      requested = next;
+    }
+    pages.push({ failed: true });
+    return pages;
+  }
+
   return {
     destination: { repository, id },
     canCreate: allowCreate,
+    // The same deployment opt-in covers every write to the issue repository
+    // in this slice. Reads need none.
+    canWrite: allowCreate,
     async repository() {
       try {
         const found = (await dataOf(await sendGraphQL(REPOSITORY_QUERY, { owner, name })))?.repository;
@@ -124,6 +304,81 @@ export function githubIssues(bindings: GitHubIssueBindings, send: (request: Requ
         return verifiedIssue(found.issue, pinned, number);
       } catch {
         return null;
+      }
+    },
+    async read(pinned, number) {
+      try {
+        const node = (await dataOf(await sendGraphQL(READ_ISSUE_QUERY, { id: pinned.node, number })))?.node;
+        if (!isRecord(node)) return { kind: 'unavailable' };
+        const repository = namedRepository(node);
+        if (repository === null) return { kind: 'unavailable' };
+        const issue = node.issue;
+        // Nothing at that number: a deleted issue, a pull request, or a repository that no longer has it.
+        if (issue === null) return { kind: 'number_empty', number, repository };
+        if (!isRecord(issue) || typeof issue.id !== 'string' || !issue.id || typeof issue.number !== 'number') return { kind: 'unavailable' };
+        return {
+          kind: 'issue',
+          id: issue.id,
+          number: issue.number,
+          title: issue.title,
+          description: issue.body,
+          url: issue.url,
+          state: stateOf(issue.state),
+          close_reason: reasonOf(issue.stateReason),
+          repository,
+          assignees: await walk(pinned, 'assignees', { number }),
+          labels: await walk(pinned, 'labels', { number }),
+        };
+      } catch {
+        return { kind: 'unavailable' };
+      }
+    },
+    async comments(pinned, issue) {
+      try {
+        return await walk(pinned, 'comments', { issue });
+      } catch {
+        return [{ failed: true }];
+      }
+    },
+    async edit(pinned, request) {
+      const input: Record<string, unknown> = { id: request.id };
+      if (request.title !== undefined) input.title = request.title;
+      if (request.body !== undefined) input.body = request.body;
+      if (request.assigneeIds !== undefined) input.assigneeIds = request.assigneeIds;
+      if (request.addAssigneeIds !== undefined) input.addAssigneeIds = request.addAssigneeIds;
+      if (request.removeAssigneeIds !== undefined) input.removeAssigneeIds = request.removeAssigneeIds;
+      if (request.labelIds !== undefined) input.labelIds = request.labelIds;
+      if (request.addLabelIds !== undefined) input.addLabelIds = request.addLabelIds;
+      if (request.removeLabelIds !== undefined) input.removeLabelIds = request.removeLabelIds;
+      if (request.state !== undefined) input.state = request.state === 'open' ? 'OPEN' : 'CLOSED';
+      if (request.state === 'closed' && request.closeReason !== undefined && request.closeReason !== null) {
+        input.stateReason = String(request.closeReason).toUpperCase();
+      }
+      try {
+        const response = await sendGraphQL(EDIT_MUTATION, { input });
+        if (DEFINITE_REFUSALS.includes(response.status)) return { kind: 'refused' };
+        const changed = (await dataOf(response))?.updateIssue;
+        const issue = isRecord(changed) ? changed.issue : null;
+        if (!isRecord(issue) || typeof issue.id !== 'string' || issue.id !== request.id || typeof issue.number !== 'number') return { kind: 'unknown' };
+        const repository = privateRepository(issue.repository, pinned.id, pinned.node);
+        if (repository === null) return { kind: 'unverified' };
+        const state = stateOf(issue.state);
+        if (state !== 'open' && state !== 'closed') return { kind: 'unknown' };
+        return { kind: 'edited', issue: { id: issue.id, number: issue.number, state, close_reason: reasonOf(issue.stateReason), repository } };
+      } catch {
+        return { kind: 'unknown' };
+      }
+    },
+    async comment(pinned, issue, body) {
+      try {
+        const response = await sendGraphQL(COMMENT_MUTATION, { input: { subjectId: issue, body } });
+        if (DEFINITE_REFUSALS.includes(response.status)) return { kind: 'refused' };
+        const edge = (await dataOf(response))?.addComment;
+        const node = isRecord(edge) && isRecord(edge.commentEdge) ? edge.commentEdge.node : null;
+        if (!isRecord(node) || typeof node.id !== 'string' || !node.id || typeof node.body !== 'string') return { kind: 'unknown' };
+        return { kind: 'commented', comment: { id: node.id, body: node.body } };
+      } catch {
+        return { kind: 'unknown' };
       }
     },
   };

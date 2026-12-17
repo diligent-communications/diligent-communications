@@ -102,9 +102,12 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'effects.event_propose',
     'effects.event_status',
     'effects.github_issue_attach',
+    'effects.github_issue_comment',
     'effects.github_issue_create',
     'effects.github_issue_lookup',
+    'effects.github_issue_read',
     'effects.github_issue_status',
+    'effects.github_issue_update',
     'effects.mail_send',
     'effects.send_cancel',
     'effects.send_status',
@@ -322,6 +325,9 @@ test('the levels, request IDs and named results are the ones the operations tabl
     github_issue_lookup: ['you', false, 'issue_found issue_in_progress issue_no_claim issue_unverified'],
     github_issue_attach: ['you', true, 'issue_already_attached issue_attached issue_in_progress issue_no_claim issue_unverified'],
     github_issue_status: ['you', false, 'issue_status'],
+    github_issue_read: ['you', false, 'issue_in_progress issue_no_claim issue_read issue_stale issue_unconfigured issue_unverified'],
+    github_issue_update: ['you', true, 'issue_conflict issue_in_progress issue_no_claim issue_refused issue_stale issue_sync_held issue_unchanged issue_unconfigured issue_unknown issue_unverified issue_updated request_id_reused'],
+    github_issue_comment: ['you', true, 'comment_added comment_ambiguous comment_refused comment_unknown issue_in_progress issue_no_claim issue_stale issue_sync_held issue_unconfigured issue_unverified request_id_reused'],
     event_status: ['you', false, 'add_unknown added conflict pending unknown_proposal'],
     // The one operation that makes mail leave: the person's alone, with a
     // request ID. What came of a send is a read that may write the claim's
@@ -356,6 +362,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
       ['effects', 'draft_get', false],
       ['effects', 'send_status', false],
       ['effects', 'event_status', false],
+      ['effects', 'github_issue_read', false],
     ],
   );
   // The three sign-in operations, the two that connect a mailbox, and the
@@ -376,15 +383,15 @@ test("the door's contract names every read that may write bookkeeping, as the op
   const marked = operationList.filter((operation) => operation.bookkeeping === true);
   const sorting = marked.filter((operation) => operation.part === 'sorting');
   const others = marked.filter((operation) => operation.part !== 'sorting');
-  assert.deepEqual(others.map((operation) => operation.name), ['source_open', 'capture_report', 'draft_get', 'send_status', 'event_status']);
-  const words = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
+  assert.deepEqual(others.map((operation) => operation.name), ['source_open', 'capture_report', 'draft_get', 'send_status', 'event_status', 'github_issue_read']);
+  const words = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
   // The sentence that says which reads they are, and its count, from the list.
   assert.ok(
-    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [sources](../sources/CONTEXT.md)' \`source_open\` and \`capture_report\`, and [effects](../effects/CONTEXT.md)' \`draft_get\`, \`send_status\` and \`event_status\``),
+    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [sources](../sources/CONTEXT.md)' \`source_open\` and \`capture_report\`, and [effects](../effects/CONTEXT.md)' \`draft_get\`, \`send_status\`, \`event_status\` and \`github_issue_read\``),
     'the sentence on reads that write bookkeeping',
   );
   // And the check row that names them.
-  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`source_open\`, \`capture_report\`, \`draft_get\`, \`send_status\` and \`event_status\` |`), 'the check row');
+  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`source_open\`, \`capture_report\`, \`draft_get\`, \`send_status\`, \`event_status\` and \`github_issue_read\` |`), 'the check row');
   // No other count of them is left behind.
   assert.equal(/The (four|five|six|seven|eight) that say so are|are sorting's four \|/.test(contract), false);
 });
@@ -1087,6 +1094,8 @@ test('a result an operation names as not kept leaves its line and no kept answer
       ['event_add', ['add_unknown', 'calendar_unavailable']],
       ['github_issue_create', ['issue_unknown', 'issue_unconfigured', 'issue_destination_changed', 'issue_destination_unverified', 'issue_refused', 'issue_creation_held', 'request_id_reused']],
       ['github_issue_attach', ['issue_unverified', 'issue_in_progress']],
+      ['github_issue_update', ['issue_conflict', 'issue_refused', 'issue_unknown', 'issue_sync_held', 'issue_stale', 'issue_unverified', 'issue_no_claim', 'issue_in_progress', 'issue_unconfigured', 'request_id_reused']],
+      ['github_issue_comment', ['comment_refused', 'comment_unknown', 'comment_ambiguous', 'issue_sync_held', 'issue_stale', 'issue_unverified', 'issue_no_claim', 'issue_in_progress', 'issue_unconfigured', 'request_id_reused']],
     ],
   );
   const store = standIn();
@@ -1239,7 +1248,12 @@ test('outside the door, a landing is made only at the points listed in the contr
   // taking a hold, saying it is still one's own, and letting it go. For
   // prepared replies, reserving a create and sweeping expired proposals. For
   // a calendar add or GitHub issue create, its claim, its close as created,
-  // and letting a definitively refused claim go.
+  // and letting a definitively refused claim go. The GitHub issue sync adds
+  // a mark that a read is stale, the saved read with its comments, a conflict
+  // kept beside the owner's choice, an already-settled state, a reserved edit,
+  // its confirmed result and its definite refusal, and for comments: an
+  // adopted earlier reply, a reserved attempt, its confirmed result and its
+  // refusal, and the mark that its answer was lost.
   // Then the send: a close as sent, a close as not sent or withdrawn, the claim, the
   // mark that a withdrawal has started, and the mark that Gmail confirmed
   // a withdrawal's delete.
@@ -1255,6 +1269,18 @@ test('outside the door, a landing is made only at the points listed in the contr
     'effects/src/fence.ts: landOne',
     'effects/src/fence.ts: landOne',
     'effects/src/fence.ts: landOne',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: landOne',
     'effects/src/github-issues.ts: land',
     'effects/src/github-issues.ts: land',
     'effects/src/github-issues.ts: land',

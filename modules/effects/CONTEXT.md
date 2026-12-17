@@ -2,7 +2,7 @@
 build_step: 2
 status: draft
 consumes: ["../connections/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#work"]
-produces: ["Owner operations to create, replace, read and discard unsent Gmail drafts", "Agent-prepared replies for the owner to edit or discard", "The owner's send of one draft, once, the read of what came of it and the cancel of an unanswered send", "Agent-proposed calendar events on a Brief matter, and the owner's one add of the version they saw", "One confirmed GitHub issue per matter, with durable issue status"]
+produces: ["Owner operations to create, replace, read and discard unsent Gmail drafts", "Agent-prepared replies for the owner to edit or discard", "The owner's send of one draft, once, the read of what came of it and the cancel of an unanswered send", "Agent-proposed calendar events on a Brief matter, and the owner's one add of the version they saw", "One confirmed GitHub issue per matter, with durable issue status", "The shared state and comments of one linked issue, with the last agreed value and any pending owner choice"]
 ---
 # effects — Drafts and what leaves after a tap
 
@@ -450,10 +450,21 @@ Effects lands a matter claim and a request-ID fingerprint together before the ou
 
 After a lost or ambiguous response the claim stays open, and repeated creation returns its state. `github_issue_lookup` verifies a receipt or an existing issue by pinned destination. The owner reviews the verified issue and explicitly calls `github_issue_attach`. A second read verifies the same issue node before the door lands a guarded update to the open claim. Neither lookup nor attachment can create an issue. An interrupted claim without a persisted outcome becomes recoverable after the provider request window.
 
+### State and comments of one linked issue
+
+`github_issue_read`, `github_issue_update` and `github_issue_comment` work on one confirmed receipt. They are owner-only, and they join by the saved repository id and node and the issue node, never by a title, a customer name or a number alone. A number that now names another node is not the held issue. A read verifies the issue again in the pinned private repository and saves the state and the shared comments it read. An update sets the state open or closed, with a reason that fits it. A comment adds one explicit text. Both writes need an explicit true confirmation and a request ID, and the same deployment opt-in as creation covers them.
+
+The shared check in [contracts](../../contracts/CONTEXT.md#github-issue-sync) compares the saved last agreed state with the state just read and the owner's request. A field only one side changed is written or kept. A field both sides changed differently is a conflict. A conflict answer names both values and writes nothing to GitHub. The remote value the owner was shown then becomes the comparison base, and the owner's choice stays pending until they choose one in a later explicit call. A remote read that does not succeed leaves the saved state and comments unchanged, marked stale, and never shows them as current.
+
+Shared comments are kept by their GitHub node in `effects_github_comments`, with the direction they came or went. A private Brief note is never an issue comment and never part of an outbound request: the comment operation carries only the text the owner wrote for GitHub.
+
+One outbound comment attempt is kept until positive evidence shows what became of it. Every send first reads the issue's comments and keeps their IDs, then takes the one attempt row in one statement that returns it, so a second claimant writes nothing and sends nothing. After a lost answer, a later call reads the issue's comments again. Exactly one comment with the attempted words that is not one of the IDs kept before the send is taken as the earlier attempt's result, and nothing is sent again. None, even from a list that looks complete, is not proof that nothing was sent: the comment may not have appeared yet, so the attempt stays and no other comment is sent for that matter. More than one is ambiguous and also sends nothing. A list that cannot prove what it contains leaves the attempt and the saved comments as they are. This slice has no way to abandon an attempt that no comment ever matches.
+
 ### Outputs
 
 - One confirmed GitHub issue per matter, with durable issue status
+- The shared state and comments of one linked issue, with the last agreed value and any pending owner choice
 
 ### Check
 
-The [app test](../app/test/github-issue.test.ts) drives the real operation door and GitHub adapter with a local synthetic provider.
+The [app test](../app/test/github-issue.test.ts) drives the real operation door and GitHub adapter with a local synthetic provider. Its issue tests also cover one complete state and comment round trip in both directions, a conflict that keeps both sides, a repeated delivery with no second comment, a held competing comment claim, a lost comment reply reconciled by a later session read, a lagging read that is not taken as proof, and a private note that is never sent or kept as a comment.

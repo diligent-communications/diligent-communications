@@ -143,11 +143,19 @@ async function setUp(mails: readonly PretendMail[]): Promise<Setup> {
   const work = partsWork(store, access, read, undefined, undefined, calendar, {
     destination: githubDestination,
     canCreate: true,
+    canWrite: true,
     repository: async () => githubRepository,
     create: async () => ({ kind: 'created', issue: {
       id: 'I_synthetic', number: 1, title: 'Synthetic issue title', url: 'https://github.com/example-org/private-tasks/issues/1', repository: githubRepository,
     } }),
     issue: async () => null,
+    read: async () => ({ kind: 'unavailable' }),
+    comments: async () => [{
+      collection: 'comments', type: 'issue', repository: githubRepository, issue: 'I_synthetic',
+      requested: null, returned: null, has_next_page: false, comments: [],
+    }],
+    edit: async () => ({ kind: 'refused' }),
+    comment: async () => ({ kind: 'refused' }),
   });
   const now = () => clock.now;
   const doors = {
@@ -1934,6 +1942,9 @@ const PROBES: readonly Probe[] = [
   { operation: 'github_issue_status', input: ({ fence }) => ({ matter: fence }), result: 'issue_status', changes: false },
   { operation: 'github_issue_lookup', input: ({ fence }) => ({ matter: fence }), result: 'issue_unverified', changes: false },
   { operation: 'github_issue_attach', input: ({ fence }) => ({ matter: fence, number: 1, issue_id: 'I_synthetic', confirm: true }), result: 'issue_already_attached', changes: false },
+  { operation: 'github_issue_read', input: ({ fence }) => ({ matter: fence }), result: 'issue_stale', changes: false },
+  { operation: 'github_issue_update', input: ({ fence }) => ({ matter: fence, state: 'closed', confirm: true }), result: 'issue_stale', changes: false },
+  { operation: 'github_issue_comment', input: ({ fence }) => ({ matter: fence, body: 'Synthetic comment', confirm: true }), result: 'comment_refused', changes: false },
   {
     operation: 'event_dismiss',
     input: async ({ setup, stone }) => ({ proposal: (await run(setup.door, sorter, 'event_propose', calendarProposal(stone))).proposal }),

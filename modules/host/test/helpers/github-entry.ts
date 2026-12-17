@@ -12,9 +12,23 @@ let mode = '';
 let release: (() => void) | undefined;
 let arrived: (() => void) | undefined;
 let number = 0;
+let commentNumber = 0;
 let parkedDestination: (() => void) | undefined;
 const saved = new Map<number, string>();
 const requests: { operation: string | undefined; variables: unknown }[] = [];
+
+type FakeIssue = {
+  id: string;
+  number: number;
+  title: string;
+  body: string;
+  state: 'OPEN' | 'CLOSED';
+  stateReason: string | null;
+  assignees: { login: string; id: string }[];
+  labels: { name: string; id: string }[];
+  comments: { id: string; body: string }[];
+};
+const issues = new Map<number, FakeIssue>();
 
 function hold() {
   return new Promise<void>((resolve) => {
@@ -26,14 +40,15 @@ function hold() {
 
 function repositoryInfo(operation: string) {
   const finalCheck = operation === 'Preflight';
+  const newRead = ['ReadIssue', 'ReadAssignees', 'ReadLabels', 'ReadComments', 'EditIssue'].includes(operation);
   return {
-    id: mode === 'other_node' || (mode === 'other_node_at_preflight' && finalCheck) ? 'R_replacement' : repoNode,
+    id: mode === 'other_node' || (mode === 'other_node_at_preflight' && finalCheck) || (mode === 'wrong_repo_at_edit' && newRead) ? 'R_replacement' : repoNode,
     fullDatabaseId: mode === 'wrong_id' || (mode === 'rename' && operation === 'Destination') ||
       (mode === 'wrong_id_at_preflight' && finalCheck) ? '995' : '994',
     nameWithOwner: mode === 'rename' && operation !== 'Destination' ? 'example-org/renamed-tasks'
       : mode === 'wrong_name' ? 'example-org/other-tasks' : repository,
     visibility: mode === 'public' || (mode === 'public_at_preflight' && finalCheck) ||
-      (mode === 'public_at_mutation' && operation === 'Create') ? 'PUBLIC'
+      (mode === 'public_at_mutation' && operation === 'Create') || mode === 'public_at_read' ? 'PUBLIC'
       : mode === 'internal' ? 'INTERNAL' : 'PRIVATE',
     hasIssuesEnabled: mode !== 'disabled' && !(mode === 'disabled_at_preflight' && finalCheck),
   };
@@ -46,6 +61,14 @@ function answerIssue(which: number, operation: string) {
     title: saved.get(which), repository: mode === 'wrong_receipt' ? { ...repo, id: 'R_other' } : repo,
     url: `https://github.com/${repo.nameWithOwner}/issues/${which}`,
   };
+}
+
+// One page of a list, with string index cursors, as GitHub pages it.
+function pageOf<T>(items: T[], requested: string | null, size: number) {
+  const start = requested === null ? 0 : Number(requested);
+  const values = items.slice(start, start + size);
+  const end = start + values.length;
+  return { values, requested, returned: end < items.length ? String(end) : null, has_next_page: end < items.length };
 }
 
 async function pretendGitHub(request: Request): Promise<Response> {
@@ -80,6 +103,83 @@ async function pretendGitHub(request: Request): Promise<Response> {
     return Response.json({ data: { node: operation === 'Preflight' ? node :
       { ...node, issue: saved.has(requested) ? answerIssue(requested, operation) : null } } });
   }
+  if (operation === 'ReadIssue') {
+    if (variables.id !== repoNode) return Response.json({ data: { node: null } });
+    const issue = issues.get(Number(variables.number));
+    const repo = repositoryInfo(operation);
+    return Response.json({ data: { node: { ...repo, issue: issue === undefined ? null : {
+      id: issue.id, number: issue.number, title: issue.title, body: issue.body,
+      url: `https://github.com/${repo.nameWithOwner}/issues/${issue.number}`,
+      state: issue.state, stateReason: issue.stateReason,
+    } } } });
+  }
+  if (operation === 'ReadAssignees' || operation === 'ReadLabels') {
+    if (variables.id !== repoNode) return Response.json({ data: { node: null } });
+    const issue = issues.get(Number(variables.number));
+    const repo = repositoryInfo(operation);
+    const items: { id: string }[] = operation === 'ReadAssignees' ? issue?.assignees ?? [] : issue?.labels ?? [];
+    const paged = mode === 'paged' ? pageOf(items, variables.after as string | null, 2) : pageOf(items, variables.after as string | null, 100);
+    const collection = operation === 'ReadAssignees' ? 'assignees' : 'labels';
+    return Response.json({ data: { node: { ...repo, issue: issue === undefined ? null : {
+      id: issue.id,
+      [collection]: { totalCount: items.length, pageInfo: { hasNextPage: paged.has_next_page, endCursor: paged.returned }, nodes: paged.values },
+    } } } });
+  }
+  if (operation === 'ReadComments') {
+    const issue = [...issues.values()].find((one) => one.id === variables.issue);
+    if (issue === undefined) return Response.json({ data: { node: null } });
+    const repo = repositoryInfo(operation);
+    // In `hide_comments` the list is complete in shape but behind in time: a
+    // comment that landed is not shown yet, as a provider can do.
+    const visible = mode === 'hide_comments' ? issue.comments.filter((one) => !one.id.startsWith('IC_synthetic_')) : issue.comments;
+    const paged = mode === 'paged' ? pageOf(visible, variables.after as string | null, 1) : pageOf(visible, variables.after as string | null, 100);
+    return Response.json({ data: { node: {
+      id: issue.id, repository: repo,
+      comments: { totalCount: visible.length, pageInfo: { hasNextPage: paged.has_next_page, endCursor: paged.returned }, nodes: paged.values },
+    } } });
+  }
+  if (operation === 'EditIssue') {
+    const input = variables.input as Record<string, unknown>;
+    const issue = [...issues.values()].find((one) => one.id === input.id);
+    if (issue === undefined) return Response.json({ data: { updateIssue: { issue: null } } });
+    if (mode === 'refused_edit') return new Response(token, { status: 422 });
+    if (input.title !== undefined) { issue.title = String(input.title); saved.set(issue.number, issue.title); }
+    if (input.body !== undefined) issue.body = String(input.body);
+    if (input.state !== undefined) {
+      issue.state = input.state === 'OPEN' ? 'OPEN' : 'CLOSED';
+      issue.stateReason = input.stateReason !== undefined ? String(input.stateReason)
+        : issue.state === 'OPEN' ? 'REOPENED' : 'COMPLETED';
+    } else if (input.stateReason !== undefined) {
+      issue.stateReason = String(input.stateReason);
+    }
+    if (input.assigneeIds !== undefined) issue.assignees = (input.assigneeIds as string[]).map((id) => issue.assignees.find((one) => one.id === id) ?? { login: id, id });
+    for (const id of (input.removeAssigneeIds as string[] | undefined) ?? []) issue.assignees = issue.assignees.filter((one) => one.id !== id);
+    for (const id of (input.addAssigneeIds as string[] | undefined) ?? []) {
+      if (!issue.assignees.some((one) => one.id === id)) issue.assignees.push({ login: id, id });
+    }
+    if (input.labelIds !== undefined) issue.labels = (input.labelIds as string[]).map((id) => issue.labels.find((one) => one.id === id) ?? { name: id, id });
+    for (const id of (input.removeLabelIds as string[] | undefined) ?? []) issue.labels = issue.labels.filter((one) => one.id !== id);
+    for (const id of (input.addLabelIds as string[] | undefined) ?? []) {
+      if (!issue.labels.some((one) => one.id === id)) issue.labels.push({ name: id, id });
+    }
+    const repo = repositoryInfo(operation);
+    if (mode === 'lost_edit') throw new Error(token);
+    return Response.json({ data: { updateIssue: { issue: {
+      id: issue.id, number: issue.number, state: issue.state, stateReason: issue.stateReason, repository: repo,
+    } } } });
+  }
+  if (operation === 'AddComment') {
+    const input = variables.input as Record<string, unknown>;
+    const issue = [...issues.values()].find((one) => one.id === input.subjectId);
+    if (issue === undefined) return Response.json({ data: { addComment: { commentEdge: { node: null } } } });
+    if (mode === 'refused_comment') return new Response(token, { status: 422 });
+    commentNumber += 1;
+    const comment = { id: `IC_synthetic_${commentNumber}`, body: String(input.body) };
+    if (mode === 'hold_comment') await hold();
+    issue.comments.push(comment);
+    if (mode === 'lost_comment') throw new Error(token);
+    return Response.json({ data: { addComment: { commentEdge: { node: comment } } } });
+  }
   if (operation !== 'Create') return new Response(null, { status: 404 });
   const input = variables.input as Record<string, unknown>;
   if (input.repositoryId !== repoNode) return new Response(null, { status: 404 });
@@ -87,6 +187,10 @@ async function pretendGitHub(request: Request): Promise<Response> {
   number += 1;
   const created = number;
   saved.set(created, String(input.title));
+  issues.set(created, {
+    id: `I_synthetic_${created}`, number: created, title: String(input.title), body: String(input.body),
+    state: 'OPEN', stateReason: null, assignees: [], labels: [], comments: [],
+  });
   if (mode === 'lost') throw new Error(token);
   if (mode === 'hold') await hold();
   return Response.json({ data: { createIssue: { issue: answerIssue(created, operation) } } });
@@ -101,7 +205,24 @@ export default {
       return (async () => {
         if (request.method === 'POST') {
           if (url.searchParams.has('release')) release?.();
-          else mode = await request.text();
+          else {
+            const text = await request.text();
+            const control = /^remote (open|closed|comment) (\d+)(?: (.*))?$/.exec(text);
+            if (control !== null) {
+              const issue = issues.get(Number(control[2]));
+              if (control[1] === 'comment') {
+                if (issue !== undefined) {
+                  commentNumber += 1;
+                  issue.comments.push({ id: `IC_remote_${commentNumber}`, body: control[3] ?? '' });
+                }
+              } else if (issue !== undefined) {
+                issue.state = control[1] === 'open' ? 'OPEN' : 'CLOSED';
+                issue.stateReason = control[1] === 'open' ? 'REOPENED' : (control[3] ?? 'COMPLETED').toUpperCase();
+              }
+            } else {
+              mode = text;
+            }
+          }
           return new Response(null, { status: 204 });
         }
         if (url.searchParams.has('wait') && release === undefined) {

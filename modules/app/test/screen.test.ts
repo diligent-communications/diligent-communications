@@ -136,6 +136,11 @@ test('every operation for the screen has a caller, and each form takes inputs it
     'capture_report',
     'contact_suggest_in',
     'text_add',
+    // The linked issue's state and comments are operations only so far; their
+    // screen and agent entries come with the customer issue screen.
+    'github_issue_comment',
+    'github_issue_read',
+    'github_issue_update',
   ]);
   for (const operation of operationList) {
     const mine = forms.filter((form) => form.operation === operation.name);

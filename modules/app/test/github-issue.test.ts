@@ -57,6 +57,9 @@ test('owner creation checks visibility immediately before the ID-bound mutation 
     assert.equal((await client.call('github_issue_status')).result, refusal);
     assert.equal((await client.call('github_issue_lookup', { matter })).result, refusal);
     assert.equal((await client.call('github_issue_attach', { matter, number: 1, issue_id: 'I_fake', confirm: true })).result, refusal);
+    assert.equal((await client.call('github_issue_read', { matter })).result, refusal);
+    assert.equal((await client.call('github_issue_update', { matter, state: 'closed', confirm: true, request_id: 'agent-update' })).result, refusal);
+    assert.equal((await client.call('github_issue_comment', { matter, body: 'An agent comment', confirm: true, request_id: 'agent-comment' })).result, refusal);
   }
   assert.equal((await person.call('github_issue_create', { ...input, confirm: false, request_id: 'no-confirmation' })).result, 'invalid_input');
   assert.equal((await person.call('github_issue_create', { ...input, source: 'https://example.invalid/source' })).result, 'invalid_input');
@@ -231,4 +234,208 @@ test('a synthetic visibility flip during mutation demonstrates the remaining pro
   ]);
   assert.equal((await person.call('github_issue_create', { ...confirmation, matter })).result, 'issue_unknown');
   assert.deepEqual(await observed(), trace);
+});
+
+test('handling a Brief matter preserves its linked issue without changing GitHub', async (t) => {
+  const { person, store, matters, observed, reloaded } = await fixture(t);
+  const matter = matters.deposit!;
+  const matterRow = await person.call('matter_get', { matter });
+  assert.equal(matterRow.result, 'matter');
+  const detail = matterRow.matter as Matter;
+  assert.equal(detail.title, 'Deposit for the Halvik porch');
+  const [linkedPerson] = matterRow.people as { person: string }[];
+  assert.ok(linkedPerson);
+  const contact = await person.call('person_get', { person: linkedPerson.person });
+  assert.equal(contact.result, 'person');
+  assert.equal((contact.person as { name: string }).name, 'Teodor Halvik');
+  const privateQuote = 'We are happy with the estimate. Where should we send the deposit?';
+  const messages = matterRow.messages as { quote: string }[];
+  assert.ok(messages.some(({ quote }) => quote === privateQuote));
+
+  const notes = 'Private fixture note about the porch. Keep this in Comms.';
+  const edited = await person.call('matter_edit', { matter, version: detail.version, notes });
+  assert.equal(edited.result, 'changed');
+  const noted = await person.call('matter_get', { matter });
+  assert.equal((noted.matter as Matter).notes, notes);
+
+  const createInput = { ...confirmation, matter, request_id: 'issue-775-proof-01' };
+  const created = await person.call('github_issue_create', createInput);
+  const heldIssue = { matter, repository, repository_id: 994, number: 1 };
+  assert.equal(created.result, 'issue_created');
+  for (const [key, value] of Object.entries(heldIssue)) assert.equal(created[key], value);
+
+  const before = await observed();
+  assert.equal(before.created, 1);
+  assert.deepEqual(before.requests.filter(({ operation }) => operation === 'Create'), [
+    { operation: 'Create', variables: { input: { repositoryId: repoNode, ...approved } } },
+  ]);
+
+  assert.equal((await person.call('matter_set_state', { matter, to: 'done' })).result, 'changed');
+  const handled = await person.call('matter_get', { matter });
+  assert.equal((handled.matter as Matter).state, 'done');
+  assert.equal((handled.matter as Matter).notes, notes);
+  assert.ok((handled.messages as { quote: string }[]).some(({ quote }) => quote === privateQuote));
+  const status = await person.call('github_issue_status', { matter });
+  assert.deepEqual(status.issues, [heldIssue]);
+  assert.deepEqual(await observed(), before, 'handling the matter does not contact GitHub');
+
+  const lookup = await person.call('github_issue_lookup', { matter });
+  assert.equal(lookup.result, 'issue_found');
+  assert.equal(lookup.number, 1);
+  assert.equal(lookup.url, `https://github.com/${repository}/issues/1`);
+  assert.deepEqual((await observed()).requests.slice(before.requests.length).map(({ operation }) => operation), ['Receipt']);
+
+  assert.equal((await person.call('matter_set_state', { matter, to: 'open' })).result, 'changed');
+  assert.deepEqual(await person.call('github_issue_create', createInput), created);
+  assert.equal((await observed()).created, 1);
+
+  const again = await reloaded();
+  assert.deepEqual((await again.call('github_issue_status', { matter })).issues, [heldIssue]);
+  const reopened = await again.call('matter_get', { matter });
+  assert.equal((reopened.matter as Matter).state, 'open');
+  assert.equal((reopened.matter as Matter).notes, notes);
+  const kept = await store.rows('SELECT matter, repository, repository_id, number, issue_node FROM effects_github_issues WHERE matter = ?', matter);
+  assert.deepEqual(kept, [{ ...heldIssue, issue_node: 'I_synthetic_1' }]);
+});
+
+test('one customer issue keeps shared state and comments both ways without duplicates or private notes', async (t) => {
+  const { person, store, matters, observed, mode, reloaded } = await fixture(t);
+  const matter = matters.deposit!;
+  assert.equal((await person.call('github_issue_read', { matter })).result, 'issue_no_claim');
+  const created = await person.call('github_issue_create', { ...confirmation, matter, request_id: 'sync-create' });
+  assert.equal(created.result, 'issue_created');
+  const detail = await person.call('matter_get', { matter });
+  const privateNote = 'Private note: the back gate code is 4411. Never send this.';
+  assert.equal((await person.call('matter_edit', { matter, version: (detail.matter as Matter).version, notes: privateNote })).result, 'changed');
+
+  const first = await person.call('github_issue_read', { matter });
+  assert.equal(first.result, 'issue_read');
+  assert.equal(first.state, 'open');
+  assert.deepEqual(first.comments, []);
+  assert.equal(first.sync, 'agreed');
+
+  const closed = await person.call('github_issue_update', { matter, state: 'closed', reason: 'completed', confirm: true, request_id: 'sync-close' });
+  assert.equal(closed.result, 'issue_updated');
+  assert.equal(closed.state, 'closed');
+  const afterClose = await person.call('github_issue_read', { matter });
+  assert.equal(afterClose.state, 'closed');
+  assert.equal(afterClose.close_reason, 'completed');
+
+  await mode('remote open 1');
+  const reopened = await person.call('github_issue_read', { matter });
+  assert.equal(reopened.state, 'open');
+
+  const commented = await person.call('github_issue_comment', { matter, body: 'The side gate is fixed.', confirm: true, request_id: 'sync-comment' });
+  assert.equal(commented.result, 'comment_added');
+  const withMine = await person.call('github_issue_read', { matter });
+  assert.equal((withMine.comments as { body: string }[]).filter((one: { body: string }) => one.body === 'The side gate is fixed.').length, 1);
+
+  await mode('remote comment 1 Please bring the invoice.');
+  const withTheirs = await person.call('github_issue_read', { matter });
+  assert.ok((withTheirs.comments as { body: string; direction: string }[]).some((one: { body: string; direction: string }) => one.body === 'Please bring the invoice.' && one.direction === 'in'));
+
+  const writes = async () => (await observed()).requests.filter(({ operation }) => operation === 'AddComment').length;
+  const before = await writes();
+  assert.deepEqual(await person.call('github_issue_comment', { matter, body: 'The side gate is fixed.', confirm: true, request_id: 'sync-comment' }), commented);
+  assert.equal(await writes(), before);
+
+  const again = await reloaded();
+  const afterRestart = await again.call('github_issue_read', { matter });
+  assert.equal((afterRestart.comments as { body: string }[]).filter((one: { body: string }) => one.body === 'The side gate is fixed.').length, 1);
+  assert.equal((afterRestart.comments as { body: string }[]).filter((one: { body: string }) => one.body === 'Please bring the invoice.').length, 1);
+
+  assert.doesNotMatch(JSON.stringify((await observed()).requests), /4411|Private note|back gate/);
+  const keptComments = await store.rows('SELECT * FROM effects_github_comments');
+  assert.doesNotMatch(JSON.stringify(keptComments), /4411|Private note|back gate/);
+  assert.equal(((await again.call('matter_get', { matter })).matter as Matter).notes, privateNote);
+});
+
+test('a state conflict keeps both sides and writes nothing until the owner chooses', async (t) => {
+  const { person, matters, observed, mode } = await fixture(t);
+  const matter = matters.deposit!;
+  await person.call('github_issue_create', { ...confirmation, matter, request_id: 'conflict-create' });
+  assert.equal((await person.call('github_issue_read', { matter })).state, 'open');
+
+  await mode('remote closed 1 duplicate');
+  const conflict = await person.call('github_issue_update', { matter, state: 'closed', reason: 'not_planned', confirm: true, request_id: 'conflict-one' });
+  assert.equal(conflict.result, 'issue_conflict');
+  assert.deepEqual(conflict.local, { state: 'closed', close_reason: 'not_planned' });
+  assert.deepEqual(conflict.remote, { state: 'closed', close_reason: 'duplicate' });
+  assert.equal((await observed()).requests.filter(({ operation }) => operation === 'EditIssue').length, 0);
+
+  const read = await person.call('github_issue_read', { matter });
+  assert.equal(read.state, 'closed');
+  assert.deepEqual(read.pending, { state: 'closed', close_reason: 'not_planned' });
+  assert.equal(read.sync, 'conflict');
+
+  const accepted = await person.call('github_issue_update', { matter, state: 'closed', reason: 'duplicate', confirm: true, request_id: 'conflict-two' });
+  assert.equal(accepted.result, 'issue_unchanged');
+  assert.equal((await observed()).requests.filter(({ operation }) => operation === 'EditIssue').length, 0);
+  const settled = await person.call('github_issue_read', { matter });
+  assert.equal(settled.sync, 'agreed');
+  assert.equal(settled.pending, null);
+
+  await mode('lost_edit');
+  const lost = await person.call('github_issue_update', { matter, state: 'open', confirm: true, request_id: 'conflict-three' });
+  assert.equal(lost.result, 'issue_unknown');
+  await mode('normal');
+  const echoed = await person.call('github_issue_update', { matter, state: 'open', confirm: true, request_id: 'conflict-four' });
+  assert.equal(echoed.result, 'issue_unchanged');
+  assert.equal((await observed()).requests.filter(({ operation }) => operation === 'EditIssue').length, 1);
+});
+
+test('a lost comment reply is reconciled by a later session read without a second comment', async (t) => {
+  // Both calls reach the same live Host and its store; only the screen session
+  // is new. A real process restart is not reproduced here, because the
+  // synthetic endpoint keeps the issue in the Worker's memory.
+  const { person, matters, observed, mode, reloaded } = await fixture(t);
+  const matter = matters.deposit!;
+  await person.call('github_issue_create', { ...confirmation, matter, request_id: 'lost-create' });
+  await mode('lost_comment');
+  const lost = await person.call('github_issue_comment', { matter, body: 'Second note: bring a latch.', confirm: true, request_id: 'lost-comment-one' });
+  assert.equal(lost.result, 'comment_unknown');
+  await mode('normal');
+
+  const again = await reloaded();
+  const recovered = await again.call('github_issue_comment', { matter, body: 'Second note: bring a latch.', confirm: true, request_id: 'lost-comment-two' });
+  assert.equal(recovered.result, 'comment_added');
+  assert.equal(recovered.reconciled, true);
+  assert.equal((await observed()).requests.filter(({ operation }) => operation === 'AddComment').length, 1);
+  const read = await again.call('github_issue_read', { matter });
+  assert.equal((read.comments as { body: string }[]).filter((one: { body: string }) => one.body === 'Second note: bring a latch.').length, 1);
+});
+
+test('one held comment claim keeps a second claimant from sending', async (t) => {
+  const { install, person, matters, observed, mode } = await fixture(t);
+  const matter = matters.deposit!;
+  await person.call('github_issue_create', { ...confirmation, matter, request_id: 'claim-create' });
+  await mode('hold_comment');
+  const first = person.call('github_issue_comment', { matter, body: 'Held note.', confirm: true, request_id: 'claim-one' });
+  assert.equal((await install.fetch(path + '?wait', { signal: AbortSignal.timeout(12_000) })).status, 200);
+  const second = await person.call('github_issue_comment', { matter, body: 'Held note.', confirm: true, request_id: 'claim-two' });
+  assert.equal(second.result, 'issue_in_progress');
+  await install.fetch(path + '?release', { method: 'POST' });
+  assert.equal((await first).result, 'comment_added');
+  assert.equal((await observed()).requests.filter(({ operation }) => operation === 'AddComment').length, 1);
+});
+
+test('a lost comment reply is not sent again when a later read is behind in time', async (t) => {
+  const { person, store, matters, observed, mode } = await fixture(t);
+  const matter = matters.deposit!;
+  await person.call('github_issue_create', { ...confirmation, matter, request_id: 'behind-create' });
+  await mode('lost_comment');
+  const lost = await person.call('github_issue_comment', { matter, body: 'May already be there.', confirm: true, request_id: 'behind-one' });
+  assert.equal(lost.result, 'comment_unknown');
+  // The list is complete in shape but does not show the comment yet.
+  await mode('hide_comments');
+  const again = await person.call('github_issue_comment', { matter, body: 'May already be there.', confirm: true, request_id: 'behind-two' });
+  assert.equal(again.result, 'comment_unknown');
+  assert.equal((await observed()).requests.filter(({ operation }) => operation === 'AddComment').length, 1);
+  const [attempt] = await store.rows<{ state: string }>('SELECT state FROM effects_github_comment_attempts');
+  assert.equal(attempt!.state, 'uncertain');
+  await mode('normal');
+  const recovered = await person.call('github_issue_comment', { matter, body: 'May already be there.', confirm: true, request_id: 'behind-three' });
+  assert.equal(recovered.result, 'comment_added');
+  assert.equal(recovered.reconciled, true);
+  assert.equal((await observed()).requests.filter(({ operation }) => operation === 'AddComment').length, 1);
 });

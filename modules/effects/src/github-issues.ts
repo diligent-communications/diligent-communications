@@ -1,7 +1,9 @@
 import { ANY_OPERATION_RESULTS } from '../../../contracts/operation.ts';
 import type { Operation, Outcome, Work, Write } from '../../../contracts/operation.ts';
 import { isId } from '../../../contracts/who.ts';
-import type { GitHubIssue, GitHubIssues } from '../../connections/src/github.ts';
+import { assembleComments, compareIssue, issueCommentRequest, issueWrite, readIssue } from '../../../contracts/github-issue-sync.ts';
+import type { GitHubIssueComment, GitHubIssueSnapshot, GitHubIssueStateValue, GitHubRepositoryIdentity, GitHubStateReason } from '../../../contracts/github-issue-sync.ts';
+import type { GitHubIssue, GitHubIssues, GitHubRepository } from '../../connections/src/github.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
 
@@ -25,6 +27,41 @@ export const githubRecoveryStep = [
   'CREATE TABLE effects_github_requests (request_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL) STRICT',
 ];
 
+// The last value both sides agreed on, the last value shown, the owner's
+// waiting choice, and the outcome of the last sync. A comment is kept by its
+// GitHub node, never by its words. One outbound comment attempt is kept until
+// it is reconciled, so a lost answer is never sent twice.
+const oneOf = (column: string, values: readonly string[]) => `${column} TEXT CHECK (${column} IS NULL OR ${column} IN (${values.map((value) => `'${value}'`).join(', ')}))`;
+const moment = (column: string) => `${column} TEXT CHECK (${column} IS NULL OR length(${column}) = 24)`;
+
+export const githubSyncStep = [
+  `ALTER TABLE effects_github_issues ADD COLUMN ${oneOf('agreed_state', ['open', 'closed'])}`,
+  `ALTER TABLE effects_github_issues ADD COLUMN ${oneOf('agreed_reason', ['completed', 'not_planned', 'duplicate', 'reopened'])}`,
+  `ALTER TABLE effects_github_issues ADD COLUMN ${oneOf('seen_state', ['open', 'closed'])}`,
+  `ALTER TABLE effects_github_issues ADD COLUMN ${oneOf('seen_reason', ['completed', 'not_planned', 'duplicate', 'reopened'])}`,
+  `ALTER TABLE effects_github_issues ADD COLUMN ${moment('seen_at')}`,
+  `ALTER TABLE effects_github_issues ADD COLUMN ${oneOf('pending_state', ['open', 'closed'])}`,
+  `ALTER TABLE effects_github_issues ADD COLUMN ${oneOf('pending_reason', ['completed', 'not_planned', 'duplicate', 'reopened'])}`,
+  `ALTER TABLE effects_github_issues ADD COLUMN ${oneOf('sync_state', ['agreed', 'conflict', 'stale', 'unknown'])}`,
+  `ALTER TABLE effects_github_issues ADD COLUMN ${moment('synced_at')}`,
+  `CREATE TABLE effects_github_comments (
+    matter TEXT NOT NULL,
+    comment_id TEXT NOT NULL,
+    body TEXT NOT NULL CHECK (length(body) <= 65536),
+    direction TEXT NOT NULL CHECK (direction IN ('in', 'out')),
+    at TEXT NOT NULL CHECK (length(at) = 24),
+    PRIMARY KEY (matter, comment_id)
+  ) STRICT`,
+  `CREATE TABLE effects_github_comment_attempts (
+    matter TEXT PRIMARY KEY,
+    body TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 10000),
+    request_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('sending', 'uncertain')),
+    at TEXT NOT NULL CHECK (length(at) = 24),
+    known TEXT NOT NULL CHECK (length(known) BETWEEN 2 AND 100000)
+  ) STRICT`,
+];
+
 const results = {
   issue_status: 'The configured destination and any issue claims or receipts.',
   issue_created: 'The GitHub issue was created.',
@@ -41,10 +78,28 @@ const results = {
   issue_no_claim: 'This matter has no issue claim to recover or open.',
   issue_in_progress: 'Creation may still be in progress. Reopen the GitHub action to check its outcome.',
   unknown_matter: 'The Brief has no matter with that ID.',
+  issue_read: 'The linked GitHub issue and its shared comments, saved as last read.',
+  issue_stale: 'GitHub could not be read now. The saved issue state and comments are unchanged and may be stale.',
+  issue_conflict: 'The local change and the GitHub change disagree. Both are kept, and nothing was written to GitHub.',
+  issue_updated: 'The GitHub issue was changed.',
+  issue_unchanged: 'GitHub already has this state. Nothing was written.',
+  issue_sync_held: 'GitHub issue changes are disabled for this installation.',
+  comment_added: 'The comment was added to the GitHub issue.',
+  comment_refused: 'GitHub refused the comment. Nothing was added.',
+  comment_unknown: 'Diligent cannot confirm whether GitHub added the comment. Read the issue before trying again.',
+  comment_ambiguous: 'More than one GitHub comment has this text. Resolve it on GitHub before trying again.',
 } as const;
 
 const matter = { kind: 'text', max: 64, meaning: 'The matter ID from the Brief.' } as const;
 const number = { kind: 'count', min: 1, max: 2_147_483_647, meaning: 'The GitHub issue number in the pinned repository.' } as const;
+const wantedState = { kind: 'choice', required: true, choices: ['open', 'closed'], meaning: 'The GitHub issue state to set.' } as const;
+const wantedReason = { kind: 'choice', required: false, choices: ['completed', 'not_planned', 'duplicate', 'reopened'], meaning: 'The reason for a closed state, or reopened for an open one.' } as const;
+const confirmWrite = { kind: 'yes_no', required: true, meaning: 'Explicit approval to change the GitHub issue.' } as const;
+const commentBody = { kind: 'text', required: true, min: 1, max: 10_000, lines: 'many', keep_space: true, meaning: 'The comment to add to the GitHub issue.' } as const;
+const commonResults = {
+  issue_unconfigured: results.issue_unconfigured, issue_unverified: results.issue_unverified,
+  issue_no_claim: results.issue_no_claim, issue_in_progress: results.issue_in_progress,
+} as const;
 export const githubIssueOperations: readonly Operation[] = [
   {
     name: 'github_issue_status', part: 'effects', level: 'you', changes: false, request_id: false,
@@ -95,12 +150,65 @@ export const githubIssueOperations: readonly Operation[] = [
     },
     not_kept: ['issue_unverified', 'issue_in_progress'],
   },
+  {
+    name: 'github_issue_read', part: 'effects', level: 'you', changes: false, bookkeeping: true, request_id: false,
+    meaning: 'Read one linked GitHub issue and its shared comments, and save what was read.',
+    input: { matter: { ...matter, required: true } },
+    results: { issue_read: results.issue_read, issue_stale: results.issue_stale, ...commonResults },
+  },
+  {
+    name: 'github_issue_update', part: 'effects', level: 'you', changes: true, request_id: true,
+    meaning: 'After explicit owner confirmation, set one linked GitHub issue open or closed, keeping both sides of a conflict.',
+    input: { matter: { ...matter, required: true }, state: wantedState, reason: wantedReason, confirm: confirmWrite },
+    results: {
+      issue_updated: results.issue_updated, issue_unchanged: results.issue_unchanged, issue_conflict: results.issue_conflict,
+      issue_refused: results.issue_refused, issue_unknown: results.issue_unknown, issue_sync_held: results.issue_sync_held,
+      issue_stale: results.issue_stale,
+      ...commonResults, request_id_reused: ANY_OPERATION_RESULTS.request_id_reused,
+    },
+    not_kept: ['issue_conflict', 'issue_refused', 'issue_unknown', 'issue_sync_held', 'issue_stale', 'issue_unverified', 'issue_no_claim', 'issue_in_progress', 'issue_unconfigured', 'request_id_reused'],
+  },
+  {
+    name: 'github_issue_comment', part: 'effects', level: 'you', changes: true, request_id: true,
+    meaning: 'After explicit owner confirmation, add one comment to a linked GitHub issue. Private notes are never sent.',
+    input: { matter: { ...matter, required: true }, body: commentBody, confirm: confirmWrite },
+    results: {
+      comment_added: results.comment_added, comment_refused: results.comment_refused, comment_unknown: results.comment_unknown,
+      comment_ambiguous: results.comment_ambiguous, issue_sync_held: results.issue_sync_held, issue_stale: results.issue_stale,
+      ...commonResults, request_id_reused: ANY_OPERATION_RESULTS.request_id_reused,
+    },
+    not_kept: ['comment_refused', 'comment_unknown', 'comment_ambiguous', 'issue_sync_held', 'issue_stale', 'issue_unverified', 'issue_no_claim', 'issue_in_progress', 'issue_unconfigured', 'request_id_reused'],
+  },
 ];
 
 type IssueRow = {
   matter: string; repository: string; repository_id: number; repository_node: string | null; attempt: string;
-  number: number | null; issue_node: string | null; claimed_at: string; uncertain_at: string | null;
+  number: number | null; issue_node: string | null; claimed_at: string; uncertain_at: string | null; created_at: string | null;
+  agreed_state: string | null; agreed_reason: string | null;
+  seen_state: string | null; seen_reason: string | null; seen_at: string | null;
+  pending_state: string | null; pending_reason: string | null;
+  sync_state: string | null; synced_at: string | null;
 };
+
+type SyncValues = {
+  agreed_state: string | null; agreed_reason: string | null;
+  seen_state: string | null; seen_reason: string | null; seen_at: string | null;
+  pending_state: string | null; pending_reason: string | null;
+  sync_state: string | null; synced_at: string | null;
+};
+
+type AttemptRow = { matter: string; body: string; request_id: string; state: 'sending' | 'uncertain'; at: string; known: string };
+
+// The comment IDs read just before the attempt was sent. A comment with the
+// attempted words that was already there is not evidence of the send.
+function knownOf(attempt: AttemptRow): string[] | null {
+  try {
+    const value: unknown = JSON.parse(attempt.known);
+    return Array.isArray(value) && value.every((entry) => typeof entry === 'string') ? value : null;
+  } catch {
+    return null;
+  }
+}
 
 function canRecover(row: IssueRow, now: Date): boolean {
   // A live request has at most two 15-second provider calls after reserving.
@@ -120,6 +228,69 @@ function issueOf(row: IssueRow, now: Date) {
 
 function resultOf(row: IssueRow, now: Date): Outcome {
   return says(row.number === null ? 'issue_unknown' : 'issue_created', issueOf(row, now), row.matter);
+}
+
+function reasonOf(value: string | null): GitHubStateReason | null {
+  return value === 'completed' || value === 'not_planned' || value === 'duplicate' || value === 'reopened' ? value : null;
+}
+
+function stateValue(state: string | null, reason: string | null): GitHubIssueStateValue | null {
+  if (state === 'open' || state === 'closed') return { state, close_reason: reasonOf(reason) };
+  return null;
+}
+
+// The owner's one requested state, or null when the reason does not fit it.
+function requestedState(state: unknown, reason: unknown): GitHubIssueStateValue | null {
+  if (state === 'open' && (reason === undefined || reason === null || reason === 'reopened')) {
+    return { state: 'open', close_reason: reason === 'reopened' ? 'reopened' : null };
+  }
+  if (state === 'closed' && (reason === undefined || reason === null || reason === 'completed' || reason === 'not_planned' || reason === 'duplicate')) {
+    return { state: 'closed', close_reason: reason === undefined || reason === null ? null : reason };
+  }
+  return null;
+}
+
+// Whether the observed state already does what the owner asked for.
+function satisfied(intent: GitHubIssueStateValue, observed: GitHubIssueStateValue): boolean {
+  if (intent.state === 'open') return observed.state === 'open';
+  if (intent.close_reason === null) return observed.state === 'closed';
+  return observed.state === 'closed' && observed.close_reason === intent.close_reason;
+}
+
+function syncValues(row: IssueRow): SyncValues {
+  return {
+    agreed_state: row.agreed_state, agreed_reason: row.agreed_reason,
+    seen_state: row.seen_state, seen_reason: row.seen_reason, seen_at: row.seen_at,
+    pending_state: row.pending_state, pending_reason: row.pending_reason,
+    sync_state: row.sync_state, synced_at: row.synced_at,
+  };
+}
+
+function pendingOf(values: SyncValues): GitHubIssueStateValue | null {
+  return stateValue(values.pending_state, values.pending_reason);
+}
+
+function agreedOf(values: SyncValues): GitHubIssueStateValue | null {
+  return stateValue(values.agreed_state, values.agreed_reason);
+}
+
+// What one shown issue read means for the saved record. A matching remote
+// settles the owner's waiting choice. A different one is kept beside it: the
+// remote value the owner was shown becomes the comparison base, and the
+// owner's choice stays pending until they decide.
+function afterObservation(values: SyncValues, observed: GitHubIssueStateValue, at: string): SyncValues {
+  const next = { ...values, seen_state: observed.state, seen_reason: observed.close_reason, seen_at: at, synced_at: at };
+  const pending = pendingOf(values);
+  next.agreed_state = observed.state;
+  next.agreed_reason = observed.close_reason;
+  if (pending !== null && !satisfied(pending, observed)) {
+    next.sync_state = 'conflict';
+  } else {
+    next.pending_state = null;
+    next.pending_reason = null;
+    next.sync_state = 'agreed';
+  }
+  return next;
 }
 
 type Matters = {
@@ -159,6 +330,98 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
   async function reusedRequest(requestId: string, fingerprint: string) {
     const [found] = await store.rows<{ fingerprint: string }>('SELECT fingerprint FROM effects_github_requests WHERE request_id = ?', requestId);
     return found !== undefined && found.fingerprint !== fingerprint;
+  }
+
+  async function fingerprintOf(values: unknown[]): Promise<string> {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(values)));
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  function syncWrite(row: IssueRow, next: SyncValues): Write {
+    return {
+      sql: `UPDATE effects_github_issues SET agreed_state = ?, agreed_reason = ?, seen_state = ?, seen_reason = ?, seen_at = ?,
+        pending_state = ?, pending_reason = ?, sync_state = ?, synced_at = ? WHERE matter = ? AND issue_node = ?`,
+      values: [next.agreed_state, next.agreed_reason, next.seen_state, next.seen_reason, next.seen_at,
+        next.pending_state, next.pending_reason, next.sync_state, next.synced_at, row.matter, row.issue_node],
+    };
+  }
+
+  function summary(row: IssueRow, values: SyncValues) {
+    return {
+      matter: row.matter, repository: row.repository, repository_id: row.repository_id, number: row.number,
+      state: values.seen_state ?? values.agreed_state,
+      close_reason: values.seen_state === null ? values.agreed_reason : values.seen_reason,
+      pending: pendingOf(values),
+      sync: values.sync_state,
+      synced_at: values.synced_at,
+    };
+  }
+
+  type Bound = { row: IssueRow; pin: GitHubRepositoryIdentity };
+
+  // One confirmed issue receipt, bound to its verified repository and issue
+  // identity. Nothing here guesses a link from a title, a name or a number.
+  async function boundIssue(id: string): Promise<Bound | Outcome> {
+    const row = await find(id);
+    if (row === undefined) return says('issue_no_claim');
+    if (row.number === null) return says('issue_in_progress', {}, id);
+    if (github === null) return says('issue_unconfigured', {}, id);
+    if (github.destination.id !== row.repository_id) return says('issue_unverified', {}, id);
+    const node = row.repository_node ?? (await github.repository())?.node ?? null;
+    if (node === null || row.issue_node === null) return says('issue_unverified', {}, id);
+    return { row, pin: { repository: row.repository, id: row.repository_id, node } };
+  }
+
+  function isBound(value: Bound | Outcome): value is Bound {
+    return (value as Bound).row !== undefined;
+  }
+
+  type Remote =
+    | { kind: 'issue'; issue: GitHubIssueSnapshot }
+    | { kind: 'unverified' }
+    | { kind: 'stale' };
+
+  async function remoteIssue(pin: GitHubRepositoryIdentity, row: IssueRow): Promise<Remote> {
+    if (github === null || row.number === null || row.issue_node === null) return { kind: 'unverified' };
+    const payload = await github.read(pin as GitHubRepository, row.number);
+    const read = readIssue(pin, { id: row.issue_node, number: row.number }, payload);
+    if (read.kind === 'issue') return { kind: 'issue', issue: read.issue };
+    if (read.kind === 'foreign_destination' || read.kind === 'stale_number') return { kind: 'unverified' };
+    return { kind: 'stale' };
+  }
+
+  async function markStale(row: IssueRow): Promise<Outcome> {
+    const next = syncValues(row);
+    next.sync_state = 'stale';
+    next.synced_at = new Date().toISOString();
+    await store.land([syncWrite(row, next)]);
+    return says('issue_stale', summary(row, next), row.matter);
+  }
+
+  async function commentAssembly(pin: GitHubRepositoryIdentity, issue: string) {
+    if (github === null) return null;
+    const assembly = assembleComments(pin, issue, await github.comments(pin as GitHubRepository, issue));
+    return assembly.kind === 'comments' ? assembly : null;
+  }
+
+  function commentWrite(matterId: string, comment: GitHubIssueComment, direction: 'in' | 'out', at: string): Write {
+    return {
+      sql: `INSERT INTO effects_github_comments (matter, comment_id, body, direction, at) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (matter, comment_id) DO UPDATE SET body = excluded.body`,
+      values: [matterId, comment.id, comment.body, direction, at],
+    };
+  }
+
+  async function savedComments(id: string) {
+    return store.rows<{ comment_id: string; body: string; direction: string }>(
+      'SELECT comment_id, body, direction FROM effects_github_comments WHERE matter = ? ORDER BY at DESC, comment_id DESC LIMIT 100', id,
+    );
+  }
+
+  // A comment list that can prove what is not in it: one complete walk, or a
+  // confirmed multi-page one. The same rule the shared check uses for absence.
+  function provable(assembly: NonNullable<Awaited<ReturnType<typeof commentAssembly>>>): boolean {
+    return assembly.coverage === 'complete' && (assembly.pages.length <= 1 || assembly.confirmed !== undefined);
   }
 
   return {
@@ -244,6 +507,205 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
       };
       await store.land([write]);
       return resultOf((await find(id))!, now);
+    },
+    async github_issue_read({ input }) {
+      const id = String(input.matter);
+      if (!isId(id)) return { answer: { result: 'invalid_input', description: 'Choose one matter.' } };
+      const bound = await boundIssue(id);
+      if (!isBound(bound)) return bound;
+      const { row, pin } = bound;
+      const remote = await remoteIssue(pin, row);
+      if (remote.kind !== 'issue') {
+        if (remote.kind === 'unverified') return says('issue_unverified', {}, id);
+        return markStale(row);
+      }
+      const at = new Date().toISOString();
+      const next = afterObservation(syncValues(row), { state: remote.issue.state, close_reason: remote.issue.close_reason }, at);
+      const assembly = await commentAssembly(pin, remote.issue.id);
+      const writes = [syncWrite(row, next)];
+      if (assembly !== null) {
+        for (const comment of assembly.comments) writes.push(commentWrite(id, comment, 'in', at));
+      }
+      await store.land(writes);
+      const comments = await savedComments(id);
+      return says('issue_read', {
+        ...summary(row, next),
+        comments: comments.map(({ comment_id, body, direction }) => ({ id: comment_id, body, direction })),
+        comments_fresh: assembly !== null,
+      });
+    },
+    async github_issue_update({ input }) {
+      const id = String(input.matter);
+      const requested = requestedState(input.state, input.reason);
+      if (!isId(id) || input.confirm !== true || requested === null) {
+        return { answer: { result: 'invalid_input', description: 'Choose one matter and state, with a reason that fits it, and confirm the change.' } };
+      }
+      const requestId = String(input.request_id);
+      const fingerprint = await fingerprintOf([id, requested.state, requested.close_reason]);
+      if (await reusedRequest(requestId, fingerprint)) return reused;
+      const bound = await boundIssue(id);
+      if (!isBound(bound)) return bound;
+      const { row, pin } = bound;
+      if (!github!.canWrite) return says('issue_sync_held', {}, id);
+      const remote = await remoteIssue(pin, row);
+      if (remote.kind !== 'issue') {
+        if (remote.kind === 'unverified') return says('issue_unverified', {}, id);
+        return markStale(row);
+      }
+      const observed = { state: remote.issue.state, close_reason: remote.issue.close_reason };
+      const agreed = agreedOf(syncValues(row)) ?? observed;
+      const original = { ...remote.issue, state: agreed.state, close_reason: agreed.close_reason };
+      const compared = compareIssue(pin, original, remote.issue, { state: requested });
+      if (compared.kind === 'refused' || compared.kind === 'identity') return says('issue_unverified', {}, id);
+      const at = new Date().toISOString();
+      if (compared.state.kind === 'conflict') {
+        const next = syncValues(row);
+        next.agreed_state = observed.state;
+        next.agreed_reason = observed.close_reason;
+        next.seen_state = observed.state;
+        next.seen_reason = observed.close_reason;
+        next.seen_at = at;
+        next.pending_state = requested.state;
+        next.pending_reason = requested.close_reason;
+        next.sync_state = 'conflict';
+        next.synced_at = at;
+        await store.land([syncWrite(row, next)]);
+        return says('issue_conflict', { local: requested, remote: observed }, id);
+      }
+      const write = issueWrite(pin, original, remote.issue, { state: requested });
+      if (write.kind === 'refused') return says('issue_unverified', {}, id);
+      if (write.kind === 'unchanged') {
+        const next = syncValues(row);
+        next.agreed_state = observed.state;
+        next.agreed_reason = observed.close_reason;
+        next.seen_state = observed.state;
+        next.seen_reason = observed.close_reason;
+        next.seen_at = at;
+        next.pending_state = null;
+        next.pending_reason = null;
+        next.sync_state = 'agreed';
+        next.synced_at = at;
+        await store.land([syncWrite(row, next)]);
+        return says('issue_unchanged', observed, id);
+      }
+      // Keep the owner's choice before sending it, so a lost answer is not
+      // mistaken for no change.
+      const reserved = syncValues(row);
+      reserved.seen_state = observed.state;
+      reserved.seen_reason = observed.close_reason;
+      reserved.seen_at = at;
+      reserved.pending_state = requested.state;
+      reserved.pending_reason = requested.close_reason;
+      reserved.sync_state = 'unknown';
+      reserved.synced_at = at;
+      const reservedLanding = await store.land([
+        stillTrue('SELECT 1 FROM effects_github_issues WHERE matter = ? AND issue_node = ? AND (pending_state IS NULL OR pending_state = ?)', [id, row.issue_node!, requested.state]),
+        syncWrite(row, reserved),
+      ]);
+      if (reservedLanding === 'clash') return says('issue_in_progress', { recoverable: true }, id);
+      const answer = await github!.edit(pin as GitHubRepository, write.request);
+      const doneAt = new Date().toISOString();
+      if (answer.kind === 'edited') {
+        const next = syncValues(row);
+        next.agreed_state = answer.issue.state;
+        next.agreed_reason = answer.issue.close_reason;
+        next.seen_state = answer.issue.state;
+        next.seen_reason = answer.issue.close_reason;
+        next.seen_at = doneAt;
+        next.pending_state = null;
+        next.pending_reason = null;
+        next.sync_state = 'agreed';
+        next.synced_at = doneAt;
+        const landed = await store.land([
+          stillTrue('SELECT 1 FROM effects_github_issues WHERE matter = ? AND issue_node = ? AND pending_state = ?', [id, row.issue_node!, requested.state]),
+          syncWrite(row, next),
+        ]);
+        if (landed === 'clash') return says('issue_unknown', { recoverable: true }, id);
+        return says('issue_updated', { state: answer.issue.state, close_reason: answer.issue.close_reason }, id);
+      }
+      if (answer.kind === 'refused') {
+        await store.land([{
+          sql: "UPDATE effects_github_issues SET pending_state = NULL, pending_reason = NULL, sync_state = 'agreed', synced_at = ? WHERE matter = ? AND issue_node = ? AND pending_state = ?",
+          values: [doneAt, id, row.issue_node, requested.state],
+        }]);
+        return says('issue_refused', {}, id);
+      }
+      if (answer.kind === 'unverified') return says('issue_unverified', {}, id);
+      return says('issue_unknown', { recoverable: true }, id);
+    },
+    async github_issue_comment({ input, now }) {
+      const id = String(input.matter);
+      if (!isId(id) || input.confirm !== true || typeof input.body !== 'string' || input.body.trim() === '') {
+        return { answer: { result: 'invalid_input', description: 'Choose one matter, write a comment, and confirm adding it.' } };
+      }
+      const bound = await boundIssue(id);
+      if (!isBound(bound)) return bound;
+      const { row, pin } = bound;
+      const request = issueCommentRequest(pin, { type: 'issue', id: row.issue_node, repository: pin }, { issue: row.issue_node, body: input.body });
+      if (request.kind !== 'comment') return { answer: { result: 'invalid_input', description: 'The comment must be plain text for this issue.' } };
+      const requestId = String(input.request_id);
+      const fingerprint = await fingerprintOf([id, request.request.body]);
+      if (await reusedRequest(requestId, fingerprint)) return reused;
+      if (!github!.canWrite) return says('issue_sync_held', {}, id);
+
+      // The issue's comment IDs as they are now, or null when the list cannot
+      // prove what it contains. An older comment with the same words is never
+      // taken for one this matter sent.
+      async function baseline(): Promise<string[] | null> {
+        const assembly = await commentAssembly(pin, row.issue_node!);
+        return assembly !== null && provable(assembly) ? assembly.comments.map((comment) => comment.id) : null;
+      }
+
+      const [attempt] = await store.rows<AttemptRow>('SELECT * FROM effects_github_comment_attempts WHERE matter = ?', id);
+      if (attempt !== undefined) {
+        const fresh = now.getTime() - Date.parse(attempt.at) < 60_000;
+        if (attempt.state === 'sending' && fresh) return says('issue_in_progress', { recoverable: true }, id);
+        const known = knownOf(attempt);
+        if (known === null) return says('comment_unknown', { recoverable: true }, id);
+        const assembly = await commentAssembly(pin, row.issue_node!);
+        if (assembly === null || !provable(assembly)) return markStale(row);
+        const matches = assembly.comments.filter((comment) => comment.body === attempt.body && !known.includes(comment.id));
+        if (matches.length > 1) return says('comment_ambiguous', {}, id);
+        if (matches.length === 0) {
+          // Nothing proves whether it landed, and a comment can take time to
+          // appear. Keep the attempt, and send nothing else for this matter.
+          return says('comment_unknown', { recoverable: true }, id);
+        }
+        const found = matches[0]!;
+        await store.land([
+          { sql: 'DELETE FROM effects_github_comment_attempts WHERE matter = ? AND request_id = ?', values: [id, attempt.request_id] },
+          commentWrite(id, found, 'out', new Date().toISOString()),
+        ]);
+        if (found.body === request.request.body) return says('comment_added', { comment_id: found.id, reconciled: true }, id);
+        // The earlier words landed; this call carries different ones and goes on to add them.
+      }
+
+      const known = await baseline();
+      if (known === null) return markStale(row);
+      const at = new Date(now).toISOString();
+      // One durable reservation, in one statement: the row it returns is the
+      // only claim to send. A second claimant writes nothing and sends nothing.
+      const claimed = await store.landOne<{ matter: string }>({
+        sql: `INSERT INTO effects_github_comment_attempts (matter, body, request_id, state, at, known)
+          VALUES (?, ?, ?, 'sending', ?, ?) ON CONFLICT (matter) DO NOTHING RETURNING matter`,
+        values: [id, request.request.body, requestId, at, JSON.stringify(known)],
+      });
+      if (claimed.length !== 1) return says('issue_in_progress', { recoverable: true }, id);
+      const answer = await github!.comment(pin as GitHubRepository, row.issue_node!, request.request.body);
+      const doneAt = new Date().toISOString();
+      if (answer.kind === 'commented') {
+        await store.land([
+          { sql: 'DELETE FROM effects_github_comment_attempts WHERE matter = ? AND request_id = ?', values: [id, requestId] },
+          commentWrite(id, answer.comment, 'out', doneAt),
+        ]);
+        return says('comment_added', { comment_id: answer.comment.id }, id);
+      }
+      if (answer.kind === 'refused') {
+        await store.land([{ sql: 'DELETE FROM effects_github_comment_attempts WHERE matter = ? AND request_id = ?', values: [id, requestId] }]);
+        return says('comment_refused', {}, id);
+      }
+      await store.land([{ sql: "UPDATE effects_github_comment_attempts SET state = 'uncertain' WHERE matter = ? AND request_id = ?", values: [id, requestId] }]);
+      return says('comment_unknown', { recoverable: true }, id);
     },
   };
 }

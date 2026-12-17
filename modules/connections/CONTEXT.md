@@ -506,6 +506,10 @@ Creation requires an explicit deployment opt-in. A failed or inconclusive final 
 
 Receipt resolution and recovery run read-only GraphQL queries by pinned repository node and issue number. They verify private visibility, numeric and node repository IDs, and the canonical GitHub issue URL returned by the current repository. The adapter passes neither provider error bodies nor credentials to the caller.
 
+The issue read for sync walks the issue's assignees, labels and comments by their own cursors, and keeps for each page the collection, its subject, the repository it was read from, the cursor asked and the one returned, whether another page follows, and the entries read. Every page of one walk carries one fresh opaque observation id made by the adapter, never a content hash or a caller value. A page that names another repository is kept as a marker that carries nothing of it, and the walk stops. The shared check decides what a walk is worth, not this adapter.
+
+The same deployment opt-in covers the issue edit and the comment. The edit sends `updateIssue` addressed by the verified issue node, with only the fields the shared check selected. The comment sends `addComment` to that node. Every answer is checked against the pinned repository identity, and no provider error body or token reaches the caller.
+
 ## Still to come in piece one (draft)
 
 Draft. Calendar and Contacts come with piece six. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
