@@ -59,8 +59,8 @@ export type Door = {
   // with the call's first landing, or by themselves when the call makes none,
   // including an unknown name, an ordinary refusal or a failure. A device
   // request keeps its note separate while checking for a kept answer.
-  // `standing` is a capture device's, as access gave it with the caller: the
-  // door lands nothing of a device's call without checking it in the landing.
+  // The door checks standing in the landing of capture-device calls and
+  // agent calls to Act operations.
   run(caller: Caller, name: string, input: unknown, seen?: readonly Write[], standing?: Standing): Promise<Ran>;
   // The calls one request carries, as one function: each runs as `run` does,
   // and what access noted of the caller being seen lands once, with the
@@ -375,7 +375,7 @@ export function openDoor(options: {
   // with the first landing that starts, and comes back for the next if that
   // one does not land, so it lands once, even while the request's calls run
   // at the same time. `after` lands it by itself when no landing of a call
-  // has. A possible device replay takes its note out of this fallback.
+  // has. A protected replay takes its note out of this fallback.
   type Landing = (writes: readonly Write[], finalCheck?: Write) => Promise<'landed' | 'clash'>;
   function noting(seen: readonly Write[]): { land: Landing; after(): Promise<void>; takeSeen(): readonly Write[]; returnSeen(writes: readonly Write[]): void } {
     let unseen = seen;
@@ -566,10 +566,9 @@ export function openDoor(options: {
     if (turned !== null && (caller.kind !== 'device' || operation.device !== true || !operation.request_id)) {
       return refuseAdmission(turned, who);
     }
-    // A device's call lands only with its standing checked in the landing,
-    // so a device let in with nothing to check it by is let no further.
-    if (turned === null && caller.kind === 'device' && standing === undefined) {
-      throw new Error('A capture device was let in with no standing to check its landing by.');
+    const requiresStanding = caller.kind === 'device' || (caller.kind === 'agent' && operation.level === 'act');
+    if (turned === null && requiresStanding && standing === undefined) {
+      throw new Error('A protected caller was let in with no standing to check its landing by.');
     }
 
     const check = checkInput(operation, input);
@@ -583,11 +582,11 @@ export function openDoor(options: {
     // agents keep their existing keys, including those already in the store.
     const requestKey = requestId !== null && caller.kind === 'device' ? `device:${caller.id}/${requestId}` : requestId;
     // The fallback may write seen only after a lookup establishes that a
-    // device request has no matching reply. Once matched, the replay owns
+    // protected request has no matching reply. Once matched, the replay owns
     // the note across all retries, including a failed lookup or refresh.
     let replay: { seen: readonly Write[]; matched: boolean } | undefined;
     const stageReplay = () => {
-      if (caller.kind === 'device' && requestKey !== null) {
+      if (requiresStanding && requestKey !== null) {
         replay ??= { seen: takeSeen(), matched: false };
       }
     };
@@ -623,22 +622,12 @@ export function openDoor(options: {
     // same one when it is run again below, and no other call ever has it.
     const run = crypto.randomUUID();
 
-    // The caller the work is given. It is the caller as identified, until a
-    // device's landing clashes and the device is read again.
+    // A protected caller's authority is checked in the same landing as the
+    // work and on replay. A clash may mean that authority has changed.
     let reader = caller;
-    // A device is handed a result of a marked operation only out of a landing
-    // that begins with the check of its standing as it is at that moment:
-    // the device still there, still on, its token still the one this request
-    // came with, and the door the operation comes through still on. That
-    // holds for a result with rows to write, for one with nothing to write,
-    // and for a kept answer given again.
-    const standingNow = (): Write[] => (reader.kind === 'device' ? [standing!.holds(doorOf(operation))] : []);
-    // After a device's landing clashed, the clash may be its own standing.
-    // The device is read again and the first reading is never used again. The
-    // refusal is what a new call would get now, or nothing when a new call
-    // would be let in, and then the pass is made again.
+    const standingNow = (): Write[] => (requiresStanding ? [standing!.holds(doorOf(operation))] : []);
     const readAgain = async (): Promise<Ran | null> => {
-      if (reader.kind !== 'device') {
+      if (!requiresStanding) {
         return null;
       }
       // A clash can mean another call kept this request's reply. Keep seen
@@ -649,7 +638,7 @@ export function openDoor(options: {
       if (fresh === null) {
         return null;
       }
-      // A concurrent add may have kept this exact reply before the device
+      // A concurrent call may have kept this exact reply before the caller
       // lost standing, even if the first pass did not find it.
       if (replay?.matched || (await readKept())?.fingerprint === fingerprint) {
         skipSeenFallback();
@@ -668,9 +657,9 @@ export function openDoor(options: {
           }
           // The repeat: the same answer. The change is not made again and no
           // line is written for it. A permitted repeat still notes that
-          // the caller was seen. A device gets its reply only while its
+          // the caller was seen. A protected caller gets its reply only while its
           // standing and any part-specific guard hold.
-          if (reader.kind !== 'device') {
+          if (!requiresStanding) {
             return { answer: JSON.parse(kept.answer) as Answer };
           }
           const checked = await keptChecks?.[name]?.({ caller: reader, input: check.input, now: at, run });
@@ -753,7 +742,7 @@ export function openDoor(options: {
         ];
         // The check is the landing's first write, so nothing of the work lands
         // without it: not a row of the work, the line of the accepted call or
-        // its kept answer. A device's result with nothing to write still goes
+        // its kept answer. A protected result with nothing to write still goes
         // through a landing, which is then the check alone.
         if ((await land([...standingNow(), ...writes], outcome.finalCheck)) === 'landed') {
           return outcome.session === undefined ? { answer } : { answer, session: outcome.session };

@@ -9,9 +9,11 @@ import type { HistoryLine, Matter } from '../../../contracts/matter.ts';
 import type { Answer, Write } from '../../../contracts/operation.ts';
 import type { Caller } from '../../../contracts/who.ts';
 import { openAccess } from '../../access/src/access.ts';
+import type { Access } from '../../access/src/access.ts';
 import { PART_TABLES, partsWork } from '../../host/src/parts.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
+import { screen } from '../../host/test/helpers/ways.ts';
 import { openDoor } from '../../operations/src/door.ts';
 import type { Door } from '../../operations/src/door.ts';
 import { noReaderYet } from '../../sources/src/sources.ts';
@@ -36,6 +38,8 @@ type Setup = {
   held: Door;
   hold(): { reached: Promise<void>; release(): void };
   store: Store;
+  install: Install;
+  access: Access;
 };
 
 // An install with the made-up Brief, and its parts opened here over its database.
@@ -44,7 +48,8 @@ async function setUp(now?: () => Date): Promise<Setup> {
   installs.push(install);
   const database = await install.database();
   const store = await openStore(database as unknown as D1Database, PART_TABLES);
-  const work = partsWork(store, openAccess({ store, setupCode: madeUp('setup-code') }), noReaderYet);
+  const access = openAccess({ store, setupCode: install.setupCode });
+  const work = partsWork(store, access, noReaderYet);
   const brief = await loadMadeUpBrief(database, 'diligent');
 
   let waiting: { arrive(): void; gate: Promise<void> } | undefined;
@@ -64,6 +69,8 @@ async function setUp(now?: () => Date): Promise<Setup> {
   return {
     brief,
     store,
+    install,
+    access,
     door: openDoor({ store, work, now }),
     held: openDoor({ store: gated, work, now }),
     hold() {
@@ -86,8 +93,28 @@ async function matter(setup: Setup, matterId: string): Promise<{ matter: Matter;
   return ran.answer as never;
 }
 
-const actor: Caller = { kind: 'agent', id: 'fixtureactor', name: 'Fixture actor', level: 'act', on: true };
-const peer: Caller = { ...actor, id: 'fixturepeer', name: 'Fixture peer' };
+async function actAgents(setup: Setup, names: readonly string[]) {
+  const owner = screen(setup.install);
+  assert.equal((await owner.call('password_set', { code: setup.install.setupCode, password: madeUp('password') })).result, 'set');
+  const agents = [];
+  for (const name of names) {
+    const created = await owner.call('agent_create', { name, level: 'prepare' });
+    assert.equal(created.result, 'created');
+    const { id: agent } = created.agent as { id: string };
+    const granted = await owner.call('agent_set', { agent, level: 'act' });
+    assert.equal(granted.result, 'act_granted');
+    const token = String(granted.token);
+    const { caller, standing } = await setup.access.identify({ token, session: null });
+    assert.equal(caller.kind, 'agent');
+    assert.ok(standing);
+    agents.push({
+      id: agent,
+      token,
+      call: (door: Door, name: string, input: Record<string, unknown>) => door.run(caller, name, input, [], standing),
+    });
+  }
+  return { owner, agents };
+}
 
 test('Done remembers the exact prior disposition and Undo observes the snooze deadline once', async () => {
   const start = new Date();
@@ -96,6 +123,8 @@ test('Done remembers the exact prior disposition and Undo observes the snooze de
   let clock = start;
   const setup = await setUp(() => clock);
   const target = setup.brief.matters.water!;
+  const { agents: [actor] } = await actAgents(setup, ['Fixture actor']);
+  assert.ok(actor);
 
   for (const [before, undoAt, restored] of [
     ['open', start, 'open'],
@@ -110,7 +139,7 @@ test('Done remembers the exact prior disposition and Undo observes the snooze de
     await setup.door.run(you, 'matter_set_state', { matter: target, to: before, request_id: id(), ...(priorTime === null ? {} : { until }) });
     const prior = (await matter(setup, target)).matter;
     assert.equal(prior.state, before);
-    const done: Answer = (await setup.door.run(actor, 'matter_done', { matter: target, version: prior.version, request_id: id() })).answer;
+    const done: Answer = (await actor.call(setup.door, 'matter_done', { matter: target, version: prior.version, request_id: id() })).answer;
     assert.equal(done.result, 'changed');
     assert.equal(done.done_version, prior.version + 1);
     assert.deepEqual(await setup.store.rows(
@@ -119,12 +148,12 @@ test('Done remembers the exact prior disposition and Undo observes the snooze de
 
     clock = undoAt;
     const undo = { matter: target, done_version: done.done_version, request_id: id() };
-    const answer: Answer = (await setup.door.run(actor, 'matter_undo_done', undo)).answer;
+    const answer: Answer = (await actor.call(setup.door, 'matter_undo_done', undo)).answer;
     assert.equal(answer.result, 'changed');
     assert.deepEqual(answer.matter, { ...prior, version: prior.version + 2, state: restored, snoozed_until: restored === 'snoozed' ? until : null });
     const after = await matter(setup, target);
     clock = new Date(deadline.getTime() + 2);
-    assert.deepEqual((await setup.door.run(actor, 'matter_undo_done', undo)).answer, answer);
+    assert.deepEqual((await actor.call(setup.door, 'matter_undo_done', undo)).answer, answer);
     assert.deepEqual(await matter(setup, target), after);
   }
 
@@ -132,24 +161,26 @@ test('Done remembers the exact prior disposition and Undo observes the snooze de
   assert.equal(await setup.store.land([{
     sql: 'UPDATE brief_matters SET version = ? WHERE id = ?', values: [highVersion, target],
   }]), 'landed');
-  const highDone = (await setup.door.run(actor, 'matter_done', { matter: target, version: highVersion, request_id: id() })).answer;
+  const highDone = (await actor.call(setup.door, 'matter_done', { matter: target, version: highVersion, request_id: id() })).answer;
   assert.equal(highDone.result, 'changed');
   assert.equal(highDone.done_version, highVersion + 1);
-  const highUndo = (await setup.door.run(actor, 'matter_undo_done', { matter: target, done_version: highDone.done_version, request_id: id() })).answer;
+  const highUndo = (await actor.call(setup.door, 'matter_undo_done', { matter: target, done_version: highDone.done_version, request_id: id() })).answer;
   assert.equal(highUndo.result, 'changed');
   assert.equal((await matter(setup, target)).matter.version, Number.MAX_SAFE_INTEGER);
 });
 
 test('a later owner or peer decision survives a racing or stale Undo', async () => {
   const setup = await setUp();
+  const { agents: [actor, peer] } = await actAgents(setup, ['Fixture actor', 'Fixture peer']);
+  assert.ok(actor && peer);
   const target = setup.brief.matters.water!;
   const original = (await matter(setup, target)).matter;
-  const done = (await setup.door.run(actor, 'matter_done', { matter: target, version: original.version, request_id: id() })).answer;
+  const done = (await actor.call(setup.door, 'matter_done', { matter: target, version: original.version, request_id: id() })).answer;
   assert.equal(done.result, 'changed');
 
   const held = setup.hold();
   const undo = { matter: target, done_version: done.done_version, request_id: id() };
-  const reversing = setup.held.run(actor, 'matter_undo_done', undo);
+  const reversing = actor.call(setup.held, 'matter_undo_done', undo);
   await held.reached;
   try {
     assert.equal((await setup.door.run(you, 'matter_set_state', { matter: target, to: 'waiting', request_id: id() })).answer.result, 'changed');
@@ -160,13 +191,13 @@ test('a later owner or peer decision survives a racing or stale Undo', async () 
   const waiting = await matter(setup, target);
   assert.equal(waiting.matter.state, 'waiting');
   assert.equal(waiting.history.some((line) => line.what.startsWith('Undid Done.')), false);
-  assert.equal((await setup.door.run(actor, 'matter_done', { matter: target, version: original.version, request_id: id() })).answer.result, 'changed_since');
+  assert.equal((await actor.call(setup.door, 'matter_done', { matter: target, version: original.version, request_id: id() })).answer.result, 'changed_since');
 
-  const peerDone = (await setup.door.run(peer, 'matter_done', { matter: target, version: waiting.matter.version, request_id: id() })).answer;
+  const peerDone = (await peer.call(setup.door, 'matter_done', { matter: target, version: waiting.matter.version, request_id: id() })).answer;
   assert.equal(peerDone.result, 'changed');
   const peerDecision = await matter(setup, target);
-  assert.equal((await setup.door.run(actor, 'matter_undo_done', { ...undo, request_id: id() })).answer.result, 'changed_since');
-  assert.equal((await setup.door.run(actor, 'matter_undo_done', { ...undo, done_version: peerDone.done_version, request_id: id() })).answer.result, 'not_own_done');
+  assert.equal((await actor.call(setup.door, 'matter_undo_done', { ...undo, request_id: id() })).answer.result, 'changed_since');
+  assert.equal((await actor.call(setup.door, 'matter_undo_done', { ...undo, done_version: peerDone.done_version, request_id: id() })).answer.result, 'not_own_done');
   assert.deepEqual(await matter(setup, target), peerDecision);
 });
 

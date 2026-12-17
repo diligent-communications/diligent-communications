@@ -12,12 +12,14 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import type { Agent } from '../../../contracts/agent.ts';
+import type { Matter } from '../../../contracts/matter.ts';
+import { loadMadeUpBrief } from '../../brief/test/helpers/made-up.ts';
 import { AGENT_CONNECTION_PATH } from '../../mcp/src/address.ts';
 import { MESSAGES_AT_MOST } from '../../mcp/src/tools.ts';
 import { BODY_LIMIT, readBody } from '../src/body.ts';
 import { madeUp, sendHere, startInstall } from './helpers/local-install.ts';
 import type { Install } from './helpers/local-install.ts';
-import { agentClient, isNewerForm, newerCall, screen } from './helpers/ways.ts';
+import { agentClient, agentConnection, isNewerForm, newerCall, screen } from './helpers/ways.ts';
 import type { Form } from './helpers/ways.ts';
 
 let install: Install;
@@ -91,6 +93,73 @@ const call = (name: string, extra: Record<string, unknown> = {}): Record<string,
 });
 const read = (): Record<string, unknown> => ({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name: 'whoami', arguments: {} } });
 const text = (value: unknown): string => JSON.stringify(value);
+
+test('revoked Act cannot land or replay an exact Brief write on either Host entry', async () => {
+  const local = await startInstall({ testEntry: 'modules/host/test/helpers/act-landing-entry.ts' });
+  const owner = screen(local);
+  let mcp: Awaited<ReturnType<typeof agentConnection>> | undefined;
+  try {
+    assert.equal((await owner.call('password_set', { code: local.setupCode, password: madeUp('password') })).result, 'set');
+    const database = await local.database();
+    const { matters: { water: matter } } = await loadMadeUpBrief(database, 'diligent');
+    const before = await owner.call('matter_get', { matter });
+    const version = (before.matter as Matter).version;
+    const created = await owner.call('agent_create', { name: 'Fictional local dispatcher', level: 'prepare' });
+    const { id: agent } = created.agent as Agent;
+    const grant = await owner.call('agent_set', { agent, level: 'act' });
+    assert.equal(grant.result, 'act_granted');
+    const token = String(grant.token);
+    const bearer = screen(local, token);
+    mcp = await agentConnection(local, token);
+
+    async function duringLanding(write: () => Promise<{ result: string }>, change: Record<string, unknown>, expected = 'changed') {
+      assert.equal((await local.fetch('/__test/hold-act', { method: 'POST' })).status, 204);
+      const pending = write();
+      const settled = Promise.allSettled([pending]);
+      try {
+        assert.equal(await (await local.fetch('/__test/held-act')).json(), true, 'the Act batch reached its landing');
+        assert.equal((await owner.call('agent_set', { agent, ...change })).result, expected);
+      } finally {
+        await local.fetch('/__test/release-act', { method: 'POST' });
+        await settled;
+      }
+      return (await pending).result;
+    }
+
+    const stoppedDone = { matter, version, request_id: crypto.randomUUID() };
+    assert.equal(await duringLanding(() => bearer.call('matter_done', stoppedDone), { on: false }), 'switched_off');
+    assert.deepEqual(await owner.call('matter_get', { matter }), before);
+    assert.equal((await owner.call('agent_set', { agent, on: true })).result, 'changed');
+
+    const doneInput = { ...stoppedDone, request_id: crypto.randomUUID() };
+    const done = await mcp.call('matter_done', doneInput);
+    assert.equal(done.result, 'changed');
+    const afterDone = await owner.call('matter_get', { matter });
+    const stoppedUndo = { matter, done_version: done.done_version, request_id: crypto.randomUUID() };
+    assert.equal(await duringLanding(() => mcp!.call('matter_undo_done', stoppedUndo), { level: 'prepare' }, 'act_removed'), 'not_allowed');
+    assert.deepEqual(await owner.call('matter_get', { matter }), afterDone);
+
+    const newGrant = await owner.call('agent_set', { agent, level: 'act' });
+    assert.equal(newGrant.result, 'act_granted');
+    const newBearer = screen(local, String(newGrant.token));
+    assert.equal((await bearer.call('matter_undo_done', stoppedUndo)).result, 'not_signed_in');
+    assert.equal(await duringLanding(() => newBearer.call('matter_done', doneInput), { on: false }), 'switched_off');
+    assert.deepEqual(await owner.call('matter_get', { matter }), afterDone);
+    assert.equal((await owner.call('agent_set', { agent, on: true })).result, 'changed');
+    assert.deepEqual(await newBearer.call('matter_done', doneInput), done);
+    assert.equal((await newBearer.call('matter_undo_done', { ...stoppedUndo, request_id: crypto.randomUUID() })).result, 'changed');
+
+    const { results: refusedKept } = await database.prepare('SELECT request_id FROM operations_requests WHERE request_id IN (?, ?)')
+      .bind(stoppedDone.request_id, stoppedUndo.request_id).all();
+    assert.deepEqual(refusedKept, []);
+    const { results: changes } = await database.prepare("SELECT operation FROM activity WHERE who = ? AND result = 'changed' ORDER BY id")
+      .bind(`agent:${agent}`).all();
+    assert.deepEqual(changes, [{ operation: 'matter_done' }, { operation: 'matter_undo_done' }]);
+  } finally {
+    await mcp?.close();
+    await local.close();
+  }
+});
 
 // One tool call, padded so the whole body is exactly this many bytes.
 function callOfSize(bytes: number): string {

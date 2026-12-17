@@ -36,8 +36,8 @@ export type Credentials = { session: string | null; token: string | null };
 
 export type Access = {
   // Says who is calling. `seen` are the writes that note the caller was seen.
-  // `standing` comes with a capture device and with no other caller: the
-  // door checks it in the landing of that device's call.
+  // The door checks standing when landing a capture-device call or a call
+  // that needs Act and presents an agent token.
   identify(credentials: Credentials, now?: Date): Promise<{ caller: Caller; seen: Write[]; standing?: Standing }>;
   work: Readonly<Record<string, Work>>;
   capture(lines: CaptureLines): Readonly<Record<string, Work>>;
@@ -64,6 +64,14 @@ function before(now: Date, milliseconds: number): string {
 
 export function openAccess(options: { store: Store; setupCode: string | undefined }): Access {
   const { store, setupCode } = options;
+
+  async function agentFor(tokenFingerprint: string): Promise<AgentRow | undefined> {
+    return (await store.rows<AgentRow>(`SELECT ${AGENT_COLUMNS} FROM access_agents WHERE fingerprint = ?`, tokenFingerprint))[0];
+  }
+
+  function agentCaller(row: AgentRow): Caller {
+    return { kind: 'agent', id: row.id, name: row.name, level: row.level, on: row.is_on === 1 };
+  }
 
   // Checks a password for `sign_in` and for changing it while signed in.
   //
@@ -391,14 +399,25 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
         if (!token.startsWith(TOKEN_PREFIX)) {
           return { caller: NOBODY, seen: [] };
         }
-        const row = (await store.rows<AgentRow>(`SELECT ${AGENT_COLUMNS} FROM access_agents WHERE fingerprint = ?`, await fingerprint(token)))[0];
+        const tokenFingerprint = await fingerprint(token);
+        const row = await agentFor(tokenFingerprint);
         if (row === undefined) {
           return { caller: NOBODY, seen: [] };
         }
         const stale = row.last_used_at === null || row.last_used_at < before(now, AGENT_SEEN_EVERY_SECONDS * 1000);
         return {
-          caller: { kind: 'agent', id: row.id, name: row.name, level: row.level, on: row.is_on === 1 },
+          caller: agentCaller(row),
           seen: stale ? [{ sql: 'UPDATE access_agents SET last_used_at = ? WHERE id = ?', values: [now.toISOString(), row.id] }] : [],
+          standing: {
+            holds: () => stillTrue(
+              "SELECT 1 FROM access_agents WHERE id = ? AND fingerprint = ? AND is_on = 1 AND level = 'act'",
+              [row.id, tokenFingerprint],
+            ),
+            async again() {
+              const current = await agentFor(tokenFingerprint);
+              return current === undefined ? NOBODY : agentCaller(current);
+            },
+          },
         };
       }
       if (session === null || !session.startsWith(SESSION_PREFIX)) {

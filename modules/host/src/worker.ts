@@ -171,7 +171,7 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
     // one is refused before the protocol handler reads it. A capture device's
     // token is no sign-in here: what access noted of it is dropped, so a
     // request here is never the device's first call.
-    const { caller, seen } = await access.identify({ session: null, token: bearer(request) });
+    const { caller, seen, standing } = await access.identify({ session: null, token: bearer(request) });
     if (caller.kind !== 'agent') {
       return json(401, refusal('not_signed_in', 'The agent connection needs an agent sign-in on every request.'), {
         'www-authenticate': 'Bearer',
@@ -203,7 +203,7 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
       read = new Request(request.url, { method: 'POST', headers, body });
     }
     // What access noted of the agent being seen lands once, with the first call.
-    const call = door.calls(caller, seen);
+    const call = door.calls(caller, seen, standing);
     return answerAgent(read, env, ctx, async (name, input) => {
       seeOperation(name);
       return (await call(name, input)).answer;

@@ -252,12 +252,12 @@ A part may also supply a `KeptAnswerCheck` for a marked operation. For a matchin
 
 ### Standing
 
-`operation.ts`. A capture device's standing, which [access](../modules/access/CONTEXT.md) hands the [door](../modules/operations/CONTEXT.md) beside a `device` [caller](#caller) and beside no other.
+`operation.ts`. [Access](../modules/access/CONTEXT.md) hands standing to the [door](../modules/operations/CONTEXT.md) alongside a capture device or agent caller.
 
-- `holds`, given a door or none, makes a [write](#work) that changes nothing and makes a whole landing clash unless, as the landing lands, the device is still there, is on, and the token the request came with is still its token, and the door given, if one is, is still on. The door gives it the door the [operation](#operation) says it comes through.
-- `again` reads the caller as a new request with the same token would be identified now: the device as it is, or nobody when the token is no longer a sign-in.
+- `holds` makes a [write](#work) that changes nothing and makes the whole landing clash unless the caller still exists, is on and holds the same token. A capture device must still have the operation's named door on, if any. An agent must still hold Act.
+- `again` identifies the same token as a new request would, returning the current caller or nobody.
 
-Step 7 of the door's contract says how it uses both: a device is handed a protected result only out of a landing that begins with this check.
+Step 7 of the door's contract applies this check to capture-device results and agent results of operations at Act, including kept answers.
 
 A write is one SQL statement and its values. Only [store](../modules/store/CONTEXT.md) runs one.
 

@@ -362,18 +362,16 @@ export type Outcome = {
   session?: { begin: string } | { end: true };
 };
 
-// A capture device's standing, as access hands it to the door beside the
-// caller. What was read of a device when it was identified may be old by the
-// time a result is handed to it, so the door asks again, in a landing, each
-// time it is about to hand one over.
+// Access hands standing to the door beside a device or agent caller. The
+// door checks it in the landing for a device or when an agent calls an
+// operation that requires Act.
 export type Standing = {
   // A write that changes nothing and makes the whole landing clash unless,
-  // as the landing lands, the device is still there, is on, and the token the
-  // request came with is still its token, and the door named, if one is, is
-  // still on.
+  // at that landing, the caller is still on and holds the same token.
+  // An agent must still hold Act. A device's named door must still be on.
   holds(door?: OpenDoor): Write;
   // The caller as a new request with the same token would be identified now:
-  // the device as it is, or nobody when the token is no longer a sign-in.
+  // the caller as it is, or nobody when the token is no longer a sign-in.
   again(): Promise<Caller>;
 };
 
