@@ -10,7 +10,7 @@ type Creation = { kind: 'created'; issue: GitHubIssue } | { kind: 'held' | 'unve
 // now is, in the repository this adapter pinned. A refusal is definite. An
 // unknown answer may follow a write that landed.
 export type GitHubIssueEditOutcome =
-  | { kind: 'edited'; issue: { id: string; number: number; state: string; close_reason: string | null; repository: GitHubRepository } }
+  | { kind: 'edited'; issue: GitHubIssue & { description: string; state: string; close_reason: string | null } }
   | { kind: 'refused' }
   | { kind: 'unverified' }
   | { kind: 'unknown' };
@@ -80,7 +80,7 @@ const COMMENTS_QUERY = `query ReadComments($issue: ID!, $after: String) {
     comments(first: 100, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { id body } } } }
 }`;
 const EDIT_MUTATION = `mutation EditIssue($input: UpdateIssueInput!) {
-  updateIssue(input: $input) { issue { id number state stateReason repository { ${REPOSITORY_IDENTITY_FIELDS} } } }
+  updateIssue(input: $input) { issue { id number title body url state stateReason repository { ${REPOSITORY_IDENTITY_FIELDS} } } }
 }`;
 const COMMENT_MUTATION = `mutation AddComment($input: AddCommentInput!) {
   addComment(input: $input) { commentEdge { node { id body } } }
@@ -359,12 +359,15 @@ export function githubIssues(bindings: GitHubIssueBindings, send: (request: Requ
         if (DEFINITE_REFUSALS.includes(response.status)) return { kind: 'refused' };
         const changed = (await dataOf(response))?.updateIssue;
         const issue = isRecord(changed) ? changed.issue : null;
-        if (!isRecord(issue) || typeof issue.id !== 'string' || issue.id !== request.id || typeof issue.number !== 'number') return { kind: 'unknown' };
+        if (!isRecord(issue) || issue.id !== request.id || typeof issue.body !== 'string') return { kind: 'unknown' };
         const repository = privateRepository(issue.repository, pinned.id, pinned.node);
         if (repository === null) return { kind: 'unverified' };
+        const verified = verifiedIssue(issue, pinned);
+        if (verified === null || (request.title !== undefined && verified.title !== request.title) ||
+            (request.body !== undefined && issue.body !== request.body)) return { kind: 'unknown' };
         const state = stateOf(issue.state);
         if (state !== 'open' && state !== 'closed') return { kind: 'unknown' };
-        return { kind: 'edited', issue: { id: issue.id, number: issue.number, state, close_reason: reasonOf(issue.stateReason), repository } };
+        return { kind: 'edited', issue: { ...verified, description: issue.body, state, close_reason: reasonOf(issue.stateReason) } };
       } catch {
         return { kind: 'unknown' };
       }

@@ -83,6 +83,8 @@ const results = {
   issue_conflict: 'The local change and the GitHub change disagree. Both are kept, and nothing was written to GitHub.',
   issue_updated: 'The GitHub issue was changed.',
   issue_unchanged: 'GitHub already has this state. Nothing was written.',
+  issue_details_unchanged: 'GitHub already has the current issue details.',
+  issue_details_unknown: 'GitHub did not confirm the edit. Refresh the issue or retry the same approved changes.',
   issue_sync_held: 'GitHub issue changes are disabled for this installation.',
   comment_added: 'The comment was added to the GitHub issue.',
   comment_refused: 'GitHub refused the comment. Nothing was added.',
@@ -96,6 +98,8 @@ const wantedState = { kind: 'choice', required: true, choices: ['open', 'closed'
 const wantedReason = { kind: 'choice', required: false, choices: ['completed', 'not_planned', 'duplicate', 'reopened'], meaning: 'The reason for a closed state, or reopened for an open one.' } as const;
 const confirmWrite = { kind: 'yes_no', required: true, meaning: 'Explicit approval to change the GitHub issue.' } as const;
 const commentBody = { kind: 'text', required: true, min: 1, max: 10_000, lines: 'many', keep_space: true, meaning: 'The comment to add to the GitHub issue.' } as const;
+const editTitle = { kind: 'text', required: false, max: 256, meaning: 'The replacement issue title.' } as const;
+const editDescription = { kind: 'text', required: false, min: 0, max: 65_536, lines: 'many', keep_space: true, meaning: 'The replacement issue description.' } as const;
 const commonResults = {
   issue_unconfigured: results.issue_unconfigured, issue_unverified: results.issue_unverified,
   issue_no_claim: results.issue_no_claim, issue_in_progress: results.issue_in_progress,
@@ -167,6 +171,22 @@ export const githubIssueOperations: readonly Operation[] = [
       ...commonResults, request_id_reused: ANY_OPERATION_RESULTS.request_id_reused,
     },
     not_kept: ['issue_conflict', 'issue_refused', 'issue_unknown', 'issue_sync_held', 'issue_stale', 'issue_unverified', 'issue_no_claim', 'issue_in_progress', 'issue_unconfigured', 'request_id_reused'],
+  },
+  {
+    name: 'github_issue_edit_details', part: 'effects', level: 'you', changes: true, request_id: true,
+    meaning: 'After explicit owner confirmation, edit the title or description of the linked issue using the values the owner saw.',
+    input: {
+      matter: { ...matter, required: true },
+      issue_id: { kind: 'text', required: true, max: 256, meaning: 'The verified GitHub issue node shown to the owner.' },
+      title: editTitle, original_title: { ...editTitle, keep_space: true, meaning: 'The issue title the owner saw.' },
+      description: editDescription, original_description: { ...editDescription, meaning: 'The issue description the owner saw.' },
+      confirm: confirmWrite,
+    },
+    results: { issue_updated: results.issue_updated, issue_details_unchanged: results.issue_details_unchanged,
+      issue_details_unknown: results.issue_details_unknown, issue_conflict: results.issue_conflict, issue_refused: results.issue_refused,
+      issue_stale: results.issue_stale, issue_sync_held: results.issue_sync_held, ...commonResults },
+    not_kept: ['issue_details_unknown', 'issue_conflict', 'issue_refused', 'issue_stale', 'issue_sync_held',
+      'issue_unverified', 'issue_no_claim', 'issue_in_progress', 'issue_unconfigured'],
   },
   {
     name: 'github_issue_comment', part: 'effects', level: 'you', changes: true, request_id: true,
@@ -533,6 +553,9 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
       const [attempt] = await store.rows<Pick<AttemptRow, 'body'>>('SELECT body FROM effects_github_comment_attempts WHERE matter = ?', id);
       return says('issue_read', {
         ...summary(row, next),
+        details: { title: remote.issue.title, description: remote.issue.description },
+        assignees: { values: remote.issue.assignees.values, complete: remote.issue.assignees.coverage === 'complete' },
+        labels: { values: remote.issue.labels.values, complete: remote.issue.labels.coverage === 'complete' },
         can_sync: github!.canWrite,
         pending_comment: attempt?.body ?? null,
         comments: comments.map(({ comment_id, body, direction }) => ({ id: comment_id, body, direction })),
@@ -637,6 +660,41 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
       }
       if (answer.kind === 'unverified') return says('issue_unverified', {}, id);
       return says('issue_unknown', { recoverable: true }, id);
+    },
+    async github_issue_edit_details({ input }) {
+      const id = String(input.matter);
+      const title = typeof input.title === 'string' && typeof input.original_title === 'string';
+      const description = typeof input.description === 'string' && typeof input.original_description === 'string';
+      if (!isId(id) || input.confirm !== true || (!title && !description) ||
+          title !== (input.title !== undefined || input.original_title !== undefined) ||
+          description !== (input.description !== undefined || input.original_description !== undefined)) {
+        return { answer: { result: 'invalid_input', description: 'Confirm the issue and include the original value for each edited field.' } };
+      }
+      const bound = await boundIssue(id);
+      if (!isBound(bound)) return bound;
+      const { row, pin } = bound;
+      if (input.issue_id !== row.issue_node) return says('issue_unverified', {}, id);
+      if (!github!.canWrite) return says('issue_sync_held', {}, id);
+      const remote = await remoteIssue(pin, row);
+      if (remote.kind === 'unverified') return says('issue_unverified', {}, id);
+      if (remote.kind === 'stale') return markStale(row);
+      const before = { ...remote.issue,
+        title: title ? String(input.original_title) : remote.issue.title,
+        description: description ? String(input.original_description) : remote.issue.description };
+      const proposed = { ...(title ? { title: String(input.title) } : {}),
+        ...(description ? { description: String(input.description) } : {}) };
+      const write = issueWrite(pin, before, remote.issue, proposed);
+      const details = { title: remote.issue.title, description: remote.issue.description };
+      if (write.kind === 'refused') return write.reason === 'conflict'
+        ? says('issue_conflict', { local: proposed, remote: details }, id)
+        : { answer: { result: 'invalid_input', description: 'Check the issue title and description.' } };
+      if (write.kind === 'unchanged') return says('issue_details_unchanged', { details }, id);
+
+      const answer = await github!.edit(pin as GitHubRepository, write.request);
+      if (answer.kind === 'edited') return says('issue_updated', { details: { title: answer.issue.title, description: answer.issue.description } }, id);
+      if (answer.kind === 'refused') return says('issue_refused', {}, id);
+      if (answer.kind === 'unverified') return says('issue_unverified', {}, id);
+      return says('issue_details_unknown', { recoverable: true }, id);
     },
     async github_issue_comment({ input, now }) {
       const id = String(input.matter);

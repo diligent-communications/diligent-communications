@@ -165,7 +165,9 @@ async function pretendGitHub(request: Request): Promise<Response> {
     const repo = repositoryInfo(operation);
     if (mode === 'lost_edit') throw new Error(token);
     return Response.json({ data: { updateIssue: { issue: {
-      id: issue.id, number: issue.number, state: issue.state, stateReason: issue.stateReason, repository: repo,
+      id: issue.id, number: issue.number, title: issue.title, body: issue.body,
+      url: `https://github.com/${repo.nameWithOwner}/issues/${issue.number}`,
+      state: issue.state, stateReason: issue.stateReason, repository: repo,
     } } } });
   }
   if (operation === 'AddComment') {
@@ -207,7 +209,7 @@ export default {
           if (url.searchParams.has('release')) release?.();
           else {
             const text = await request.text();
-            const control = /^remote (open|closed|comment) (\d+)(?: (.*))?$/.exec(text);
+            const control = /^remote (open|closed|comment|title|description) (\d+)(?: (.*))?$/s.exec(text);
             if (control !== null) {
               const issue = issues.get(Number(control[2]));
               if (control[1] === 'comment') {
@@ -215,6 +217,11 @@ export default {
                   commentNumber += 1;
                   issue.comments.push({ id: `IC_remote_${commentNumber}`, body: control[3] ?? '' });
                 }
+              } else if (issue !== undefined && control[1] === 'title') {
+                issue.title = control[3] ?? '';
+                saved.set(issue.number, issue.title);
+              } else if (issue !== undefined && control[1] === 'description') {
+                issue.body = control[3] ?? '';
               } else if (issue !== undefined) {
                 issue.state = control[1] === 'open' ? 'OPEN' : 'CLOSED';
                 issue.stateReason = control[1] === 'open' ? 'REOPENED' : (control[3] ?? 'COMPLETED').toUpperCase();

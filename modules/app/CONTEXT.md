@@ -425,6 +425,8 @@ After the receipt is verified, the same dialog calls `github_issue_read` for the
 
 When the verified read allows changes, the owner can choose a GitHub status or compose a separate GitHub comment, then confirm that action. A conflict shows the owner's choice and GitHub's current value. An unconfirmed comment can be checked again using its exact saved text. This check cannot post a new comment, including if another tab has already settled it.
 
+The dialog shows the issue title, description, assignees and labels from that read. It marks unfinished member lists. The owner can edit the title or description with a separate confirmation. If GitHub changed the same field, the dialog retains the owner's edit beside the current GitHub text and asks for a new confirmation before saving it.
+
 ## Still to come in piece one (draft)
 
 Draft. Editing a field's value inside a grid cell, a contact field, and the component's own views and field endpoints are not written. A person's page is not written either. The [target map](../../map/target.md#the-parts) is the plan for them.

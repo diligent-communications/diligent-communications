@@ -3042,6 +3042,12 @@ main > section[data-view="texts"] {
   white-space: pre-wrap;
 }
 
+[data-github-sync] dd {
+  margin-inline-start: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .row-next,
 .row-narrow {
   max-width: 100%;

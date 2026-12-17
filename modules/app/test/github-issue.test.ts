@@ -59,6 +59,8 @@ test('owner creation checks visibility immediately before the ID-bound mutation 
     assert.equal((await client.call('github_issue_attach', { matter, number: 1, issue_id: 'I_fake', confirm: true })).result, refusal);
     assert.equal((await client.call('github_issue_read', { matter })).result, refusal);
     assert.equal((await client.call('github_issue_update', { matter, state: 'closed', confirm: true, request_id: 'agent-update' })).result, refusal);
+    assert.equal((await client.call('github_issue_edit_details', { matter, issue_id: 'I_synthetic_1', original_title: 'Old', title: 'New',
+      confirm: true, request_id: 'agent-details' })).result, refusal);
     assert.equal((await client.call('github_issue_comment', { matter, body: 'An agent comment', confirm: true, request_id: 'agent-comment' })).result, refusal);
   }
   assert.equal((await person.call('github_issue_create', { ...input, confirm: false, request_id: 'no-confirmation' })).result, 'invalid_input');
@@ -382,6 +384,50 @@ test('a state conflict keeps both sides and writes nothing until the owner choos
   const echoed = await person.call('github_issue_update', { matter, state: 'open', confirm: true, request_id: 'conflict-four' });
   assert.equal(echoed.result, 'issue_unchanged');
   assert.equal((await observed()).requests.filter(({ operation }) => operation === 'EditIssue').length, 1);
+});
+
+test('editing verified issue details preserves disjoint changes, refuses conflicts and recovers a lost edit', async (t) => {
+  const { person, matters, observed, mode, reloaded } = await fixture(t);
+  const matter = matters.deposit!;
+  assert.equal((await person.call('github_issue_create', { ...confirmation, title: 'Gate repair', body: 'Bring the latch.',
+    matter, request_id: 'details-create' })).result, 'issue_created');
+  const verify = await person.call('github_issue_read', { matter });
+  const issueId = String(verify.issue_id);
+  assert.deepEqual(verify.details, { title: 'Gate repair', description: 'Bring the latch.' });
+  const edits = async () => (await observed()).requests.filter(({ operation }) => operation === 'EditIssue');
+  const base = { matter, issue_id: issueId, confirm: true };
+  assert.equal((await person.call('github_issue_edit_details', { ...base, issue_id: 'I_other', title: 'Missing issue',
+    original_title: 'Gate repair' })).result, 'issue_unverified');
+  assert.equal((await person.call('github_issue_edit_details', { ...base, description: 'No baseline.' })).result, 'invalid_input');
+
+  await mode('remote description 1 Bring the hinge instead.');
+  const rename = await person.call('github_issue_edit_details', { ...base, original_title: 'Gate repair', title: 'Gate follow-up', request_id: 'details-rename' });
+  assert.equal(rename.result, 'issue_updated');
+  assert.deepEqual(rename.details, { title: 'Gate follow-up', description: 'Bring the hinge instead.' });
+  assert.deepEqual((await edits()).map(({ variables }) => variables), [{ input: { id: issueId, title: 'Gate follow-up' } }]);
+
+  await mode('remote title 1 Gate collected');
+  const conflict = await person.call('github_issue_edit_details', { ...base, original_title: 'Gate follow-up', title: 'Gate ready',
+    original_description: 'Bring the hinge instead.', description: '', request_id: 'details-conflict' });
+  assert.equal(conflict.result, 'issue_conflict');
+  assert.deepEqual(conflict.local, { title: 'Gate ready', description: '' });
+  assert.deepEqual(conflict.remote, { title: 'Gate collected', description: 'Bring the hinge instead.' });
+  assert.equal((await edits()).length, 1);
+
+  await mode('lost_edit');
+  const approvedEdit = { ...base, original_title: 'Gate collected', title: 'Gate ready',
+    original_description: 'Bring the hinge instead.', description: '', request_id: 'details-resolve' };
+  assert.equal((await person.call('github_issue_edit_details', approvedEdit)).result, 'issue_details_unknown');
+  await mode('normal');
+  const again = await reloaded();
+  const recovered = await again.call('github_issue_edit_details', approvedEdit);
+  assert.equal(recovered.result, 'issue_details_unchanged');
+  assert.deepEqual(recovered.details, { title: 'Gate ready', description: '' });
+  assert.deepEqual(await again.call('github_issue_edit_details', approvedEdit), recovered);
+  assert.deepEqual((await again.call('github_issue_read', { matter })).details, recovered.details);
+  assert.deepEqual((await edits()).map(({ variables }) => variables), [
+    { input: { id: issueId, title: 'Gate follow-up' } }, { input: { id: issueId, title: 'Gate ready', body: '' } },
+  ]);
 });
 
 test('a lost comment reply is reconciled by a later session read without a second comment', async (t) => {

@@ -124,6 +124,7 @@ export const CHANGES = [
   'github_issue_create',
   'github_issue_attach',
   'github_issue_update',
+  'github_issue_edit_details',
   'github_issue_comment',
 ];
 
@@ -2523,22 +2524,23 @@ function githubIssueActions(issue, current, refresh) {
   const status = el('p', { role: 'status' });
   const panel = el('div', { 'data-github-issue-actions': true });
   const editor = el('div', { class: 'github-issue-fields', hidden: true });
+  const detailsButton = el('button', { type: 'button', class: 'button', text: 'Edit title and description', hidden: !issue.details });
   const statusButton = el('button', { type: 'button', class: 'button', text: 'Change GitHub status' });
   const commentButton = el('button', { type: 'button', class: 'button',
     text: pending === null ? 'Add GitHub comment' : 'Check pending comment', disabled: issue.comments_fresh !== true });
-  const buttons = el('div', { class: 'agent-dialog-actions' }, statusButton, commentButton);
+  const buttons = el('div', { class: 'agent-dialog-actions' }, detailsButton, statusButton, commentButton);
   panel.append(buttons, editor, status);
 
-  function edit(trigger, label, field, apply, submit) {
+  function edit(trigger, fields, apply, submit, context = []) {
     if (!current()) return;
     const confirm = el('button', { type: 'button', class: 'button button-main', text: apply });
     const cancel = el('button', { type: 'button', class: 'button', text: 'Cancel edit' });
     const actions = el('div', { class: 'agent-dialog-actions' }, cancel, confirm);
-    editor.replaceChildren(el('label', { class: 'sheet-field', text: label }, field), actions);
+    editor.replaceChildren(...fields.map(({ label, field }) => el('label', { class: 'sheet-field', text: label }, field)), ...context, actions);
     editor.hidden = false;
     buttons.hidden = true;
     status.textContent = '';
-    (field.readOnly ? confirm : field).focus();
+    (fields[0].field.readOnly ? confirm : fields[0].field).focus();
     cancel.onclick = () => {
       editor.replaceChildren();
       editor.hidden = true;
@@ -2548,15 +2550,16 @@ function githubIssueActions(issue, current, refresh) {
     };
     confirm.onclick = async () => {
       if (!current() || confirm.disabled) return;
-      field.disabled = confirm.disabled = cancel.disabled = true;
+      for (const { field } of fields) field.disabled = true;
+      confirm.disabled = cancel.disabled = true;
       status.textContent = 'Checking GitHub…';
-      const result = await submit(field.value);
+      const result = await submit();
       if (!current() || endedAnswer(result)) return;
-      if (['issue_updated', 'issue_unchanged', 'issue_conflict', 'issue_unknown', 'comment_added'].includes(result.result)) {
+      if (!result.retryLabel && ['issue_updated', 'issue_unchanged', 'issue_details_unchanged', 'issue_conflict', 'issue_unknown', 'comment_added'].includes(result.result)) {
         await refresh(result.description);
         return;
       }
-      field.disabled = false;
+      for (const { field } of fields) field.disabled = false;
       confirm.disabled = result.result === 'comment_ambiguous';
       cancel.disabled = false;
       if (result.retryLabel) confirm.textContent = result.retryLabel;
@@ -2565,12 +2568,52 @@ function githubIssueActions(issue, current, refresh) {
     };
   }
 
+  detailsButton.onclick = () => {
+    const title = el('input', { type: 'text', maxlength: '256' });
+    const description = el('textarea', { rows: '6', maxlength: '65536' });
+    title.value = issue.details.title;
+    description.value = issue.details.description;
+    let original = issue.details;
+    let request = null;
+    const compared = el('div', { 'data-github-issue-conflict': true });
+    edit(detailsButton, [{ label: 'Issue title', field: title }, { label: 'Issue description', field: description }], 'Save details to GitHub', async () => {
+      const nextTitle = title.value.trim();
+      if (!nextTitle) return { result: 'invalid_input', description: 'Enter an issue title.' };
+      const fields = {
+        ...(title.value === original.title ? {} : { title: nextTitle, original_title: original.title }),
+        ...(description.value === original.description ? {} : { description: description.value, original_description: original.description }),
+      };
+      if (Object.keys(fields).length === 0) return { result: 'issue_details_unchanged', description: 'No issue details were changed.' };
+      const edited = JSON.stringify(fields);
+      if (request === null || request.edited !== edited) request = { edited, id: crypto.randomUUID() };
+      const result = await call('github_issue_edit_details', { matter: issue.matter, issue_id: issue.issue_id,
+        confirm: true, request_id: request.id, ...fields });
+      if (!current() || endedAnswer(result)) return result;
+      if (result.result === 'issue_conflict') {
+        const { remote } = result;
+        compared.replaceChildren(el('p', { text: 'Current values on GitHub' }), el('dl', {},
+          el('dt', { text: 'Title' }), el('dd', { text: remote.title }),
+          el('dt', { text: 'Description' }), el('dd', { text: remote.description })));
+        if (fields.title === undefined) title.value = remote.title;
+        if (fields.description === undefined) description.value = remote.description;
+        original = remote;
+        return { ...result, description: 'GitHub changed while you were editing. Your changes are still here.', retryLabel: 'Save my edits to GitHub' };
+      }
+      if (result.result === 'issue_details_unknown' || result.result === 'unavailable') {
+        return { ...result, retryLabel: 'Retry the issue edit', description: result.result === 'unavailable'
+          ? 'Diligent did not get an answer from the install. You can retry your issue edit.' : result.description };
+      }
+      request = null;
+      return result;
+    }, [compared]);
+  };
+
   statusButton.onclick = () => {
     const field = el('select', {}, el('option', { value: '', text: 'Choose a status' }),
       ...GITHUB_STATUS_CHOICES.map((choice, index) => el('option', { value: String(index), text: choice.label })));
     let request = null;
-    edit(statusButton, 'New status', field, 'Update issue on GitHub', async (value) => {
-      const picked = value === '' ? undefined : GITHUB_STATUS_CHOICES[Number(value)];
+    edit(statusButton, [{ label: 'New status', field }], 'Update issue on GitHub', async () => {
+      const picked = field.value === '' ? undefined : GITHUB_STATUS_CHOICES[Number(field.value)];
       if (!picked) return { result: 'invalid_input', description: 'Choose a status first.' };
       if (request === null || request.state !== picked.state || request.reason !== picked.reason) {
         request = { matter: issue.matter, state: picked.state, reason: picked.reason, confirm: true, request_id: crypto.randomUUID() };
@@ -2587,7 +2630,8 @@ function githubIssueActions(issue, current, refresh) {
     let request = null;
     field.value = pending ?? '';
     field.readOnly = recoverOnly;
-    edit(commentButton, 'GitHub comment', field, recoverOnly ? 'Check comment on GitHub' : 'Post comment to GitHub', async (body) => {
+    edit(commentButton, [{ label: 'GitHub comment', field }], recoverOnly ? 'Check comment on GitHub' : 'Post comment to GitHub', async () => {
+      const body = field.value;
       if (body.trim() === '') return { result: 'invalid_input', description: 'Write a comment to post to GitHub.' };
       if (request === null || request.body !== body || Boolean(request.recover_only) !== recoverOnly) {
         request = { matter: issue.matter, body, confirm: true, request_id: crypto.randomUUID(), ...(recoverOnly ? { recover_only: true } : {}) };
@@ -2671,6 +2715,17 @@ async function openGitHubIssue(matter) {
       return;
     }
     details.textContent = state === '' ? 'GitHub issue status is unavailable.' : `${state} on GitHub`;
+    if (issue.details) {
+      const fields = el('dl', { 'data-github-issue-details': true }, el('dt', { text: 'Title' }), el('dd', { text: issue.details.title }));
+      if (issue.details.description !== '') fields.append(el('dt', { text: 'Description' }), el('dd', { text: issue.details.description }));
+      for (const [label, members, field] of [['Assignees', issue.assignees, 'login'], ['Labels', issue.labels, 'name']]) {
+        if (!members) continue;
+        const list = members.values.map((member) => member[field]).join(', ');
+        const value = (list || (members.complete ? 'None' : 'Unavailable')) + (list && !members.complete ? ' (partial list)' : '');
+        fields.append(el('dt', { text: label }), el('dd', { text: value }));
+      }
+      sync.append(fields);
+    }
     if (issue.sync === 'conflict' || issue.sync === 'unknown') {
       const choice = githubStatusText(issue.pending?.state, issue.pending?.close_reason);
       const remote = githubStatusText(issue.state, issue.close_reason);
