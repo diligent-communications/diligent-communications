@@ -68,6 +68,7 @@ export const githubCommentRecoveryStep = [
   'ALTER TABLE effects_github_comment_attempts ADD COLUMN recovery_marker TEXT',
   'ALTER TABLE effects_github_comments ADD COLUMN recovery_marker TEXT',
 ];
+export const githubExistingLinkStep = 'ALTER TABLE effects_github_issues ADD COLUMN linked_existing INTEGER NOT NULL DEFAULT 0 CHECK (linked_existing IN (0, 1))';
 
 const results = {
   issue_status: 'The configured destination and any issue claims or receipts.',
@@ -105,6 +106,8 @@ const results = {
 
 const matter = { kind: 'text', max: 64, meaning: 'The matter ID from the Brief.' } as const;
 const number = { kind: 'count', min: 1, max: 2_147_483_647, meaning: 'The GitHub issue number in the pinned repository.' } as const;
+const linkRepository = { kind: 'count', required: false, min: 1, max: Number.MAX_SAFE_INTEGER,
+  meaning: 'The configured private repository ID shown when linking an existing issue to a matter with no issue yet.' } as const;
 const wantedState = { kind: 'choice', required: true, choices: ['open', 'closed'], meaning: 'The GitHub issue state to set.' } as const;
 const wantedReason = { kind: 'choice', required: false, choices: ['completed', 'not_planned', 'duplicate', 'reopened'], meaning: 'The reason for a closed state, or reopened for an open one.' } as const;
 const confirmWrite = { kind: 'yes_no', required: true, meaning: 'Explicit approval to change the GitHub issue.' } as const;
@@ -143,6 +146,7 @@ export const githubIssueOperations: readonly Operation[] = [
       issue_created: results.issue_created, issue_unknown: results.issue_unknown, issue_unconfigured: results.issue_unconfigured,
       issue_destination_changed: results.issue_destination_changed, issue_destination_unverified: results.issue_destination_unverified,
       issue_refused: results.issue_refused, issue_creation_held: results.issue_creation_held, unknown_matter: results.unknown_matter,
+      issue_already_attached: results.issue_already_attached,
       request_id_reused: ANY_OPERATION_RESULTS.request_id_reused,
     },
     // An overlapping call can see a claim before its creator records the receipt.
@@ -150,26 +154,29 @@ export const githubIssueOperations: readonly Operation[] = [
   },
   {
     name: 'github_issue_lookup', part: 'effects', level: 'you', changes: false, request_id: false,
-    meaning: 'Resolve a saved receipt or verify an existing issue for recovery.',
-    input: { matter: { ...matter, required: true }, number: { ...number, required: false } },
+    meaning: 'Resolve a saved receipt or verify an existing issue for linking or recovery.',
+    input: { matter: { ...matter, required: true }, number: { ...number, required: false }, repository_id: linkRepository },
     results: {
       issue_found: results.issue_found, issue_unverified: results.issue_unverified,
-      issue_no_claim: results.issue_no_claim, issue_in_progress: results.issue_in_progress,
+      issue_no_claim: results.issue_no_claim, issue_in_progress: results.issue_in_progress, unknown_matter: results.unknown_matter,
+      issue_destination_changed: results.issue_destination_changed,
     },
   },
   {
     name: 'github_issue_attach', part: 'effects', level: 'you', changes: true, request_id: true,
-    meaning: 'After explicit confirmation, attach a verified existing issue to an unresolved claim.',
+    meaning: 'After explicit confirmation, attach a verified existing issue to a matter or an unresolved creation claim.',
     input: {
       matter: { ...matter, required: true }, number: { ...number, required: true },
+      repository_id: linkRepository,
       issue_id: { kind: 'text', max: 200, required: true, meaning: 'The stable ID from the issue shown for review.' },
       confirm: { kind: 'yes_no', required: true, meaning: 'Explicit approval to attach the reviewed issue.' },
     },
     results: {
       issue_attached: results.issue_attached, issue_unverified: results.issue_unverified, issue_no_claim: results.issue_no_claim,
       issue_in_progress: results.issue_in_progress, issue_already_attached: results.issue_already_attached,
+      unknown_matter: results.unknown_matter, issue_destination_changed: results.issue_destination_changed,
     },
-    not_kept: ['issue_unverified', 'issue_in_progress'],
+    not_kept: ['issue_unverified', 'issue_in_progress', 'issue_destination_changed'],
   },
   {
     name: 'github_issue_read', part: 'effects', level: 'you', changes: false, bookkeeping: true, request_id: false,
@@ -240,6 +247,7 @@ export const githubIssueOperations: readonly Operation[] = [
 
 type IssueRow = {
   matter: string; repository: string; repository_id: number; repository_node: string | null; attempt: string;
+  linked_existing: number;
   number: number | null; issue_node: string | null; claimed_at: string; uncertain_at: string | null; created_at: string | null;
   agreed_state: string | null; agreed_reason: string | null;
   seen_state: string | null; seen_reason: string | null; seen_at: string | null;
@@ -278,7 +286,8 @@ function issueOf(row: IssueRow, now: Date) {
 }
 
 function resultOf(row: IssueRow, now: Date): Outcome {
-  return says(row.number === null ? 'issue_unknown' : 'issue_created', issueOf(row, now), row.matter);
+  const result = row.number === null ? 'issue_unknown' : row.linked_existing === 1 ? 'issue_already_attached' : 'issue_created';
+  return says(result, issueOf(row, now), row.matter);
 }
 
 function reasonOf(value: string | null): GitHubStateReason | null {
@@ -367,7 +376,16 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
   }
 
   function recoveredFields(found: GitHubIssue) {
-    return { issue_id: found.id, number: found.number, repository: found.repository.repository, title: found.title, url: found.url };
+    return { issue_id: found.id, number: found.number, repository: found.repository.repository,
+      repository_id: found.repository.id, title: found.title, url: found.url };
+  }
+
+  async function verifyNewLink(matter: string, number: number, repositoryId: number): Promise<GitHubIssue | Outcome> {
+    if (github === null || github.destination.id !== repositoryId) return says('issue_destination_changed', {}, matter);
+    if (await matters.matter(matter) === undefined) return says('unknown_matter', {}, matter);
+    const repository = await github.repository();
+    const issue = repository?.id !== repositoryId ? null : await github.issue(repository, number);
+    return issue ?? says('issue_unverified', {}, matter);
   }
 
   function receiptWrite(row: IssueRow, issue: GitHubIssue, at: string): Write {
@@ -503,8 +521,14 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
       return says('issue_status', { destination: github?.destination ?? null, can_create: github?.canCreate ?? false, issues: rows.map((row) => issueOf(row, now)) });
     },
     async github_issue_lookup({ input, now }) {
-      const row = await find(String(input.matter));
-      if (row === undefined) return says('issue_no_claim');
+      const id = String(input.matter);
+      const row = await find(id);
+      if (row === undefined) {
+        if (typeof input.number !== 'number' || typeof input.repository_id !== 'number') return says('issue_no_claim');
+        const found = await verifyNewLink(id, input.number, input.repository_id);
+        return 'answer' in found ? found : says('issue_found', recoveredFields(found));
+      }
+      if (input.repository_id !== undefined && input.repository_id !== row.repository_id) return says('issue_destination_changed');
       if (row.number === null && !canRecover(row, now)) return says('issue_in_progress');
       const wanted = row.number ?? input.number;
       if (typeof wanted !== 'number' || (input.number !== undefined && input.number !== wanted)) return says('issue_unverified');
@@ -515,8 +539,25 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
       const id = String(input.matter);
       if (input.confirm !== true) return { answer: { result: 'invalid_input', description: 'Confirm the existing issue before attaching it.' } };
       const row = await find(id);
-      if (row === undefined) return says('issue_no_claim', {}, id);
+      if (row === undefined) {
+        if (typeof input.repository_id !== 'number') return says('issue_no_claim', {}, id);
+        const found = await verifyNewLink(id, Number(input.number), input.repository_id);
+        if ('answer' in found) return found;
+        if (input.issue_id !== found.id) return says('issue_unverified', {}, id);
+        const at = now.toISOString();
+        return {
+          ...says('issue_attached', recoveredFields(found), id),
+          writes: [
+            matters.stillMatter(id),
+            { sql: `INSERT INTO effects_github_issues (matter, repository, repository_id, repository_node, attempt,
+                claimed_at, number, created_at, issue_node, linked_existing) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+              values: [id, found.repository.repository, found.repository.id, found.repository.node, String(input.request_id), at,
+                found.number, at, found.id] },
+          ],
+        };
+      }
       if (row.number !== null) return says('issue_already_attached', issueOf(row, now), id);
+      if (input.repository_id !== undefined && input.repository_id !== row.repository_id) return says('issue_destination_changed', {}, id);
       if (!canRecover(row, now)) return says('issue_in_progress', {}, id);
       const found = await verified(row, Number(input.number));
       if (found === null || input.issue_id !== found.id) return says('issue_unverified', {}, id);

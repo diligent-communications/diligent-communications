@@ -248,10 +248,17 @@ export default {
           if (url.searchParams.has('release')) release?.();
           else {
             const text = await request.text();
-            const control = /^remote (open|closed|comment|title|description|label|assignee) (\d+)(?: (.*))?$/s.exec(text);
+            const control = /^remote (issue|open|closed|comment|title|description|label|assignee) (\d+)(?: (.*))?$/s.exec(text);
             if (control !== null) {
-              const issue = issues.get(Number(control[2]));
-              if (control[1] === 'comment') {
+              const which = Number(control[2]);
+              const issue = issues.get(which);
+              if (control[1] === 'issue' && issue === undefined) {
+                const title = control[3] ?? 'Existing fictional issue';
+                number = Math.max(number, which);
+                saved.set(which, title);
+                issues.set(which, { id: `I_synthetic_${which}`, number: which, title, body: '', state: 'OPEN', stateReason: null,
+                  assignees: [], labels: [], comments: [] });
+              } else if (control[1] === 'comment') {
                 if (issue !== undefined) {
                   commentNumber += 1;
                   issue.comments.push({ id: `IC_remote_${commentNumber}`, body: control[3] ?? '' });

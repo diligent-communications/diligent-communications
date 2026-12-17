@@ -2490,6 +2490,7 @@ function closeGitHubIssue() {
   if (dialog.open) dialog.close();
   const form = dialog.querySelector('form');
   dialog.querySelector('[data-github-confirm]').onclick = null;
+  dialog.querySelector('[data-github-link-existing]').onclick = null;
   const recovery = dialog.querySelector('[data-github-recovery]');
   recovery.querySelector('button').onclick = null;
   recovery.querySelector('input').oninput = null;
@@ -2726,6 +2727,7 @@ async function openGitHubIssue(matter) {
   const number = recovery.querySelector('input');
   const review = recovery.querySelector('button');
   const submit = form.querySelector('[data-github-confirm]');
+  const linkChoice = form.querySelector('[data-github-link-existing]');
   const close = form.querySelector('[data-github-close]');
   const status = form.querySelector('[data-github-status]');
   const sync = form.querySelector('[data-github-sync]');
@@ -2734,12 +2736,15 @@ async function openGitHubIssue(matter) {
   const opened = ++githubIssueView;
   const route = githubIssueRoute = location.hash;
   const current = () => opened === githubIssueView && dialog.open && location.hash === route;
+  let choiceVersion = 0;
   const showFields = (show) => {
     fields.hidden = submit.hidden = !show;
     close.textContent = show ? 'Cancel' : 'Close';
   };
 
   async function showReceipt(feedback = '') {
+    ++choiceVersion;
+    recovery.hidden = linkChoice.hidden = true;
     heading.textContent = 'GitHub issue';
     const notice = feedback === '' ? null : el('p', { text: feedback, role: 'status', tabindex: '-1' });
     sync.replaceChildren(...(notice === null ? [] : [notice]));
@@ -2803,14 +2808,23 @@ async function openGitHubIssue(matter) {
     if (issue.can_sync === true) sync.append(githubIssueActions(issue, current, showReceipt));
   }
 
-  function showRecovery(issue) {
-    heading.textContent = 'GitHub issue status';
-    destination.textContent = `Original destination · ${issue.repository}`;
-    status.textContent = issue.recoverable
-      ? 'Diligent cannot confirm whether GitHub created the issue. Enter the number of the existing issue you want to attach.'
-      : 'Creation may still be in progress. Reopen the GitHub action to check its outcome.';
-    if (!issue.recoverable) return;
+  function showExisting(issue, recovering, back) {
+    ++choiceVersion;
+    showFields(false);
+    heading.textContent = recovering ? 'GitHub issue status' : 'Link existing GitHub issue';
+    destination.textContent = `${recovering ? 'Original destination' : 'Private destination'} · ${issue.repository}`;
+    status.textContent = recovering
+      ? issue.recoverable ? 'Diligent cannot confirm whether GitHub created the issue. Enter the number of the existing issue you want to attach.'
+        : 'Creation may still be in progress. Reopen the GitHub action to check its outcome.'
+      : '';
+    linkChoice.hidden = back === undefined;
+    linkChoice.textContent = 'Back to create issue';
+    linkChoice.onclick = back ?? null;
+    if (recovering && !issue.recoverable) return;
     recovery.hidden = false;
+    review.disabled = false;
+    number.focus();
+    const pin = recovering ? {} : { repository_id: issue.id };
     let checked = null;
     number.oninput = () => {
       checked = null;
@@ -2820,37 +2834,40 @@ async function openGitHubIssue(matter) {
     review.onclick = async () => {
       if (!current() || review.disabled || !number.reportValidity()) return;
       const wanted = number.valueAsNumber;
+      const preview = ++choiceVersion;
       submit.hidden = true;
       review.disabled = true;
       status.textContent = 'Verifying the existing issue…';
-      const read = await call('github_issue_lookup', { matter: matter.id, number: wanted });
-      if (!current() || endedAnswer(read)) return;
+      const read = await call('github_issue_lookup', { matter: matter.id, number: wanted, ...pin });
+      if (!current() || choiceVersion !== preview || endedAnswer(read)) return;
       review.disabled = false;
       if (number.valueAsNumber !== wanted) return;
-      const link = read.result === 'issue_found' ? githubIssueLink(read) : null;
+      const link = read.result === 'issue_found' && (recovering || read.repository_id === issue.id) ? githubIssueLink(read) : null;
       if (link === null) {
         status.textContent = 'Diligent could not verify that issue in the original private repository.';
+        number.focus();
         return;
       }
       checked = read;
       destination.textContent = `Private destination · ${read.repository}`;
       status.replaceChildren(link, document.createTextNode(` · ${read.title}`));
-      submit.textContent = 'Attach existing issue';
+      submit.textContent = recovering ? 'Attach existing issue' : 'Link this issue';
       submit.hidden = false;
+      submit.focus();
     };
     submit.onclick = async () => {
       if (!current() || submit.hidden || submit.disabled || checked === null || checked.number !== number.valueAsNumber) return;
-      submit.disabled = recovery.disabled = true;
-      const answer = await call('github_issue_attach', { matter: matter.id, number: checked.number, issue_id: checked.issue_id, confirm: true });
+      linkChoice.disabled = submit.disabled = recovery.disabled = true;
+      const answer = await call('github_issue_attach', { matter: matter.id, number: checked.number, issue_id: checked.issue_id, confirm: true, ...pin });
       if (endedAnswer(answer)) return;
       if (current()) {
         submit.hidden = true;
-        submit.disabled = recovery.disabled = false;
+        linkChoice.disabled = submit.disabled = recovery.disabled = false;
         if (answer.result === 'issue_attached' || answer.result === 'issue_already_attached') {
-          recovery.hidden = true;
-          await showReceipt();
+          await showReceipt(answer.description);
         } else {
           status.textContent = answer.description;
+          number.focus();
         }
       }
       if (answer.result === 'issue_attached' || answer.result === 'issue_already_attached') await rerender();
@@ -2860,8 +2877,8 @@ async function openGitHubIssue(matter) {
   form.reset();
   submit.onclick = null;
   sync.replaceChildren();
-  recovery.hidden = true;
-  fields.disabled = submit.disabled = recovery.disabled = review.disabled = false;
+  recovery.hidden = linkChoice.hidden = true;
+  fields.disabled = submit.disabled = recovery.disabled = review.disabled = linkChoice.disabled = false;
   submit.textContent = 'Create GitHub issue';
   showFields(false);
   heading.textContent = 'Create GitHub issue';
@@ -2878,7 +2895,7 @@ async function openGitHubIssue(matter) {
   const issue = found.issues[0];
   if (issue !== undefined) {
     destination.textContent = `Original destination · ${issue.repository}`;
-    if (issue.number === null) showRecovery(issue);
+    if (issue.number === null) showExisting(issue, true);
     else await showReceipt();
     return;
   }
@@ -2888,14 +2905,24 @@ async function openGitHubIssue(matter) {
   }
   destination.textContent = `Private destination · ${found.destination.repository}`;
   if (!found.can_create) {
-    status.textContent = 'GitHub issue creation is disabled for this installation.';
+    showExisting(found.destination, false);
     return;
   }
-  status.textContent = '';
   title.value = matter.title;
-  showFields(true);
-  title.focus();
-  submit.onclick = async () => {
+  function showCreate() {
+    ++choiceVersion;
+    recovery.hidden = true;
+    linkChoice.hidden = false;
+    linkChoice.textContent = 'Link existing issue';
+    linkChoice.onclick = () => showExisting(found.destination, false, showCreate);
+    submit.textContent = 'Create GitHub issue';
+    heading.textContent = 'Create GitHub issue';
+    status.textContent = '';
+    showFields(true);
+    title.focus();
+    submit.onclick = createIssue;
+  }
+  async function createIssue() {
     if (!current() || submit.disabled || submit.hidden || !form.reportValidity()) return;
     if (!title.value.trim()) {
       status.textContent = 'Enter an issue title.';
@@ -2904,25 +2931,27 @@ async function openGitHubIssue(matter) {
     }
     const input = { matter: matter.id, repository: found.destination.repository, repository_id: found.destination.id,
       title: title.value, body: body.value, confirm: true };
-    fields.disabled = submit.disabled = true;
+    linkChoice.disabled = fields.disabled = submit.disabled = true;
     close.textContent = 'Close';
     status.textContent = 'Creating GitHub issue…';
     const answer = await call('github_issue_create', input);
     if (endedAnswer(answer)) return;
-    const created = answer.result === 'issue_created';
+    const created = answer.result === 'issue_created' || answer.result === 'issue_already_attached';
     if (current()) {
       showFields(!created && !['issue_unknown', 'unavailable', 'issue_destination_changed', 'issue_creation_held'].includes(answer.result));
       const message = answer.result === 'unavailable'
         ? 'Diligent did not get an answer. Close and reopen this action to check the issue status.'
         : answer.description;
       status.textContent = message;
-      fields.disabled = submit.disabled = false;
+      linkChoice.disabled = fields.disabled = submit.disabled = false;
+      linkChoice.hidden = submit.hidden;
       if (submit.hidden) close.focus();
-      if (created) await showReceipt();
-      else if (answer.result === 'issue_unknown') showRecovery(answer);
+      if (created) await showReceipt(answer.result === 'issue_already_attached' ? answer.description : '');
+      else if (answer.result === 'issue_unknown') showExisting(answer, true);
     }
     if (created || answer.result === 'issue_unknown') await rerender();
-  };
+  }
+  showCreate();
 }
 
 function drawBriefIssue(container, receipt, matter) {

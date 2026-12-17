@@ -3048,8 +3048,12 @@ main > section[data-view="texts"] {
   white-space: pre-wrap;
 }
 
+#github-issue form > .agent-dialog-actions,
 [data-github-issue-buttons] {
   flex-wrap: wrap;
+}
+
+[data-github-issue-buttons] {
   justify-content: start;
 }
 

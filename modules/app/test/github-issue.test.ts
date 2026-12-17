@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { madeUpBrief } from '../../brief/test/helpers/made-up.ts';
 import { githubIssues } from '../../connections/src/github.ts';
+import { githubCommentRecoveryStep } from '../../effects/src/github-issues.ts';
 import { PART_TABLES } from '../../host/src/parts.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import { screen } from '../../host/test/helpers/ways.ts';
@@ -19,16 +20,18 @@ const approved = { title: '  Approved issue title  ', body: 'Approved body only\
 const confirmation = { repository, repository_id: 994, ...approved, confirm: true };
 
 async function fixture(t: TestContext, vars: Readonly<Record<string, string>> = { GITHUB_ISSUE_CREATION_ENABLED: 'true' },
-    beforeUpgrade?: (store: Store, matter: string) => Promise<void>) {
+    beforeCommentRecovery?: (store: Store, matter: string) => Promise<void>) {
   const install = await startInstall({ testEntry: entry, vars: { ...bindings, ...vars } });
   t.after(() => install.close());
   const database = await install.database();
   // Start with the reviewed schema, then let the normal request path upgrade it.
-  const previous = PART_TABLES.map((part) => part.part === 'effects' ? { ...part, steps: part.steps.slice(0, -1) } : part);
+  const previous = PART_TABLES.map((part) => part.part === 'effects' ? {
+    ...part, steps: part.steps.slice(0, beforeCommentRecovery === undefined ? -1 : part.steps.indexOf(githubCommentRecoveryStep)),
+  } : part);
   const store = await openStore(database as unknown as D1Database, previous);
   const brief = madeUpBrief('you', new Date());
   assert.equal(await store.land(brief.writes), 'landed');
-  await beforeUpgrade?.(store, brief.matters.lumber!);
+  await beforeCommentRecovery?.(store, brief.matters.lumber!);
   const person = screen(install);
   const password = madeUp('owner');
   assert.equal((await person.call('password_set', { code: install.setupCode, password })).result, 'set');
@@ -305,6 +308,51 @@ test('handling a Brief matter preserves its linked issue without changing GitHub
   assert.equal((reopened.matter as Matter).notes, notes);
   const kept = await store.rows('SELECT matter, repository, repository_id, number, issue_node FROM effects_github_issues WHERE matter = ?', matter);
   assert.deepEqual(kept, [{ ...heldIssue, issue_node: 'I_synthetic_1' }]);
+});
+
+test('a deliberate link to an existing private issue verifies the exact choice and never replaces a receipt', async (t) => {
+  const { person, matters, observed, mode, reloaded } = await fixture(t, {});
+  const id = matters.deposit!;
+  await mode('remote issue 25 Existing fictional estimate');
+  await mode('remote issue 26 Another fictional job');
+  const repo = { matter: id, repository_id: 994 };
+  const wanted = { ...repo, number: 25 };
+  assert.equal((await person.call('github_issue_status', { matter: id })).can_create, false);
+  assert.equal((await person.call('github_issue_lookup', { matter: id, number: 25 })).result, 'issue_no_claim');
+  assert.equal((await person.call('github_issue_lookup', { ...wanted, repository_id: 995 })).result, 'issue_destination_changed');
+  assert.equal((await person.call('github_issue_lookup', { ...wanted, matter: 'missing' })).result, 'unknown_matter');
+  const preview = await person.call('github_issue_lookup', wanted);
+  assert.equal(preview.result, 'issue_found');
+  assert.equal(preview.repository_id, 994);
+  assert.equal(preview.title, 'Existing fictional estimate');
+  const attach = { ...wanted, issue_id: preview.issue_id, confirm: true, request_id: 'explicit-existing-link' };
+  assert.equal((await person.call('github_issue_attach', { ...attach, request_id: 'link-without-confirmation', confirm: false })).result, 'invalid_input');
+  assert.equal((await person.call('github_issue_attach', { ...attach, request_id: 'link-wrong-issue', issue_id: 'I_other' })).result, 'issue_unverified');
+  await mode('changed_issue');
+  assert.equal((await person.call('github_issue_attach', attach)).result, 'issue_unverified');
+  await mode('public');
+  assert.equal((await person.call('github_issue_attach', attach)).result, 'issue_unverified');
+  await mode('normal');
+  assert.deepEqual((await person.call('github_issue_status', { matter: id })).issues, []);
+
+  const linked = await person.call('github_issue_attach', attach);
+  assert.equal(linked.result, 'issue_attached');
+  assert.equal(linked.issue_id, 'I_synthetic_25');
+  const again = await reloaded();
+  assert.deepEqual(await again.call('github_issue_attach', attach), linked);
+  assert.equal((await again.call('github_issue_attach', { ...repo, number: 26, issue_id: 'I_synthetic_26', confirm: true })).result,
+    'issue_already_attached');
+  assert.equal((await again.call('github_issue_create', { ...confirmation, matter: id })).result, 'issue_already_attached');
+  assert.equal((await again.call('github_issue_lookup', { matter: id })).issue_id, 'I_synthetic_25');
+
+  const other = matters.lumber!;
+  const competing = await Promise.all([25, 26].map((number) => again.call('github_issue_attach', {
+    ...repo, matter: other, number, issue_id: `I_synthetic_${number}`, confirm: true,
+  })));
+  assert.deepEqual(competing.map(({ result }) => result).sort(), ['issue_already_attached', 'issue_attached']);
+  assert.equal((await again.call('github_issue_lookup', { matter: other })).issue_id,
+    competing.find(({ result }) => result === 'issue_attached')?.issue_id);
+  assert.equal((await observed()).requests.some(({ operation }) => ['Create', 'EditIssue', 'AddComment'].includes(String(operation))), false);
 });
 
 test('one customer issue keeps shared state and comments both ways without duplicates or private notes', async (t) => {
