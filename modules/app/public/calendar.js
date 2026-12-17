@@ -128,7 +128,7 @@ export function conflictWords(conflict, closed, at = (iso) => new Date(iso).toLo
   return closed ? `Closed. ${kept}` : kept;
 }
 
-export function calendarOnMatter({ el, call, notice, advice = {}, ended, accountName = (id) => id }) {
+export function calendarOnMatter({ el, call, notice, advice = {}, ended, accountName = (id) => id, openFromSummary }) {
   const help = { ...advice, ...CALENDAR_ADVICE };
   // The request ID of each add, by proposal and the version it was pressed on.
   const adds = new Map();
@@ -175,6 +175,12 @@ export function calendarOnMatter({ el, call, notice, advice = {}, ended, account
       return;
     }
     const when = whenWords(got);
+    const href = calendarHref(matter, got.proposal);
+    const link = el('a', { class: 'button', href, text: got.state === 'added' ? 'Receipt' : 'Review' });
+    link.addEventListener('click', (event) => {
+      if (event.defaultPrevented || event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      openFromSummary(href);
+    });
     box.replaceChildren(
       heading(),
       el('div', { class: 'cal-line' },
@@ -182,8 +188,9 @@ export function calendarOnMatter({ el, call, notice, advice = {}, ended, account
         el('span', { class: 'cal-line-words' },
           el('span', { class: 'cal-line-title', text: got.title }),
           el('span', { class: 'muted', text: `${when.day} · ${when.times} ${when.zone}` })),
-        el('a', { class: 'button', href: calendarHref(matter, got.proposal), text: got.state === 'added' ? 'Receipt' : 'Review' })),
+        link),
     );
+    return link;
   }
 
   function heading() {

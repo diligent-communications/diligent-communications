@@ -94,7 +94,7 @@ async function propose(matter: string, more: Record<string, string> = {}): Promi
   return String(answer.proposal);
 }
 
-async function withScreen(hash: string, body: (page: StandInPage) => Promise<void>): Promise<void> {
+async function withScreen(hash: string, body: (page: StandInPage) => Promise<void>, wide = true): Promise<void> {
   const page = await openPage({
     html,
     script,
@@ -105,8 +105,8 @@ async function withScreen(hash: string, body: (page: StandInPage) => Promise<voi
       'sec-fetch-site': 'same-origin',
       cookie: Array.from(person.cookies, ([name, value]) => `${name}=${value}`).join('; '),
     }),
-    // A wide screen: the matter sits beside the Brief.
-    media: (query) => query === '(min-width: 1000px)' || query === '(min-width: 1024px)',
+    // On a wide screen the matter sits beside the Brief.
+    media: (query) => wide && (query === '(min-width: 1000px)' || query === '(min-width: 1024px)'),
   });
   let failed: { error: unknown } | null = null;
   try {
@@ -133,6 +133,50 @@ function button(within: PageNode | null | undefined, words: string): PageNode | 
 }
 
 const calls = (page: StandInPage, operation: string) => page.requests.filter((request) => request.operation === operation).map(({ input }) => input as Record<string, unknown>);
+
+test('returning from the exact Calendar receipt restores its link on desktop and phone', async () => {
+  const matter = matters.registration!;
+  const proposal = await propose(matter);
+  const route = `#/matter/${matter}`;
+  const receiptRoute = `${route}?calendar=${proposal}`;
+  const before = (await seen()).inserts.length;
+  await withScreen(receiptRoute, async (page) => {
+    await page.until(() => stateWord(page) === 'Pending', 'the proposal');
+    await button(proposalBox(page), 'Add to calendar')!.fire('click');
+    await page.until(() => stateWord(page) === 'Added', 'the original receipt');
+  });
+
+  for (const wide of [true, false]) {
+    await withScreen(route, async (page) => {
+      const receipt = () => summary(page)?.querySelector('a');
+      await page.until(() => receipt()?.textContent === 'Receipt', 'the receipt link on the matter');
+      assert.equal(receipt()!.getAttribute('href'), receiptRoute);
+      receipt()!.focus();
+      await receipt()!.fire('click');
+      page.go(receiptRoute);
+      await page.until(() => stateWord(page) === 'Added', 'the exact receipt');
+      page.go(route);
+      await page.until(() => receipt()?.textContent === 'Receipt', 'the rebuilt receipt link');
+      assert.equal(page.document.activeElement, receipt(), 'the rebuilt receipt link has focus');
+
+      await receipt()!.fire('click');
+      page.go(receiptRoute);
+      await page.until(() => stateWord(page) === 'Added', 'the exact receipt again');
+      const delayed = page.hold('event_get', 10_000, (input) => input.proposal === proposal);
+      const settings = page.document.querySelector('a[href="#/settings"]')!;
+      try {
+        page.go(route);
+        await delayed.reached;
+        settings.focus();
+      } finally {
+        delayed.release();
+      }
+      await page.until(() => receipt()?.textContent === 'Receipt', 'the receipt link after the delayed read');
+      assert.equal(page.document.activeElement, settings, 'a delayed return does not steal newer focus');
+    }, wide);
+  }
+  assert.equal((await seen()).inserts.length, before + 1);
+});
 
 test('the owner sees the proposal beside its matter, edits it and stays pending, then adds the version on screen once, and the calendar holds exactly the receipt', async () => {
   const matter = matters.inspection!;
