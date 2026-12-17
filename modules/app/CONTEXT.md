@@ -425,6 +425,8 @@ After the receipt is verified, the same dialog calls `github_issue_read` for the
 
 When the verified read allows changes, the owner can choose a GitHub status or compose a separate GitHub comment, then confirm that action. A conflict shows the owner's choice and GitHub's current value. An unconfirmed comment can be checked again using its exact saved text. This check cannot post a new comment, including if another tab has already settled it.
 
+The comment editor tells the owner that the raw GitHub comment includes a recovery ID. The reader displays the owner's words for a comment with a known recovery ID. If the ID is absent on an older pending attempt, the check reports that limit and keeps the pending text.
+
 The dialog shows the issue title, description, assignees and labels from that read. It marks unfinished member lists. The owner can edit the title or description with a separate confirmation. If GitHub changed the same field, the dialog retains the owner's edit beside the current GitHub text and asks for a new confirmation before saving it.
 
 The owner can find a GitHub assignee or label by name, then confirm an addition or removal from the same issue. Moving to a different choice or filter clears the old results. The displayed list is read again after a confirmed change.

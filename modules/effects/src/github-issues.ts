@@ -1,7 +1,7 @@
 import { ANY_OPERATION_RESULTS } from '../../../contracts/operation.ts';
 import type { Operation, Outcome, Work, Write } from '../../../contracts/operation.ts';
 import { isId } from '../../../contracts/who.ts';
-import { assembleComments, compareIssue, confirmIssue, issueCommentRequest, issueWrite, readIssue } from '../../../contracts/github-issue-sync.ts';
+import { assembleComments, compareIssue, confirmComments, confirmIssue, issueCommentRequest, issueWrite, readIssue } from '../../../contracts/github-issue-sync.ts';
 import type { GitHubIssueComment, GitHubIssueSnapshot, GitHubIssueStateValue, GitHubRepositoryIdentity, GitHubStateReason } from '../../../contracts/github-issue-sync.ts';
 import type { GitHubIssue, GitHubIssueMembers, GitHubIssues, GitHubRepository } from '../../connections/src/github.ts';
 import { stillTrue } from '../../store/src/store.ts';
@@ -62,6 +62,13 @@ export const githubSyncStep = [
   ) STRICT`,
 ];
 
+// Rows from an older store keep a null marker. Their text alone cannot
+// identify a provider record whose receipt was lost.
+export const githubCommentRecoveryStep = [
+  'ALTER TABLE effects_github_comment_attempts ADD COLUMN recovery_marker TEXT',
+  'ALTER TABLE effects_github_comments ADD COLUMN recovery_marker TEXT',
+];
+
 const results = {
   issue_status: 'The configured destination and any issue claims or receipts.',
   issue_created: 'The GitHub issue was created.',
@@ -93,7 +100,7 @@ const results = {
   comment_added: 'The comment was added to the GitHub issue.',
   comment_refused: 'GitHub refused the comment. Nothing was added.',
   comment_unknown: 'Diligent cannot confirm whether GitHub added the comment. Read the issue before trying again.',
-  comment_ambiguous: 'More than one GitHub comment has this text. Resolve it on GitHub before trying again.',
+  comment_ambiguous: 'More than one GitHub comment matches this post’s recovery ID. Open GitHub to inspect the comments.',
 } as const;
 
 const matter = { kind: 'text', max: 64, meaning: 'The matter ID from the Brief.' } as const;
@@ -247,18 +254,12 @@ type SyncValues = {
   sync_state: string | null; synced_at: string | null;
 };
 
-type AttemptRow = { matter: string; body: string; request_id: string; state: 'sending' | 'uncertain'; at: string; known: string };
+type AttemptRow = { matter: string; body: string; request_id: string; state: 'sending' | 'uncertain'; at: string; recovery_marker: string | null };
 
-// The comment IDs read just before the attempt was sent. A comment with the
-// attempted words that was already there is not evidence of the send.
-function knownOf(attempt: AttemptRow): string[] | null {
-  try {
-    const value: unknown = JSON.parse(attempt.known);
-    return Array.isArray(value) && value.every((entry) => typeof entry === 'string') ? value : null;
-  } catch {
-    return null;
-  }
-}
+// Put the marker before the words, outside any Markdown the owner typed.
+// GitHub renders the owner’s comment and retains this ID in its raw body.
+const commentPrefix = (marker: string) => `<!-- diligent-comment:${marker} -->\n\n`;
+const markedComment = (body: string, marker: string) => commentPrefix(marker) + body;
 
 function canRecover(row: IssueRow, now: Date): boolean {
   // A live request has at most two 15-second provider calls after reserving.
@@ -472,17 +473,19 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
     return assembly.kind === 'comments' ? assembly : null;
   }
 
-  function commentWrite(matterId: string, comment: GitHubIssueComment, direction: 'in' | 'out', at: string): Write {
+  function commentWrite(matterId: string, comment: GitHubIssueComment, direction: 'in' | 'out', at: string, marker: string | null = null): Write {
     return {
-      sql: `INSERT INTO effects_github_comments (matter, comment_id, body, direction, at) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT (matter, comment_id) DO UPDATE SET body = excluded.body`,
-      values: [matterId, comment.id, comment.body, direction, at],
+      sql: `INSERT INTO effects_github_comments (matter, comment_id, body, direction, at, recovery_marker) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (matter, comment_id) DO UPDATE SET body = excluded.body,
+          direction = CASE WHEN excluded.direction = 'out' THEN 'out' ELSE effects_github_comments.direction END,
+          recovery_marker = COALESCE(excluded.recovery_marker, effects_github_comments.recovery_marker)`,
+      values: [matterId, comment.id, comment.body, direction, at, marker],
     };
   }
 
   async function savedComments(id: string) {
-    return store.rows<{ comment_id: string; body: string; direction: string }>(
-      'SELECT comment_id, body, direction FROM effects_github_comments WHERE matter = ? ORDER BY at DESC, comment_id DESC LIMIT 100', id,
+    return store.rows<{ comment_id: string; body: string; direction: string; recovery_marker: string | null }>(
+      'SELECT comment_id, body, direction, recovery_marker FROM effects_github_comments WHERE matter = ? ORDER BY at DESC, comment_id DESC LIMIT 100', id,
     );
   }
 
@@ -596,7 +599,8 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
       }
       await store.land(writes);
       const comments = await savedComments(id);
-      const [attempt] = await store.rows<Pick<AttemptRow, 'body'>>('SELECT body FROM effects_github_comment_attempts WHERE matter = ?', id);
+      const [attempt] = await store.rows<Pick<AttemptRow, 'body' | 'recovery_marker'>>(
+        'SELECT body, recovery_marker FROM effects_github_comment_attempts WHERE matter = ?', id);
       return says('issue_read', {
         ...summary(row, next),
         details: { title: remote.issue.title, description: remote.issue.description },
@@ -604,8 +608,13 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
         labels: { values: remote.issue.labels.values, complete: remote.issue.labels.coverage === 'complete' },
         can_sync: github!.canWrite,
         pending_comment: attempt?.body ?? null,
-        comments: comments.map(({ comment_id, body, direction }) => ({ id: comment_id, body, direction })),
-        comments_fresh: assembly !== null,
+        comments: comments.map(({ comment_id, body, direction, recovery_marker }) => {
+          const pendingMarker = attempt?.recovery_marker;
+          const marker = recovery_marker ?? (pendingMarker && body === markedComment(attempt.body, pendingMarker) ? pendingMarker : null);
+          const prefix = marker === null ? '' : commentPrefix(marker);
+          return { id: comment_id, body: body.startsWith(prefix) ? body.slice(prefix.length) : body, direction };
+        }),
+        comments_fresh: assembly?.coverage === 'complete',
       });
     },
     async github_issue_update({ input }) {
@@ -820,25 +829,23 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
       if (await reusedRequest(requestId, fingerprint)) return reused;
       if (!github!.canWrite) return says('issue_sync_held', {}, id);
 
-      // The issue's comment IDs as they are now, or null when the list cannot
-      // prove what it contains. An older comment with the same words is never
-      // taken for one this matter sent.
-      async function baseline(): Promise<string[] | null> {
-        const assembly = await commentAssembly(pin, row.issue_node!);
-        return assembly !== null && provable(assembly) ? assembly.comments.map((comment) => comment.id) : null;
-      }
-
       const [attempt] = await store.rows<AttemptRow>('SELECT * FROM effects_github_comment_attempts WHERE matter = ?', id);
       const recoverOnly = input.recover_only === true;
       if (recoverOnly && attempt?.body !== request.request.body) return says('comment_unknown', { recoverable: false }, id);
       if (attempt !== undefined) {
         const fresh = now.getTime() - Date.parse(attempt.at) < 60_000;
         if (attempt.state === 'sending' && fresh) return says('issue_in_progress', { recoverable: true }, id);
-        const known = knownOf(attempt);
-        if (known === null) return says('comment_unknown', { recoverable: true }, id);
-        const assembly = await commentAssembly(pin, row.issue_node!);
+        const marker = attempt.recovery_marker;
+        if (marker === null) return { answer: { result: 'comment_unknown', recoverable: false, legacy_pending: true,
+          description: 'This older attempt has no recovery ID. Open GitHub to inspect its comments.' }, on: `matter:${id}` };
+        let assembly = await commentAssembly(pin, row.issue_node!);
+        if (assembly?.coverage === 'complete' && assembly.pages.length > 1) {
+          const confirmed = confirmComments(pin, assembly, await github!.comments(pin as GitHubRepository, row.issue_node!));
+          assembly = confirmed.kind === 'comments' ? confirmed : null;
+        }
         if (assembly === null || !provable(assembly)) return markStale(row);
-        const matches = assembly.comments.filter((comment) => comment.body === attempt.body && !known.includes(comment.id));
+        const exact = markedComment(attempt.body, marker);
+        const matches = assembly.comments.filter((comment) => comment.body === exact);
         if (matches.length > 1) return says('comment_ambiguous', {}, id);
         if (matches.length === 0) {
           // Nothing proves whether it landed, and a comment can take time to
@@ -848,30 +855,32 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
         const found = matches[0]!;
         await store.land([
           { sql: 'DELETE FROM effects_github_comment_attempts WHERE matter = ? AND request_id = ?', values: [id, attempt.request_id] },
-          commentWrite(id, found, 'out', new Date().toISOString()),
+          commentWrite(id, found, 'out', new Date().toISOString(), marker),
         ]);
-        if (found.body === request.request.body) return says('comment_added', { comment_id: found.id, reconciled: true }, id);
+        if (attempt.body === request.request.body) return says('comment_added', { comment_id: found.id, reconciled: true }, id);
         // The earlier words landed; this call carries different ones and goes on to add them.
       }
       if (recoverOnly) return says('comment_unknown', { recoverable: false }, id);
 
-      const known = await baseline();
-      if (known === null) return markStale(row);
+      const verified = await github!.issue(pin as GitHubRepository, row.number!);
+      if (verified === null || verified.id !== row.issue_node) return says('issue_unverified', {}, id);
       const at = new Date(now).toISOString();
+      const marker = crypto.randomUUID();
+      const outbound = markedComment(request.request.body, marker);
       // One durable reservation, in one statement: the row it returns is the
       // only claim to send. A second claimant writes nothing and sends nothing.
       const claimed = await store.landOne<{ matter: string }>({
-        sql: `INSERT INTO effects_github_comment_attempts (matter, body, request_id, state, at, known)
-          VALUES (?, ?, ?, 'sending', ?, ?) ON CONFLICT (matter) DO NOTHING RETURNING matter`,
-        values: [id, request.request.body, requestId, at, JSON.stringify(known)],
+        sql: `INSERT INTO effects_github_comment_attempts (matter, body, request_id, state, at, known, recovery_marker)
+          VALUES (?, ?, ?, 'sending', ?, '[]', ?) ON CONFLICT (matter) DO NOTHING RETURNING matter`,
+        values: [id, request.request.body, requestId, at, marker],
       });
       if (claimed.length !== 1) return says('issue_in_progress', { recoverable: true }, id);
-      const answer = await github!.comment(pin as GitHubRepository, row.issue_node!, request.request.body);
+      const answer = await github!.comment(pin as GitHubRepository, row.issue_node!, outbound);
       const doneAt = new Date().toISOString();
-      if (answer.kind === 'commented') {
+      if (answer.kind === 'commented' && answer.comment.body === outbound) {
         await store.land([
           { sql: 'DELETE FROM effects_github_comment_attempts WHERE matter = ? AND request_id = ?', values: [id, requestId] },
-          commentWrite(id, answer.comment, 'out', doneAt),
+          commentWrite(id, answer.comment, 'out', doneAt, marker),
         ]);
         return says('comment_added', { comment_id: answer.comment.id }, id);
       }

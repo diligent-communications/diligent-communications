@@ -2704,14 +2704,14 @@ function githubIssueActions(issue, current, refresh) {
       }
       if (result.result === 'comment_unknown' || result.result === 'issue_in_progress' || result.result === 'comment_ambiguous') {
         recoverOnly = field.readOnly = true;
-        return { ...result, retryLabel: 'Check comment on GitHub', description: result.recoverable === false
+        return { ...result, retryLabel: 'Check comment on GitHub', description: result.legacy_pending === true ? result.description : result.recoverable === false
           ? 'There is no matching pending comment to check. Close and reopen the issue to refresh its comments.'
           : result.result === 'comment_unknown' ? 'GitHub has not confirmed the comment. You can check again without posting.' : result.description };
       }
       request = null;
       field.readOnly = recoverOnly;
       return result;
-    });
+    }, recoverOnly ? [] : [el('p', { class: 'settings-description', text: 'The raw GitHub comment includes a recovery ID.' })]);
   };
   return panel;
 }

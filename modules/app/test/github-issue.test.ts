@@ -7,6 +7,7 @@ import { PART_TABLES } from '../../host/src/parts.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import { screen } from '../../host/test/helpers/ways.ts';
 import { openStore } from '../../store/src/store.ts';
+import type { Store } from '../../store/src/store.ts';
 import type { Matter } from '../../../contracts/matter.ts';
 
 const entry = 'modules/host/test/helpers/github-entry.ts';
@@ -17,7 +18,8 @@ const bindings = { GITHUB_ISSUE_REPOSITORY: repository, GITHUB_ISSUE_REPOSITORY_
 const approved = { title: '  Approved issue title  ', body: 'Approved body only\n\n    Keep indentation.\n' };
 const confirmation = { repository, repository_id: 994, ...approved, confirm: true };
 
-async function fixture(t: TestContext, vars: Readonly<Record<string, string>> = { GITHUB_ISSUE_CREATION_ENABLED: 'true' }) {
+async function fixture(t: TestContext, vars: Readonly<Record<string, string>> = { GITHUB_ISSUE_CREATION_ENABLED: 'true' },
+    beforeUpgrade?: (store: Store, matter: string) => Promise<void>) {
   const install = await startInstall({ testEntry: entry, vars: { ...bindings, ...vars } });
   t.after(() => install.close());
   const database = await install.database();
@@ -26,6 +28,7 @@ async function fixture(t: TestContext, vars: Readonly<Record<string, string>> = 
   const store = await openStore(database as unknown as D1Database, previous);
   const brief = madeUpBrief('you', new Date());
   assert.equal(await store.land(brief.writes), 'landed');
+  await beforeUpgrade?.(store, brief.matters.lumber!);
   const person = screen(install);
   const password = madeUp('owner');
   assert.equal((await person.call('password_set', { code: install.setupCode, password })).result, 'set');
@@ -342,6 +345,10 @@ test('one customer issue keeps shared state and comments both ways without dupli
 
   const writes = async () => (await observed()).requests.filter(({ operation }) => operation === 'AddComment').length;
   const before = await writes();
+  const [posted] = (await observed()).requests.filter(({ operation }) => operation === 'AddComment');
+  const sent = (posted?.variables as { input: { subjectId: string; body: string } }).input;
+  assert.equal(sent.subjectId, 'I_synthetic_1');
+  assert.match(sent.body, /^<!-- diligent-comment:[0-9a-f-]{36} -->\n\nThe side gate is fixed\.$/);
   assert.deepEqual(await person.call('github_issue_comment', { matter, body: 'The side gate is fixed.', confirm: true, request_id: 'sync-comment' }), commented);
   assert.equal(await writes(), before);
 
@@ -530,7 +537,7 @@ test('one held comment claim keeps a second claimant from sending', async (t) =>
   assert.equal((await observed()).requests.filter(({ operation }) => operation === 'AddComment').length, 1);
 });
 
-test('a lost comment reply is not sent again when a later read is behind in time', async (t) => {
+test('only the marked comment settles a lost reply when an identical external comment is already visible', async (t) => {
   const { person, store, matters, observed, mode } = await fixture(t);
   const matter = matters.deposit!;
   await person.call('github_issue_create', { ...confirmation, matter, request_id: 'behind-create' });
@@ -542,6 +549,7 @@ test('a lost comment reply is not sent again when a later read is behind in time
   assert.equal(read.can_sync, true);
   assert.equal(read.pending_comment, check.body);
   assert.equal((await person.call('github_issue_comment', { ...check, body: 'Different words' })).recoverable, false);
+  await mode(`remote comment 1 ${check.body}`);
   // The list is complete in shape but does not show the comment yet.
   await mode('hide_comments');
   const again = await person.call('github_issue_comment', { matter, body: 'May already be there.', confirm: true, request_id: 'behind-two' });
@@ -549,13 +557,61 @@ test('a lost comment reply is not sent again when a later read is behind in time
   assert.equal((await observed()).requests.filter(({ operation }) => operation === 'AddComment').length, 1);
   const [attempt] = await store.rows<{ state: string }>('SELECT state FROM effects_github_comment_attempts');
   assert.equal(attempt!.state, 'uncertain');
-  await mode('normal');
+  const lagging = await person.call('github_issue_read', { matter });
+  assert.ok((lagging.comments as { id: string; body: string; direction: string }[])
+    .some((entry) => entry.id.startsWith('IC_remote_') && entry.body === check.body && entry.direction === 'in'));
+  await mode('paged');
   const recovered = await person.call('github_issue_comment', { ...check, request_id: 'behind-three' });
   assert.equal(recovered.result, 'comment_added');
   assert.equal(recovered.reconciled, true);
-  assert.equal((await person.call('github_issue_read', { matter })).pending_comment, null);
+  assert.equal(recovered.comment_id, 'IC_synthetic_1');
+  const final = await person.call('github_issue_read', { matter });
+  assert.equal(final.pending_comment, null);
+  const shared = final.comments as { id: string; body: string; direction: string }[];
+  assert.equal(shared.length, 2);
+  assert.ok(shared.every((entry) => entry.body === check.body));
+  assert.deepEqual(shared.find(({ id }) => id === recovered.comment_id), { id: recovered.comment_id, body: check.body, direction: 'out' });
+  assert.equal(shared.find(({ id }) => id.startsWith('IC_remote_'))?.direction, 'in');
   const alreadySettled = await person.call('github_issue_comment', { ...check, request_id: 'behind-four' });
   assert.equal(alreadySettled.result, 'comment_unknown');
   assert.equal(alreadySettled.recoverable, false);
   assert.equal((await observed()).requests.filter(({ operation }) => operation === 'AddComment').length, 1);
+});
+
+test('duplicated recovery IDs and older unmarked attempts stay pending without another post', async (t) => {
+  const legacy = 'The earlier unmarked comment.';
+  const { person, store, matters, observed, mode } = await fixture(t, undefined, async (before, matter) => {
+    assert.equal((await before.rows<{ name: string }>('PRAGMA table_info(effects_github_comment_attempts)')).some(({ name }) => name === 'recovery_marker'), false);
+    assert.equal(await before.land([{
+      sql: `INSERT INTO effects_github_comment_attempts (matter, body, request_id, state, at, known)
+        VALUES (?, ?, 'earlier-unmarked', 'uncertain', ?, '[]')`, values: [matter, legacy, '2026-12-01T12:00:00.000Z'],
+    }]), 'landed');
+  });
+  const matter = matters.deposit!;
+  const body = 'Bring a spare latch.';
+  assert.equal((await person.call('github_issue_create', { ...confirmation, matter, request_id: 'duplicate-marker-create' })).result, 'issue_created');
+  await mode('lost_comment');
+  assert.equal((await person.call('github_issue_comment', { matter, body, confirm: true })).result, 'comment_unknown');
+  const posts = async () => (await observed()).requests.filter(({ operation }) => operation === 'AddComment');
+  const [post] = await posts();
+  const raw = (post!.variables as { input: { body: string } }).input.body;
+  await mode(`remote comment 1 ${raw}`);
+  await mode('normal');
+  const check = { matter, body, confirm: true, recover_only: true };
+  assert.equal((await person.call('github_issue_comment', check)).result, 'comment_ambiguous');
+  assert.equal((await person.call('github_issue_read', { matter })).pending_comment, body);
+
+  const olderMatter = matters.lumber!;
+  assert.equal((await person.call('github_issue_create', { ...confirmation, matter: olderMatter, request_id: 'older-marker-create' })).result, 'issue_created');
+  await mode(`remote comment 2 ${legacy}`);
+  const [kept] = await store.rows<{ body: string; request_id: string; recovery_marker: string | null }>(
+    'SELECT body, request_id, recovery_marker FROM effects_github_comment_attempts WHERE matter = ?', olderMatter);
+  assert.equal(kept?.recovery_marker, null);
+  assert.equal(kept?.body, legacy);
+  assert.equal(kept?.request_id, 'earlier-unmarked');
+  const older = await person.call('github_issue_comment', { ...check, matter: olderMatter, body: legacy });
+  assert.equal(older.result, 'comment_unknown');
+  assert.equal(older.legacy_pending, true);
+  assert.equal((await person.call('github_issue_read', { matter: olderMatter })).pending_comment, legacy);
+  assert.equal((await posts()).length, 1);
 });

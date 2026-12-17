@@ -17,7 +17,7 @@ import type { Write } from '../../../contracts/operation.ts';
 import { GMAIL_MESSAGE_ID_LOCAL, GMAIL_MESSAGE_ID_MAX, GMAIL_MESSAGE_ID_SUFFIX } from '../../connections/src/google.ts';
 import { preparedStep } from './prepared.ts';
 import { calendarStep } from './calendar.ts';
-import { githubIssueStep, githubRecoveryStep, githubSyncStep } from './github-issues.ts';
+import { githubCommentRecoveryStep, githubIssueStep, githubRecoveryStep, githubSyncStep } from './github-issues.ts';
 
 export const HOLD_LAPSE_MS = 60_000;
 
@@ -117,6 +117,7 @@ export const effectsTables: Tables = {
     // Issue sync: the agreed, seen and pending state, shared comments and one
     // outbound comment attempt. No row of another table changes.
     githubSyncStep,
+    githubCommentRecoveryStep,
   ],
 };
 
