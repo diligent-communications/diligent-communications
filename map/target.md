@@ -244,7 +244,8 @@ Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **
 | effects | `action_accept` | The person's tap. It is carried out once | You | `done`, `failed`, `outcome_unknown`, `needs_sign_in` |
 | effects | `event_propose` | Propose one calendar event for a Brief matter. Nothing is written to a calendar. One proposal waits per matter | Prepare | `proposed`, `already_proposed`, `unknown_matter`, `calendar_unavailable` |
 | effects | `event_list`, `event_get` | The IDs of event proposals, with each one still waiting and its matter; one proposal, its version, state and receipt | Read, and Prepare for one | `listed`, `proposal`, `unknown_proposal` |
-| effects | `event_edit`, `event_dismiss` | Change a waiting proposal on its version, or erase it, without writing a calendar | You | `edited`, `dismissed`, `changed_since`, `not_pending`, `unknown_proposal` |
+| effects | `event_edit` | Change a waiting proposal at its shown version without writing a calendar | Act | `edited`, `changed_since`, `not_pending`, `unknown_proposal` |
+| effects | `event_dismiss` | Erase a waiting proposal or close a conflict without writing a calendar | You | `dismissed`, `not_pending`, `unknown_proposal` |
 | effects | `event_add` | The owner's Add to calendar: the version given, once, to the primary calendar, with no attendees and no notifications | You | `added`, `add_unknown`, `conflict`, `refused`, `cannot_apply`, `changed_since`, `calendar_unavailable`, `unknown_proposal` |
 | effects | `event_status` | What came of an add. An open claim is read back from the calendar, never written again | You | `pending`, `added`, `add_unknown`, `conflict`, `unknown_proposal` |
 | effects | `github_issue_status` | Read the configured private destination and issue claims or receipts | You | `issue_status` |

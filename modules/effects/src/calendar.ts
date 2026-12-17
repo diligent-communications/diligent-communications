@@ -195,7 +195,7 @@ export const calendarOperations: readonly Operation[] = [
     results: pick('proposal', 'unknown_proposal'),
   },
   {
-    name: 'event_edit', part: 'effects', level: 'you', changes: true, request_id: true,
+    name: 'event_edit', part: 'effects', level: 'act', changes: true, request_id: true,
     meaning: 'Change a waiting event proposal. An empty place or guests clears it.',
     input: {
       proposal: proposalField, version: versionField,

@@ -19,8 +19,8 @@ import type { Agent } from '../../../contracts/agent.ts';
 import type { ActivityEntry } from '../../../contracts/activity.ts';
 import type { HistoryLine, Matter } from '../../../contracts/matter.ts';
 import { loadMadeUpBrief } from '../../brief/test/helpers/made-up.ts';
-import { connect } from '../../connections/test/helpers/connect.ts';
-import { PRETEND_ACCOUNTS, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
+import { connect, returnFromGoogle } from '../../connections/test/helpers/connect.ts';
+import { PRETEND_ACCOUNTS, pretendAllow, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
 import { AGENT_CONNECTION_PATH } from '../../mcp/src/address.ts';
 import { THIS_PC } from '../../host/src/addresses.ts';
 import { REPOSITORY, madeUp, newFolder, sendHere, startInstall } from '../../host/test/helpers/local-install.ts';
@@ -139,6 +139,76 @@ async function startBridge(home: string, args: string[] = []): Promise<Bridge> {
     close: () => client.close(),
   };
 }
+
+test('an Act agent corrects a pending Calendar proposal and the owner adds only the current version', async (t) => {
+  const install = await startInstall({ testEntry: 'modules/host/test/helpers/calendar-entry.ts', pretendGoogle: true });
+  t.after(() => install.close());
+  const owner = screen(install);
+  assert.equal((await owner.call('password_set', { code: install.setupCode, password: madeUp('password') })).result, 'set');
+  await connect(install, owner, { label: 'Fictional Calendar', ...pretendSetup('calendar') }, PRETEND_ACCOUNTS.work);
+  const [{ id: account }] = (await owner.call('account_list')).accounts as [{ id: string }];
+  const calendarGrant = await owner.call('account_connect_start', { grant: 'calendar', account });
+  const returned = await returnFromGoogle(install, pretendAllow(String(calendarGrant.address), { as: PRETEND_ACCOUNTS.work }));
+  assert.equal(returned.location, '/#/accounts?returned=connected');
+
+  const { matters: { water: matter } } = await loadMadeUpBrief(await install.database(), 'you');
+  const planned = await owner.call('event_propose', {
+    matter, account, calendar: 'primary', title: 'Fictional site visit',
+    start: '2027-03-10T09:00', end: '2027-03-10T10:00', time_zone: 'America/New_York',
+  });
+  assert.equal(planned.result, 'proposed');
+  const proposal = String(planned.proposal);
+  const edit = { proposal, version: 1, title: 'Fictional site visit moved', start: '2027-03-10T10:00',
+    end: '2027-03-10T11:00', request_id: madeUp('calendar-edit') };
+  for (const level of ['read', 'prepare'] as const) {
+    const created = await owner.call('agent_create', { name: `Fixture calendar ${level}`, level });
+    assert.equal(created.result, 'created');
+    const client = await agentConnection(install, String(created.token));
+    t.after(() => client.close());
+    assert.equal((await client.call('event_edit', edit)).result, 'not_allowed');
+  }
+
+  const created = await owner.call('agent_create', { name: 'Fictional Calendar dispatcher', level: 'prepare' });
+  const { id: agent } = created.agent as Agent;
+  const grant = await owner.call('agent_set', { agent, level: 'act' });
+  assert.equal(grant.result, 'act_granted');
+  const token = String(grant.token);
+  const cli = commandLine(install);
+  assert.equal(await cli.run(['--install', install.origin, 'mcp', '--token'], [token]), 0);
+  const bridge = await startBridge(cli.home);
+  const client = await agentConnection(install, token);
+  t.after(() => bridge.close());
+  t.after(() => client.close());
+
+  const revised = await bridge.call('event_edit', edit);
+  assert.deepEqual([revised.result, revised.proposal, revised.version], ['edited', proposal, 2]);
+  assert.deepEqual(await client.call('event_edit', edit), revised);
+  assert.equal((await client.call('event_edit', { ...edit, request_id: madeUp('obsolete-calendar-edit') })).result, 'changed_since');
+  assert.equal((await client.call('event_add', { proposal, version: 2 })).result, 'not_allowed');
+  assert.equal((await owner.call('event_add', { proposal, version: 1 })).result, 'changed_since');
+
+  const pending = await owner.call('event_get', { proposal });
+  assert.deepEqual([pending.title, pending.start, pending.end, pending.version, pending.state], [edit.title, edit.start, edit.end, 2, 'pending']);
+  async function calendarInserts(): Promise<{ event: Record<string, unknown>; options: { sendUpdates: string } }[]> {
+    const result = await install.fetch('/__test/calendar');
+    return ((await result.json()) as { inserts: { event: Record<string, unknown>; options: { sendUpdates: string } }[] }).inserts;
+  }
+  assert.deepEqual(await calendarInserts(), []);
+  const activity = await owner.call('activity_list', { who: `agent:${agent}` });
+  const writes = (activity.entries as ActivityEntry[]).filter((entry) => entry.operation === 'event_edit' && entry.result === 'edited');
+  assert.deepEqual(writes.map(({ on, who }) => ({ on, who })), [{ on: `event:${proposal}`, who: `agent:${agent}` }]);
+  assert.equal((await owner.call('agent_set', { agent, level: 'prepare' })).result, 'act_removed');
+  assert.equal((await bridge.call('event_edit', edit)).result, 'not_allowed');
+
+  const added = await owner.call('event_add', { proposal, version: 2 });
+  assert.equal(added.result, 'added');
+  const inserts = await calendarInserts();
+  assert.equal(inserts.length, 1);
+  assert.deepEqual(inserts[0]!.options, { sendUpdates: 'none' });
+  assert.equal(inserts[0]!.event.summary, edit.title);
+  const { result: _result, description: _description, ...receipt } = added;
+  assert.deepEqual((await client.call('event_get', { proposal })).receipt, receipt);
+});
 
 test('Read, Prepare and Act meet the same operation floors on each way in', async (t) => {
   const install = await startInstall();

@@ -325,7 +325,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
     event_propose: ['prepare', true, 'already_proposed calendar_unavailable proposed unknown_matter'],
     event_list: ['read', false, 'listed'],
     event_get: ['prepare', false, 'proposal unknown_proposal'],
-    event_edit: ['you', true, 'edited not_pending unknown_proposal'],
+    event_edit: ['act', true, 'edited not_pending unknown_proposal'],
     event_dismiss: ['you', true, 'dismissed not_pending unknown_proposal'],
     event_add: ['you', true, 'add_unknown added calendar_unavailable cannot_apply conflict refused unknown_proposal'],
     github_issue_create: ['you', true, 'issue_already_attached issue_created issue_creation_held issue_destination_changed issue_destination_unverified issue_refused issue_unconfigured issue_unknown request_id_reused unknown_matter'],
