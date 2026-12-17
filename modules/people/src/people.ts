@@ -3,6 +3,7 @@ import type { Person } from '../../../contracts/person.ts';
 import { REACH_SHOWN_LIMIT, reachKey, reachKindOf } from '../../../contracts/reach.ts';
 import type { Reach, ReachKind } from '../../../contracts/reach.ts';
 import type { Operation, Outcome, Work, Write } from '../../../contracts/operation.ts';
+import { whoOf } from '../../../contracts/who.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 
@@ -151,8 +152,8 @@ export const peopleOperations: readonly Operation[] = [
   {
     name: 'person_add',
     part: 'people',
-    meaning: 'Add a person by name. A person you add is confirmed.',
-    level: 'you',
+    meaning: 'Add a confirmed person by name.',
+    level: 'act',
     changes: true,
     request_id: true,
     input: { name: { kind: 'text', meaning: "The person's name.", required: true, max: 100 } },
@@ -173,7 +174,7 @@ export const peopleOperations: readonly Operation[] = [
     part: 'people',
     meaning:
       'Give a person a phone number or a mail address. A phone number belongs to one person at most. It takes no request ID, so the number is in no kept answer; sending it again answers already_have.',
-    level: 'you',
+    level: 'act',
     changes: true,
     request_id: false,
     input: {
@@ -249,7 +250,7 @@ export function peopleWork(store: Store): Readonly<Record<string, Work>> {
     // value. A second person given a phone number already held is refused,
     // here and, for two calls at once, by the table's own rule: the second
     // landing clashes, the door runs this again, and it finds the holder.
-    async person_reach_add({ input, now }) {
+    async person_reach_add({ caller, input, now }) {
       const person = String(input.person);
       const shown = String(input.value);
       const key = reachKey(shown);
@@ -284,7 +285,7 @@ export function peopleWork(store: Store): Readonly<Record<string, Work>> {
         answer: { result: 'added', description: kind === 'phone' ? 'The phone number was added.' : 'The mail address was added.', reach },
         writes: [
           stillTrue('SELECT 1 FROM people WHERE id = ?', [person]),
-          reachWrite(reach, 'you', now),
+          reachWrite(reach, whoOf(caller)!, now),
         ],
       };
     },

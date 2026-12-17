@@ -188,6 +188,7 @@ test('Read, Prepare and Act meet the same operation floors on each way in', asyn
           // request exercises admission without supplying a change to make.
           const answer = await client.call(operation.name);
           const refused = operation.level === 'you' || operation.level === 'none' ||
+            (operation.level === 'act' && level !== 'act') ||
             (operation.level === 'prepare' && level === 'read');
           assert.equal(answer.result === 'not_allowed', refused, `${way} ${operation.name}: ${answer.result}`);
           assert.notEqual(answer.result, 'unavailable', `${way} ${operation.name}`);
@@ -205,6 +206,62 @@ test('Read, Prepare and Act meet the same operation floors on each way in', asyn
       }
     });
   }
+});
+
+test('a named Act agent adds a confirmed person and phone through the CLI bridge and agent connection', async (t) => {
+  const install = await startInstall();
+  t.after(() => install.close());
+  const owner = commandLine(install);
+  assert.equal((await owner.call('password_set', { code: install.setupCode, password: madeUp('password') })).result, 'set');
+  const created = await owner.call('agent_create', { name: 'Made-up Contact Agent', level: 'prepare' });
+  assert.equal(created.result, 'created');
+  const { id } = created.agent as Agent;
+  const grant = await owner.call('agent_set', { agent: id, level: 'act' });
+  assert.equal(grant.result, 'act_granted');
+  const token = String(grant.token);
+
+  const home = newFolder('bridge-home');
+  assert.equal(await watched(home, token).run(['--install', install.origin, 'mcp', '--token']), 0);
+  const bridge = await startBridge(home);
+  t.after(() => bridge.close());
+  const mcp = await agentConnection(install, token);
+  t.after(() => mcp.close());
+
+  const add = { name: 'Made-up Morgan Contact', request_id: madeUp('request') };
+  const first = await bridge.call('person_add', add);
+  assert.equal(first.result, 'added');
+  const person = first.person as { id: string; confirmed: string };
+  assert.equal(person.confirmed, 'yes');
+  assert.deepEqual(await mcp.call('person_add', add), first);
+
+  const reach = { person: person.id, value: '(360) 555-0158' };
+  const added = await mcp.call('person_reach_add', reach);
+  assert.equal(added.result, 'added');
+  const repeated = await bridge.call('person_reach_add', { ...reach, value: '+1 360 555 0158' });
+  assert.equal(repeated.result, 'already_have');
+  assert.deepEqual(repeated.reach, added.reach);
+  const listed = await owner.call('person_reach_list', { person: person.id });
+  assert.deepEqual(listed.reach, [added.reach]);
+  const other = await owner.call('person_add', { name: 'Made-up Other Contact' });
+  const conflict = await bridge.call('person_reach_add', { ...reach, person: (other.person as { id: string }).id });
+  assert.equal(conflict.result, 'number_taken');
+
+  const actor = `agent:${id}`;
+  const db = await install.database();
+  const reachRows = await db.prepare('SELECT made_by FROM people_reach WHERE person = ?').bind(person.id).all<{ made_by: string }>();
+  assert.deepEqual(reachRows.results, [{ made_by: actor }]);
+  const log = (await owner.call('activity_list', { limit: 200 })).entries as ActivityEntry[];
+  const changed = log.filter((entry) => entry.who === actor && entry.result === 'added');
+  assert.deepEqual(changed.map(({ operation, on }) => [operation, on]).sort(), [
+    ['person_add', `person:${person.id}`],
+    ['person_reach_add', `person:${person.id}`],
+  ]);
+  assert.ok(!JSON.stringify(log).includes(reach.value), 'the number is absent from activity');
+
+  assert.equal((await owner.call('agent_set', { agent: id, level: 'prepare' })).result, 'act_removed');
+  assert.equal((await bridge.call('person_add', add)).result, 'not_allowed');
+  assert.equal((await mcp.call('person_reach_add', reach)).result, 'not_allowed');
+  assert.deepEqual((await owner.call('person_reach_list', { person: person.id })).reach, listed.reach);
 });
 
 test('agent reads agree on the screen request path, command-line bridge and agent connection', async (t) => {

@@ -104,7 +104,7 @@ The lock stops new sign-ins only: a device that is already signed in keeps worki
 | `sign_out` ends that device's session and no other | "sign_out ends the session on that device" |
 | A session ends by itself when unused | "a session ends by itself" |
 | A caller with no sign-in may call `sign_in`, `password_set`, `account_connect_finish` and `capture_pair_finish` only | "a caller with no sign-in" |
-| Act reaches the same operations as Prepare on every way in, including being refused agent management | [cli](../cli/CONTEXT.md)'s `test/bridge.test.ts`, "Read, Prepare and Act meet the same operation floors on each way in" |
+| Each agent level reaches the same catalog entries on every way in. Agent management requires the owner's session | [cli](../cli/CONTEXT.md)'s `test/bridge.test.ts`, "Read, Prepare and Act meet the same operation floors on each way in" |
 | A switched-off agent is refused on its very next call, on every operation and on the agent connection, and switching it off erases nothing | "a switched-off agent is refused everything" |
 | The Act grant rotates the token once. A repeat never shows it, and a demotion keeps it at the lower level | "only an explicit grant rotates the token" and [store](../store/CONTEXT.md)'s secret check |
 

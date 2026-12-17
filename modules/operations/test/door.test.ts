@@ -221,13 +221,13 @@ test('the levels, request IDs and named results are the ones the operations tabl
     link_accept_person: ['you', true, 'accepted already_so unknown_link'],
     link_remove_person: ['you', true, 'already_so removed unknown_link'],
     person_get: ['read', false, 'person unknown_person'],
-    // Ways to reach a person. Finding people by a number is a read. Listing a
-    // person's numbers and changing them is the person's. Adding one takes no
-    // request ID, so the number is in no kept answer.
+    // Finding people by a number is a read. Adding a person or a way to reach
+    // them needs Act. Adding a way takes no request ID, so its value is in no
+    // kept answer.
     person_find: ['read', false, 'found'],
-    person_add: ['you', true, 'added'],
+    person_add: ['act', true, 'added'],
     person_reach_list: ['you', false, 'listed unknown_person'],
-    person_reach_add: ['you', false, 'added already_have number_taken unknown_person'],
+    person_reach_add: ['act', false, 'added already_have number_taken unknown_person'],
     person_reach_remove: ['you', true, 'removed unknown_reach'],
     // Contact suggestions: an agent at Prepare suggests, with no request ID,
     // so the values are in no kept answer. Only the person lists what waits,
@@ -491,7 +491,7 @@ test('a device may call only an operation that carries the device mark: unmarked
   const at = new Date('2026-01-02T03:04:05.006Z');
   const door = openDoor({ store, now: () => at, work: never });
   const levels = new Set(operationList.map((operation) => operation.level));
-  assert.deepEqual([...levels].sort(), ['none', 'prepare', 'read', 'you']);
+  assert.deepEqual([...levels].sort(), ['act', 'none', 'prepare', 'read', 'you']);
   // `sign_in` needs no session, and its work records a right password as the
   // person, so it is the call a device must never reach. The inputs here are
   // ones the operation would take, so the refusal is the rule's and not the

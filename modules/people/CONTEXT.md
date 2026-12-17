@@ -72,9 +72,9 @@ Operations, from the [operations table](../../map/target.md#operations):
 | Operation | Input | Level | Named results |
 | --- | --- | --- | --- |
 | `person_find` | `reach`: up to 100 numbers or addresses, one to a line | Read | `found` with `matches`: for each line in order, the `kind` and `key` the normaliser gave it, and `people`, each with `id`, `name` and `confirmed`, oldest first. A line with no identity has an empty key, no kind and no people |
-| `person_add` | `name` | You | `added` with `person`, confirmed |
+| `person_add` | `name` | Act | `added` with `person`, confirmed |
 | `person_reach_list` | `person` | You | `listed` with `reach`, the person's ways to reach them, oldest first; `unknown_person` |
-| `person_reach_add` | `person`, `value` as typed | You | `added` with the new `reach`; `already_have` with the one the person holds; `number_taken` with the `person` who holds it; `unknown_person` |
+| `person_reach_add` | `person`, `value` as typed | Act | `added` with the new `reach`; `already_have` with the one the person holds; `number_taken` with the `person` who holds it; `unknown_person` |
 | `person_reach_remove` | `person`, `reach`, the way's ID | You | `removed` with the way's ID; `unknown_reach` |
 
 1. Step 2 of the tables adds `people_reach`: each way to reach a person, with its `id`, the `person`, its `kind`, `shown` as typed, its `key`, who made it and when. It adds and neither rewrites nor drops anything. A database at step 1 gains it, empty, at its next open, and every person and person link reads as before.
@@ -83,7 +83,7 @@ Operations, from the [operations table](../../map/target.md#operations):
 4. `person_get` is unchanged. It answers the name and `confirmed` and nothing of a person's numbers or addresses. Listing those is `person_reach_list`, at You, as `capture_list` is.
 5. `person_reach_add` takes no request ID, so the number is in no kept answer and in no fingerprint of one. Sent again, it answers `already_have`. Its line names `person:<id>`, and its descriptions never repeat the value. `person_reach_remove` deletes the row; its kept answer holds the row's ID, and its line names the person. So a number removed is in none of people's tables, no kept answer and no activity line. A text or a call keeps its party as it was reported: that is sources' and is untouched.
 6. Nothing here links a source record to a person. A text, a call or a mail already kept is never relinked, and an accepted person is never overwritten: the [sorting guide](../../guides/sorting.md) has the sorting agent ask `person_find` for a new record's party and give `person` only when exactly one person holds it.
-7. `person_add` makes a person `confirmed: 'yes'`, since the person made it. A person a sort made stays as it was.
+7. The owner or an Act agent can use `person_add` to make a confirmed person and `person_reach_add` to add a number or address. The activity line names the caller. A reach row records the same caller in `made_by`. A person a sort made stays as it was.
 
 ### Outputs
 
@@ -97,7 +97,8 @@ Operations, from the [operations table](../../map/target.md#operations):
 | --- | --- |
 | Each row of the normaliser's table, and no match by last digits | `../../contracts/test/reach.test.ts` |
 | A number the person adds is found, written another way, from the screen, the command line and an agent at Read and at Prepare, and `person_get` says nothing of it | `test/reach.test.ts`: "a number the person adds is found" |
-| A device, an agent and a caller with no sign-in are refused every listing and change; a find leaves no line | `test/reach.test.ts`: "only the person lists or changes numbers" |
+| Devices, Read and Prepare agents, and callers with no sign-in are refused listings and changes; a find leaves no line | `test/reach.test.ts`: "only the person lists or changes numbers" |
+| One named Act agent creates a confirmed person, repeats the kept creation, adds a phone once and cannot write after its grant is lowered | [CLI](../cli/CONTEXT.md)'s `test/bridge.test.ts`: "a named Act agent adds a confirmed person and phone" |
 | A short code, a lettered sender or a local number matches only itself | `test/reach.test.ts`: "a number never matches by its last digits" |
 | A second person is refused a held phone number, named, and both are left as they were, also when both claims come at once; a mail address may be shared | `test/reach.test.ts`: "a phone number belongs to one person"; `test/people.test.ts`: "two claims of one phone number read at once" |
 | 100 values in one query; one more line is refused | `test/reach.test.ts`: "up to a hundred values" |
