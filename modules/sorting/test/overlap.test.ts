@@ -155,6 +155,9 @@ async function setUp(mails: readonly PretendMail[]): Promise<Setup> {
       requested: null, returned: null, has_next_page: false, comments: [],
     }],
     edit: async () => ({ kind: 'refused' }),
+    memberChoices: async () => null,
+    memberPages: async () => [],
+    changeMember: async () => 'refused',
     comment: async () => ({ kind: 'refused' }),
   });
   const now = () => clock.now;
@@ -1944,6 +1947,12 @@ const PROBES: readonly Probe[] = [
   { operation: 'github_issue_attach', input: ({ fence }) => ({ matter: fence, number: 1, issue_id: 'I_synthetic', confirm: true }), result: 'issue_already_attached', changes: false },
   { operation: 'github_issue_read', input: ({ fence }) => ({ matter: fence }), result: 'issue_stale', changes: false },
   { operation: 'github_issue_update', input: ({ fence }) => ({ matter: fence, state: 'closed', confirm: true }), result: 'issue_stale', changes: false },
+  { operation: 'github_issue_edit_details', input: ({ fence }) => ({ matter: fence, issue_id: 'I_synthetic',
+    original_title: 'Synthetic issue title', title: 'Renamed', confirm: true }), result: 'issue_stale', changes: false },
+  { operation: 'github_issue_member_choices', input: ({ fence }) => ({ matter: fence, issue_id: 'I_synthetic',
+    collection: 'assignees', action: 'add' }), result: 'issue_member_unavailable', changes: false },
+  { operation: 'github_issue_change_member', input: ({ fence }) => ({ matter: fence, issue_id: 'I_synthetic',
+    collection: 'assignees', action: 'add', node: 'U_anja', name: 'anja-sample', confirm: true }), result: 'issue_member_unavailable', changes: false },
   { operation: 'github_issue_comment', input: ({ fence }) => ({ matter: fence, body: 'Synthetic comment', confirm: true }), result: 'comment_refused', changes: false },
   {
     operation: 'event_dismiss',

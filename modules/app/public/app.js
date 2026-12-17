@@ -125,6 +125,7 @@ export const CHANGES = [
   'github_issue_attach',
   'github_issue_update',
   'github_issue_edit_details',
+  'github_issue_change_member',
   'github_issue_comment',
 ];
 
@@ -2525,10 +2526,11 @@ function githubIssueActions(issue, current, refresh) {
   const panel = el('div', { 'data-github-issue-actions': true });
   const editor = el('div', { class: 'github-issue-fields', hidden: true });
   const detailsButton = el('button', { type: 'button', class: 'button', text: 'Edit title and description', hidden: !issue.details });
+  const membersButton = el('button', { type: 'button', class: 'button', text: 'Edit assignees and labels' });
   const statusButton = el('button', { type: 'button', class: 'button', text: 'Change GitHub status' });
   const commentButton = el('button', { type: 'button', class: 'button',
     text: pending === null ? 'Add GitHub comment' : 'Check pending comment', disabled: issue.comments_fresh !== true });
-  const buttons = el('div', { class: 'agent-dialog-actions' }, detailsButton, statusButton, commentButton);
+  const buttons = el('div', { class: 'agent-dialog-actions', 'data-github-issue-buttons': true }, detailsButton, statusButton, membersButton, commentButton);
   panel.append(buttons, editor, status);
 
   function edit(trigger, fields, apply, submit, context = []) {
@@ -2536,7 +2538,7 @@ function githubIssueActions(issue, current, refresh) {
     const confirm = el('button', { type: 'button', class: 'button button-main', text: apply });
     const cancel = el('button', { type: 'button', class: 'button', text: 'Cancel edit' });
     const actions = el('div', { class: 'agent-dialog-actions' }, cancel, confirm);
-    editor.replaceChildren(...fields.map(({ label, field }) => el('label', { class: 'sheet-field', text: label }, field)), ...context, actions);
+    editor.replaceChildren(...fields.map(({ label, field }) => label === undefined ? field : el('label', { class: 'sheet-field', text: label }, field)), ...context, actions);
     editor.hidden = false;
     buttons.hidden = true;
     status.textContent = '';
@@ -2555,7 +2557,7 @@ function githubIssueActions(issue, current, refresh) {
       status.textContent = 'Checking GitHub…';
       const result = await submit();
       if (!current() || endedAnswer(result)) return;
-      if (!result.retryLabel && ['issue_updated', 'issue_unchanged', 'issue_details_unchanged', 'issue_conflict', 'issue_unknown', 'comment_added'].includes(result.result)) {
+      if (!result.retryLabel && ['issue_updated', 'issue_unchanged', 'issue_details_unchanged', 'issue_member_unchanged', 'issue_conflict', 'issue_unknown', 'comment_added'].includes(result.result)) {
         await refresh(result.description);
         return;
       }
@@ -2606,6 +2608,64 @@ function githubIssueActions(issue, current, refresh) {
       request = null;
       return result;
     }, [compared]);
+  };
+
+  membersButton.onclick = () => {
+    const actions = [
+      { collection: 'assignees', action: 'add', text: 'Add assignee' },
+      { collection: 'assignees', action: 'remove', text: 'Remove assignee' },
+      { collection: 'labels', action: 'add', text: 'Add label' },
+      { collection: 'labels', action: 'remove', text: 'Remove label' },
+    ];
+    const kind = el('select', {}, ...actions.map(({ text }, index) => el('option', { value: String(index), text })));
+    kind.value = '0';
+    const filter = el('input', { type: 'text', maxlength: '80', autocomplete: 'off' });
+    const search = el('button', { type: 'button', class: 'button', text: 'Find GitHub choices' });
+    const pick = el('select');
+    const notes = el('p', { role: 'status' });
+    const target = () => ({ matter: issue.matter, issue_id: issue.issue_id,
+      collection: actions[Number(kind.value)].collection, action: actions[Number(kind.value)].action });
+    let matches = [];
+    let request = null;
+    let version = 0;
+
+    function clearChoices() {
+      version += 1;
+      matches = [];
+      pick.replaceChildren(el('option', { value: '', text: 'Find choices first' }));
+      notes.textContent = '';
+    }
+    clearChoices();
+    kind.onchange = filter.oninput = clearChoices;
+    search.onclick = async () => {
+      if (!current() || pick.disabled) return;
+      clearChoices();
+      const asking = version;
+      notes.textContent = 'Finding choices on GitHub…';
+      const answer = await call('github_issue_member_choices', { ...target(), query: filter.value.trim() });
+      if (!current() || !editor.contains(pick) || asking !== version || endedAnswer(answer)) return;
+      if (answer.result !== 'issue_member_choices' || answer.issue_id !== issue.issue_id) {
+        notes.textContent = answer.description;
+        return;
+      }
+      matches = answer.members;
+      pick.replaceChildren(el('option', { value: '', text: matches.length ? 'Choose one' : 'No matching choices' }),
+        ...matches.map(({ name, node }) => el('option', { value: node, text: name })));
+      notes.textContent = answer.more ? 'Narrow your search to see more choices.' : '';
+      pick.focus();
+    };
+
+    edit(membersButton, [{ label: 'Change to make', field: kind }, { label: 'Filter by name', field: filter }, { field: search },
+      { label: 'GitHub choice', field: pick }], 'Apply to GitHub issue', async () => {
+      const choice = matches.find((one) => one.node === pick.value);
+      if (!choice) return { result: 'invalid_input', description: 'Find and select a GitHub choice first.' };
+      const input = { ...target(), node: choice.node, name: choice.name, confirm: true };
+      const edited = JSON.stringify(input);
+      if (request === null || request.edited !== edited) request = { edited, id: crypto.randomUUID() };
+      const result = await call('github_issue_change_member', { ...input, request_id: request.id });
+      if (result.result !== 'unavailable' && result.result !== 'issue_member_unknown') request = null;
+      return result;
+    }, [notes]);
   };
 
   statusButton.onclick = () => {

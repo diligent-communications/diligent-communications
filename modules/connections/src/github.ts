@@ -1,9 +1,12 @@
 import { isRecord } from '../../../contracts/record-fields.ts';
+import { isGitHubActor, isGitHubLabel } from '../../../contracts/github-issue-sync.ts';
 import type { GitHubIssueWrite } from '../../../contracts/github-issue-sync.ts';
 
 type Destination = { repository: string; id: number };
 export type GitHubRepository = Destination & { node: string };
 export type GitHubIssue = { id: string; number: number; title: string; url: string; repository: GitHubRepository };
+export type GitHubIssueMembers = 'assignees' | 'labels';
+export type GitHubIssueMember = { node: string; name: string };
 type Creation = { kind: 'created'; issue: GitHubIssue } | { kind: 'held' | 'unverified' | 'refused' | 'unknown' };
 
 // One answer to one issue write. `edited` is the issue as the provider says it
@@ -33,6 +36,9 @@ export type GitHubIssues = {
   // The pages of one issue's comments, reached by the issue node itself, as
   // the shared check walks them.
   comments(repository: GitHubRepository, issue: string): Promise<unknown>;
+  memberChoices(repository: GitHubRepository, collection: GitHubIssueMembers, query: string): Promise<{ members: GitHubIssueMember[]; more: boolean } | null>;
+  memberPages(repository: GitHubRepository, collection: GitHubIssueMembers, number: number): Promise<unknown>;
+  changeMember(repository: GitHubRepository, issue: string, collection: GitHubIssueMembers, action: 'add' | 'remove', node: string): Promise<'changed' | 'refused' | 'unverified' | 'unknown'>;
   edit(repository: GitHubRepository, request: GitHubIssueWrite): Promise<GitHubIssueEditOutcome>;
   comment(repository: GitHubRepository, issue: string, body: string): Promise<GitHubCommentOutcome>;
 };
@@ -79,6 +85,21 @@ const COMMENTS_QUERY = `query ReadComments($issue: ID!, $after: String) {
   node(id: $issue) { ... on Issue { id repository { ${REPOSITORY_IDENTITY_FIELDS} }
     comments(first: 100, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { id body } } } }
 }`;
+const MEMBER_CHOICES = {
+  assignees: `query AssigneeChoices($id: ID!, $query: String) {
+    node(id: $id) { ... on Repository { ${REPOSITORY_IDENTITY_FIELDS}
+      choices: assignableUsers(first: 25, query: $query) { pageInfo { hasNextPage } nodes { id login } } } }
+  }`,
+  labels: `query LabelChoices($id: ID!, $query: String) {
+    node(id: $id) { ... on Repository { ${REPOSITORY_IDENTITY_FIELDS}
+      choices: labels(first: 25, query: $query) { pageInfo { hasNextPage } nodes { id name } } } }
+  }`,
+} as const;
+
+const MEMBER_MUTATIONS = {
+  assignees: { add: 'AddAssigneesToAssignable', remove: 'RemoveAssigneesFromAssignable', target: 'assignable', ids: 'assigneeIds' },
+  labels: { add: 'AddLabelsToLabelable', remove: 'RemoveLabelsFromLabelable', target: 'labelable', ids: 'labelIds' },
+} as const;
 const EDIT_MUTATION = `mutation EditIssue($input: UpdateIssueInput!) {
   updateIssue(input: $input) { issue { id number title body url state stateReason repository { ${REPOSITORY_IDENTITY_FIELDS} } } }
 }`;
@@ -232,7 +253,7 @@ export function githubIssues(bindings: GitHubIssueBindings, send: (request: Requ
         pages.push({ failed: true });
         return pages;
       }
-      if (named.id !== pinned.id || named.node !== pinned.node) {
+      if (named.id !== pinned.id || named.node !== pinned.node || named.visibility !== 'PRIVATE') {
         pages.push({ rejected: true });
         return pages;
       }
@@ -340,16 +361,54 @@ export function githubIssues(bindings: GitHubIssueBindings, send: (request: Requ
         return [{ failed: true }];
       }
     },
+    async memberChoices(pinned, collection, query) {
+      try {
+        const repo = (await dataOf(await sendGraphQL(MEMBER_CHOICES[collection], { id: pinned.node, query })))?.node;
+        if (!isRecord(repo) || privateRepository(repo, pinned.id, pinned.node) === null || !isRecord(repo.choices) ||
+            !isRecord(repo.choices.pageInfo) || typeof repo.choices.pageInfo.hasNextPage !== 'boolean' ||
+            !Array.isArray(repo.choices.nodes) || repo.choices.nodes.length > 25) return null;
+        const members: GitHubIssueMember[] = [];
+        const seen = new Set<string>();
+        for (const value of repo.choices.nodes) {
+          if (!isRecord(value) || typeof value.id !== 'string' || seen.has(value.id)) return null;
+          const actor = { node: value.id, login: value.login };
+          const label = { node: value.id, name: value.name };
+          const name = collection === 'assignees' ? (isGitHubActor(actor) ? actor.login : null) : (isGitHubLabel(label) ? label.name : null);
+          if (name === null) return null;
+          seen.add(value.id);
+          members.push({ node: value.id, name });
+        }
+        return { members, more: repo.choices.pageInfo.hasNextPage };
+      } catch {
+        return null;
+      }
+    },
+    memberPages(pinned, collection, number) {
+      return walk(pinned, collection, { number });
+    },
+    async changeMember(pinned, issue, collection, action, node) {
+      const { target, ids, [action]: name } = MEMBER_MUTATIONS[collection];
+      const field = name[0]!.toLowerCase() + name.slice(1);
+      const query = `mutation ChangeIssueMember($input: ${name}Input!) {
+        result: ${field}(input: $input) { target: ${target} { ... on Issue { id repository { ${REPOSITORY_IDENTITY_FIELDS} } } } }
+      }`;
+      try {
+        const response = await sendGraphQL(query, { input: { [target + 'Id']: issue, [ids]: [node] } });
+        if (DEFINITE_REFUSALS.includes(response.status)) return 'refused';
+        const changed = (await dataOf(response))?.result;
+        const result = isRecord(changed) ? changed.target : null;
+        if (!isRecord(result) || result.id !== issue) return 'unknown';
+        return privateRepository(result.repository, pinned.id, pinned.node) === null ? 'unverified' : 'changed';
+      } catch {
+        return 'unknown';
+      }
+    },
     async edit(pinned, request) {
       const input: Record<string, unknown> = { id: request.id };
       if (request.title !== undefined) input.title = request.title;
       if (request.body !== undefined) input.body = request.body;
       if (request.assigneeIds !== undefined) input.assigneeIds = request.assigneeIds;
-      if (request.addAssigneeIds !== undefined) input.addAssigneeIds = request.addAssigneeIds;
-      if (request.removeAssigneeIds !== undefined) input.removeAssigneeIds = request.removeAssigneeIds;
       if (request.labelIds !== undefined) input.labelIds = request.labelIds;
-      if (request.addLabelIds !== undefined) input.addLabelIds = request.addLabelIds;
-      if (request.removeLabelIds !== undefined) input.removeLabelIds = request.removeLabelIds;
       if (request.state !== undefined) input.state = request.state === 'open' ? 'OPEN' : 'CLOSED';
       if (request.state === 'closed' && request.closeReason !== undefined && request.closeReason !== null) {
         input.stateReason = String(request.closeReason).toUpperCase();

@@ -61,6 +61,10 @@ test('owner creation checks visibility immediately before the ID-bound mutation 
     assert.equal((await client.call('github_issue_update', { matter, state: 'closed', confirm: true, request_id: 'agent-update' })).result, refusal);
     assert.equal((await client.call('github_issue_edit_details', { matter, issue_id: 'I_synthetic_1', original_title: 'Old', title: 'New',
       confirm: true, request_id: 'agent-details' })).result, refusal);
+    const pick = { matter, issue_id: 'I_synthetic_1', collection: 'assignees', action: 'add' };
+    assert.equal((await client.call('github_issue_member_choices', pick)).result, refusal);
+    assert.equal((await client.call('github_issue_change_member', { ...pick, node: 'U_anja', name: 'anja-sample',
+      confirm: true, request_id: 'agent-member' })).result, refusal);
     assert.equal((await client.call('github_issue_comment', { matter, body: 'An agent comment', confirm: true, request_id: 'agent-comment' })).result, refusal);
   }
   assert.equal((await person.call('github_issue_create', { ...input, confirm: false, request_id: 'no-confirmation' })).result, 'invalid_input');
@@ -427,6 +431,67 @@ test('editing verified issue details preserves disjoint changes, refuses conflic
   assert.deepEqual((await again.call('github_issue_read', { matter })).details, recovered.details);
   assert.deepEqual((await edits()).map(({ variables }) => variables), [
     { input: { id: issueId, title: 'Gate follow-up' } }, { input: { id: issueId, title: 'Gate ready', body: '' } },
+  ]);
+});
+
+test('one verified assignee or label change keeps unrelated members and settles a lost reply', async (t) => {
+  const { person, matters, observed, mode, reloaded } = await fixture(t);
+  const matter = matters.deposit!;
+  assert.equal((await person.call('github_issue_create', { ...confirmation, matter, request_id: 'members-create' })).result, 'issue_created');
+  const base = { matter, issue_id: 'I_synthetic_1' };
+  const add = { ...base, collection: 'assignees', action: 'add' };
+  const labels = { ...base, collection: 'labels', action: 'add' };
+  const counts = async () => (await observed()).requests.filter(({ operation }) => operation === 'ChangeIssueMember');
+  await mode('remote assignee 1 U_lee');
+  await mode('remote label 1 L_prio');
+  const choices = await person.call('github_issue_member_choices', { ...add, query: 'an' });
+  assert.equal(choices.result, 'issue_member_choices');
+  assert.deepEqual(choices.members, [{ node: 'U_anja', name: 'anja-sample' }]);
+  await mode('public_choices');
+  assert.equal((await person.call('github_issue_member_choices', { ...add, query: 'an' })).result, 'issue_member_unavailable');
+  await mode('normal');
+  assert.equal((await person.call('github_issue_change_member', { ...add, node: 'U_anja', name: 'lee-sample', confirm: true })).result,
+    'issue_member_unavailable');
+  assert.equal((await person.call('github_issue_change_member', { ...labels, node: 'L_gate', name: 'gate repair', confirm: false })).result,
+    'invalid_input');
+  assert.equal((await person.call('github_issue_change_member', { ...labels, issue_id: 'I_other', node: 'L_gate', name: 'gate repair', confirm: true })).result,
+    'issue_unverified');
+  assert.equal((await counts()).length, 0);
+
+  await mode('paged');
+  const assign = { ...add, node: 'U_anja', name: 'anja-sample', confirm: true, request_id: 'members-assign' };
+  const assigned = await person.call('github_issue_change_member', assign);
+  assert.equal(assigned.result, 'issue_updated');
+  assert.deepEqual(await person.call('github_issue_change_member', assign), assigned);
+  assert.equal((await counts()).length, 1);
+  const remove = { ...add, action: 'remove' };
+  const removeChoices = await person.call('github_issue_member_choices', remove);
+  assert.deepEqual(removeChoices.members, [{ node: 'U_lee', name: 'lee-sample' }, { node: 'U_anja', name: 'anja-sample' }]);
+  assert.equal((await person.call('github_issue_change_member', { ...remove, node: 'U_anja', name: 'anja-sample', confirm: true,
+    request_id: 'members-unassign' })).result, 'issue_updated');
+
+  await mode('partial_labels');
+  assert.equal((await person.call('github_issue_change_member', { ...labels, action: 'remove', node: 'L_prio', name: 'priority', confirm: true })).result,
+    'issue_member_unavailable');
+  assert.equal((await counts()).length, 2);
+  const label = { ...labels, node: 'L_gate', name: 'gate repair', confirm: true, request_id: 'members-label' };
+  await mode('lost_member');
+  assert.equal((await person.call('github_issue_change_member', label)).result, 'issue_member_unknown');
+  await mode('normal');
+  const again = await reloaded();
+  assert.equal((await again.call('github_issue_change_member', label)).result, 'issue_member_unchanged');
+  assert.equal((await counts()).length, 3);
+  await mode('remote label 1 L_held');
+  assert.equal((await again.call('github_issue_change_member', { ...labels, action: 'remove', node: 'L_gate', name: 'gate repair', confirm: true })).result,
+    'issue_updated');
+  const read = await again.call('github_issue_read', { matter });
+  assert.deepEqual(read.assignees, { complete: true, values: [{ login: 'lee-sample', node: 'U_lee' }] });
+  assert.deepEqual(read.labels, { complete: true, values: [{ name: 'priority', node: 'L_prio' }, { name: 'waiting for pickup', node: 'L_held' }] });
+  assert.deepEqual((await counts()).map(({ variables }) => variables), [
+    { input: { assignableId: base.issue_id, assigneeIds: ['U_anja'] } },
+    { input: { assignableId: base.issue_id, assigneeIds: ['U_anja'] } },
+    { input: { labelableId: base.issue_id, labelIds: ['L_gate'] } },
+    { input: { labelableId: base.issue_id, labelIds: ['L_gate'] } },
   ]);
 });
 

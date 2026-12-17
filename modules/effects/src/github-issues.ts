@@ -1,9 +1,9 @@
 import { ANY_OPERATION_RESULTS } from '../../../contracts/operation.ts';
 import type { Operation, Outcome, Work, Write } from '../../../contracts/operation.ts';
 import { isId } from '../../../contracts/who.ts';
-import { assembleComments, compareIssue, issueCommentRequest, issueWrite, readIssue } from '../../../contracts/github-issue-sync.ts';
+import { assembleComments, compareIssue, confirmIssue, issueCommentRequest, issueWrite, readIssue } from '../../../contracts/github-issue-sync.ts';
 import type { GitHubIssueComment, GitHubIssueSnapshot, GitHubIssueStateValue, GitHubRepositoryIdentity, GitHubStateReason } from '../../../contracts/github-issue-sync.ts';
-import type { GitHubIssue, GitHubIssues, GitHubRepository } from '../../connections/src/github.ts';
+import type { GitHubIssue, GitHubIssueMembers, GitHubIssues, GitHubRepository } from '../../connections/src/github.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
 
@@ -85,6 +85,10 @@ const results = {
   issue_unchanged: 'GitHub already has this state. Nothing was written.',
   issue_details_unchanged: 'GitHub already has the current issue details.',
   issue_details_unknown: 'GitHub did not confirm the edit. Refresh the issue or retry the same approved changes.',
+  issue_member_choices: 'Verified GitHub choices for the linked issue.',
+  issue_member_unavailable: 'GitHub could not verify this choice or its current list. Refresh the issue and try again.',
+  issue_member_unchanged: 'GitHub already has this assignment or label change.',
+  issue_member_unknown: 'GitHub did not confirm the change. Check the issue or retry the same change.',
   issue_sync_held: 'GitHub issue changes are disabled for this installation.',
   comment_added: 'The comment was added to the GitHub issue.',
   comment_refused: 'GitHub refused the comment. Nothing was added.',
@@ -100,6 +104,12 @@ const confirmWrite = { kind: 'yes_no', required: true, meaning: 'Explicit approv
 const commentBody = { kind: 'text', required: true, min: 1, max: 10_000, lines: 'many', keep_space: true, meaning: 'The comment to add to the GitHub issue.' } as const;
 const editTitle = { kind: 'text', required: false, max: 256, meaning: 'The replacement issue title.' } as const;
 const editDescription = { kind: 'text', required: false, min: 0, max: 65_536, lines: 'many', keep_space: true, meaning: 'The replacement issue description.' } as const;
+const memberTarget = {
+  matter: { ...matter, required: true },
+  issue_id: { kind: 'text', required: true, max: 256, meaning: 'The verified GitHub issue node.' },
+  collection: { kind: 'choice', required: true, choices: ['assignees', 'labels'], meaning: 'Which issue field to change.' },
+  action: { kind: 'choice', required: true, choices: ['add', 'remove'], meaning: 'Add or remove one choice.' },
+} as const;
 const commonResults = {
   issue_unconfigured: results.issue_unconfigured, issue_unverified: results.issue_unverified,
   issue_no_claim: results.issue_no_claim, issue_in_progress: results.issue_in_progress,
@@ -186,6 +196,25 @@ export const githubIssueOperations: readonly Operation[] = [
       issue_details_unknown: results.issue_details_unknown, issue_conflict: results.issue_conflict, issue_refused: results.issue_refused,
       issue_stale: results.issue_stale, issue_sync_held: results.issue_sync_held, ...commonResults },
     not_kept: ['issue_details_unknown', 'issue_conflict', 'issue_refused', 'issue_stale', 'issue_sync_held',
+      'issue_unverified', 'issue_no_claim', 'issue_in_progress', 'issue_unconfigured'],
+  },
+  {
+    name: 'github_issue_member_choices', part: 'effects', level: 'you', changes: false, request_id: false,
+    meaning: 'Find assignees or labels that can be added to or removed from the verified linked issue.',
+    input: { ...memberTarget, query: { kind: 'text', required: false, min: 0, max: 80, meaning: 'Filter choices by login or label name.' } },
+    results: { issue_member_choices: results.issue_member_choices, issue_member_unavailable: results.issue_member_unavailable,
+      issue_sync_held: results.issue_sync_held, ...commonResults },
+  },
+  {
+    name: 'github_issue_change_member', part: 'effects', level: 'you', changes: true, request_id: true,
+    meaning: 'Confirm one addition or removal on the verified linked issue, keeping unrelated assignees and labels.',
+    input: { ...memberTarget, confirm: confirmWrite,
+      node: { kind: 'text', required: true, max: 256, meaning: 'The selected choice node returned by GitHub.' },
+      name: { kind: 'text', required: true, max: 50, keep_space: true, meaning: 'The login or label name shown to the owner.' } },
+    results: { issue_updated: results.issue_updated, issue_member_unavailable: results.issue_member_unavailable,
+      issue_member_unchanged: results.issue_member_unchanged, issue_member_unknown: results.issue_member_unknown,
+      issue_refused: results.issue_refused, issue_sync_held: results.issue_sync_held, ...commonResults },
+    not_kept: ['issue_member_unknown', 'issue_member_unavailable', 'issue_refused', 'issue_sync_held',
       'issue_unverified', 'issue_no_claim', 'issue_in_progress', 'issue_unconfigured'],
   },
   {
@@ -410,6 +439,23 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
     if (read.kind === 'issue') return { kind: 'issue', issue: read.issue };
     if (read.kind === 'foreign_destination' || read.kind === 'stale_number') return { kind: 'unverified' };
     return { kind: 'stale' };
+  }
+
+  function namedMembers(issue: GitHubIssueSnapshot, collection: GitHubIssueMembers) {
+    return collection === 'assignees' ? issue.assignees.values.map(({ node, login }) => ({ node, name: login })) : issue.labels.values;
+  }
+
+  async function confirmMembers(pin: GitHubRepositoryIdentity, issue: GitHubIssueSnapshot, collection: GitHubIssueMembers) {
+    const set = issue[collection];
+    if (set.coverage !== 'complete') return null;
+    if (set.pages.length <= 1) return issue;
+    try {
+      const pages = await github!.memberPages(pin as GitHubRepository, collection, issue.number);
+      const checked = confirmIssue(pin, issue, { [collection]: pages });
+      return checked.kind === 'confirmed' ? checked.issue : null;
+    } catch {
+      return null;
+    }
   }
 
   async function markStale(row: IssueRow): Promise<Outcome> {
@@ -695,6 +741,69 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
       if (answer.kind === 'refused') return says('issue_refused', {}, id);
       if (answer.kind === 'unverified') return says('issue_unverified', {}, id);
       return says('issue_details_unknown', { recoverable: true }, id);
+    },
+    async github_issue_member_choices({ input }) {
+      const id = String(input.matter);
+      const collection = input.collection as GitHubIssueMembers;
+      const query = typeof input.query === 'string' ? input.query : '';
+      const bound = await boundIssue(id);
+      if (!isBound(bound)) return bound;
+      const { row, pin } = bound;
+      if (input.issue_id !== row.issue_node) return says('issue_unverified', {}, id);
+      if (!github!.canWrite) return says('issue_sync_held', {}, id);
+      const remote = await remoteIssue(pin, row);
+      if (remote.kind === 'unverified') return says('issue_unverified', {}, id);
+      if (remote.kind !== 'issue') return says('issue_member_unavailable', {}, id);
+      const current = namedMembers(remote.issue, collection);
+      if (input.action === 'remove') {
+        if (remote.issue[collection].coverage !== 'complete') return says('issue_member_unavailable', {}, id);
+        const members = current.filter(({ name }) => name.toLowerCase().includes(query.toLowerCase()));
+        return says('issue_member_choices', { issue_id: row.issue_node, members, more: false }, id);
+      }
+      const choices = await github!.memberChoices(pin as GitHubRepository, collection, query);
+      if (choices === null) return says('issue_member_unavailable', {}, id);
+      const members = choices.members.filter(({ node }) => !current.some((member) => member.node === node));
+      return says('issue_member_choices', { issue_id: row.issue_node, members, more: choices.more }, id);
+    },
+    async github_issue_change_member({ input }) {
+      const id = String(input.matter);
+      if (input.confirm !== true) return { answer: { result: 'invalid_input', description: 'Confirm the exact assignee or label change.' } };
+      const collection = input.collection as GitHubIssueMembers;
+      const action = input.action as 'add' | 'remove';
+      const node = String(input.node);
+      const name = String(input.name);
+      const bound = await boundIssue(id);
+      if (!isBound(bound)) return bound;
+      const { row, pin } = bound;
+      if (input.issue_id !== row.issue_node) return says('issue_unverified', {}, id);
+      if (!github!.canWrite) return says('issue_sync_held', {}, id);
+      const remote = await remoteIssue(pin, row);
+      if (remote.kind === 'unverified') return says('issue_unverified', {}, id);
+      if (remote.kind !== 'issue') return says('issue_member_unavailable', {}, id);
+      const snapshot = await confirmMembers(pin, remote.issue, collection);
+      if (snapshot === null) return says('issue_member_unavailable', {}, id);
+      const current = namedMembers(snapshot, collection).find((one) => one.node === node);
+      if (current !== undefined && current.name !== name) return says('issue_member_unavailable', {}, id);
+      if (action === 'add' && current === undefined) {
+        const choices = await github!.memberChoices(pin as GitHubRepository, collection, name);
+        if (!choices?.members.some((one) => one.node === node && one.name === name)) return says('issue_member_unavailable', {}, id);
+      }
+      const member = collection === 'assignees' ? { node, login: name } : { node, name };
+      const edit = { [collection]: action === 'add' ? { add: [member] } : { remove: [node] } };
+      const work = issueWrite(pin, snapshot, snapshot, edit);
+      if (work.kind === 'refused') return says('issue_member_unavailable', {}, id);
+      if (work.kind === 'unchanged') return says('issue_member_unchanged', {}, id);
+      const changed = await github!.changeMember(pin as GitHubRepository, snapshot.id, collection, action, node);
+      if (changed === 'refused') return says('issue_refused', {}, id);
+      if (changed === 'unverified') return says('issue_unverified', {}, id);
+      if (changed === 'unknown') return says('issue_member_unknown', {}, id);
+      const after = await remoteIssue(pin, row);
+      if (after.kind !== 'issue') return says('issue_member_unknown', {}, id);
+      const confirmed = await confirmMembers(pin, after.issue, collection);
+      if (confirmed === null || namedMembers(confirmed, collection).some((one) => one.node === node) !== (action === 'add')) {
+        return says('issue_member_unknown', {}, id);
+      }
+      return says('issue_updated', {}, id);
     },
     async github_issue_comment({ input, now }) {
       const id = String(input.matter);

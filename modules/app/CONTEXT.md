@@ -427,6 +427,8 @@ When the verified read allows changes, the owner can choose a GitHub status or c
 
 The dialog shows the issue title, description, assignees and labels from that read. It marks unfinished member lists. The owner can edit the title or description with a separate confirmation. If GitHub changed the same field, the dialog retains the owner's edit beside the current GitHub text and asks for a new confirmation before saving it.
 
+The owner can find a GitHub assignee or label by name, then confirm an addition or removal from the same issue. Moving to a different choice or filter clears the old results. The displayed list is read again after a confirmed change.
+
 ## Still to come in piece one (draft)
 
 Draft. Editing a field's value inside a grid cell, a contact field, and the component's own views and field endpoints are not written. A person's page is not written either. The [target map](../../map/target.md#the-parts) is the plan for them.

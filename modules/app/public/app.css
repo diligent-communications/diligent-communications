@@ -3048,6 +3048,11 @@ main > section[data-view="texts"] {
   white-space: pre-wrap;
 }
 
+[data-github-issue-buttons] {
+  flex-wrap: wrap;
+  justify-content: start;
+}
+
 .row-next,
 .row-narrow {
   max-width: 100%;

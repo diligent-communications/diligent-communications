@@ -29,6 +29,16 @@ type FakeIssue = {
   comments: { id: string; body: string }[];
 };
 const issues = new Map<number, FakeIssue>();
+const assignablePeople = [
+  { id: 'U_anja', login: 'anja-sample' },
+  { id: 'U_lee', login: 'lee-sample' },
+  { id: 'U_tere', login: 'tere-sample' },
+];
+const availableLabels = [
+  { id: 'L_gate', name: 'gate repair' },
+  { id: 'L_held', name: 'waiting for pickup' },
+  { id: 'L_prio', name: 'priority' },
+];
 
 function hold() {
   return new Promise<void>((resolve) => {
@@ -79,6 +89,42 @@ async function pretendGitHub(request: Request): Promise<Response> {
       request.headers.get('x-github-next-global-id') !== '1' || request.redirect !== 'manual') {
     return new Response(token, { status: 401 });
   }
+  if (operation === 'AssigneeChoices' || operation === 'LabelChoices') {
+    const repo = repositoryInfo(operation);
+    const filter = String(variables.query ?? '').toLowerCase();
+    const nodes = operation === 'AssigneeChoices' ? assignablePeople.filter(({ login }) => login.includes(filter))
+      : availableLabels.filter(({ name }) => name.includes(filter));
+    return Response.json({ data: { node: variables.id === repoNode ? {
+      ...repo, ...(mode === 'public_choices' ? { visibility: 'PUBLIC' } : {}),
+      choices: { nodes, pageInfo: { hasNextPage: false } },
+    } : null } });
+  }
+  if (operation === 'ChangeIssueMember') {
+    const field = /result: (addAssigneesToAssignable|removeAssigneesFromAssignable|addLabelsToLabelable|removeLabelsFromLabelable)\(/.exec(query)?.[1];
+    if (field === undefined) return new Response(null, { status: 422 });
+    const input = variables.input as Record<string, unknown>;
+    const assignee = field.endsWith('Assignable');
+    const target = assignee ? 'assignableId' : 'labelableId';
+    const key = assignee ? 'assigneeIds' : 'labelIds';
+    const ids = input[key];
+    const issue = [...issues.values()].find((one) => one.id === input[target]);
+    if (issue === undefined || Object.keys(input).length !== 2 || !Array.isArray(ids) || ids.length !== 1 ||
+        mode === 'refused_member') return new Response(null, { status: 422 });
+    const add = field.startsWith('add');
+    if (assignee) {
+      const person = assignablePeople.find(({ id }) => id === ids[0]);
+      if (person === undefined) return new Response(null, { status: 422 });
+      issue.assignees = issue.assignees.filter(({ id }) => id !== person.id);
+      if (add) issue.assignees.push(person);
+    } else {
+      const label = availableLabels.find(({ id }) => id === ids[0]);
+      if (label === undefined) return new Response(null, { status: 422 });
+      issue.labels = issue.labels.filter(({ id }) => id !== label.id);
+      if (add) issue.labels.push(label);
+    }
+    if (mode === 'lost_member') throw new Error(token);
+    return Response.json({ data: { result: { target: { id: issue.id, repository: repositoryInfo(operation) } } } });
+  }
   if (operation === 'Destination') {
     if (mode === 'denied') return new Response(token, { status: 401 });
     if (mode === 'redirect') return Response.redirect('https://example.invalid');
@@ -118,7 +164,8 @@ async function pretendGitHub(request: Request): Promise<Response> {
     const issue = issues.get(Number(variables.number));
     const repo = repositoryInfo(operation);
     const items: { id: string }[] = operation === 'ReadAssignees' ? issue?.assignees ?? [] : issue?.labels ?? [];
-    const paged = mode === 'paged' ? pageOf(items, variables.after as string | null, 2) : pageOf(items, variables.after as string | null, 100);
+    if (mode === 'partial_labels' && operation === 'ReadLabels') return Response.json({ data: { node: null } });
+    const paged = mode === 'paged' ? pageOf(items, variables.after as string | null, 1) : pageOf(items, variables.after as string | null, 100);
     const collection = operation === 'ReadAssignees' ? 'assignees' : 'labels';
     return Response.json({ data: { node: { ...repo, issue: issue === undefined ? null : {
       id: issue.id,
@@ -153,15 +200,7 @@ async function pretendGitHub(request: Request): Promise<Response> {
       issue.stateReason = String(input.stateReason);
     }
     if (input.assigneeIds !== undefined) issue.assignees = (input.assigneeIds as string[]).map((id) => issue.assignees.find((one) => one.id === id) ?? { login: id, id });
-    for (const id of (input.removeAssigneeIds as string[] | undefined) ?? []) issue.assignees = issue.assignees.filter((one) => one.id !== id);
-    for (const id of (input.addAssigneeIds as string[] | undefined) ?? []) {
-      if (!issue.assignees.some((one) => one.id === id)) issue.assignees.push({ login: id, id });
-    }
     if (input.labelIds !== undefined) issue.labels = (input.labelIds as string[]).map((id) => issue.labels.find((one) => one.id === id) ?? { name: id, id });
-    for (const id of (input.removeLabelIds as string[] | undefined) ?? []) issue.labels = issue.labels.filter((one) => one.id !== id);
-    for (const id of (input.addLabelIds as string[] | undefined) ?? []) {
-      if (!issue.labels.some((one) => one.id === id)) issue.labels.push({ name: id, id });
-    }
     const repo = repositoryInfo(operation);
     if (mode === 'lost_edit') throw new Error(token);
     return Response.json({ data: { updateIssue: { issue: {
@@ -209,7 +248,7 @@ export default {
           if (url.searchParams.has('release')) release?.();
           else {
             const text = await request.text();
-            const control = /^remote (open|closed|comment|title|description) (\d+)(?: (.*))?$/s.exec(text);
+            const control = /^remote (open|closed|comment|title|description|label|assignee) (\d+)(?: (.*))?$/s.exec(text);
             if (control !== null) {
               const issue = issues.get(Number(control[2]));
               if (control[1] === 'comment') {
@@ -222,6 +261,12 @@ export default {
                 saved.set(issue.number, issue.title);
               } else if (issue !== undefined && control[1] === 'description') {
                 issue.body = control[3] ?? '';
+              } else if (issue !== undefined && control[1] === 'label') {
+                const label = availableLabels.find(({ id }) => id === control[3]);
+                if (label !== undefined && !issue.labels.some(({ id }) => id === label.id)) issue.labels.push(label);
+              } else if (issue !== undefined && control[1] === 'assignee') {
+                const person = assignablePeople.find(({ id }) => id === control[3]);
+                if (person !== undefined && !issue.assignees.some(({ id }) => id === person.id)) issue.assignees.push(person);
               } else if (issue !== undefined) {
                 issue.state = control[1] === 'open' ? 'OPEN' : 'CLOSED';
                 issue.stateReason = control[1] === 'open' ? 'REOPENED' : (control[3] ?? 'COMPLETED').toUpperCase();
