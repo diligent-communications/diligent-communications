@@ -839,7 +839,8 @@ test("the store is this sign-in's: another sign-in's is deleted before anything 
     assert.equal(status(page).includes('From this device'), false);
     await page.idle();
     await q(page, 'form[data-operation="sign_out"]').fire('submit');
-    await page.until(() => tabs.told.some((one) => (one as { kind: string }).kind === 'signed-out'), 'the other tabs told');
+    await page.until(() => !q(page, '[data-view="start"]').hidden && !q(page, '[data-step="signin"]').hidden, 'the sign-in step shown');
+    assert.deepEqual(tabs.told.at(-1), { kind: 'signed-out', confirmed: true });
     await page.idle();
   });
   assert.equal((await person.call('sign_in', { password })).result, 'signed_in');
@@ -863,6 +864,39 @@ test('a tab told that another signed out lets go of its mail at once and writes 
     assert.equal(idb.databases.has('diligent-mail'), false, 'no store made again by what this tab had on its way');
   });
 });
+
+for (const signedInAgain of [false, true]) {
+  const nextView = signedInAgain ? 'current Goal after a new sign-in' : 'sign-in after confirmed sign-out';
+  test(`a peer clears its Goal while checking authority, then shows the ${nextView}`, async () => {
+    const title = signedInAgain ? 'A made-up goal after signing in' : 'A made-up goal before signing out';
+    const created = await person.call('goal_create', { name: title });
+    const { id } = created.goal as { id: string };
+    try {
+      await withMail(`#/projects/goal/${id}`, { wide: true }, async ({ page, tabs }) => {
+        const projects = q(page, '[data-view="projects"]');
+        const signIn = () => !q(page, '[data-view="start"]').hidden && !q(page, '[data-step="signin"]').hidden;
+        await page.until(() => projects.textContent.includes(title), 'the Goal shown');
+        await page.idle();
+        assert.equal((await person.call('sign_out')).result, 'signed_out');
+        if (signedInAgain) assert.equal((await person.call('sign_in', { password })).result, 'signed_in');
+        const identity = page.hold('whoami');
+        try {
+          tabs.say({ kind: 'signed-out', confirmed: true });
+          assert.equal(projects.textContent.includes(title), false, 'the old Goal is cleared before the check answers');
+          await identity.reached;
+        } finally {
+          identity.release();
+        }
+        await page.until(() => signedInAgain ? projects.textContent.includes(title) : signIn(), nextView);
+        assert.equal(signIn(), !signedInAgain);
+        assert.equal(projects.textContent.includes(title), signedInAgain);
+        assert.ok(!tabs.told.some((message) => (message as { confirmed?: boolean }).confirmed === true), 'a peer never repeats the notice');
+      });
+    } finally {
+      if (!signedInAgain) assert.equal((await person.call('sign_in', { password })).result, 'signed_in');
+    }
+  });
+}
 
 test('a sign-out whose delete is blocked is not taken as done: the store is marked, and deleted before anything is read when it is next opened', async () => {
   const idb = standInIndexedDB();

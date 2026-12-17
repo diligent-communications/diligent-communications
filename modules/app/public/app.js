@@ -576,6 +576,9 @@ async function send(operation, input, signal) {
     answer = framed ? FILE_BROKEN : NO_ANSWER;
   }
   if (session !== drawn.session) {
+    if (operation === 'sign_out' && answer?.result === 'signed_out') {
+      tellTabs({ kind: 'signed-out', confirmed: true });
+    }
     return SESSION_ENDED;
   }
   // How many requests of this session the install answered, and how many it
@@ -588,7 +591,9 @@ async function send(operation, input, signal) {
   }
   if (answer?.result === 'not_signed_in') {
     signInFirst();
-  } else if (answer?.result === 'signed_out' || beginsSession(operation, input, answer)) {
+  } else if (answer?.result === 'signed_out') {
+    signInFirst({ confirmedSignOut: true });
+  } else if (beginsSession(operation, input, answer)) {
     forgetSession();
   } else if (answer !== NO_ANSWER) {
     // The install answered this session as one signed in.
@@ -845,7 +850,7 @@ function latest(token) {
 // of Settings and Mailboxes, with any request ID a form kept. Any answer
 // still on its way is let go. This is done when the person
 // signs out, and when the install answers that no one is signed in here.
-function forgetSession() {
+function forgetSession({ fromPeer = false, confirmedSignOut = false } = {}) {
   drawn.latest += 1;
   drawn.session += 1;
   callsPage?.clear();
@@ -965,7 +970,7 @@ function forgetSession() {
   sources.matter = null;
   sources.states = new Map();
   // Every mail this device kept, the Mail tab's screen, and the Texts tab's screen.
-  forgetMail();
+  forgetMail({ fromPeer, confirmedSignOut });
   forgetTexts();
   forgetSuggestions();
   // Projects & Goals and the project picker: what each held open, and what
@@ -977,9 +982,9 @@ function forgetSession() {
 }
 
 // An answer that no one is signed in here sends the person to sign in, with
-// nothing of the session left on the screen. Only `send` calls this.
-function signInFirst() {
-  forgetSession();
+// nothing of the session left on the screen.
+function signInFirst(options) {
+  forgetSession(options);
   location.hash = SIGN_IN_FIRST;
 }
 
@@ -7716,8 +7721,8 @@ function openMailDraft(event, row) {
   void writer.openDraft(row.draft, event.currentTarget);
 }
 
-// The other tabs of this browser, told when this one signs out or
-// disconnects a mailbox, so that they too let go of its mail.
+// The other tabs of this browser, told when this one replaces or ends its
+// session or disconnects a mailbox.
 let mailChannel = null;
 
 function tellTabs(message) {
@@ -7807,18 +7812,20 @@ function forgetMailbox() {
   mail.view += 1;
 }
 
-// Signing out, and an answer that no one is signed in, take every mail off the
-// screen and off this device: the store itself is deleted, and the other tabs
-// are told to let go of it. A store this page never opened is deleted too, as
-// one a page before it kept. A delete that fails or is blocked leaves the
-// store marked, so it is never read and is deleted when next opened.
-function forgetMail() {
+// Clear this page's mail. A tab that ends its own session also deletes the
+// shared store and notifies peers. A delete that fails or is blocked leaves
+// the store marked for deletion when next opened.
+function forgetMail({ fromPeer, confirmedSignOut }) {
   clearTimeout(mail.poll);
   clearTimeout(mail.sweep);
   const cache = mail.cache;
   mail.claims += 1;
-  void (cache !== null ? cache.wipe() : wipeDevice(window));
-  tellTabs({ kind: 'signed-out' });
+  if (fromPeer) {
+    cache?.drop();
+  } else {
+    void (cache !== null ? cache.wipe() : wipeDevice(window));
+    tellTabs(confirmedSignOut ? { kind: 'signed-out', confirmed: true } : { kind: 'signed-out' });
+  }
   forgetMailbox();
   Object.assign(mail, { cache: null, cacheFor: -1, claiming: null, pace: pacer(), accounts: [], place: 'primary', search: '', warmed: -1, listedIn: -1, cuts: new Map(), poll: 0, sweep: 0, sweepFor: -1, uncertain: new Map() });
   clearMailScreen();
@@ -7849,7 +7856,19 @@ function mailLost(cache) {
 
 // What another tab said.
 function heardFromTabs(message) {
-  if (message?.kind === 'signed-out') {
+  if (message?.kind === 'signed-out' && message.confirmed === true) {
+    forgetSession({ fromPeer: true });
+    const session = drawn.session;
+    // The browser may have signed in again before this message arrived.
+    void call('whoami').then((answer) => {
+      if (session !== drawn.session) return;
+      if (answer.result === 'you') {
+        void rerender();
+      } else {
+        location.hash = SIGN_IN_FIRST;
+      }
+    });
+  } else if (message?.kind === 'signed-out') {
     letGoOfMail();
   } else if (message?.kind === 'disconnected' && typeof message.account === 'string') {
     void mailDisconnected(message.account, false);
