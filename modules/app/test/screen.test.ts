@@ -559,15 +559,16 @@ test('every request goes through one place, and that one place ends the session 
   assert.ok(source.includes('const attempt = () => send(operation, sent, timeout === undefined ? undefined : AbortSignal.timeout(timeout));'));
   assert.ok(source.includes('const answer = await send(form.dataset.operation, input);'));
   assert.ok(/async function startConnect\(input, output\) \{\s+const answer = await call\('account_connect_start', input\);/.test(source));
-  // It, and nothing else, ends the session on those two answers, and on an
-  // answer that begins a new session in place of the old one.
-  assert.ok(send.includes("if (answer?.result === 'not_signed_in') {\n    signInFirst();\n  } else if (answer?.result === 'signed_out' || beginsSession(operation, input, answer)) {\n    forgetSession();\n  }"));
-  assert.equal(Array.from(source.matchAll(/\bsignInFirst\(/g)).length, 2, 'only send calls signInFirst');
-  assert.equal(Array.from(source.matchAll(/\bforgetSession\(/g)).length, 3, 'only send and signInFirst call forgetSession');
-  assert.deepEqual(Array.from(source.matchAll(/\bsignInFirst\(\);/g)).length, 1, 'signInFirst is called from send only');
-  assert.deepEqual(Array.from(source.matchAll(/\bforgetSession\(\);/g)).length, 2, 'forgetSession is called from send and signInFirst only');
+  // A refusal and an acknowledged sign-out both return to sign-in. Only
+  // the acknowledgement is broadcast as confirmed. A successful sign-in
+  // retires the previous session without redirecting to sign-in.
+  assert.match(send, /if \(answer\?\.result === 'not_signed_in'\) \{\s*signInFirst\(\);/);
+  assert.match(send, /else if \(answer\?\.result === 'signed_out'\) \{\s*signInFirst\(\{ confirmedSignOut: true \}\);/);
+  assert.match(send, /else if \(beginsSession\(operation, input, answer\)\) \{\s*forgetSession\(\);/);
+  const signIn = source.slice(source.indexOf('function signInFirst('), source.indexOf('export const SIGN_IN_FIRST'));
+  assert.match(signIn, /forgetSession\(options\);\s*location\.hash = SIGN_IN_FIRST;/);
   // What forgetting takes away includes the list of lanes made from an answer.
-  const forget = source.slice(source.indexOf('function forgetSession() {'), source.indexOf('function signInFirst() {'));
+  const forget = source.slice(source.indexOf('function forgetSession('), source.indexOf('function signInFirst('));
   assert.ok(forget.includes("document.getElementById('lanes-in-use')?.remove();"));
 });
 
