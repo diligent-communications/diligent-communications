@@ -6,7 +6,7 @@ import { isId, isWho } from '../../../contracts/who.ts';
 import type { Who } from '../../../contracts/who.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
-import { callSteps, callV2Steps } from './call-add.ts';
+import { callSteps, callV2Steps, directVoicemailSteps } from './call-add.ts';
 import { captureHealthSteps } from './capture-health.ts';
 import { linesStep } from './lines.ts';
 import { textSteps } from './text-add.ts';
@@ -107,6 +107,7 @@ export const sourcesTables: Tables = {
     "CREATE INDEX sources_text_threads ON sources_messages (account, thread, happened_at, id) WHERE kind = 'text'",
     ...callSteps,
     ...callV2Steps,
+    ...directVoicemailSteps,
   ],
 };
 

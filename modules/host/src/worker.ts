@@ -151,7 +151,11 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
   const store = await openStore(env.DB, PART_TABLES);
   const access = openAccess({ store, setupCode: env.SETUP_CODE });
   const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google, returnTo: `${url.origin}${RETURN_PATH}` });
-  const door = openDoor({ store, work: partsWork(store, access, readerFor(connections), connections, seeSentMessageId, calendarFor(connections), githubFor(env)), keptChecks: partsKeptChecks(store) });
+  const doorFor = (automaticDirectFeeder?: string) => openDoor({
+    store,
+    work: partsWork(store, access, readerFor(connections), connections, seeSentMessageId, calendarFor(connections), githubFor(env), automaticDirectFeeder),
+    keptChecks: partsKeptChecks(store),
+  });
 
   if (isReturn) {
     // The return carries no session: the session cookie is never sent with a
@@ -163,7 +167,7 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
         input[name] = value;
       }
     }
-    return returned((await door.run({ kind: 'nobody' }, 'account_connect_finish', input)).answer.result);
+    return returned((await doorFor().run({ kind: 'nobody' }, 'account_connect_finish', input)).answer.result);
   }
 
   if (isAgentConnection) {
@@ -186,6 +190,7 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
     // the handler. The host reads the tool calls the request makes, and the
     // door refuses them as it refuses the same calls on the operation
     // address: each one that would change something leaves one line.
+    const door = doorFor();
     if (!caller.on) {
       const names = body === null ? [] : toolsCalledIn(body);
       names.forEach(seeOperation);
@@ -219,8 +224,15 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
   if (input === undefined) {
     return json(400, refusal('invalid_input', `The input must be JSON, sent as application/json. ${TOO_LARGE}`));
   }
-  const { caller, seen, standing } = await access.identify({ session: sessionCookie(request), token: bearer(request) });
-  const ran = await door.run(caller, name, input, seen, standing);
+  const { caller, seen, standing, deviceKind } = await access.identify({ session: sessionCookie(request), token: bearer(request) });
+  // Only the paired feeder can attest to how its own attempt began. Keep
+  // the marker in this request's Calls writer, outside operation input.
+  const automaticDirectFeeder =
+    (name === 'call_add' || name === 'call_words_add') &&
+    caller.kind === 'device' && deviceKind === 'feeder' && caller.on && caller.doors.calls &&
+    request.headers.get('Diligent-Capture-Origin') === 'automatic-direct'
+      ? caller.id : undefined;
+  const ran = await doorFor(automaticDirectFeeder).run(caller, name, input, seen, standing);
   const file = fileOf(ran.answer);
   if (file !== undefined) {
     return fileFrame(ran.answer, file);

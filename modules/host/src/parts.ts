@@ -64,6 +64,7 @@ export function partsWork(
   seeSentMessageId?: (agrees: boolean) => void,
   calendar: CalendarConnection = noCalendarYet,
   github: GitHubIssues | null = null,
+  automaticDirectFeeder?: string,
 ): Readonly<Record<string, Work>> {
   const passOf = typeof reader === 'function' ? () => reader : () => reader.pass();
   const matters = briefMatterEnds(store);
@@ -83,7 +84,7 @@ export function partsWork(
     ...sorting,
     ...connections.work,
     ...sourcesWork(store, connections),
-    ...callIntakeWork(store, transcriptChangedWrites),
+    ...callIntakeWork(store, transcriptChangedWrites, automaticDirectFeeder),
     ...callReadWork(store, (ids) => callMatters(store, ids)),
     ...captureHealthWork(store, access.captureHealth),
     ...draftsWork(store, connections),

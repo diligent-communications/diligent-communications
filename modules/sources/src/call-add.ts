@@ -55,6 +55,12 @@ export const callV2Steps = [
   "CREATE INDEX sources_calls_newest ON sources_messages (happened_at DESC, id DESC) WHERE kind = 'call'",
 ] as const;
 
+export const directVoicemailSteps = [
+  'ALTER TABLE sources_calls ADD COLUMN automatic_direct_accepted_at TEXT',
+  'ALTER TABLE sources_calls ADD COLUMN automatic_direct_transcript_at TEXT CHECK (automatic_direct_transcript_at IS NULL OR automatic_direct_accepted_at IS NOT NULL)',
+  'ALTER TABLE sources_call_parts ADD COLUMN automatic_direct_marker TEXT',
+] as const;
+
 const lineInput = { kind: 'text', meaning: 'The ID of the line.', required: true, max: 64 } as const;
 const providerInput = { kind: 'text', meaning: "The producer's stable ID for this call on the line.", required: true, max: 200 } as const;
 const producerInput = { kind: 'text', meaning: 'What made the transcript.', required: false, max: 200 } as const;
@@ -132,6 +138,8 @@ type Transcript = {
   message: string;
   noticed_at: string;
   revision: number;
+  automatic_direct_accepted_at: string | null;
+  automatic_direct_marker: string | null;
   marker: string | null;
   parts: string | null;
   words_by: string | null;
@@ -148,7 +156,8 @@ const CALL_FROM = `FROM (SELECT ? AS line, ? AS device, ? AS provider) AS incomi
   JOIN sources_words AS w ON w.message = m.id
     AND (incoming.device IS NULL OR w.by = 'device:' || incoming.device)`;
 const EDITABLE = `c.remove_after > ${CALL_NOW} AND w.remove_after > ${CALL_NOW} AND m.reachable <> 'gone'`;
-const SAME_CALL = `SELECT m.id AS message, m.noticed_at, c.revision, p.marker, p.parts, p.words_by, p.by, p.expires_at
+const SAME_CALL = `SELECT m.id AS message, m.noticed_at, c.revision, c.automatic_direct_accepted_at,
+    p.automatic_direct_marker, p.marker, p.parts, p.words_by, p.by, p.expires_at
   ${CALL_FROM}
   LEFT JOIN sources_call_parts AS p ON p.message = m.id AND p.expires_at > ${CALL_NOW}
   WHERE ${EDITABLE}`;
@@ -184,7 +193,11 @@ export function callKeptChecks(store: Store): Readonly<Record<string, KeptAnswer
 
 // Supply sorting's bookkeeping writes without giving sources ownership of
 // sorting's tables. The writes use the call's old revision and outcome.
-export function callIntakeWork(store: Store, transcriptChanged: (message: string, noticedAt: string, at: Date) => Write[]): Record<string, Work> {
+export function callIntakeWork(
+  store: Store,
+  transcriptChanged: (message: string, noticedAt: string, at: Date) => Write[],
+  automaticDirectFeeder?: string,
+): Record<string, Work> {
   return {
     async call_add({ caller, input }) {
       const op = callAddOperation;
@@ -231,6 +244,7 @@ export function callIntakeWork(store: Store, transcriptChanged: (message: string
         };
       }
 
+      const automaticDirect = device === automaticDirectFeeder && input.via === 'voicemail';
       const message = crypto.randomUUID().replaceAll('-', '');
       return {
         answer: answer(op, 'added', { message }), on: `message:${message}`,
@@ -242,10 +256,13 @@ export function callIntakeWork(store: Store, transcriptChanged: (message: string
             values: [message, line, provider, happened, hints],
           },
           {
-            sql: `INSERT INTO sources_calls (message, revision, remove_after, duration_seconds)
-              SELECT id, ?, strftime('%Y-%m-%dT%H:%M:%fZ', min(happened_at, noticed_at), '+365 days'), ?
+            sql: `INSERT INTO sources_calls (
+                message, revision, remove_after, duration_seconds, automatic_direct_accepted_at, automatic_direct_transcript_at
+              )
+              SELECT id, ?, strftime('%Y-%m-%dT%H:%M:%fZ', min(happened_at, noticed_at), '+365 days'), ?,
+                CASE WHEN ? = 1 THEN noticed_at END, CASE WHEN ? = 1 THEN noticed_at END
               FROM sources_messages WHERE id = ?`,
-            values: [words === '' ? 0 : 1, duration, message],
+            values: [words === '' ? 0 : 1, duration, Number(automaticDirect), Number(automaticDirect && words !== ''), message],
           },
           {
             sql: `INSERT INTO sources_words (message, "with", sender, direction, words, attachments, words_by, by, remove_after)
@@ -284,15 +301,21 @@ export function callIntakeWork(store: Store, transcriptChanged: (message: string
       if (joined.length > MAX_WORDS) return reply('too_long');
 
       const { message } = call;
+      // A first revision qualifies only if each landed part was marked.
+      // An older writer changes the stage marker without carrying proof forward.
+      const automaticDirect = key[1] === automaticDirectFeeder && call.automatic_direct_accepted_at !== null &&
+        call.revision === 0 && call.marker === call.automatic_direct_marker;
       if (!input.last) {
+        const marker = crypto.randomUUID();
         return {
           answer: answer(op, 'part_kept', { message, revision, part }), on: `message:${message}`,
           writes: [guard, {
-            sql: `INSERT INTO sources_call_parts (message, marker, parts, words_by, by, expires_at)
-              SELECT message, ?, ?, ?, ?, MIN(remove_after, COALESCE(?, ${PART_DEADLINE})) FROM sources_calls WHERE message = ?
+            sql: `INSERT INTO sources_call_parts (message, marker, parts, words_by, by, expires_at, automatic_direct_marker)
+              SELECT message, ?, ?, ?, ?, MIN(remove_after, COALESCE(?, ${PART_DEADLINE})), ? FROM sources_calls WHERE message = ?
               ON CONFLICT(message) DO UPDATE SET marker = excluded.marker, parts = excluded.parts,
-                words_by = excluded.words_by, by = excluded.by, expires_at = excluded.expires_at`,
-            values: [crypto.randomUUID(), JSON.stringify(all), producer, by, call.expires_at, message],
+                words_by = excluded.words_by, by = excluded.by, expires_at = excluded.expires_at,
+                automatic_direct_marker = excluded.automatic_direct_marker`,
+            values: [marker, JSON.stringify(all), producer, by, call.expires_at, automaticDirect ? marker : null, message],
           }],
           finalCheck: stillTrue(`SELECT 1 FROM sources_call_parts WHERE message = ? AND expires_at > ${CALL_NOW}`, [message]),
         };
@@ -305,7 +328,12 @@ export function callIntakeWork(store: Store, transcriptChanged: (message: string
           guard,
           ...transcriptChanged(message, call.noticed_at, now),
           { sql: 'UPDATE sources_words SET words = ?, words_by = ? WHERE message = ?', values: [joined, producer, message] },
-          { sql: 'UPDATE sources_calls SET revision = ? WHERE message = ?', values: [revision, message] },
+          {
+            sql: `UPDATE sources_calls SET revision = ?,
+              automatic_direct_transcript_at = CASE WHEN ? = 1 THEN ${CALL_NOW} ELSE automatic_direct_transcript_at END
+              WHERE message = ?`,
+            values: [revision, Number(automaticDirect), message],
+          },
           { sql: 'DELETE FROM sources_call_parts WHERE message = ?', values: [message] },
         ],
         finalCheck: stillTrue(`SELECT 1 FROM sources_calls WHERE message = ? AND remove_after > ${CALL_NOW}

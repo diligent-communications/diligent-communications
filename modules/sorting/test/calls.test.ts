@@ -8,7 +8,7 @@ import { signedInScreen } from '../../connections/test/helpers/connect.ts';
 import { PART_TABLES } from '../../host/src/parts.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import { agentConnection, commandLine, post, screen } from '../../host/test/helpers/ways.ts';
-import { callV2Steps } from '../../sources/src/call-add.ts';
+import { callV2Steps, directVoicemailSteps } from '../../sources/src/call-add.ts';
 import { sourcesTables } from '../../sources/src/sources.ts';
 import { openStore } from '../../store/src/store.ts';
 
@@ -316,7 +316,7 @@ test('upgrading the V1 words table preserves existing calls and texts', async (t
   t.after(() => install.close());
   const database = (await install.database()) as unknown as D1Database;
   const beforeV2 = PART_TABLES.map((tables) => tables === sourcesTables
-    ? { ...tables, steps: tables.steps.slice(0, -callV2Steps.length) } : tables);
+    ? { ...tables, steps: tables.steps.slice(0, -(callV2Steps.length + directVoicemailSteps.length)) } : tables);
   const old = await openStore(database, beforeV2);
   const at = new Date().toISOString();
   const ends = new Date(Date.now() + 86_400_000).toISOString();
@@ -332,5 +332,8 @@ test('upgrading the V1 words table preserves existing calls and texts', async (t
   const before = await old.rows('SELECT * FROM sources_words ORDER BY message');
   const upgraded = await openStore(database, PART_TABLES);
   assert.deepEqual(await upgraded.rows('SELECT * FROM sources_words ORDER BY message'), before);
-  assert.deepEqual(await upgraded.rows('SELECT * FROM sources_calls'), [{ message: 'call', revision: 1, remove_after: ends, duration_seconds: null }]);
+  assert.deepEqual(await upgraded.rows('SELECT * FROM sources_calls'), [{
+    message: 'call', revision: 1, remove_after: ends, duration_seconds: null,
+    automatic_direct_accepted_at: null, automatic_direct_transcript_at: null,
+  }]);
 });

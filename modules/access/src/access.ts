@@ -1,4 +1,5 @@
 import type { Agent } from '../../../contracts/agent.ts';
+import type { CaptureKind } from '../../../contracts/capture-device.ts';
 import type { Outcome, Standing, Work, Write } from '../../../contracts/operation.ts';
 import type { AgentLevel, Caller } from '../../../contracts/who.ts';
 import { activityForSubjects } from '../../store/src/activity.ts';
@@ -37,8 +38,9 @@ export type Credentials = { session: string | null; token: string | null };
 export type Access = {
   // Says who is calling. `seen` are the writes that note the caller was seen.
   // The door checks standing when landing a capture-device call or a call
-  // that needs Act and presents an agent token.
-  identify(credentials: Credentials, now?: Date): Promise<{ caller: Caller; seen: Write[]; standing?: Standing }>;
+  // that needs Act and presents an agent token. The device's kind comes
+  // from the same authenticated row.
+  identify(credentials: Credentials, now?: Date): Promise<{ caller: Caller; seen: Write[]; standing?: Standing; deviceKind?: CaptureKind }>;
   work: Readonly<Record<string, Work>>;
   capture(lines: CaptureLines): Readonly<Record<string, Work>>;
   captureHealth: ReturnType<typeof captureHealthAccess> & { sessionHolds(session: string): Write };

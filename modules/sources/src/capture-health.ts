@@ -205,7 +205,7 @@ export function captureHealthWork(store: Store, access: Access['captureHealth'])
       };
     },
 
-    async capture_status({ now }) {
+    async capture_status({ caller, now }) {
       const devices = new Map((await access.list()).map((device) => [device.id, device]));
       const stored = await store.rows<StatusRow>(
         `SELECT l.id AS line, l.device, h.received_at, h.reported_by, h.completed_at, h.completed_by, h.app_version, h.queue,
@@ -231,7 +231,13 @@ export function captureHealthWork(store: Store, access: Access['captureHealth'])
         standby: row.standby,
         repaired: row.repaired,
       }));
-      return { answer: { result: 'status', description: 'The capture status of this install’s lines.', lines } };
+      const answer = { result: 'status', description: 'The capture status of this install’s lines.', lines };
+      if (caller.kind !== 'you') return { answer };
+      const [automatic_direct_voicemail] = await store.rows<{ accepted: number; transcript_completed: number }>(
+        `SELECT count(automatic_direct_accepted_at) AS accepted,
+          count(automatic_direct_transcript_at) AS transcript_completed FROM sources_calls`,
+      );
+      return { answer: { ...answer, automatic_direct_voicemail } };
     },
   };
 }
