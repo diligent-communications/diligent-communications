@@ -350,6 +350,20 @@ Closing an accepted send takes 3 requests to Google, which are the renewal, the 
 - The wait on the send is the client's one wait, 10 seconds. The amended send, Sent search, delete and status are exercised against pretend Gmail. The single real draft read in #112 is the evidence for the replacement on create.
 - Local elapsed processing is a local benchmark, not a hosted CPU measurement, and hosting on the Free plan has not been tried.
 
+## Owner controls for agent mail
+
+Each connected mailbox can carry one owner policy, with its own revision. An unconfigured mailbox reads as approved with no active signature. The owner designates a writable mailbox by choosing approved or free and supplying the name for the signature `On behalf of <name>`. A never policy disables the mailbox. Changing the rule or signature advances the policy revision and renders approvals at earlier revisions inactive.
+
+| Operation | Owner action |
+| --- | --- |
+| `agent_mail_get` | Read the policy for a mailbox and, optionally, the recorded approval for one exact draft version |
+| `agent_mail_set` | Save the new rule and signature name against the last policy revision the owner saw |
+| `agent_mail_approval` | Approve or revoke the exact draft version for the specified mailbox and policy revision |
+
+Approval reads the current Gmail draft version before recording it. Revocation affects only the named version, across any session the owner signs in to. The owner session and policy revision are checked with the landing. Approval also checks the connection used for its draft read. The kept receipt stores IDs, revision and its named result. It holds no recipients, subject, signature name or message words.
+
+These operations support the signed-in owner CLI. The owner's `mail_send` is the only operation that asks Gmail to send.
+
 ## Calendar proposals: first app (local, synthetic)
 
 An agent at Prepare proposes one event for a Brief matter. The owner sees it beside the matter, edits it or dismisses it while it waits, and only the owner's own Add to calendar asks the calendar to write it: the version on the screen, once, to the account's primary calendar, with no attendees and `sendUpdates: none`. The file is `src/calendar.ts`.

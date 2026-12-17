@@ -1900,6 +1900,9 @@ const PROBES: readonly Probe[] = [
   { operation: 'send_status', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'no_send', changes: false },
   { operation: 'send_withdraw', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'no_send', changes: false },
   { operation: 'send_cancel', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'cancelled', changes: false },
+  { operation: 'agent_mail_get', input: () => ({ account: 'ffffffffffffffff' }), result: 'mail_account_unavailable', changes: false },
+  { operation: 'agent_mail_set', input: () => ({ account: 'ffffffffffffffff', mode: 'never', policy_revision: 0 }), result: 'mail_account_unavailable', changes: false },
+  { operation: 'agent_mail_approval', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1', version: 'v-1', policy_revision: 0, approved: true }), result: 'mail_account_unavailable', changes: false },
   // Preparing and discarding a reply write only effects' own row. Supply a
   // local mailbox standing so the successful calls exercise those writes.
   {

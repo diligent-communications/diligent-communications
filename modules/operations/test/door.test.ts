@@ -93,6 +93,9 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'effects.action_get',
     'effects.action_list',
     'effects.action_prepare',
+    'effects.agent_mail_approval',
+    'effects.agent_mail_get',
+    'effects.agent_mail_set',
     'effects.draft_discard',
     'effects.draft_get',
     'effects.draft_save',
@@ -343,6 +346,9 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // request ID. What came of a send is a read that may write the claim's
     // outcome: no request ID, no kept answer, no line. A withdrawal is the
     // person's too, and a change.
+    agent_mail_approval: ['you', true, 'mail_account_unavailable mail_approval_revoked mail_approval_unavailable mail_approved mail_draft_changed mail_policy_changed'],
+    agent_mail_get: ['you', false, 'mail_account_unavailable mail_policy'],
+    agent_mail_set: ['you', true, 'mail_account_unavailable mail_policy_changed mail_policy_saved'],
     mail_send: ['you', true, draftResults('cancelled', 'draft_busy', 'draft_changed', 'draft_gone', 'has_bcc', 'no_recipient', 'not_own_draft', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn')],
     send_status: ['read', false, draftResults('cancelled', 'draft_gone', 'listed', 'no_send', 'not_sent', 'outcome_unknown', 'reference_level', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
     send_withdraw: ['you', true, draftResults('cancelled', 'draft_gone', 'no_send', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
@@ -1103,6 +1109,8 @@ test('a result an operation names as not kept leaves its line and no kept answer
       ['contact_suggestion_accept', ['number_taken']],
       ['call_add', ['unknown_line', 'dated_ahead']], ['call_words_add', ['unknown_call', 'out_of_order', 'too_long']],
       ['text_add', ['unknown_line', 'dated_ahead', 'limit_reached']], ['draft_save', saveUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept],
+      ['agent_mail_set', ['mail_policy_changed', 'mail_account_unavailable']],
+      ['agent_mail_approval', ['mail_policy_changed', 'mail_account_unavailable', 'mail_approval_unavailable', 'mail_draft_changed']],
       ['event_add', ['add_unknown', 'calendar_unavailable']],
       ['github_issue_create', ['issue_unknown', 'issue_unconfigured', 'issue_destination_changed', 'issue_destination_unverified', 'issue_refused', 'issue_creation_held', 'request_id_reused']],
       ['github_issue_attach', ['issue_unverified', 'issue_in_progress', 'issue_destination_changed']],

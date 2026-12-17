@@ -205,6 +205,8 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'connections_accounts',
     'connections_calendar',
     'connections_pending',
+    'effects_agent_mail_approvals',
+    'effects_agent_mail_policies',
     'effects_calendar_claims',
     'effects_calendar_proposals',
     'effects_github_comment_attempts',

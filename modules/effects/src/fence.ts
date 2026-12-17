@@ -18,6 +18,7 @@ import { GMAIL_MESSAGE_ID_LOCAL, GMAIL_MESSAGE_ID_MAX, GMAIL_MESSAGE_ID_SUFFIX }
 import { preparedStep } from './prepared.ts';
 import { calendarStep } from './calendar.ts';
 import { githubCommentRecoveryStep, githubExistingLinkStep, githubIssueStep, githubRecoveryStep, githubSyncStep } from './github-issues.ts';
+import { agentMailStep } from './agent-mail.ts';
 
 export const HOLD_LAPSE_MS = 60_000;
 
@@ -119,6 +120,7 @@ export const effectsTables: Tables = {
     githubSyncStep,
     githubCommentRecoveryStep,
     githubExistingLinkStep,
+    agentMailStep,
   ],
 };
 

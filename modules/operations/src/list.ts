@@ -1,6 +1,7 @@
 import { accessOperations } from '../../access/src/operations.ts';
 import { briefOperations } from '../../brief/src/operations.ts';
 import { connectionsOperations } from '../../connections/src/operations.ts';
+import { agentMailOperations } from '../../effects/src/agent-mail.ts';
 import { calendarOperations } from '../../effects/src/calendar.ts';
 import { draftOperations } from '../../effects/src/drafts.ts';
 import { githubIssueOperations } from '../../effects/src/github-issues.ts';
@@ -33,6 +34,7 @@ export const operationList: readonly Operation[] = [
   ...sourcesOperations,
   ...draftOperations,
   ...sendOperations,
+  ...agentMailOperations,
   ...preparedOperations,
   ...calendarOperations,
   ...githubIssueOperations,

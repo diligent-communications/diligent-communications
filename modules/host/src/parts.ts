@@ -8,6 +8,7 @@ import { connectionsTables, openConnections } from '../../connections/src/connec
 import type { Connections } from '../../connections/src/connections.ts';
 import type { GitHubIssues } from '../../connections/src/github.ts';
 import { noGoogleYet } from '../../connections/src/google.ts';
+import { agentMailWork } from '../../effects/src/agent-mail.ts';
 import { calendarWork, noCalendarYet } from '../../effects/src/calendar.ts';
 import type { CalendarConnection } from '../../effects/src/calendar.ts';
 import { draftsWork } from '../../effects/src/drafts.ts';
@@ -89,6 +90,7 @@ export function partsWork(
     ...captureHealthWork(store, access.captureHealth),
     ...draftsWork(store, connections),
     ...sendWork(store, connections, seeSentMessageId),
+    ...agentMailWork(store, connections, access.captureHealth.sessionHolds),
     ...preparedWork(store, connections),
     ...calendarWork(store, { ...calendar, matters }),
     ...githubIssueWork(store, matters, github),
