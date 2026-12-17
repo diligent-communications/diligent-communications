@@ -2405,8 +2405,6 @@ function openMore(matter, button) {
   button.setAttribute('data-more-anchor', 'on');
   const sheet = document.getElementById('more');
   sheet.querySelector('[data-more-title]').textContent = matter.title;
-  const issue = view.brief?.[matter.kind]?.find((row) => row.id === matter.id)?.github;
-  sheet.querySelector('[data-more="github"]').textContent = issue === undefined ? 'Create GitHub issue' : 'GitHub issue';
   // A matter that is off the Brief is offered the way back instead.
   const back = pageState(matter, new Date()).offerBack;
   const waiting = sheet.querySelector('[data-more-state]');
@@ -2905,7 +2903,7 @@ async function openGitHubIssue(matter) {
   fields.disabled = submit.disabled = recovery.disabled = review.disabled = linkChoice.disabled = false;
   submit.textContent = 'Create GitHub issue';
   showFields(false);
-  heading.textContent = 'Create GitHub issue';
+  heading.textContent = 'GitHub issue';
   dialog.querySelector('[data-github-matter]').textContent = matter.title;
   status.textContent = 'Checking GitHub issue status…';
   destination.textContent = '';
