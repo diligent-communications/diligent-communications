@@ -66,7 +66,11 @@ async function addPerson(name: string, confirmed: 'yes' | 'no' = 'yes'): Promise
 // The owner's own `person_reach_add`, as its work runs.
 async function giveNumber(person: string, value: string): Promise<string> {
   const work = peopleWork(store).person_reach_add!;
-  const outcome = await work({ input: { person, value }, now: at(1) } as never);
+  const outcome = await work({
+    caller: { kind: 'you', session: '0123456789abcdef' },
+    input: { person, value },
+    now: at(1),
+  });
   assert.equal(outcome.answer.result, 'added', value);
   assert.equal(await store.land(outcome.writes ?? []), 'landed');
   return (outcome.answer.reach as { id: string }).id;
