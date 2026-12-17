@@ -6579,7 +6579,7 @@ function captureLineRow(line, statusEntry, lineMap) {
       ),
       info === null ? null : el('p', { class: `settings-description${info.attention ? ' capture-attention-text' : ''}`, text: info.explanation }),
       info === null ? null : el('p', { class: 'settings-description', text: info.checkInText }),
-      info === null ? null : el('p', { class: 'settings-description', text: info.newestText }),
+      info === null || info.newestText === '' ? null : el('p', { class: 'settings-description', text: info.newestText }),
       el('p', { class: 'settings-description' }, 'Line ID: ', el('code', { class: 'agent-id', text: line.id })),
     ),
     el('div', { class: 'settings-control capture-line-controls' }, labelInput, saveBtn),

@@ -214,23 +214,27 @@ export function captureHealthWork(store: Store, access: Access['captureHealth'])
           (SELECT happened_at FROM sources_messages WHERE account = l.id AND kind = 'call' ORDER BY happened_at DESC LIMIT 1) AS stored_call_at
         ${LINE_REPORT} ORDER BY l.id`,
       );
-      const lines = stored.map((row) => ({
-        line: row.line,
-        ...freshness(row),
-        state: state(devices.get(row.device), row, now),
-        app_version: row.app_version,
-        queue: row.queue,
-        oldest_unsent_at: row.oldest_unsent_at,
-        newest_text_at: row.newest_text_at,
-        newest_call_at: row.newest_call_at,
-        stored_text_at: row.stored_text_at,
-        stored_call_at: row.stored_call_at,
-        sms_permission: row.sms_permission === null ? null : row.sms_permission === 1,
-        call_log_permission: row.call_log_permission === null ? null : row.call_log_permission === 1,
-        battery: row.battery,
-        standby: row.standby,
-        repaired: row.repaired,
-      }));
+      const lines = stored.map((row) => {
+        const device = devices.get(row.device);
+        return {
+          line: row.line,
+          ...freshness(row),
+          state: state(device, row, now),
+          feeds: { texts: device?.doors.texts === true, calls: device?.doors.calls === true },
+          app_version: row.app_version,
+          queue: row.queue,
+          oldest_unsent_at: row.oldest_unsent_at,
+          newest_text_at: row.newest_text_at,
+          newest_call_at: row.newest_call_at,
+          stored_text_at: row.stored_text_at,
+          stored_call_at: row.stored_call_at,
+          sms_permission: row.sms_permission === null ? null : row.sms_permission === 1,
+          call_log_permission: row.call_log_permission === null ? null : row.call_log_permission === 1,
+          battery: row.battery,
+          standby: row.standby,
+          repaired: row.repaired,
+        };
+      });
       const answer = { result: 'status', description: 'The capture status of this install’s lines.', lines };
       if (caller.kind !== 'you') return { answer };
       const [automatic_direct_voicemail] = await store.rows<{ accepted: number; transcript_completed: number }>(

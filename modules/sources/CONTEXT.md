@@ -120,7 +120,7 @@ The companion marks a trusted automatic attempt only after its consent, destinat
 | Operation | Input | Level | Named results |
 | --- | --- | --- | --- |
 | `capture_report` | `app_version`, `queue`, `repaired`; UTC `oldest_unsent_at` for a nonempty queue, optional UTC `newest_text_at` and `newest_call_at`. Optional phone facts are `sms_permission`, `call_log_permission`, `battery` and `standby`. The person gives `device`. A device omits it and a paired phone may give `number`. | You or a device | `noted` with server `now`, `kept_days` for texts and current `doors`; `unknown_device` |
-| `capture_status` | none | Read | `status` with `lines` |
+| `capture_status` | none | Read | `status` with `lines`, including the configured Texts and Calls `feeds` for each line |
 
 Only the signed-in person also receives `automatic_direct_voicemail` with the installation-wide counts `accepted` and `transcript_completed`. These counts contain no call or device identifiers, transcript data or provider fields.
 
