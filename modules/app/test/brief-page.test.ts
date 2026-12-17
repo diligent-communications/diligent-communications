@@ -845,6 +845,7 @@ test('the linked GitHub issue shows its own state and literal comments, and clea
       assert.equal(dialog.open, true);
       assert.equal(q(page, '[data-github-status] a').getAttribute('href'), 'https://github.com/' + repository + '/issues/12');
       assert.ok(sync.textContent.includes('Closed on GitHub'));
+      assert.equal(sync.querySelector('[data-github-issue-actions]'), null);
       assert.equal(sync.querySelector('li')?.textContent, words);
       assert.equal(sync.querySelector('img'), null);
       await close();
@@ -881,6 +882,84 @@ test('the linked GitHub issue shows its own state and literal comments, and clea
       assert.equal(page.requests.some(({ operation }) => ['github_issue_create', 'github_issue_update', 'github_issue_comment'].includes(operation)), false);
     });
   }
+});
+
+test('the linked GitHub issue confirms exact owner actions and checks a pending comment without posting again', async () => {
+  const matter = it.brief.matters.water!;
+  const repository = 'example-org/synthetic-issues';
+  const issueId = 'I_linked_issue';
+  const number = 12;
+  const words = 'The gate is repaired.';
+  await withPage('#/', { wide: false }, async (page) => {
+    const forMatter = (input: Record<string, unknown>) => input.matter === matter;
+    page.rewrite('github_issue_status', () => ({ result: 'issue_status', destination: null, can_create: false,
+      issues: [{ matter, number, repository }] }), { times: 12 });
+    page.rewrite('github_issue_lookup', () => ({ result: 'issue_found', issue_id: issueId, number, repository,
+      url: 'https://github.com/' + repository + '/issues/12' }), { when: forMatter, times: 5 });
+    let state = 'open';
+    let pending: string | null = null;
+    let comments: { id: string; body: string; direction: string }[] = [];
+    page.rewrite('github_issue_read', () => ({ result: 'issue_read', issue_id: issueId, matter, number, state,
+      can_sync: true, comments_fresh: true, pending_comment: pending, comments }), { when: forMatter, times: 5 });
+    page.rewrite('github_issue_update', () => {
+      state = 'closed';
+      return { result: 'issue_updated', description: 'GitHub confirmed the new status.' };
+    }, { when: forMatter });
+    page.rewrite('github_issue_comment', () => {
+      pending = words;
+      return { result: 'comment_unknown', recoverable: true };
+    }, { when: forMatter });
+
+    const row = '[data-row-issue="' + matter + '"] .row-issue';
+    const panel = '[data-github-issue-actions]';
+    const action = (label: string) => {
+      const button = Array.from(q(page, panel).querySelectorAll('button')).find((one) => one.textContent === label);
+      assert.ok(button, label);
+      return button.fire('click');
+    };
+    const open = async () => {
+      await q(page, row).fire('click');
+      await page.until(() => page.document.querySelector(panel) !== null, 'the linked issue actions');
+    };
+    const writes = () => page.requests.filter(({ operation }) => ['github_issue_update', 'github_issue_comment'].includes(operation))
+      .map(({ operation, input }) => ({ operation, input: input as Record<string, unknown> }));
+    await page.idle();
+    page.go('#/?show=waiting');
+    await page.idle();
+    page.go('#/');
+    await page.until(() => page.document.querySelector(row) !== null, 'the issue link on its Brief row');
+
+    await open();
+    await action('Change GitHub status');
+    q(page, panel + ' select').value = '1';
+    assert.deepEqual(writes(), []);
+    await action('Update issue on GitHub');
+    await page.until(() => q(page, '[data-github-sync]').textContent.includes('Closed on GitHub'), 'the confirmed state');
+    await action('Add GitHub comment');
+    q(page, panel + ' textarea').value = words;
+    assert.equal(writes().length, 1);
+    await action('Post comment to GitHub');
+    assert.match(q(page, panel).textContent, /check again without posting/);
+    assert.equal(writes().length, 2);
+    await q(page, '[data-github-close]').fire('click');
+
+    page.rewrite('github_issue_comment', () => {
+      pending = null;
+      comments = [{ id: 'IC_one', body: words, direction: 'out' }];
+      return { result: 'comment_added', description: 'GitHub confirmed the comment.', reconciled: true };
+    }, { when: forMatter });
+    await open();
+    await action('Check pending comment');
+    assert.equal(q(page, panel + ' textarea').value, words);
+    await action('Check comment on GitHub');
+    await page.until(() => q(page, '[data-github-sync]').querySelector('li')?.textContent === words, 'the recovered comment');
+    assert.deepEqual(writes().map(({ operation, input: { request_id, ...input } }) => ({ operation, input })), [
+      { operation: 'github_issue_update', input: { matter, state: 'closed', reason: 'completed', confirm: true } },
+      { operation: 'github_issue_comment', input: { matter, body: words, confirm: true } },
+      { operation: 'github_issue_comment', input: { matter, body: words, confirm: true, recover_only: true } },
+    ]);
+    assert.equal(new Set(writes().map(({ input }) => input.request_id)).size, 3);
+  });
 });
 
 test('Done focuses the filter when its last matching row still exists under the hidden grid', async () => {

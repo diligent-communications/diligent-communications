@@ -123,6 +123,8 @@ export const CHANGES = [
   'contact_suggestion_dismiss',
   'github_issue_create',
   'github_issue_attach',
+  'github_issue_update',
+  'github_issue_comment',
 ];
 
 export const KIND_NAMES = { money: 'Money', do: 'Do', reply: 'Reply' };
@@ -2504,6 +2506,112 @@ function githubIssueLink(issue) {
   return el('a', { href: issue.url, target: '_blank', rel: 'noopener noreferrer', text: `GitHub issue #${issue.number}` });
 }
 
+const GITHUB_STATUS_CHOICES = [
+  { state: 'open', label: 'Open' },
+  { state: 'closed', reason: 'completed', label: 'Closed as completed' },
+  { state: 'closed', reason: 'not_planned', label: 'Closed as not planned' },
+  { state: 'closed', reason: 'duplicate', label: 'Closed as duplicate' },
+];
+
+function githubStatusText(state, reason) {
+  return GITHUB_STATUS_CHOICES.find((choice) => choice.state === state && choice.reason === (state === 'open' ? undefined : reason))?.label
+    ?? (state === 'closed' ? 'Closed' : '');
+}
+
+function githubIssueActions(issue, current, refresh) {
+  const pending = typeof issue.pending_comment === 'string' ? issue.pending_comment : null;
+  const status = el('p', { role: 'status' });
+  const panel = el('div', { 'data-github-issue-actions': true });
+  const editor = el('div', { class: 'github-issue-fields', hidden: true });
+  const statusButton = el('button', { type: 'button', class: 'button', text: 'Change GitHub status' });
+  const commentButton = el('button', { type: 'button', class: 'button',
+    text: pending === null ? 'Add GitHub comment' : 'Check pending comment', disabled: issue.comments_fresh !== true });
+  const buttons = el('div', { class: 'agent-dialog-actions' }, statusButton, commentButton);
+  panel.append(buttons, editor, status);
+
+  function edit(trigger, label, field, apply, submit) {
+    if (!current()) return;
+    const confirm = el('button', { type: 'button', class: 'button button-main', text: apply });
+    const cancel = el('button', { type: 'button', class: 'button', text: 'Cancel edit' });
+    const actions = el('div', { class: 'agent-dialog-actions' }, cancel, confirm);
+    editor.replaceChildren(el('label', { class: 'sheet-field', text: label }, field), actions);
+    editor.hidden = false;
+    buttons.hidden = true;
+    status.textContent = '';
+    (field.readOnly ? confirm : field).focus();
+    cancel.onclick = () => {
+      editor.replaceChildren();
+      editor.hidden = true;
+      buttons.hidden = false;
+      status.textContent = '';
+      trigger.focus();
+    };
+    confirm.onclick = async () => {
+      if (!current() || confirm.disabled) return;
+      field.disabled = confirm.disabled = cancel.disabled = true;
+      status.textContent = 'Checking GitHub…';
+      const result = await submit(field.value);
+      if (!current() || endedAnswer(result)) return;
+      if (['issue_updated', 'issue_unchanged', 'issue_conflict', 'issue_unknown', 'comment_added'].includes(result.result)) {
+        await refresh(result.description);
+        return;
+      }
+      field.disabled = false;
+      confirm.disabled = result.result === 'comment_ambiguous';
+      cancel.disabled = false;
+      if (result.retryLabel) confirm.textContent = result.retryLabel;
+      status.textContent = result.description;
+      (confirm.disabled ? cancel : confirm).focus();
+    };
+  }
+
+  statusButton.onclick = () => {
+    const field = el('select', {}, el('option', { value: '', text: 'Choose a status' }),
+      ...GITHUB_STATUS_CHOICES.map((choice, index) => el('option', { value: String(index), text: choice.label })));
+    let request = null;
+    edit(statusButton, 'New status', field, 'Update issue on GitHub', async (value) => {
+      const picked = value === '' ? undefined : GITHUB_STATUS_CHOICES[Number(value)];
+      if (!picked) return { result: 'invalid_input', description: 'Choose a status first.' };
+      if (request === null || request.state !== picked.state || request.reason !== picked.reason) {
+        request = { matter: issue.matter, state: picked.state, reason: picked.reason, confirm: true, request_id: crypto.randomUUID() };
+      }
+      const result = await call('github_issue_update', request);
+      if (result.result !== 'unavailable') request = null;
+      return result;
+    });
+  };
+
+  commentButton.onclick = () => {
+    const field = el('textarea', { rows: '4', maxlength: '10000' });
+    let recoverOnly = pending !== null;
+    let request = null;
+    field.value = pending ?? '';
+    field.readOnly = recoverOnly;
+    edit(commentButton, 'GitHub comment', field, recoverOnly ? 'Check comment on GitHub' : 'Post comment to GitHub', async (body) => {
+      if (body.trim() === '') return { result: 'invalid_input', description: 'Write a comment to post to GitHub.' };
+      if (request === null || request.body !== body || Boolean(request.recover_only) !== recoverOnly) {
+        request = { matter: issue.matter, body, confirm: true, request_id: crypto.randomUUID(), ...(recoverOnly ? { recover_only: true } : {}) };
+      }
+      const result = await call('github_issue_comment', request);
+      if (result.result === 'unavailable') {
+        field.readOnly = true;
+        return { ...result, retryLabel: recoverOnly ? 'Check comment on GitHub' : 'Retry same comment',
+          description: 'Diligent did not get an answer. You can retry this same request.' };
+      }
+      if (result.result === 'comment_unknown' || result.result === 'issue_in_progress' || result.result === 'comment_ambiguous') {
+        recoverOnly = field.readOnly = true;
+        return { ...result, retryLabel: 'Check comment on GitHub', description: result.recoverable === false
+          ? 'There is no matching pending comment to check. Close and reopen the issue to refresh its comments.'
+          : result.result === 'comment_unknown' ? 'GitHub has not confirmed the comment. You can check again without posting.' : result.description };
+      }
+      request = null;
+      field.readOnly = recoverOnly;
+      return result;
+    });
+  };
+  return panel;
+}
+
 async function openGitHubIssue(matter) {
   const dialog = document.getElementById('github-issue');
   const form = dialog.querySelector('form');
@@ -2527,8 +2635,11 @@ async function openGitHubIssue(matter) {
     close.textContent = show ? 'Cancel' : 'Close';
   };
 
-  async function showReceipt() {
+  async function showReceipt(feedback = '') {
     heading.textContent = 'GitHub issue';
+    const notice = feedback === '' ? null : el('p', { text: feedback, role: 'status', tabindex: '-1' });
+    sync.replaceChildren(...(notice === null ? [] : [notice]));
+    notice?.focus();
     status.textContent = 'Verifying the GitHub issue…';
     const read = await call('github_issue_lookup', { matter: matter.id });
     if (!current() || endedAnswer(read)) return;
@@ -2538,7 +2649,7 @@ async function openGitHubIssue(matter) {
     if (link === null) return;
 
     const details = el('p', { role: 'status', text: 'Loading issue status and comments…' });
-    sync.replaceChildren(details);
+    sync.append(details);
     const issue = await call('github_issue_read', { matter: matter.id });
     if (!current() || endedAnswer(issue)) return;
     const hasState = issue.result === 'issue_read' || issue.result === 'issue_stale';
@@ -2546,7 +2657,7 @@ async function openGitHubIssue(matter) {
       typeof read.issue_id !== 'string' || issue.issue_id !== read.issue_id ||
       issue.number !== read.number || issue.matter !== matter.id
     ))) {
-      sync.replaceChildren();
+      details.remove();
       status.textContent = 'Diligent could not verify this issue in the original private repository.';
       return;
     }
@@ -2561,7 +2672,10 @@ async function openGitHubIssue(matter) {
     }
     details.textContent = state === '' ? 'GitHub issue status is unavailable.' : `${state} on GitHub`;
     if (issue.sync === 'conflict' || issue.sync === 'unknown') {
-      sync.append(el('p', { text: 'A status change still needs to be resolved.' }));
+      const choice = githubStatusText(issue.pending?.state, issue.pending?.close_reason);
+      const remote = githubStatusText(issue.state, issue.close_reason);
+      sync.append(el('p', { text: choice && remote ? `Your change was ${choice.toLowerCase()}. GitHub shows ${remote.toLowerCase()}.`
+        : 'A status change still needs to be resolved.' }));
     }
     const comments = Array.isArray(issue.comments)
       ? issue.comments.filter((comment) => typeof comment?.body === 'string')
@@ -2571,6 +2685,7 @@ async function openGitHubIssue(matter) {
         el('ul', {}, ...comments.map((comment) => el('li', { text: comment.body }))));
     }
     if (issue.comments_fresh !== true) sync.append(el('p', { text: 'GitHub comments could not be refreshed.' }));
+    if (issue.can_sync === true) sync.append(githubIssueActions(issue, current, showReceipt));
   }
 
   function showRecovery(issue) {

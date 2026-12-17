@@ -423,6 +423,8 @@ The selected matter's More menu opens an owner dialog which identifies the selec
 
 After the receipt is verified, the same dialog calls `github_issue_read` for the selected matter. It shows the state and shared comments only when the response names the same issue. GitHub comments are rendered as text and stay separate from the matter's Notes. If refresh fails, the dialog reports what it last knew and clears that information when it closes. A response after navigation or sign-out cannot fill another dialog.
 
+When the verified read allows changes, the owner can choose a GitHub status or compose a separate GitHub comment, then confirm that action. A conflict shows the owner's choice and GitHub's current value. An unconfirmed comment can be checked again using its exact saved text. This check cannot post a new comment, including if another tab has already settled it.
+
 ## Still to come in piece one (draft)
 
 Draft. Editing a field's value inside a grid cell, a contact field, and the component's own views and field endpoints are not written. A person's page is not written either. The [target map](../../map/target.md#the-parts) is the plan for them.

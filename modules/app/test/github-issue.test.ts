@@ -426,6 +426,11 @@ test('a lost comment reply is not sent again when a later read is behind in time
   await mode('lost_comment');
   const lost = await person.call('github_issue_comment', { matter, body: 'May already be there.', confirm: true, request_id: 'behind-one' });
   assert.equal(lost.result, 'comment_unknown');
+  const check = { matter, body: 'May already be there.', confirm: true, recover_only: true };
+  const read = await person.call('github_issue_read', { matter });
+  assert.equal(read.can_sync, true);
+  assert.equal(read.pending_comment, check.body);
+  assert.equal((await person.call('github_issue_comment', { ...check, body: 'Different words' })).recoverable, false);
   // The list is complete in shape but does not show the comment yet.
   await mode('hide_comments');
   const again = await person.call('github_issue_comment', { matter, body: 'May already be there.', confirm: true, request_id: 'behind-two' });
@@ -434,8 +439,12 @@ test('a lost comment reply is not sent again when a later read is behind in time
   const [attempt] = await store.rows<{ state: string }>('SELECT state FROM effects_github_comment_attempts');
   assert.equal(attempt!.state, 'uncertain');
   await mode('normal');
-  const recovered = await person.call('github_issue_comment', { matter, body: 'May already be there.', confirm: true, request_id: 'behind-three' });
+  const recovered = await person.call('github_issue_comment', { ...check, request_id: 'behind-three' });
   assert.equal(recovered.result, 'comment_added');
   assert.equal(recovered.reconciled, true);
+  assert.equal((await person.call('github_issue_read', { matter })).pending_comment, null);
+  const alreadySettled = await person.call('github_issue_comment', { ...check, request_id: 'behind-four' });
+  assert.equal(alreadySettled.result, 'comment_unknown');
+  assert.equal(alreadySettled.recoverable, false);
   assert.equal((await observed()).requests.filter(({ operation }) => operation === 'AddComment').length, 1);
 });

@@ -458,6 +458,8 @@ The shared check in [contracts](../../contracts/CONTEXT.md#github-issue-sync) co
 
 Shared comments are kept by their GitHub node in `effects_github_comments`, with the direction they came or went. A private Brief note is never an issue comment and never part of an outbound request: the comment operation carries only the text the owner wrote for GitHub.
 
+A fresh issue read reports whether the install allows changes and includes the text of any pending comment for the owner. A `github_issue_comment` call with `recover_only: true` checks only a matching pending comment. If the attempt is gone or the text has changed, the check returns an unconfirmed result and does not post.
+
 One outbound comment attempt is kept until positive evidence shows what became of it. Every send first reads the issue's comments and keeps their IDs, then takes the one attempt row in one statement that returns it, so a second claimant writes nothing and sends nothing. After a lost answer, a later call reads the issue's comments again. Exactly one comment with the attempted words that is not one of the IDs kept before the send is taken as the earlier attempt's result, and nothing is sent again. None, even from a list that looks complete, is not proof that nothing was sent: the comment may not have appeared yet, so the attempt stays and no other comment is sent for that matter. More than one is ambiguous and also sends nothing. A list that cannot prove what it contains leaves the attempt and the saved comments as they are. This slice has no way to abandon an attempt that no comment ever matches.
 
 ### Outputs

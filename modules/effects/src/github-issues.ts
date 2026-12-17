@@ -171,7 +171,8 @@ export const githubIssueOperations: readonly Operation[] = [
   {
     name: 'github_issue_comment', part: 'effects', level: 'you', changes: true, request_id: true,
     meaning: 'After explicit owner confirmation, add one comment to a linked GitHub issue. Private notes are never sent.',
-    input: { matter: { ...matter, required: true }, body: commentBody, confirm: confirmWrite },
+    input: { matter: { ...matter, required: true }, body: commentBody, confirm: confirmWrite,
+      recover_only: { kind: 'yes_no', required: false, meaning: 'Check a previously submitted comment without posting a new one.' } },
     results: {
       comment_added: results.comment_added, comment_refused: results.comment_refused, comment_unknown: results.comment_unknown,
       comment_ambiguous: results.comment_ambiguous, issue_sync_held: results.issue_sync_held, issue_stale: results.issue_stale,
@@ -529,8 +530,11 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
       }
       await store.land(writes);
       const comments = await savedComments(id);
+      const [attempt] = await store.rows<Pick<AttemptRow, 'body'>>('SELECT body FROM effects_github_comment_attempts WHERE matter = ?', id);
       return says('issue_read', {
         ...summary(row, next),
+        can_sync: github!.canWrite,
+        pending_comment: attempt?.body ?? null,
         comments: comments.map(({ comment_id, body, direction }) => ({ id: comment_id, body, direction })),
         comments_fresh: assembly !== null,
       });
@@ -658,6 +662,8 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
       }
 
       const [attempt] = await store.rows<AttemptRow>('SELECT * FROM effects_github_comment_attempts WHERE matter = ?', id);
+      const recoverOnly = input.recover_only === true;
+      if (recoverOnly && attempt?.body !== request.request.body) return says('comment_unknown', { recoverable: false }, id);
       if (attempt !== undefined) {
         const fresh = now.getTime() - Date.parse(attempt.at) < 60_000;
         if (attempt.state === 'sending' && fresh) return says('issue_in_progress', { recoverable: true }, id);
@@ -680,6 +686,7 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
         if (found.body === request.request.body) return says('comment_added', { comment_id: found.id, reconciled: true }, id);
         // The earlier words landed; this call carries different ones and goes on to add them.
       }
+      if (recoverOnly) return says('comment_unknown', { recoverable: false }, id);
 
       const known = await baseline();
       if (known === null) return markStale(row);
