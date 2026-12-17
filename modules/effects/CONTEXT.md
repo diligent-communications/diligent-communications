@@ -362,7 +362,7 @@ Each connected mailbox can carry one owner policy, with its own revision. An unc
 
 Approval reads the current Gmail draft version before recording it. Revocation affects only the named version, across any session the owner signs in to. The owner session and policy revision are checked with the landing. Approval also checks the connection used for its draft read. The kept receipt stores IDs, revision and its named result. It holds no recipients, subject, signature name or message words.
 
-These operations support the signed-in owner CLI. The owner's `mail_send` is the only operation that asks Gmail to send.
+The signed-in owner can use these operations through the CLI, Mailboxes and the saved draft's Agent mail approval control. The owner's `mail_send` is the only operation that asks Gmail to send.
 
 ## Calendar proposals: first app (local, synthetic)
 

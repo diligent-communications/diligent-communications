@@ -266,6 +266,61 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     return area?.canChange ? area : null;
   }
 
+  function approvalKey(draft) {
+    return isOpen(draft) && draft.area.visible() && draft.id !== null && draft.version !== null &&
+      !draft.readOnly && !draft.dirty && draft.pending === null && draft.block === null
+      ? `${draft.id}/${draft.version}` : null;
+  }
+
+  function draftApproval(draft) {
+    const output = el('p', { class: 'mail-write-state', role: 'status' });
+    const action = button('Approve this version', null, { hidden: true, 'data-agent-mail-approval': '' });
+    const detail = el('details', { 'data-agent-draft-approval': '', hidden: true },
+      el('summary', { class: 'button button-quiet', text: 'Agent mail approval' }), output, action);
+    let generation = 0;
+    detail.addEventListener('toggle', async () => {
+      const turn = ++generation;
+      const key = approvalKey(draft);
+      if (!detail.open || key === null) return;
+      const exact = { account: draft.area.account, draft: draft.id, version: draft.version };
+      const current = () => turn === generation && detail.open && approvalKey(draft) === key;
+      action.hidden = true;
+      output.textContent = 'Checking draft approval…';
+      const policy = await call('agent_mail_get', exact);
+      if (!current()) return;
+      if (policy.result !== 'mail_policy' || policy.active !== true || policy.mode !== 'approved') {
+        output.textContent = policy.result === 'mail_policy'
+          ? 'This mailbox does not use individual draft approvals. See Mailboxes.'
+          : 'Draft approval could not be checked.';
+        return;
+      }
+      let approved = policy.approved === true;
+      const draw = () => {
+        action.textContent = approved ? 'Revoke this version’s approval' : 'Approve this version';
+        action.disabled = false;
+        action.hidden = false;
+      };
+      output.textContent = approved ? 'This saved version is approved.' : `Approval for this saved version · ${policy.signature}`;
+      action.onclick = async () => {
+        if (!current() || action.disabled) return;
+        action.disabled = true;
+        const answer = await call('agent_mail_approval', {
+          ...exact, policy_revision: policy.policy_revision, approved: !approved, request_id: crypto.randomUUID(),
+        });
+        if (!current()) return;
+        if (answer.result === 'mail_approved' || answer.result === 'mail_approval_revoked') {
+          approved = answer.result === 'mail_approved';
+          output.textContent = answer.description;
+          draw();
+        } else {
+          output.textContent = [answer.description, 'Close and reopen this control to check again.'].filter(Boolean).join(' ');
+        }
+      };
+      draw();
+    });
+    return detail;
+  }
+
   function drawStatus(draft) {
     if (!isOpen(draft)) return;
     draft.title.textContent = draft.values.subject.trim() || 'New mail';
@@ -273,6 +328,12 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     draft.state.textContent = queued ? 'Saving, then sending…' : draft.status;
     draft.discard.hidden = draft.id === null;
     draft.discard.disabled = draft.pending !== null;
+    const key = approvalKey(draft);
+    draft.approval.hidden = key === null;
+    if (draft.approvalKey !== key) {
+      draft.approvalKey = key;
+      draft.approval.open = false;
+    }
     if (draft.savePrepared !== null) {
       draft.savePrepared.hidden = draft.prepared === null;
       draft.savePrepared.disabled = draft.pending !== null || draft.confirming || STOP_SAVE.includes(draft.block);
@@ -623,6 +684,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     draft.sendHints = ['phone', 'wide'].map((layout) => el('p', { class: 'mail-write-state mail-write-send-hint', role: 'status', 'data-mail-write-send-hint': layout }));
     const [phoneSendHint, wideSendHint] = draft.sendHints;
     draft.stage = el('p', { class: 'mail-write-state', role: 'status', 'data-mail-write-stage': '' });
+    draft.approval = draftApproval(draft);
     draft.externalCopy = draft.readOnly ? button('Make a Diligent draft from this', () => void copyDraft(draft), { class: 'button button-main' }) : null;
     const docked = slot === 'dock';
     const bar = el('header', { class: 'mail-write-bar', tabindex: docked ? '0' : null, 'aria-label': docked ? 'Move compose panel with arrow keys' : null }, draft.title, draft.state,
@@ -637,7 +699,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       bar,
       el('div', { class: 'mail-write-body' }, to, cc, draft.recipientHint, subject, text,
         draft.editorNote,
-        draft.recover, draft.stage,
+        draft.recover, draft.stage, draft.approval,
         el('div', { class: 'mail-write-controls' }, draft.externalCopy ?? makeSend('mail-write-wide-send'), draft.savePrepared, draft.discard, wideSendHint)), ...handles.map(([, handle]) => handle),
     );
     editors.set(slot, draft);

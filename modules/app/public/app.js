@@ -109,6 +109,7 @@ export const CHANGES = [
   'held_release',
   'sort_stop',
   'account_disconnect',
+  'agent_mail_set',
   'agent_set',
   'view_save',
   'view_remove',
@@ -5921,11 +5922,97 @@ async function renderAccounts(params, token) {
           line.checked === null ? null : el('p', { class: 'settings-description', 'data-mail-checked': '', text: line.checked }),
           line.calendar === null ? null : el('p', { class: 'settings-description', 'data-calendar-granted': '', text: line.calendar }),
         ),
-        el('div', { class: 'settings-control account-actions' }, ...buttons),
+        el('div', { class: 'settings-control account-actions' }, ...buttons, agentMailSettings(account.id, token)),
         output,
       );
     }),
   );
+}
+
+function agentMailSettings(account, token) {
+  const mode = el('select', {},
+    el('option', { value: 'never', text: 'Never send' }),
+    el('option', { value: 'approved', text: 'Only approved drafts' }),
+    el('option', { value: 'free', text: 'Allow without draft approval' }),
+  );
+  const name = el('input', { type: 'text', maxlength: 120, autocomplete: 'off' });
+  const preview = el('p', { class: 'settings-description' });
+  const output = el('p', { class: 'state-line', role: 'status' });
+  const save = el('button', { type: 'submit', class: 'button button-main', text: 'Save agent mail policy' });
+  const reload = el('button', { type: 'button', class: 'button', text: 'Reload policy', hidden: true });
+  const form = el('form', { hidden: true },
+    settingsField(`agent-mail-mode-${account}`, 'Agent mail rule', 'Applies to this mailbox only.', mode),
+    settingsField(`agent-mail-name-${account}`, 'Sign on behalf of', 'Enter the person or business named in the signature.', name),
+    preview,
+    el('div', { class: 'settings-actions' }, save),
+  );
+  const panel = el('details', { class: 'setup-again', 'data-agent-mail-policy': account },
+    el('summary', { class: 'button', text: 'Agent mail policy' }), form, output, reload);
+  let revision = null;
+  let busy = false;
+  const current = () => latest(token) && panel.isConnected;
+  const sync = () => {
+    const signed = mode.value !== 'never';
+    name.required = signed;
+    mode.disabled = busy;
+    name.disabled = busy || !signed;
+    save.disabled = busy || revision === null || (signed && name.value.trim() === '');
+    preview.textContent = signed && name.value.trim() !== '' ? `On behalf of ${name.value.trim()}` : '';
+  };
+  async function load() {
+    if (busy || !current()) return;
+    busy = true;
+    reload.hidden = true;
+    output.textContent = 'Loading policy…';
+    sync();
+    const answer = await call('agent_mail_get', { account });
+    if (!current() || endedAnswer(answer)) return;
+    busy = false;
+    if (answer.result === 'mail_policy') {
+      revision = answer.policy_revision;
+      mode.value = answer.mode;
+      name.value = answer.name ?? '';
+      form.hidden = false;
+      output.textContent = '';
+    } else {
+      form.hidden = true;
+      reload.hidden = false;
+      output.textContent = 'The agent mail policy could not be loaded.';
+    }
+    sync();
+  }
+  panel.addEventListener('toggle', () => {
+    if (panel.open && revision === null) void load();
+  });
+  reload.addEventListener('click', () => void load());
+  mode.addEventListener('change', sync);
+  name.addEventListener('input', sync);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (busy || revision === null || !current()) return;
+    const input = { account, policy_revision: revision, mode: mode.value,
+      ...(mode.value === 'never' ? {} : { name: name.value.trim() }),
+    };
+    busy = true;
+    output.textContent = 'Saving policy…';
+    sync();
+    const answer = await change('agent_mail_set', input);
+    if (!current() || endedAnswer(answer)) return;
+    busy = false;
+    if (answer.result === 'mail_policy_saved') {
+      revision = answer.policy_revision;
+      if (answer.mode === 'never') name.value = '';
+      output.textContent = 'Agent mail policy saved.';
+    } else {
+      output.textContent = answer.description;
+      if (answer.result === 'mail_policy_changed') {
+        revision = null;
+        reload.hidden = false;
+      }
+    }
+    sync();
+  });
+  return panel;
 }
 
 // Entering a mailbox's Google set-up again: its client ID and client secret,
