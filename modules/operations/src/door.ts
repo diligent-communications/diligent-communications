@@ -678,7 +678,8 @@ export function openDoor(options: {
         }
       }
 
-      const outcome = await work[name]!({ caller: reader, input: check.input, now: at, run });
+      const [authority] = reader.kind === 'agent' ? standingNow() : [];
+      const outcome = await work[name]!({ caller: reader, input: check.input, now: at, run, ...(authority === undefined ? {} : { authority }) });
       const { answer } = outcome;
       if (!Object.hasOwn(operation.results, answer.result) && !Object.hasOwn(ANY_OPERATION_RESULTS, answer.result)) {
         throw new Error(`${name} answered ${answer.result}, which is not one of its named results.`);

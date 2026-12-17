@@ -336,6 +336,37 @@ test('a named Act agent adds a confirmed person and phone through the CLI bridge
   assert.deepEqual((await owner.call('person_reach_list', { person: person.id })).reach, listed.reach);
 });
 
+test('a named Act agent sends the approved copy through the CLI bridge and direct MCP replays its receipt', async (t) => {
+  const install = await startInstall({ pretendGoogle: true });
+  t.after(() => install.close());
+  const owner = screen(install);
+  assert.equal((await owner.call('password_set', { code: install.setupCode, password: madeUp('copy-password') })).result, 'set');
+  assert.equal((await connect(install, owner, { label: 'Fictional agency mailbox', ...pretendSetup(madeUp('agency-oauth')) }, PRETEND_ACCOUNTS.work)).location, '/#/accounts?returned=connected');
+  const [{ id: account }] = (await owner.call('account_list')).accounts as { id: string }[];
+  assert.equal((await owner.call('agent_mail_set', { account, mode: 'approved', name: 'Fictional Workshop', policy_revision: 0 })).result, 'mail_policy_saved');
+  const saved = await owner.call('draft_save', { account, kind: 'new', to: 'customer@example.test', subject: 'Fictional quote',
+    text: 'A sample quote.\n\nOn behalf of Fictional Workshop' });
+  assert.equal(saved.result, 'saved');
+  const request = { account, draft: saved.draft, version: saved.version, request_id: madeUp('copy-send') };
+  assert.equal((await owner.call('agent_mail_approval', { account, draft: saved.draft, version: saved.version, approved: true, policy_revision: 1 })).result, 'mail_approved');
+  const created = await owner.call('agent_create', { name: 'Fictional copy sender', level: 'prepare' });
+  const granted = await owner.call('agent_set', { agent: (created.agent as Agent).id, level: 'act' });
+  assert.equal(granted.result, 'act_granted');
+  const token = String(granted.token);
+  const home = newFolder('bridge-mail-home');
+  assert.equal(await watched(home, token).run(['--install', install.origin, 'mcp', '--token']), 0);
+  const bridge = await startBridge(home);
+  t.after(() => bridge.close());
+  const mcp = await agentConnection(install, token);
+  t.after(() => mcp.close());
+  const sent = await bridge.call('mail_send', request);
+  assert.deepEqual([sent.result, sent.gmail_draft_kept], ['sent', true]);
+  assert.deepEqual(await mcp.call('mail_send', request), sent);
+  assert.deepEqual(await bridge.call('send_status', { account, draft: saved.draft }), sent);
+  assert.equal(await (await install.fetch('/__test/gmail-send-count')).json(), 1);
+  assert.equal((await owner.call('draft_get', { account, draft: saved.draft })).version, saved.version);
+});
+
 test('a named Act agent can mark Done and undo across the CLI bridge and MCP', async (t) => {
   const install = await startInstall();
   t.after(() => install.close());

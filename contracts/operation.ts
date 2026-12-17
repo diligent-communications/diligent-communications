@@ -380,7 +380,15 @@ export type Standing = {
 // runs that work again after a clash. A repeat of a call, with the same
 // request ID or another, is another run. A work called with none is a run of
 // its own.
-export type Call = { caller: Caller; input: Record<string, unknown>; now: Date; run?: string };
+export type Call = {
+  caller: Caller;
+  input: Record<string, unknown>;
+  now: Date;
+  run?: string;
+  // An operation that lands an external-effect claim checks this in its own
+  // transaction before issuing the effect. The door still checks its receipt.
+  authority?: Write;
+};
 
 // The work behind one operation. It belongs to the part that owns the operation.
 export type Work = (call: Call) => Promise<Outcome>;

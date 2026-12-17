@@ -121,6 +121,7 @@ export const effectsTables: Tables = {
     githubCommentRecoveryStep,
     githubExistingLinkStep,
     agentMailStep,
+    "ALTER TABLE effects_send_claims ADD COLUMN transport TEXT NOT NULL DEFAULT 'draft' CHECK (transport IN ('draft', 'copy'))",
   ],
 };
 
@@ -136,8 +137,9 @@ export type Row = {
   deleted_at: string | null;
   sent_message: string | null;
   sent_thread: string | null;
+  transport: 'draft' | 'copy';
 };
-const COLUMNS = 'account, draft, state, holder, request_id, message_id, reason, claimed_at, deleted_at, sent_message, sent_thread';
+const COLUMNS = 'account, draft, state, holder, request_id, message_id, reason, claimed_at, deleted_at, sent_message, sent_thread, transport';
 
 export async function rowOf(store: Store, account: string, draft: string): Promise<Row | undefined> {
   return (await store.rows<Row>(`SELECT ${COLUMNS} FROM effects_send_claims WHERE account = ? AND draft = ?`, account, draft))[0];

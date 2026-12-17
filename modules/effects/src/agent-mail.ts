@@ -88,6 +88,20 @@ const idPattern = /^[A-Za-z0-9_-]{1,200}$/;
 const policyWhere = 'FROM effects_agent_mail_policies WHERE account = ?';
 const approvalWhere = 'FROM effects_agent_mail_approvals WHERE account = ? AND draft = ? AND version = ? AND policy_revision = ?';
 
+export async function agentMailGrant(store: Store, account: string, draft: string, version: string) {
+  const [policy] = await store.rows<Policy>(`SELECT mode, name, revision ${policyWhere}`, account);
+  if (policy === undefined || policy.mode === 'never' || policy.name === null) return { result: 'agent_mail_disabled' } as const;
+  const checks = [
+    stillTrue(`SELECT 1 ${policyWhere} AND revision = ?`, [account, policy.revision]),
+  ];
+  if (policy.mode === 'approved') {
+    const exact = [account, draft, version, policy.revision] as const;
+    if ((await store.rows(`SELECT 1 ${approvalWhere}`, ...exact)).length !== 1) return { result: 'agent_mail_approval_required' } as const;
+    checks.push(stillTrue(`SELECT 1 ${approvalWhere}`, exact));
+  }
+  return { result: 'granted', signature: `On behalf of ${policy.name}`, checks } as const;
+}
+
 export function agentMailWork(
   store: Store,
   connections: Pick<Connections, 'accountStates' | 'draftAccounts' | 'openMailbox'>,

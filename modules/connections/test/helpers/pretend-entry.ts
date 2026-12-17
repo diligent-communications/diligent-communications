@@ -19,7 +19,37 @@ import { NATIVE_DRAFT_SHAPES, WORDS, addNativeDraft, pretendGmail } from './pret
 import type { PretendMailbox } from './pretend-gmail.ts';
 import { PRETEND_ACCOUNTS, PRETEND_PAGE, pretendGoogle, pretendPage } from './pretend-google.ts';
 
-const gmail = pretendGmail({ minimal: 'everything', fields: 'ignored' });
+let loseCopyReply = false;
+let copyHold: { stage: 'read' | 'send'; reached: boolean; released: boolean } | null = null;
+
+// Each fake request polls its own timer so no Worker request awaits another
+// request's IO objects.
+async function waitForCopy(condition: () => boolean): Promise<boolean> {
+  const until = Date.now() + 7_000;
+  while (!condition()) {
+    if (Date.now() >= until) return false;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return true;
+}
+const gmail = pretendGmail({
+  minimal: 'everything',
+  fields: 'ignored',
+  async behave(request, url) {
+    const reading = request.method === 'GET' && url.searchParams.get('format') === 'raw' && /\/drafts\/[^/]+$/.test(url.pathname);
+    const sending = request.method === 'POST' && url.pathname.endsWith('/messages/send');
+    if (copyHold !== null && (copyHold.stage === 'read' ? reading : sending)) {
+      const held = copyHold;
+      held.reached = true;
+      if (!await waitForCopy(() => held.released)) throw new Error('The simulated draft copy request was not released.');
+    }
+    if (loseCopyReply && sending) {
+      loseCopyReply = false;
+      return { status: 503, sendBeforeAnswer: true };
+    }
+    return 'answer';
+  },
+});
 
 // The runtime reads the clock as 1970 while a module loads, so the mail is
 // put in on the first request, with times before that request.
@@ -89,7 +119,33 @@ export default {
     fill();
     const url = new URL(request.url);
     if (url.pathname === '/__test/gmail-send-count' && request.method === 'GET') {
-      return Response.json(gmail.requests.filter(({ method, url }) => method === 'POST' && new URL(url).pathname.endsWith('/drafts/send')).length);
+      return Response.json(gmail.requests.filter(({ method, url }) => method === 'POST' && /\/(?:drafts|messages)\/send$/.test(new URL(url).pathname)).length);
+    }
+    if (url.pathname === '/__test/lose-copy-send-reply' && request.method === 'POST') {
+      loseCopyReply = true;
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === '/__test/hold-copy' && request.method === 'POST') {
+      if (copyHold !== null) return new Response(null, { status: 409 });
+      copyHold = { stage: url.searchParams.get('stage') === 'send' ? 'send' : 'read', reached: false, released: false };
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === '/__test/held-copy' && request.method === 'GET') {
+      return Response.json(await waitForCopy(() => copyHold?.reached === true));
+    }
+    if (url.pathname === '/__test/release-copy' && request.method === 'POST') {
+      if (copyHold !== null) copyHold.released = true;
+      copyHold = null;
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === '/__test/replace-work-draft' && request.method === 'POST') {
+      const { id, raw } = await request.json<{ id: string; raw: string }>();
+      if (typeof id !== 'string' || !/^r-\d+$/.test(id)) return new Response(null, { status: 400 });
+      return gmail.send(new Request(`https://gmail.googleapis.com/gmail/v1/users/me/drafts/${id}`, {
+        method: 'PUT',
+        headers: { authorization: `Bearer pretend-short.${PRETEND_ACCOUNTS.work}.fixture`, 'content-type': 'application/json' },
+        body: JSON.stringify({ message: { raw } }),
+      }));
     }
     if (url.pathname === '/__test/seed-separate-reply' && request.method === 'POST') {
       const thread = 'pt-reply-subject-spacing';

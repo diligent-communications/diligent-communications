@@ -349,9 +349,9 @@ test('the levels, request IDs and named results are the ones the operations tabl
     agent_mail_approval: ['you', true, 'mail_account_unavailable mail_approval_revoked mail_approval_unavailable mail_approved mail_draft_changed mail_policy_changed'],
     agent_mail_get: ['you', false, 'mail_account_unavailable mail_policy'],
     agent_mail_set: ['you', true, 'mail_account_unavailable mail_policy_changed mail_policy_saved'],
-    mail_send: ['you', true, draftResults('cancelled', 'draft_busy', 'draft_changed', 'draft_gone', 'has_bcc', 'no_recipient', 'not_own_draft', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn')],
+    mail_send: ['act', true, draftResults('agent_mail_approval_required', 'agent_mail_changed', 'agent_mail_disabled', 'agent_mail_draft_unusable', 'agent_mail_signature_required', 'cancelled', 'draft_busy', 'draft_changed', 'draft_gone', 'has_bcc', 'no_recipient', 'not_own_draft', 'not_sent', 'outcome_unknown', 'reference_level', 'sent', 'withdrawn')],
     send_status: ['read', false, draftResults('cancelled', 'draft_gone', 'listed', 'no_send', 'not_sent', 'outcome_unknown', 'reference_level', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
-    send_withdraw: ['you', true, draftResults('cancelled', 'draft_gone', 'no_send', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
+    send_withdraw: ['you', true, draftResults('cancelled', 'copy_cannot_withdraw', 'draft_gone', 'no_send', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
     send_cancel: ['you', true, 'cancelled draft_busy not_sent outcome_unknown sent withdrawn'],
     // Neither takes a request ID: start's answer carries the one-time value,
     // and finish is Google's return.
@@ -1102,7 +1102,8 @@ test('a result an operation names as not kept leaves its line and no kept answer
   // operations and the calendar add name unkept results.
   const draftUnkept = ['draft_busy', 'needs_wider_permission', 'unknown_account', 'disconnected', 'needs_sign_in', 'setup_refused', 'unreadable'];
   const saveUnkept = [...draftUnkept, 'prepared_unavailable', 'prepared_preflight_failed', 'prepared_create_unknown'];
-  const sendUnkept = [...draftUnkept, 'not_reachable', 'refused_address'];
+  const sendUnkept = [...draftUnkept, 'not_reachable', 'refused_address', 'reference_level', 'agent_mail_disabled',
+    'agent_mail_approval_required', 'agent_mail_signature_required', 'agent_mail_draft_unusable', 'agent_mail_changed'];
   assert.deepEqual(
     operationList.filter((operation) => operation.not_kept !== undefined).map((operation) => [operation.name, operation.not_kept]),
     [
@@ -1276,7 +1277,8 @@ test('outside the door, a landing is made only at the points listed in the contr
   // its confirmed result and its definite refusal, and for comments: an
   // adopted earlier reply, a reserved attempt, its confirmed result and its
   // refusal, and the mark that its answer was lost.
-  // Then the send: a close as sent, a close as not sent or withdrawn, the claim, the
+  // Then the send: a close as sent, a close as not sent or withdrawn, the
+  // guarded agent claim, the owner claim, the
   // mark that a withdrawal has started, and the mark that Gmail confirmed
   // a withdrawal's delete.
   assert.deepEqual(found, [
@@ -1310,6 +1312,7 @@ test('outside the door, a landing is made only at the points listed in the contr
     'effects/src/prepared.ts: land',
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',
+    'effects/src/send.ts: land',
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',
@@ -1447,6 +1450,8 @@ test("a kept refusal whose room is taken while it lands is landed again without 
       ['matter_undo_done', ['not_own_done']],
       ['call_add', ['unknown_line', 'too_old', 'dated_ahead', 'id_in_use']], ['call_words_add', ['unknown_call', 'out_of_order', 'too_long']],
       ['capture_report', ['unknown_device']], ['text_add', ['unknown_line', 'too_old', 'dated_ahead', 'id_in_use', 'limit_reached']],
+      ['mail_send', ['reference_level', 'agent_mail_disabled', 'agent_mail_approval_required', 'agent_mail_signature_required',
+        'agent_mail_draft_unusable', 'agent_mail_changed']],
     ],
   );
   // The day's count reads one below the bound, and then, after another

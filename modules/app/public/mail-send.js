@@ -14,6 +14,7 @@ const WINDOW_ENDED = 'Diligent stopped trying because the send window ended.';
 const NO_CLAIM_YET = 'There is no send claim yet. An earlier request may still finish.';
 const CANCEL_BUSY = 'Diligent is still checking this send.';
 const NO_SEND = 'No send of that draft is recorded.';
+const GMAIL_DRAFT_KEPT = 'Diligent left the Gmail draft in place.';
 const CLAIM_WORDS = {
   sent: 'Gmail took the mail. That does not say it arrived.',
   not_sent: 'Gmail refused to send this draft. It was not sent, and Diligent will not send this draft again.',
@@ -263,6 +264,7 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     const answer = confirmed ?? await call('send_status', { account, draft: entry.id });
     if (!live(entry)) return;
     const result = answer.result;
+    entry.draftKept ||= answer.gmail_draft_kept === true;
     if (result === 'no_send' && entry.quiet && !entry.recovering) {
       Object.assign(entry, { busy: false, blocked: false, check: false, withdraw: false });
       return draw();
@@ -274,13 +276,14 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
       entry.settled = true;
       stopReplays(entry);
       entry.line = CLAIM_WORDS[result];
+      if (entry.draftKept) entry.detail = GMAIL_DRAFT_KEPT;
       entry.check = entry.withdraw = false;
       void entry.area.cache.remove('send', account, entry.id);
       if (result !== 'sent' && entry.words === null) await readWords(entry);
       if (!live(entry)) return;
       entry.copy = result !== 'sent' && entry.words !== null;
       if (result !== 'sent' && entry.words === null) entry.detail = 'The draft text is unavailable.';
-      const leftDrafts = result === 'sent' || result === 'withdrawn';
+      const leftDrafts = !entry.draftKept && (result === 'sent' || result === 'withdrawn');
       if (leftDrafts) void entry.area.cache.remove('draft-context', account, entry.id);
       updated(entry.area, leftDrafts ? entry.context?.thread ?? null : null);
     } else if (result === 'no_send') {
@@ -307,9 +310,9 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
         entry.claimKnown = true;
         stopReplays(entry);
       }
-      entry.withdraw = entry.claimKnown && !entry.settled;
+      entry.withdraw = entry.claimKnown && !entry.settled && !entry.draftKept;
       uncertain(entry, result === 'draft_gone' ? 'The draft is no longer in Drafts and was not found in Sent. To send this mail, start a new draft.'
-        : answer.in_drafts ? 'The draft is still in Drafts.' : entry.replaying ? '' : BEFORE_CLAIM[result]);
+        : entry.draftKept ? GMAIL_DRAFT_KEPT : answer.in_drafts ? 'The draft is still in Drafts.' : entry.replaying ? '' : BEFORE_CLAIM[result]);
     }
     draw();
   }
@@ -448,8 +451,9 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
       if (view !== showing || !area.visible()) return;
       if (!entry.busy && !entry.settled) {
         stopReplays(entry);
-        Object.assign(entry, { claimKnown: true, blocked: true, quiet: false, dismissed: false, check: true, withdraw: true, copy: false, reopen: false });
-        uncertain(entry);
+        entry.draftKept ||= claim.gmail_draft_kept === true;
+        Object.assign(entry, { claimKnown: true, blocked: true, quiet: false, dismissed: false, check: true, withdraw: !entry.draftKept, copy: false, reopen: false });
+        uncertain(entry, entry.draftKept ? GMAIL_DRAFT_KEPT : '');
       }
     }
     draw();
