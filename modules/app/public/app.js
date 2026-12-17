@@ -824,7 +824,7 @@ function showSnoozeRefusal(matter, answer, focus) {
 const view = { waiting: false, lanes: [], picked: [], walkAgent: null, agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), mailboxAddresses: new Map(), lineLabels: new Map(), views: null, fields: [], from: null, calendar: new Map(), github: new Map() };
 let briefEntry = null;
 let pendingBriefBack = null;
-let calendarEntry = null;
+let matterLinkEntry = null;
 let briefScrollIntent = 0;
 let briefFocusIntent = 0;
 let briefPhoneRefits = 0;
@@ -876,7 +876,7 @@ function forgetSession({ fromPeer = false, confirmedSignOut = false } = {}) {
   donePressed = 0;
   briefEntry = null;
   pendingBriefBack = null;
-  calendarEntry = null;
+  matterLinkEntry = null;
   document.querySelector('[data-brief-motion-status]').textContent = '';
   moreFor = null;
   agentTokenQueue.length = 0;
@@ -1048,6 +1048,22 @@ function doneRow(button) {
 
 function visibleControl(node) {
   return node?.checkVisibility?.() ?? Boolean(node && !node.closest('[hidden]'));
+}
+
+function rememberMatterLink(href, event) {
+  if (event.defaultPrevented || event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  matterLinkEntry = { href, origin: location.hash, session: drawn.session, returnFocus: null };
+}
+
+function restoreMatterLink(entry, link) {
+  const focus = entry?.returnFocus;
+  if (!focus || entry !== matterLinkEntry || entry.origin !== location.hash || entry.session !== drawn.session ||
+      !link || link.getAttribute('href') !== entry.href || !visibleControl(link)) return;
+  matterLinkEntry = null;
+  // A read may finish after the person has moved focus or scrolled elsewhere.
+  if (focus.changes !== briefFocusIntent || focus.scroll !== briefScrollIntent ||
+      (document.activeElement && document.activeElement !== document.body)) return;
+  link.focus();
 }
 
 function overlapsRect(rect, other) {
@@ -5306,17 +5322,8 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
   state.hidden = true;
   drawMatterPending();
   void projectOnMatter.draw(projectBox, matter.id);
-  const returning = calendarEntry;
-  void calendarOnMatterView.summary(calendarBox, matter.id).then((link) => {
-    const focus = returning?.returnFocus;
-    if (!focus || returning !== calendarEntry || returning.origin !== location.hash || returning.session !== drawn.session ||
-        !link || link.getAttribute('href') !== returning.href || !visibleControl(link)) return;
-    calendarEntry = null;
-    // The summary arrives after the matter. Leave any newer interaction in place.
-    if (focus.changes !== briefFocusIntent || focus.scroll !== briefScrollIntent ||
-        (document.activeElement && document.activeElement !== document.body)) return;
-    link.focus();
-  });
+  const returning = matterLinkEntry;
+  void calendarOnMatterView.summary(calendarBox, matter.id).then((link) => restoreMatterLink(returning, link));
   const focused = document.activeElement;
   if (enterSummary && followsMatterNotice(recoveryInspection)) {
     recoveryInspection.ready = true;
@@ -5569,6 +5576,7 @@ async function renderSearch(words, token) {
     input.focus();
     return;
   }
+  const returning = matterLinkEntry;
   const answer = await call('matter_search', { words });
   if (!latest(token)) {
     return;
@@ -5580,11 +5588,12 @@ async function renderSearch(words, token) {
   state.textContent = answer.matters.length === 0 ? 'No matter holds those words.' : '';
   state.hidden = answer.matters.length !== 0;
   found.replaceChildren(
-    ...answer.matters.map((matter) =>
-      el(
+    ...answer.matters.map((matter) => {
+      const href = `#/matter/${matter.id}`;
+      return el(
         'li',
         { class: 'line' },
-        el('a', { class: 'line-title', href: `#/matter/${matter.id}`, text: matter.title }),
+        el('a', { class: 'line-title', href, text: matter.title, onclick: (event) => rememberMatterLink(href, event) }),
         el(
           'p',
           { class: 'meta' },
@@ -5592,9 +5601,13 @@ async function renderSearch(words, token) {
           el('span', { text: KIND_NAMES[matter.kind] }),
           el('span', { class: 'lane', text: laneName(matter.lane) }),
         ),
-      ),
-    ),
+      );
+    }),
   );
+  if (returning?.returnFocus) {
+    const link = [...found.querySelectorAll('a')].find((anchor) => anchor.getAttribute('href') === returning.href);
+    restoreMatterLink(returning, link);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -7684,9 +7697,7 @@ const projects = projectsView({ el, icon, call, change, notice: showNotice, advi
 const projectOnMatter = projectPicker({ el, call, change, notice: showNotice, advice: ADVICE, ended: endedAnswer });
 const calendarOnMatterView = calendarOnMatter({ el, call, notice: showNotice, advice: ADVICE, ended: endedAnswer,
   accountName: (account) => view.labels.get(account) ?? 'Your account',
-  openFromSummary: (href) => {
-    calendarEntry = { href, origin: location.hash, session: drawn.session, returnFocus: null };
-  } });
+  openFromSummary: rememberMatterLink });
 
 function writeMailScope() {
   const box = mailboxShown();
@@ -11665,10 +11676,10 @@ if (typeof document !== 'undefined') {
   window.addEventListener('hashchange', () => {
     clearSnoozeRefusal();
     briefFocusIntent += 1;
-    if (calendarEntry?.href === previousHash && calendarEntry.origin === location.hash) {
-      calendarEntry.returnFocus = { changes: briefFocusIntent, scroll: briefScrollIntent };
-    } else if (calendarEntry?.href !== location.hash) {
-      calendarEntry = null;
+    if (matterLinkEntry?.href === previousHash && matterLinkEntry.origin === location.hash) {
+      matterLinkEntry.returnFocus = { changes: briefFocusIntent, scroll: briefScrollIntent };
+    } else if (matterLinkEntry?.href !== location.hash) {
+      matterLinkEntry = null;
     }
     previousHash = location.hash;
     recoveryInspection = recoveryAction = null;

@@ -9,6 +9,58 @@ import { northbank } from './fixtures/northbank.ts';
 import { openPage } from './helpers/stand-in-page.ts';
 import { startNorthbank } from './try-diligent.ts';
 
+test('Back to Search restores the exact matter link unless focus moved while results loaded', async (t) => {
+  const { install, password, matters } = await startNorthbank();
+  t.after(() => install.close());
+  const owner = screen(install);
+  assert.equal((await owner.call('sign_in', { password })).result, 'signed_in');
+  const matter = matters.get('pour')!;
+  const search = '#/search?words=Northbank';
+  const detail = `#/matter/${matter}`;
+  const page = await openPage({
+    html: await readFile(new URL('../public/index.html', import.meta.url), 'utf8'),
+    hash: search,
+    origin: install.origin,
+    script: new URL('../public/app.js', import.meta.url),
+    headers: () => ({
+      origin: install.origin,
+      'sec-fetch-site': 'same-origin',
+      cookie: Array.from(owner.cookies, ([name, value]) => `${name}=${value}`).join('; '),
+    }),
+    media: (query) => ['(min-width: 1000px)', '(min-width: 1024px)', '(min-width: 1152px)'].includes(query),
+  });
+  t.after(() => page.close());
+  const link = () => page.document.querySelector(`[data-found] a[href="${detail}"]`);
+  const query = page.document.querySelector('[id="search-words"]')!;
+  async function openMatter() {
+    await page.until(() => link() !== null, 'the exact Search result');
+    const opening = link()!;
+    opening.focus();
+    await opening.fire('click');
+    page.go(detail);
+    await page.until(() => page.document.querySelector('[data-panel-matter]')?.getAttribute('data-shows') === matter, 'the selected matter');
+  }
+
+  await openMatter();
+  page.go(search);
+  await page.until(() => link() !== null, 'the rebuilt Search result');
+  assert.equal(query.value, 'Northbank');
+  assert.equal(page.document.activeElement, link(), 'Back focuses the exact Search result');
+
+  await openMatter();
+  const pending = page.hold('matter_search', 10_000);
+  try {
+    page.go(search);
+    await pending.reached;
+    query.focus();
+  } finally {
+    pending.release();
+  }
+  await page.until(() => link() !== null, 'the delayed Search result');
+  assert.equal(page.document.activeElement, query, 'a late result leaves the newer focus in place');
+  assert.deepEqual(page.failures, []);
+});
+
 test('the Northbank sample keeps three readable sources on one follow-up and supports the Waiting exercise', async (t) => {
   const { install, password, matters } = await startNorthbank();
   t.after(() => install.close());

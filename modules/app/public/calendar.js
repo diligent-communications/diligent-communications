@@ -177,10 +177,7 @@ export function calendarOnMatter({ el, call, notice, advice = {}, ended, account
     const when = whenWords(got);
     const href = calendarHref(matter, got.proposal);
     const link = el('a', { class: 'button', href, text: got.state === 'added' ? 'Receipt' : 'Review' });
-    link.addEventListener('click', (event) => {
-      if (event.defaultPrevented || event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-      openFromSummary(href);
-    });
+    link.addEventListener('click', (event) => openFromSummary(href, event));
     box.replaceChildren(
       heading(),
       el('div', { class: 'cal-line' },
