@@ -286,12 +286,12 @@ async function verifyActRestart(t: TestContext, fromRelease: boolean) {
   }
   assert.deepEqual(await detail(), before);
 
-  // One exact Done, and its kept request answers the same again.
+  // The CLI bridge makes the exact Done. Direct MCP replays its kept answer.
   const doneVersion = before.matter.version + 1;
-  const receipt = await mcp.call('matter_done', done);
+  const receipt = await bridge.call('matter_done', done);
   assert.equal(receipt.result, 'changed');
   assert.equal(receipt.done_version, doneVersion);
-  assert.deepEqual(await bridge.call('matter_done', done), receipt);
+  assert.deepEqual(await mcp.call('matter_done', done), receipt);
   const afterDone = await detail();
   assert.equal(afterDone.matter.state, 'done');
   assert.equal(afterDone.matter.version, doneVersion);
@@ -354,15 +354,15 @@ async function verifyActRestart(t: TestContext, fromRelease: boolean) {
     assert.equal((await client.call('matter_undo_done', { matter, done_version: doneVersion, request_id: madeUp(`${made.name}-undo`) })).result, 'not_allowed');
   }
   assert.deepEqual(await detailAgain(), afterDone);
-  // Exact Undo puts the prior disposition back, with one change.
+  // Exact Undo through the CLI bridge puts back the prior disposition once.
   const peerAgain = await agentConnection(running, peer.token);
   const closePeerAgain = closeLater(t, () => peerAgain.close());
   assert.equal((await peerAgain.call('matter_undo_done', { matter, done_version: doneVersion, request_id: madeUp('peer-undo-again') })).result, 'not_own_done');
   const undo = { matter, done_version: doneVersion, request_id: madeUp('undo-request') };
-  const restored = await mcpAgain.call('matter_undo_done', undo);
+  const restored = await bridgeAgain.call('matter_undo_done', undo);
   assert.equal(restored.result, 'changed');
   assert.deepEqual(restored.matter, { ...before.matter, version: undo.done_version + 1 });
-  assert.deepEqual(await bridgeAgain.call('matter_undo_done', undo), restored);
+  assert.deepEqual(await mcpAgain.call('matter_undo_done', undo), restored);
   const afterUndo = await detailAgain();
   assert.deepEqual(afterUndo.matter, restored.matter);
   assert.deepEqual(afterUndo.history.slice(1), afterDone.history);
