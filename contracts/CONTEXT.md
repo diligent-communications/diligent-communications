@@ -252,7 +252,7 @@ A part may also supply a `KeptAnswerCheck` for a marked operation. For a matchin
 
 ### Standing
 
-`operation.ts`. [Access](../modules/access/CONTEXT.md) hands standing to the [door](../modules/operations/CONTEXT.md) alongside a capture device or agent caller.
+`operation.ts`. [Access](../modules/access/CONTEXT.md) hands standing to the [door](../modules/operations/CONTEXT.md) alongside a capture device or Act agent.
 
 - `holds` makes a [write](#work) that changes nothing and makes the whole landing clash unless the caller still exists, is on and holds the same token. A capture device must still have the operation's named door on, if any. An agent must still hold Act.
 - `again` identifies the same token as a new request would, returning the current caller or nobody.

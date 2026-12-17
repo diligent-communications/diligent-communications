@@ -407,9 +407,13 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
           return { caller: NOBODY, seen: [] };
         }
         const stale = row.last_used_at === null || row.last_used_at < before(now, AGENT_SEEN_EVERY_SECONDS * 1000);
-        return {
+        const identified = {
           caller: agentCaller(row),
           seen: stale ? [{ sql: 'UPDATE access_agents SET last_used_at = ? WHERE id = ?', values: [now.toISOString(), row.id] }] : [],
+        };
+        if (row.level !== 'act') return identified;
+        return {
+          ...identified,
           standing: {
             holds: () => stillTrue(
               "SELECT 1 FROM access_agents WHERE id = ? AND fingerprint = ? AND is_on = 1 AND level = 'act'",

@@ -362,7 +362,7 @@ export type Outcome = {
   session?: { begin: string } | { end: true };
 };
 
-// Access hands standing to the door beside a device or agent caller. The
+// Access hands standing to the door beside a device or Act agent. The
 // door checks it in the landing for a device or when an agent calls an
 // operation that requires Act.
 export type Standing = {
