@@ -29,7 +29,7 @@ function makeSend(github: ReturnType<typeof pretendGitHub>) {
   };
 }
 
-describe('GitHub issue inventory with synthetic pages', () => {
+describe('GitHub issue inventory with synthetic pages (single walk)', () => {
   let github: ReturnType<typeof githubIssues>;
 
   before(() => {
@@ -42,35 +42,33 @@ describe('GitHub issue inventory with synthetic pages', () => {
         hasIssuesEnabled: true,
       },
       pages: [
-        // OPEN state: 2 pages
+        // Page 1: 2 open issues
         {
-          state: 'OPEN',
           page: 1,
-          cursor: 'cursor-open-1',
+          cursor: 'cursor-1',
           hasNextPage: true,
           issues: [
-            { id: 'I_open_1', number: 1, title: 'Open issue 1', state: 'OPEN', stateReason: null },
-            { id: 'I_open_2', number: 2, title: 'Open issue 2', state: 'OPEN', stateReason: null },
+            { id: 'I_1', number: 1, title: 'Open issue 1', state: 'OPEN', stateReason: null },
+            { id: 'I_2', number: 2, title: 'Open issue 2', state: 'OPEN', stateReason: null },
           ],
         },
+        // Page 2: 1 closed issue
         {
-          state: 'OPEN',
           page: 2,
-          cursor: null,
-          hasNextPage: false,
+          cursor: 'cursor-2',
+          hasNextPage: true,
           issues: [
-            { id: 'I_open_3', number: 3, title: 'Open issue 3', state: 'OPEN', stateReason: null },
+            { id: 'I_3', number: 3, title: 'Closed issue 1', state: 'CLOSED', stateReason: 'completed' },
           ],
         },
-        // CLOSED state: 1 page
+        // Page 3: 2 closed issues (final page)
         {
-          state: 'CLOSED',
-          page: 1,
+          page: 3,
           cursor: null,
           hasNextPage: false,
           issues: [
-            { id: 'I_closed_1', number: 4, title: 'Closed issue 1', state: 'CLOSED', stateReason: 'completed' },
-            { id: 'I_closed_2', number: 5, title: 'Closed issue 2', state: 'CLOSED', stateReason: 'not_planned' },
+            { id: 'I_4', number: 4, title: 'Closed issue 2', state: 'CLOSED', stateReason: 'not_planned' },
+            { id: 'I_5', number: 5, title: 'Closed issue 3', state: 'CLOSED', stateReason: 'duplicate' },
           ],
         },
       ],
@@ -78,7 +76,7 @@ describe('GitHub issue inventory with synthetic pages', () => {
     github = githubIssues(BINDINGS, makeSend(pretend))!;
   });
 
-  test('complete inventory returns open and closed issues across pages', async () => {
+  test('complete inventory returns open and closed issues across pages in creation order', async () => {
     assert.ok(github !== null);
     const inventory = await github!.inventory(PINNED_REPO);
     assert.equal(inventory.kind, 'complete');
@@ -95,22 +93,21 @@ describe('GitHub issue inventory with synthetic pages', () => {
       assert.deepEqual(issue.repository, PINNED_REPO);
     }
 
-    // Verify specific issues
-    const numbers = inventory.issues.map((i) => i.number).sort((a, b) => a - b);
+    // Verify specific issues in creation order
+    const numbers = inventory.issues.map((i) => i.number);
     assert.deepEqual(numbers, [1, 2, 3, 4, 5]);
 
-    const openIssues = inventory.issues.filter((i) => i.number <= 3);
-    assert.equal(openIssues.length, 3);
-    const closedIssues = inventory.issues.filter((i) => i.number >= 4);
-    assert.equal(closedIssues.length, 2);
+    const openIssues = inventory.issues.filter((i) => i.number <= 2);
+    assert.equal(openIssues.length, 2);
+    const closedIssues = inventory.issues.filter((i) => i.number >= 3);
+    assert.equal(closedIssues.length, 3);
   });
 
   test('verified empty repository returns complete with no issues', async () => {
     const pretend = pretendGitHub({
       repo: { id: 12345, node: 'R_kgDOXXXXXX', nameWithOwner: 'owner/private-repo', visibility: 'PRIVATE', hasIssuesEnabled: true },
       pages: [
-        { state: 'OPEN', page: 1, cursor: null, hasNextPage: false, issues: [] },
-        { state: 'CLOSED', page: 1, cursor: null, hasNextPage: false, issues: [] },
+        { page: 1, cursor: null, hasNextPage: false, issues: [] },
       ],
     });
     const github = githubIssues(BINDINGS, makeSend(pretend))!;
@@ -119,28 +116,99 @@ describe('GitHub issue inventory with synthetic pages', () => {
     assert.deepEqual(inventory.issues, []);
   });
 
-  test('incomplete OPEN walk (missing end page) returns incomplete', async () => {
+  test('truncated terminal page (totalCount mismatch) returns incomplete', async () => {
+    // totalCount says 5 on all pages but only 2 issues total across pages
     const pretend = pretendGitHub({
       repo: { id: 12345, node: 'R_kgDOXXXXXX', nameWithOwner: 'owner/private-repo', visibility: 'PRIVATE', hasIssuesEnabled: true },
       pages: [
-        // OPEN: only page 1, hasNextPage=true but no page 2 defined
-        { state: 'OPEN', page: 1, cursor: 'cursor-open-1', hasNextPage: true, issues: [{ id: 'I_1', number: 1, title: 'Issue 1', state: 'OPEN', stateReason: null }] },
-        // CLOSED: complete
-        { state: 'CLOSED', page: 1, cursor: null, hasNextPage: false, issues: [] },
+        { page: 1, cursor: 'cursor-1', hasNextPage: true, issues: [{ id: 'I_1', number: 1, title: 'Issue 1', state: 'OPEN', stateReason: null }] },
+        { page: 2, cursor: null, hasNextPage: false, issues: [{ id: 'I_2', number: 2, title: 'Issue 2', state: 'CLOSED', stateReason: 'completed' }] },
       ],
+      totalCountMismatchAt: { page: 1, totalCount: 5 },
+    });
+    // Use a custom pretend that properly overrides totalCount on all pages
+    const customPretend = {
+      async sendGraphQL(query: string, variables: Record<string, unknown>): Promise<Response> {
+        const id = variables.id as string;
+        const after = variables.after as string | null | undefined;
+
+        if (id !== 'R_kgDOXXXXXX') {
+          return new Response(JSON.stringify({ data: { node: null } }), { status: 200 });
+        }
+
+        let pageNum = 1;
+        if (after !== null && after !== undefined) {
+          if (after === 'cursor-1') pageNum = 2;
+        }
+
+        const repoNode = {
+          id: 'R_kgDOXXXXXX',
+          fullDatabaseId: 12345,
+          nameWithOwner: 'owner/private-repo',
+          visibility: 'PRIVATE',
+          hasIssuesEnabled: true,
+        };
+
+        if (pageNum === 1) {
+          return new Response(JSON.stringify({
+            data: {
+              node: {
+                ...repoNode,
+                issues: {
+                  totalCount: 5,
+                  pageInfo: { hasNextPage: true, endCursor: 'cursor-1' },
+                  nodes: [{ id: 'I_1', number: 1, title: 'Issue 1', state: 'OPEN', stateReason: null, url: 'https://github.com/owner/private-repo/issues/1', repository: repoNode }],
+                },
+              },
+            },
+          }), { status: 200 });
+        }
+
+        if (pageNum === 2) {
+          return new Response(JSON.stringify({
+            data: {
+              node: {
+                ...repoNode,
+                issues: {
+                  totalCount: 5,
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [{ id: 'I_2', number: 2, title: 'Issue 2', state: 'CLOSED', stateReason: 'completed', url: 'https://github.com/owner/private-repo/issues/2', repository: repoNode }],
+                },
+              },
+            },
+          }), { status: 200 });
+        }
+
+        return new Response(JSON.stringify({ data: { node: null } }), { status: 200 });
+      },
+    };
+    // The makeSend function extracts query and variables from request body
+    const github = githubIssues(BINDINGS, makeSend(customPretend))!;
+    const inventory = await github.inventory(PINNED_REPO);
+    assert.equal(inventory.kind, 'incomplete');
+    assert.equal(inventory.issues.length, 2);
+  });
+
+  test('totalCount changes between pages returns incomplete', async () => {
+    const pretend = pretendGitHub({
+      repo: { id: 12345, node: 'R_kgDOXXXXXX', nameWithOwner: 'owner/private-repo', visibility: 'PRIVATE', hasIssuesEnabled: true },
+      pages: [
+        { page: 1, cursor: 'cursor-1', hasNextPage: true, issues: [{ id: 'I_1', number: 1, title: 'Issue 1', state: 'OPEN', stateReason: null }] },
+        { page: 2, cursor: null, hasNextPage: false, issues: [{ id: 'I_2', number: 2, title: 'Issue 2', state: 'CLOSED', stateReason: 'completed' }] },
+      ],
+      totalCountMismatchAt: { page: 2, totalCount: 10 }, // Second page says different totalCount
     });
     const github = githubIssues(BINDINGS, makeSend(pretend))!;
     const inventory = await github.inventory(PINNED_REPO);
     assert.equal(inventory.kind, 'incomplete');
-    assert.equal(inventory.issues.length, 1);
   });
 
-  test('incomplete CLOSED walk (missing end page) returns incomplete', async () => {
+  test('missing end page (hasNextPage=true but no next page) returns incomplete', async () => {
     const pretend = pretendGitHub({
       repo: { id: 12345, node: 'R_kgDOXXXXXX', nameWithOwner: 'owner/private-repo', visibility: 'PRIVATE', hasIssuesEnabled: true },
       pages: [
-        { state: 'OPEN', page: 1, cursor: null, hasNextPage: false, issues: [] },
-        { state: 'CLOSED', page: 1, cursor: 'cursor-closed-1', hasNextPage: true, issues: [{ id: 'I_1', number: 1, title: 'Issue 1', state: 'CLOSED', stateReason: 'completed' }] },
+        // Only page 1, hasNextPage=true but no page 2 defined
+        { page: 1, cursor: 'cursor-1', hasNextPage: true, issues: [{ id: 'I_1', number: 1, title: 'Issue 1', state: 'OPEN', stateReason: null }] },
       ],
     });
     const github = githubIssues(BINDINGS, makeSend(pretend))!;
@@ -153,10 +221,9 @@ describe('GitHub issue inventory with synthetic pages', () => {
     const pretend = pretendGitHub({
       repo: { id: 12345, node: 'R_kgDOXXXXXX', nameWithOwner: 'owner/private-repo', visibility: 'PRIVATE', hasIssuesEnabled: true },
       pages: [
-        { state: 'OPEN', page: 1, cursor: null, hasNextPage: false, issues: [] },
-        { state: 'CLOSED', page: 1, cursor: null, hasNextPage: false, issues: [] },
+        { page: 1, cursor: null, hasNextPage: false, issues: [] },
       ],
-      failAt: { state: 'OPEN', page: 1 },
+      failAt: { page: 1 },
     });
     const github = githubIssues(BINDINGS, makeSend(pretend))!;
     const inventory = await github.inventory(PINNED_REPO);
@@ -167,10 +234,9 @@ describe('GitHub issue inventory with synthetic pages', () => {
     const pretend = pretendGitHub({
       repo: { id: 12345, node: 'R_kgDOXXXXXX', nameWithOwner: 'owner/private-repo', visibility: 'PRIVATE', hasIssuesEnabled: true },
       pages: [
-        { state: 'OPEN', page: 1, cursor: null, hasNextPage: false, issues: [] },
-        { state: 'CLOSED', page: 1, cursor: null, hasNextPage: false, issues: [{ id: 'I_1', number: 1, title: 'Issue 1', state: 'CLOSED', stateReason: 'completed' }] },
+        { page: 1, cursor: null, hasNextPage: false, issues: [{ id: 'I_1', number: 1, title: 'Issue 1', state: 'CLOSED', stateReason: 'completed' }] },
       ],
-      wrongRepoAt: { state: 'CLOSED', page: 1 },
+      wrongRepoAt: { page: 1 },
     });
     const github = githubIssues(BINDINGS, makeSend(pretend))!;
     const inventory = await github.inventory(PINNED_REPO);
@@ -181,11 +247,26 @@ describe('GitHub issue inventory with synthetic pages', () => {
     const pretend = pretendGitHub({
       repo: { id: 12345, node: 'R_kgDOXXXXXX', nameWithOwner: 'owner/private-repo', visibility: 'PRIVATE', hasIssuesEnabled: true },
       pages: [
-        { state: 'OPEN', page: 1, cursor: 'cursor-open-1', hasNextPage: true, issues: [{ id: 'I_1', number: 1, title: 'Issue 1', state: 'OPEN', stateReason: null }] },
-        { state: 'OPEN', page: 2, cursor: null, hasNextPage: false, issues: [{ id: 'I_2', number: 2, title: 'Issue 2', state: 'OPEN', stateReason: null }] },
-        { state: 'CLOSED', page: 1, cursor: null, hasNextPage: false, issues: [] },
+        { page: 1, cursor: 'cursor-1', hasNextPage: true, issues: [{ id: 'I_1', number: 1, title: 'Issue 1', state: 'OPEN', stateReason: null }] },
+        { page: 2, cursor: null, hasNextPage: false, issues: [{ id: 'I_2', number: 2, title: 'Issue 2', state: 'CLOSED', stateReason: 'completed' }] },
       ],
-      cursorMismatchAt: { state: 'OPEN', page: 1 },
+      cursorMismatchAt: { page: 1 },
+    });
+    const github = githubIssues(BINDINGS, makeSend(pretend))!;
+    const inventory = await github.inventory(PINNED_REPO);
+    assert.equal(inventory.kind, 'incomplete');
+  });
+
+  test('cursor cycle (returned cursor equals requested) returns incomplete', async () => {
+    // This is tested by cursorMismatchAt which returns CORRUPTED_CURSOR
+    // but we also test the cycle case where next === requested
+    const pretend = pretendGitHub({
+      repo: { id: 12345, node: 'R_kgDOXXXXXX', nameWithOwner: 'owner/private-repo', visibility: 'PRIVATE', hasIssuesEnabled: true },
+      pages: [
+        { page: 1, cursor: 'cursor-1', hasNextPage: true, issues: [{ id: 'I_1', number: 1, title: 'Issue 1', state: 'OPEN', stateReason: null }] },
+        { page: 2, cursor: 'cursor-1', hasNextPage: true, issues: [{ id: 'I_2', number: 2, title: 'Issue 2', state: 'CLOSED', stateReason: 'completed' }] }, // Same cursor!
+        { page: 3, cursor: null, hasNextPage: false, issues: [{ id: 'I_3', number: 3, title: 'Issue 3', state: 'CLOSED', stateReason: 'not_planned' }] },
+      ],
     });
     const github = githubIssues(BINDINGS, makeSend(pretend))!;
     const inventory = await github.inventory(PINNED_REPO);
@@ -196,10 +277,9 @@ describe('GitHub issue inventory with synthetic pages', () => {
     const pretend = pretendGitHub({
       repo: { id: 12345, node: 'R_kgDOXXXXXX', nameWithOwner: 'owner/private-repo', visibility: 'PRIVATE', hasIssuesEnabled: true },
       pages: [
-        { state: 'OPEN', page: 1, cursor: null, hasNextPage: false, issues: [] },
-        { state: 'CLOSED', page: 1, cursor: null, hasNextPage: false, issues: [{ id: 'I_1', number: 1, title: 'Issue 1', state: 'CLOSED', stateReason: 'completed' }] },
+        { page: 1, cursor: null, hasNextPage: false, issues: [{ id: 'I_1', number: 1, title: 'Issue 1', state: 'CLOSED', stateReason: 'completed' }] },
       ],
-      badIdentityAt: { state: 'CLOSED', page: 1 },
+      badIdentityAt: { page: 1 },
     });
     const github = githubIssues(BINDINGS, makeSend(pretend))!;
     const inventory = await github.inventory(PINNED_REPO);
@@ -207,22 +287,21 @@ describe('GitHub issue inventory with synthetic pages', () => {
   });
 
   test('contradictory identity (issue repo node mismatch) returns unavailable', async () => {
-    const pretend = pretendGitHub({
-      repo: { id: 12345, node: 'R_kgDOXXXXXX', nameWithOwner: 'owner/private-repo', visibility: 'PRIVATE', hasIssuesEnabled: true },
-      pages: [
-        { state: 'OPEN', page: 1, cursor: null, hasNextPage: false, issues: [] },
-        { state: 'CLOSED', page: 1, cursor: null, hasNextPage: false, issues: [{ id: 'I_1', number: 1, title: 'Issue 1', state: 'CLOSED', stateReason: 'completed' }] },
-      ],
-    });
-    // Override the issue's repository to have a different node
-    // We need a custom pretend that corrupts the issue's repository node
     const customPretend = {
       async sendGraphQL(query: string, variables: Record<string, unknown>): Promise<Response> {
         const id = variables.id as string;
-        const states = variables.states as string[] | undefined;
-        const state = states?.[0] as 'OPEN' | 'CLOSED' | undefined;
+        const after = variables.after as string | null | undefined;
 
-        if (state === 'OPEN') {
+        if (id !== 'R_kgDOXXXXXX') {
+          return new Response(JSON.stringify({ data: { node: null } }), { status: 200 });
+        }
+
+        let pageNum = 1;
+        if (after !== null && after !== undefined) {
+          if (after === 'cursor-1') pageNum = 2;
+        }
+
+        if (pageNum === 1) {
           return new Response(JSON.stringify({
             data: {
               node: {
@@ -231,13 +310,13 @@ describe('GitHub issue inventory with synthetic pages', () => {
                 nameWithOwner: 'owner/private-repo',
                 visibility: 'PRIVATE',
                 hasIssuesEnabled: true,
-                issues: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+                issues: { totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
               },
             },
           }), { status: 200 });
         }
 
-        if (state === 'CLOSED') {
+        if (pageNum === 2) {
           return new Response(JSON.stringify({
             data: {
               node: {
@@ -281,16 +360,25 @@ describe('GitHub issue inventory with synthetic pages', () => {
   test('wrong repo URL on issue returns unavailable', async () => {
     const customPretend = {
       async sendGraphQL(query: string, variables: Record<string, unknown>): Promise<Response> {
-        const states = variables.states as string[] | undefined;
-        const state = states?.[0] as 'OPEN' | 'CLOSED' | undefined;
+        const id = variables.id as string;
+        const after = variables.after as string | null | undefined;
 
-        if (state === 'OPEN') {
+        if (id !== 'R_kgDOXXXXXX') {
+          return new Response(JSON.stringify({ data: { node: null } }), { status: 200 });
+        }
+
+        let pageNum = 1;
+        if (after !== null && after !== undefined) {
+          if (after === 'cursor-1') pageNum = 2;
+        }
+
+        if (pageNum === 1) {
           return new Response(JSON.stringify({
-            data: { node: { id: 'R_kgDOXXXXXX', fullDatabaseId: 12345, nameWithOwner: 'owner/private-repo', visibility: 'PRIVATE', hasIssuesEnabled: true, issues: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } },
+            data: { node: { id: 'R_kgDOXXXXXX', fullDatabaseId: 12345, nameWithOwner: 'owner/private-repo', visibility: 'PRIVATE', hasIssuesEnabled: true, issues: { totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } },
           }), { status: 200 });
         }
 
-        if (state === 'CLOSED') {
+        if (pageNum === 2) {
           return new Response(JSON.stringify({
             data: {
               node: {
@@ -325,41 +413,67 @@ describe('GitHub issue inventory with synthetic pages', () => {
     assert.equal(inventory.kind, 'unavailable');
   });
 
-  test('duplicate issue numbers across states are kept (identity is by id)', async () => {
+  test('duplicate issue IDs returns incomplete', async () => {
     const pretend = pretendGitHub({
       repo: { id: 12345, node: 'R_kgDOXXXXXX', nameWithOwner: 'owner/private-repo', visibility: 'PRIVATE', hasIssuesEnabled: true },
       pages: [
-        { state: 'OPEN', page: 1, cursor: null, hasNextPage: false, issues: [{ id: 'I_1', number: 1, title: 'Open issue 1', state: 'OPEN', stateReason: null }] },
-        { state: 'CLOSED', page: 1, cursor: null, hasNextPage: false, issues: [{ id: 'I_2', number: 1, title: 'Closed issue 1', state: 'CLOSED', stateReason: 'completed' }] }, // Same number, different id
+        { page: 1, cursor: 'cursor-1', hasNextPage: true, issues: [{ id: 'I_1', number: 1, title: 'Issue 1', state: 'OPEN', stateReason: null }] },
+        { page: 2, cursor: null, hasNextPage: false, issues: [{ id: 'I_1', number: 2, title: 'Issue 2', state: 'CLOSED', stateReason: 'completed' }] }, // Same ID!
+      ],
+    });
+    const github = githubIssues(BINDINGS, makeSend(pretend))!;
+    const inventory = await github.inventory(PINNED_REPO);
+    assert.equal(inventory.kind, 'incomplete');
+  });
+
+  test('duplicate issue numbers returns incomplete', async () => {
+    const pretend = pretendGitHub({
+      repo: { id: 12345, node: 'R_kgDOXXXXXX', nameWithOwner: 'owner/private-repo', visibility: 'PRIVATE', hasIssuesEnabled: true },
+      pages: [
+        { page: 1, cursor: 'cursor-1', hasNextPage: true, issues: [{ id: 'I_1', number: 1, title: 'Issue 1', state: 'OPEN', stateReason: null }] },
+        { page: 2, cursor: null, hasNextPage: false, issues: [{ id: 'I_2', number: 1, title: 'Issue 2', state: 'CLOSED', stateReason: 'completed' }] }, // Same number!
+      ],
+    });
+    const github = githubIssues(BINDINGS, makeSend(pretend))!;
+    const inventory = await github.inventory(PINNED_REPO);
+    assert.equal(inventory.kind, 'incomplete');
+  });
+
+  test('multiple pages with mixed states and verified identity', async () => {
+    const pretend = pretendGitHub({
+      repo: { id: 12345, node: 'R_kgDOXXXXXX', nameWithOwner: 'owner/private-repo', visibility: 'PRIVATE', hasIssuesEnabled: true },
+      pages: [
+        { page: 1, cursor: 'c1', hasNextPage: true, issues: [{ id: 'I_1', number: 1, title: 'O1', state: 'OPEN', stateReason: null }, { id: 'I_2', number: 2, title: 'C1', state: 'CLOSED', stateReason: 'completed' }] },
+        { page: 2, cursor: 'c2', hasNextPage: true, issues: [{ id: 'I_3', number: 3, title: 'O2', state: 'OPEN', stateReason: null }] },
+        { page: 3, cursor: null, hasNextPage: false, issues: [{ id: 'I_4', number: 4, title: 'C2', state: 'CLOSED', stateReason: 'not_planned' }, { id: 'I_5', number: 5, title: 'C3', state: 'CLOSED', stateReason: 'duplicate' }] },
+      ],
+    });
+    const github = githubIssues(BINDINGS, makeSend(pretend))!;
+    const inventory = await github.inventory(PINNED_REPO);
+    assert.equal(inventory.kind, 'complete');
+    assert.equal(inventory.issues.length, 5);
+    const numbers = inventory.issues.map((i) => i.number).sort((a, b) => a - b);
+    assert.deepEqual(numbers, [1, 2, 3, 4, 5]);
+  });
+
+  test('issue changing state between scans is not missed (single walk catches all)', async () => {
+    // This test verifies that a single walk with both states catches issues
+    // regardless of their state. The previous two-walk approach could miss
+    // an issue that changes state between the OPEN and CLOSED scans.
+    const pretend = pretendGitHub({
+      repo: { id: 12345, node: 'R_kgDOXXXXXX', nameWithOwner: 'owner/private-repo', visibility: 'PRIVATE', hasIssuesEnabled: true },
+      pages: [
+        { page: 1, cursor: null, hasNextPage: false, issues: [
+          { id: 'I_1', number: 1, title: 'Was open, now closed', state: 'CLOSED', stateReason: 'completed' },
+          { id: 'I_2', number: 2, title: 'Was closed, now open', state: 'OPEN', stateReason: null },
+        ]},
       ],
     });
     const github = githubIssues(BINDINGS, makeSend(pretend))!;
     const inventory = await github.inventory(PINNED_REPO);
     assert.equal(inventory.kind, 'complete');
     assert.equal(inventory.issues.length, 2);
-    // Both issues kept because identity is by id, not number
-    const ids = inventory.issues.map((i) => i.id).sort();
-    assert.deepEqual(ids, ['I_1', 'I_2']);
-  });
-
-  test('multiple pages for both states with verified identity', async () => {
-    const pretend = pretendGitHub({
-      repo: { id: 12345, node: 'R_kgDOXXXXXX', nameWithOwner: 'owner/private-repo', visibility: 'PRIVATE', hasIssuesEnabled: true },
-      pages: [
-        // OPEN: 3 pages
-        { state: 'OPEN', page: 1, cursor: 'c1', hasNextPage: true, issues: [{ id: 'I_o1', number: 1, title: 'O1', state: 'OPEN', stateReason: null }, { id: 'I_o2', number: 2, title: 'O2', state: 'OPEN', stateReason: null }] },
-        { state: 'OPEN', page: 2, cursor: 'c2', hasNextPage: true, issues: [{ id: 'I_o3', number: 3, title: 'O3', state: 'OPEN', stateReason: null }] },
-        { state: 'OPEN', page: 3, cursor: null, hasNextPage: false, issues: [{ id: 'I_o4', number: 4, title: 'O4', state: 'OPEN', stateReason: null }] },
-        // CLOSED: 2 pages
-        { state: 'CLOSED', page: 1, cursor: 'c3', hasNextPage: true, issues: [{ id: 'I_c1', number: 5, title: 'C1', state: 'CLOSED', stateReason: 'completed' }, { id: 'I_c2', number: 6, title: 'C2', state: 'CLOSED', stateReason: 'not_planned' }] },
-        { state: 'CLOSED', page: 2, cursor: null, hasNextPage: false, issues: [{ id: 'I_c3', number: 7, title: 'C3', state: 'CLOSED', stateReason: 'duplicate' }] },
-      ],
-    });
-    const github = githubIssues(BINDINGS, makeSend(pretend))!;
-    const inventory = await github.inventory(PINNED_REPO);
-    assert.equal(inventory.kind, 'complete');
-    assert.equal(inventory.issues.length, 7);
-    const numbers = inventory.issues.map((i) => i.number).sort((a, b) => a - b);
-    assert.deepEqual(numbers, [1, 2, 3, 4, 5, 6, 7]);
+    const states = inventory.issues.map((i) => i.id).sort();
+    assert.deepEqual(states, ['I_1', 'I_2']);
   });
 });

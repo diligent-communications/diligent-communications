@@ -8,7 +8,6 @@ export const GITHUB_MARKS = {
 } as const;
 
 export type PretendGitHubPage = {
-  state: 'OPEN' | 'CLOSED';
   page: number;
   cursor: string | null;
   hasNextPage: boolean;
@@ -32,20 +31,22 @@ export type PretendGitHubRepo = {
 export function pretendGitHub(options: {
   repo: PretendGitHubRepo;
   pages: PretendGitHubPage[];
-  failAt?: { state: 'OPEN' | 'CLOSED'; page: number };
-  wrongRepoAt?: { state: 'OPEN' | 'CLOSED'; page: number };
-  cursorMismatchAt?: { state: 'OPEN' | 'CLOSED'; page: number };
-  badIdentityAt?: { state: 'OPEN' | 'CLOSED'; page: number };
+  failAt?: { page: number };
+  wrongRepoAt?: { page: number };
+  cursorMismatchAt?: { page: number };
+  badIdentityAt?: { page: number };
+  totalCountMismatchAt?: { page: number; totalCount: number };
 } = { repo: { id: 12345, node: 'R_kgDOXXXXXX', nameWithOwner: 'owner/private-repo', visibility: 'PRIVATE', hasIssuesEnabled: true }, pages: [] }) {
-  const { repo, pages, failAt, wrongRepoAt, cursorMismatchAt, badIdentityAt } = options;
+  const { repo, pages, failAt, wrongRepoAt, cursorMismatchAt, badIdentityAt, totalCountMismatchAt } = options;
 
-  // Organize pages by state and page number
-  const pagesByState = new Map<string, Map<number, PretendGitHubPage>>();
+  // Organize pages by page number
+  const pagesByNum = new Map<number, PretendGitHubPage>();
   for (const page of pages) {
-    const statePages = pagesByState.get(page.state) ?? new Map();
-    statePages.set(page.page, page);
-    pagesByState.set(page.state, statePages);
+    pagesByNum.set(page.page, page);
   }
+
+  // Compute total count across all pages
+  const totalCount = pages.reduce((sum, page) => sum + page.issues.length, 0);
 
   function buildRepositoryNode(overrides: Partial<PretendGitHubRepo> = {}): Record<string, unknown> {
     const r = { ...repo, ...overrides };
@@ -70,9 +71,9 @@ export function pretendGitHub(options: {
     };
   }
 
-  function buildIssuesConnection(page: PretendGitHubPage, repoNode: Record<string, unknown>): Record<string, unknown> {
+  function buildIssuesConnection(page: PretendGitHubPage, repoNode: Record<string, unknown>, overrideTotalCount?: number): Record<string, unknown> {
     return {
-      totalCount: page.issues.length,
+      totalCount: overrideTotalCount ?? totalCount,
       pageInfo: {
         hasNextPage: page.hasNextPage,
         endCursor: page.cursor,
@@ -81,9 +82,8 @@ export function pretendGitHub(options: {
     };
   }
 
-  function buildResponse(state: 'OPEN' | 'CLOSED', pageNum: number, repoOverrides: Partial<PretendGitHubRepo> = {}): Record<string, unknown> {
-    const statePages = pagesByState.get(state);
-    const page = statePages?.get(pageNum);
+  function buildResponse(pageNum: number, repoOverrides: Partial<PretendGitHubRepo> = {}, overrideTotalCount?: number): Record<string, unknown> {
+    const page = pagesByNum.get(pageNum);
     if (!page) {
       // No page defined: return error to simulate missing page when hasNextPage was true
       return buildErrorResponse();
@@ -92,7 +92,7 @@ export function pretendGitHub(options: {
     return {
       node: {
         ...repoNode,
-        issues: buildIssuesConnection(page, repoNode),
+        issues: buildIssuesConnection(page, repoNode, overrideTotalCount),
       },
     };
   }
@@ -104,7 +104,6 @@ export function pretendGitHub(options: {
   return {
     async sendGraphQL(query: string, variables: Record<string, unknown>): Promise<Response> {
       const id = variables.id as string;
-      const states = variables.states as string[] | undefined;
       const after = variables.after as string | null | undefined;
 
       // Verify the query is the inventory query
@@ -116,14 +115,8 @@ export function pretendGitHub(options: {
         return new Response(JSON.stringify({ data: { node: null } }), { status: 200 });
       }
 
-      const state = states?.[0] as 'OPEN' | 'CLOSED' | undefined;
-      if (!state || (state !== 'OPEN' && state !== 'CLOSED')) {
-        return new Response(JSON.stringify({ data: { node: null } }), { status: 200 });
-      }
-
       // Determine page number from cursor
-      const statePages = pagesByState.get(state);
-      const allPages = statePages ? Array.from(statePages.values()).sort((a, b) => a.page - b.page) : [];
+      const allPages = Array.from(pagesByNum.values()).sort((a, b) => a.page - b.page);
       let pageNum = 1;
       if (after !== null && after !== undefined) {
         const cursorPage = allPages.find((p) => p.cursor === after);
@@ -136,30 +129,34 @@ export function pretendGitHub(options: {
       }
 
       // Check for failure injection
-      if (failAt && failAt.state === state && failAt.page === pageNum) {
+      if (failAt && failAt.page === pageNum) {
         return new Response(JSON.stringify(buildErrorResponse()), { status: 200 });
       }
 
       // Check for wrong repo injection
       const repoOverrides: Partial<PretendGitHubRepo> = {};
-      if (wrongRepoAt && wrongRepoAt.state === state && wrongRepoAt.page === pageNum) {
+      if (wrongRepoAt && wrongRepoAt.page === pageNum) {
         repoOverrides.nameWithOwner = 'other/other-repo';
         repoOverrides.id = 99999;
         repoOverrides.node = 'R_kgDOOTHER0';
       }
 
       // Check for bad identity injection
-      if (badIdentityAt && badIdentityAt.state === state && badIdentityAt.page === pageNum) {
+      if (badIdentityAt && badIdentityAt.page === pageNum) {
         repoOverrides.visibility = 'PUBLIC';
       }
 
+      // Check for totalCount mismatch injection
+      let overrideTotalCount: number | undefined;
+      if (totalCountMismatchAt && totalCountMismatchAt.page === pageNum) {
+        overrideTotalCount = totalCountMismatchAt.totalCount;
+      }
+
       // Check for cursor mismatch injection
-      if (cursorMismatchAt && cursorMismatchAt.state === state && cursorMismatchAt.page === pageNum) {
-        // The response will have a cursor that doesn't match what we expect
-        const statePages = pagesByState.get(state);
-        const cursorPage = statePages?.get(pageNum);
-        const response = buildResponse(state, pageNum, repoOverrides);
-        if (cursorPage?.cursor) {
+      if (cursorMismatchAt && cursorMismatchAt.page === pageNum) {
+        const page = pagesByNum.get(pageNum);
+        const response = buildResponse(pageNum, repoOverrides, overrideTotalCount);
+        if (page?.cursor) {
           // Corrupt the endCursor
           const node = response.node as Record<string, unknown>;
           const issues = node.issues as Record<string, unknown>;
@@ -169,7 +166,7 @@ export function pretendGitHub(options: {
         return new Response(JSON.stringify({ data: response }), { status: 200 });
       }
 
-      const response = buildResponse(state, pageNum, repoOverrides);
+      const response = buildResponse(pageNum, repoOverrides, overrideTotalCount);
       return new Response(JSON.stringify({ data: response }), { status: 200 });
     },
   };
