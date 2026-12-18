@@ -250,9 +250,11 @@ test('the local host keeps exact SMS approvals and receipts across one paired si
     assert.equal(picked.result, 'ok');
     assert.equal((await phoneCall({ intent: candidate.intent, replay: true, attempt: picked.attempt })).result, 'ok');
     await press('Check status');
-    const [record] = [...indexedDB.databases.get('diligent-simulated-sms-drafts')!.values()] as {
-      data: { drafts: Record<string, { text: string; version: string; conflicts: unknown[] }> };
+    const records = () => [...indexedDB.databases.get('diligent-simulated-sms-drafts')!.values()] as {
+      data: { drafts: Record<string, { text: string; version: string; conflicts: unknown[] }>;
+        completed?: { approval: { input: { intent: string; text: string } }; terminal: { status: { receipt: { attempt: string } } } }[] };
     }[];
+    const [record] = records();
     const slot = JSON.stringify([proof.choice.party, proof.choice.to, proof.choice.line]);
     assert.equal(record!.data.drafts[slot]?.text, words);
     const newer = 'A different fictional draft saved by a second tab.';
@@ -261,8 +263,39 @@ test('the local host keeps exact SMS approvals and receipts across one paired si
     assert.equal(button('Write another text'), undefined);
     if (page.document.querySelector('.sms-composer textarea') === null) await choose();
     assert.equal(page.document.querySelector('.sms-composer textarea')?.value, newer);
+    const [archived] = records()[0]!.data.completed ?? [];
+    assert.equal(archived?.approval.input.intent, candidate.intent);
+    assert.equal(archived.approval.input.text, words);
+    assert.equal(archived.terminal.status.receipt.attempt, picked.attempt);
     const kept = await owner.call('text_send_attempt_status', { intent: candidate.intent, attempt: picked.attempt });
     assert.equal((kept.attempt_status as { state: string }).state, 'sent');
+
+    // Another approval can be queued before a later callback contradicts the
+    // completed text. That callback has to fence both pickup and fresh approval.
+    const { replaces: _previous, ...followup } = candidate as Record<string, unknown>;
+    const another = { ...followup, intent: 'nextbrowsertext', request_id: 'nextbrowsertextapproval', text: newer };
+    assert.equal((await owner.call('text_send', another)).result, 'accepted');
+    const [radio] = (await reopened.prepare('SELECT receipt FROM assembly_sms_radio WHERE intent = ? AND attempt = ?')
+      .bind(candidate.intent, picked.attempt).all<{ receipt: string }>()).results;
+    assert.ok(radio);
+    const receipt = JSON.parse(radio.receipt);
+    receipt.parts[0] = { index: 0, send: 'not_sent', delivery: false };
+    await reopened.prepare('UPDATE assembly_sms_radio SET receipt = ? WHERE intent = ? AND attempt = ?')
+      .bind(JSON.stringify(receipt), candidate.intent, picked.attempt).run();
+    await phoneCall({ intent: candidate.intent, replay: true, attempt: picked.attempt });
+    const held = await owner.call('text_send_status', { intent: candidate.intent });
+    assert.equal((held.hold as { intent: string }).intent, candidate.intent);
+    const blocked = await owner.call('text_send_status', { intent: another.intent });
+    assert.equal((blocked.hold as { intent: string }).intent, candidate.intent);
+    assert.deepEqual(await phoneCall({ intent: another.intent }), { result: 'not_found' });
+    assert.equal((await owner.call('text_send', { ...another, intent: 'blockedbrowsertext',
+      request_id: 'blockedbrowsertextapproval' })).result, 'refused');
+
+    await reopen();
+    await press('Check previous text');
+    assert.match(page.document.querySelector('.sms-composer')?.textContent ?? '', /on hold/);
+    assert.equal(button('Write another text'), undefined);
+    assert.equal(records()[0]?.data.drafts[slot]?.text, newer);
     assert.deepEqual((await reopened.prepare('SELECT intent FROM assembly_sms_radio WHERE intent = ?').bind(candidate.intent).all()).results,
       [{ intent: candidate.intent }]);
     assert.deepEqual(page.failures, []);

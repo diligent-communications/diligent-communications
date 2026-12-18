@@ -77,15 +77,12 @@
 // An intent status projection alone cannot settle linked request custody.
 // The component compares the exact pending local input again in the rollback
 // transaction. A missing adapter or uncertain result leaves custody in place.
-// Write another text needs store.finalizeSms(key, { input, terminal }, change).
-// terminal is the full Effects status answer for the displayed leaf. The host
-// must guard the exact approval, family, status version and handed-off attempt
-// against holds, retry, replacement and receipt changes through durable commit.
-// It runs the synchronous change on the current session record under that guard
-// and the update lock. Return true only if release and exact attempt custody
-// both commit. Return false without changes if any check fails or change returns
-// the same record. Future admissions for this scope must honor later holds on
-// the retained family. A status read followed by an update cannot implement it.
+// Write another text uses store.finalizeSms(key, { input, terminal }, change).
+// The Host verifies the displayed snapshot, which can become stale. Atomically
+// move the exact accepted approval into the same local record's completed list
+// before opening an empty editor. The archived approval remains checkable
+// against the Host. Effects independently fences new approval and pickup when
+// conflicting evidence is present for the same original.
 // Keep one store adapter object per session so mounts share queued writes and
 // snapshots of words held in memory after a failed write. Each mount keeps
 // its own edit baseline. Drop that adapter on sign-out.
@@ -1074,6 +1071,13 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
         }
       }
       drawDraft(actions);
+      if (!active && record.completed?.length) {
+        for (const kept of record.completed) {
+          const label = record.completed.length === 1 ? 'Check previous text'
+            : 'Check text from ' + new Date(kept.terminal.status.receipt.at).toLocaleString();
+          actions.append(button(label, act(() => reopenCompleted(kept.approval))));
+        }
+      }
       if (replacement || pendingEdit) actions.append(button('Back to status', act(backToStatus)));
     }
     if (onClose) {
@@ -1536,6 +1540,15 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
     }
   }
 
+  async function reopenCompleted(approval) {
+    record = await update((current) => {
+      const kept = current.completed?.find((one) => same(one.approval.input, approval.input));
+      if (!live() || current.active || !kept) return current;
+      return { ...current, active: kept.approval, completed: current.completed.filter((one) => one !== kept) };
+    });
+    if (live() && record.active) await backToStatus();
+  }
+
   async function finish() {
     const active = record.active;
     const terminal = displayedIntent;
@@ -1546,7 +1559,8 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
       if (!live() || !accepted?.accepted || !same(accepted.input, active.input)) return current;
       const slot = approvalSlot(accepted);
       const draft = draftIn(current, slot);
-      const next = { ...current, active: null };
+      const previous = (current.completed ?? []).filter(({ approval }) => keyOf(approval) !== keyOf(accepted));
+      const next = { ...current, active: null, completed: [...previous, { approval: accepted, terminal: status }] };
       // A successor read does not reveal its words. Only clear the exact
       // consumed local draft when this editor can identify its own send.
       return terminal === accepted.input.intent && sameDraft(draft, consumedDraft(accepted))

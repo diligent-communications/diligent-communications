@@ -123,6 +123,9 @@ export function smsDraftStore(win, viewSession, isCurrent, inspect, replace) {
         await write(key, (current) => {
           if (!exact(current, record)) return current;
           const next = change(current);
+          // A successful snapshot read cannot authorize dropping custody.
+          if (!next?.completed?.some((kept) => exact(kept.approval, current.active) &&
+              exact(kept.terminal, terminal))) return current;
           released = next !== current;
           return next;
         });

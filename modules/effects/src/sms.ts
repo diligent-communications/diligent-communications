@@ -180,11 +180,21 @@ function statement(sql: string, ...values: Write['values']): Write { return { sq
 
 const familyOf = (intent: string) => `COALESCE((SELECT family FROM effects_sms_replacements WHERE intent = ${intent}), ${intent})`;
 const conflictStatus = "json_extract(h.status, '$.state') = 'conflict'";
+const heldProjection = `EXISTS (
+  SELECT 1 FROM effects_sms_held_receipts e WHERE e.intent = h.intent AND json_type(e.evidence, '$.pending_projection') = 'object'
+)`;
+const holdEvidence = (includePending: boolean) => includePending ? `(${conflictStatus} OR ${heldProjection})` : conflictStatus;
+const originalKey = "json_extract(h.selection, '$.original.key')";
+const originalLine = "json_extract(h.selection, '$.original.line')";
+const noOriginalHold = `SELECT 1 WHERE NOT EXISTS (
+  SELECT 1 FROM effects_sms_outbox h WHERE ${originalKey} = ? AND ${originalLine} = ? AND ${holdEvidence(true)}
+)`;
 const blockingIntent = (intent: string, includePending = true) => `(SELECT h.intent FROM effects_sms_outbox h
   LEFT JOIN effects_sms_replacements r ON r.intent = h.intent
-  WHERE COALESCE(r.family, h.intent) = ${familyOf(intent)} AND (${conflictStatus}${includePending ? ` OR EXISTS (
-    SELECT 1 FROM effects_sms_held_receipts e WHERE e.intent = h.intent AND json_type(e.evidence, '$.pending_projection') = 'object'
-  )` : ''})
+  WHERE (COALESCE(r.family, h.intent) = ${familyOf(intent)} OR
+    (${originalKey}, ${originalLine}) = (SELECT json_extract(selection, '$.original.key'),
+      json_extract(selection, '$.original.line') FROM effects_sms_outbox WHERE intent = ${intent}))
+    AND ${holdEvidence(includePending)}
   ORDER BY ${conflictStatus} DESC, h.intent LIMIT 1)`;
 const activeDecision = `o.cutoff_closed IS NULL AND o.stop IS NULL AND a.pickup IS NULL AND ${blockingIntent('o.intent')} IS NULL
   AND NOT EXISTS (SELECT 1 FROM effects_sms_replacements WHERE predecessor = o.intent)
@@ -928,6 +938,14 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
         { [CONDITIONAL_OUTCOME]: { when: retryLanded, otherwise: { answer: answer('refused') } } },
       );
     }
+    // The previous text can acquire conflicting evidence after its editor closes.
+    const binding = eligible.original;
+    const originalGuards: Write[] = [];
+    if (binding) {
+      const values = [binding.key, binding.line];
+      if (!(await store.rows(noOriginalHold, ...values)).length) return { answer: answer('refused') };
+      originalGuards.push(stillTrue(noOriginalHold, values));
+    }
     const replacementWrites: Write[] = [];
     if (prior) {
       const priorStatus = prior.status;
@@ -960,7 +978,7 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
       AND approval_elapsed_ms BETWEEN ? AND ? AND NOT EXISTS (${before.sql})`,
     [intent.id, finalCont.elapsedMs, Number.MAX_SAFE_INTEGER - SMS_PICKUP_WINDOW_MS, ...before.values]);
     return { answer: answer('accepted', status), on: `sms:${intent.id}`, finalCheck: approvalCheck, writes: [
-      ...(replacementScope?.guards ?? []), ...eligible.guards, ...finalCont.guards, ...replacementWrites,
+      ...(replacementScope?.guards ?? []), ...eligible.guards, ...finalCont.guards, ...originalGuards, ...replacementWrites,
       statement('INSERT INTO effects_sms_seq DEFAULT VALUES'),
       statement(`INSERT INTO effects_sms_outbox (intent, acceptance, selection, salt, fingerprint, target_hash, version, status, continuity_epoch, approval_seq, approval_elapsed_ms)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT MAX(seq) FROM effects_sms_seq), (${elapsed.sql}))`,
