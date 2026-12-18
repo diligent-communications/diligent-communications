@@ -1,7 +1,7 @@
 import { ANY_OPERATION_RESULTS } from '../../../contracts/operation.ts';
 import type { Operation, Outcome, Work, Write } from '../../../contracts/operation.ts';
 import { isId } from '../../../contracts/who.ts';
-import { assembleComments, compareIssue, confirmComments, confirmIssue, issueCommentRequest, issueWrite, readIssue } from '../../../contracts/github-issue-sync.ts';
+import { assembleComments, compareIssue, confirmComments, confirmIssue, isGitHubRepository, issueCommentRequest, issueWrite, readIssue } from '../../../contracts/github-issue-sync.ts';
 import type { GitHubIssueComment, GitHubIssueSnapshot, GitHubIssueStateValue, GitHubRepositoryIdentity, GitHubStateReason } from '../../../contracts/github-issue-sync.ts';
 import type { GitHubIssue, GitHubIssueMembers, GitHubIssues, GitHubRepository } from '../../connections/src/github.ts';
 import { stillTrue } from '../../store/src/store.ts';
@@ -357,6 +357,75 @@ type Matters = {
   matter(id: string): Promise<{ id: string } | undefined>;
   stillMatter(id: string): Write;
 };
+
+type GitHubIssueIdentity = Pick<GitHubIssue, 'id' | 'number' | 'repository'>;
+type IssueLinkReceipt = Pick<IssueRow, 'repository_node' | 'issue_node' | 'number'>;
+
+type GitHubIssueInventory =
+  | { kind: 'complete' | 'incomplete'; repository: GitHubRepositoryIdentity; issues: readonly GitHubIssueIdentity[] }
+  | { kind: 'unavailable' };
+
+type GitHubIssueLinks =
+  | { kind: 'classified'; issues: { id: string; number: number; link: 'linked' | 'unlinked' | 'unknown' }[] }
+  | { kind: 'incomplete' | 'unavailable' | 'unverified' };
+
+// For an owner-only caller that already verified the private repository and
+// its issue inventory. Only stable identities and current receipts decide links.
+export async function classifyGitHubIssueLinks(store: Pick<Store, 'rows'>, inventory: GitHubIssueInventory): Promise<GitHubIssueLinks> {
+  if (inventory.kind !== 'complete') return { kind: inventory.kind };
+  const { repository, issues } = inventory;
+  if (!isGitHubRepository(repository)) return { kind: 'unverified' };
+
+  const numbersByNode = new Map<string, number>();
+  const nodesByNumber = new Map<number, string>();
+  for (const issue of issues) {
+    if (issue.repository.id !== repository.id || issue.repository.node !== repository.node ||
+        typeof issue.id !== 'string' || issue.id === '' || !Number.isInteger(issue.number) || issue.number < 1 || issue.number > 2_147_483_647) {
+      return { kind: 'unverified' };
+    }
+    if ((numbersByNode.get(issue.id) ?? issue.number) !== issue.number || (nodesByNumber.get(issue.number) ?? issue.id) !== issue.id) {
+      return { kind: 'unverified' };
+    }
+    numbersByNode.set(issue.id, issue.number);
+    nodesByNumber.set(issue.number, issue.id);
+  }
+
+  let receipts: IssueLinkReceipt[];
+  try {
+    receipts = await store.rows<IssueLinkReceipt>(
+      'SELECT repository_node, issue_node, number FROM effects_github_issues WHERE repository_id = ?', repository.id,
+    );
+  } catch {
+    return { kind: 'unavailable' };
+  }
+
+  const linked = new Set<string>();
+  const heldNodes = new Set<string>();
+  const heldNumbers = new Set<number>();
+  let unresolvedCreation = false;
+  // An older or conflicting receipt might still hold one issue. A create
+  // without a receipt could hold any issue in its pinned repository.
+  for (const receipt of receipts) {
+    if (receipt.number === null) {
+      if (receipt.repository_node === null || receipt.repository_node === repository.node) unresolvedCreation = true;
+      continue;
+    }
+    heldNumbers.add(receipt.number);
+    if (receipt.issue_node !== null) {
+      heldNodes.add(receipt.issue_node);
+      if (receipt.repository_node === repository.node) linked.add(receipt.issue_node);
+    }
+  }
+
+  return {
+    kind: 'classified',
+    issues: [...numbersByNode].map(([id, number]) => {
+      if (linked.has(id)) return { id, number, link: 'linked' };
+      const uncertain = unresolvedCreation || heldNodes.has(id) || heldNumbers.has(number);
+      return { id, number, link: uncertain ? 'unknown' : 'unlinked' };
+    }),
+  };
+}
 
 export function githubIssueWork(store: Store, matters: Matters, github: GitHubIssues | null): Readonly<Record<string, Work>> {
   async function find(id: string) {
