@@ -422,7 +422,7 @@ It never talks to the database or to Google, and it never calls a model. It neve
 
 The Reply action reads the selected matter version and message link through `reply_context`. Mail opens the returned mailbox and conversation and reads the exact original before using its normal Reply editor. The conversation’s Back control returns to the matter.
 
-Tabs in the same signed-in browser profile share the first-save attempt and the acknowledged draft ID for that original. Only one tab opens the Brief reply at a time. If the result of the first save is uncertain, the reply remains held for inspection in Drafts. Send still requires the normal Mail action.
+Brief and the thread's Reply action share the first-save attempt and acknowledged draft ID for the same original across tabs in one signed-in browser profile. A second tab can reopen that draft after the first editor closes. An uncertain first save holds the reply for inspection in Drafts. Send still requires the normal Mail action. On a phone, Tab and Shift+Tab stay within the full-screen editor.
 
 ## Simulated text replies
 

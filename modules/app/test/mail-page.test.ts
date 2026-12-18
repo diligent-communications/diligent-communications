@@ -677,6 +677,14 @@ test('Brief opens the exact Mail reply and reopens the same saved draft in a fre
     const input = page.requests.find(({ operation }) => operation === 'draft_get')?.input as Record<string, unknown>;
     assert.deepEqual([input.account, input.draft, input.thread, input.parent], [account, savedId, thread, parent.id]);
     assert.equal(page.requests.filter(({ operation }) => operation === 'draft_save' || operation === 'mail_send').length, 0);
+    await q(page, '[data-mail-write-inline] [aria-label="Close"]').fire('click');
+    await page.until(() => held.size === 0, 'closing the exact reply released its lock');
+    await q(page, '[data-mail-write-reply="reply"]').fire('click');
+    await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') !== null, 'ordinary Reply reopened the shared draft');
+    assert.equal(q(page, '[data-mail-write-inline] textarea').value, savedWords);
+    const reopened = page.requests.findLast(({ operation }) => operation === 'draft_get')?.input as Record<string, unknown>;
+    assert.deepEqual([reopened.account, reopened.draft, reopened.thread, reopened.parent], [account, savedId, thread, parent.id]);
+    assert.equal(page.requests.filter(({ operation }) => operation === 'draft_save' || operation === 'mail_send').length, 0);
     page.go(hash);
     await page.until(() => held.size === 0, 'the fresh tab released the reply');
   });
