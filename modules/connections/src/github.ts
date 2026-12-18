@@ -24,9 +24,10 @@ export type GitHubCommentOutcome =
   | { kind: 'unknown' };
 
 export type GitHubIssueIdentity = Pick<GitHubIssue, 'id' | 'number' | 'repository'>;
+type GitHubInventoryIssue = GitHubIssueIdentity & { title: string; state: 'open' | 'closed' };
 
 export type GitHubIssueInventory =
-  | { kind: 'complete' | 'incomplete'; repository: GitHubRepository; issues: readonly GitHubIssueIdentity[] }
+  | { kind: 'complete' | 'incomplete'; repository: GitHubRepository; issues: readonly GitHubInventoryIssue[] }
   | { kind: 'unavailable' };
 
 export type GitHubIssues = {
@@ -48,8 +49,8 @@ export type GitHubIssues = {
   edit(repository: GitHubRepository, request: GitHubIssueWrite): Promise<GitHubIssueEditOutcome>;
   comment(repository: GitHubRepository, issue: string, body: string): Promise<GitHubCommentOutcome>;
   // A read-only inventory of every issue in the private repository, open and
-  // closed. Only stable identity (id, number, repository) is returned.
-  // Synthetic pages only: no live GitHub calls. Returns 'complete' only when a
+  // closed. Return identity and the issue title and state for the owner's list.
+  // Returns 'complete' only when a
   // contiguous walk from the first page through a page that says it is the end
   // succeeds for both states, with verified repository identity on every page.
   inventory(repository: GitHubRepository): Promise<GitHubIssueInventory>;
@@ -112,10 +113,10 @@ const MEMBER_CHOICES = {
 // Uses a single Repository.issues connection with both states for stable
 // creation order. Verifies totalCount consistency, cursor progression,
 // and unique identity across the entire walk.
-const INVENTORY_ISSUE_FIELDS = `id number title url state stateReason repository { ${REPOSITORY_IDENTITY_FIELDS} }`;
+const INVENTORY_ISSUE_FIELDS = `id number title url state repository { ${REPOSITORY_IDENTITY_FIELDS} }`;
 const INVENTORY_QUERY = `query Inventory($id: ID!, $after: String) {
   node(id: $id) { ... on Repository { ${REPOSITORY_IDENTITY_FIELDS}
-    issues(first: 100, states: [OPEN, CLOSED], after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { ${INVENTORY_ISSUE_FIELDS} } } } }
+    issues(first: 100, states: [OPEN, CLOSED], orderBy: { field: CREATED_AT, direction: ASC }, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { ${INVENTORY_ISSUE_FIELDS} } } } }
 }`;
 
 const MEMBER_MUTATIONS = {
@@ -473,7 +474,7 @@ export function githubIssues(bindings: GitHubIssueBindings, send: (request: Requ
       // - Every page agrees on totalCount
       // - All issue IDs and numbers are distinct
       // - Final unique count matches totalCount
-      const allIssues: GitHubIssueIdentity[] = [];
+      const allIssues: GitHubInventoryIssue[] = [];
       const seenIds = new Set<string>();
       const seenNumbers = new Set<number>();
       let totalCount: number | null = null;
@@ -555,7 +556,7 @@ export function githubIssues(bindings: GitHubIssueBindings, send: (request: Requ
           if (!isRecord(issueNode) || typeof issueNode.id !== 'string' || !issueNode.id ||
               typeof issueNode.number !== 'number' || !Number.isInteger(issueNode.number) || issueNode.number < 1 ||
               typeof issueNode.title !== 'string' || typeof issueNode.url !== 'string' ||
-              !isRecord(issueNode.repository)) {
+              (issueNode.state !== 'OPEN' && issueNode.state !== 'CLOSED') || !isRecord(issueNode.repository)) {
             if (gotAnyPage) {
               complete = false;
               break;
@@ -585,7 +586,8 @@ export function githubIssues(bindings: GitHubIssueBindings, send: (request: Requ
           }
           seenIds.add(issueNode.id);
           seenNumbers.add(issueNode.number);
-          allIssues.push({ id: issueNode.id, number: issueNode.number, repository: issueRepo });
+          allIssues.push({ id: issueNode.id, number: issueNode.number, repository: issueRepo,
+            title: issueNode.title, state: issueNode.state === 'OPEN' ? 'open' : 'closed' });
         }
         if (!complete) break;
         if (!hasNextPage) {

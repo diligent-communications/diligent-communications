@@ -2769,7 +2769,11 @@ async function openGitHubIssue(matter) {
   const body = form.querySelector('[name="body"]');
   const recovery = dialog.querySelector('[data-github-recovery]');
   const number = recovery.querySelector('input');
-  const review = recovery.querySelector('button');
+  const review = recovery.querySelector('[data-github-review]');
+  const inventoryPanel = recovery.querySelector('[data-github-inventory]');
+  const checkUnlinked = inventoryPanel.querySelector('[data-github-check-unlinked]');
+  const inventoryStatus = inventoryPanel.querySelector('[data-github-inventory-status]');
+  const unlinked = inventoryPanel.querySelector('[data-github-unlinked]');
   const submit = form.querySelector('[data-github-confirm]');
   const linkChoice = form.querySelector('[data-github-link-existing]');
   const close = form.querySelector('[data-github-close]');
@@ -2869,6 +2873,46 @@ async function openGitHubIssue(matter) {
     review.disabled = false;
     number.focus();
     const pin = recovering ? {} : { repository_id: issue.id };
+    inventoryPanel.hidden = recovering;
+    checkUnlinked.onclick = null;
+    checkUnlinked.disabled = false;
+    inventoryStatus.textContent = '';
+    unlinked.replaceChildren();
+    unlinked.hidden = true;
+    if (!recovering) {
+      const refreshUnlinked = async () => {
+        if (!current() || checkUnlinked.disabled) return;
+        checkUnlinked.disabled = true;
+        unlinked.replaceChildren();
+        unlinked.hidden = true;
+        inventoryStatus.textContent = 'Checking the private issue list…';
+        const found = await call('github_issue_inventory', pin);
+        if (!current() || recovery.hidden || checkUnlinked.onclick !== refreshUnlinked || endedAnswer(found)) return;
+        checkUnlinked.disabled = false;
+        if (found.result !== 'issue_inventory' || found.repository_id !== issue.id) {
+          inventoryStatus.textContent = found.description ?? 'Diligent could not verify the private issue list.';
+          return;
+        }
+        const rows = found.issues.filter((row) => row.link === 'unlinked');
+        const unresolved = found.issues.some((row) => row.link === 'unknown');
+        inventoryStatus.textContent = rows.length ? 'Unlinked issues' : 'No verified unlinked issues.';
+        if (unresolved) inventoryStatus.textContent += ' Some links could not be verified.';
+        for (const row of rows) {
+          const state = row.state === 'closed' ? 'Closed' : 'Open';
+          const select = el('button', { type: 'button', class: 'button button-plain', text: `#${row.number} · ${row.title} · ${state}` });
+          select.onclick = () => {
+            if (!current() || review.disabled || checkUnlinked.onclick !== refreshUnlinked) return;
+            number.value = String(row.number);
+            number.oninput();
+            review.focus();
+            void review.onclick();
+          };
+          unlinked.append(el('li', {}, select));
+        }
+        unlinked.hidden = rows.length === 0;
+      };
+      checkUnlinked.onclick = refreshUnlinked;
+    }
     let checked = null;
     number.oninput = () => {
       checked = null;

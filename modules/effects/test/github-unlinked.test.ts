@@ -73,6 +73,7 @@ test('Unlinked follows explicit owner links, Brief Done and a fresh process', as
   for (const number of [41, 42, 43]) {
     assert.equal((await serve(new Request(endpoint, { method: 'POST', body: `remote issue ${number} Fictional gate repair` }))).status, 204);
   }
+  assert.equal((await serve(new Request(endpoint, { method: 'POST', body: 'remote closed 42' }))).status, 204);
   const pinned = await github.repository();
   assert.ok(pinned);
   const repository = pinned;
@@ -93,6 +94,23 @@ test('Unlinked follows explicit owner links, Brief Done and a fresh process', as
     { id: third.id, number: third.number, link: thirdLink },
   ] });
   assert.deepEqual(await classify(), results('unlinked', 'unlinked', 'unlinked'));
+
+  const inventoryInput = { repository_id: repository.id };
+  const readInventory = () => door.run(owner, 'github_issue_inventory', inventoryInput);
+  assert.equal((await door.run(agent, 'github_issue_inventory', inventoryInput)).answer.result, 'not_allowed');
+  assert.equal((await door.run(owner, 'github_issue_inventory', { repository_id: 995 })).answer.result, 'issue_destination_changed');
+  const firstList = (await readInventory()).answer;
+  assert.equal(firstList.result, 'issue_inventory');
+  assert.equal(firstList.repository_id, repository.id);
+  assert.deepEqual(firstList.issues, [
+    { id: first.id, number: 41, title: 'Fictional gate repair', state: 'open', link: 'unlinked' },
+    { id: second.id, number: 42, title: 'Fictional gate repair', state: 'closed', link: 'unlinked' },
+    { id: third.id, number: 43, title: 'Fictional gate repair', state: 'open', link: 'unlinked' },
+  ]);
+  assert.equal((await serve(new Request(endpoint, { method: 'POST', body: 'inventory_incomplete' }))).status, 204);
+  const incomplete = (await readInventory()).answer;
+  assert.equal(incomplete.result, 'issue_inventory_incomplete');
+  assert.equal(incomplete.issues, undefined);
 
   const lookup = { matter: ids[0], number: first.number, repository_id: repository.id };
   assert.equal((await door.run(agent, 'github_issue_lookup', lookup)).answer.result, 'not_allowed');
@@ -125,6 +143,11 @@ test('Unlinked follows explicit owner links, Brief Done and a fresh process', as
 
   ({ store, door } = await start());
   assert.deepEqual(await classify(), results('linked', 'unlinked', 'unlinked'));
+  assert.equal((await serve(new Request(endpoint, { method: 'POST', body: 'normal' }))).status, 204);
+  const reopenedList = (await readInventory()).answer;
+  assert.equal(reopenedList.result, 'issue_inventory');
+  assert.deepEqual(reopenedList.issues, (firstList.issues as Record<string, unknown>[]).map((issue) =>
+    issue.id === first.id ? { ...issue, link: 'linked' } : issue));
   const saved = (await door.run(owner, 'github_issue_status', {})).answer.issues as { matter: string; number: number }[];
   assert.deepEqual(saved.map(({ matter, number }) => [matter, number]).sort(), [[ids[0], first.number], [ids[1], first.number]]);
   const resumed = (await door.run(owner, 'matter_get', { matter: ids[0] })).answer.matter as { state: string; notes: string };
@@ -161,6 +184,6 @@ test('Unlinked follows explicit owner links, Brief Done and a fresh process', as
   assert.deepEqual(await classify(), { kind: 'unavailable' });
 
   const observed = await (await serve(new Request(endpoint))).json() as { requests: { operation: string }[] };
-  assert.ok(observed.requests.every(({ operation }) => ['Destination', 'Receipt'].includes(operation)));
+  assert.ok(observed.requests.every(({ operation }) => ['Destination', 'Receipt', 'Inventory'].includes(operation)));
   assert.doesNotMatch(JSON.stringify(observed), /PINE-617|gatetexts|gatevoicemail|Fictional gate repair/);
 });

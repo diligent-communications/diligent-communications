@@ -434,6 +434,8 @@ The selected matter's More menu opens an owner dialog which identifies the selec
 
 For a matter without a receipt, the same dialog offers Link existing issue. The owner enters its number, reviews the verified title and address, then confirms the exact link. Changing the number clears confirmation, and going back to creation in that dialog preserves its draft. The link is available when the install can read the private destination, even if it cannot create issues there.
 
+The owner can check Unlinked issues from Link existing issue. The list shows verified unlinked open and closed issues, and explains when discovery or link status could not be verified. Choosing an issue opens the same verified preview as entering its number. The owner still confirms the exact issue before attachment.
+
 After the receipt is verified, the same dialog calls `github_issue_read` for the selected matter. It shows the state and shared comments only when the response names the same issue. GitHub comments are rendered as text and stay separate from the matter's Notes. If refresh fails, the dialog reports what it last knew and clears that information when it closes. A response after navigation or sign-out cannot fill another dialog.
 
 When the verified read allows changes, the owner can choose a GitHub status or compose a separate GitHub comment, then confirm that action. A conflict shows the owner's choice and GitHub's current value. An unconfirmed comment can be checked again using its exact saved text. This check cannot post a new comment, including if another tab has already settled it.

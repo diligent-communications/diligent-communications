@@ -2039,6 +2039,11 @@
       <fieldset class="github-issue-fields" data-github-recovery hidden>
         <label class="sheet-field">Existing issue number <input type="number" min="1" max="2147483647" inputmode="numeric" required></label>
         <button type="button" class="button" data-github-review>Review issue</button>
+        <div data-github-inventory hidden>
+          <button type="button" class="button" data-github-check-unlinked>Check unlinked issues</button>
+          <p role="status" data-github-inventory-status></p>
+          <ul data-github-unlinked hidden></ul>
+        </div>
       </fieldset>
       <form data-operation="github_issue_create" data-request-id>
         <fieldset class="github-issue-fields" hidden>

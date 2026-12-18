@@ -7676,6 +7676,62 @@ async function chooseInSheet(page: StandInPage, choice: string): Promise<void> {
   await Promise.all((sheet.listeners.get('click') ?? []).map((listener) => listener(event)));
 }
 
+test('the owner checks verified Unlinked issues and explicitly confirms the exact issue', async () => {
+  const matter = it.brief.matters.water!;
+  const repository = 'example-org/private-tasks';
+  const repoId = 994;
+  const url = 'https://github.com/' + repository + '/issues/42';
+  await withPage('#/matter/' + matter, { wide: true }, async (page) => {
+    page.rewrite('github_issue_status', () => ({ result: 'issue_status', destination: { repository, id: repoId },
+      can_create: false, issues: [] }), { when: (input) => input.matter === matter });
+    page.rewrite('github_issue_inventory', () => ({ result: 'issue_inventory_incomplete', description: 'Could not verify the full issue list.' }));
+    const attach = () => page.requests.filter(({ operation }) => operation === 'github_issue_attach');
+    await page.until(() => page.document.querySelector('[data-more-anchor]') !== null, 'the selected matter');
+    await q(page, '[data-more-anchor]').fire('click');
+    await chooseInSheet(page, 'github');
+    const check = q(page, '[data-github-check-unlinked]');
+    const list = q(page, '[data-github-unlinked]');
+    await page.until(() => check.onclick !== null, 'the Unlinked control');
+    assert.equal(page.requests.some(({ operation }) => operation === 'github_issue_inventory'), false);
+    await check.fire('click');
+    assert.equal(list.hidden, true);
+    assert.match(q(page, '[data-github-inventory-status]').textContent, /Could not verify/);
+
+    page.rewrite('github_issue_inventory', () => ({ result: 'issue_inventory', repository_id: repoId, issues: [
+      { number: 40, title: 'Linked', state: 'open', link: 'linked' },
+      { number: 41, title: 'Unknown', state: 'open', link: 'unknown' },
+      { number: 42, title: 'Unlinked', state: 'closed', link: 'unlinked' },
+    ] }));
+    page.rewrite('github_issue_lookup', () => ({ result: 'issue_found', repository_id: repoId, repository,
+      number: 42, issue_id: 'I_fixture_42', title: 'Verified issue title', url }));
+    const number = q(page, '[data-github-recovery] input');
+    Object.defineProperties(number, {
+      valueAsNumber: { get: () => Number(number.value) },
+      reportValidity: { value: () => Number(number.value) === 42 },
+    });
+    await check.fire('click');
+    const choices = list.querySelectorAll('button');
+    assert.deepEqual(choices.map((choice) => choice.textContent), ['#42 · Unlinked · Closed']);
+    assert.equal(list.hidden, false);
+    assert.match(q(page, '[data-github-inventory-status]').textContent, /Some links could not be verified/);
+    await choices[0]!.fire('click');
+    const confirm = q(page, '[data-github-confirm]');
+    await page.until(() => !confirm.hidden, 'the exact checked issue awaits confirmation');
+    assert.deepEqual(page.requests.filter(({ operation }) => operation === 'github_issue_lookup').map(({ input }) => input),
+      [{ matter, number: 42, repository_id: repoId }]);
+    assert.equal(q(page, '[data-github-status] a').getAttribute('href'), url);
+    assert.match(q(page, '[data-github-status]').textContent, /Verified issue title/);
+    assert.deepEqual(attach(), []);
+
+    page.rewrite('github_issue_attach', () => ({ result: 'issue_unverified', description: 'Fixture refusal after confirmation.' }));
+    await confirm.fire('click');
+    assert.equal(attach().length, 1);
+    const { request_id, ...input } = attach()[0]!.input as Record<string, unknown>;
+    assert.ok(typeof request_id === 'string');
+    assert.deepEqual(input, { matter, number: 42, issue_id: 'I_fixture_42', repository_id: repoId, confirm: true });
+  });
+});
+
 test('leaving the selected matter clears its GitHub confirmation and discards a late destination', async () => {
   const selected = await matterNow(it.brief.matters.lumber!);
   const second = it.brief.matters.deposit!;

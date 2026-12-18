@@ -99,8 +99,9 @@ describe('GitHub issue inventory with synthetic pages (single walk)', () => {
 
     const openIssues = inventory.issues.filter((i) => i.number <= 2);
     assert.equal(openIssues.length, 2);
-    const closedIssues = inventory.issues.filter((i) => i.number >= 3);
+    const closedIssues = inventory.issues.filter((issue) => issue.state === 'closed');
     assert.equal(closedIssues.length, 3);
+    assert.equal(closedIssues[0]?.title, 'Closed issue 1');
   });
 
   test('verified empty repository returns complete with no issues', async () => {

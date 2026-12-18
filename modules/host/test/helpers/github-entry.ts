@@ -155,6 +155,17 @@ async function pretendGitHub(request: Request): Promise<Response> {
     return Response.json({ data: { node: operation === 'Preflight' ? node :
       { ...node, issue: saved.has(requested) ? answerIssue(requested, operation) : null } } });
   }
+  if (operation === 'Inventory') {
+    if (variables.id !== repoNode) return Response.json({ data: { node: null } });
+    const repo = repositoryInfo(operation);
+    const all = [...issues.keys()].sort((a, b) => a - b);
+    const page = pageOf(all, typeof variables.after === 'string' ? variables.after : null, 100);
+    const nodes = page.values.map((which) => ({ ...answerIssue(which, operation), state: issues.get(which)!.state }));
+    return Response.json({ data: { node: { ...repo, issues: {
+      totalCount: all.length + (mode === 'inventory_incomplete' ? 1 : 0),
+      pageInfo: { hasNextPage: page.has_next_page, endCursor: page.returned }, nodes,
+    } } } });
+  }
   if (operation === 'ReadIssue') {
     if (variables.id !== repoNode) return Response.json({ data: { node: null } });
     const issue = issues.get(Number(variables.number));

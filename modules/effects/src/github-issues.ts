@@ -3,7 +3,7 @@ import type { Operation, Outcome, Work, Write } from '../../../contracts/operati
 import { isId } from '../../../contracts/who.ts';
 import { assembleComments, compareIssue, confirmComments, confirmIssue, isGitHubRepository, issueCommentRequest, issueWrite, readIssue } from '../../../contracts/github-issue-sync.ts';
 import type { GitHubIssueComment, GitHubIssueSnapshot, GitHubIssueStateValue, GitHubRepositoryIdentity, GitHubStateReason } from '../../../contracts/github-issue-sync.ts';
-import type { GitHubIssue, GitHubIssueMembers, GitHubIssues, GitHubRepository } from '../../connections/src/github.ts';
+import type { GitHubIssue, GitHubIssueIdentity, GitHubIssueMembers, GitHubIssues, GitHubRepository } from '../../connections/src/github.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
 
@@ -72,6 +72,9 @@ export const githubExistingLinkStep = 'ALTER TABLE effects_github_issues ADD COL
 
 const results = {
   issue_status: 'The configured destination and any issue claims or receipts.',
+  issue_inventory: 'The verified private issue list with link status.',
+  issue_inventory_incomplete: 'Diligent could not verify the full issue list. Check again before relying on Unlinked.',
+  issue_inventory_unavailable: 'Diligent could not read the private issue list. Check the connection and try again.',
   issue_created: 'The GitHub issue was created.',
   issue_unknown: 'Diligent cannot confirm whether GitHub created the issue. Check the private repository for the issue to attach.',
   issue_unconfigured: 'GitHub issue creation is not configured for this installation.',
@@ -130,6 +133,13 @@ export const githubIssueOperations: readonly Operation[] = [
     meaning: 'Read the configured private destination and issue status for one matter or the Brief.',
     input: { matter: { ...matter, required: false } },
     results: { issue_status: results.issue_status },
+  },
+  {
+    name: 'github_issue_inventory', part: 'effects', level: 'you', changes: false, request_id: false,
+    meaning: 'Read all verified issues and their link status from the configured private repository.',
+    input: { repository_id: { ...linkRepository, required: true } },
+    results: { issue_inventory: results.issue_inventory, issue_inventory_incomplete: results.issue_inventory_incomplete,
+      issue_inventory_unavailable: results.issue_inventory_unavailable, issue_destination_changed: results.issue_destination_changed },
   },
   {
     name: 'github_issue_create', part: 'effects', level: 'you', changes: true, request_id: true,
@@ -358,7 +368,6 @@ type Matters = {
   stillMatter(id: string): Write;
 };
 
-type GitHubIssueIdentity = Pick<GitHubIssue, 'id' | 'number' | 'repository'>;
 type IssueLinkReceipt = Pick<IssueRow, 'repository_node' | 'issue_node' | 'number'>;
 
 type GitHubIssueInventory =
@@ -601,6 +610,22 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
         ? await store.rows<IssueRow>('SELECT * FROM effects_github_issues')
         : [await find(String(input.matter))].filter((row) => row !== undefined);
       return says('issue_status', { destination: github?.destination ?? null, can_create: github?.canCreate ?? false, issues: rows.map((row) => issueOf(row, now)) });
+    },
+    async github_issue_inventory({ input }) {
+      if (github === null) return says('issue_inventory_unavailable');
+      if (input.repository_id !== github.destination.id) return says('issue_destination_changed');
+      const repository = await github.repository();
+      if (repository === null || repository.id !== input.repository_id) return says('issue_inventory_unavailable');
+      const inventory = await github.inventory(repository);
+      if (inventory.kind === 'incomplete') return says('issue_inventory_incomplete');
+      if (inventory.kind !== 'complete') return says('issue_inventory_unavailable');
+      const links = await classifyGitHubIssueLinks(store, inventory);
+      if (links.kind !== 'classified') return says('issue_inventory_unavailable');
+      const byId = new Map(links.issues.map(({ id, link }) => [id, link]));
+      return says('issue_inventory', {
+        repository_id: repository.id,
+        issues: inventory.issues.map(({ id, number, title, state }) => ({ id, number, title, state, link: byId.get(id) ?? 'unknown' })),
+      });
     },
     async github_issue_lookup({ input, now }) {
       const id = String(input.matter);
