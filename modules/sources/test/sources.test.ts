@@ -199,7 +199,7 @@ test("the real entry's reader is the Gmail reader, fixed in code: no setting, va
   // the real entry cannot tell the Gmail reader from none while no mailbox is
   // connected, so this is read from the code.
   const count = (text: string, pattern: RegExp) => Array.from(text.matchAll(pattern)).length;
-  assert.equal(count(worker, /work: partsWork\(store, access, readerFor\(connections\), connections, seeSentMessageId, calendarFor\(connections\), githubFor\(env\), automaticDirectFeeder\)/g), 1);
+  assert.equal(count(worker, /partsWork\(store, access, readerFor\(connections\), connections, seeSentMessageId, calendarFor\(connections\), githubFor\(env\), automaticDirectFeeder, sms\)/g), 1);
   assert.equal(count(worker, /partsWork\(/g), 1, 'partsWork is called once');
   // The program's parameter, answer's parameter, the pass-through and the call.
   assert.equal(count(worker, /\breaderFor\b/g), 4);
@@ -207,9 +207,10 @@ test("the real entry's reader is the Gmail reader, fixed in code: no setting, va
     Array.from(worker.matchAll(/\breaderFor\b.{0,24}/g), (match) => match[0]),
     ['readerFor: ReaderFor, google: Goo', 'readerFor(connections), connectio', 'readerFor: ReaderFor, google: Goo', 'readerFor, google.observe?.(tally'],
   );
-  assert.match(worker, /answer\(request, env, ctx, readerFor, google\.observe\?\.\(tally\.google\) \?\? google, calendarFor, githubFor, tally\.operation, log \? tally\.sentMessageId : undefined\)/);
+  assert.match(worker, /answer\(request, env, ctx, readerFor, google\.observe\?\.\(tally\.google\) \?\? google, calendarFor, githubFor, smsFor, tally\.operation, log \? tally\.sentMessageId : undefined\)/);
   // What the real entry reads of a request and of its settings is a fixed list.
-  const allowedHeaders = new Set(['authorization', 'cookie', 'origin', 'sec-fetch-site', 'content-type', 'Diligent-Capture-Origin']);
+  assert.ok(worker.includes("const VIEW_SESSION_HEADER = 'x-diligent-view-session';"));
+  const allowedHeaders = new Set(['authorization', 'cookie', 'origin', 'sec-fetch-site', 'content-type', 'Diligent-Capture-Origin', 'VIEW_SESSION_HEADER']);
   for (const [, name] of worker.matchAll(/headers\.get\(([^)]*)\)/g)) {
     assert.ok(allowedHeaders.has(name!.replace(/^'|'$/g, '')), `worker.ts reads the header ${name}`);
   }
