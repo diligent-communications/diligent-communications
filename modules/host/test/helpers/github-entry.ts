@@ -8,6 +8,12 @@ const endpoint = 'https://api.github.com/graphql';
 const repoNode = 'R_synthetic';
 const token = 'synthetic-provider-secret';
 const path = '/__test/github';
+export const fictionalGitHubBindings = {
+  GITHUB_ISSUE_REPOSITORY: repository,
+  GITHUB_ISSUE_REPOSITORY_ID: '994',
+  GITHUB_ISSUE_TOKEN: token,
+  GITHUB_ISSUE_CREATION_ENABLED: 'true',
+};
 let mode = '';
 let release: (() => void) | undefined;
 let arrived: (() => void) | undefined;
@@ -242,6 +248,9 @@ const worker = program(gmailReader, undefined, undefined, (env) => githubIssues(
 export default {
   fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === `${path}/provider` && request.method === 'POST') {
+      return pretendGitHub(new Request(endpoint, request)).catch(() => new Response(null, { status: 503 }));
+    }
     if (url.pathname === path) {
       return (async () => {
         if (request.method === 'POST') {

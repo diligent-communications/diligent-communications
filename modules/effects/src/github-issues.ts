@@ -501,9 +501,22 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
     };
   }
 
-  async function savedComments(id: string) {
+  async function savedComments(id: string, pin: GitHubRepositoryIdentity, issue: string) {
     return store.rows<{ comment_id: string; body: string; direction: string; recovery_marker: string | null }>(
-      'SELECT comment_id, body, direction, recovery_marker FROM effects_github_comments WHERE matter = ? ORDER BY at DESC, comment_id DESC LIMIT 100', id,
+      `WITH visible AS (
+        SELECT comment_id, body, direction, recovery_marker, at FROM effects_github_comments
+        WHERE matter = ? ORDER BY at DESC, comment_id DESC LIMIT 100
+      ), sent AS (
+        SELECT c.comment_id, MAX(c.recovery_marker) AS recovery_marker
+        FROM effects_github_issues i JOIN effects_github_comments c ON c.matter = i.matter
+        JOIN visible v ON v.comment_id = c.comment_id
+        WHERE i.repository_id = ? AND i.repository_node = ? AND i.issue_node = ? AND c.direction = 'out'
+        GROUP BY c.comment_id
+      )
+      SELECT v.comment_id, v.body, CASE WHEN sent.comment_id IS NULL THEN v.direction ELSE 'out' END AS direction,
+        COALESCE(v.recovery_marker, sent.recovery_marker) AS recovery_marker
+      FROM visible v LEFT JOIN sent ON sent.comment_id = v.comment_id ORDER BY v.at DESC, v.comment_id DESC`,
+      id, pin.id, pin.node, issue,
     );
   }
 
@@ -639,20 +652,31 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
         for (const comment of assembly.comments) writes.push(commentWrite(id, comment, 'in', at));
       }
       await store.land(writes);
-      const comments = await savedComments(id);
-      const [attempt] = await store.rows<Pick<AttemptRow, 'body' | 'recovery_marker'>>(
-        'SELECT body, recovery_marker FROM effects_github_comment_attempts WHERE matter = ?', id);
+      // Read attempts before receipts so a comment settling between these
+      // reads still has a known marker.
+      const attempts = await store.rows<Pick<AttemptRow, 'matter' | 'body' | 'recovery_marker'>>(
+        `SELECT a.matter, a.body, a.recovery_marker FROM effects_github_comment_attempts a
+        JOIN effects_github_issues i ON i.matter = a.matter
+        WHERE a.matter = ? OR (i.repository_id = ? AND i.repository_node = ? AND i.issue_node = ?)`,
+        id, pin.id, pin.node, remote.issue.id,
+      );
+      const comments = await savedComments(id, pin, remote.issue.id);
+      // A second linked matter can recognize the same posted text. Only the
+      // matter that owns the attempt shows its pending comment for recovery.
+      const pendingMarkers = new Map<string, string>();
+      for (const { body, recovery_marker } of attempts) {
+        if (recovery_marker !== null) pendingMarkers.set(markedComment(body, recovery_marker), recovery_marker);
+      }
       return says('issue_read', {
         ...summary(row, next),
         details: { title: remote.issue.title, description: remote.issue.description },
         assignees: { values: remote.issue.assignees.values, complete: remote.issue.assignees.coverage === 'complete' },
         labels: { values: remote.issue.labels.values, complete: remote.issue.labels.coverage === 'complete' },
         can_sync: github!.canWrite,
-        pending_comment: attempt?.body ?? null,
+        pending_comment: attempts.find((attempt) => attempt.matter === id)?.body ?? null,
         comments: comments.map(({ comment_id, body, direction, recovery_marker }) => {
-          const pendingMarker = attempt?.recovery_marker;
-          const marker = recovery_marker ?? (pendingMarker && body === markedComment(attempt.body, pendingMarker) ? pendingMarker : null);
-          const prefix = marker === null ? '' : commentPrefix(marker);
+          const marker = recovery_marker ?? pendingMarkers.get(body);
+          const prefix = marker === undefined ? '' : commentPrefix(marker);
           return { id: comment_id, body: body.startsWith(prefix) ? body.slice(prefix.length) : body, direction };
         }),
         comments_fresh: assembly?.coverage === 'complete',
