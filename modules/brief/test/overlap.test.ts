@@ -225,6 +225,67 @@ test('a state change read before another change landed is made on the matter as 
   assert.equal(after.history.filter((line) => line.what === 'Marked done.').length, 1);
 });
 
+test('Reopen from Search preserves a newer Waiting decision, and a fresh Reopen survives a reload', async () => {
+  const setup = await setUp();
+  const owner = screen(setup.install);
+  const password = madeUp('password');
+  assert.equal((await owner.call('password_set', { code: setup.install.setupCode, password })).result, 'set');
+  assert.equal((await owner.call('sign_in', { password })).result, 'signed_in');
+  const target = setup.brief.matters.newsletter!;
+  const found = await owner.call('matter_search', { words: 'Hardware store survey' });
+  const [resolved] = found.matters as Matter[];
+  assert.equal((found.matters as Matter[]).length, 1);
+  assert.deepEqual([resolved?.id, resolved?.state], [target, 'dismissed']);
+  const reopen = { request_id: id(), matter: target, to: 'open', version: resolved!.version };
+
+  const held = setup.hold();
+  const restoring = setup.held.run(you, 'matter_set_state', reopen);
+  try {
+    assert.equal(await Promise.race([held.reached.then(() => 'ready'), restoring.then(({ answer }) => answer.result)]), 'ready');
+    assert.equal((await owner.call('matter_set_state', { matter: target, to: 'open' })).result, 'changed');
+    const moved = await owner.call('matter_set_state', { matter: target, to: 'waiting' });
+    assert.equal(moved.result, 'changed');
+    const updated = await owner.call('matter_edit', { matter: target, version: (moved.matter as Matter).version, due: '2099-01-15' });
+    assert.equal(updated.result, 'changed');
+  } finally {
+    held.release();
+  }
+  const conflict = (await restoring).answer;
+  assert.equal(conflict.result, 'changed_since');
+  const waiting = await matter(setup, target);
+  assert.equal(waiting.matter.state, 'waiting');
+  assert.equal(waiting.matter.due, '2099-01-15');
+  assert.deepEqual(conflict.matter, waiting.matter);
+  assert.equal(waiting.history.filter((line) => line.what === 'Reopened.').length, 1);
+  assert.deepEqual((await setup.door.run(you, 'matter_set_state', reopen)).answer, conflict);
+
+  const reloaded = screen(setup.install);
+  assert.equal((await reloaded.call('sign_in', { password })).result, 'signed_in');
+  const latest = await reloaded.call('matter_get', { matter: target });
+  assert.deepEqual(latest.matter, waiting.matter);
+  assert.deepEqual(latest.history, waiting.history);
+  const done = await reloaded.call('matter_done', { matter: target, version: waiting.matter.version });
+  assert.equal(done.result, 'changed');
+  const undo = await reloaded.call('matter_undo_done', { matter: target, done_version: done.done_version });
+  assert.equal(undo.result, 'changed');
+  assert.equal((undo.matter as Matter).state, 'waiting');
+
+  const closed = await reloaded.call('matter_done', { matter: target, version: (undo.matter as Matter).version });
+  assert.equal(closed.result, 'changed');
+  const again = await reloaded.call('matter_search', { words: 'Hardware store survey' });
+  const [current] = again.matters as Matter[];
+  assert.deepEqual([current?.id, current?.state], [target, 'done']);
+  const restored = await reloaded.call('matter_set_state', { matter: target, to: 'open', version: current!.version });
+  assert.equal(restored.result, 'changed');
+  const saved = await owner.call('matter_get', { matter: target });
+  assert.deepEqual(saved.matter, restored.matter);
+  assert.equal((saved.matter as Matter).state, 'open');
+  assert.equal((saved.matter as Matter).due, '2099-01-15');
+  const history = (saved.history as HistoryLine[]).map((line) => line.what);
+  assert.equal(history.filter((line) => line === 'Reopened.').length, 2);
+  assert.ok(history.includes('Undid Done. Marked waiting.'));
+});
+
 test('an edit read before another edit landed answers changed_since and writes nothing', async () => {
   const setup = await setUp();
   const target = setup.brief.matters.lumber!;

@@ -540,6 +540,9 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
       if (matter === undefined) {
         return unknownMatter();
       }
+      if (input.version !== undefined && matter.version !== input.version) {
+        return dispositionChanged(matter);
+      }
       const on = `matter:${matter.id}`;
       const to = input.to as MatterState;
       let until: string | null = null;
@@ -552,7 +555,11 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
         return { on, ...invalid('`until` is given with snoozed only.') };
       }
       if (matter.state === to && matter.snoozed_until === until) {
-        return { on, answer: { result: 'already_so', description: `The matter was already ${to}.`, matter } };
+        return {
+          on,
+          answer: { result: 'already_so', description: `The matter was already ${to}.`, matter },
+          ...(input.version === undefined ? {} : { writes: [stillAt(matter)] }),
+        };
       }
       return stateChange(matter, to, until, whoOf(caller)!, now);
     },

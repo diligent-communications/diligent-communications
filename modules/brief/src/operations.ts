@@ -116,18 +116,20 @@ export const briefOperations: readonly Operation[] = [
   {
     name: 'matter_set_state',
     part: 'brief',
-    meaning: 'Mark a matter done, waiting, snoozed until a time, or dismissed, or reopen it with open.',
+    meaning: 'Mark a matter done, waiting, snoozed until a time, or dismissed, or reopen it with open. Give the version shown to apply the change only to that version.',
     level: 'you',
     changes: true,
     request_id: true,
     input: {
       matter: matterInput,
       to: { kind: 'choice', meaning: 'The state: open reopens it.', required: true, choices: MATTER_STATES },
+      version: versionOf('matter', false, MAX_DONE_VERSION),
       until: { kind: 'text', meaning: 'With snoozed only: the UTC time it comes back, such as 2026-12-01T08:00:00Z.', required: false, max: 30 },
     },
     results: {
       changed: 'The matter is now in that state.',
       already_so: 'The matter was already in that state. Nothing was changed.',
+      changed_since: 'The matter changed first. Read it again.',
       unknown_matter: unknownMatter,
     },
   },
