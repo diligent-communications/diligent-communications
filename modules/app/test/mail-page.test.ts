@@ -1022,13 +1022,16 @@ test('shared Reply recovers first saves through Mail, Brief and reload', async (
     const tabs = replyTabs();
     const before = await creates();
     const local = 'Latest local reply after the lost first save.';
-    const text = 'Words in the original fictional draft.';
+    let text = '';
     let id: unknown;
     caseTest.after(async () => { if (id !== undefined) await discard(id); });
-    await withMail(mail, { wide: true, ...tabs }, async ({ page }) => {
+    await withMail(hash, { wide: true, ...tabs }, async ({ page }) => {
       const clock = composeClock();
       try {
-        await open(page, ordinary);
+        await open(page, replySelector);
+        const quote = q(page, inline).value;
+        assert.match(quote, /porch steps ships on Tuesday/);
+        text = `Words in the original fictional draft.${quote}`;
         await composeEdit(page, 'text', text);
         await next('late');
         clock.fire(3000);
@@ -1056,6 +1059,26 @@ test('shared Reply recovers first saves through Mail, Brief and reload', async (
         await page.until(() => tabs.held.size === 0, 'the verified draft is adopted');
         assert.equal(await creates(), before + 1);
         assert.equal(page.requests.some(({ operation }) => operation === 'draft_discard'), false);
+        await page.idle();
+        tabs.idb.databases.get('diligent-mail')!.delete(`thread\u0000${account}\u0000${thread}`);
+        const newer = page.rewrite('thread_get', (answer) => {
+          const messages = answer.messages as { id: string; labels: string[] }[];
+          return { ...answer, messages: [...messages, { ...messages.find(({ id }) => id === parent.id), id: 'newer-original', labels: ['INBOX'] }] };
+        }, { when: (input) => input.thread === thread && input.formatted === true, times: Infinity });
+        const resume = q(page, '[data-notice-undo]');
+        assert.equal(resume.textContent, 'Continue reply');
+        await resume.fire('click');
+        await page.until(() => page.document.querySelector(inline) !== null, 'the presented action reopens the adopted original');
+        assert.equal(q(page, ordinary).getAttribute('data-mail-write-reply-parent'), 'newer-original');
+        assert.equal(q(page, '[data-mail-back]').getAttribute('href'), hash);
+        assert.equal(q(page, inline).value, text);
+        assert.equal(q(page, '[aria-label="Kept message"]').value, local);
+        const proof = page.requests.findLast(({ operation }) => operation === 'draft_get')?.input as Record<string, unknown>;
+        assert.deepEqual([proof.account, proof.thread, proof.parent, proof.draft], [account, thread, parent.id, id]);
+        await close(page, tabs.held);
+        newer.stop();
+        await page.idle();
+        tabs.idb.databases.get('diligent-mail')!.delete(`thread\u0000${account}\u0000${thread}`);
       } finally { clock.restore(); }
     });
     const viewport = { wide: false, ...tabs };
@@ -2718,5 +2741,113 @@ test("a message's files download whole from the mailbox they were read in, under
   } finally {
     ({ install, person, account } = kept);
     await files.close();
+  }
+});
+
+test('ordinary Drafts shares Brief reply custody and retires only a confirmed terminal draft', async (t) => {
+  const { thread, parent, hash, replySelector } = await linkedTimberReply();
+  const drafts = mailHash({ place: 'drafts' });
+  const row = `[data-mail-row="${thread}"] .mail-row-link`;
+  const key = `brief-reply:${thread}:${parent.id}`;
+  const inline = '[data-mail-write-inline] textarea';
+  const dock = '[data-mail-write-dock] textarea';
+  const count = async (operation: string): Promise<number> => (await install.fetch(`/__test/gmail-${operation}-count`)).json();
+  const openReply = async (page: StandInPage) => {
+    await page.until(() => page.document.querySelector(replySelector) !== null, 'the Brief offers the exact reply');
+    await q(page, replySelector).fire('click');
+  };
+  for (const action of ['send', 'discard'] as const) {
+    await t.test(action, async () => {
+      const tabs = replyTabs();
+      const [creates, sends] = await Promise.all([count('create'), count('send')]);
+      const words = `Fictional timber confirmation before ${action}.`;
+      let draft: unknown;
+      await withMail(hash, { wide: true, ...tabs }, async ({ page }) => {
+        const clock = composeClock();
+        try {
+          await openReply(page);
+          await page.until(() => page.document.querySelector(inline) !== null, 'the Brief reply editor opened');
+          await composeEdit(page, 'text', words);
+          page.rewrite('draft_save', (answer) => { draft = answer.draft; return answer; });
+          clock.fire(3000);
+          await page.until(() => composeStatus(page) === 'Saved', 'the shared draft was saved');
+          assert.equal(typeof draft, 'string');
+          page.go(hash);
+          await page.until(() => tabs.held.size === 0, 'the initial tab released the reply');
+        } finally { clock.restore(); }
+      });
+      await withMail(drafts, { wide: true, ...tabs }, async ({ page }) => {
+        await page.until(() => page.document.querySelector(row) !== null, 'the ordinary Drafts row is shown');
+        const openRow = async () => { const link = q(page, row); await link.fire('click', { currentTarget: link }); };
+        await tabs.locks.request(`${account}:${key}`, { ifAvailable: true }, async () => {
+          await openRow();
+          await page.idle();
+          assert.match(q(page, '[data-notice-text]').textContent, /another tab/, 'the other tab owns this draft');
+          assert.equal(page.document.querySelector(dock), null);
+          assert.equal(page.requests.some(({ operation }) => operation === 'draft_discard'), false);
+        });
+        await openRow();
+        await page.until(() => page.document.querySelector(dock) !== null, 'the ordinary Drafts editor owns the reply');
+        assert.equal(q(page, dock).value, words);
+        assert.ok(tabs.held.has(`${account}:${key}`));
+        const clock = composeClock();
+        try {
+          if (action === 'send') {
+            const send = composeSend(page);
+            await page.until(() => !send.disabled, 'the send claim check finished');
+            await send.fire('click');
+            await q(page, '[data-mail-send-undo]').fire('click');
+            assert.equal(q(page, dock).value, words);
+            assert.ok(tabs.held.has(`${account}:${key}`), 'Undo restores the same editor custody');
+            // The fake provider takes the send and the page loses the first answer.
+            page.rewrite('mail_send', () => ({ result: 'unavailable' }));
+            await composeSend(page).fire('click');
+            clock.fire(10_000);
+            await page.until(() => q(page, '[data-mail-send-notices]').textContent.includes('Gmail took the mail'), 'the exact send was checked');
+          } else {
+            await composeEdit(page, 'text', 'Keep the last unsent words.');
+            await q(page, '[data-mail-write-discard]').fire('click');
+            assert.equal(page.requests.some(({ operation }) => operation === 'draft_discard'), false);
+            page.rewrite('draft_discard', (answer) => {
+              assert.equal(answer.result, 'discarded');
+              return { result: 'unavailable' };
+            });
+            await q(page, '[data-mail-write-confirm-discard]').fire('click');
+            await page.until(() => q(page, 'dialog[open]').textContent.includes('could not confirm'), 'the page kept the unanswered discard');
+            await q(page, 'dialog[open]').querySelectorAll('button').find(({ textContent }) => textContent === 'Cancel')!.fire('click');
+            assert.equal(composeSend(page).disabled, true, 'an unanswered discard cannot admit a new send');
+            page.go(hash);
+          }
+          await page.until(() => tabs.held.size === 0, 'the editor released the original Reply after the action');
+        } finally { clock.restore(); }
+      });
+      if (action === 'send') {
+        await withMail(hash, { wide: true, ...tabs }, async ({ page }) => {
+          page.rewrite('send_status', () => ({ result: 'outcome_unknown', draft }), { when: (input) => input.draft === draft });
+          await openReply(page);
+          await page.until(() => q(page, '[data-notice-text]').textContent.includes('Could not verify'), 'absence and unknown status do not release Reply');
+          assert.equal(page.document.querySelector(inline), null);
+          assert.equal(await count('create'), creates + 1);
+        });
+      }
+      await withMail(hash, { wide: false, ...tabs }, async ({ page }) => {
+        const clock = composeClock();
+        try {
+          await openReply(page);
+          await page.until(() => page.document.querySelector(inline) !== null, 'the exact Brief reply is available after positive proof');
+          if (action === 'discard') {
+            assert.equal(q(page, inline).value, 'Keep the last unsent words.');
+            const check = page.requests.find(({ operation }) => operation === 'draft_discard')?.input as Record<string, unknown>;
+            assert.deepEqual([check.account, check.draft, check.thread, check.parent, check.inspect_reply], [account, draft, thread, parent.id, 'check']);
+            assert.equal(clock.count(3000), 0, 'kept words wait for a deliberate new save');
+          } else assert.notEqual(q(page, inline).value, words);
+          assert.equal(page.requests.some(({ operation }) => operation === 'draft_save' || operation === 'mail_send'), false);
+          page.go(hash);
+          await page.until(() => tabs.held.size === 0, 'the final Brief editor released custody');
+        } finally { clock.restore(); }
+      });
+      assert.equal(await count('create'), creates + 1);
+      assert.equal(await count('send'), sends + (action === 'send' ? 1 : 0));
+    });
   }
 });

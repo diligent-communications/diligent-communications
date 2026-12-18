@@ -67,11 +67,16 @@ export function smsDraftStore(win, viewSession, isCurrent, inspect, replace) {
   };
   const unavailable = { result: 'unavailable', description: 'The current approval could not be verified.' };
 
-  function withApproval(key, action) {
+  async function approvalAt(key) {
+    if (!active() || typeof inspect !== 'function') return null;
+    return (await transact('readonly', read(key)))?.active ?? null;
+  }
+
+  function observeApproval(key, approval, observe) {
     return locks.request(databaseName, async () => {
       const record = await transaction('readonly', read(key));
-      if (!active() || !record?.active?.input || typeof inspect !== 'function') return unavailable;
-      return action(record);
+      if (!active() || !exact(record?.active, approval)) return false;
+      return observe(record);
     });
   }
 
@@ -92,52 +97,52 @@ export function smsDraftStore(win, viewSession, isCurrent, inspect, replace) {
       return transact('readonly', read(key));
     },
     async readSmsStatus(key, mount, intent) {
-      return withApproval(key, async (record) => {
-        if (record.active.input.intent !== intent) return unavailable;
-        const answer = await inspect({ mount, approval: record.active.input, purpose: 'status', pending: !record.active.accepted });
-        return active() && answer.result === 'verified' ? answer.snapshot : unavailable;
-      });
+      const approval = await approvalAt(key);
+      if (!approval?.input || approval.input.intent !== intent) return unavailable;
+      const answer = await inspect({ mount, approval: approval.input, purpose: 'status', pending: !approval.accepted });
+      return answer.result === 'verified' && await observeApproval(key, approval, () => true) ? answer.snapshot : unavailable;
     },
     async inspectSms(key, proof, observe) {
-      if (!['status', 'route'].includes(proof.purpose) || proof.path.length !== 1 ||
-          !['found', 'not_found'].includes(proof.path[0].answer.result)) return false;
-      const inspected = await withApproval(key, async (record) => {
-        if (proof.path[0].intent !== record.active.input.intent ||
-            !exact(proof.input, record.active.input)) return false;
-        const answer = await inspect({ mount: proof.mount, approval: record.active.input,
-          purpose: proof.purpose, observed: proof.path[0].answer, pending: !record.active.accepted });
-        // The host proved its own snapshot. The Web Lock orders only this
-        // browser's draft record and the synchronous display or navigation.
-        return active() && answer.result === 'verified' && observe(record, answer.target, answer.source);
-      });
-      return inspected === true;
+      const { purpose, path, mount, origin } = proof;
+      const savedRoute = purpose === 'historical-route' || purpose === 'pending-route';
+      if (savedRoute ? path.length !== 0 : !['status', 'route'].includes(purpose) || path.length !== 1 ||
+          !['found', 'not_found'].includes(path[0].answer.result)) return false;
+      const approval = await approvalAt(key);
+      if (!approval?.input || !exact(proof.input, approval.input)) return false;
+      if (purpose === 'pending-route' && (approval.accepted || !approval.input.replaces || !approval.rollback?.accepted)) return false;
+      if (!savedRoute && path[0].intent !== approval.input.intent) return false;
+      const answer = await inspect({ mount, approval: approval.input, purpose,
+        ...(savedRoute ? { origin, predecessor: approval.rollback?.input } :
+          { observed: path[0].answer, pending: !approval.accepted }) });
+      if (answer.result !== 'verified') return false;
+      // The Host proves its own snapshot. Recheck the local approval after
+      // the request and keep the lock only for synchronous publication.
+      return await observeApproval(key, approval, (record) => observe(record, answer.target, answer.source)) === true;
     },
     async finalizeSms(key, { input, terminal, mount }, change) {
-      const finalized = await withApproval(key, async (record) => {
-        if (!record.active.accepted || !exact(record.active.input, input) || terminal.status?.intent !== input.intent ||
-            !['sent', 'delivered'].includes(terminal.status.state) || terminal.hold !== null ||
-            terminal.replaced_by !== null || terminal.retry !== null) return false;
-        const checked = await inspect({ mount, approval: input, purpose: 'status', observed: terminal });
-        if (!active() || checked.result !== 'verified' || !exact(checked.snapshot, terminal)) return false;
-        let released = false;
-        await write(key, (current) => {
-          if (!exact(current, record)) return current;
-          const next = change(current);
-          // A successful snapshot read cannot authorize dropping custody.
-          if (!next?.completed?.some((kept) => exact(kept.approval, current.active) &&
-              exact(kept.terminal, terminal))) return current;
-          released = next !== current;
-          return next;
-        });
-        return released;
-      });
-      return finalized === true;
+      const approval = await approvalAt(key);
+      if (!approval?.accepted || !exact(approval.input, input) || terminal.status?.intent !== input.intent ||
+          !['sent', 'delivered'].includes(terminal.status.state) || terminal.hold !== null ||
+          terminal.replaced_by !== null || terminal.retry !== null) return false;
+      const checked = await inspect({ mount, approval: input, purpose: 'status', observed: terminal });
+      if (!active() || checked.result !== 'verified' || !exact(checked.snapshot, terminal)) return false;
+      let released = false;
+      await locks.request(databaseName, () => write(key, (current) => {
+        if (!exact(current?.active, approval)) return current;
+        const next = change(current);
+        if (!next?.completed?.some((kept) => exact(kept.approval, approval) && exact(kept.terminal, terminal))) return current;
+        released = next !== current;
+        return next;
+      }));
+      return released;
     },
     async sendSmsReplacement(key, input, proof, current) {
-      return withApproval(key, (record) => {
-        const approval = record.active;
+      const approval = await approvalAt(key);
+      if (!approval?.input) return unavailable;
+      let dispatch;
+      await observeApproval(key, approval, (record) => {
         if (!current() || !exact(approval.input, input) || approval.accepted || !exact(approval.replacementProof, proof) ||
-            proof.scope.key !== key) return unavailable;
+            proof.scope.key !== key) return;
         const choice = approval.choice;
         const pair = JSON.stringify([choice.party, choice.to, choice.line]);
         const slot = approval.draftFor ? JSON.stringify([approval.draftFor, pair]) : pair;
@@ -145,21 +150,23 @@ export function smsDraftStore(win, viewSession, isCurrent, inspect, replace) {
         const draft = typeof saved === 'string' ? { text: saved, version: null } : saved;
         const request = replacementRequest(approval);
         if (!request || !draft || draft.conflicts?.length || draft.version !== (approval.draftVersion ?? null) ||
-            draft.text !== input.text) return unavailable;
-        // The same lock excludes cooperating draft writers until the exact
-        // envelope is admitted under the server's source and family checks.
-        return replace(request, current);
+            draft.text !== input.text) return;
+        // Start only the still-current envelope. The durable local approval
+        // holds its identity while the Host independently checks admission.
+        dispatch = replace(request, current);
       });
+      if (!dispatch) return unavailable;
+      const answer = await dispatch;
+      return active() && current() && await observeApproval(key, approval, () => true) ? answer : unavailable;
     },
     async readSmsReplacementDisposition(key, input) {
-      return withApproval(key, async (record) => {
-        const approval = record.active;
-        if (approval.accepted || !exact(approval.input, input)) return unavailable;
-        const request = replacementRequest(approval);
-        if (!request) return unavailable;
-        const answer = await inspect({ purpose: 'disposition', approval: input, request });
-        return active() && answer.result === 'verified' ? { result: 'kept', input, answer: answer.kept } : unavailable;
-      });
+      const approval = await approvalAt(key);
+      if (!approval || approval.accepted || !exact(approval.input, input)) return unavailable;
+      const request = replacementRequest(approval);
+      if (!request) return unavailable;
+      const answer = await inspect({ purpose: 'disposition', approval: input, request });
+      return answer.result === 'verified' && await observeApproval(key, approval, () => true)
+        ? { result: 'kept', input, answer: answer.kept } : unavailable;
     },
     update(key, change, onCommit) {
       return locks.request(databaseName, () => write(key, change, onCommit));
@@ -178,7 +185,6 @@ export function smsDraftStore(win, viewSession, isCurrent, inspect, replace) {
     },
   };
 
-  // A release already holds the same lock across its Host check and commit.
   function write(key, change, onCommit) {
     return transaction('readwrite', (records, done, abort) => {
       const id = prefix + key;

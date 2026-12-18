@@ -161,16 +161,16 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     return true;
   }
 
-  function start(draft, restore, hide) {
+  function start(draft, restore, hide, release) {
     if (!draft.area.valid() || !available(draft.area.account, draft.id)) return;
     const ticket = {
-      area: draft.area, id: draft.id, context: replyContext(draft), words: { ...draft.values }, restore,
+      area: draft.area, id: draft.id, context: replyContext(draft), words: { ...draft.values }, restore, release,
       input: { account: draft.area.account, draft: draft.id, version: draft.version, request_id: crypto.randomUUID() },
       ...now(), page,
     };
     cancellation = '';
     wait = ticket;
-    ticket.timer = clock.set(() => void finishSend(ticket), UNDO_MS);
+    ticket.timer = clock.set(() => void finishSend(ticket).finally(release), UNDO_MS);
     hide();
     draw();
   }
@@ -178,12 +178,15 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
   function undo() {
     if (wait === null) return;
     const ticket = wait;
-    stopWaiting();
-    if (ticket.area.valid()) ticket.restore();
+    stopWaiting(false);
+    if (!ticket.area.valid() || !ticket.restore()) ticket.release?.();
   }
 
-  function stopWaiting() {
-    if (wait !== null) clock.clear(wait.timer);
+  function stopWaiting(release = true) {
+    if (wait !== null) {
+      clock.clear(wait.timer);
+      if (release) wait.release?.();
+    }
     wait = null;
     draw();
   }

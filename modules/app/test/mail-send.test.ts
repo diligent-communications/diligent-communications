@@ -763,7 +763,7 @@ test('the only page call site for Send is inside the Undo expiry started by a ta
   });
   assert.deepEqual(uses, ['mail-send.js']);
   const source = readFileSync(path.join(folder, 'mail-send.js'), 'utf8');
-  assert.match(source, /function start\([\s\S]*?clock\.set\(\(\) => void finishSend\(ticket\), UNDO_MS\)/);
+  assert.match(source, /function start\([\s\S]*?clock\.set\(\(\) => void finishSend\(ticket\)(?:\.finally\(release\))?, UNDO_MS\)/);
   assert.equal([...source.matchAll(/finishSend\(/g)].length, 2);
   assert.match(source, /async function finishSend\(ticket\)\s*\{\s*if \(wait !== ticket\) return;[\s\S]*?call\('mail_send', ticket\.input\)/);
 });

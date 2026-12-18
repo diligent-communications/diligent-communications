@@ -1065,7 +1065,7 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
   // source guards, when needed for navigation or a new approval, are supplied
   // by the caller independently of the historical destination revision.
   async function inspectApproval(call: Call, approval: unknown, mount: SmsOriginalBinding, guards: readonly Write[],
-    purpose: 'status' | 'route', observed?: unknown): Promise<Outcome> {
+    purpose: 'status' | 'route' | 'historical-route', observed?: unknown): Promise<Outcome> {
     const checkedInput = checkInput(SEND, approval);
     if (!enabled || call.caller.kind !== 'you' || !checkedInput.ok) return { answer: answer('unavailable') };
     const input = checkedInput.input;
@@ -1073,8 +1073,11 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
     if (!intent || input.confirm !== true || input.retry_of !== undefined || input.attempt !== undefined) {
       return { answer: answer('unavailable') };
     }
-    const refreshed = await work.text_send_status!({ ...call, input: { intent: intent.id } });
-    if (refreshed.answer.result !== 'found') return { answer: answer('unavailable') };
+    const historical = purpose === 'historical-route';
+    if (!historical) {
+      const refreshed = await work.text_send_status!({ ...call, input: { intent: intent.id } });
+      if (refreshed.answer.result !== 'found') return { answer: answer('unavailable') };
+    }
     const s = await snapshot(intent.id, intent.id);
     const admitted = s?.requestedAttempt;
     const savedLink = stillTrue(`SELECT 1 WHERE
@@ -1085,8 +1088,20 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
     if (s?.original && (s.original.key !== mount.key || s.original.line !== mount.line)) return { answer: answer('not_allowed') };
     if (!s || !admitted || admitted.request_id !== input.request_id || admitted.predecessor !== '' ||
         (replacement?.predecessor ?? null) !== (input.replaces ?? null) ||
-        s.replacedBy !== null || s.original?.key !== mount.key || s.original.line !== mount.line ||
+        (!historical && s.replacedBy !== null) || s.original?.key !== mount.key || s.original.line !== mount.line ||
         await matchOf('approval', [s.row.salt, intent], s.row.fingerprint) !== s.row.fingerprint) return { answer: answer('changed_since') };
+    const original = s.selection.origin;
+    const target = original.kind === 'conversation' ? { ...original, line: mount.line } : original;
+    if (historical) {
+      const sender = await currentSender(s);
+      if (sender.result !== 'ok') return { answer: answer('not_allowed') };
+      return {
+        answer: { result: 'verified', description: 'The saved approval and original were verified.', target },
+        writes: [...guards, ...sender.value, attemptGuard(admitted), savedLink],
+        finalCheck: stillTrue('SELECT 1 FROM effects_sms_outbox WHERE intent = ? AND selection = ? AND fingerprint = ?',
+          [intent.id, s.row.selection, s.row.fingerprint]),
+      };
+    }
     const projection = statusAnswer(s);
     function ordered(value: unknown): unknown {
       if (Array.isArray(value)) return value.map(ordered);
@@ -1111,8 +1126,6 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
         AND replaced_by IS NULL AND retry IS ?`,
     [intent.id, intent.id, s.row.selection, s.row.status, s.row.stop, s.row.cutoff_closed, s.row.approval_closure,
       s.hold?.intent ?? null, s.hold?.handed_off ? 1 : 0, s.retry === null ? null : encode(s.retry)]);
-    const original = s.selection.origin;
-    const target = original.kind === 'conversation' ? { ...original, line: mount.line } : original;
     return {
       answer: { result: 'verified', description: 'The local approval was verified at the host.', snapshot: projection, target },
       writes: [...guards, ...sender.value, ...timeGuards, attemptGuard(admitted), savedLink],

@@ -47,10 +47,9 @@
 // observe(current, target), where target is the exact typed origin with a verified
 // source line added for conversation origins. Bind the source line to the exact
 // leaf or admitted original. The sending line is usable only if independently
-// verified as the source line. Read under the guard, in the same exclusion as
-// update, and keep authority through synchronous publication or actual route
-// commitment. Return false without calling observe if proof fails or authority
-// is unavailable. Separate snapshots and a local store lock cannot supply this.
+// verified as the source line. Check the Host outside the local write lock,
+// then compare the exact stored approval under that lock before synchronous
+// publication or route commitment. Return false if proof or authority changed.
 // Status proof also names mount (the scope). To authorize replacement, pass
 // observe(current, null, { mounted, leaf, alias? }) under the same guard.
 // mounted and leaf are verified typed route targets. A different target
@@ -1655,15 +1654,18 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
   }
 
   async function openAdmittedOriginal(active, earlier = false) {
-    if (!earlier && active.input.replaces && !active.accepted) {
+    if (earlier) {
+      if (await reconcileApproval(active)) await openExactOriginal(active, 'historical-route');
+      return;
+    }
+    if (active.input.replaces && !active.accepted) {
       // Opening a pending original must never run disposition recovery, even
       // if the saved request or its authority changed since rendering.
       await openUnresolvedOriginal(active);
       return;
     }
     if (await reconcileApproval(active)) {
-      if (earlier && await openExactOriginal(active, 'historical-route')) return;
-      if (!earlier && approvalMissing && !record.active.accepted && await openUnresolvedOriginal(active)) return;
+      if (approvalMissing && !record.active.accepted && await openUnresolvedOriginal(active)) return;
     }
     await reopenCurrentOriginal();
   }

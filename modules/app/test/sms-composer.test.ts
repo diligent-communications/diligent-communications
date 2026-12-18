@@ -1576,7 +1576,7 @@ test('an unresolved or pending-edit original action reconciles before opening an
   }
 });
 
-test('a stale earlier-original action follows the current approval after another view releases the chain', async () => {
+test('a stale earlier-original action stays put after another view replaces the approval', async () => {
   const r = rig();
   const rows = await r.open('Rows');
   await rows.type('Earlier Texts words.');
@@ -1593,7 +1593,8 @@ test('a stale earlier-original action follows the current approval after another
   await peer.press('Review text');
   await peer.press('Send');
   await rows.press('Open earlier original');
-  assert.deepEqual(rows.returned, [conversation, brief]);
+  assert.deepEqual(rows.returned, [conversation]);
+  assert.match(rows.notice(), /approval changed/);
   assert.equal(r.sent().length, 2);
 });
 
@@ -1664,9 +1665,15 @@ test('a held original read honors a peer release or replacement for each origina
         await opening;
       }
       if (queueBrief) {
-        assert.deepEqual(rows.returned, [brief], kind);
-        assert.deepEqual(rows.routed, [{ intent: r.sent().at(-1)?.intent, guarded: true }]);
-        assert.match(rows.notice(), /Queued/);
+        if (kind === 'earlier') {
+          assert.deepEqual(rows.returned, []);
+          assert.deepEqual(rows.routed, []);
+          assert.match(rows.notice(), /approval changed/);
+        } else {
+          assert.deepEqual(rows.returned, [brief], kind);
+          assert.deepEqual(rows.routed, [{ intent: r.sent().at(-1)?.intent, guarded: true }]);
+          assert.match(rows.notice(), /Queued/);
+        }
         assert.equal(rows.document.activeElement, rows.openButton);
       } else {
         assert.deepEqual(rows.returned, [], kind);

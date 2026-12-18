@@ -753,7 +753,7 @@ function expireNotice(box) {
 }
 
 // A short notice at the foot of the screen, with an Undo when one is given.
-function showNotice(text, undo, matter = null, done = false) {
+function showNotice(text, undo, matter = null, done = false, actionLabel = 'Undo') {
   const box = document.querySelector('[data-notice]');
   const button = box.querySelector('[data-notice-undo]');
   // The single notice can offer a different inverse even with the same words.
@@ -780,6 +780,7 @@ function showNotice(text, undo, matter = null, done = false) {
   notice.matterReceipt = null;
   notice.waiting = false;
   button.hidden = undo === undefined;
+  button.textContent = actionLabel;
   if (undo !== undefined && matter) button.setAttribute('aria-label', `Undo change to ${matter.title}`);
   else button.removeAttribute('aria-label');
   button.removeAttribute('aria-disabled');
@@ -7888,7 +7889,16 @@ const writer = mailWriter({ el, icon, call, notice: showNotice, scope: writeMail
   readOnly: writeMailReadOnly, updated: writeMailUpdated,
   draftsHref: (account, parent) => mailHref({ account, place: 'drafts',
     ...(parent === undefined ? {} : { reply_thread: parent.thread, reply_parent: parent.message }) }),
-  returnToMail: (account, thread) => { location.hash = mailHref({ account, place: 'primary' }, thread); } });
+  returnToMail: (account, thread) => { location.hash = mailHref({ account, place: 'primary' }, thread); },
+  returnToAdoptedReply(account, thread, message, adoption) {
+    const previous = briefMailLaunch;
+    const session = drawn.session;
+    const back = previous?.session === session && previous.account === account && previous.thread === thread &&
+      previous.message === message ? previous.back : null;
+    const route = mailHref({ account, place: 'primary' }, thread);
+    briefMailLaunch = { route, back, session, account, thread, message, adoption };
+    location.hash = route;
+  } });
 
 // Projects & Goals, and the project on a matter's Details, drawn by
 // projects.js through this screen's own call, change and notice. A linked
@@ -8479,8 +8489,8 @@ async function renderMail(path, params) {
   }
   if (launch !== null && requested?.id !== launch.account) {
     briefMailLaunch = null;
-    state.replaceChildren(el('span', { text: 'The mailbox for this reply is unavailable. ' }),
-      el('a', { href: launch.back, text: 'Back to Brief' }));
+    state.replaceChildren(el('span', { text: 'The mailbox for this reply is unavailable. ' }));
+    if (launch.back !== null) state.append(el('a', { href: launch.back, text: 'Back to Brief' }));
     state.hidden = false;
     document.querySelector('[data-mail-layout]').hidden = true;
     return;
@@ -8499,7 +8509,7 @@ async function renderMail(path, params) {
   mail.search = search;
   const back = reading.querySelector('[data-mail-back]');
   back.setAttribute('href', launch?.back ?? mailHref(mailWhere()));
-  back.querySelector('[data-mail-back-label]').textContent = launch === null ? 'Close' : 'Back to Brief';
+  back.querySelector('[data-mail-back-label]').textContent = launch?.back ? 'Back to Brief' : 'Close';
   mail.pickedIn = pickedIn;
   state.hidden = true;
   document.querySelector('[data-mail-layout]').hidden = false;
@@ -8557,7 +8567,7 @@ async function renderMail(path, params) {
           launch.opening = false;
           return;
         }
-        return writer.beginBriefReply(launch.thread, launch.message, back);
+        return writer.beginBriefReply(launch.thread, launch.message, back, launch.adoption);
       });
     }
   }

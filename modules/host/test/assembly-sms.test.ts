@@ -7,6 +7,7 @@ import { URL } from 'node:url';
 import { SMS_PICKUP_WINDOW_MS } from '../../../contracts/sms-send.ts';
 import { standInIndexedDB } from '../../app/test/helpers/stand-in-indexeddb.ts';
 import { openPage } from '../../app/test/helpers/stand-in-page.ts';
+import { standInWebLocks } from '../../app/test/helpers/stand-in-web-locks.ts';
 import { madeUp, newFolder, startInstall, startInstallOnDisk } from './helpers/local-install.ts';
 import { post, screen } from './helpers/ways.ts';
 
@@ -175,12 +176,15 @@ test('the local host keeps exact SMS approvals and receipts across one paired si
   const recoveryThread = 'browser-recovery-thread';
   assert.equal((await device.call('text_add', { line, thread: recoveryThread, provider_id: 'browser-recovery-source',
     via: 'sms', direction: 'in', happened_at, with: recipient, sender: recipient, words: 'Ready for a fictional reply?', attachments: 0 })).result, 'added');
+  const otherThread = 'browser-unrelated-thread';
+  assert.equal((await device.call('text_add', { line, thread: otherThread, provider_id: 'browser-unrelated-source',
+    via: 'sms', direction: 'in', happened_at, with: recipient, sender: recipient, words: 'This is a separate fictional reply.', attachments: 0 })).result, 'added');
   const hash = `#/texts?open_line=${line}&thread=${recoveryThread}`;
   const indexedDB = standInIndexedDB();
   const page = await openPage({
     html: await readFile(new URL('../../app/public/index.html', import.meta.url), 'utf8'),
     script: new URL('../../app/public/app.js', import.meta.url), origin: install.origin, hash,
-    window: { indexedDB, navigator: { locks: { request<T>(_name: string, work: () => T) { return Promise.resolve().then(work); } } } },
+    window: { indexedDB, navigator: { locks: standInWebLocks() } },
     media: (query) => !query.includes('max-width'),
     headers: () => ({ origin: install.origin, 'sec-fetch-site': 'same-origin', cookie }),
   });
@@ -203,6 +207,27 @@ test('the local host keeps exact SMS approvals and receipts across one paired si
       await open();
     };
     const smsRequests = (operation: string) => page.requests.filter((call) => call.operation === operation).map((call) => call.input);
+    const records = () => [...indexedDB.databases.get('diligent-simulated-sms-drafts')!.values()] as {
+      data: { drafts: Record<string, { text: string; version: string; conflicts: unknown[] }>;
+        completed?: { approval: { input: { intent: string; text: string } }; terminal: { status: { receipt: { attempt: string } } } }[] };
+    }[];
+    const checkedRoute = async (label: string, purpose: string, expected: Record<string, unknown>) => {
+      const before = page.requests.length;
+      await press(label);
+      assert.ok(page.document.querySelector('.sms-composer') === null, 'the verified original closes the recovery composer');
+      const calls = page.requests.slice(before);
+      const proofs = calls.filter(({ operation }) => operation === 'local_sms_inspect').map(({ input }) =>
+        JSON.parse((input as { proof: string }).proof));
+      assert.deepEqual(proofs.map((proof) => proof.purpose), [purpose]);
+      assert.deepEqual(proofs[0].approval, expected);
+      assert.deepEqual(proofs[0].origin, { kind: 'conversation', thread: recoveryThread });
+      assert.equal(proofs[0].mount.sourceLine, line);
+      assert.equal(calls.some(({ operation }) => ['text_send', 'local_sms_replace', 'text_send_status', 'text_send_origin'].includes(operation)), false);
+      await open();
+      const previewInput = page.requests.findLast(({ operation }) => operation === 'text_send_preview')?.input;
+      assert.deepEqual(previewInput, { origin: 'conversation', line, thread: recoveryThread });
+      return proofs[0];
+    };
     const toSelector = '.sms-composer select[aria-label="To"]';
     const choose = async () => {
       await page.until(() => page.document.querySelector(toSelector) !== null, 'the explicit recipient');
@@ -222,7 +247,7 @@ test('the local host keeps exact SMS approvals and receipts across one paired si
     await press('Review text');
     page.rewrite('text_send', () => ({ result: 'unavailable' }), { unsent: true });
     await press('Send');
-    const [initial] = smsRequests('text_send') as { intent: string }[];
+    const [initial] = smsRequests('text_send') as (Record<string, unknown> & { intent: string })[];
     assert.equal((await owner.call('text_send_status', { intent: initial!.intent })).result, 'not_found');
     await reopen();
     await press('Review original request');
@@ -232,16 +257,55 @@ test('the local host keeps exact SMS approvals and receipts across one paired si
     const firstStatus = await owner.call('text_send_status', { intent: initial!.intent });
     assert.equal((firstStatus.status as { state: string }).state, 'queued');
 
+    const stalled = page.hold('local_sms_inspect', 5000, (input) => JSON.parse(input.proof).purpose === 'status');
+    const checking = press('Check status');
+    try {
+      await stalled.reached;
+      page.go(`#/texts?open_line=${line}&thread=${otherThread}`);
+      await page.until(() => page.document.querySelector('.sms-composer') === null, 'the pending status view unmounted');
+      await open();
+      await choose();
+      const other = page.document.querySelector('.sms-composer textarea')!;
+      other.value = 'Independent text typed while status waits.';
+      await other.fire('input');
+      await page.until(() => records().some(({ data }) => Object.values(data.drafts).some(({ text }) => text === other.value)),
+        'the unrelated draft committed before the stalled status reply');
+    } finally {
+      stalled.release();
+      await checking;
+    }
+    await reopen();
+
     await reopened.prepare('UPDATE assembly_sms_clock SET elapsed = ?').bind(SMS_PICKUP_WINDOW_MS).run();
+    const [saved] = records();
+    const savedSlot = Object.keys(saved!.data.drafts)[0]!;
+    const beforeEdit = saved!.data.drafts[savedSlot]!;
+    saved!.data.drafts[savedSlot] = { ...beforeEdit, version: 'later-retained-words' };
+    await press('Check status');
+    await press('Edit retained draft');
+    assert.equal(page.document.querySelector('.sms-composer textarea')?.value, words);
+    const earlierRoute = await checkedRoute('Open earlier original', 'historical-route', initial!);
+    const wrongLine = await post(install, 'local_sms_inspect', {
+      proof: JSON.stringify({ ...earlierRoute, mount: { ...earlierRoute.mount, sourceLine: 'wrongline' } }),
+    }, { cookie, 'x-diligent-view-session': oldView });
+    assert.equal(wrongLine.answer.result, 'not_allowed');
+    records()[0]!.data.drafts[savedSlot] = beforeEdit;
     await press('Check status');
     await press('Review again');
     page.rewrite('local_sms_replace', () => ({ result: 'unavailable' }), { unsent: true });
     await press('Send');
     const [pending] = smsRequests('local_sms_replace') as { proof: string }[];
-    const proof = JSON.parse(pending!.proof) as { input: { intent: string }; choice: { party: string; to: string; line: string } };
+    const proof = JSON.parse(pending!.proof) as { input: Record<string, unknown> & { intent: string }; choice: { party: string; to: string; line: string } };
     const candidate = proof.input;
     assert.equal((await owner.call('text_send_status', { intent: candidate.intent })).result, 'not_found');
     await reopen();
+    await press('Edit draft');
+    const pendingRoute = await checkedRoute('Open original', 'pending-route', candidate);
+    const wrongOrigin = await post(install, 'local_sms_inspect', {
+      proof: JSON.stringify({ ...pendingRoute, origin: { kind: 'conversation', thread: otherThread } }),
+    }, { cookie, 'x-diligent-view-session': oldView });
+    assert.equal(wrongOrigin.answer.result, 'not_allowed');
+    assert.equal((await owner.call('text_send_status', { intent: candidate.intent })).result, 'not_found');
     await press('Review original request');
     page.rewrite('local_sms_replace', () => ({ result: 'unavailable' }));
     await press('Send same request');
@@ -250,10 +314,6 @@ test('the local host keeps exact SMS approvals and receipts across one paired si
     assert.equal(picked.result, 'ok');
     assert.equal((await phoneCall({ intent: candidate.intent, replay: true, attempt: picked.attempt })).result, 'ok');
     await press('Check status');
-    const records = () => [...indexedDB.databases.get('diligent-simulated-sms-drafts')!.values()] as {
-      data: { drafts: Record<string, { text: string; version: string; conflicts: unknown[] }>;
-        completed?: { approval: { input: { intent: string; text: string } }; terminal: { status: { receipt: { attempt: string } } } }[] };
-    }[];
     const [record] = records();
     const slot = JSON.stringify([proof.choice.party, proof.choice.to, proof.choice.line]);
     assert.equal(record!.data.drafts[slot]?.text, words);
@@ -518,7 +578,7 @@ test('Brief and Calls separate the saved destination from the paired sender acro
   const ownedReach = await owner.call('person_reach_add', { person, value: savedNumber });
   assert.equal(ownedReach.result, 'added');
   const briefInput = { origin: 'brief_text', matter, message: captured.message };
-  type Choice = { line: string; phone: string; sender_binding: string; to: string; revision: string; method: string };
+  type Choice = { party: string; line: string; phone: string; sender_binding: string; to: string; revision: string; method: string };
   const previewBrief = () => owner.call('text_send_preview', briefInput);
   const brief = await previewBrief();
   const calls = await owner.call('text_send_preview', { origin: 'call', call: call.message, matter });
@@ -597,12 +657,16 @@ test('Brief and Calls separate the saved destination from the paired sender acro
     request<T>(_name: string, work: () => T) { return Promise.resolve().then(work); },
   } } };
   const choice = (brief.choices as Choice[]).find(({ line, to }) => line === input.line && to === input.to)!;
+  const savedSlot = ({ party, to, line }: Choice) => JSON.stringify([party, to, line]);
+  const keptWords = 'Newer fixture words saved independently of the approval.';
   // This is the browser's local record before the dropped acknowledgement.
   const draftKey = `${view}:${brief.key}`;
-  storage.indexedDB.databases.set('diligent-simulated-sms-drafts', new Map([[draftKey, { id: draftKey, data: { drafts: {}, active: {
+  const draftRecords = new Map<string, unknown>([[draftKey, { id: draftKey, data: {
+    drafts: { [savedSlot(choice)]: { version: 'newer-version', text: keptWords, conflicts: [] } }, active: {
     input, choice, source: 'Captured text', origin: { ...briefInput, thread: textInput.thread },
     draftVersion: null, rollback: null, accepted: false,
-  } } }]]));
+  } } }]]);
+  storage.indexedDB.databases.set('diligent-simulated-sms-drafts', draftRecords);
   const page = await openPage({
     html: await readFile(new URL('../../app/public/index.html', import.meta.url), 'utf8'),
     script: new URL('../../app/public/app.js', import.meta.url), origin: reopened.origin,
@@ -611,6 +675,12 @@ test('Brief and Calls separate the saved destination from the paired sender acro
     headers: () => ({ origin: reopened.origin, 'sec-fetch-site': 'same-origin', cookie }),
   });
   try {
+    const press = async (label: string) => {
+      const button = () => page.document.querySelectorAll('.sms-composer button').find((node) => node.textContent === label);
+      await page.until(() => button() !== undefined, label);
+      await button()!.fire('click');
+    };
+    const latestRouteProof = () => JSON.parse((page.requests.findLast(({ operation }) => operation === 'local_sms_inspect')?.input as { proof: string }).proof);
     const callsButton = '[data-view="calls"] .sms-reply button';
     await page.until(() => page.document.querySelector(callsButton) !== null, 'unlinked Calls offers SMS');
     await page.document.querySelector(callsButton)!.fire('click');
@@ -630,6 +700,27 @@ test('Brief and Calls separate the saved destination from the paired sender acro
     assert.deepEqual(page.requests.findLast(({ operation }) => operation === 'text_send_preview')?.input,
       { origin: 'call', call: call.message, matter });
 
+    const currentCall = await browser.call('text_send_preview', { origin: 'call', call: call.message, matter });
+    const callChoice = (currentCall.choices as Choice[]).find(({ line, to }) => line === sender.line && to === savedNumber)!;
+    const { line: callLine, phone, sender_binding, to: callTo, revision } = callChoice;
+    const earlierCall = { origin: 'call', call: call.message, matter, line: callLine, phone, sender_binding, to: callTo, revision,
+      intent: 'savedcallapproval', request_id: 'savedcallrequest', confirm: true, text: 'Earlier fictional call words.' };
+    assert.equal((await browser.call('text_send', earlierCall)).result, 'accepted');
+    const callKey = `${view}:${currentCall.key}`;
+    draftRecords.set(callKey, { id: callKey, data: { drafts: { [savedSlot(callChoice)]: { version: 'kept-version', text: keptWords, conflicts: [] } },
+      active: { input: earlierCall, choice: callChoice, source: currentCall.source,
+        origin: { origin: 'call', call: call.message, matter }, draftVersion: null, accepted: true, rollback: null } } });
+    await press('Close');
+    await page.document.querySelector(callsButton)!.fire('click');
+    await press('Edit retained draft');
+    assert.equal(page.document.querySelector('.sms-composer textarea')?.value, keptWords);
+    await press('Open earlier original');
+    assert.ok(page.document.querySelector('.sms-composer') === null, 'the earlier Calls original closes the recovery composer');
+    const callRoute = latestRouteProof();
+    assert.equal(callRoute.purpose, 'historical-route');
+    assert.equal(callRoute.mount.sourceLine, feeder.line);
+    assert.deepEqual(callRoute.origin, { kind: 'call', call: call.message, matter });
+
     page.go(`#/matter/${matter}?at=messages`);
     const textReply = '[data-message-source="textfixturelink"]';
     await page.until(() => page.document.querySelector(textReply)?.closest('.message')?.querySelector('.sms-reply button') != null,
@@ -640,6 +731,12 @@ test('Brief and Calls separate the saved destination from the paired sender acro
     await page.until(() => page.document.querySelector('.sms-composer-status')?.textContent.includes('submission') === true,
       'the no-line Brief mount inspects the exact saved approval and receipt');
     assert.ok(page.requests.some(({ operation }) => operation === 'local_sms_inspect'));
+    await press('Edit retained draft');
+    await press('Open earlier original');
+    assert.equal(latestRouteProof().purpose, 'historical-route');
+    assert.match(page.document.querySelector('.sms-composer-status')!.textContent, /original could not be verified/);
+    assert.equal(page.document.querySelector('.sms-composer textarea')?.value, keptWords);
+    assert.equal(page.requests.some(({ operation }) => operation === 'local_sms_replace' || operation === 'text_send'), false);
     page.go(`#/texts?open_line=${capture.line}&thread=${textConversation.thread}`);
     const textsButton = '[data-view="texts"] .sms-reply button';
     await page.until(() => page.document.querySelector(textsButton) !== null && page.document.querySelector('.sms-composer') === null,

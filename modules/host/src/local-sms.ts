@@ -72,9 +72,9 @@ export function localSmsWork(store: Store, sms: LocalSms, session: string | null
     return { writes, choices: answer.choices };
   }
 
-  async function attest(call: Call, scope: Mount, approval: unknown, observed?: unknown, route = false,
+  async function attest(call: Call, scope: Mount, approval: unknown, observed?: unknown, purpose: 'status' | 'route' | 'historical-route' = 'status',
     live?: NonNullable<Awaited<ReturnType<typeof liveSource>>>) {
-    const inspected = await outbox.inspectApproval(call, approval, scope.original, live?.writes ?? [], route ? 'route' : 'status', observed);
+    const inspected = await outbox.inspectApproval(call, approval, scope.original, live?.writes ?? [], purpose, observed);
     const leaf = inspected.answer.target;
     if (inspected.answer.result !== 'verified' || !isRecord(leaf)) return inspected;
     const exact = same(scope.target, leaf);
@@ -85,7 +85,7 @@ export function localSmsWork(store: Store, sms: LocalSms, session: string | null
     const leafMount = mountOf({ key: scope.original.key, sourceLine: scope.original.line, origin });
     const mounted = live ?? await liveSource(call, scope);
     const source = mounted && leafMount && await liveSource(call, leafMount);
-    if (!source) return route ? { answer: refusal('not_allowed') } : inspected;
+    if (!source) return purpose === 'status' ? inspected : { answer: refusal('not_allowed') };
     return { ...inspected, writes: [...(inspected.writes ?? []), ...(live ? [] : mounted!.writes), ...source.writes],
       answer: { ...inspected.answer, source: { mounted: scope.target, leaf, alias: scope.original.key } } };
   }
@@ -144,18 +144,51 @@ export function localSmsWork(store: Store, sms: LocalSms, session: string | null
     };
   }
 
+  async function pendingRoute(call: Call, scope: Mount, proof: Record<string, unknown>,
+    live: NonNullable<Awaited<ReturnType<typeof liveSource>>>) {
+    const checked = checkInput(smsSendOperation, proof.approval);
+    if (!checked.ok || !same(checked.input, proof.approval)) return { answer: refusal('invalid_input') };
+    const input = checked.input;
+    const original = mountOf({ key: scope.original.key, sourceLine: scope.original.line, origin: proof.origin });
+    if (!original || input.confirm !== true || !isId(input.intent) || !isId(input.replaces) ||
+        input.retry_of !== undefined || input.attempt !== undefined || !isRecord(proof.predecessor) ||
+        proof.predecessor.intent !== input.replaces || input.origin !== original.origin.kind ||
+        !['thread', 'message', 'matter', 'call'].every((field) => (input[field] ?? null) === (original.origin[field] ?? null))) {
+      return { answer: refusal('not_allowed') };
+    }
+    const previous = await attest(call, scope, proof.predecessor, undefined, 'historical-route', live);
+    if (previous.answer.result !== 'verified' || !previous.finalCheck) return previous;
+    const source = same(original.target, scope.target) ? live : await liveSource(call, original);
+    const { line, phone, sender_binding } = input;
+    const sender = isId(line) && isId(phone) && isId(sender_binding) && await sms.checkSender?.({ line, phone, sender_binding });
+    if (!source || !sender || sender.result !== 'eligible' || !sender.guards.length) return { answer: refusal('not_allowed') };
+    return {
+      answer: { result: 'verified', description: 'The original of the exact local request was verified.', target: original.target },
+      writes: [...(previous.writes ?? []), ...(source === live ? [] : source.writes), ...sender.guards],
+      finalCheck: previous.finalCheck,
+    };
+  }
+
   const inspect: Work = async (call) => {
     const proof = parseProof(call.input.proof);
     if (!proof) return { answer: refusal('invalid_input') };
     if (proof.purpose === 'disposition') return exactDisposition(call, proof);
-    if (proof.purpose !== 'status' && proof.purpose !== 'route') return { answer: refusal('invalid_input') };
+    const purpose = proof.purpose;
+    if (purpose !== 'status' && purpose !== 'route' && purpose !== 'historical-route' && purpose !== 'pending-route') {
+      return { answer: refusal('invalid_input') };
+    }
     const scope = mountOf(proof.mount);
     if (!scope) return { answer: refusal('not_allowed') };
-    const route = proof.purpose === 'route';
-    const live = route ? await liveSource(call, scope) : null;
-    if (route && !live) return { answer: refusal('not_allowed') };
-    const checked = await attest(call, scope, proof.approval, proof.observed, route, live ?? undefined);
-    return !route && proof.pending === true && checked.answer.result === 'unavailable'
+    const live = purpose === 'status' ? null : await liveSource(call, scope);
+    if (purpose !== 'status' && !live) return { answer: refusal('not_allowed') };
+    if (purpose === 'pending-route' && live) return pendingRoute(call, scope, proof, live);
+    if (purpose === 'pending-route') return { answer: refusal('not_allowed') };
+    const checked = await attest(call, scope, proof.approval, proof.observed, purpose, live ?? undefined);
+    if (purpose === 'historical-route' && checked.answer.result === 'verified') {
+      const saved = mountOf({ key: scope.original.key, sourceLine: scope.original.line, origin: proof.origin });
+      if (!saved || !same(saved.target, checked.answer.target)) return { answer: refusal('changed_since') };
+    }
+    return purpose === 'status' && proof.pending === true && checked.answer.result === 'unavailable'
       ? pendingApproval(call, scope, proof.approval, proof.observed) : checked;
   };
 
@@ -184,7 +217,7 @@ export function localSmsWork(store: Store, sms: LocalSms, session: string | null
       (checked.input[field] ?? null) === (origin[field] ?? null))) {
       return { answer: { result: 'refused', description: 'The original changed. The draft is kept.' } };
     }
-    const verified = await attest(call, scope, approval, evidence.observed, false, live);
+    const verified = await attest(call, scope, approval, evidence.observed, 'status', live);
     if (verified.answer.result === 'unavailable') return { answer: refusal('unavailable') };
     if (verified.answer.result !== 'verified' || !same(verified.answer.source, evidence.source) || !verified.finalCheck) {
       return { answer: { result: 'refused', description: 'The previous approval changed. The draft is kept.' } };
