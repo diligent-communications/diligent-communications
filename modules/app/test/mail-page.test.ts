@@ -1060,50 +1060,102 @@ test('shared Reply recovers first saves through Mail, Brief and reload', async (
     });
     const viewport = { wide: false, ...tabs };
     await withMail(hash, viewport, async ({ page }) => {
+      const compactSend = '[data-mail-write-editor] .mail-write-phone-send';
+      const sendButton = () => q(page, compactSend) as PageNode & { disabled: boolean };
       await open(page, replySelector);
+      await page.until(() => sendButton().disabled === false, 'the Brief reply send check finished');
       await close(page, tabs.held);
       assert.ok(page.document.activeElement === q(page, '[data-mail-back]'), 'the Brief launch returns focus to Back to Brief');
-      await open(page, ordinary);
-      assert.equal(q(page, inline).value, text);
-      assert.equal(q(page, '[aria-label="Kept message"]').value, local);
-      assert.equal(q(page, '[data-mail-write-discard]').hidden, true);
-      assert.deepEqual(saves(page), []);
-
-      const editor = q(page, '[data-mail-write-editor]');
-      const first = q(page, '[data-mail-write-editor] [aria-label="Close"]');
-      const approval = q(page, '[data-agent-draft-approval]');
-      const summary = q(page, '[data-agent-draft-approval] summary');
-      const approve = q(page, '[data-agent-mail-approval]');
+      assert.equal(typeof id, 'string');
+      const checked = page.hold('send_status', 10_000, (input) => input.account === account && input.draft === id);
       const origin = q(page, '[data-mail-write-reply="reply"]');
-      // Model the visible controls at phone width. The stand-in records focus
-      // but has no layout or default Tab behavior.
-      for (const node of editor.querySelectorAll('button, input, textarea, summary')) {
-        Object.assign(node, {
-          tabIndex: node.tag === 'summary' ? -1 : 0,
-          getClientRects: () => node.classList.contains('mail-write-wide-send') ||
-            node.classList.contains('mail-write-expand') ? [] : [{}],
+      const tab = async (shiftKey = false) => {
+        let prevented = false;
+        await page.document.fire('keydown', {
+          key: 'Tab', shiftKey, target: page.document.activeElement,
+          preventDefault: () => { prevented = true; },
         });
+        return prevented;
+      };
+      const controlName = (node: PageNode | null) =>
+        node === null ? null : node.getAttribute('aria-label') ?? (node.textContent.trim() || node.tag);
+      const probe = async (editor: PageNode, send: PageNode & { disabled: boolean }) => {
+        const approval = q(page, '[data-agent-draft-approval]');
+        const summary = q(page, '[data-agent-draft-approval] summary');
+        assert.deepEqual(page.document.querySelectorAll('[data-mail-write-editor]'), [editor], 'the same editor is the only mounted editor');
+        assert.ok(editor.isConnected && editor.contains(summary) && editor.contains(send));
+        assert.equal(page.document.querySelector('dialog[open]'), null);
+        assert.equal(approval.open, false);
+
+        // Model phone-width visibility. The stand-in records focus and has no
+        // layout or default Tab behavior.
+        const controls = editor.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]').map((node) =>
+          Object.assign(node as PageNode & { disabled?: boolean }, {
+            tabIndex: node.hasAttribute('tabindex') ? Number(node.getAttribute('tabindex')) : node.tag === 'summary' ? -1 : 0,
+            getClientRects: () => node.matches('.mail-write-wide-send, .mail-write-expand') ? [] : [{}],
+          }));
+        const eligible: PageNode[] = controls.filter((node) => {
+          const details = node.closest('details');
+          return node.isConnected && !node.disabled && !node.closest('[hidden], [inert]') && node.getClientRects().length > 0 &&
+            (node.tabIndex >= 0 || (node.tag === 'summary' && !node.hasAttribute('tabindex'))) &&
+            (details === null || details.open || details.querySelector('summary') === node);
+        });
+        summary.focus();
+        assert.ok(page.document.activeElement === summary, 'Tab starts on the current collapsed summary');
+        const sendDisabled = send.disabled;
+        const prevented = await tab();
+        const active = page.document.activeElement;
+        caseTest.diagnostic(JSON.stringify({ sendDisabled, eligible: eligible.map(controlName), active: controlName(active), prevented }));
+        return { sendDisabled, eligible, summary, active, prevented };
+      };
+
+      let editor: PageNode;
+      let send: ReturnType<typeof sendButton>;
+      let closeButton: PageNode;
+      let held: Awaited<ReturnType<typeof probe>>;
+      try {
+        await Promise.all([open(page, ordinary), checked.reached]);
+        assert.equal(q(page, inline).value, text);
+        assert.equal(q(page, '[aria-label="Kept message"]').value, local);
+        assert.equal(q(page, '[data-mail-write-discard]').hidden, true);
+        assert.deepEqual(saves(page), []);
+        editor = q(page, '[data-mail-write-editor]');
+        send = sendButton();
+        closeButton = q(page, '[data-mail-write-editor] [aria-label="Close"]');
+        q(page, '[data-agent-mail-approval]').hidden = false;
+        held = await probe(editor, send);
+      } finally {
+        checked.release();
       }
-      approve.hidden = false;
-      const tab = (shiftKey = false) => page.document.fire('keydown', { key: 'Tab', shiftKey, target: page.document.activeElement });
-      summary.focus();
-      await tab();
-      assert.ok(page.document.activeElement === first, 'the last collapsed disclosure wraps to the first visible control');
+      await page.until(() => send.disabled === false, 'Send is enabled after the reopened draft status arrives');
+      const answered = await probe(editor, send);
+      for (const [state, expectedFirst, disabled] of [[held, closeButton, true], [answered, send, false]] as const) {
+        assert.equal(state.sendDisabled, disabled);
+        assert.equal(state.eligible.includes(send), !disabled);
+        assert.ok(state.eligible[0] === expectedFirst, `${disabled ? 'Close' : 'Send'} is the first eligible control`);
+        assert.ok(state.eligible.at(-1) === state.summary, 'the collapsed approval summary is the last eligible control');
+        assert.ok(state.active === expectedFirst, 'Tab wraps to the first eligible control');
+        assert.equal(state.prevented, true, 'the focus trap prevents native Tab');
+      }
+
+      const approval = q(page, '[data-agent-draft-approval]');
+      const summary = answered.summary;
+      const approve = q(page, '[data-agent-mail-approval]');
       await tab(true);
       assert.ok(page.document.activeElement === summary, 'the collapsed approval action is skipped when wrapping backward');
       approval.open = true;
-      first.focus();
+      send.focus();
       await tab(true);
       assert.ok(page.document.activeElement === approve, 'the expanded approval action is now the last control');
       await tab();
-      assert.ok(page.document.activeElement === first);
+      assert.ok(page.document.activeElement === send);
       origin.focus();
       await tab();
-      assert.ok(page.document.activeElement === first, 'focus that was lost during a redraw returns to the compact editor');
+      assert.ok(page.document.activeElement === send, 'focus that was lost during a redraw returns to the compact editor');
       viewport.wide = true;
       await page.mediaChanged();
       approve.focus();
-      await tab();
+      assert.equal(await tab(), false, 'the wide editor does not prevent native Tab');
       assert.ok(page.document.activeElement === approve, 'the wide editor leaves Tab to the browser');
       viewport.wide = false;
       await page.mediaChanged();
@@ -1116,7 +1168,7 @@ test('shared Reply recovers first saves through Mail, Brief and reload', async (
         preventScroll = options?.preventScroll;
         focusReply();
       } });
-      first.focus();
+      closeButton.focus();
       await close(page, tabs.held);
       assert.ok(page.document.activeElement === currentReply, 'Close returns focus to the current Reply button');
       assert.equal(preventScroll, false, 'compact focus can scroll Reply into view');
