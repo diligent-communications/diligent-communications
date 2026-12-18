@@ -28,18 +28,15 @@ The downloaded file opens a preloaded fictional sample offline. It needs no acco
 
 ## Try the full app locally
 
-The full app runs here as a disposable development sample with the same fictional data. Use Git, Node.js 24.12.0 or later, and npm for the commands below. The clone and initial dependency install use the internet. The running sample needs no account or API key. Startup can fail if your environment blocks the local Worker process, its temporary files, or listening on a loopback port. Use the offline file above if startup is blocked.
+The full app runs as a disposable development sample. The Brief and its notes use the app's local database. The mailbox, captured texts and voicemail are fictional. The sample uses loopback and needs no account or API key. Use only made-up data.
 
-Before running the sample, create a separate, clean browser profile and keep it signed out of personal accounts. Use it only for the sample. Browsers share sign-in cookies across ports on `127.0.0.1`, so the sample can replace another local Diligent session in the same profile.
+Use Git, Node.js 24.12.0 or later, and the checkout's installed dependencies. From a PowerShell terminal in the repository, run the launcher below. For a new checkout, clone the repository and run `npm ci --ignore-scripts` once to prepare it. The clone and initial dependency install use the internet.
 
 ```sh
-git clone https://github.com/diligent-communications/diligent-communications.git
-cd diligent-communications
-npm ci --ignore-scripts
 node modules/app/test/try-diligent.ts
 ```
 
-In the separate sample profile, open the local URL printed in the terminal (`http://127.0.0.1:<port>/`). Under **Already set up**, sign in with the temporary password printed below it.
+The terminal shows the Git revision and a clickable `http://127.0.0.1:<port>/` link. Open it and choose **Already set up**, then use the temporary sample password printed in the terminal. The sample has its own sign-in cookie. If the launcher says a sample is already running, use the link in the original terminal.
 
 ![The Brief shows the pour alongside the steel delivery and change order, with quotes from the inspector, site lead and dispatch open beside the list.](.github/brief-demo.png)
 
@@ -49,7 +46,9 @@ Open **Save the Northbank slab pour** and find its three saved quotes under **Me
 
 On a phone, the Brief and Waiting totals may lag after a move even though Notes and status save. Open **Waiting** or **The Brief** to refresh the totals.
 
-Press **Ctrl+C** to stop, or let the server stop on its own one hour after the sample is ready. Close the sample tab. To start fresh, run `node modules/app/test/try-diligent.ts` again and use the new URL and password in the separate sample profile. The sample starts with the pour back on the Brief and empty Notes.
+Press **Enter** in the terminal to stop and close the sample tab. **Ctrl+C** also stops it. Run the same command again from the same checkout and revision before the displayed expiry, then open the URL it prints. Reopen **Save the Northbank slab pour** to see your saved note. Sign in with the printed password if prompted.
+
+The workspace expires one hour after it first starts. Reopening keeps that deadline. A running sample stops at expiry. The next launch after expiry or a revision change starts with the pour open and blank Notes. The simulated mailbox itself is rebuilt on startup. If your environment blocks the local Worker process, temporary files or the loopback listener, use the offline sample above.
 
 ## What works on main
 
