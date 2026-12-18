@@ -1,10 +1,11 @@
 // Gmail holds every draft. Only IDs and fixed result information go back to
 // the door for a save, which keeps its answer and records the change.
 import { Buffer } from 'node:buffer';
-import type { Operation, Outcome, Work } from '../../../contracts/operation.ts';
+import type { Call, Operation, Outcome, Work } from '../../../contracts/operation.ts';
 import { REFERENCE_LEVEL_DESCRIPTION, referenceRefusal } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import type { MailAnswer } from '../../connections/src/google.ts';
+import { stillTrue } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
 import { confirmHold, holderOf, releaseHold, rowOf, takeHold } from './fence.ts';
 import type { Row } from './fence.ts';
@@ -14,6 +15,7 @@ import { finishPreparedReply, preparedId, preparedReply, reservePreparedReply } 
 
 const ACCOUNT_ID = /^[0-9a-f]{16}$/;
 const MAIL_ID = /^[A-Za-z0-9_-]{1,200}$/;
+const KEPT_FINGERPRINT = Symbol.for('diligent.operations.keptFingerprint');
 const account = { kind: 'text', required: true, max: 64, meaning: 'The mailbox ID, as account_list gives it.' } as const;
 const draft = { kind: 'text', required: false, max: 200, meaning: 'The draft ID, as draft_save gives it.' } as const;
 const addressList = { kind: 'text', required: false, min: 0, max: 25_600, meaning: 'Bare mail addresses separated by commas.' } as const;
@@ -89,6 +91,8 @@ export const draftOperations: readonly Operation[] = [
       to: { ...addressList, required: true },
       cc: addressList,
       bcc: { ...addressList, meaning: 'Reserved. Bcc is off.' },
+      guard_reply: { kind: 'choice', required: false, choices: ['guard'], meaning: 'Reserve a first Reply request before asking Gmail to create it.' },
+      inspect_reply: { kind: 'choice', required: false, choices: ['check'], meaning: 'Read the exact kept reply to this request without saving to Gmail.' },
       subject: { kind: 'text', required: false, min: 0, max: DRAFT_LIMITS.subject, meaning: 'The subject to save. A new reply uses its parent subject. A replacement without a parent or subject keeps the draft’s subject.' },
       text: { kind: 'text', required: true, lines: 'many', keep_space: true, min: 0, max: 65_536, meaning: 'The draft text, up to 40,000 UTF-8 bytes.' },
     },
@@ -152,6 +156,16 @@ function gmailFailure(reply: MailAnswer): Outcome {
   }
 }
 
+// The door supplies its normalized fingerprint input, including the caller.
+// Inspecting an attempt uses that same fingerprint and can only read its answer.
+async function draftSaveFingerprint(_request: string, canonical: string): Promise<string> {
+  const [name, who, fields] = JSON.parse(canonical) as [string, string, [string, unknown][]];
+  const save = fields.filter(([key]) => key !== 'inspect_reply');
+  const bytes = new TextEncoder().encode(save.length === fields.length ? canonical : JSON.stringify([name, who, save]));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 export function draftsWork(store: Store, connections: Connections): Readonly<Record<string, Work>> {
   // What a draft's row refuses a save or a discard with, or null when it
   // refuses neither. Another's hold: Diligent is busy with the draft. An open
@@ -183,19 +197,36 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
   };
 
   return {
-    async draft_save({ input, now, run }) {
+    draft_save: Object.assign(async ({ input, now, run }: Call) => {
+      // A missing answer proves nothing about an older or in-flight save.
+      // draft_busy is unkept, so inspection cannot take the original receipt's place.
+      if (input.inspect_reply !== undefined) return says('draft_busy');
       const before = run === undefined ? undefined : asked.get(run);
       if (before !== undefined) return before;
       const account = String(input.account);
       if (!ACCOUNT_ID.test(account)) return invalid('account', 'must be a mailbox ID');
       const id = input.draft === undefined ? null : String(input.draft);
       const prepared = input.prepared === undefined ? null : String(input.prepared);
+      const guarded = input.guard_reply !== undefined;
+      const request = String(input.request_id);
+      const finishGuard = (outcome: Outcome): Outcome => answeredAs(run, {
+        ...outcome, writes: [...(outcome.writes ?? []),
+          { sql: 'DELETE FROM effects_reply_saves WHERE request_id = ?', values: [request] }],
+      });
+      if (guarded && (id !== null || prepared !== null || input.kind !== 'reply')) {
+        return invalid('guard_reply', 'can be used only on the first save of an ordinary reply');
+      }
       if (prepared !== null && id !== null) return invalid('prepared', 'can be used only on the first save');
       // Another run of this request can reserve a prepared reply while this
       // run reads its parent or mailbox. A preflight failure must not occupy
       // the receipt that the reserving run needs to land its answer.
       const preflightFailure = (failure: Outcome): Outcome => {
         const { result, ...details } = failure.answer;
+        // Keep a definite refusal with the reservation. The usual transient
+        // results can be unkept or ambiguous after a provider write.
+        if (guarded) return finishGuard({
+          ...failure, answer: { ...details, result: 'refused', reason: result },
+        });
         if (prepared === null || preHoldUnkept.some((name) => name === result)) return failure;
         return { ...failure, answer: { ...details, result: 'prepared_preflight_failed', reason: result } };
       };
@@ -221,6 +252,16 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
 
       const content = preserveReply ? null : draftContent(input);
       if (content !== null && 'answer' in content) return content;
+      if (guarded) {
+        // A reservation never lapses into permission to create again. A
+        // crash after reservation can leave provider custody unresolved.
+        const claimed = await store.land([
+          stillTrue(`SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM effects_reply_saves WHERE request_id = ?)
+            AND NOT EXISTS (SELECT 1 FROM operations_requests WHERE request_id = ?)`, [request, request]),
+          { sql: 'INSERT INTO effects_reply_saves (request_id) VALUES (?)', values: [request] },
+        ]);
+        if (claimed !== 'landed') return says('draft_busy');
+      }
       if (id !== null) {
         const row = await rowOf(store, account, id);
         const refusal = row?.state === 'held' ? null : refusedBy(row, account, id, true);
@@ -295,18 +336,25 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
           }
           return answeredAs(run, says('prepared_create_unknown'));
         }
-        if (!await mailbox.isStillConnected()) return says('not_reachable');
+        if (!await mailbox.isStillConnected()) return preflightFailure(says('not_reachable'));
         // The hold is still this save's own, said just before Gmail is asked.
         if (id !== null && holder !== null && !await confirmHold(store, account, id, holder)) return says('draft_busy', { draft: id }, `account:${account}`);
-        const saved = await mailbox.ask(id === null ? { call: 'draft_create', raw, thread } : { call: 'draft_update', id, raw, thread });
+        // Guarded creates use the same strict Gmail error proof as prepared
+        // creates before offering any retry under a new request.
+        const saved = await mailbox.ask(id === null ? { call: 'draft_create', raw, thread, ...(guarded ? { prepared: true } : {}) }
+          : { call: 'draft_update', id, raw, thread });
         keep = unanswered(saved);
-        if (saved.kind !== 'draft_saved') return answeredAs(run, gmailFailure(saved));
+        if (saved.kind !== 'draft_saved') {
+          const failure = gmailFailure(saved);
+          return guarded ? finishGuard(failure) : answeredAs(run, failure);
+        }
         if (saved.version === version) return answeredAs(run, says('not_reachable'));
-        return answeredAs(run, says('saved', { draft: saved.id, version: saved.version, thread: saved.thread, joined: thread !== null && saved.thread === thread }, `account:${account}`));
+        const result = says('saved', { draft: saved.id, version: saved.version, thread: saved.thread, joined: thread !== null && saved.thread === thread }, `account:${account}`);
+        return guarded ? finishGuard(result) : answeredAs(run, result);
       } finally {
         if (id !== null && holder !== null && !keep) await releaseHold(store, account, id, holder);
       }
-    },
+    }, { [KEPT_FINGERPRINT]: draftSaveFingerprint }),
     // A read: no row of a draft refuses it, whatever its state.
     async draft_get({ caller, input }) {
       const account = String(input.account);

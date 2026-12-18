@@ -1282,7 +1282,8 @@ test('outside the door, a landing is made only at the points listed in the contr
   // narrowed calendar grant. In the mail check, the
   // same counting store first, then its own: the claim, letting a claim go
   // (twice), and the landing of one account's check. In effects, the fence:
-  // taking a hold, saying it is still one's own, and letting it go. For
+  // taking a hold, saying it is still one's own, and letting it go. The
+  // draft operation reserves a guarded first Reply before Gmail can create it. For
   // prepared replies, reserving a create and sweeping expired proposals. For
   // a calendar add or GitHub issue create, its claim, its close as created,
   // and letting a definitively refused claim go. The GitHub issue sync adds
@@ -1304,6 +1305,7 @@ test('outside the door, a landing is made only at the points listed in the contr
     'effects/src/calendar.ts: land',
     'effects/src/calendar.ts: land',
     'effects/src/calendar.ts: land',
+    'effects/src/drafts.ts: land',
     'effects/src/fence.ts: landOne',
     'effects/src/fence.ts: landOne',
     'effects/src/fence.ts: landOne',

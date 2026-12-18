@@ -128,6 +128,8 @@ export const effectsTables: Tables = {
     smsContinuityStep,
     smsElapsedStep,
     smsClosureStep,
+    // A guarded first Reply keeps only the request ID until its disposition is known.
+    'CREATE TABLE effects_reply_saves (request_id TEXT PRIMARY KEY) STRICT',
   ],
 };
 

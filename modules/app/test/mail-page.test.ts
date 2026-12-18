@@ -612,7 +612,10 @@ test('a linked Brief matter is added to the conversation row after the device co
   });
 });
 
-test('Brief opens the exact Mail reply and reopens the same saved draft in a fresh tab', async (t) => {
+let timberReply: ReturnType<typeof linkTimberReply> | undefined;
+const linkedTimberReply = () => timberReply ??= linkTimberReply();
+
+async function linkTimberReply() {
   const thread = 'pt-work-timber';
   const original = await person.call('thread_get', { account, thread });
   assert.equal(original.result, 'thread');
@@ -620,10 +623,10 @@ test('Brief opens the exact Mail reply and reopens the same saved draft in a fre
     .find((item) => item.labels.includes('INBOX') && !item.labels.includes('DRAFT'))!;
   assert.ok(parent);
   const now = new Date();
+  const database = await install.database();
   const matter: Matter = { id: newMatterId(), version: 1, kind: 'reply', lane: 'jobs', title: 'Timber reply', next_action: 'Reply', owed_by: 'you', summary: 'Reply to the order.', latest_update: '', timing: '', state: 'open', snoozed_until: null, main_action: 'reply', notes: '', due: null, set_by_you: [] };
   const message = { id: newMessageId(), kind: 'mail' as const, account, provider_id: parent.id, thread, happened_at: now.toISOString(), noticed_at: now.toISOString(), hints: [], reachable: 'yes' as const, outcome: null, reason: null, outcome_by: null, outcome_at: null, run: null };
   const link: Link = { id: newLinkId(), kind: 'message', matter: matter.id, message: message.id, person: null, state: 'active', made_by: 'you', made_at: now.toISOString(), accepted_by: null, accepted_at: null, removed_by: null, removed_at: null, quote: '', sender: parent.from, sent_at: now.toISOString() };
-  const database = await install.database();
   for (const write of [...newMatterWrites(matter, 'you', now), noticeWrite(message), linkWrite(link)]) {
     await database.prepare(write.sql).bind(...write.values).run();
   }
@@ -634,7 +637,10 @@ test('Brief opens the exact Mail reply and reopens the same saved draft in a fre
   assert.equal((await person.call('reply_context', { ...selected, version: 2 })).result, 'changed_since');
   assert.equal((await person.call('reply_context', { ...selected, source: newMessageId() })).result, 'not_linked');
 
-  const idb = standInIndexedDB();
+  return { thread, parent, hash: `#/matter/${matter.id}`, replySelector: `[data-brief-mail-reply="${link.id}"]` };
+}
+
+function replyTabs() {
   const held = new Set<string>();
   const locks: ReplyLocks = {
     async request(name, options, work) {
@@ -644,8 +650,12 @@ test('Brief opens the exact Mail reply and reopens the same saved draft in a fre
       try { await work({}); } finally { held.delete(name); }
     },
   };
-  const hash = `#/matter/${matter.id}`;
-  const replySelector = `[data-brief-mail-reply="${link.id}"]`;
+  return { idb: standInIndexedDB(), locks, held };
+}
+
+test('Brief opens the exact Mail reply and reopens the same saved draft in a fresh tab', async (t) => {
+  const { thread, parent, hash, replySelector } = await linkedTimberReply();
+  const { idb, locks, held } = replyTabs();
   const savedWords = 'I can confirm the fictional timber order.';
   let savedId: string | null = null;
   t.after(async () => {
@@ -695,6 +705,188 @@ test('Brief opens the exact Mail reply and reopens the same saved draft in a fre
   });
   const wrongThread = await person.call('draft_get', { account, draft: savedId, thread: 'pt-work-fence', parent: parent.id });
   assert.equal(wrongThread.result, 'draft_parent_changed');
+});
+
+test('shared Reply recovers first saves through Mail, Brief and reload', async (t) => {
+  const { thread, parent, hash, replySelector } = await linkedTimberReply();
+  const mail = mailHash({ place: 'primary' }, thread);
+  const inline = '[data-mail-write-inline] textarea';
+  const ordinary = '[data-mail-write-reply="reply"]';
+  const marker = `brief-reply:${thread}:${parent.id}`;
+  const saves = (page: StandInPage) => page.requests.filter(({ operation }) => operation === 'draft_save')
+    .map(({ input }) => input as Record<string, unknown>);
+  const creates = async (): Promise<number> => (await install.fetch('/__test/gmail-create-count')).json();
+  const next = async (result: string) => assert.equal((await install.fetch(`/__test/next-reply-save?result=${result}`, { method: 'POST' })).status, 204);
+  const discard = async (draft: unknown) => assert.equal((await person.call('draft_discard', { account, draft, request_id: crypto.randomUUID() })).result, 'discarded');
+  const open = async (page: StandInPage, selector: string) => {
+    await page.until(() => page.document.querySelector(selector) !== null, 'Reply is available');
+    await q(page, selector).fire('click');
+    await page.until(() => page.document.querySelector(inline) !== null, 'the shared Reply editor opened');
+  };
+  const close = async (page: StandInPage, held: Set<string>) => {
+    await q(page, '[data-mail-write-inline] [aria-label="Close"]').fire('click');
+    await page.until(() => held.size === 0, 'the closed Reply released its lock');
+  };
+
+  for (const [failure, label, asked] of [['refused', 'Gmail refused the draft', 1], ['gone', 'Gmail no longer has', 0]] as const) {
+    await t.test(`${failure} leaves the words and a safe new save`, async () => {
+      const tabs = replyTabs();
+      const before = await creates();
+      const text = `Please keep these exact words after ${failure}.\n  With spaces.  `;
+      let first: unknown;
+      await withMail(hash, { wide: true, ...tabs }, async ({ page }) => {
+        const clock = composeClock();
+        try {
+          await open(page, replySelector);
+          await composeEdit(page, 'text', text);
+          await next(failure);
+          clock.fire(3000);
+          await page.until(() => composeStatus(page).includes(label), 'the definite Mail refusal');
+          assert.equal(await creates(), before + asked);
+          assert.equal(kept(tabs.idb, 'compose').some(({ key }) => key === marker), false);
+          first = saves(page)[0]!.request_id;
+          await close(page, tabs.held);
+        } finally { clock.restore(); }
+      });
+      await withMail(mail, { wide: false, ...tabs }, async ({ page }) => {
+        await open(page, ordinary);
+        assert.equal(q(page, inline).value, text);
+        let id: unknown;
+        page.rewrite('draft_save', (answer) => { id = answer.draft; return answer; });
+        const retry = q(page, '.mail-write-recover button');
+        assert.equal(retry.textContent, 'Retry save');
+        retry.focus();
+        await retry.fire('click');
+        await page.until(() => composeStatus(page) === 'Saved', 'the explicit retry saved');
+        assert.equal(page.document.activeElement, q(page, inline), 'the compact editor retains keyboard focus after retry');
+        assert.notEqual(saves(page)[0]!.request_id, first);
+        assert.equal(saves(page)[0]!.text, text);
+        assert.equal(await creates(), before + asked + 1);
+        await close(page, tabs.held);
+        await discard(id);
+      });
+    });
+  }
+
+  for (const window of ['before dispatch', 'after the Host kept success'] as const) {
+    await t.test(`reload ${window} recovers the same attempt`, async () => {
+      const tabs = replyTabs();
+      const before = await creates();
+      const text = `Please keep this reply interrupted ${window}.`;
+      let initial: Record<string, unknown>;
+      let originalDraft: unknown;
+      await withMail(mail, { wide: true, ...tabs }, async ({ page }) => {
+        const clock = composeClock();
+        try {
+          await open(page, ordinary);
+          await composeEdit(page, 'text', text);
+          page.rewrite('draft_save', (answer) => {
+            originalDraft = answer.draft;
+            return { result: 'unavailable' };
+          }, { unsent: window === 'before dispatch' });
+          clock.fire(3000);
+          await page.until(() => composeStatus(page).includes('Gmail may have saved'), 'the browser has no acknowledgement');
+          initial = saves(page)[0]!;
+          assert.deepEqual(kept(tabs.idb, 'compose').find(({ key }) => key === marker)?.data, { attempt: initial.request_id });
+          assert.equal(await creates(), before + (window === 'before dispatch' ? 0 : 1));
+          await close(page, tabs.held);
+        } finally { clock.restore(); }
+      });
+      await withMail(hash, { wide: false, ...tabs }, async ({ page }) => {
+        let id: unknown;
+        page.rewrite('draft_save', (answer) => { id = answer.draft; return answer; });
+        await open(page, replySelector);
+        assert.equal(q(page, inline).value, text);
+        await page.until(() => composeStatus(page) === 'Saved', 'the same request resolved after reload');
+        assert.deepEqual(saves(page), [initial]);
+        if (window === 'after the Host kept success') assert.equal(id, originalDraft);
+        assert.equal(await creates(), before + 1);
+        assert.ok(page.requests.some(({ operation, input }) => operation === 'draft_get' &&
+          (input as Record<string, unknown>).parent === parent.id), 'the recovered draft was checked against the exact parent');
+        await close(page, tabs.held);
+        await discard(id);
+      });
+    });
+  }
+
+  await t.test('a base-format pending Reply keeps its words and only reads the original receipt', async () => {
+    const tabs = replyTabs();
+    const before = await creates();
+    const values = { to: 'order@example.test', cc: '', subject: 'Re: Your timber order is confirmed', text: '  My older reply.\n\nKeep these spaces.  ' };
+    const parentKey = { thread, message: parent.id };
+    const input = { account, kind: 'reply', ...parentKey, ...values, request_id: crypto.randomUUID() };
+    const key = `compose:reply:${thread}:${parent.id}`;
+    await withMail(mail, { wide: true, ...tabs }, async ({ page }) => {
+      await page.until(() => tabs.idb.databases.has('diligent-mail'), 'the Mail cache was created');
+      const id = `draft\u0000${account}\u0000${key}`;
+      const data = { id: null, kind: 'reply', parent: parentKey, values, revision: 3, originalSubject: values.subject,
+        attempt: { revision: 3, input }, status: 'Saving…', block: null, pendingKey: key };
+      tabs.idb.databases.get('diligent-mail')!.set(id, { id, kind: 'draft', account, key, read_at: Date.now(), used_at: Date.now(), data });
+    });
+    for (const [route, selector, locks] of [[mail, ordinary, undefined], [mail, ordinary, tabs.locks], [hash, replySelector, tabs.locks]] as const) {
+      await withMail(route, { wide: true, idb: tabs.idb, locks }, async ({ page }) => {
+        await open(page, selector);
+        await page.until(() => composeStatus(page).includes('Gmail may have saved'), 'no disposition has been kept for the old attempt');
+        assert.equal(q(page, inline).value, values.text);
+        assert.deepEqual(saves(page), [{ ...input, inspect_reply: 'check' }]);
+        assert.equal(await creates(), before);
+        await close(page, tabs.held);
+      });
+    }
+    // The exact receipt can arrive later. This is the old client's one fake
+    // save, which neither of the new screen callers submitted.
+    const answer = await person.call('draft_save', input);
+    assert.equal(answer.result, 'saved');
+    await withMail(hash, { wide: true, ...tabs }, async ({ page }) => {
+      await open(page, replySelector);
+      await page.until(() => composeStatus(page) === 'Saved', 'the older request receipt was recovered');
+      assert.equal(q(page, inline).value, values.text);
+      assert.deepEqual(saves(page), [{ ...input, inspect_reply: 'check' }]);
+      assert.equal(await creates(), before + 1);
+      await close(page, tabs.held);
+    });
+    await discard(answer.draft);
+  });
+
+  await t.test('a provider acknowledgement lost before the Host keeps success stays visible without another create', async () => {
+    const tabs = replyTabs();
+    const before = await creates();
+    const text = 'Please keep the reply while checking the pretend mailbox.';
+    await withMail(hash, { wide: true, ...tabs }, async ({ page }) => {
+      const clock = composeClock();
+      try {
+        await open(page, replySelector);
+        await composeEdit(page, 'text', text);
+        await next('late');
+        clock.fire(3000);
+        await page.until(() => saves(page).length === 1, 'the original save was dispatched');
+        const inFlight = saves(page)[0]!;
+        const deadline = Date.now() + 3000;
+        while (await creates() === before && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+        assert.equal(await creates(), before + 1);
+        assert.equal((await person.call('draft_save', inFlight)).result, 'draft_busy', 'an overlapping repeat cannot create while Gmail has the first request');
+        await page.until(() => composeStatus(page).includes('Gmail may have saved'), 'the provider outcome is unknown to the Host');
+        assert.equal(await creates(), before + 1);
+        await close(page, tabs.held);
+      } finally { clock.restore(); }
+    });
+    await withMail(mail, { wide: true, ...tabs }, async ({ page }) => {
+      await open(page, ordinary);
+      await page.until(() => composeStatus(page).includes('Gmail may have saved'), 'the recovered editor still reports uncertainty');
+      assert.equal(q(page, inline).value, text);
+      await page.idle();
+      const drafts = q(page, '.mail-write-recover a');
+      assert.equal(drafts.textContent, 'Open Drafts');
+      assert.equal(await creates(), before + 1);
+      await close(page, tabs.held);
+    });
+    const listed = await person.call('mail_list', { account, place: 'drafts' });
+    const stored = (listed.rows as { thread: string; draft?: string }[]).find((row) => row.thread === thread);
+    assert.ok(stored?.draft, 'Gmail has the exact thread draft even though its acknowledgement was lost');
+    const draft = await person.call('draft_get', { account, draft: stored.draft, thread, parent: parent.id });
+    assert.equal(draft.text, text);
+    await discard(stored.draft);
+  });
 });
 
 // ----- Fix round one: each answer belongs to one view; a day at most;

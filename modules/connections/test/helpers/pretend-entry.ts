@@ -21,6 +21,7 @@ import { PRETEND_ACCOUNTS, PRETEND_PAGE, pretendGoogle, pretendPage } from './pr
 
 let loseCopyReply = false;
 let copyHold: { stage: 'read' | 'send'; reached: boolean; released: boolean } | null = null;
+let nextReplySave: 'gone' | 'refused' | 'late' | null = null;
 
 // Each fake request polls its own timer so no Worker request awaits another
 // request's IO objects.
@@ -36,6 +37,15 @@ const gmail = pretendGmail({
   minimal: 'everything',
   fields: 'ignored',
   async behave(request, url) {
+    if (nextReplySave === 'gone' && request.method === 'GET' && url.searchParams.getAll('metadataHeaders').includes('References')) {
+      nextReplySave = null;
+      return { status: 404, body: { error: { code: 404 } } };
+    }
+    if (nextReplySave !== null && nextReplySave !== 'gone' && request.method === 'POST' && url.pathname.endsWith('/drafts')) {
+      const result = nextReplySave;
+      nextReplySave = null;
+      return result === 'late' ? 'late' : { status: 400, body: { error: { code: 400 } } };
+    }
     const reading = request.method === 'GET' && url.searchParams.get('format') === 'raw' && /\/drafts\/[^/]+$/.test(url.pathname);
     const sending = request.method === 'POST' && url.pathname.endsWith('/messages/send');
     if (copyHold !== null && (copyHold.stage === 'read' ? reading : sending)) {
@@ -120,6 +130,15 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === '/__test/gmail-send-count' && request.method === 'GET') {
       return Response.json(gmail.requests.filter(({ method, url }) => method === 'POST' && /\/(?:drafts|messages)\/send$/.test(new URL(url).pathname)).length);
+    }
+    if (url.pathname === '/__test/gmail-create-count' && request.method === 'GET') {
+      return Response.json(gmail.requests.filter(({ method, url }) => method === 'POST' && new URL(url).pathname.endsWith('/drafts')).length);
+    }
+    if (url.pathname === '/__test/next-reply-save' && request.method === 'POST') {
+      const result = url.searchParams.get('result');
+      if (result !== 'gone' && result !== 'refused' && result !== 'late') return new Response(null, { status: 400 });
+      nextReplySave = result;
+      return new Response(null, { status: 204 });
     }
     if (url.pathname === '/__test/lose-copy-send-reply' && request.method === 'POST') {
       loseCopyReply = true;
