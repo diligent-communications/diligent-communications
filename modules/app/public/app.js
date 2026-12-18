@@ -8184,10 +8184,6 @@ function interruptMailList(fence) {
   return mailListFence(fence);
 }
 
-function warmFence(account, run) {
-  return { session: drawn.session, page: document, warm: run, account, cut: mail.cuts.get(account) ?? 0, cache: mail.cache };
-}
-
 function holds(fence) {
   if (fence.session !== drawn.session || !samePage(fence.page) || fence.cache !== mail.cache) {
     return false;
@@ -8865,12 +8861,13 @@ async function readAhead(session) {
     return;
   }
   // A list asked for before a disconnect was heard: the reading ahead waits for the next session's.
-  if (heard !== mail.disconnects || !(await checkMailboxes(listed.accounts, cache, heard))) {
+  if (heard !== mail.disconnects || !(await checkMailboxes(listed.accounts, cache, heard)) ||
+      session !== drawn.session || !samePage(page)) {
     return;
   }
   void cache.expire();
   for (const account of listed.accounts.filter((one) => one.state === 'connected')) {
-    const fence = warmFence(account.id, run);
+    const fence = { session, page, warm: run, account: account.id, cut: mail.cuts.get(account.id) ?? 0, cache };
     if (!holds(fence)) {
       continue;
     }
