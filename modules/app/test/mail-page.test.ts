@@ -612,7 +612,7 @@ test('a linked Brief matter is added to the conversation row after the device co
   });
 });
 
-test('Brief opens the exact Mail reply and reopens the same saved draft in a fresh tab', async () => {
+test('Brief opens the exact Mail reply and reopens the same saved draft in a fresh tab', async (t) => {
   const thread = 'pt-work-timber';
   const original = await person.call('thread_get', { account, thread });
   assert.equal(original.result, 'thread');
@@ -648,6 +648,11 @@ test('Brief opens the exact Mail reply and reopens the same saved draft in a fre
   const replySelector = `[data-brief-mail-reply="${link.id}"]`;
   const savedWords = 'I can confirm the fictional timber order.';
   let savedId: string | null = null;
+  t.after(async () => {
+    if (savedId === null) return;
+    const discarded = await person.call('draft_discard', { account, draft: savedId, request_id: crypto.randomUUID() });
+    assert.equal(discarded.result, 'discarded');
+  });
   await withMail(hash, { wide: true, idb, locks }, async ({ page }) => {
     const clock = composeClock();
     try {
