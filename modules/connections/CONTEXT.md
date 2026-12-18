@@ -301,6 +301,8 @@ This slice asks Google for the permission to organise mail, keeps whether each m
 
    A full read gives `can_send` from the same bounded Message-ID rule as the send's metadata reader. For editing and replacement, effects provides the body check alongside its builder. Connections passes the parsed payload to that check and hands on its plain text and `can_edit` when the body matches. The same full read gives the version, conversation, `In-Reply-To`, `References` and subject used for a replacement. The [draft get method](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/get) takes a format with no header name filter. The send reader's four facts stay as defined in step 5 of Send once. The bounded draft list asks for just draft, message and conversation IDs. Its one-page join and limits are in [sources](../sources/CONTEXT.md#piece-two-slice-1-reading-mail-for-the-mail-tab-in-review).
 
+   A full draft read also hands Effects the `X-Diligent-Reply-Attempt` header when present. The recovery check uses it as positive evidence for guarded first saves. Its value stays inside the Mail boundary and is absent from `draft_get` answers. The send and draft list reads do not use it.
+
 Gmail facts checked 2026-12-01:
 
 | What the client uses | Current wording and where it is stated |

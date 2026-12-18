@@ -7886,7 +7886,8 @@ const NO_CACHE = mailCache(null);
 
 const writer = mailWriter({ el, icon, call, notice: showNotice, scope: writeMailScope, readParent: writeMailParent,
   readOnly: writeMailReadOnly, updated: writeMailUpdated,
-  draftsHref: (account) => mailHref({ account, place: 'drafts' }),
+  draftsHref: (account, parent) => mailHref({ account, place: 'drafts',
+    ...(parent === undefined ? {} : { reply_thread: parent.thread, reply_parent: parent.message }) }),
   returnToMail: (account, thread) => { location.hash = mailHref({ account, place: 'primary' }, thread); } });
 
 // Projects & Goals, and the project on a matter's Details, drawn by
@@ -7898,6 +7899,14 @@ const projectOnMatter = projectPicker({ el, call, change, notice: showNotice, ad
 const calendarOnMatterView = calendarOnMatter({ el, call, notice: showNotice, advice: ADVICE, ended: endedAnswer,
   accountName: (account) => view.labels.get(account) ?? 'Your account',
   openFromSummary: rememberMatterLink });
+
+function mailRecoveryRoute(account) {
+  const { path, params } = readRoute();
+  if (path !== '/mail' || params.get('place') !== 'drafts' || params.get('account') !== account || params.has('search')) return null;
+  const thread = params.get('reply_thread');
+  const message = params.get('reply_parent');
+  return GMAIL_MESSAGE_ID.test(thread ?? '') && GMAIL_MESSAGE_ID.test(message ?? '') ? { thread, message } : null;
+}
 
 function writeMailScope() {
   const box = mailboxShown();
@@ -7912,7 +7921,8 @@ function writeMailScope() {
       (replyThread === null || path === `/mail/thread/${replyThread}`);
   };
   return { account: box.id, address: box.address, canChange: box.can_change !== false, cache: cacheOf(fence), valid,
-    thread: () => mail.thread, visible: () => valid() && box.id === mail.account && mailShown(), sendHere };
+    thread: () => mail.thread, visible: () => valid() && box.id === mail.account && mailShown(), sendHere,
+    recovery: () => mailRecoveryRoute(box.id) };
 }
 
 async function writeMailParent(thread, id) {
@@ -7944,7 +7954,7 @@ function writeMailUpdated(area, previous = null) {
 function openMailDraft(event, row) {
   if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || typeof row.draft !== 'string') return;
   event.preventDefault();
-  void writer.openDraft(row.draft, event.currentTarget);
+  void writer.openDraftRow(row.draft, row.thread, event.currentTarget);
 }
 
 // The other tabs of this browser, told when this one replaces or ends its
@@ -8464,6 +8474,13 @@ async function renderMail(path, params) {
     return;
   }
   const requested = mail.accounts.find((one) => one.id === params.get('account'));
+  if (path === '/mail' && key === 'drafts' && (params.has('reply_thread') || params.has('reply_parent')) &&
+      (requested === undefined || mailRecoveryRoute(requested.id) === null)) {
+    state.textContent = 'The mailbox or original for this reply is unavailable. Go back and open Reply again.';
+    state.hidden = false;
+    document.querySelector('[data-mail-layout]').hidden = true;
+    return;
+  }
   if (launch !== null && requested?.id !== launch.account) {
     briefMailLaunch = null;
     state.replaceChildren(el('span', { text: 'The mailbox for this reply is unavailable. ' }),
@@ -11298,7 +11315,10 @@ function wireBriefColumnMotion(toolbar) {
 
 async function rerender(counts = null, { stateRefresh = false, keepMatter = null, reconcile = true, afterBrief = null, rowContinuation = null } = {}) {
   if (smsMount?.route !== location.hash) retireSmsMount();
-  if (briefMailLaunch?.route !== location.hash) briefMailLaunch = null;
+  if (briefMailLaunch !== null && briefMailLaunch.route !== location.hash) {
+    const recovery = mailRecoveryRoute(briefMailLaunch.account);
+    if (recovery?.thread !== briefMailLaunch.thread || recovery?.message !== briefMailLaunch.message) briefMailLaunch = null;
+  }
   drawn.latest += 1;
   const token = drawn.latest;
   const session = drawn.session;

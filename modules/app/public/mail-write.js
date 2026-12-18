@@ -10,7 +10,7 @@ const NOT_SENT = 'Mail was not sent by this press.';
 const PREPARED_LOCAL = 'Not saved to Gmail';
 const PREPARED_UNKNOWN = 'Gmail may have saved this draft. Check Drafts.';
 const STOP_SAVE = ['draft_changed', 'send_closed', 'send_open', 'prepared_create_unknown', 'prepared_unavailable',
-  'reply_save_unknown', 'reply_original_unavailable'];
+  'reply_save_unknown', 'reply_original_unavailable', 'reply_discarded'];
 const REPLY_NOT_CREATED = ['invalid_input', 'too_long', 'refused', 'gone', 'rate_limited', 'domain_policy'];
 const DROP_NOTICES = {
   retry: `${NOT_SENT} Press Send again.`,
@@ -126,6 +126,10 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     draft.prepared === null && !draft.copyReply;
   const savedReply = (draft) => ({ kind: draft.kind, parent: draft.parent, originalSubject: draft.originalSubject, thread: draft.thread });
   const replyKey = (kind, thread, message) => `compose:${kind}:${thread}:${message}`;
+  const sharedKey = (thread, message) => `brief-reply:${thread}:${message}`;
+  const valuesOf = (answer) => ({ to: addresses(answer.to).join(', '), cc: addresses(answer.cc).join(', '), subject: answer.subject, text: answer.text });
+  const sameFields = (a, b) => FIELDS.every((field) => a[field] === b[field]);
+  let recoveryDialog = null;
 
   function frontOf(draft) {
     front = draft;
@@ -360,10 +364,16 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
         draft.block !== 'unavailable' && draft.block !== 'needs_sign_in' ? button('Retry save', () => void save(draft, true)) : null,
       draft.block === 'reply_save_unknown' && draft.attempt !== null
         ? button(draft.attempt.input.guard_reply ? 'Resume save' : 'Check save', () => void resumeSharedReply(draft)) : null,
+      draft.block === 'reply_discarded' ? button('Save as new draft', () => {
+        if (draft.confirming) return;
+        draft.block = null;
+        void save(draft, true);
+      }) : null,
       draft.block === 'needs_sign_in' ? el('a', { href: '#/accounts', class: 'button button-quiet', text: 'Sign in again' }) : null,
       (draft.block === 'prepared_create_unknown' || draft.block === 'reply_save_unknown' ||
         (draft.prepared !== null && draft.block === 'unavailable'))
-        ? el('a', { href: draftsHref(draft.area.account), class: 'button button-quiet', text: 'Open Drafts' }) : null,
+        ? el('a', { href: draftsHref(draft.area.account, draft.block === 'reply_save_unknown' && draft.sharedReply !== undefined ? draft.parent : undefined),
+          class: 'button button-quiet', text: 'Open Drafts' }) : null,
     ].filter(Boolean));
     if (recovering) draft.text.focus({ preventScroll: true });
   }
@@ -461,7 +471,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
   }
 
   async function saveAttempt(draft, attempt, recovering = false) {
-    draft.block = null;
+    if (!recovering) draft.block = null;
     draft.status = 'Saving…';
     await remember(draft);
     if (lostSaveScope(draft)) return;
@@ -508,6 +518,11 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
         if (draft.closing || editSubject) return save(draft);
         later(draft);
       } else if (draft.closing) dismiss(draft);
+    } else if (answer.result === 'reply_discarded') {
+      draft.attempt = null;
+      draft.block = 'reply_discarded';
+      draft.status = 'Gmail discarded the draft. Your unsent words are kept here.';
+      await remember(draft);
     } else if (answer.result === 'draft_busy' && !waitingForFirstSave(draft)) {
       if (attempt.revision !== draft.revision) draft.attempt = null;
       later(draft);
@@ -574,9 +589,14 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       const persisted = await cache.get('draft', account, draft.pendingKey);
       if (persisted?.data.attempt?.input.request_id !== input.request_id) return unknown;
       entry = (await cache.get('compose', account, shared.key))?.data;
-      if (entry?.attempt !== undefined && entry.attempt !== input.request_id) return unknown;
+      if (entry?.attempt !== undefined && entry.attempt !== input.request_id && !entry.discarded) return unknown;
+      if (entry?.discard) {
+        const answer = await call('draft_discard', { ...entry.discard, inspect_reply: 'check' });
+        if (await recordDiscard(draft.area, shared.key, entry, answer)) return { result: 'reply_discarded' };
+        return unknown;
+      }
       if (entry?.draft !== undefined && !recovering) return unknown;
-      if (entry === undefined) {
+      if (entry === undefined || entry.discarded) {
         await cache.put('compose', account, shared.key, { attempt: input.request_id });
         entry = (await cache.get('compose', account, shared.key))?.data;
         if (entry?.attempt !== input.request_id) return unknown;
@@ -590,8 +610,12 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     if (entry?.draft !== undefined && (answer.result !== 'saved' || entry.draft !== answer.draft)) return unknown;
     if (answer.result === 'saved' && answer.joined && answer.thread === thread) {
       if (recovering) {
+        if (shared !== undefined) {
+          await cache.put('compose', account, shared.key, { attempt: input.request_id, receipt: { draft: answer.draft, version: answer.version } });
+        }
         const saved = await call('draft_get', { account, draft: answer.draft, thread, parent: message });
-        if (!draft.area.valid() || saved.result !== 'draft' || saved.draft !== answer.draft || saved.version !== answer.version) return unknown;
+        if (!draft.area.valid() || saved.result !== 'draft' || saved.draft !== answer.draft || saved.version !== answer.version ||
+            !saved.can_edit || saved.bcc || !sameFields(draft.values, valuesOf(saved))) return unknown;
       }
       if (shared !== undefined) await cache.put('compose', account, shared.key, { draft: answer.draft, attempt: input.request_id });
       return answer;
@@ -641,6 +665,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
 
   function leave(thread = null, account = null) {
     opening = null;
+    if (recoveryDialog !== null && !recoveryDialog.here()) recoveryDialog.close();
     if (preparedView !== null && (thread !== preparedView.thread || account !== preparedView.area.account)) clearPrepared();
     if (account === null) {
       dropPress();
@@ -663,6 +688,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
 
   function forget(switching = false) {
     opening = null;
+    recoveryDialog?.close();
     clearPrepared();
     for (const draft of editors.values()) dismiss(draft);
     host('actions').replaceChildren();
@@ -684,14 +710,21 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     const remove = button('Discard draft', async () => {
       cancel.disabled = remove.disabled = true;
       draft.discardRequest ??= crypto.randomUUID();
-      const answer = await call('draft_discard', { account: draft.area.account, draft: draft.id, request_id: draft.discardRequest });
+      const shared = draft.sharedReply;
+      const exact = shared === undefined ? {} : { thread: shared.thread, parent: shared.message, version: draft.version };
+      const answer = await call('draft_discard', { account: draft.area.account, draft: draft.id, request_id: draft.discardRequest, ...exact });
       if (!isOpen(draft) || !draft.area.valid()) return;
-      if (answer.result === 'discarded' || answer.result === 'gone') {
+      if (answer.result === 'discarded' || (answer.result === 'gone' && shared === undefined)) {
         draft.dirty = false;
         draft.attempt = null;
         await remember(draft, true);
-        if (draft.sharedReply !== undefined) {
-          await draft.area.cache.remove('compose', draft.area.account, draft.sharedReply.key);
+        if (shared !== undefined) {
+          if (shared.adopted) {
+            const entry = (await draft.area.cache.get('compose', draft.area.account, shared.key))?.data;
+            if (entry?.draft === draft.id) await draft.area.cache.put('compose', draft.area.account, shared.key, { attempt: entry.attempt, discarded: true });
+          } else {
+            await draft.area.cache.remove('compose', draft.area.account, shared.key);
+          }
         }
         dismiss(draft);
         updated(draft.area, draft.thread);
@@ -785,7 +818,8 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       bar,
       el('div', { class: 'mail-write-body' }, to, cc, draft.recipientHint, subject, text,
         draft.editorNote,
-        draft.recover, draft.stage, draft.approval,
+        draft.keptWords === undefined ? null : el('details', {}, el('summary', { text: 'Your kept edits' }),
+          recoveryFields('Kept', draft.keptWords)), draft.recover, draft.stage, draft.approval,
         el('div', { class: 'mail-write-controls' }, draft.externalCopy ?? makeSend('mail-write-wide-send'), draft.savePrepared, draft.discard, wideSendHint)), ...handles.map(([, handle]) => handle),
     );
     draft.editor.addEventListener('keydown', (event) => {
@@ -840,6 +874,10 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
           if (!here()) return;
           if (parent?.read !== 'read') {
             options.block = 'reply_original_unavailable';
+          } else if (sharedReply?.discarded && (!kept.data.attempt || kept.data.attempt.input.request_id === sharedReply.discarded)) {
+            options.attempt = null;
+            options.block = 'reply_discarded';
+            options.status = 'Gmail discarded the draft. Your unsent words are kept here.';
           } else if (kept.data.attempt || sharedReply?.unresolved) {
             options.block = 'reply_save_unknown';
           } else if (options.block === 'reply_original_unavailable') {
@@ -863,10 +901,177 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
         originalSubject: kind === 'reply' || kind === 'reply_all' ? values.subject : undefined,
         status: message === null ? '' : 'Saving…',
         note: kind === 'forward' && parent.attachments?.length ? 'Forwarding attachments comes in a later slice.' : '' };
+      if (sharedReply?.discarded) {
+        options.block = 'reply_discarded';
+        options.status = 'Gmail discarded the draft. Save when your reply is ready.';
+      }
       const draft = mount(area, options);
       if (draft.dirty) void remember(draft);
       return draft;
     } finally { if (opening === token) opening = null; }
+  }
+
+  function recoveryFields(label, values) {
+    const words = el('textarea', { readOnly: true, rows: 5, 'aria-label': `${label} message` });
+    words.value = values.text;
+    return el('div', { class: 'mail-write-body' }, el('p', { text: `${label} · ${values.subject}` }),
+      el('p', { text: `To: ${values.to}${values.cc ? ` · Cc: ${values.cc}` : ''}${values.bcc ? ` · Bcc: ${values.bcc}` : ''}` }), words);
+  }
+
+  // A positive versioned delete receipt settles even if the page left while
+  // it was in flight. Inspecting the kept answer never sends another DELETE.
+  async function recordDiscard(area, key, marker, answer) {
+    const request = marker.discard;
+    if (answer.result !== 'discarded' || answer.draft !== request.draft || answer.version !== request.version || !area.valid()) return false;
+    await area.cache.put('compose', area.account, key, { attempt: marker.attempt, discarded: true });
+    return area.cache.shared;
+  }
+
+  async function replyRecovery(area, parent, id, origin) {
+    const { account, cache } = area;
+    const { thread, message } = parent;
+    const key = sharedKey(thread, message);
+    const locks = window.navigator?.locks;
+    const here = () => {
+      const route = area.recovery();
+      return area.visible() && route?.thread === thread && route?.message === message;
+    };
+    if (!cache.shared || locks === undefined) return notice('This browser could not open shared reply recovery.');
+    await locks.request(`${account}:${key}`, { ifAvailable: true }, async (lock) => {
+      if (!here()) return;
+      if (lock === null) return notice('This reply is open in another tab.');
+      const load = async () => {
+        let marker = (await cache.get('compose', account, key))?.data;
+        const kept = (await cache.get('draft', account, key) ?? await cache.get('draft', account, replyKey('reply', thread, message)))?.data;
+        const input = kept?.attempt?.input;
+        if (!cache.shared || marker === undefined || marker.adopted || marker.discarded || marker.discard ||
+            !input || input.request_id !== marker.attempt || input.account !== account || input.kind !== 'reply' ||
+            input.thread !== thread || input.message !== message || input.draft !== undefined || input.prepared !== undefined) return null;
+        if (marker.receipt === undefined && marker.draft === undefined) {
+          const receipt = await call('draft_save', { ...input, inspect_reply: 'check' });
+          if (!here()) return null;
+          if (receipt.result === 'saved' && receipt.joined && receipt.thread === thread) {
+            marker = { ...marker, receipt: { draft: receipt.draft, version: receipt.version } };
+            await cache.put('compose', account, key, marker);
+          }
+        }
+        const known = marker.receipt?.draft ?? marker.draft;
+        if (known !== undefined ? known !== id : input.guard_reply !== 'guard') return null;
+        const proof = { account, draft: id, thread, parent: message,
+          ...(known === undefined ? { reply_attempt: marker.attempt } : {}) };
+        return { marker, kept, input, proof };
+      };
+      const candidate = await load();
+      if (!here()) return;
+      if (candidate === null) return notice('This draft could not be matched to the held reply. Reopen Reply to check the save.');
+      const found = await call('draft_get', candidate.proof);
+      if (!here() || recoveryDialog !== null) return;
+      if (found.result !== 'draft' || found.draft !== id || found.thread !== thread || typeof found.version !== 'string') {
+        return notice(found.result === 'draft_parent_changed' ? found.description : 'Could not verify this draft for the held reply.');
+      }
+      const gmail = valuesOf(found);
+      const different = !sameFields(candidate.kept.values, gmail) || Boolean(found.bcc) || found.can_edit !== true;
+      const canDiscard = !found.bcc && found.can_edit === true &&
+        (candidate.marker.receipt === undefined || candidate.marker.receipt.version === found.version) &&
+        sameFields({ ...candidate.input, subject: candidate.kept.originalSubject }, gmail);
+      const output = el('p', { role: 'status' });
+      let pending = Promise.resolve();
+      let working = false;
+      let release;
+      const closed = new Promise((resolve) => { release = resolve; });
+      const view = { here, account, close: () => {
+        if (recoveryDialog !== view) return;
+        recoveryDialog = null;
+        dialog.close();
+        dialog.remove();
+        if (here() && origin?.isConnected) origin.focus({ preventScroll: true });
+        void pending.finally(release);
+      } };
+      const cancel = button('Cancel', view.close, { autofocus: true });
+      const use = button('Use Gmail draft', () => { pending = choose(false); }, { 'data-mail-recovery-use': '' });
+      const discard = button('Discard Gmail draft', () => { pending = choose(true); }, { 'data-mail-recovery-discard': '' });
+      const dialog = el('dialog', { class: 'mail-write-discard-dialog', 'aria-labelledby': 'mail-recovery-title', 'data-mail-recovery': '' },
+        el('h2', { id: 'mail-recovery-title', text: 'Use this reply draft?' }),
+        recoveryFields('Gmail', { ...gmail, bcc: found.bcc }), different ? recoveryFields('Kept', candidate.kept.values) : null,
+        different ? el('p', { text: 'Your kept edits will be available when you reopen this reply.' }) : null,
+        canDiscard ? el('p', { text: 'Discard permanently deletes this unsent Gmail draft. Your kept words stay here.' }) : null,
+        el('div', { class: 'mail-write-confirm-row' }, cancel, use, canDiscard ? discard : null), output);
+      async function choose(remove) {
+        if (working || !here() || recoveryDialog !== view) return;
+        working = true;
+        use.disabled = discard.disabled = true;
+        const still = () => here() && recoveryDialog === view && cache.shared;
+        const current = await load();
+        if (!still()) return;
+        if (current === null || current.marker.attempt !== candidate.marker.attempt ||
+            current.kept.revision !== candidate.kept.revision || !sameFields(current.kept.values, candidate.kept.values)) {
+          output.textContent = 'The kept reply changed. Close and review the draft again.';
+          return;
+        }
+        if (remove) {
+          // The Host checks this version and original again under its draft hold.
+          const request = { ...current.proof, version: found.version, request_id: crypto.randomUUID() };
+          const marker = { ...current.marker, discard: request };
+          await cache.put('compose', account, key, marker);
+          const saved = (await cache.get('compose', account, key))?.data;
+          if (saved?.discard?.request_id !== request.request_id) return;
+          if (!still()) {
+            if (area.valid()) await cache.put('compose', account, key, current.marker);
+            return;
+          }
+          const answer = await call('draft_discard', request);
+          if (!await recordDiscard(area, key, marker, answer)) {
+            if (area.valid() && ['draft_changed', 'draft_parent_changed', 'draft_attempt_unproven', 'draft_read_only', 'draft_busy', 'send_open', 'send_closed'].includes(answer.result)) {
+              await cache.put('compose', account, key, current.marker);
+              if (still()) output.textContent = 'The draft changed or is busy. Close and review the draft again.';
+            } else if (still()) output.textContent = 'Could not confirm the discard. Reopen Reply to check it.';
+            return;
+          }
+        } else {
+          const latest = await call('draft_get', current.proof);
+          if (!still()) return;
+          if (latest.result !== 'draft' || latest.draft !== id || latest.thread !== thread || latest.version !== found.version) {
+            output.textContent = 'The draft changed or could not be verified. Close and review the draft again.';
+            return;
+          }
+          await cache.put('compose', account, key, { attempt: current.marker.attempt, draft: id, version: found.version, adopted: true });
+          if (!still()) return;
+        }
+        if (still()) {
+          view.close();
+          notice(remove ? 'Draft discarded. Go back and open Reply to find your kept words.' : 'Draft recovered. Go back and open Reply to continue.');
+          updated(area, thread);
+        }
+      }
+      recoveryDialog = view;
+      document.body.append(dialog);
+      dialog.addEventListener('close', view.close, { once: true });
+      dialog.showModal();
+      await closed;
+    });
+  }
+
+  async function openDraftRow(id, thread, origin) {
+    const area = canWrite();
+    if (area === null || recoveryDialog !== null) return;
+    const recovery = area.recovery();
+    if (recovery !== null) {
+      if (thread !== recovery.thread) return notice('Choose a draft from the reply’s conversation.');
+      return replyRecovery(area, recovery, id, origin);
+    }
+    const { cache, account } = area;
+    const prefix = `brief-reply:${thread}:`;
+    const keys = (await cache.entries('compose', account)).filter((key) => key.startsWith(prefix));
+    const markers = await cache.getMany('compose', account, keys);
+    const draftKeys = (await cache.entries('draft', account)).filter((key) => key.startsWith(prefix) || key.startsWith(`compose:reply:${thread}:`));
+    const pending = await cache.getMany('draft', account, draftKeys);
+    if (!area.visible() || origin?.isConnected === false) return;
+    if ([...markers.values()].some(({ data }) => data.draft === undefined && !data.discarded) ||
+        [...pending.values()].some(({ data }) => data.attempt && ![...markers.values()].some((marker) =>
+          marker.data.attempt === data.attempt.input.request_id && (marker.data.adopted || marker.data.discarded)))) {
+      return notice('A reply save is still held. Open Reply, then use its Open Drafts link to review the draft.');
+    }
+    return openDraft(id, origin);
   }
 
   async function openDraft(id, origin, reload = false, sharedReply) {
@@ -886,15 +1091,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       if (token !== opening || !area.visible() || sender.offerUndo(area.account, id)) return;
       if (sharedReply !== undefined && !area.sendHere(sharedReply.thread)) return;
       if (sharedReply !== undefined && answer.result === 'gone') {
-        // The exact read can also report that the parent is gone. Release
-        // the draft slot only when reading the draft alone confirms deletion.
-        const stored = await call('draft_get', { account: area.account, draft: id });
-        if (token !== opening || !area.visible() || !area.sendHere(sharedReply.thread)) return;
-        if (stored.result === 'gone') await area.cache.remove('compose', area.account, sharedReply.key);
-        if (token === opening && area.visible()) {
-          notice(stored.result === 'gone' ? 'The saved reply is gone. Check the conversation before replying again.'
-            : 'Could not verify this saved reply. Check Drafts in this mailbox.');
-        }
+        notice('Could not verify this saved reply. Check Drafts in this mailbox.');
         return;
       }
       if (sharedReply !== undefined && (answer.result !== 'draft' ||
@@ -910,8 +1107,8 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
         } else notice('Could not read this draft from Gmail.');
         return;
       }
-      const values = { to: addresses(answer.to).join(', '), cc: addresses(answer.cc).join(', '), subject: answer.subject, text: answer.text };
-      const editable = answer.can_edit === true;
+      const values = valuesOf(answer);
+      const editable = answer.can_edit === true && !(sharedReply?.adopted && answer.bcc);
       let options = { id, version: answer.version, thread: answer.thread, values, origin,
         readOnly: !editable, status: editable ? 'Saved' : 'Read-only',
         note: editable ? '' : 'Copy the text into a new draft to edit it here.' };
@@ -930,8 +1127,9 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
           options.status = `Not saved · ${WHY.draft_changed}`;
         }
       }
+      const backup = sharedReply?.keptWords;
       return mount(area, { ...options, slot: sharedReply !== undefined ? 'inline' : reload ? editor?.slot ?? 'dock' : 'dock',
-        checkSend: true, sharedReply });
+        checkSend: true, sharedReply, keptWords: backup !== undefined && !sameFields(options.values, backup) ? backup : undefined });
     } finally { if (opening === token) opening = null; }
   }
 
@@ -944,7 +1142,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       return;
     }
     const locks = window.navigator?.locks;
-    const key = `brief-reply:${thread}:${message}`;
+    const key = sharedKey(thread, message);
     if (locks === undefined || !area.cache.shared) {
       if (exact) notice('This browser could not open a shared reply draft.');
       else if (await area.cache.get('compose', area.account, key) !== null) {
@@ -966,15 +1164,17 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       ]);
       if (!area.visible() || !area.sendHere(thread)) return;
       const kept = current ?? older;
-      if (marker !== null && typeof marker.data.draft !== 'string' && kept === null) {
+      if (marker !== null && typeof marker.data.draft !== 'string' && kept === null && !marker.data.discarded) {
         notice('Gmail may have saved this reply. Check Drafts in this mailbox.');
         return;
       }
       let release;
       const closed = new Promise((resolve) => { release = resolve; });
-      const sharedReply = { key, thread, message, exact, release, unresolved: marker !== null };
+      const sharedReply = { key, thread, message, exact, release, unresolved: marker !== null && !marker.data.discarded,
+        discarded: marker?.data.discarded ? marker.data.attempt : undefined, adopted: marker?.data.adopted === true,
+        keptWords: marker?.data.adopted && kept !== null ? kept.data.values : undefined };
       const pendingReply = kept === null ? undefined : { key: current === null ? legacy : key, kept };
-      const draft = typeof marker?.data.draft === 'string' && pendingReply === undefined
+      const draft = typeof marker?.data.draft === 'string' && (pendingReply === undefined || marker.data.adopted)
         ? await openDraft(marker.data.draft, origin, false, sharedReply)
         : await begin('reply', thread, { id: message }, origin, sharedReply, pendingReply);
       if (draft !== undefined) await closed;
@@ -1190,8 +1390,9 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
 
   return {
     begin, beginBriefReply: (thread, message, origin) => beginSharedReply(thread, message, origin, true),
-    openDraft, threadActions, leave, forget, initDropNotice,
+    openDraftRow, threadActions, leave, forget, initDropNotice,
     invalidate(account) {
+      if (recoveryDialog?.account === account) recoveryDialog.close();
       if (preparedView?.area.account === account) clearPrepared();
       for (const draft of editors.values()) {
         if (draft.area.account === account) dismiss(draft);

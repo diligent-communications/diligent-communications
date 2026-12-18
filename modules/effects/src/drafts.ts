@@ -15,11 +15,18 @@ import { finishPreparedReply, preparedId, preparedReply, reservePreparedReply } 
 
 const ACCOUNT_ID = /^[0-9a-f]{16}$/;
 const MAIL_ID = /^[A-Za-z0-9_-]{1,200}$/;
+const REPLY_REQUEST = /^[A-Za-z0-9._:-]{8,100}$/;
 const KEPT_FINGERPRINT = Symbol.for('diligent.operations.keptFingerprint');
 const account = { kind: 'text', required: true, max: 64, meaning: 'The mailbox ID, as account_list gives it.' } as const;
 const draft = { kind: 'text', required: false, max: 200, meaning: 'The draft ID, as draft_save gives it.' } as const;
 const addressList = { kind: 'text', required: false, min: 0, max: 25_600, meaning: 'Bare mail addresses separated by commas.' } as const;
 const kinds = ['new', 'reply', 'reply_all', 'forward'] as const;
+const replyProofFields = {
+  thread: { kind: 'text', required: false, max: 200, meaning: 'The expected conversation of the reply.' },
+  parent: { kind: 'text', required: false, max: 200, meaning: 'The expected original email of the reply.' },
+  reply_attempt: { kind: 'text', required: false, max: 100, meaning: 'The guarded first save request to verify in the draft.' },
+} as const;
+const inspectReply = { kind: 'choice', required: false, choices: ['check'], meaning: 'Read the exact kept answer without writing to Gmail.' } as const;
 
 const common = {
   gone: 'Gmail no longer has the draft or the message being replied to.',
@@ -60,11 +67,17 @@ const saveResults = {
 const getResults = {
   draft: 'The draft in Gmail, with its version, plain text, can_send and can_edit.',
   draft_parent_changed: 'The saved draft no longer replies to the selected email.',
+  draft_attempt_unproven: 'This draft cannot be verified as the result of this save.',
   reference_level: REFERENCE_LEVEL_DESCRIPTION,
   ...common,
 } as const;
 const { too_long: _size, ...discardFailures } = common;
-const discardResults = { discarded: 'Gmail permanently discarded the unsent draft.', send_open, draft_busy: DRAFT_BUSY, ...discardFailures } as const;
+const discardResults = {
+  discarded: 'Gmail permanently discarded the unsent draft.', send_open, send_closed, draft_busy: DRAFT_BUSY,
+  draft_changed: saveResults.draft_changed, draft_read_only: saveResults.draft_read_only,
+  draft_parent_changed: getResults.draft_parent_changed, draft_attempt_unproven: getResults.draft_attempt_unproven,
+  ...discardFailures,
+} as const;
 
 // Results answered only before a hold is taken and with no Gmail write in this
 // run, beside `draft_busy`. `not_reachable`, `refused_address` and the reply-
@@ -92,7 +105,7 @@ export const draftOperations: readonly Operation[] = [
       cc: addressList,
       bcc: { ...addressList, meaning: 'Reserved. Bcc is off.' },
       guard_reply: { kind: 'choice', required: false, choices: ['guard'], meaning: 'Reserve a first Reply request before asking Gmail to create it.' },
-      inspect_reply: { kind: 'choice', required: false, choices: ['check'], meaning: 'Read the exact kept reply to this request without saving to Gmail.' },
+      inspect_reply: inspectReply,
       subject: { kind: 'text', required: false, min: 0, max: DRAFT_LIMITS.subject, meaning: 'The subject to save. A new reply uses its parent subject. A replacement without a parent or subject keeps the draft’s subject.' },
       text: { kind: 'text', required: true, lines: 'many', keep_space: true, min: 0, max: 65_536, meaning: 'The draft text, up to 40,000 UTF-8 bytes.' },
     },
@@ -107,15 +120,18 @@ export const draftOperations: readonly Operation[] = [
     meaning: 'Read an unsent draft and its current version from Gmail.',
     input: {
       account, draft: { ...draft, required: true },
-      thread: { kind: 'text', required: false, max: 200, meaning: 'The expected conversation when the owner reopens a reply.' },
-      parent: { kind: 'text', required: false, max: 200, meaning: 'The expected original email when the owner reopens a reply.' },
+      ...replyProofFields,
     },
     results: getResults,
   },
   {
     name: 'draft_discard', part: 'effects', level: 'you', changes: true, request_id: true,
     meaning: 'Permanently discard one unsent draft in Gmail.',
-    input: { account, draft: { ...draft, required: true } },
+    input: {
+      account, draft: { ...draft, required: true }, ...replyProofFields,
+      version: { kind: 'text', required: false, max: 200, meaning: 'The current verified version of the reply to discard.' },
+      inspect_reply: inspectReply,
+    },
     results: discardResults,
     shown_once: ['wait_seconds'],
     not_kept: preHoldUnkept,
@@ -158,12 +174,30 @@ function gmailFailure(reply: MailAnswer): Outcome {
 
 // The door supplies its normalized fingerprint input, including the caller.
 // Inspecting an attempt uses that same fingerprint and can only read its answer.
-async function draftSaveFingerprint(_request: string, canonical: string): Promise<string> {
+async function draftFingerprint(_request: string, canonical: string): Promise<string> {
   const [name, who, fields] = JSON.parse(canonical) as [string, string, [string, unknown][]];
-  const save = fields.filter(([key]) => key !== 'inspect_reply');
-  const bytes = new TextEncoder().encode(save.length === fields.length ? canonical : JSON.stringify([name, who, save]));
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  const writeFields = fields.filter(([key]) => key !== 'inspect_reply');
+  return hash(writeFields.length === fields.length ? canonical : JSON.stringify([name, who, writeFields]));
+}
+
+async function hash(value: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+type Mailbox = Extract<Awaited<ReturnType<Connections['openMailbox']>>, { kind: 'ready' }>['mailbox'];
+type DraftWords = Extract<MailAnswer, { kind: 'draft_words' }>;
+
+async function verifyReply(mailbox: Mailbox, found: DraftWords, thread: string, parent: string, attempt?: string): Promise<Outcome | null> {
+  if (found.thread !== thread) return says('draft_parent_changed');
+  if (attempt !== undefined && found.reply_attempt !== await hash(attempt)) return says('draft_attempt_unproven');
+  const original = await mailbox.ask({ call: 'reply_parent', id: parent });
+  if (original.kind !== 'reply_parent') return gmailFailure(original);
+  const headers = replyHeaders(original);
+  if (headers === null || original.thread !== thread || headers.message !== savedReplyHeaders(found.in_reply_to, found.references)?.message) {
+    return says('draft_parent_changed');
+  }
+  return null;
 }
 
 export function draftsWork(store: Store, connections: Connections): Readonly<Record<string, Work>> {
@@ -286,7 +320,8 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
         } else if (input.kind === 'forward' && !/^fwd:/i.test(subject)) {
           subject = `Fwd: ${subject}`;
         }
-        raw = await draftRaw({ ...content, from: mailbox.address, subject, reply }, now);
+        const replyAttempt = guarded ? await hash(request) : undefined;
+        raw = await draftRaw({ ...content, from: mailbox.address, subject, reply, replyAttempt }, now);
         if (raw === null) return preflightFailure(says('refused'));
       }
 
@@ -354,7 +389,7 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
       } finally {
         if (id !== null && holder !== null && !keep) await releaseHold(store, account, id, holder);
       }
-    }, { [KEPT_FINGERPRINT]: draftSaveFingerprint }),
+    }, { [KEPT_FINGERPRINT]: draftFingerprint }),
     // A read: no row of a draft refuses it, whatever its state.
     async draft_get({ caller, input }) {
       const account = String(input.account);
@@ -363,8 +398,10 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
       if (!MAIL_ID.test(id)) return invalid('draft', 'must be a draft ID');
       const thread = input.thread === undefined ? null : String(input.thread);
       const parent = input.parent === undefined ? null : String(input.parent);
-      if ((thread !== null || parent !== null) && (caller.kind !== 'you' ||
-        thread === null || parent === null || !MAIL_ID.test(thread) || !MAIL_ID.test(parent))) {
+      const attempt = input.reply_attempt === undefined ? undefined : String(input.reply_attempt);
+      if ((thread !== null || parent !== null || attempt !== undefined) && (caller.kind !== 'you' ||
+        thread === null || parent === null || !MAIL_ID.test(thread) || !MAIL_ID.test(parent) ||
+        (attempt !== undefined && !REPLY_REQUEST.test(attempt)))) {
         return invalid('parent', 'needs the owner and both the conversation and original email IDs');
       }
       const refused = await referenceRefusal(store, caller, account);
@@ -376,33 +413,38 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
         bcc: caller.kind === 'agent' ? 'presence' : undefined,
       });
       if (found.kind !== 'draft_words') return gmailFailure(found);
-      if (parent !== null) {
-        if (found.thread !== thread) return says('draft_parent_changed');
-        const original = await opened.mailbox.ask({ call: 'reply_parent', id: parent });
-        if (original.kind !== 'reply_parent') return gmailFailure(original);
-        const headers = replyHeaders(original);
-        if (headers === null || original.thread !== thread ||
-            headers.message !== savedReplyHeaders(found.in_reply_to, found.references)?.message) {
-          return says('draft_parent_changed');
-        }
+      if (thread !== null && parent !== null) {
+        const failed = await verifyReply(opened.mailbox, found, thread, parent, attempt);
+        if (failed !== null) return failed;
         if (!await opened.mailbox.isStillConnected()) return says('not_reachable');
       }
       const { bcc: _bcc, ...words } = found.words;
       const shown = caller.kind === 'agent' ? { ...words, has_bcc: found.has_bcc } : found.words;
       return says('draft', { draft: found.id, version: found.version, thread: found.thread, ...shown });
     },
-    async draft_discard({ input, run }) {
+    draft_discard: Object.assign(async ({ input, run }: Call) => {
+      if (input.inspect_reply !== undefined) return says('draft_busy');
       const before = run === undefined ? undefined : asked.get(run);
       if (before !== undefined) return before;
       const account = String(input.account);
       const id = String(input.draft);
       if (!ACCOUNT_ID.test(account)) return invalid('account', 'must be a mailbox ID');
       if (!MAIL_ID.test(id)) return invalid('draft', 'must be a draft ID');
+      const version = input.version === undefined ? undefined : String(input.version);
+      const thread = input.thread === undefined ? undefined : String(input.thread);
+      const parent = input.parent === undefined ? undefined : String(input.parent);
+      const attempt = input.reply_attempt === undefined ? undefined : String(input.reply_attempt);
+      if ([version, thread, parent, attempt].some((field) => field !== undefined) &&
+        (version === undefined || thread === undefined || parent === undefined || ![version, thread, parent].every((field) => MAIL_ID.test(field)) ||
+        (attempt !== undefined && !REPLY_REQUEST.test(attempt)))) {
+        return invalid('version', 'needs the version, conversation and original email IDs of the reply');
+      }
       // A draft whose send is open is withdrawn with `send_withdraw`, never
-      // discarded. One whose send has closed can have no send behind it, so
-      // it is discarded without a hold, where Gmail still has it.
+      // discarded. A closed send leaves ordinary discard available. Recovery
+      // discard requires the same hold as a versioned save.
       const row = await rowOf(store, account, id);
       if (row?.state === 'open') return says('send_open', { draft: id }, `account:${account}`);
+      if (version !== undefined && row !== undefined && row.state !== 'held') return says('send_closed', { draft: id }, `account:${account}`);
       const opened = await connections.openMailbox(account, 'change');
       if (opened.kind !== 'ready') return says(opened.kind);
       let holder: string | null = null;
@@ -412,23 +454,31 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
           holder = mine;
         } else {
           // Another's hold, or a claim opened meanwhile, refuses. A claim
-          // that has closed meanwhile lets the discard through.
+          // that has closed meanwhile lets an ordinary discard through.
           const met = await rowOf(store, account, id);
-          const refusal = met === undefined ? says('draft_busy', { draft: id }, `account:${account}`) : refusedBy(met, account, id, false);
+          const refusal = met === undefined ? says('draft_busy', { draft: id }, `account:${account}`) : refusedBy(met, account, id, version !== undefined);
           if (refusal !== null) return refusal;
         }
       }
       let keep = false;
       try {
+        if (version !== undefined && thread !== undefined && parent !== undefined) {
+          const found = await opened.mailbox.ask({ call: 'draft_get', id, format: 'full', editableText: editableDraftText });
+          if (found.kind !== 'draft_words') return gmailFailure(found);
+          if (found.version !== version) return says('draft_changed', { draft: id }, `account:${account}`);
+          const failed = await verifyReply(opened.mailbox, found, thread, parent, attempt);
+          if (failed !== null) return failed;
+          if (!found.words.can_edit || found.has_bcc) return says('draft_read_only', { draft: id }, `account:${account}`);
+        }
         if (!await opened.mailbox.isStillConnected()) return says('not_reachable');
         if (holder !== null && !await confirmHold(store, account, id, holder)) return says('draft_busy', { draft: id }, `account:${account}`);
         const discarded = await opened.mailbox.ask({ call: 'draft_delete', id });
         keep = unanswered(discarded);
         if (discarded.kind !== 'draft_deleted') return answeredAs(run, gmailFailure(discarded));
-        return answeredAs(run, says('discarded', { draft: id }, `account:${account}`));
+        return answeredAs(run, says('discarded', { draft: id, ...(version === undefined ? {} : { version }) }, `account:${account}`));
       } finally {
         if (holder !== null && !keep) await releaseHold(store, account, id, holder);
       }
-    },
+    }, { [KEPT_FINGERPRINT]: draftFingerprint }),
   };
 }

@@ -424,6 +424,20 @@ The Reply action reads the selected matter version and message link through `rep
 
 Brief and the thread's Reply action share the first-save attempt and acknowledged draft ID for the same original across tabs in one signed-in browser profile. A second tab can reopen that draft after the first editor closes. A definite refusal keeps the words for another save. A guarded attempt can resume with the same request after reload. A pending Reply kept under the earlier compose key opens with its original words and request. The editor checks that request's receipt without resending it. An uncertain first save keeps its words available within the device's existing retention limits and links to Drafts. Send still requires the normal Mail action. On a phone, Tab and Shift+Tab stay within the full-screen editor.
 
+### Recover an existing reply draft
+
+The signed-in browser's shared Reply marker owns the attempt for one mailbox, conversation and original. Gmail owns the saved draft and its current version. The device's pending editor record owns the latest unsent local words. A kept Host save receipt identifies the draft and the version the Host saw. The current exact-parent read identifies the version the person can choose now.
+
+| State | Transition |
+| --- | --- |
+| Pending first save | Replay a guarded request with the same input, or inspect an older receipt without writing. A definite refusal permits a fresh save. An exact saved receipt can reopen the same version when doing so would leave the local fields intact. |
+| Held attempt | **Open Drafts** carries the original into the same mailbox's Drafts. A row must pass the exact-parent read and match the kept draft ID or a positive match to the original guarded create. Read failures, wrong parents, unproven matches and missing drafts leave the attempt held. Ordinary Drafts cannot open a possibly related draft for editing or sending while the reply is held. |
+| Verified candidate | Show the current Gmail fields and any different local fields before the owner chooses. Hold the same Reply lock used by Brief and Mail. Recheck the attempt, mailbox, original, draft ID and version when applying the choice. A new version requires a new review. Leaving the list cancels an unconfirmed choice. |
+| Adopted | Use the verified existing ID for the reply, and keep different local words available in the editor under the existing device retention limits. Adoption makes no Gmail write. A later edit uses the regular versioned save. |
+| Discarded | Offer verified discard only for a supported draft matching the original submitted content. Only a positive exact discard receipt settles the attempt. Keep the latest local fields, require an explicit save to start another draft, and keep Send unavailable until it saves. |
+
+The Mail cache persists these records through reload in the same signed-in profile. The normal owner/session and mailbox wipes still apply. The comparison and its confirmation are page-only. An unresolved marker can outlive cached words, and losing the words does not establish a discard. A link back to the conversation keeps its existing Brief return when applicable.
+
 ## Simulated text replies
 
 The disposable loopback host offers the same composer in Texts, on a linked Brief message and after a call. The owner explicitly chooses a verified destination and paired sending line. Drafts and recovery records are scoped to the sign-in and the original communication. A closed or unproven pickup window takes a fresh review of the exact text and choices before a replacement can be approved.

@@ -287,7 +287,7 @@ export type MailAnswer =
   | { kind: 'drafts'; drafts: DraftIdentity[] }
   | ({ kind: 'draft_saved' | 'draft_version' } & DraftIdentity)
   | ({ kind: 'draft_raw'; raw: string } & DraftIdentity)
-  | ({ kind: 'draft_words'; words: DraftWords; from: string; has_bcc: boolean; in_reply_to: string; references: string } & DraftIdentity)
+  | ({ kind: 'draft_words'; words: DraftWords; from: string; has_bcc: boolean; reply_attempt: string; in_reply_to: string; references: string } & DraftIdentity)
   // A draft by its headers: whether its To, Cc and Bcc hold anything, never
   // what they hold, and its Message-ID when that is of Gmail's form.
   | ({ kind: 'draft_headers'; has_to: boolean; has_cc: boolean; has_bcc: boolean; message_id: string | null } & DraftIdentity)
@@ -908,7 +908,8 @@ function goodMailAnswer(request: Exclude<GmailCall, { call: 'draft_send' | 'mess
     const editable = request.editableText?.(message.payload) ?? null;
     return {
       kind: 'draft_words', ...identity, has_bcc: Array.isArray(headers) && anyHeader(headers, 'bcc'),
-      from: headerOf(headers, 'from'), in_reply_to: headerOf(headers, 'in-reply-to'), references: headerOf(headers, 'references'),
+      from: headerOf(headers, 'from'), reply_attempt: headerOf(headers, 'x-diligent-reply-attempt'),
+      in_reply_to: headerOf(headers, 'in-reply-to'), references: headerOf(headers, 'references'),
       words: {
         to: headerOf(headers, 'to'), cc: headerOf(headers, 'cc'), bcc: request.bcc === 'presence' ? '' : headerOf(headers, 'bcc'),
         subject: subjectText(headerOf(headers, 'subject')), text: editable ?? readingOf(message.payload).text,
