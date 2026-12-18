@@ -67,6 +67,7 @@ export class PageNode {
   parent: PageNode | null = null;
   listeners = new Map<string, Listener[]>();
   onclick: Listener | null = null;
+  scrollTop = 0;
   // How many times this node's children were replaced whole: a view is drawn
   // by replacing the children of its box, so this counts its drawings.
   replaced = 0;
@@ -190,8 +191,11 @@ export class PageNode {
 
   // The controls of a form, as a form's `elements` holds them. A control's
   // name and type are its attributes here.
-  get elements(): PageNode[] {
-    return ['input', 'select', 'textarea', 'button'].flatMap((tag) => this.querySelectorAll(tag));
+  get elements(): PageNode[] & { namedItem(name: string): PageNode | null } {
+    const controls = ['input', 'select', 'textarea', 'button'].flatMap((tag) => this.querySelectorAll(tag));
+    return Object.assign(controls, {
+      namedItem: (name: string) => controls.find((control) => control.name === name || control.getAttribute('id') === name) ?? null,
+    });
   }
 
   get name(): string {
@@ -227,6 +231,10 @@ export class PageNode {
 
   append(...items: (PageNode | string)[]): void {
     for (const item of items) {
+      if (item instanceof PageNode && item.tag === '#document-fragment') {
+        this.append(...item.children.splice(0));
+        continue;
+      }
       if (typeof item !== 'string') {
         item.remove();
         item.parent = this;
@@ -303,6 +311,19 @@ export class PageNode {
       node = node.parent;
     }
     return node === this ? this.#focused : null;
+  }
+
+  get isConnected(): boolean {
+    let root: PageNode = this;
+    while (root.parent) root = root.parent;
+    return root.tag === '#document';
+  }
+
+  contains(node: PageNode | null): boolean {
+    for (let current = node; current !== null; current = current.parent) {
+      if (current === this) return true;
+    }
+    return false;
   }
 
   focus(): void {
@@ -539,7 +560,9 @@ export async function openPage(options: {
     body,
     documentElement: root.querySelector('html')!,
     createElement: (tag: string) => new PageNode(tag),
+    createTextNode: (words: string) => words,
     createElementNS: (_space: string, tag: string) => new PageNode(tag),
+    createDocumentFragment: () => new PageNode('#document-fragment'),
     getElementById: (id: string) => root.querySelector(`[id="${id}"]`),
   });
 

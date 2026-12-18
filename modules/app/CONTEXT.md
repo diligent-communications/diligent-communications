@@ -424,6 +424,10 @@ The Reply action reads the selected matter version and message link through `rep
 
 Tabs in the same signed-in browser profile share the first-save attempt and the acknowledged draft ID for that original. Only one tab opens the Brief reply at a time. If the result of the first save is uncertain, the reply remains held for inspection in Drafts. Send still requires the normal Mail action.
 
+## Simulated text replies
+
+The disposable loopback host offers the same composer in Texts, on a linked Brief message and after a call. The owner explicitly chooses a verified destination and paired sending line. Drafts and recovery records are scoped to the sign-in and the original communication. A closed or unproven pickup window takes a fresh review of the exact text and choices before a replacement can be approved.
+
 ## Create a GitHub issue
 
 The selected matter's More menu opens an owner dialog which identifies the selected matter. Leaving that route or signing out closes the dialog and clears its confirmation. On an install that can create issues, the dialog shows the private destination, pre-fills the editable issue title, and starts with a blank editable body. Activating Create asks [Effects](../effects/CONTEXT.md#github-issues-from-the-brief) to send. A confirmed issue number remains in the same Brief row, including in Waiting and the fallback list. Activating the number verifies the current address before the screen offers a link. For unresolved creation, the owner can review a verified existing issue then select Attach existing issue.

@@ -26,11 +26,39 @@ export interface Store {
 // The table behind `stillTrue`. It never holds a row.
 export const GUARD_TABLE = 'CREATE TABLE store_guard (held INTEGER NOT NULL CHECK (held = 1)) STRICT';
 
+const BEFORE_LAND = Symbol.for('diligent.store.beforeLand');
+const STORE_SCOPE = Symbol.for('diligent.store.scope');
+type GuardedWrite = Write & { [BEFORE_LAND]?: () => boolean };
+
+// Identifies the underlying database handle for a Store opened with `openStore`,
+// falling back to the Store object itself for test stubs. Separate handles on
+// the same database share one scope, while a restarted database gets a new one.
+export function storeScope(store: Store): object {
+  return (store as Store & { [STORE_SCOPE]?: object })[STORE_SCOPE] ?? store;
+}
+
 // A write that changes nothing, and makes the whole landing clash unless
 // `query` still finds a row. A part adds one to its writes when they rest on
 // something it read earlier, so that a change in between is never written over.
 export function stillTrue(query: string, values: readonly Value[]): Write {
   return { sql: `INSERT INTO store_guard (held) SELECT 0 WHERE NOT EXISTS (${query})`, values };
+}
+
+// Like `stillTrue`, plus a synchronous check that `openStore.land` evaluates
+// right before sending the batch to the database so a prepared batch waiting
+// on the store still clashes if an in-process invariant no longer holds.
+export function stillTrueBeforeLand(query: string, values: readonly Value[], holds: () => boolean): Write {
+  return Object.assign(stillTrue(query, values), { [BEFORE_LAND]: holds });
+}
+
+function beforeLandHolds(writes: readonly Write[]): boolean {
+  for (const write of writes) {
+    const check = (write as GuardedWrite)[BEFORE_LAND];
+    if (check !== undefined && !check()) {
+      return false;
+    }
+  }
+  return true;
 }
 
 const UPGRADES =
@@ -39,35 +67,41 @@ const UPGRADES =
 // Opens the database, first applying any table step that has not been applied.
 export async function openStore(db: D1Database, tables: readonly Tables[], now: Date = new Date()): Promise<Store> {
   let queries = await upgrade(db, tables, now);
-  return {
-    queries: () => queries,
-    async rows<Row>(sql: string, ...values: Value[]): Promise<Row[]> {
-      queries += 1;
-      const found = await db.prepare(sql).bind(...values).all<Row>();
-      return found.results;
-    },
-    async land(writes: readonly Write[]): Promise<'landed' | 'clash'> {
-      if (writes.length === 0) {
-        return 'landed';
-      }
-      queries += 1;
-      try {
-        // A batch is one transaction: a failure rolls every statement back.
-        await db.batch(writes.map((write) => db.prepare(write.sql).bind(...write.values)));
-        return 'landed';
-      } catch (error) {
-        if (isClash(error)) {
+  return Object.assign(
+    {
+      queries: () => queries,
+      async rows<Row>(sql: string, ...values: Value[]): Promise<Row[]> {
+        queries += 1;
+        const found = await db.prepare(sql).bind(...values).all<Row>();
+        return found.results;
+      },
+      async land(writes: readonly Write[]): Promise<'landed' | 'clash'> {
+        if (writes.length === 0) {
+          return 'landed';
+        }
+        if (!beforeLandHolds(writes)) {
           return 'clash';
         }
-        throw error;
-      }
+        queries += 1;
+        try {
+          // A batch is one transaction: a failure rolls every statement back.
+          await db.batch(writes.map((write) => db.prepare(write.sql).bind(...write.values)));
+          return 'landed';
+        } catch (error) {
+          if (isClash(error)) {
+            return 'clash';
+          }
+          throw error;
+        }
+      },
+      async landOne<Row>(write: Write): Promise<Row[]> {
+        queries += 1;
+        const changed = await db.prepare(write.sql).bind(...write.values).all<Row>();
+        return changed.results;
+      },
     },
-    async landOne<Row>(write: Write): Promise<Row[]> {
-      queries += 1;
-      const changed = await db.prepare(write.sql).bind(...write.values).all<Row>();
-      return changed.results;
-    },
-  };
+    { [STORE_SCOPE]: db },
+  );
 }
 
 function isClash(error: unknown): boolean {

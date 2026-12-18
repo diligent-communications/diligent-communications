@@ -1,7 +1,7 @@
 import { isActivityEntry } from '../../../contracts/activity.ts';
 import type { ActivityEntry } from '../../../contracts/activity.ts';
 import { ANY_OPERATION_RESULTS, DOOR_OFF, REQUEST_ID_FIELD, checkInput } from '../../../contracts/operation.ts';
-import type { Answer, AnyOperationResult, KeptAnswerCheck, Operation, Outcome, Standing, Work, Write } from '../../../contracts/operation.ts';
+import type { Answer, AnyOperationResult, Call, KeptAnswerCheck, Operation, Outcome, Standing, Work, Write } from '../../../contracts/operation.ts';
 import { OPEN_DOORS, levelOf, levelReaches, whoOf } from '../../../contracts/who.ts';
 import type { Caller, OpenDoor, Who } from '../../../contracts/who.ts';
 import { activityWrite } from '../../store/src/activity.ts';
@@ -88,6 +88,14 @@ export function refusal(result: AnyOperationResult, about?: string): Answer {
   return { result, description: about === undefined ? meaning : `${meaning} ${about}` };
 }
 
+export const KEPT_REPLAY = Symbol.for('diligent.operations.keptReplay');
+export const KEPT_FINGERPRINT = Symbol.for('diligent.operations.keptFingerprint');
+const CONDITIONAL_OUTCOME = Symbol.for('diligent.operations.conditionalOutcome');
+type ConditionalFallback = { when: Write; otherwise: { answer: Answer; on?: string } };
+type KeptReplayHook = (call: Call, answer: Answer) => Promise<'ok' | 'clash'>;
+type KeptFingerprint = (request: string, checked: string) => Promise<string | null>;
+type WorkWithKeptHooks = Work & { [KEPT_REPLAY]?: KeptReplayHook; [KEPT_FINGERPRINT]?: KeptFingerprint };
+
 // `operations` is the list the door serves. The running program gives none,
 // so it serves the operations list and nothing else. A test may give its own,
 // to put an operation of its own beside the list's.
@@ -97,8 +105,9 @@ export function openDoor(options: {
   now?: () => Date;
   operations?: readonly Operation[];
   keptChecks?: Readonly<Record<string, KeptAnswerCheck>>;
+  ownerViewGuard?: Write;
 }): Door {
-  const { store, work, keptChecks } = options;
+  const { store, work, keptChecks, ownerViewGuard } = options;
   const now = options.now ?? (() => new Date());
   const operations = new Map((options.operations ?? operationList).map((operation) => [operation.name, operation]));
   for (const name of operations.keys()) {
@@ -109,6 +118,13 @@ export function openDoor(options: {
   for (const name of Object.keys(work)) {
     if (!operations.has(name)) {
       throw new Error(`The work ${name} is not in the operations list.`);
+    }
+    const hooks = work[name] as WorkWithKeptHooks;
+    if (hooks[KEPT_REPLAY] !== undefined || hooks[KEPT_FINGERPRINT] !== undefined) {
+      const operation = operations.get(name);
+      if (operation?.level !== 'you' || !operation.request_id) {
+        throw new Error(`Kept-answer hooks for ${name} need an owner operation with a request ID.`);
+      }
     }
   }
   for (const name of Object.keys(keptChecks ?? {})) {
@@ -591,7 +607,12 @@ export function openDoor(options: {
       }
     };
     stageReplay();
-    const fingerprint = requestKey === null ? null : await fingerprintOf(name, who, check.input);
+    const hooks = work[name] as WorkWithKeptHooks;
+    const protect = hooks[KEPT_FINGERPRINT];
+    const fingerprint = requestKey === null ? null : protect === undefined
+      ? await fingerprintOf(name, who, check.input)
+      : await protect(requestKey, fingerprintInput(name, who, check.input));
+    if (requestKey !== null && fingerprint === null) return { answer: refusal('unavailable') };
     const readKept = async () => {
       if (requestKey === null) {
         return undefined;
@@ -652,7 +673,8 @@ export function openDoor(options: {
       if (requestKey !== null && fingerprint !== null) {
         const kept = await readKept();
         if (kept !== undefined) {
-          if (kept.fingerprint !== fingerprint) {
+          if (kept.fingerprint !== fingerprint &&
+            (protect === undefined || kept.fingerprint !== await fingerprintOf(name, who, check.input))) {
             return refuse(notes, skipSeenFallback, actor, operation, who, at, refusal('request_id_reused'));
           }
           // The repeat: the same answer. The change is not made again and no
@@ -660,7 +682,10 @@ export function openDoor(options: {
           // the caller was seen. A protected caller gets its reply only while its
           // standing and any part-specific guard hold.
           if (!requiresStanding) {
-            return { answer: JSON.parse(kept.answer) as Answer };
+            if (ownerViewGuard !== undefined && (await store.land([ownerViewGuard])) !== 'landed') continue;
+            const answer = JSON.parse(kept.answer) as Answer;
+            if (await hooks[KEPT_REPLAY]?.({ caller: reader, input: check.input, now: at, run }, answer) === 'clash') continue;
+            return { answer };
           }
           const checked = await keptChecks?.[name]?.({ caller: reader, input: check.input, now: at, run });
           const guard = checked === undefined ? [] : [checked.guard];
@@ -708,7 +733,98 @@ export function openDoor(options: {
       // effect's unkept warning or `text_add`'s `already_have`, keeps its line
       // unbounded.
       const isWorkRefusal = actor !== null && (WORK_REFUSALS.has(answer.result) || (operation.refusals ?? []).includes(answer.result));
-      if (isWorkRefusal) {
+      const conditional = (outcome as Outcome & { [CONDITIONAL_OUTCOME]?: ConditionalFallback })[CONDITIONAL_OUTCOME];
+      if (conditional !== undefined) {
+        const alt = conditional.otherwise.answer;
+        if (!Object.hasOwn(operation.results, alt.result) && !Object.hasOwn(ANY_OPERATION_RESULTS, alt.result)) {
+          throw new Error(`${name} answered ${alt.result}, which is not one of its named results.`);
+        }
+        if (alt.result === DOOR_OFF) {
+          throw new Error(`The work of ${name} answered ${DOOR_OFF}, which only the door answers.`);
+        }
+        if (caller.kind !== 'you' || requestKey === null || fingerprint === null) {
+          throw new Error(`${name} returned a conditional outcome outside a keyed owner call.`);
+        }
+        const altUnkept = (operation.not_kept ?? []).includes(alt.result);
+        if (isUnkept || altUnkept) {
+          throw new Error(`${name} returned a conditional outcome with an unkept result.`);
+        }
+        if ((operation.shown_once ?? []).length > 0) {
+          throw new Error(`${name} returned a conditional outcome on an operation with shown_once fields.`);
+        }
+        if (answer.result === alt.result) {
+          throw new Error(`${name} returned a conditional outcome with identical primary and alternate results.`);
+        }
+        const altJson = JSON.stringify(alt);
+        const actorWho = outcome.as ?? who;
+        if (operation.changes && actorWho !== null) {
+          const primaryEntry: ActivityEntry = { at: at.toISOString(), who: actorWho, operation: operation.name, on: outcome.on ?? null, result: answer.result };
+          const altEntry: ActivityEntry = { at: at.toISOString(), who: actorWho, operation: operation.name, on: conditional.otherwise.on ?? null, result: alt.result };
+          if (!isActivityEntry(primaryEntry) || !isActivityEntry(altEntry)) {
+            throw new TypeError('An activity line must be exactly: at, who, operation, on, result.');
+          }
+        }
+        const activityWrites: Write[] = operation.changes && actorWho !== null
+          ? [{
+              sql: `WITH cond(ok) AS (SELECT EXISTS (${conditional.when.sql}))
+                INSERT INTO activity (at, who, operation, on_what, result)
+                SELECT ?, ?, ?, CASE WHEN ok THEN ? ELSE ? END, CASE WHEN ok THEN ? ELSE ? END FROM cond`,
+              values: [
+                ...conditional.when.values,
+                at.toISOString(),
+                actorWho,
+                operation.name,
+                outcome.on ?? null,
+                conditional.otherwise.on ?? null,
+                answer.result,
+                alt.result,
+              ],
+            }]
+          : [];
+        const keptWrites: Write[] = [{
+          sql: `WITH cond(ok) AS (SELECT EXISTS (${conditional.when.sql}))
+            INSERT INTO operations_requests (request_id, fingerprint, answer, kept_at)
+            SELECT ?, ?, CASE WHEN ok THEN ? ELSE ? END, ? FROM cond`,
+          values: [...conditional.when.values, requestKey, fingerprint, keptEntry!.answerJson, altJson, at.toISOString()],
+        }];
+        const consistencyGuard: Write[] = [
+          stillTrue(
+            `WITH cond(ok) AS (SELECT EXISTS (${conditional.when.sql}))
+              SELECT 1 FROM cond
+              WHERE EXISTS (SELECT 1 FROM operations_requests WHERE request_id = ? AND fingerprint = ? AND answer = CASE WHEN cond.ok THEN ? ELSE ? END)
+                AND ${activityWrites.length > 0
+                  ? `EXISTS (SELECT 1 FROM activity WHERE rowid = (SELECT MAX(rowid) FROM activity)
+                      AND at = ? AND who = ? AND operation = ?
+                      AND on_what IS (CASE WHEN cond.ok THEN ? ELSE ? END)
+                      AND result = CASE WHEN cond.ok THEN ? ELSE ? END)`
+                  : '1 = 1'}`,
+            [
+              ...conditional.when.values,
+              requestKey,
+              fingerprint,
+              keptEntry!.answerJson,
+              altJson,
+              ...(activityWrites.length > 0
+                ? [at.toISOString(), actorWho, operation.name, outcome.on ?? null, conditional.otherwise.on ?? null, answer.result, alt.result]
+                : []),
+            ],
+          ),
+        ];
+        const writes: Write[] = [...(outcome.writes ?? []), ...activityWrites, ...keptWrites, ...consistencyGuard];
+        if ((await land([...(ownerViewGuard === undefined ? [] : [ownerViewGuard]), ...standingNow(), ...writes], outcome.finalCheck)) === 'landed') {
+          const committed = await readKept();
+          if (committed === undefined || committed.fingerprint !== fingerprint) {
+            throw new Error(`${name} landed a conditional outcome without a matching kept answer.`);
+          }
+          if (committed.answer === keptEntry!.answerJson) {
+            return outcome.session === undefined ? { answer } : { answer, session: outcome.session };
+          }
+          if (committed.answer === altJson) {
+            return { answer: alt };
+          }
+          throw new Error(`${name} landed an unexpected conditional answer.`);
+        }
+      } else if (isWorkRefusal) {
         const landing = await landBoundedRefusal({
           actor,
           at,
@@ -745,7 +861,8 @@ export function openDoor(options: {
         // without it: not a row of the work, the line of the accepted call or
         // its kept answer. A protected result with nothing to write still goes
         // through a landing, which is then the check alone.
-        if ((await land([...standingNow(), ...writes], outcome.finalCheck)) === 'landed') {
+        const view = ownerViewGuard === undefined ? [] : [ownerViewGuard];
+        if ((await land([...view, ...standingNow(), ...writes], outcome.finalCheck)) === 'landed') {
           return outcome.session === undefined ? { answer } : { answer, session: outcome.session };
         }
       }
@@ -772,11 +889,26 @@ export function openDoor(options: {
 // A fingerprint of who asked for what. The same request ID with a different
 // operation, caller or input has a different one.
 async function fingerprintOf(name: string, who: Who | null, input: Record<string, unknown>): Promise<string> {
+  const bytes = new TextEncoder().encode(fingerprintInput(name, who, input));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export function fingerprintInput(name: string, who: Who | null, input: Record<string, unknown>): string {
   const fields = Object.keys(input)
     .filter((field) => field !== REQUEST_ID_FIELD)
     .sort()
     .map((field) => [field, input[field]]);
-  const bytes = new TextEncoder().encode(JSON.stringify([name, who, fields]));
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return JSON.stringify([name, who, fields]);
+}
+
+export async function readExactKeptAnswer(store: Store, request: string, fingerprint: string | null) {
+  if (fingerprint === null) return null;
+  const [kept] = await store.rows<{ answer: string }>(
+    'SELECT answer FROM operations_requests WHERE request_id = ? AND fingerprint = ?', request, fingerprint);
+  return kept ? {
+    answer: JSON.parse(kept.answer) as Answer,
+    check: stillTrue('SELECT 1 FROM operations_requests WHERE request_id = ? AND fingerprint = ? AND answer = ?',
+      [request, fingerprint, kept.answer]),
+  } : null;
 }

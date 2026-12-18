@@ -121,6 +121,11 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'effects.send_cancel',
     'effects.send_status',
     'effects.send_withdraw',
+    'effects.text_send',
+    'effects.text_send_attempt_status',
+    'effects.text_send_origin',
+    'effects.text_send_preview',
+    'effects.text_send_status',
     'links.link_accept_person',
     'links.link_matter_project',
     'links.link_project_matters',
@@ -319,6 +324,11 @@ test('the levels, request IDs and named results are the ones the operations tabl
     mail_change: ['you', true, mailRead('changed', 'needs_wider_permission').split(' ').filter((name) => name !== 'reference_level').join(' ')],
     draft_save: ['you', true, draftResults('draft_busy', 'draft_changed', 'draft_read_only', 'prepared_create_unknown', 'prepared_preflight_failed', 'prepared_unavailable', 'refused', 'saved', 'send_closed', 'send_open', 'too_long')],
     draft_get: ['prepare', false, draftResults('draft', 'draft_parent_changed', 'reference_level', 'too_long')],
+    text_send: ['you', true, 'accepted refused text_too_large unavailable'],
+    text_send_attempt_status: ['you', false, 'found not_found'],
+    text_send_origin: ['you', false, 'found not_found'],
+    text_send_preview: ['you', false, 'eligible group missing no_line'],
+    text_send_status: ['you', false, 'found not_found'],
     draft_discard: ['you', true, draftResults('discarded', 'draft_busy', 'send_open')],
     action_prepare: ['prepare', true, 'already_prepared mailbox_unavailable prepared too_long too_many'],
     action_list: ['read', false, 'listed'],
@@ -379,6 +389,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
       ['sources', 'capture_report', false],
       ['effects', 'draft_get', false],
       ['effects', 'send_status', false],
+      ['effects', 'text_send_status', false],
       ['effects', 'event_status', false],
       ['effects', 'github_issue_read', false],
     ],
@@ -401,15 +412,15 @@ test("the door's contract names every read that may write bookkeeping, as the op
   const marked = operationList.filter((operation) => operation.bookkeeping === true);
   const sorting = marked.filter((operation) => operation.part === 'sorting');
   const others = marked.filter((operation) => operation.part !== 'sorting');
-  assert.deepEqual(others.map((operation) => operation.name), ['source_open', 'capture_report', 'draft_get', 'send_status', 'event_status', 'github_issue_read']);
-  const words = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+  assert.deepEqual(others.map((operation) => operation.name), ['source_open', 'capture_report', 'draft_get', 'send_status', 'text_send_status', 'event_status', 'github_issue_read']);
+  const words = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven'];
   // The sentence that says which reads they are, and its count, from the list.
   assert.ok(
-    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [sources](../sources/CONTEXT.md)' \`source_open\` and \`capture_report\`, and [effects](../effects/CONTEXT.md)' \`draft_get\`, \`send_status\`, \`event_status\` and \`github_issue_read\``),
+    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [sources](../sources/CONTEXT.md)' \`source_open\` and \`capture_report\`, and [effects](../effects/CONTEXT.md)' \`draft_get\`, \`send_status\`, \`text_send_status\`, \`event_status\` and \`github_issue_read\``),
     'the sentence on reads that write bookkeeping',
   );
   // And the check row that names them.
-  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`source_open\`, \`capture_report\`, \`draft_get\`, \`send_status\`, \`event_status\` and \`github_issue_read\` |`), 'the check row');
+  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`source_open\`, \`capture_report\`, \`draft_get\`, \`send_status\`, \`text_send_status\`, \`event_status\` and \`github_issue_read\` |`), 'the check row');
   // No other count of them is left behind.
   assert.equal(/The (four|five|six|seven|eight) that say so are|are sorting's four \|/.test(contract), false);
 });
@@ -1112,6 +1123,7 @@ test('a result an operation names as not kept leaves its line and no kept answer
       ['contact_suggestion_accept', ['number_taken']],
       ['call_add', ['unknown_line', 'dated_ahead']], ['call_words_add', ['unknown_call', 'out_of_order', 'too_long']],
       ['text_add', ['unknown_line', 'dated_ahead', 'limit_reached']], ['draft_save', saveUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept],
+      ['text_send', ['unavailable']],
       ['agent_mail_set', ['mail_policy_changed', 'mail_account_unavailable']],
       ['agent_mail_approval', ['mail_policy_changed', 'mail_account_unavailable', 'mail_approval_unavailable', 'mail_draft_changed']],
       ['event_add', ['add_unknown', 'calendar_unavailable']],
@@ -1318,6 +1330,8 @@ test('outside the door, a landing is made only at the points listed in the contr
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',
+    // The local SMS outbox owns its guarded claim, cutoff and receipt landings.
+    ...Array<string>(14).fill('effects/src/sms.ts: land'),
     'sorting/src/sorting.ts: land',
     'sources/src/call-add.ts: land',
     'sources/src/mail-check.ts: land',
@@ -1454,6 +1468,7 @@ test("a kept refusal whose room is taken while it lands is landed again without 
       ['capture_report', ['unknown_device']], ['text_add', ['unknown_line', 'too_old', 'dated_ahead', 'id_in_use', 'limit_reached']],
       ['mail_send', ['reference_level', 'agent_mail_disabled', 'agent_mail_approval_required', 'agent_mail_signature_required',
         'agent_mail_draft_unusable', 'agent_mail_changed']],
+      ['text_send', ['refused', 'text_too_large']],
     ],
   );
   // The day's count reads one below the bound, and then, after another

@@ -6,6 +6,8 @@
 
 import { FILE_BYTES, FILE_FRAME_TYPE, FRAME_PAGES, FRAME_SANDBOX, MAIL_FILE_LIMIT, MAIL_KEEP_MS, canDownload, fileFrameOf, fileSizeWords, bodiesAhead, rowFromThread, changeLine, changeTurns, changedRow, deviceBackend, followChanges, frameReport, isPlaceKey, joinThread, labelChoices, leavesPlace, mailActions, mailCache, mailCost, mailRowWords, mailWhen, oppositeChange, orderPutBack, pacer, placeInput, placeIsStale, placeList, placeName, rowsItChanged, stampThread, threadReadAt, tooOld, warmOrder, wipeDevice } from './mail.js';
 import { mailWriter } from './mail-write.js';
+import { mountSmsComposer, smsPreviewScope } from './sms-composer.js';
+import { smsDraftStore } from './sms-drafts.js';
 import { callDirection, callOriginal, makeCallsView } from './calls.js';
 import { parseProjectsRoute, projectPicker, projectsView } from './projects.js';
 import { calendarOnMatter, calendarOpened, waitingByMatter } from './calendar.js';
@@ -556,12 +558,19 @@ function beginsSession(operation, input, answer) {
 // view, a control, a form of Settings or Mailboxes. An answer that begins a
 // new session ends the one before it on the screen the same way, so nothing
 // asked for in it reaches the new one.
-async function send(operation, input, signal) {
+const SMS_VIEW_HEADER = 'x-diligent-view-session';
+const SMS_VIEW = Symbol('sms view');
+let simulatedSms = false;
+let smsDrafts = null;
+let smsMount = null;
+
+async function send(operation, input, signal, smsView) {
   const session = drawn.session;
   const { path, init } = requestFor(operation, input);
   let answer;
   let framed = false;
   try {
+    if (smsView !== undefined) init.headers[SMS_VIEW_HEADER] = smsView;
     const response = await fetch(path, signal === undefined ? init : { ...init, signal });
     // A file comes as a file frame: whole, or not a file. Its bytes travel
     // beside the answer, under a name no answer field can have.
@@ -571,6 +580,11 @@ async function send(operation, input, signal) {
       answer = frame === null ? FILE_BROKEN : { ...frame.answer, [FILE_BYTES]: frame.bytes };
     } else {
       answer = await response.json();
+      if (session === drawn.session) {
+        simulatedSms ||= response.headers.get('x-diligent-local-sms') === 'simulated';
+        const scope = response.headers.get(SMS_VIEW_HEADER);
+        if (scope !== null && answer && typeof answer === 'object') answer[SMS_VIEW] = scope;
+      }
     }
   } catch {
     answer = framed ? FILE_BROKEN : NO_ANSWER;
@@ -852,6 +866,10 @@ function latest(token) {
 // still on its way is let go. This is done when the person
 // signs out, and when the install answers that no one is signed in here.
 function forgetSession({ fromPeer = false, confirmedSignOut = false } = {}) {
+  retireSmsMount();
+  smsDrafts?.store.retire();
+  smsDrafts = null;
+  simulatedSms = false;
   drawn.latest += 1;
   drawn.session += 1;
   callsPage?.clear();
@@ -5260,6 +5278,8 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
         message.quote === '' ? null : el('blockquote', { text: message.quote }),
         messageSource(message, matter),
         message.can_reply_mail === true ? mailReplyButton(message, matter) : null,
+        message.reply_channel === 'text' ? smsReplyControl({ origin: 'brief_text', matter: matter.id, message: message.message })
+          : message.reply_channel === 'call' ? smsReplyControl({ origin: 'call', matter: matter.id, call: message.message }) : null,
       );
       const move = el('button', { type: 'button', class: 'button button-quiet', text: 'Move to another matter' });
       move.addEventListener('click', () => {
@@ -5391,6 +5411,99 @@ function fieldControl(field, value) {
     return el('input', { type: 'date', value });
   }
   return el('input', { type: 'text', maxlength: 200, value });
+}
+
+function retireSmsMount() {
+  if (smsMount === null) return;
+  const previous = smsMount;
+  smsMount = null;
+  previous.editor?.destroy();
+  previous.restore(false);
+}
+
+function smsReplyControl(input) {
+  if (!simulatedSms || !window.navigator?.locks) return null;
+  const host = el('div', { class: 'sms-reply' });
+  const button = el('button', { type: 'button', class: 'button button-quiet', text: 'Reply by text' });
+  const result = el('div', { role: 'status' });
+  const slot = el('div');
+  host.append(button, result, slot);
+  button.addEventListener('click', async () => {
+    const session = drawn.session;
+    const route = location.hash;
+    const current = () => session === drawn.session && route === location.hash && (host.isConnected ?? host.parentElement !== null);
+    if (button.disabled || !current()) return;
+    button.disabled = true;
+    try {
+      const owner = await send('whoami', {}, undefined, 'read');
+      const proof = owner[SMS_VIEW];
+      if (!current() || owner.result !== 'you' || typeof proof !== 'string') return;
+      const ownerCurrent = () => session === drawn.session;
+      const scoped = async (operation, data, live) => {
+        if (!ownerCurrent() || !live()) return SESSION_ENDED;
+        const answer = await send(operation, data, undefined, proof);
+        return ownerCurrent() && live() && (answer[SMS_VIEW] === proof || answer.result === 'session_changed')
+          ? answer : SESSION_ENDED;
+      };
+      const resolve = () => scoped('text_send_preview', input, current);
+      const lookup = await resolve();
+      if (!current()) return;
+      const scope = smsPreviewScope(lookup, input);
+      if (scope === null) {
+        result.textContent = lookup.description ?? 'The original could not be verified.';
+        return;
+      }
+      if (smsDrafts?.proof !== proof) {
+        smsDrafts?.store.retire();
+        const store = smsDraftStore(window, proof, ownerCurrent,
+          (data) => scoped('local_sms_inspect', { proof: JSON.stringify(data) }, ownerCurrent),
+          (data, live) => scoped('local_sms_replace', data, live));
+        if (store === null) {
+          result.textContent = 'This browser could not open the simulated reply store.';
+          return;
+        }
+        smsDrafts = { proof, store };
+      }
+      const drafts = smsDrafts.store;
+      if (lookup.result === 'no_line' && !(await drafts.read(scope.key).catch(() => null))?.active) {
+        if (current()) result.textContent = lookup.description;
+        return;
+      }
+      if (!current()) return;
+      result.textContent = '';
+      retireSmsMount();
+      const opened = { route, editor: null, restore: (focus) => {
+        button.hidden = false;
+        if (focus && current()) button.focus();
+      } };
+      smsMount = opened;
+      button.hidden = true;
+      const live = () => smsMount === opened && current();
+      opened.editor = mountSmsComposer(slot, {
+        scope, store: drafts, resolve, isCurrent: live,
+        call: (operation, data) => operation === 'text_send_status' ? drafts.readSmsStatus(scope.key, scope, data.intent)
+          : scoped(operation, data, live),
+        openOriginal(_original, target) {
+          if (!live()) return;
+          const destination = target.kind === 'conversation'
+            ? textsHref({ view: texts.mode, openLine: target.line, thread: target.thread, message: target.message })
+            : target.kind === 'call' ? callOriginal(`/#/calls/${target.call}`, target.call) : `#/matter/${target.matter}?at=messages`;
+          if (!destination) return;
+          retireSmsMount();
+          if (destination === location.hash) button.focus();
+          else location.hash = destination;
+        },
+        onClose() {
+          if (smsMount === opened) smsMount = null;
+          opened.restore(true);
+        },
+      });
+      opened.editor.focus();
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return host;
 }
 
 let briefMailLaunch = null;
@@ -10685,6 +10798,9 @@ function drawTextsConversation() {
       ),
     ),
   );
+  const open = texts.thread.thread == null ? { message: texts.selected.message } : { thread: texts.thread.thread };
+  const sms = smsReplyControl({ origin: 'conversation', line: texts.thread.line, ...open });
+  if (sms !== null) messagesBox.append(sms);
   reading.hidden = false;
   if (texts.focusMessage !== '') {
     [...messagesBox.querySelectorAll('[data-text-message]')]
@@ -11121,6 +11237,7 @@ function wireBriefColumnMotion(toolbar) {
 }
 
 async function rerender(counts = null, { stateRefresh = false, keepMatter = null, reconcile = true, afterBrief = null, rowContinuation = null } = {}) {
+  if (smsMount?.route !== location.hash) retireSmsMount();
   if (briefMailLaunch?.route !== location.hash) briefMailLaunch = null;
   drawn.latest += 1;
   const token = drawn.latest;
@@ -11244,7 +11361,8 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
   } else if (views.texts) {
     await renderTexts(path, params, token);
   } else if (views.calls) {
-    callsPage ??= makeCallsView({ root: document.querySelector('[data-view="calls"]'), el, call, whenName, rerender, personNames, sourceGlyph });
+    callsPage ??= makeCallsView({ root: document.querySelector('[data-view="calls"]'), el, call, whenName, rerender, personNames, sourceGlyph,
+      smsReply: (row) => smsReplyControl({ origin: 'call', call: row.message, ...(row.matter ? { matter: row.matter.id } : {}) }) });
     await callsPage.render(path);
   } else if (views.matter) {
     view.open = null;

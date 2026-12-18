@@ -1887,6 +1887,21 @@ const PROBES: readonly Probe[] = [
   { operation: 'attachment_get', input: () => ({ account: 'ffffffffffffffff', message: 'abc123', part: '1' }), result: 'unknown_account', changes: false },
   { operation: 'matter_by_thread', input: () => ({ account: 'ffffffffffffffff', threads: 'abc123' }), result: 'found', changes: false },
   { operation: 'reply_context', input: (it) => ({ matter: it.fence, version: 2_000_000, link: '1111111111111111', source: '2222222222222222' }), result: 'changed_since', changes: false },
+  // The ordinary install has no paired simulator.
+  { operation: 'text_send_preview', input: () => ({ origin: 'conversation', line: 'fixture-line', thread: 'fixture-thread' }), result: 'unavailable', changes: false },
+  {
+    operation: 'text_send',
+    input: () => ({
+      intent: '0123456789abcdef', line: 'fixture-line', phone: 'fixture-phone', sender_binding: 'fixture-binding',
+      to: '+13605550161', revision: 'fixture-revision', origin: 'conversation', thread: 'fixture-thread',
+      text: 'A made-up reply', confirm: true,
+    }),
+    result: 'unavailable',
+    changes: false,
+  },
+  { operation: 'text_send_status', input: () => ({ intent: '0123456789abcdef' }), result: 'unavailable', changes: false },
+  { operation: 'text_send_origin', input: () => ({ intent: '0123456789abcdef' }), result: 'unavailable', changes: false },
+  { operation: 'text_send_attempt_status', input: () => ({ intent: '0123456789abcdef' }), result: 'unavailable', changes: false },
   // Organising mail changes Gmail, never a run or an outcome: a change that
   // moves a conversation is noticed by the next mail check, as any is.
   { operation: 'mail_change', input: () => ({ account: 'ffffffffffffffff', threads: 'abc123', change: 'archive' }), result: 'unknown_account', changes: false },

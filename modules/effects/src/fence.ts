@@ -17,6 +17,7 @@ import type { Write } from '../../../contracts/operation.ts';
 import { GMAIL_MESSAGE_ID_LOCAL, GMAIL_MESSAGE_ID_MAX, GMAIL_MESSAGE_ID_SUFFIX } from '../../connections/src/google.ts';
 import { preparedStep } from './prepared.ts';
 import { calendarStep } from './calendar.ts';
+import { smsClosureStep, smsContinuityStep, smsElapsedStep, smsRecoveryStep, smsStep } from './sms.ts';
 import { githubCommentRecoveryStep, githubExistingLinkStep, githubIssueStep, githubRecoveryStep, githubSyncStep } from './github-issues.ts';
 import { agentMailStep } from './agent-mail.ts';
 
@@ -122,6 +123,11 @@ export const effectsTables: Tables = {
     githubExistingLinkStep,
     agentMailStep,
     "ALTER TABLE effects_send_claims ADD COLUMN transport TEXT NOT NULL DEFAULT 'draft' CHECK (transport IN ('draft', 'copy'))",
+    smsStep,
+    smsRecoveryStep,
+    smsContinuityStep,
+    smsElapsedStep,
+    smsClosureStep,
   ],
 };
 

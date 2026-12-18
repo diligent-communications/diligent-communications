@@ -12,17 +12,21 @@ import { answerAgent } from '../../mcp/src/connection.ts';
 import { toolsCalledIn } from '../../mcp/src/tools.ts';
 import { openDoor, refusal } from '../../operations/src/door.ts';
 import type { Ran } from '../../operations/src/door.ts';
+import { operationList } from '../../operations/src/list.ts';
 import { scheduledMailCheck } from '../../sources/src/mail-check.ts';
 import { pruneCalls } from '../../sources/src/call-add.ts';
 import { prunePreparedReplies } from '../../effects/src/prepared.ts';
+import type { LocalSms } from '../../effects/src/sms-preview.ts';
 import { gmailReader } from '../../sources/src/reader.ts';
 import type { CallReader } from '../../sources/src/reader.ts';
 import { openStore } from '../../store/src/store.ts';
 import { FILE_FRAME_TYPE, fileFrameEnd, fileOf } from '../../../contracts/operation.ts';
-import type { Answer, FileLetters } from '../../../contracts/operation.ts';
+import type { Answer, FileLetters, Write } from '../../../contracts/operation.ts';
+import { isRecord } from '../../../contracts/record-fields.ts';
 import type { Reader } from '../../../contracts/source-message.ts';
 import { OPERATION_PATH, RETURN_PATH, SESSION_COOKIE, THIS_PC } from './addresses.ts';
 import { BODY_LIMIT, readBody } from './body.ts';
+import { LOCAL_SMS_INSPECT, LOCAL_SMS_REPLACE, localSmsOperations, localSmsReplacementSession, localSmsWork } from './local-sms.ts';
 import { PART_TABLES, noCalendarFor, partsKeptChecks, partsWork } from './parts.ts';
 import type { CalendarFor } from './parts.ts';
 import { trialTallies } from './trial-tallies.ts';
@@ -30,6 +34,16 @@ import { trialTallies } from './trial-tallies.ts';
 // The session cookie outlives the session's own idle limit, which access
 // keeps. 400 days is the longest a browser keeps a cookie.
 const COOKIE_SECONDS = 400 * 86_400;
+const VIEW_SESSION_HEADER = 'x-diligent-view-session';
+const SMS_VIEW_READS = new Set(['whoami', 'matter_get', 'text_thread', 'call_get', 'call_list',
+  'text_send_preview', 'text_send_status', 'text_send_origin', 'text_send_attempt_status']);
+type SmsFor = (store: Awaited<ReturnType<typeof openStore>>) => LocalSms | undefined | Promise<LocalSms | undefined>;
+
+async function smsViewSession(session: string): Promise<string> {
+  const bytes = new TextEncoder().encode(`diligent-sms-view:${session}`);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
 
 const TOO_LARGE = `The body must be at most ${BODY_LIMIT.toLocaleString('en-US')} bytes.`;
 
@@ -126,7 +140,7 @@ function returned(result: string): Response {
 type InstallEnv = Env & GitHubIssueBindings;
 type GitHubFor = (env: GitHubIssueBindings) => GitHubIssues | null;
 
-async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, readerFor: ReaderFor, google: Google, calendarFor: CalendarFor, githubFor: GitHubFor, seeOperation: (name: string) => void, seeSentMessageId?: (agrees: boolean) => void): Promise<Response> {
+async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, readerFor: ReaderFor, google: Google, calendarFor: CalendarFor, githubFor: GitHubFor, smsFor: SmsFor, seeOperation: (name: string) => void, seeSentMessageId?: (agrees: boolean) => void): Promise<Response> {
   const url = new URL(request.url);
   const isAgentConnection = url.pathname === AGENT_CONNECTION_PATH;
   // Google's return is a page Google's own site sends the browser to, so it
@@ -151,9 +165,16 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
   const store = await openStore(env.DB, PART_TABLES);
   const access = openAccess({ store, setupCode: env.SETUP_CODE });
   const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google, returnTo: `${url.origin}${RETURN_PATH}` });
-  const doorFor = (automaticDirectFeeder?: string) => openDoor({
+  const sms = THIS_PC.includes(url.hostname) ? await smsFor(store) : undefined;
+  const viewSession = request.headers.get(VIEW_SESSION_HEADER);
+  const doorFor = (automaticDirectFeeder?: string, ownerViewGuard?: Write) => openDoor({
     store,
-    work: partsWork(store, access, readerFor(connections), connections, seeSentMessageId, calendarFor(connections), githubFor(env), automaticDirectFeeder),
+    ...(sms === undefined ? {} : { operations: [...operationList, ...localSmsOperations] }),
+    work: {
+      ...partsWork(store, access, readerFor(connections), connections, seeSentMessageId, calendarFor(connections), githubFor(env), automaticDirectFeeder, sms),
+      ...(sms === undefined ? {} : localSmsWork(store, sms, viewSession)),
+    },
+    ownerViewGuard,
     keptChecks: partsKeptChecks(store),
   });
 
@@ -225,6 +246,26 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
     return json(400, refusal('invalid_input', `The input must be JSON, sent as application/json. ${TOO_LARGE}`));
   }
   const { caller, seen, standing, deviceKind } = await access.identify({ session: sessionCookie(request), token: bearer(request) });
+  const localSms = name === LOCAL_SMS_INSPECT || name === LOCAL_SMS_REPLACE;
+  if (localSms && (sms === undefined || caller.kind !== 'you' || viewSession === null || viewSession === 'read')) {
+    return json(200, refusal('not_allowed'));
+  }
+  if (name === LOCAL_SMS_REPLACE && !localSmsReplacementSession(input, viewSession)) {
+    return json(200, refusal('not_allowed', 'This replacement belongs to another editor session.'));
+  }
+  if (sms !== undefined && name === 'text_send' && isRecord(input) && Object.hasOwn(input, 'replaces')) {
+    return json(200, refusal('not_allowed', 'A replacement requires the confirmed editor record.'));
+  }
+  if (sms !== undefined && name === 'text_send' && viewSession === 'read') {
+    return json(200, refusal('not_allowed', 'A browser reply needs its current editor session.'));
+  }
+  const bind = sms !== undefined && viewSession !== null && (SMS_VIEW_READS.has(name) || localSms || name === 'text_send');
+  const bound = bind && caller.kind === 'you' ? await smsViewSession(caller.session) : null;
+  if (bind && bound === null) return json(200, refusal(caller.kind === 'nobody' ? 'not_signed_in' : 'not_allowed'));
+  if (bound !== null && viewSession !== 'read' && viewSession !== bound) {
+    return json(200, { result: 'session_changed', description: 'This request belongs to the earlier sign-in.' });
+  }
+  const ownerViewGuard = bound !== null && caller.kind === 'you' ? access.captureHealth.sessionHolds(caller.session) : undefined;
   // Only the paired feeder can attest to how its own attempt began. Keep
   // the marker in this request's Calls writer, outside operation input.
   const automaticDirectFeeder =
@@ -232,12 +273,15 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
     caller.kind === 'device' && deviceKind === 'feeder' && caller.on && caller.doors.calls &&
     request.headers.get('Diligent-Capture-Origin') === 'automatic-direct'
       ? caller.id : undefined;
-  const ran = await doorFor(automaticDirectFeeder).run(caller, name, input, seen, standing);
+  const ran = await doorFor(automaticDirectFeeder, ownerViewGuard).run(caller, name, input, seen, standing);
   const file = fileOf(ran.answer);
   if (file !== undefined) {
     return fileFrame(ran.answer, file);
   }
-  return json(200, ran.answer, ran.session === undefined ? {} : { 'set-cookie': cookieHeader(ran.session, url) });
+  const headers: Record<string, string> = ran.session === undefined ? {} : { 'set-cookie': cookieHeader(ran.session, url) };
+  if (sms !== undefined && caller.kind === 'you') headers['x-diligent-local-sms'] = 'simulated';
+  if (bound !== null) headers[VIEW_SESSION_HEADER] = bound;
+  return json(200, ran.answer, headers);
 }
 
 // A file answered as a file frame (contracts, Operation): its letters as they
@@ -285,7 +329,7 @@ export type ReaderFor = (connections: Connections) => Reader | CallReader;
 // given: no setting, variable or header chooses them. An entry that names no
 // Google has none, and one that names no calendar has none: no account, so no
 // calendar write.
-export function program(readerFor: ReaderFor, google: Google = noGoogleYet, calendarFor: CalendarFor = noCalendarFor, githubFor: GitHubFor = () => null): ExportedHandler<InstallEnv> {
+export function program(readerFor: ReaderFor, google: Google = noGoogleYet, calendarFor: CalendarFor = noCalendarFor, githubFor: GitHubFor = () => null, smsFor: SmsFor = () => undefined): ExportedHandler<InstallEnv> {
   return {
     async fetch(request, env, ctx): Promise<Response> {
       // Cloudflare attaches the full request address to custom log rows.
@@ -296,7 +340,7 @@ export function program(readerFor: ReaderFor, google: Google = noGoogleYet, cale
       };
       let streaming = false;
       try {
-        const response = await answer(request, env, ctx, readerFor, google.observe?.(tally.google) ?? google, calendarFor, githubFor, tally.operation, log ? tally.sentMessageId : undefined);
+        const response = await answer(request, env, ctx, readerFor, google.observe?.(tally.google) ?? google, calendarFor, githubFor, smsFor, tally.operation, log ? tally.sentMessageId : undefined);
         // The agent connection can send its headers before its tool finishes.
         if (log && response.body !== null && response.headers.get('content-type')?.includes('text/event-stream')) {
           const { writable, readable } = new TransformStream<Uint8Array, Uint8Array>();

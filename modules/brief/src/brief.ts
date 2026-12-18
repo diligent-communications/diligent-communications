@@ -399,6 +399,7 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
           link: id, message, quote, sender, sent_at, reachable: source?.reachable === 'gone' ? 'gone' : 'yes',
           ...(call === undefined ? {} : { call }),
           ...(level === 'you' && source?.kind === 'mail' && source.reachable !== 'gone' ? { can_reply_mail: true } : {}),
+          ...(level === 'you' && source !== undefined && source.kind !== 'mail' && source.reachable !== 'gone' ? { reply_channel: source.kind } : {}),
         };
       });
       const people = links

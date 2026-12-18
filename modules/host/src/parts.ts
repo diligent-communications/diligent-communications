@@ -16,6 +16,9 @@ import { effectsTables } from '../../effects/src/fence.ts';
 import { githubIssueWork } from '../../effects/src/github-issues.ts';
 import { preparedWork } from '../../effects/src/prepared.ts';
 import { sendWork } from '../../effects/src/send.ts';
+import { smsWork } from '../../effects/src/sms.ts';
+import { previewSms } from '../../effects/src/sms-preview.ts';
+import type { LocalSms } from '../../effects/src/sms-preview.ts';
 import { linksTables, linksWork } from '../../links/src/links.ts';
 import { projectLinkHistoryOf, projectLinkWork, projectLinksTables } from '../../links/src/projects.ts';
 import { operationsTables } from '../../operations/src/door.ts';
@@ -66,6 +69,7 @@ export function partsWork(
   calendar: CalendarConnection = noCalendarYet,
   github: GitHubIssues | null = null,
   automaticDirectFeeder?: string,
+  sms?: LocalSms,
 ): Readonly<Record<string, Work>> {
   const passOf = typeof reader === 'function' ? () => reader : () => reader.pass();
   const matters = briefMatterEnds(store);
@@ -90,6 +94,8 @@ export function partsWork(
     ...captureHealthWork(store, access.captureHealth),
     ...draftsWork(store, connections),
     ...sendWork(store, connections, seeSentMessageId),
+    ...smsWork(store, sms),
+    text_send_preview: sms?.preview ?? previewSms,
     ...agentMailWork(store, connections, access.captureHealth.sessionHolds),
     ...preparedWork(store, connections),
     ...calendarWork(store, { ...calendar, matters }),

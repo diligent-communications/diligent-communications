@@ -103,7 +103,7 @@ after(async () => {
 // The operations the script calls by name, read from its source.
 function calledByScript(source: string): Set<string> {
   // The Mail tab's reads go through mailRead, which paces them and then calls.
-  return new Set(Array.from(source.matchAll(/\b(?:call|change|send|mailRead)\('([a-z_]+)'/g), ([, name]) => name!));
+  return new Set(Array.from(source.matchAll(/\b(?:call|change|send|mailRead|scoped|invoke)\('([a-z_]+)'/g), ([, name]) => name!));
 }
 
 test('every operation for the screen has a caller, and each form takes inputs its operation takes', async () => {
@@ -112,7 +112,7 @@ test('every operation for the screen has a caller, and each form takes inputs it
   const mainCalls = calledByScript(source);
   // Calls is drawn by calls.js, Projects & Goals and a matter's project by
   // projects.js, and a matter's event proposal by calendar.js.
-  const viewScripts = await Promise.all(['mail-write.js', 'mail-send.js', 'calls.js', 'projects.js', 'calendar.js'].map((file) => readFile(path.join(publicFolder, file), 'utf8')));
+  const viewScripts = await Promise.all(['mail-write.js', 'mail-send.js', 'calls.js', 'projects.js', 'calendar.js', 'sms-composer.js', 'sms-drafts.js'].map((file) => readFile(path.join(publicFolder, file), 'utf8')));
   const called = new Set([...mainCalls, ...viewScripts.flatMap((file) => [...calledByScript(file)])]);
   // Google's return reaches account_connect_finish: the browser is sent back
   // to the return address, which the screen shows the person to give Google.
@@ -139,6 +139,7 @@ test('every operation for the screen has a caller, and each form takes inputs it
     'capture_report',
     'contact_suggest_in',
     'text_add',
+    'text_send_attempt_status',
   ]);
   for (const operation of operationList) {
     const mine = forms.filter((form) => form.operation === operation.name);
@@ -169,7 +170,8 @@ test('every operation for the screen has a caller, and each form takes inputs it
     assert.ok(operationList.some((operation) => operation.name === form.operation), `${form.operation} is an operation`);
   }
   for (const name of called) {
-    assert.ok(operationList.some((operation) => operation.name === name), `${name} is an operation`);
+    assert.ok(operationList.some((operation) => operation.name === name) ||
+      ['local_sms_inspect', 'local_sms_replace'].includes(name), `${name} is an ordinary or simulator-only operation`);
   }
   // Settings keeps its prepared ID on the save attempt instead of using the
   // main script's operation table. Disposition sends also carry a prepared ID.

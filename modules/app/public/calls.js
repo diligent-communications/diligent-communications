@@ -31,7 +31,7 @@ const columns = [
   ['words', 'Words', 168], ['matter', 'On the Brief', 170],
 ].map(([key, title, width]) => ({ key, title, width, type: 'text', binding: { mode: 'source', summary: title } }));
 
-export function makeCallsView({ root, el, call, whenName, rerender, sourceGlyph, personNames = async () => new Map() }) {
+export function makeCallsView({ root, el, call, whenName, rerender, sourceGlyph, personNames = async () => new Map(), smsReply = () => null }) {
   const find = (name) => root.querySelector(`[data-calls-${name}]`);
   const list = find('list');
   const gridPlace = find('grid');
@@ -235,6 +235,7 @@ export function makeCallsView({ root, el, call, whenName, rerender, sourceGlyph,
         sentAs(row) === '' ? null : ` · Sent as ${sentAs(row)}`,
         row.duration_seconds === null ? null : ` · ${lengthOf(row.duration_seconds)}`),
       row.matter === null ? nullNode() : el('p', { class: 'calls-matter' }, matterLink(row.matter)),
+      smsReply(row) ?? nullNode(),
       el('h3', { text: 'Transcript' }),
       row.words_by ? el('p', { class: 'muted calls-producer', text: row.words_by }) : nullNode(),
       el('p', { class: 'calls-transcript', text: row.words || 'No transcript yet.' }));
