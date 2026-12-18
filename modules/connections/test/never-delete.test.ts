@@ -179,7 +179,7 @@ test('the send addresses accept the draft ID or the exact copy separately', () =
   }
 });
 
-test('only Effects invokes the two Gmail send calls, with no upload, import or other transport', () => {
+test('only Effects invokes the two Gmail send calls, and send operations keep their access levels', () => {
   const modules = join(import.meta.dirname, '..', '..');
   const client = join(modules, 'connections', 'src', 'google.ts');
   const sender = join(modules, 'effects', 'src', 'send.ts');
@@ -217,13 +217,19 @@ test('only Effects invokes the two Gmail send calls, with no upload, import or o
   // The body of the one send is built in one place, from the draft's ID alone.
   const built = readFileSync(client, 'utf8');
   assert.equal(built.split("if (request.call === 'draft_send') return JSON.stringify({ id: request.id });").length - 1, 1);
-  // Check is at Read, send at Act, and withdrawal and cancellation at You.
+  // Gmail status is at Read and send at Act. Gmail withdrawal and
+  // cancellation and the simulated text operations require You.
   const sending = operationList.filter((operation) => /send/.test(operation.name)).map((operation) => [operation.name, operation.part, operation.level, operation.changes]);
   assert.deepEqual(sending, [
     ['mail_send', 'effects', 'act', true],
     ['send_status', 'effects', 'read', false],
     ['send_withdraw', 'effects', 'you', true],
     ['send_cancel', 'effects', 'you', true],
+    ['text_send', 'effects', 'you', true],
+    ['text_send_status', 'effects', 'you', false],
+    ['text_send_origin', 'effects', 'you', false],
+    ['text_send_attempt_status', 'effects', 'you', false],
+    ['text_send_preview', 'effects', 'you', false],
   ]);
 });
 
