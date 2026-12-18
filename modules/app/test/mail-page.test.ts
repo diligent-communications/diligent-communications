@@ -1061,6 +1061,9 @@ test('shared Reply recovers first saves through Mail, Brief and reload', async (
     const viewport = { wide: false, ...tabs };
     await withMail(hash, viewport, async ({ page }) => {
       await open(page, replySelector);
+      await close(page, tabs.held);
+      assert.ok(page.document.activeElement === q(page, '[data-mail-back]'), 'the Brief launch returns focus to Back to Brief');
+      await open(page, ordinary);
       assert.equal(q(page, inline).value, text);
       assert.equal(q(page, '[aria-label="Kept message"]').value, local);
       assert.equal(q(page, '[data-mail-write-discard]').hidden, true);
@@ -1104,7 +1107,31 @@ test('shared Reply recovers first saves through Mail, Brief and reload', async (
       assert.ok(page.document.activeElement === approve, 'the wide editor leaves Tab to the browser');
       viewport.wide = false;
       await page.mediaChanged();
+      await page.idle();
+      const currentReply = q(page, ordinary);
+      assert.ok(currentReply !== origin && !origin.isConnected, 'the layout redraw replaced the invoking Reply button');
+      first.focus();
       await close(page, tabs.held);
+      assert.ok(page.document.activeElement === currentReply, 'Close returns focus to the current Reply button');
+
+      await open(page, ordinary);
+      const hiddenReply = q(page, ordinary);
+      hiddenReply.hidden = true;
+      await close(page, tabs.held);
+      assert.ok(page.document.activeElement !== hiddenReply, 'Close does not return focus to a hidden Reply');
+      hiddenReply.hidden = false;
+
+      await open(page, ordinary);
+      const otherReply = q(page, ordinary);
+      otherReply.setAttribute('data-mail-write-reply-parent', 'another-message');
+      await close(page, tabs.held);
+      assert.ok(page.document.activeElement !== otherReply, 'Close does not focus Reply for a different message');
+
+      await open(page, ordinary);
+      const detachedReply = q(page, ordinary);
+      detachedReply.remove();
+      await close(page, tabs.held);
+      assert.ok(page.document.activeElement !== detachedReply, 'Close does not focus a detached Reply');
     });
     assert.equal(await currentDraft(), id);
     assert.equal(await creates(), before + 1);
