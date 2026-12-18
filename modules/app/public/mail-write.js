@@ -111,6 +111,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
   let sendPress = null;
   let preparedView = null;
   let preparedDialog = null;
+  const compact = globalThis.window?.matchMedia?.('(max-width: 600px)');
 
   const host = (name) => document.querySelector(`[data-mail-write-${name}]`);
   const button = (text, onclick, attrs = {}, drawing = null) => el('button', {
@@ -137,6 +138,48 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       editor.editor.setAttribute('data-mail-write-stack', editors.size === 1 ? '' : editor === draft ? 'front' : 'behind');
     }
   }
+
+  // Only the front compact editor fills the screen. A native confirmation
+  // has its own focus boundary, including when it opens outside the editor.
+  function compactEditor() {
+    if (!compact?.matches || front === null || !isOpen(front) || !front.editor.isConnected ||
+        document.querySelector('dialog[open]')) return null;
+    return front.editor;
+  }
+
+  function compactStops(editor) {
+    return [...editor.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')].filter((node) => {
+      const details = node.closest('details');
+      const summary = details?.querySelector('summary');
+      // A native summary is a Tab stop even without an explicit tabindex.
+      if (node.tabIndex < 0 && (node !== summary || node.hasAttribute('tabindex'))) return false;
+      return !node.disabled && !node.closest('[hidden], [inert]') && node.getClientRects().length > 0 &&
+        (!details || details.open || summary?.contains(node));
+    });
+  }
+
+  function keepCompactFocus() {
+    const editor = compactEditor();
+    if (editor === null) return;
+    const active = document.activeElement;
+    if (!editor.contains(active) || active.getClientRects().length === 0) compactStops(editor)[0]?.focus();
+  }
+
+  globalThis.document?.addEventListener('focusin', keepCompactFocus);
+  compact?.addEventListener?.('change', keepCompactFocus);
+  globalThis.document?.addEventListener('keydown', (event) => {
+    if (event.key !== 'Tab' || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return;
+    const editor = compactEditor();
+    if (editor === null) return;
+    const stops = compactStops(editor);
+    const first = stops[0];
+    const last = stops.at(-1);
+    if (first === undefined) return;
+    const active = document.activeElement;
+    if (editor.contains(active) && active !== (event.shiftKey ? first : last)) return;
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  });
 
   function drawEditors() {
     for (const draft of editors.values()) drawStatus(draft);
@@ -815,17 +858,6 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
           recoveryFields('Kept', draft.keptWords)), draft.recover, draft.stage, draft.approval,
         el('div', { class: 'mail-write-controls' }, draft.externalCopy ?? makeSend('mail-write-wide-send'), draft.savePrepared, draft.discard, wideSendHint)), ...handles.map(([, handle]) => handle),
     );
-    draft.editor.addEventListener('keydown', (event) => {
-      if (event.key !== 'Tab' || event.defaultPrevented || event.target.closest('dialog') ||
-        draft !== front || !window.matchMedia?.('(max-width: 600px)').matches) return;
-      const controls = [...draft.editor.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')]
-        .filter((node) => node.tabIndex >= 0 && !node.disabled && node.getClientRects().length > 0);
-      const first = controls[0];
-      const last = controls.at(-1);
-      if (first === undefined || document.activeElement !== (event.shiftKey ? first : last)) return;
-      event.preventDefault();
-      (event.shiftKey ? last : first).focus();
-    });
     editors.set(slot, draft);
     frontOf(draft);
     host(slot).replaceChildren(draft.editor);

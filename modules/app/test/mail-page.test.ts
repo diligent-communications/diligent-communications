@@ -1058,12 +1058,52 @@ test('shared Reply recovers first saves through Mail, Brief and reload', async (
         assert.equal(page.requests.some(({ operation }) => operation === 'draft_discard'), false);
       } finally { clock.restore(); }
     });
-    await withMail(hash, { wide: false, ...tabs }, async ({ page }) => {
+    const viewport = { wide: false, ...tabs };
+    await withMail(hash, viewport, async ({ page }) => {
       await open(page, replySelector);
       assert.equal(q(page, inline).value, text);
       assert.equal(q(page, '[aria-label="Kept message"]').value, local);
       assert.equal(q(page, '[data-mail-write-discard]').hidden, true);
       assert.deepEqual(saves(page), []);
+
+      const editor = q(page, '[data-mail-write-editor]');
+      const first = q(page, '[data-mail-write-editor] [aria-label="Close"]');
+      const approval = q(page, '[data-agent-draft-approval]');
+      const summary = q(page, '[data-agent-draft-approval] summary');
+      const approve = q(page, '[data-agent-mail-approval]');
+      const origin = q(page, '[data-mail-write-reply="reply"]');
+      // Model the visible controls at phone width. The stand-in records focus
+      // but has no layout or default Tab behavior.
+      for (const node of editor.querySelectorAll('button, input, textarea, summary')) {
+        Object.assign(node, {
+          tabIndex: node.tag === 'summary' ? -1 : 0,
+          getClientRects: () => node.classList.contains('mail-write-wide-send') ||
+            node.classList.contains('mail-write-expand') ? [] : [{}],
+        });
+      }
+      approve.hidden = false;
+      const tab = (shiftKey = false) => page.document.fire('keydown', { key: 'Tab', shiftKey, target: page.document.activeElement });
+      summary.focus();
+      await tab();
+      assert.ok(page.document.activeElement === first, 'the last collapsed disclosure wraps to the first visible control');
+      await tab(true);
+      assert.ok(page.document.activeElement === summary, 'the collapsed approval action is skipped when wrapping backward');
+      approval.open = true;
+      first.focus();
+      await tab(true);
+      assert.ok(page.document.activeElement === approve, 'the expanded approval action is now the last control');
+      await tab();
+      assert.ok(page.document.activeElement === first);
+      origin.focus();
+      await tab();
+      assert.ok(page.document.activeElement === first, 'focus that was lost during a redraw returns to the compact editor');
+      viewport.wide = true;
+      await page.mediaChanged();
+      approve.focus();
+      await tab();
+      assert.ok(page.document.activeElement === approve, 'the wide editor leaves Tab to the browser');
+      viewport.wide = false;
+      await page.mediaChanged();
       await close(page, tabs.held);
     });
     assert.equal(await currentDraft(), id);

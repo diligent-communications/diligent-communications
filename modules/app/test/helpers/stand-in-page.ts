@@ -355,26 +355,22 @@ export class PageNode {
   // together, and such parts with spaces between them for "somewhere inside".
   querySelectorAll(selector: string): PageNode[] {
     // A space inside the brackets of an attribute is part of its value.
-    const chain = selector.trim().split(/\s+(?![^[]*\])/).map(compoundOf);
+    const chains = selector.split(/,(?![^[]*\])/).map((part) => part.trim().split(/\s+(?![^[]*\])/).map(compoundOf));
+    const matches = (child: PageNode, chain: Compound[]): boolean => {
+      if (!child.#matches(chain.at(-1)!)) return false;
+      let above = child.parent;
+      let left = chain.length - 2;
+      while (left >= 0 && above !== null && above !== this.parent) {
+        if (above.#matches(chain[left]!)) left -= 1;
+        above = above.parent;
+      }
+      return left < 0;
+    };
     const found: PageNode[] = [];
     const visit = (node: PageNode): void => {
       for (const child of node.children) {
-        if (typeof child === 'string') {
-          continue;
-        }
-        if (child.#matches(chain.at(-1)!)) {
-          let above: PageNode | null = child.parent;
-          let left = chain.length - 2;
-          while (left >= 0 && above !== null && above !== this.parent) {
-            if (above.#matches(chain[left]!)) {
-              left -= 1;
-            }
-            above = above.parent;
-          }
-          if (left < 0) {
-            found.push(child);
-          }
-        }
+        if (typeof child === 'string') continue;
+        if (chains.some((chain) => matches(child, chain))) found.push(child);
         visit(child);
       }
     };
