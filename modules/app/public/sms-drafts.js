@@ -94,23 +94,41 @@ export function smsDraftStore(win, viewSession, isCurrent, inspect, replace) {
     async readSmsStatus(key, mount, intent) {
       return withApproval(key, async (record) => {
         if (record.active.input.intent !== intent) return unavailable;
-        const answer = await inspect({ mount, approval: record.active.input, purpose: 'status' });
+        const answer = await inspect({ mount, approval: record.active.input, purpose: 'status', pending: !record.active.accepted });
         return active() && answer.result === 'verified' ? answer.snapshot : unavailable;
       });
     },
     async inspectSms(key, proof, observe) {
       if (!['status', 'route'].includes(proof.purpose) || proof.path.length !== 1 ||
-          proof.path[0].answer.result !== 'found') return false;
+          !['found', 'not_found'].includes(proof.path[0].answer.result)) return false;
       const inspected = await withApproval(key, async (record) => {
         if (proof.path[0].intent !== record.active.input.intent ||
             !exact(proof.input, record.active.input)) return false;
         const answer = await inspect({ mount: proof.mount, approval: record.active.input,
-          purpose: proof.purpose, observed: proof.path[0].answer });
+          purpose: proof.purpose, observed: proof.path[0].answer, pending: !record.active.accepted });
         // The host proved its own snapshot. The Web Lock orders only this
         // browser's draft record and the synchronous display or navigation.
         return active() && answer.result === 'verified' && observe(record, answer.target, answer.source);
       });
       return inspected === true;
+    },
+    async finalizeSms(key, { input, terminal, mount }, change) {
+      const finalized = await withApproval(key, async (record) => {
+        if (!record.active.accepted || !exact(record.active.input, input) || terminal.status?.intent !== input.intent ||
+            !['sent', 'delivered'].includes(terminal.status.state) || terminal.hold !== null ||
+            terminal.replaced_by !== null || terminal.retry !== null) return false;
+        const checked = await inspect({ mount, approval: input, purpose: 'status', observed: terminal });
+        if (!active() || checked.result !== 'verified' || !exact(checked.snapshot, terminal)) return false;
+        let released = false;
+        await write(key, (current) => {
+          if (!exact(current, record)) return current;
+          const next = change(current);
+          released = next !== current;
+          return next;
+        });
+        return released;
+      });
+      return finalized === true;
     },
     async sendSmsReplacement(key, input, proof, current) {
       return withApproval(key, (record) => {
@@ -141,21 +159,7 @@ export function smsDraftStore(win, viewSession, isCurrent, inspect, replace) {
       });
     },
     update(key, change, onCommit) {
-      return transact('readwrite', (records, done, abort) => {
-        const id = prefix + key;
-        const request = records.get(id);
-        request.onsuccess = () => {
-          if (!active()) { abort(new Error('The SMS draft session has ended.')); return; }
-          try {
-            const current = request.result?.data ?? null;
-            const next = change(current);
-            if (next !== current) records.put({ id, data: next });
-            done(next);
-          } catch (error) {
-            abort(error);
-          }
-        };
-      }, onCommit);
+      return locks.request(databaseName, () => write(key, change, onCommit));
     },
     retire() {
       retired = true;
@@ -170,4 +174,23 @@ export function smsDraftStore(win, viewSession, isCurrent, inspect, replace) {
       }, null, true);
     },
   };
+
+  // A release already holds the same lock across its Host check and commit.
+  function write(key, change, onCommit) {
+    return transaction('readwrite', (records, done, abort) => {
+      const id = prefix + key;
+      const request = records.get(id);
+      request.onsuccess = () => {
+        if (!active()) { abort(new Error('The SMS draft session has ended.')); return; }
+        try {
+          const current = request.result?.data ?? null;
+          const next = change(current);
+          if (next !== current) records.put({ id, data: next });
+          done(next);
+        } catch (error) {
+          abort(error);
+        }
+      };
+    }, onCommit);
+  }
 }

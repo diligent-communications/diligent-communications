@@ -20,7 +20,7 @@ It never holds a Google sign-in or calls a model. It has no table of Gmail draft
 
 This outbox takes the exact approved words, original, recipient, line and paired sender. It keeps one receipt chain per approved intent. Only a disposable host with a simulator supplies pickup and submission evidence. An unclaimed intent loses eligibility after 15 measured minutes or when elapsed time cannot be proven. A new approval must be explicit. The install holds an unresolved receipt for readback instead of resubmitting it.
 
-The additive Effects steps retain the intent, attempt, receipt and clock evidence. The SMS module lands pickup, closure, receipt and replay transitions in guarded transactions against that evidence. The ordinary host has no paired SMS simulator.
+The additive Effects steps retain the intent, attempt, receipt and clock evidence. The SMS module lands pickup, closure, receipt and replay transitions in guarded transactions against that evidence. A local browser may explicitly confirm the same pending request after the Host checks that its exact intent has no status yet. An absent status never authorizes a different request. The browser may release its editor after verifying the same terminal snapshot, while the Host keeps the receipt. A disposable Host measures time while idle and requires new confirmation when its runtime epoch changes. The ordinary host has no paired SMS simulator.
 
 ## Mail slice 3: unsent drafts (complete)
 

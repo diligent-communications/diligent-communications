@@ -15,8 +15,11 @@ import { PART_TABLES } from '../../src/parts.ts';
 import { program } from '../../src/worker.ts';
 
 let key: Promise<CryptoKey> | undefined;
+let clockStart: { epoch: string; wall: number; monotonic: number } | undefined;
 const binding = 'assemblysimulator';
 const statement = (sql: string, ...values: (string | number)[]) => ({ sql, values });
+const wallMilliseconds = "CAST(ROUND(unixepoch('subsec') * 1000) AS INTEGER)";
+const clockToleranceMs = 250;
 const pairsSql = `SELECT l.id AS line, l.label, l.number, d.id AS phone, d.fingerprint FROM sources_lines l
   JOIN access_devices d ON d.id = l.device
   WHERE d.kind = 'phone' AND d.is_on = 1 AND d.texts = 1 AND d.fingerprint IS NOT NULL`;
@@ -154,8 +157,9 @@ async function simulate(store: Store): Promise<LocalSms> {
   // The disposable provider keeps the same fixture identity across reloads.
   const fixtureKey = new TextEncoder().encode('assembly test SMS matcher only');
   key ??= crypto.subtle.importKey('raw', fixtureKey, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  // Sample the same clock as the SQL checks. The browser and Worker can
-  // advance between steps, but a fixture timestamp must never lead D1.
+  // The scripted clock is present only in the directed boundary tests. A
+  // standalone fixture uses the runtime's own continuity epoch.
+  const [scriptedClock] = await store.rows("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'assembly_sms_clock'");
   const [sample] = await store.rows<{ wall: string }>("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS wall");
   const wall = () => new Date(sample!.wall);
   return {
@@ -166,12 +170,30 @@ async function simulate(store: Store): Promise<LocalSms> {
       wallQuery: statement("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"),
       beforeQuery: (cutoff) => statement("SELECT 1 WHERE strftime('%Y-%m-%dT%H:%M:%fZ', 'now') < ?", cutoff),
       async continuity() {
-        const [row] = await store.rows<{ epoch: string; elapsed: number }>('SELECT epoch, elapsed FROM assembly_sms_clock');
-        if (!row) return null;
+        if (scriptedClock) {
+          const [row] = await store.rows<{ epoch: string; elapsed: number }>('SELECT epoch, elapsed FROM assembly_sms_clock');
+          if (!row) return null;
+          return {
+            epoch: row.epoch, elapsedMs: row.elapsed,
+            elapsedQuery: statement('SELECT elapsed FROM assembly_sms_clock WHERE epoch = ?', row.epoch),
+            guards: [stillTrue('SELECT 1 FROM assembly_sms_clock WHERE epoch = ?', [row.epoch])],
+          };
+        }
+        const [reading] = await store.rows<{ wall: number }>(`SELECT ${wallMilliseconds} AS wall`);
+        if (!Number.isSafeInteger(reading?.wall)) return null;
+        const monotonic = performance.now();
+        clockStart ??= { epoch: crypto.randomUUID().replaceAll('-', ''), wall: reading!.wall, monotonic };
+        const elapsedMs = Math.floor(monotonic - clockStart.monotonic);
+        const wallAtCheck = reading!.wall;
+        if (elapsedMs < 0 || Math.abs(wallAtCheck - clockStart.wall - elapsedMs) > clockToleranceMs) return null;
+        // The landing must be close to the measured sample. A wall-clock
+        // jump or a stale sample cannot extend a pending pickup window.
+        const fresh = `SELECT 1 WHERE ${wallMilliseconds} BETWEEN ? AND ?`;
         return {
-          epoch: row.epoch, elapsedMs: row.elapsed,
-          elapsedQuery: statement('SELECT elapsed FROM assembly_sms_clock WHERE epoch = ?', row.epoch),
-          guards: [stillTrue('SELECT 1 FROM assembly_sms_clock WHERE epoch = ?', [row.epoch])],
+          epoch: clockStart.epoch, elapsedMs,
+          elapsedQuery: statement(`SELECT ? + ${wallMilliseconds} - ? WHERE EXISTS (${fresh})`,
+            elapsedMs, wallAtCheck, wallAtCheck, wallAtCheck + clockToleranceMs),
+          guards: [stillTrue(fresh, [wallAtCheck, wallAtCheck + clockToleranceMs])],
         };
       },
     },

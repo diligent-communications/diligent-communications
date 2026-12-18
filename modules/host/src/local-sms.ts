@@ -6,6 +6,7 @@ import { smsOutbox, smsSendOperation } from '../../effects/src/sms.ts';
 import { smsPreviewOperation } from '../../effects/src/sms-preview.ts';
 import type { LocalSms } from '../../effects/src/sms-preview.ts';
 import { fingerprintInput, KEPT_FINGERPRINT, readExactKeptAnswer, refusal } from '../../operations/src/door.ts';
+import { stillTrue } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
 
 export const LOCAL_SMS_INSPECT = 'local_sms_inspect';
@@ -115,6 +116,34 @@ export function localSmsWork(store: Store, sms: LocalSms, session: string | null
     };
   }
 
+  async function pendingApproval(call: Call, scope: Mount, approval: unknown, observed: unknown): Promise<Awaited<ReturnType<typeof attest>>> {
+    const checked = checkInput(smsSendOperation, approval);
+    if (!checked.ok || !same(checked.input, approval)) return { answer: refusal('invalid_input') };
+    const input = checked.input;
+    const { kind, line: _sourceLine, ...origin } = scope.target;
+    if (!isId(input.intent) || input.confirm !== true || input.origin !== kind ||
+        input.attempt !== undefined || input.retry_of !== undefined ||
+        !['thread', 'message', 'matter', 'call'].every((field) => (input[field] ?? null) === (origin[field] ?? null))) {
+      return { answer: refusal('not_allowed') };
+    }
+    const status = await outbox.work.text_send_status!({ ...call, input: { intent: input.intent } });
+    if (status.answer.result !== 'not_found' || (observed !== undefined && !same(observed, status.answer))) {
+      return { answer: refusal('changed_since') };
+    }
+    const live = await liveSource(call, scope);
+    if (!live || !Array.isArray(live.choices) || !live.choices.some((choice) =>
+      isRecord(choice) && destinationFields.every((field) => choice[field] === input[field]))) {
+      return { answer: refusal('not_allowed') };
+    }
+    // An absent intent can be in flight. This read only permits a person to
+    // confirm the identical request again, which competes for the same ID.
+    return { answer: { result: 'verified', description: 'No approval has landed for this exact request.',
+      snapshot: status.answer, source: { pending: true } },
+      writes: live.writes,
+      finalCheck: stillTrue('SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM effects_sms_outbox WHERE intent = ?)', [input.intent]),
+    };
+  }
+
   const inspect: Work = async (call) => {
     const proof = parseProof(call.input.proof);
     if (!proof) return { answer: refusal('invalid_input') };
@@ -125,7 +154,9 @@ export function localSmsWork(store: Store, sms: LocalSms, session: string | null
     const route = proof.purpose === 'route';
     const live = route ? await liveSource(call, scope) : null;
     if (route && !live) return { answer: refusal('not_allowed') };
-    return attest(call, scope, proof.approval, proof.observed, route, live ?? undefined);
+    const checked = await attest(call, scope, proof.approval, proof.observed, route, live ?? undefined);
+    return !route && proof.pending === true && checked.answer.result === 'unavailable'
+      ? pendingApproval(call, scope, proof.approval, proof.observed) : checked;
   };
 
   const replace: Work = async (call) => {

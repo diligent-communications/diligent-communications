@@ -69,8 +69,8 @@ test('the local host keeps exact SMS approvals and receipts across one paired si
   const oldView = bound.response.headers.get('x-diligent-view-session');
   assert.ok(oldView);
   const mount = { origin: preview.origin, key: preview.key, sourceLine: preview.sourceLine };
-  const inspect = async (approval: object, purpose: 'status' | 'route', observed?: object, scope = mount) =>
-    (await post(install, 'local_sms_inspect', { proof: JSON.stringify({ approval, purpose, observed, mount: scope }) },
+  const inspect = async (approval: object, purpose: 'status' | 'route', observed?: object, scope = mount, pending = false) =>
+    (await post(install, 'local_sms_inspect', { proof: JSON.stringify({ approval, purpose, observed, mount: scope, pending }) },
       { cookie, 'x-diligent-view-session': oldView })).answer;
   const queued = await inspect(second, 'status');
   assert.equal(queued.result, 'verified');
@@ -78,6 +78,12 @@ test('the local host keeps exact SMS approvals and receipts across one paired si
   assert.equal((await inspect({ ...second, request_id: 'wrong-decided-request' }, 'status')).result, 'changed_since');
   assert.equal((await inspect(second, 'status', undefined, { ...mount, sourceLine: 'unrelatedline' })).result, 'not_allowed');
   assert.equal((await inspect(approval('unansweredfixture'), 'status')).result, 'unavailable');
+  const unadmitted = await inspect(approval('unansweredfixture'), 'status', undefined, mount, true);
+  assert.equal(unadmitted.result, 'verified');
+  assert.equal((unadmitted.snapshot as { result: string }).result, 'not_found');
+  assert.deepEqual(unadmitted.source, { pending: true });
+  assert.equal((await inspect({ ...approval('unansweredfixture'), to: '+13605550138' },
+    'status', undefined, mount, true)).result, 'not_allowed');
 
   await db.prepare('UPDATE assembly_sms_clock SET elapsed = ?').bind(SMS_PICKUP_WINDOW_MS).run();
   const expired = await owner.call('text_send_status', { intent: first.intent });
@@ -166,6 +172,104 @@ test('the local host keeps exact SMS approvals and receipts across one paired si
   assert.equal((lostTiming.approval_closure as { reason: string }).reason, 'time_unverified');
   assert.deepEqual(await phoneCall({ intent: uncertain.intent }), { result: 'not_found' });
 
+  const recoveryThread = 'browser-recovery-thread';
+  assert.equal((await device.call('text_add', { line, thread: recoveryThread, provider_id: 'browser-recovery-source',
+    via: 'sms', direction: 'in', happened_at, with: recipient, sender: recipient, words: 'Ready for a fictional reply?', attachments: 0 })).result, 'added');
+  const hash = `#/texts?open_line=${line}&thread=${recoveryThread}`;
+  const indexedDB = standInIndexedDB();
+  const page = await openPage({
+    html: await readFile(new URL('../../app/public/index.html', import.meta.url), 'utf8'),
+    script: new URL('../../app/public/app.js', import.meta.url), origin: install.origin, hash,
+    window: { indexedDB, navigator: { locks: { request<T>(_name: string, work: () => T) { return Promise.resolve().then(work); } } } },
+    media: (query) => !query.includes('max-width'),
+    headers: () => ({ origin: install.origin, 'sec-fetch-site': 'same-origin', cookie }),
+  });
+  try {
+    const button = (label: string) => page.document.querySelectorAll('.sms-composer button')
+      .find((node) => node.textContent === label && (!('disabled' in node) || !node.disabled));
+    const press = async (label: string) => {
+      await page.until(() => button(label) !== undefined, label);
+      await button(label)!.fire('click');
+    };
+    const open = async () => {
+      const selector = '[data-view="texts"] .sms-reply button';
+      await page.until(() => page.document.querySelector(selector) !== null, 'exact Texts reply action');
+      await page.document.querySelector(selector)!.fire('click');
+    };
+    const reopen = async () => {
+      page.go('#/texts');
+      await page.until(() => page.document.querySelector('.sms-composer') === null, 'old Texts editor retired');
+      page.go(hash);
+      await open();
+    };
+    const smsRequests = (operation: string) => page.requests.filter((call) => call.operation === operation).map((call) => call.input);
+    const toSelector = '.sms-composer select[aria-label="To"]';
+    const choose = async () => {
+      await page.until(() => page.document.querySelector(toSelector) !== null, 'the explicit recipient');
+      const to = page.document.querySelector(toSelector)!;
+      to.value = to.querySelectorAll('option').find((option) => option.textContent.includes(recipient))!.value;
+      await to.fire('change');
+      const from = page.document.querySelector('.sms-composer select[aria-label="From"]')!;
+      from.value = line;
+      await from.fire('change');
+    };
+    await open();
+    await choose();
+    const words = 'The fictional browser reply is ready.';
+    const draft = page.document.querySelector('.sms-composer textarea')!;
+    draft.value = words;
+    await draft.fire('input');
+    await press('Review text');
+    page.rewrite('text_send', () => ({ result: 'unavailable' }), { unsent: true });
+    await press('Send');
+    const [initial] = smsRequests('text_send') as { intent: string }[];
+    assert.equal((await owner.call('text_send_status', { intent: initial!.intent })).result, 'not_found');
+    await reopen();
+    await press('Review original request');
+    page.rewrite('text_send', () => ({ result: 'unavailable' }));
+    await press('Send same request');
+    assert.deepEqual(smsRequests('text_send'), [initial, initial]);
+    const firstStatus = await owner.call('text_send_status', { intent: initial!.intent });
+    assert.equal((firstStatus.status as { state: string }).state, 'queued');
+
+    await reopened.prepare('UPDATE assembly_sms_clock SET elapsed = ?').bind(SMS_PICKUP_WINDOW_MS).run();
+    await press('Check status');
+    await press('Review again');
+    page.rewrite('local_sms_replace', () => ({ result: 'unavailable' }), { unsent: true });
+    await press('Send');
+    const [pending] = smsRequests('local_sms_replace') as { proof: string }[];
+    const proof = JSON.parse(pending!.proof) as { input: { intent: string }; choice: { party: string; to: string; line: string } };
+    const candidate = proof.input;
+    assert.equal((await owner.call('text_send_status', { intent: candidate.intent })).result, 'not_found');
+    await reopen();
+    await press('Review original request');
+    page.rewrite('local_sms_replace', () => ({ result: 'unavailable' }));
+    await press('Send same request');
+    assert.deepEqual(smsRequests('local_sms_replace'), [pending, pending]);
+    const picked = await phoneCall({ intent: candidate.intent });
+    assert.equal(picked.result, 'ok');
+    assert.equal((await phoneCall({ intent: candidate.intent, replay: true, attempt: picked.attempt })).result, 'ok');
+    await press('Check status');
+    const [record] = [...indexedDB.databases.get('diligent-simulated-sms-drafts')!.values()] as {
+      data: { drafts: Record<string, { text: string; version: string; conflicts: unknown[] }> };
+    }[];
+    const slot = JSON.stringify([proof.choice.party, proof.choice.to, proof.choice.line]);
+    assert.equal(record!.data.drafts[slot]?.text, words);
+    const newer = 'A different fictional draft saved by a second tab.';
+    record!.data.drafts[slot] = { text: newer, version: 'newer-browser-draft', conflicts: [] };
+    await press('Write another text');
+    assert.equal(button('Write another text'), undefined);
+    if (page.document.querySelector('.sms-composer textarea') === null) await choose();
+    assert.equal(page.document.querySelector('.sms-composer textarea')?.value, newer);
+    const kept = await owner.call('text_send_attempt_status', { intent: candidate.intent, attempt: picked.attempt });
+    assert.equal((kept.attempt_status as { state: string }).state, 'sent');
+    assert.deepEqual((await reopened.prepare('SELECT intent FROM assembly_sms_radio WHERE intent = ?').bind(candidate.intent).all()).results,
+      [{ intent: candidate.intent }]);
+    assert.deepEqual(page.failures, []);
+  } finally {
+    await page.close();
+  }
+
   await reopened.prepare("UPDATE sources_words SET remove_after = '2000-01-01T00:00:00.000Z' WHERE message = ?").bind(seed.message).run();
   assert.deepEqual((await inspect(second, 'status')).snapshot, sent.snapshot);
   assert.equal((await inspect(second, 'route', sent.snapshot as object)).result, 'not_allowed');
@@ -182,6 +286,47 @@ test('the local host keeps exact SMS approvals and receipts across one paired si
   assert.ok(nextView && nextView !== oldView);
   assert.equal((await post(install, 'local_sms_replace', envelope(evidence),
     { cookie: nextCookie, 'x-diligent-view-session': nextView })).answer.result, 'not_allowed');
+});
+
+test('idle time ages approvals on the disposable Host clock without a scripted counter', async (t) => {
+  const install = await startInstall({ testEntry: assemblyEntry });
+  t.after(() => install.close());
+  const owner = screen(install);
+  assert.equal((await owner.call('password_set', { code: install.setupCode, password: madeUp('password') })).result, 'set');
+  const pairing = await owner.call('capture_pair_start', { name: 'Automatic clock fixture', kind: 'phone' });
+  const { answer: paired } = await post(install, 'capture_pair_finish', { code: pairing.code });
+  assert.equal(paired.result, 'paired');
+  const line = String(paired.line);
+  const thread = 'automatic-clock-thread';
+  const phone = screen(install, String(paired.token));
+  assert.equal((await phone.call('text_add', { line, thread, provider_id: 'automatic-clock-source', via: 'sms',
+    direction: 'in', happened_at: new Date(Date.now() - 1000).toISOString(), with: recipient, sender: recipient,
+    words: 'The fictional clock fixture.', attachments: 0 })).result, 'added');
+  const original = { origin: 'conversation', line, thread };
+  const preview = await owner.call('text_send_preview', original);
+  const [choice] = preview.choices as { phone: string; sender_binding: string; to: string; revision: string }[];
+  assert.ok(choice);
+  const input = { ...original, phone: choice.phone, sender_binding: choice.sender_binding, to: choice.to, revision: choice.revision,
+    intent: 'idleclockfixture', request_id: 'idleclockfixtureapproval', confirm: true, text: 'Fictional approval.' };
+  assert.equal((await owner.call('text_send', input)).result, 'accepted');
+  const db = await install.database();
+  // Start this disposable approval close to its cutoff. Do not move the
+  // actual clock, its epoch, or its live counter between the two reads.
+  await db.prepare('UPDATE effects_sms_outbox SET approval_elapsed_ms = approval_elapsed_ms - ? WHERE intent = ?')
+    .bind(SMS_PICKUP_WINDOW_MS - 2000, input.intent).run();
+  const status = () => owner.call('text_send_status', { intent: input.intent });
+  assert.equal(((await status()).status as { state: string }).state, 'queued');
+  await new Promise((resolve) => setTimeout(resolve, 2100));
+  const elapsed = await status();
+  assert.equal((elapsed.status as { state: string }).state, 'expired');
+  assert.equal((elapsed.approval_closure as { reason: string }).reason, 'elapsed');
+  await install.changeSetupCode(madeUp('clock-restart'));
+  const second = { ...input, intent: 'newclockfixture', request_id: 'newclockfixtureapproval' };
+  assert.equal((await owner.call('text_send', second)).result, 'accepted');
+  await install.changeSetupCode(madeUp('clock-restart'));
+  const restarted = await owner.call('text_send_status', { intent: second.intent });
+  assert.equal((restarted.status as { state: string }).state, 'confirmation_needed');
+  assert.equal((restarted.approval_closure as { reason: string }).reason, 'time_unverified');
 });
 
 test('the joined host cannot attest a legacy pending original from a duplicate thread or its sending line', async (t) => {

@@ -1240,8 +1240,8 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
         const missing = next === original && answer?.result === 'not_found';
         if (missing && !current.active.accepted) {
           path.push({ intent: next, answer });
-          await inspectFamily(active, 'status', path, null, (approval) => {
-            approvalMissing = !approval.accepted;
+          await inspectFamily(active, 'status', path, null, (approval, _target, source) => {
+            approvalMissing = approval.accepted ? false : source?.pending === true ? 'exact' : 'unresolved';
             familyPath = approvalMissing ? path : null;
             notice = approvalMissing ? 'The install has no status for this request yet. The approval remains unresolved.' :
               'The install could not find the status of this approved text.';
@@ -1353,7 +1353,7 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
 
   function canReviewRequest(active) {
     if (!active || active.accepted || !approvalMissing || !same(active.origin, origin)) return false;
-    if (active.input.replaces) return false;
+    if (active.input.replaces && approvalMissing !== 'exact') return false;
     if (dispatchOf(active)) return true;
     const slot = approvalSlot(active);
     const draft = draftIn(record, slot);
@@ -1541,7 +1541,7 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
     const terminal = displayedIntent;
     await refreshStatus();
     if (!live() || !statusRead || displayedIntent !== terminal || keyOf(record.active) !== keyOf(active) || !completed(status)) return;
-    const finalized = typeof store.finalizeSms === 'function' && await store.finalizeSms(key, { input: active.input, terminal: status }, (current) => {
+    const finalized = typeof store.finalizeSms === 'function' && await store.finalizeSms(key, { input: active.input, terminal: status, mount: lookup }, (current) => {
       const accepted = current?.active;
       if (!live() || !accepted?.accepted || !same(accepted.input, active.input)) return current;
       const slot = approvalSlot(accepted);
