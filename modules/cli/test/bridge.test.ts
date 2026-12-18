@@ -140,6 +140,74 @@ async function startBridge(home: string, args: string[] = []): Promise<Bridge> {
   };
 }
 
+test('Act reads the one saved issue link through CLI and MCP without contacting GitHub', async (t) => {
+  const repository = 'example-org/private-tasks';
+  const install = await startInstall({ testEntry: 'modules/host/test/helpers/github-entry.ts', vars: {
+    GITHUB_ISSUE_REPOSITORY: repository, GITHUB_ISSUE_REPOSITORY_ID: '994',
+    GITHUB_ISSUE_TOKEN: 'synthetic-provider-secret', GITHUB_ISSUE_CREATION_ENABLED: 'true',
+  } });
+  t.after(() => install.close());
+  const owner = screen(install);
+  assert.equal((await owner.call('password_set', { code: install.setupCode, password: madeUp('owner') })).result, 'set');
+  const { matters: { lumber: matter, water: unlinked } } = await loadMadeUpBrief(await install.database(), 'you');
+  const readLink = 'github_issue_link_status';
+  for (const level of ['read', 'prepare'] as const) {
+    const granted = await owner.call('agent_create', { name: `Fixture issue ${level}`, level });
+    const lower = await agentConnection(install, String(granted.token));
+    t.after(() => lower.close());
+    assert.equal((await lower.call(readLink, { matter })).result, 'not_allowed');
+  }
+
+  const created = await owner.call('agent_create', { name: 'Fictional issue reader', level: 'prepare' });
+  const { id: agent } = created.agent as Agent;
+  const grant = await owner.call('agent_set', { agent, level: 'act' });
+  assert.equal(grant.result, 'act_granted');
+  const token = String(grant.token);
+  const cli = commandLine(install);
+  assert.equal(await cli.run(['--install', install.origin, 'mcp', '--token'], [token]), 0);
+  const bridge = await startBridge(cli.home);
+  const mcp = await agentConnection(install, token);
+  t.after(() => bridge.close());
+  t.after(() => mcp.close());
+
+  const issue = await owner.call('github_issue_create', { matter, repository, repository_id: 994,
+    title: 'Fictional delivery', body: 'The approved shared description.', confirm: true });
+  assert.equal(issue.result, 'issue_created');
+  const observed = async () => (await install.fetch('/__test/github')).json();
+  const beforeRead = await observed();
+  const saved = await bridge.call(readLink, { matter });
+  assert.deepEqual(saved, {
+    result: 'issue_link_status', description: 'The saved issue link and its last verified state. GitHub was not contacted.',
+    matter, url: `https://github.com/${repository}/issues/1`, state: null, last_verified_at: null,
+  });
+  assert.deepEqual(await mcp.call(readLink, { matter }), saved);
+  assert.equal((await mcp.call(readLink, { matter: unlinked })).result, 'issue_no_claim');
+  assert.equal((await mcp.call(readLink, { matter: 'nosuchfixturematter' })).result, 'unknown_matter');
+  assert.equal((await mcp.call('github_issue_read', { matter })).result, 'not_allowed');
+  assert.deepEqual(await observed(), beforeRead);
+
+  const current = await owner.call('github_issue_read', { matter });
+  assert.equal(current.state, 'open');
+  const afterRead = await observed();
+  const known = { ...saved, state: 'open', last_verified_at: current.synced_at };
+  assert.equal(typeof known.last_verified_at, 'string');
+  assert.deepEqual(await bridge.call(readLink, { matter }), known);
+  assert.deepEqual(await mcp.call(readLink, { matter }), known);
+  assert.deepEqual(await observed(), afterRead);
+
+  // A remote change is picked up only when the owner refreshes the issue.
+  assert.equal((await install.fetch('/__test/github', { method: 'POST', body: 'remote closed 1 duplicate' })).status, 204);
+  assert.deepEqual(await mcp.call(readLink, { matter }), known);
+  assert.deepEqual(await observed(), afterRead);
+  const refreshed = await owner.call('github_issue_read', { matter });
+  const afterRefresh = await observed();
+  assert.equal(refreshed.state, 'closed');
+  assert.deepEqual(await bridge.call(readLink, { matter }), { ...known, state: 'closed', last_verified_at: refreshed.synced_at });
+  assert.equal((await owner.call('agent_set', { agent, level: 'prepare' })).result, 'act_removed');
+  assert.equal((await bridge.call(readLink, { matter })).result, 'not_allowed');
+  assert.deepEqual(await observed(), afterRefresh);
+});
+
 test('an Act agent corrects a pending Calendar proposal and the owner adds only the current version', async (t) => {
   const install = await startInstall({ testEntry: 'modules/host/test/helpers/calendar-entry.ts', pretendGoogle: true });
   t.after(() => install.close());

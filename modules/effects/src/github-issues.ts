@@ -90,6 +90,7 @@ const results = {
   issue_in_progress: 'Creation may still be in progress. Reopen the GitHub action to check its outcome.',
   unknown_matter: 'The Brief has no matter with that ID.',
   issue_read: 'The linked GitHub issue and its shared comments, saved as last read.',
+  issue_link_status: 'The saved issue link and its last verified state. GitHub was not contacted.',
   issue_stale: 'GitHub could not be read now. The saved issue state and comments are unchanged and may be stale.',
   issue_conflict: 'The local change and the GitHub change disagree. Both are kept, and nothing was written to GitHub.',
   issue_updated: 'The GitHub issue was changed.',
@@ -128,6 +129,12 @@ const commonResults = {
   issue_no_claim: results.issue_no_claim, issue_in_progress: results.issue_in_progress,
 } as const;
 export const githubIssueOperations: readonly Operation[] = [
+  {
+    name: 'github_issue_link_status', part: 'effects', level: 'act', changes: false, request_id: false,
+    meaning: 'Read the saved GitHub issue link and last verified state for one Brief matter.',
+    input: { matter: { ...matter, required: true } },
+    results: { ...commonResults, issue_link_status: results.issue_link_status, unknown_matter: results.unknown_matter },
+  },
   {
     name: 'github_issue_status', part: 'effects', level: 'you', changes: false, request_id: false,
     meaning: 'Read the configured private destination and issue status for one matter or the Brief.',
@@ -605,6 +612,30 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
   }
 
   return {
+    async github_issue_link_status({ input }) {
+      const id = String(input.matter);
+      if (!isId(id)) return { answer: { result: 'invalid_input', description: 'Choose one matter.' } };
+      if (await matters.matter(id) === undefined) return says('unknown_matter');
+      const row = await find(id);
+      if (row === undefined) return says('issue_no_claim', {}, id);
+      if (row.number === null) return says('issue_in_progress', {}, id);
+      if (github === null) return says('issue_unconfigured', {}, id);
+      const pin = { repository: row.repository, id: row.repository_id, node: row.repository_node };
+      if (!isGitHubRepository(pin) || !row.issue_node || pin.id !== github.destination.id ||
+          pin.repository.toLowerCase() !== github.destination.repository.toLowerCase()) {
+        return says('issue_unverified', {}, id);
+      }
+      const state = row.seen_at === null ? null : row.seen_state;
+      return {
+        ...says('issue_link_status', {
+          matter: id,
+          url: `https://github.com/${pin.repository}/issues/${row.number}`,
+          state,
+          last_verified_at: state === null ? null : row.seen_at,
+        }, id),
+        finalCheck: matters.stillMatter(id),
+      };
+    },
     async github_issue_status({ input, now }) {
       const rows = input.matter === undefined
         ? await store.rows<IssueRow>('SELECT * FROM effects_github_issues')

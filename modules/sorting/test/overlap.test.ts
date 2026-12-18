@@ -1967,6 +1967,8 @@ const PROBES: readonly Probe[] = [
     result: 'issue_created', changes: false,
   },
   { operation: 'github_issue_status', input: ({ fence }) => ({ matter: fence }), result: 'issue_status', changes: false },
+  { operation: 'github_issue_inventory', input: () => ({ repository_id: githubDestination.id }), result: 'issue_inventory', changes: false },
+  { operation: 'github_issue_link_status', input: ({ fence }) => ({ matter: fence }), result: 'issue_link_status', changes: false },
   { operation: 'github_issue_lookup', input: ({ fence }) => ({ matter: fence }), result: 'issue_unverified', changes: false },
   { operation: 'github_issue_attach', input: ({ fence }) => ({ matter: fence, number: 1, issue_id: 'I_synthetic', confirm: true }), result: 'issue_already_attached', changes: false },
   { operation: 'github_issue_read', input: ({ fence }) => ({ matter: fence }), result: 'issue_stale', changes: false },

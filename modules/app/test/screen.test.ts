@@ -122,6 +122,8 @@ test('every operation for the screen has a caller, and each form takes inputs it
     // Agents use the versioned Done contract. The owner screen uses its normal disposition control.
     'matter_done',
     'matter_undo_done',
+    // An agent reads the saved receipt. The owner screen can refresh the issue.
+    'github_issue_link_status',
     // An agent proposes a reply. The screen can read and discard it.
     'action_prepare',
     // An agent suggests a dated step. The person accepts or declines it on

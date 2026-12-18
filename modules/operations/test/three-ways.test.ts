@@ -164,6 +164,7 @@ test('every operation is offered as a tool on the agent connection, in either fo
     'github_issue_create',
     'github_issue_edit_details',
     'github_issue_inventory',
+    'github_issue_link_status',
     'github_issue_lookup',
     'github_issue_member_choices',
     'github_issue_read',

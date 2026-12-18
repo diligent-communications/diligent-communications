@@ -470,6 +470,8 @@ The real Google consent and a real provider request are each owner-gated and not
 
 `github_issue_status` is an owner-only read. It returns the configured destination, whether creation is enabled, and issue records with pinned numeric repository identity. An open claim has a null number.
 
+`github_issue_link_status` lets Act read the saved issue URL, last verified state and its timestamp for one exact Brief matter. The saved private repository and issue identities must be present, and the configured destination must match the receipt. A confirmed link whose issue state has never been observed reports a null state and timestamp. The operation uses the local store. Comment text, notes, pending changes and provider access stay behind the existing owner controls.
+
 `github_issue_create` takes the matter, the displayed destination, the reviewed title and body, an explicit true confirmation, and a request ID. The [GitHub connection](../connections/CONTEXT.md#github-issues) requires the deployment to opt in to creation. The matter and its messages stay in Comms.
 
 Effects lands a matter claim and a request-ID fingerprint together before the outbound mutation. The matter key fences same-matter repeats. The request key fences different approved inputs on different matters before either can send twice. A reused-ID refusal from Effects leaves the winning call's kept-answer slot free. The ledger keeps its binding after a definitive refusal releases the matter. No issue text or sign-in is stored in the ledger or claim.
