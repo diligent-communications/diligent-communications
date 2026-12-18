@@ -106,6 +106,7 @@ export const briefTables: Tables = {
 // from the one expression and cannot disagree.
 const SINCE = "CASE WHEN state = 'snoozed' THEN snoozed_until ELSE COALESCE(state_as_of, made_at) END";
 const BRIEF_ORDER = `${SINCE} ASC, id ASC`;
+const HISTORY_ORDER = `${SINCE} DESC, id DESC`;
 // What a search finds: the newest made first.
 const SEARCH_ORDER = 'made_at DESC, id DESC';
 
@@ -311,7 +312,7 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
   return {
     ...viewsWork(store, { matterAt: async (id) => matterAndValues(store, id), stillAt, historyWrite }),
     async brief_list({ input, now }) {
-      const show = input.show === 'waiting' ? 'waiting' : 'brief';
+      const show = input.show === 'history' || input.show === 'waiting' ? input.show : 'brief';
       const lane = typeof input.lane === 'string' ? input.lane : null;
       if (lane !== null && !isLane(lane)) {
         return invalid('`lane` must be lowercase letters, digits and dashes.');
@@ -322,19 +323,25 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
       const inLane = lane === null ? '' : ' AND lane = ?2';
       const laneValues = lane === null ? [when] : [when, lane];
       // Every statement here names ?1, the time now, so each takes the same values.
-      const which = show === 'brief' ? onBrief : "(state = 'waiting' AND ?1 IS NOT NULL)";
+      const which = {
+        brief: onBrief,
+        waiting: "(state = 'waiting' AND ?1 IS NOT NULL)",
+        history: "(state IN ('done', 'dismissed') AND ?1 IS NOT NULL)",
+      }[show];
+      const order = show === 'history' ? HISTORY_ORDER : BRIEF_ORDER;
       // Each matter shown with its own values in the person's fields, and the
       // counts with the fields in use: no read of their own for either.
       const shown = await store.rows<MatterRow & { since: string; field_values: string }>(
-        `SELECT ${COLUMNS}, ${SINCE} AS since, ${VALUES_COLUMN} FROM brief_matters WHERE ${which}${inLane} ORDER BY ${BRIEF_ORDER}`,
+        `SELECT ${COLUMNS}, ${SINCE} AS since, ${VALUES_COLUMN} FROM brief_matters WHERE ${which}${inLane} ORDER BY ${order}`,
         ...laneValues,
       );
       const [counts] = await store.rows<{ brief: number; waiting: number; fields: string }>(
         `SELECT COALESCE(SUM(${onBrief}), 0) AS brief, COALESCE(SUM(state = 'waiting'), 0) AS waiting, ${FIELDS_COLUMN} FROM brief_matters WHERE 1 = 1${inLane}`,
         ...laneValues,
       );
+      const laneStates = show === 'history' ? which : `${onBrief} OR state = 'waiting'`;
       const lanes = await store.rows<{ lane: string }>(
-        `SELECT DISTINCT lane FROM brief_matters WHERE ${onBrief} OR state = 'waiting' ORDER BY lane`,
+        `SELECT DISTINCT lane FROM brief_matters WHERE ${laneStates} ORDER BY lane`,
         when,
       );
       const matters = shown.map(({ since: _since, field_values: _values, ...row }) => matterOf(row));
@@ -351,7 +358,7 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
         const inGroup = matters.filter((matter) => matter.kind === kind);
         return { kind, count: inGroup.length, matters: inGroup };
       });
-      const what = show === 'brief' ? 'The Brief' : 'The matters marked waiting';
+      const what = { brief: 'The Brief', waiting: 'The matters marked waiting', history: 'The matters marked done or dismissed' }[show];
       return {
         answer: {
           result: 'brief',

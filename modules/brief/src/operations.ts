@@ -32,15 +32,15 @@ export const briefOperations: readonly Operation[] = [
     name: 'brief_list',
     part: 'brief',
     meaning:
-      'The Brief, grouped by kind: money, do, reply, each with its count, the matter that has waited longest first. Open matters, and snoozed ones whose time has come, or with show set to waiting the matters marked waiting. A lane narrows it to that lane.',
+      'Matters grouped by kind: money, do, reply, each with its count. The Brief shows open matters and due snoozes. Waiting shows matters marked waiting. Both put the matter that has waited longest first. History shows done and dismissed matters, newest disposition first within each kind. A lane narrows the selection.',
     level: 'read',
     changes: false,
     request_id: false,
     input: {
-      show: { kind: 'choice', meaning: 'brief for the Brief, waiting for the matters marked waiting. brief unless given.', required: false, choices: ['brief', 'waiting'] },
+      show: { kind: 'choice', meaning: 'brief for the Brief, waiting for matters marked waiting, history for done and dismissed matters. brief unless given.', required: false, choices: ['brief', 'waiting', 'history'] },
       lane: { kind: 'text', meaning: 'Only the matters in this lane.', required: false, max: MATTER_LIMITS.lane },
     },
-    results: { brief: 'The matters on the Brief, grouped by kind.' },
+    results: { brief: 'The selected matters, grouped by kind.' },
   },
   {
     name: 'matter_get',
