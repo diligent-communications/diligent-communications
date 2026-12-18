@@ -195,3 +195,41 @@ test('a fresh Northbank launch starts with the pour open and blank Notes', async
   const { matter } = await visitor.call('matter_get', { matter: matters.get('pour')! });
   assert.deepEqual([(matter as Matter).state, (matter as Matter).notes], ['open', '']);
 });
+
+test('Northbank saves a fictional threaded reply to the exact Brief email', async (t) => {
+  const { install, password, matters } = await startNorthbank();
+  t.after(() => install.close());
+  const visitor = screen(install);
+  assert.equal((await visitor.call('sign_in', { password })).result, 'signed_in');
+
+  const matter = matters.get('pour')!;
+  const read = await visitor.call('matter_get', { matter });
+  assert.equal(read.result, 'matter');
+  const [dispatch] = northbank.mail;
+  const messages = read.messages as { sender: string; link: string; message: string }[];
+  const message = messages.find((one) => one.sender === dispatch.sender);
+  assert.ok(message);
+  const context = await visitor.call('reply_context', {
+    matter, version: (read.matter as Matter).version, link: message.link, source: message.message,
+  });
+  assert.equal(context.result, 'mail_parent');
+  assert.equal(context.thread, dispatch.id);
+  assert.equal(context.parent, dispatch.id);
+
+  const words = 'Please hold the fictional 10:00 slot.';
+  const saved = await visitor.call('draft_save', {
+    account: context.account, thread: context.thread, message: context.parent, kind: 'reply',
+    to: dispatch.address, text: words, guard_reply: 'guard', request_id: crypto.randomUUID(),
+  });
+  assert.equal(saved.result, 'saved', saved.description);
+  assert.equal(saved.joined, true);
+  const reopened = await visitor.call('draft_get', {
+    account: context.account, draft: saved.draft, thread: context.thread, parent: context.parent,
+  });
+  assert.equal(reopened.result, 'draft');
+  assert.deepEqual([reopened.draft, reopened.thread, reopened.text], [saved.draft, dispatch.id, words]);
+  const otherParent = await visitor.call('draft_get', {
+    account: context.account, draft: saved.draft, thread: context.thread, parent: northbank.mail[1].id,
+  });
+  assert.equal(otherParent.result, 'draft_parent_changed');
+});

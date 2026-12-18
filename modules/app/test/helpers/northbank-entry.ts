@@ -23,6 +23,7 @@ export default {
         mailbox.add({
           id: mail.id, thread: mail.id, labels: ['INBOX'], at: morning - mail.minutesAgo * 60_000, says: mail.subject,
           words: { sender: `${mail.sender} <${mail.address}>`, subject: mail.subject, body: mail.body },
+          headers: [{ name: 'Message-ID', value: `<${mail.id}@northbank-workshop.example>` }],
         });
       }
       filled = true;
