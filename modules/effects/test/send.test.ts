@@ -2769,7 +2769,14 @@ test('an install made before this slice gains the table when its database is nex
     'effects_github_issues',
     'effects_github_requests',
     'effects_prepared_replies',
+    'effects_reply_saves',
     'effects_send_claims',
+    'effects_sms_attempts',
+    'effects_sms_held_receipts',
+    'effects_sms_history',
+    'effects_sms_outbox',
+    'effects_sms_replacements',
+    'effects_sms_seq',
   ]);
   const sent = await older.run(you, 'mail_send', { account, draft: saved.draft, version: saved.version });
   assert.equal(sent.result, 'sent');
