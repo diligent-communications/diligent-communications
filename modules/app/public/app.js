@@ -835,7 +835,7 @@ function showSnoozeRefusal(matter, answer, focus) {
 // `views` are the saved views view_list gave, or null when they could not be
 // loaded; `fields` the person's fields in use; and `from` the view last chosen
 // on this page, which Update offers once the layout has changed.
-const view = { waiting: false, lanes: [], picked: [], walkAgent: null, agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), mailboxAddresses: new Map(), lineLabels: new Map(), views: null, fields: [], from: null, calendar: new Map(), github: new Map() };
+const view = { show: 'brief', lanes: [], picked: [], walkAgent: null, agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), mailboxAddresses: new Map(), lineLabels: new Map(), views: null, fields: [], from: null, calendar: new Map(), github: new Map() };
 let briefEntry = null;
 let pendingBriefBack = null;
 let matterLinkEntry = null;
@@ -1575,7 +1575,8 @@ function updateMatterAction(control) {
   if (control.getAttribute('aria-disabled') !== disabled) control.setAttribute('aria-disabled', disabled);
   if (reopen) {
     setMatterReplayDescription(control, replay);
-    const label = saving ? 'Reopening…' : 'Reopen';
+    const restoring = control.hasAttribute('data-restore');
+    const label = restoring ? (saving ? 'Restoring…' : 'Restore') : (saving ? 'Reopening…' : 'Reopen');
     if (control.textContent !== label) control.textContent = label;
   } else if (stale && control.getAttribute('data-more-anchor') === 'on') {
     closeMore();
@@ -2107,6 +2108,9 @@ async function runMatterWrite(write, button, keyboardDone = false) {
       : newerKnown();
     releaseMatterWrite(write);
     if (!stale && !noticeUndoes(id)) showAnswer(answer);
+    if (action === 'Reopen' && answer.result === 'changed_since' && focus.route === location.hash) {
+      void rerender(null, { stateRefresh: true });
+    }
     return;
   }
   // Even a superseded receipt can prove what this exact version held.
@@ -3119,10 +3123,13 @@ export function gridValues(words) {
 // The grid's columns with the person's fields in use: each field is a column
 // after Owes, titled with its name, which the component escapes before
 // Tabulator writes it. A field of choices can also be a grouping.
-export function gridColumns(fields) {
+export function gridColumns(fields, history = false) {
   const at = GRID_COLUMNS.findIndex((column) => column.key === 'next');
   const own = fields.map((field) => ({ key: fieldKey(field), title: columnTitle(field.name), type: 'text', width: FIELD_WIDTH, binding: { mode: 'source', summary: 'your own field, kept on the matter' } }));
-  return [...GRID_COLUMNS.slice(0, at), ...own, ...GRID_COLUMNS.slice(at)];
+  const columns = [...GRID_COLUMNS.slice(0, at), ...own, ...GRID_COLUMNS.slice(at)];
+  return history ? columns.map((column) => column.key === 'done'
+    ? { ...column, title: 'Status', binding: { mode: 'source', summary: 'the saved disposition of the matter' } }
+    : column) : columns;
 }
 
 export function gridGroups(fields) {
@@ -3498,7 +3505,7 @@ const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broke
 
 // The titles of the columns that gave way, for the line beside the filter.
 function gaveTitles() {
-  const titles = new Map(gridColumns(view.fields).map((column) => [column.key, column.title]));
+  const titles = new Map(gridColumns(view.fields, view.show === 'history').map((column) => [column.key, column.title]));
   return grid.gave.filter((key) => key !== 'from').map((key) => titles.get(key) ?? key);
 }
 
@@ -3718,10 +3725,14 @@ function followLayout() {
   }, 0);
 }
 
-// A matter's address. Opened from Waiting, a matter keeps Waiting behind it
-// on a wide screen, from a row of the grid or of the plain list.
-function fromList(href) {
-  return view.waiting ? `${href}${href.includes('?') ? '&' : '?'}show=waiting` : href;
+function briefListMode(params) {
+  const show = params.get('show');
+  return show === 'waiting' || show === 'history' ? show : 'brief';
+}
+
+// A matter opened from a filtered list keeps that list behind it.
+function fromList(href, show = view.show) {
+  return show === 'brief' ? href : `${href}${href.includes('?') ? '&' : '?'}show=${show}`;
 }
 
 function drawBriefNext(cell, main) {
@@ -3809,7 +3820,7 @@ function rowNodes(words, sourceInMatter) {
     done: [
       cell(
         'cell-done',
-        doneButton(record, controls.done.label, true),
+        view.show === 'history' ? el('span', { text: STATE_NAMES[record.state] }) : doneButton(record, controls.done.label, true),
       ),
     ],
     from: [cell('cell-source', source === null
@@ -3855,7 +3866,7 @@ async function drawGridNow(byKind, fence) {
   const mode = screenIs(NARROW) ? 'narrow' : 'wide';
   // The person's fields are columns: when they change, the grid is made again
   // with them, as it is when the screen crosses to the other layout.
-  const columns = mode === 'narrow' ? phoneColumns(gridColumns(view.fields)) : gridColumns(view.fields);
+  const columns = mode === 'narrow' ? phoneColumns(gridColumns(view.fields, view.show === 'history')) : gridColumns(view.fields, view.show === 'history');
   const groups = gridGroups(view.fields);
   const shape = JSON.stringify([columns.map((column) => [column.key, column.title]), groups.map((group) => [group.key, group.label])]);
   // A narrow grid is made again to fit: for the room `fitGridToRoom` read
@@ -3959,7 +3970,7 @@ function fallbackList(rows) {
       'li',
       { class: 'fallback-row' },
       withGitHubIssue(el('a', { class: 'row-title', href: fromList(`#/matter/${words.id}`), text: words.title }), words.github, record),
-      doneButton(record, rowControls(words).done.label, true),
+      view.show === 'history' ? el('span', { text: STATE_NAMES[record.state] }) : doneButton(record, rowControls(words).done.label, true),
     );
   });
 }
@@ -3969,7 +3980,7 @@ function fallbackList(rows) {
 // A phone's layout is the one kept, the person's own choices, with nothing
 // the fit to a room made.
 function layoutNow(mode) {
-  const columns = mode === 'narrow' ? phoneColumns(gridColumns(view.fields)) : gridColumns(view.fields);
+  const columns = mode === 'narrow' ? phoneColumns(gridColumns(view.fields, view.show === 'history')) : gridColumns(view.fields, view.show === 'history');
   const groups = gridGroups(view.fields);
   const room = gridRoom();
   const store = layoutStore(mode, columns, groups, room);
@@ -4434,7 +4445,8 @@ async function readBriefCounts(current, refresh, reply = call('brief_list'), det
 async function renderBrief(token, current, counts, stateRefresh, { deferCountEffects, prepaintCounts, rowContinuation }) {
   const state = document.querySelector('[data-brief-state]');
   const retry = document.querySelector('[data-retry]');
-  const list = call('brief_list', view.waiting ? { show: 'waiting' } : {});
+  const show = view.show;
+  const list = call('brief_list', show === 'brief' ? {} : { show });
   let rowsReady = false;
   const viewsRead = call('view_list').then((listed) => {
     if (!current()) return;
@@ -4463,7 +4475,8 @@ async function renderBrief(token, current, counts, stateRefresh, { deferCountEff
     return;
   }
   retry.hidden = true;
-  document.querySelector('[data-brief-title]').textContent = view.waiting ? 'Waiting' : 'The Brief';
+  document.querySelector('[data-brief-title]').textContent = { brief: 'The Brief', waiting: 'Waiting', history: 'Brief history' }[show];
+  document.querySelector('[data-brief-history-back]').hidden = show !== 'history';
   if (answer.result !== 'brief') {
     view.brief = null;
     state.textContent = 'The Brief could not be loaded.';
@@ -4522,7 +4535,7 @@ async function drawBriefRows(current, rowContinuation) {
   tools.hidden = total === 0;
   kinds.hidden = showing === 0;
   if (total === 0) {
-    state.textContent = emptyLine(view.waiting);
+    state.textContent = view.show === 'history' ? 'No completed or dismissed matters.' : emptyLine(view.show === 'waiting');
   } else if (showing === 0) {
     state.textContent = 'No matter here holds those words.';
   }
@@ -4971,7 +4984,7 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
     drawnMatterDetails.delete(box);
     closeMore();
     state.hidden = true;
-    const back = `#/matter/${matter.id}${params.get('show') === 'waiting' ? '?show=waiting' : ''}`;
+    const back = fromList(`#/matter/${matter.id}`, briefListMode(params));
     await calendarOnMatterView.page(box, { matter, proposal, back });
     drawMatterPending();
     return;
@@ -5107,9 +5120,9 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
     await rerender();
   }
 
-  async function setState(to, until) {
+  async function reopenMatter() {
     if (reopenSaving(matter.id)) return;
-    const input = until === undefined ? { matter: matter.id, to } : { matter: matter.id, to, until };
+    const input = { matter: matter.id, to: 'open', ...(restoring ? { version: matter.version } : {}) };
     await otherMatterChange(matter, input, box.closest('[data-scroll]'));
   }
 
@@ -5118,7 +5131,9 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
   const more = shown.main === 'reopen' ? null : el('button', { type: 'button', class: 'button button-icon', 'aria-label': 'More for this matter', 'aria-haspopup': 'true', 'data-more-anchor': 'off' }, icon('more'));
   more?.addEventListener('click', () => openMore(matter, more));
   if (more) registerMatterAction(more, matter);
-  const reopen = shown.main === 'reopen' ? el('button', { type: 'button', class: 'button', 'data-reopen': '', 'data-reopen-for': matter.id, 'aria-label': 'Reopen', onclick: () => void setState('open') }) : null;
+  const restoring = briefListMode(params) === 'history';
+  const reopen = shown.main === 'reopen' ? el('button', { type: 'button', class: 'button', 'data-reopen': '', 'data-reopen-for': matter.id,
+    ...(restoring ? { 'data-restore': '' } : {}), 'aria-label': restoring ? 'Restore' : 'Reopen', onclick: () => void reopenMatter() }) : null;
   if (reopen) registerMatterAction(reopen, matter);
   const stateRow = el(
     'div',
@@ -11118,7 +11133,8 @@ const MORE_VIEWS = ['projects', 'held', 'accounts', 'start'];
 // The navigation entry an address belongs to.
 function navFor(path, params) {
   if (path === '/' || path.startsWith('/matter/')) {
-    return params.get('show') === 'waiting' ? 'waiting' : 'brief';
+    const show = briefListMode(params);
+    return show === 'history' ? 'settings' : show;
   }
   if (path.startsWith('/mail')) {
     return 'mail';
@@ -11311,9 +11327,9 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
   }
   drawMatterPending();
   if (views.brief) {
-    view.waiting = params.get('show') === 'waiting';
+    view.show = briefListMode(params);
     view.open = open;
-    document.querySelector('[data-panel-close]').setAttribute('href', view.waiting ? '#/?show=waiting' : '#/');
+    document.querySelector('[data-panel-close]').setAttribute('href', fromList('#/'));
     const before = matterReads.get(open);
     // The panel can disprove an attributable total even when the write
     // concerned a different row. Let that list show its totals while the
@@ -11366,7 +11382,9 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
     await callsPage.render(path);
   } else if (views.matter) {
     view.open = null;
-    document.querySelector('[data-matter-back]')?.setAttribute('href', params.get('show') === 'waiting' ? '#/?show=waiting' : '#/');
+    const show = briefListMode(params);
+    document.querySelector('[data-matter-back]').setAttribute('href', fromList('#/', show));
+    document.querySelector('[data-matter-back-label]').textContent = show === 'history' ? 'Brief history' : 'The Brief';
     await renderMatter(open, params, boxes[1].box, boxes[1].state, token, stateRefresh, keepMatter, matterReply);
   } else if (views.search) {
     await renderSearch(params.get('words') ?? '', token);
@@ -11466,7 +11484,7 @@ if (typeof document !== 'undefined') {
     const row = event.target.closest('.tabulator-row');
     const id = row?.querySelector('[data-row]')?.getAttribute('data-row') ?? undefined;
     if (id !== undefined) {
-      const href = `#/matter/${id}${view.waiting ? '?show=waiting' : ''}`;
+      const href = fromList(`#/matter/${id}`);
       rememberBriefEntry(href);
       location.hash = href;
     }

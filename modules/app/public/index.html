@@ -48,6 +48,7 @@
       <section data-view="brief" class="brief" aria-labelledby="brief-title">
         <div class="brief-main">
           <header class="view-head">
+            <a class="back" href="#/settings?part=activity" data-brief-history-back hidden>Back to Settings</a>
             <h1 id="brief-title" data-brief-title>The Brief</h1>
           </header>
           <!-- The saved views, then one row of tools: the filter and the grid's own controls, and at its end the controls for views and for the person's own fields. The views and those two controls are shown with any Brief, an empty one too. How many matters the filter shows has a place of its own, kept whether it says anything or not, so nothing moves when it does. The filter's label is also its hint, shown in the box where the row has no room for the label beside it. -->
@@ -260,7 +261,7 @@
         <header class="view-head">
           <a class="back" href="#/" data-matter-back>
             <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            The Brief
+            <span data-matter-back-label>The Brief</span>
           </a>
         </header>
         <div class="view-body" data-scroll="page" tabindex="-1">
@@ -1636,6 +1637,13 @@
 
             <section aria-labelledby="activity">
               <h2 class="settings-group-title" id="activity">Activity</h2>
+
+              <div class="settings-row">
+                <h3 class="settings-title">Brief history</h3>
+                <div class="settings-control">
+                  <a class="button" href="#/?show=history">Open Brief history</a>
+                </div>
+              </div>
 
               <form data-operation="activity_list">
                 <div class="settings-row">

@@ -210,12 +210,12 @@ Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **
 | sorting | `sort_stop` | Stop the run named | You, or the agent that owns the run | `receipt`, `run_ended` |
 | sorting | `sort_receipt` | The same receipt again | Read | `receipt`, `unknown_run` |
 | sorting | `held_list`, `held_release` | See held messages. Send one back to be sorted | Read, and You for release | `listed`, `released`, `not_held` |
-| brief | `brief_list` | The Brief, grouped by kind, or the matters marked waiting, in one lane or all, with a line for each matter: since when it has waited, where it came from and who it is with; and beside them the person's fields and the matters' values in them. The caller asks `sort_status` for the freshness line | Read | `brief` |
+| brief | `brief_list` | The Brief, grouped by kind, Waiting, or Brief history with Done and Dismissed, in one lane or all, with a line for each matter: since when it has waited, where it came from and who it is with; and beside them the person's fields and the matters' values in them. The caller asks `sort_status` for the freshness line | Read | `brief` |
 | brief | `matter_get` | One matter with its messages, each saying whether its source still has it, its person links (the person's id and the link's state), its history, and its values in the person's fields. The caller asks people for the name | Read | `matter`, `unknown_matter` |
 | brief | `matter_search` | Find matters, including closed ones | Read | `found` |
 | brief | `matter_by_thread` | The matter each of a mailbox's mail conversations belongs to, through its linked messages. Asks Gmail nothing | Read | `found` |
 | brief | `matter_edit` | Change title, notes, due date, kind or lane, on the version the caller was shown | You | `changed`, `already_so`, `unknown_matter` |
-| brief | `matter_set_state` | Done, Waiting, snooze, dismiss or reopen. This stays the person's. The person reopens a done matter with one tap | You | `changed`, `already_so`, `unknown_matter` |
+| brief | `matter_set_state` | Done, Waiting, snooze, dismiss or reopen. This stays the person's. Restore from Brief history supplies the displayed matter version | You | `changed`, `already_so`, `unknown_matter`, `changed_since` |
 | brief | `matter_done` | Mark the exact version of a matter Done and return its `done_version` after a change | Act | `changed`, `already_so`, `unknown_matter` |
 | brief | `matter_undo_done` | Restore the caller's own Done change while that version is still current | Act | `changed`, `not_own_done`, `unknown_matter` |
 | brief | `link_move_message` | Move a message from one matter to another. Its work is brief's, which knows the matter it goes to; links moves the link | You | `moved`, `same_matter`, `unknown_link`, `unknown_matter` |

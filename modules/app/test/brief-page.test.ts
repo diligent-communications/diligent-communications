@@ -389,6 +389,59 @@ for (const [label, setUp] of [
   });
 }
 
+test('Brief history opens from Settings and a stale compact Restore protects a newer decision', async () => {
+  const id = it.brief.matters.registration!;
+  const detailRoute = `#/matter/${id}?show=history`;
+  const original = await matterNow(id);
+  await it.atCommandLine.call('matter_set_state', { matter: id, to: 'dismissed' });
+  const dismissed = await matterNow(id);
+  try {
+    await withPage('#/settings?part=activity', { wide: true, grid: stubGrid(WORKS) }, async (desktop) => {
+      const historyLink = q(desktop, '[data-view="settings"] a[href="#/?show=history"]');
+      desktop.go(historyLink.getAttribute('href')!);
+      const row = () => desktop.document.querySelectorAll('.stub-row').find((one) => one.querySelector('.row-title')?.getAttribute('href') === detailRoute);
+      await desktop.until(() => row() !== undefined, 'the dismissed matter in Brief history');
+      assert.equal(q(desktop, '[data-brief-title]').textContent, 'Brief history');
+      assert.equal(row()!.querySelector('.cell-done')?.textContent, 'Dismissed');
+      assert.equal(row()!.querySelector('[data-done-for]'), null, 'the history row offers no Done write');
+      assert.ok(desktop.requests.some(({ operation, input }) => operation === 'brief_list' && (input as { show?: string }).show === 'history'));
+      desktop.go(row()!.querySelector('.row-title')!.getAttribute('href')!);
+      const deskDetail = q(desktop, '[data-panel-matter]');
+      await desktop.until(() => deskDetail.querySelector('[data-restore]') !== null, 'desktop Restore');
+
+      await deskDetail.querySelector('[data-restore]')!.fire('click');
+      await desktop.until(() => deskDetail.querySelector('.badge-open') !== null && row() === undefined, 'desktop Restore updates History');
+      assert.equal((await matterNow(id)).state, 'open');
+      const sent = desktop.requests.filter(({ operation }) => operation === 'matter_set_state');
+      assert.equal(sent.length, 1);
+      assert.equal((sent[0]!.input as { version: number }).version, dismissed.version);
+      assert.equal(typeof (sent[0]!.input as { request_id: string }).request_id, 'string');
+    });
+
+    await it.atCommandLine.call('matter_set_state', { matter: id, to: 'done' });
+    const done = await matterNow(id);
+    await withPage(detailRoute, { wide: false }, async (phone) => {
+      const phoneDetail = q(phone, '[data-matter]');
+      await phone.until(() => phoneDetail.querySelector('[data-restore]') !== null, 'compact Restore');
+      const stale = phoneDetail.querySelector('[data-restore]')!;
+      assert.equal(q(phone, '[data-matter-back]').getAttribute('href'), '#/?show=history');
+      assert.equal(q(phone, '[data-matter-back-label]').textContent, 'Brief history');
+      await it.atCommandLine.call('matter_set_state', { matter: id, to: 'waiting' });
+      const waiting = await matterNow(id);
+      await stale.fire('click');
+      await phone.until(() => phoneDetail.querySelector('.badge-waiting') !== null, 'the compact tab refreshes to the newer decision');
+      const sent = phone.requests.filter(({ operation }) => operation === 'matter_set_state');
+      assert.equal(sent.length, 1, 'no automatic retry after a definite conflict');
+      assert.equal((sent[0]!.input as { version: number }).version, done.version);
+      assert.deepEqual(await matterNow(id), waiting);
+    });
+  } finally {
+    await it.atCommandLine.call('matter_set_state', {
+      matter: id, to: original.state, ...(original.snoozed_until ? { until: original.snoozed_until } : {}),
+    });
+  }
+});
+
 // Done from a row of the grid on a phone, then Undo from its notice: the
 // row's own Done, which a wide row has too, at the right end of the two-line
 // row. From the Brief the matter goes back open, and from Waiting back

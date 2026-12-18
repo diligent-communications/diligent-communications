@@ -656,7 +656,7 @@ test('an empty Brief says so, and so does an empty Waiting', async () => {
   assert.equal(script.emptyLine(true), 'Nothing is marked waiting.');
   // It is the line the Brief shows when brief_list returned no matter.
   const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
-  assert.ok(source.includes('if (total === 0) {\n    state.textContent = emptyLine(view.waiting);'));
+  assert.ok(source.includes("if (total === 0) {\n    state.textContent = view.show === 'history' ? 'No completed or dismissed matters.' : emptyLine(view.show === 'waiting');"));
 });
 
 test('a name that could not be loaded is not shown as gone', () => {
