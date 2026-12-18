@@ -692,15 +692,18 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     }
     host(draft.slot).replaceChildren();
     frontOf(front === draft ? editors.values().next().value ?? null : front);
-    let origin = draft.origin;
+    const origin = draft.origin;
     const reply = draft.sharedReply;
     if (reply !== undefined && origin?.getAttribute('data-mail-write-reply') === 'reply') {
       // Drawing the conversation again can replace the invoking Reply button.
       const current = host('actions').querySelector('[data-mail-write-reply="reply"]');
-      origin = draft.area.visible() && draft.area.sendHere(reply.thread) &&
-        current?.getAttribute('data-mail-write-reply-parent') === reply.message &&
-        !current.closest('[hidden], [inert]') && current.checkVisibility?.({ visibilityProperty: true }) !== false
-        ? current : null;
+      if (draft.area.visible() && draft.area.sendHere(reply.thread) && current?.isConnected &&
+        current.getAttribute('data-mail-write-reply-parent') === reply.message &&
+        !current.closest('[hidden], [inert]') && current.checkVisibility?.({ visibilityProperty: true }) !== false) {
+        // A resize can leave Reply below the compact reading area's scroll position.
+        current.focus({ preventScroll: !compact?.matches });
+      }
+      return;
     }
     if (origin?.isConnected) origin.focus({ preventScroll: true });
     else if (draft.pendingKey.startsWith('prepared:') && draft.area.visible()) host('actions').querySelector('button')?.focus({ preventScroll: true });

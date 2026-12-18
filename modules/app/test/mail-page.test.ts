@@ -1110,9 +1110,16 @@ test('shared Reply recovers first saves through Mail, Brief and reload', async (
       await page.idle();
       const currentReply = q(page, ordinary);
       assert.ok(currentReply !== origin && !origin.isConnected, 'the layout redraw replaced the invoking Reply button');
+      const focusReply = currentReply.focus.bind(currentReply);
+      let preventScroll: boolean | undefined;
+      Object.assign(currentReply, { focus(options?: { preventScroll: boolean }) {
+        preventScroll = options?.preventScroll;
+        focusReply();
+      } });
       first.focus();
       await close(page, tabs.held);
       assert.ok(page.document.activeElement === currentReply, 'Close returns focus to the current Reply button');
+      assert.equal(preventScroll, false, 'compact focus can scroll Reply into view');
 
       await open(page, ordinary);
       const hiddenReply = q(page, ordinary);
