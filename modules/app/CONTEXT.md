@@ -418,6 +418,12 @@ It never talks to the database or to Google, and it never calls a model. It neve
 | A matter with a proposal waiting has Calendar in its row's main action place, opening the proposal; others keep their own | `test/grid.test.ts`: "each row's controls" |
 | The screen's request gives the same answer as the other ways in | [operations](../operations/CONTEXT.md)' `test/three-ways.test.ts`, and [brief](../brief/CONTEXT.md)'s `test/brief.test.ts`, which send the request `app.js` builds |
 
+## Reply to an email from Brief
+
+The Reply action reads the selected matter version and message link through `reply_context`. Mail opens the returned mailbox and conversation and reads the exact original before using its normal Reply editor. The conversation’s Back control returns to the matter.
+
+Tabs in the same signed-in browser profile share the first-save attempt and the acknowledged draft ID for that original. Only one tab opens the Brief reply at a time. If the result of the first save is uncertain, the reply remains held for inspection in Drafts. Send still requires the normal Mail action.
+
 ## Create a GitHub issue
 
 The selected matter's More menu opens an owner dialog which identifies the selected matter. Leaving that route or signing out closes the dialog and clears its confirmation. On an install that can create issues, the dialog shows the private destination, pre-fills the editable issue title, and starts with a blank editable body. Activating Create asks [Effects](../effects/CONTEXT.md#github-issues-from-the-brief) to send. A confirmed issue number remains in the same Brief row, including in Waiting and the fallback list. Activating the number verifies the current address before the screen offers a link. For unresolved creation, the owner can review a verified existing issue then select Attach existing issue.

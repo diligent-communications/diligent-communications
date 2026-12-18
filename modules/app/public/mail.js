@@ -461,6 +461,9 @@ export function mailCache(backend, now = () => Date.now(), onLost = () => {}) {
     get keeps() {
       return working;
     },
+    get shared() {
+      return working && backend?.kind === 'indexeddb';
+    },
     // Makes the store this sign-in's, deleting any other first. False, and
     // the cache keeps nothing, when that could not be done.
     async claim() {

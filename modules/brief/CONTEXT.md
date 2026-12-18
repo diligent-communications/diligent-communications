@@ -188,6 +188,10 @@ The Mail tab shows, beside each conversation, the matter on the Brief it belongs
 | The matter of each conversation through its linked messages, of that mailbox only, never through a removed link | [sources](../sources/CONTEXT.md)' `test/mail-read.test.ts`: "the matter each conversation belongs to" |
 | Reached from the command line and the agent connection, leaving no line | [sources](../sources/CONTEXT.md)' `test/mail-read-ways.test.ts`; [operations](../operations/CONTEXT.md)' `test/three-ways.test.ts` |
 
+## Reply to a linked email
+
+`reply_context` is an owner read. It checks the displayed matter version, the active message link and the selected source ID. It returns the saved mailbox, conversation and original for Mail to verify. The operation reads the retained source record without contacting Gmail.
+
 ## Still to come in piece one (draft)
 
 Draft. A contact field waits for the person's page, in piece six. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.

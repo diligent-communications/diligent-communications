@@ -1886,6 +1886,7 @@ const PROBES: readonly Probe[] = [
   { operation: 'thread_get', input: () => ({ account: 'ffffffffffffffff', thread: 'abc123' }), result: 'unknown_account', changes: false },
   { operation: 'attachment_get', input: () => ({ account: 'ffffffffffffffff', message: 'abc123', part: '1' }), result: 'unknown_account', changes: false },
   { operation: 'matter_by_thread', input: () => ({ account: 'ffffffffffffffff', threads: 'abc123' }), result: 'found', changes: false },
+  { operation: 'reply_context', input: (it) => ({ matter: it.fence, version: 2_000_000, link: '1111111111111111', source: '2222222222222222' }), result: 'changed_since', changes: false },
   // Organising mail changes Gmail, never a run or an outcome: a change that
   // moves a conversation is noticed by the next mail check, as any is.
   { operation: 'mail_change', input: () => ({ account: 'ffffffffffffffff', threads: 'abc123', change: 'archive' }), result: 'unknown_account', changes: false },

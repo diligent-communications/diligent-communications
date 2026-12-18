@@ -9,12 +9,13 @@ import type { Field } from '../../../contracts/field.ts';
 import type { Link } from '../../../contracts/link.ts';
 import { linkById, linkHistory, linksInForceOf, linksOfMatter, mattersOfMessages, moveWrites, newLinkId } from '../../links/src/links.ts';
 import { peopleByIds } from '../../people/src/people.ts';
+import { storedMailParent } from '../../sources/src/mail-read.ts';
 import { originOf } from '../../sources/src/origin.ts';
 import { linkedSources, mailOfThreads, stillReturnableCalls } from '../../sources/src/sources.ts';
 import type { CallHandover } from '../../sources/src/sources.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
-import { SEARCH_LIMIT, THREADS_LIMIT } from './operations.ts';
+import { REPLY_CONTEXT_RESULTS, SEARCH_LIMIT, THREADS_LIMIT } from './operations.ts';
 import { FIELDS_COLUMN, VALUES_COLUMN, fieldsOf, valuesOf, viewsWork } from './views.ts';
 
 // The matters and their dated history. A matter's row is never deleted, and
@@ -397,6 +398,7 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
         return {
           link: id, message, quote, sender, sent_at, reachable: source?.reachable === 'gone' ? 'gone' : 'yes',
           ...(call === undefined ? {} : { call }),
+          ...(level === 'you' && source?.kind === 'mail' && source.reachable !== 'gone' ? { can_reply_mail: true } : {}),
         };
       });
       const people = links
@@ -406,6 +408,25 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
         answer: { result: 'matter', description: `The matter "${matter.title}".`, matter, messages, people, history, fields, values },
         ...(calls.size === 0 ? {} : { finalCheck: stillReturnableCalls(calls) }),
       };
+    },
+
+    async reply_context({ input }) {
+      const matter = String(input.matter);
+      const link = String(input.link);
+      const source = String(input.source);
+      const [current] = await store.rows<{ version: number }>('SELECT version FROM brief_matters WHERE id = ?', matter);
+      const reply = (result: keyof typeof REPLY_CONTEXT_RESULTS): Outcome => ({
+        answer: { result, description: REPLY_CONTEXT_RESULTS[result] },
+      });
+      if (current === undefined) return reply('unknown_matter');
+      if (current.version !== input.version) return reply('changed_since');
+      const selected = await linkById(store, link);
+      if (selected?.kind !== 'message' || selected.state !== 'active' || selected.matter !== matter || selected.message !== source) {
+        return reply('not_linked');
+      }
+      const saved = await storedMailParent(store, source);
+      if (saved.result !== 'mail_parent') return reply(saved.result);
+      return { answer: { ...saved, description: REPLY_CONTEXT_RESULTS.mail_parent } };
     },
 
     async matter_search({ input }) {

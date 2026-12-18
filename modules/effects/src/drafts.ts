@@ -55,7 +55,12 @@ const saveResults = {
   ...common,
 } as const;
 
-const getResults = { draft: 'The draft in Gmail, with its version, plain text, can_send and can_edit.', reference_level: REFERENCE_LEVEL_DESCRIPTION, ...common } as const;
+const getResults = {
+  draft: 'The draft in Gmail, with its version, plain text, can_send and can_edit.',
+  draft_parent_changed: 'The saved draft no longer replies to the selected email.',
+  reference_level: REFERENCE_LEVEL_DESCRIPTION,
+  ...common,
+} as const;
 const { too_long: _size, ...discardFailures } = common;
 const discardResults = { discarded: 'Gmail permanently discarded the unsent draft.', send_open, draft_busy: DRAFT_BUSY, ...discardFailures } as const;
 
@@ -96,7 +101,11 @@ export const draftOperations: readonly Operation[] = [
   {
     name: 'draft_get', part: 'effects', level: 'prepare', changes: false, request_id: false, bookkeeping: true,
     meaning: 'Read an unsent draft and its current version from Gmail.',
-    input: { account, draft: { ...draft, required: true } },
+    input: {
+      account, draft: { ...draft, required: true },
+      thread: { kind: 'text', required: false, max: 200, meaning: 'The expected conversation when the owner reopens a reply.' },
+      parent: { kind: 'text', required: false, max: 200, meaning: 'The expected original email when the owner reopens a reply.' },
+    },
     results: getResults,
   },
   {
@@ -304,6 +313,12 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
       const id = String(input.draft);
       if (!ACCOUNT_ID.test(account)) return invalid('account', 'must be a mailbox ID');
       if (!MAIL_ID.test(id)) return invalid('draft', 'must be a draft ID');
+      const thread = input.thread === undefined ? null : String(input.thread);
+      const parent = input.parent === undefined ? null : String(input.parent);
+      if ((thread !== null || parent !== null) && (caller.kind !== 'you' ||
+        thread === null || parent === null || !MAIL_ID.test(thread) || !MAIL_ID.test(parent))) {
+        return invalid('parent', 'needs the owner and both the conversation and original email IDs');
+      }
       const refused = await referenceRefusal(store, caller, account);
       if (refused) return refused;
       const opened = await connections.openMailbox(account, 'change');
@@ -313,6 +328,17 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
         bcc: caller.kind === 'agent' ? 'presence' : undefined,
       });
       if (found.kind !== 'draft_words') return gmailFailure(found);
+      if (parent !== null) {
+        if (found.thread !== thread) return says('draft_parent_changed');
+        const original = await opened.mailbox.ask({ call: 'reply_parent', id: parent });
+        if (original.kind !== 'reply_parent') return gmailFailure(original);
+        const headers = replyHeaders(original);
+        if (headers === null || original.thread !== thread ||
+            headers.message !== savedReplyHeaders(found.in_reply_to, found.references)?.message) {
+          return says('draft_parent_changed');
+        }
+        if (!await opened.mailbox.isStillConnected()) return says('not_reachable');
+      }
       const { bcc: _bcc, ...words } = found.words;
       const shown = caller.kind === 'agent' ? { ...words, has_bcc: found.has_bcc } : found.words;
       return says('draft', { draft: found.id, version: found.version, thread: found.thread, ...shown });

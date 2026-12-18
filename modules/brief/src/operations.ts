@@ -17,6 +17,14 @@ const fieldInput = { kind: 'text', meaning: 'The ID of the field.', required: tr
 const choicesMeaning = `One choice to a line, at most ${FIELD_LIMITS.choices}, each 1 to ${FIELD_LIMITS.choice} characters.`;
 
 const unknownMatter = 'No matter has that ID.';
+export const REPLY_CONTEXT_RESULTS = {
+  mail_parent: 'The selected email has a saved mailbox, conversation and original for Mail to check.',
+  unknown_matter: unknownMatter,
+  changed_since: 'The matter changed. Choose the email again.',
+  not_linked: 'The selected original is no longer linked here.',
+  not_mail: 'The selected original is not email.',
+  source_unavailable: 'Diligent cannot open this saved email in Mail.',
+};
 
 // The operations brief offers in this slice, as the operations list shows them.
 export const briefOperations: readonly Operation[] = [
@@ -43,6 +51,21 @@ export const briefOperations: readonly Operation[] = [
     request_id: false,
     input: { matter: matterInput },
     results: { matter: 'The matter with that ID.', unknown_matter: unknownMatter },
+  },
+  {
+    name: 'reply_context',
+    part: 'brief',
+    meaning: 'Find the saved mailbox, conversation and original of the selected email on this matter.',
+    level: 'you',
+    changes: false,
+    request_id: false,
+    input: {
+      matter: matterInput,
+      version: versionOf('matter', true, Number.MAX_SAFE_INTEGER),
+      link: { kind: 'text', meaning: 'The selected link from matter_get.', required: true, max: 64 },
+      source: { kind: 'text', meaning: 'The original ID on that link from matter_get.', required: true, max: 64 },
+    },
+    results: REPLY_CONTEXT_RESULTS,
   },
   {
     name: 'matter_search',

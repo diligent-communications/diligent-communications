@@ -5259,6 +5259,7 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
         message.call === undefined ? null : el('p', { class: 'muted message-call-direction', text: `Call · ${callDirection(message.call.direction)}` }),
         message.quote === '' ? null : el('blockquote', { text: message.quote }),
         messageSource(message, matter),
+        message.can_reply_mail === true ? mailReplyButton(message, matter) : null,
       );
       const move = el('button', { type: 'button', class: 'button button-quiet', text: 'Move to another matter' });
       move.addEventListener('click', () => {
@@ -5390,6 +5391,35 @@ function fieldControl(field, value) {
     return el('input', { type: 'date', value });
   }
   return el('input', { type: 'text', maxlength: 200, value });
+}
+
+let briefMailLaunch = null;
+
+function mailReplyButton(message, matter) {
+  const button = el('button', { type: 'button', class: 'button button-quiet', text: 'Reply',
+    'aria-label': `Reply to email from ${message.sender}`, 'data-brief-mail-reply': message.link });
+  button.addEventListener('click', async () => {
+    if (button.disabled) return;
+    const back = location.hash;
+    const session = drawn.session;
+    const current = () => drawn.session === session && location.hash === back &&
+      matterBoxes(matter.id).some((box) => box.querySelector(`[data-brief-mail-reply="${message.link}"]`) === button);
+    button.disabled = true;
+    try {
+      const parent = await call('reply_context', { matter: matter.id, version: matter.version, link: message.link, source: message.message });
+      if (!current()) return;
+      if (parent.result !== 'mail_parent') {
+        showAnswer(parent);
+        return;
+      }
+      const route = mailHref({ account: parent.account, place: 'primary' }, parent.thread);
+      briefMailLaunch = { route, back, session, link: message.link, account: parent.account, thread: parent.thread, message: parent.parent };
+      location.hash = route;
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return button;
 }
 
 // What a message offers to open its original. A message its source said it no
@@ -8175,6 +8205,7 @@ async function placeRows(fence, order, fresh) {
 // one is open. Each drawing is a view of its own.
 async function renderMail(path, params) {
   const session = drawn.session;
+  const launch = briefMailLaunch?.session === session && briefMailLaunch.route === location.hash ? briefMailLaunch : null;
   const page = document;
   mail.view += 1;
   mail.listInterrupted = false;
@@ -8260,7 +8291,16 @@ async function renderMail(path, params) {
     document.querySelector('[data-mail-layout]').hidden = true;
     return;
   }
-  const account = mail.accounts.find((one) => one.id === params.get('account')) ?? mail.accounts[0];
+  const requested = mail.accounts.find((one) => one.id === params.get('account'));
+  if (launch !== null && requested?.id !== launch.account) {
+    briefMailLaunch = null;
+    state.replaceChildren(el('span', { text: 'The mailbox for this reply is unavailable. ' }),
+      el('a', { href: launch.back, text: 'Back to Brief' }));
+    state.hidden = false;
+    document.querySelector('[data-mail-layout]').hidden = true;
+    return;
+  }
+  const account = requested ?? mail.accounts[0];
   if (mail.account !== account.id) {
     // Another mailbox: nothing of the one before stays on the screen, its
     // rows or its conversation, while this one is read.
@@ -8272,7 +8312,9 @@ async function renderMail(path, params) {
   mail.place = search === '' ? key : '';
   writer.enter(mail.place, thread);
   mail.search = search;
-  reading.querySelector('[data-mail-back]').setAttribute('href', mailHref(mailWhere()));
+  const back = reading.querySelector('[data-mail-back]');
+  back.setAttribute('href', launch?.back ?? mailHref(mailWhere()));
+  back.querySelector('[data-mail-back-label]').textContent = launch === null ? 'Close' : 'Back to Brief';
   mail.pickedIn = pickedIn;
   state.hidden = true;
   document.querySelector('[data-mail-layout]').hidden = false;
@@ -8321,7 +8363,18 @@ async function renderMail(path, params) {
     mailStatus('Reading from Gmail…');
   }
   if (thread !== null) {
-    void openThread(mailFence(), thread);
+    const threadFence = mailFence();
+    const opened = openThread(threadFence, thread);
+    if (launch !== null && !launch.opening) {
+      launch.opening = true;
+      void opened.then(() => {
+        if (!here() || briefMailLaunch !== launch || location.hash !== launch.route || !holds(threadFence)) {
+          launch.opening = false;
+          return;
+        }
+        return writer.beginBriefReply(launch.thread, launch.message, back);
+      });
+    }
   }
   await refreshMail(mailFence(), false, place === null);
   startMailTimers(session);
@@ -11068,6 +11121,7 @@ function wireBriefColumnMotion(toolbar) {
 }
 
 async function rerender(counts = null, { stateRefresh = false, keepMatter = null, reconcile = true, afterBrief = null, rowContinuation = null } = {}) {
+  if (briefMailLaunch?.route !== location.hash) briefMailLaunch = null;
   drawn.latest += 1;
   const token = drawn.latest;
   const session = drawn.session;

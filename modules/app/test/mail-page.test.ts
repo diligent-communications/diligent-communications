@@ -78,8 +78,9 @@ function ownedBy(signin: string): [string, unknown] {
 const HOUR = 3_600_000;
 
 type TabStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+type ReplyLocks = { request(name: string, options: { ifAvailable: boolean }, work: (lease: object | null) => Promise<void>): Promise<void> };
 
-async function withMail(hash: string, options: { wide: boolean; split?: boolean; idb?: ReturnType<typeof standInIndexedDB>; sessionStorage?: TabStorage }, body: (opened: Opened) => Promise<void>): Promise<void> {
+async function withMail(hash: string, options: { wide: boolean; split?: boolean; idb?: ReturnType<typeof standInIndexedDB>; sessionStorage?: TabStorage; locks?: ReplyLocks }, body: (opened: Opened) => Promise<void>): Promise<void> {
   const idb = options.idb ?? standInIndexedDB();
   const tabs = otherTabs();
   const page = await openPage({
@@ -89,7 +90,7 @@ async function withMail(hash: string, options: { wide: boolean; split?: boolean;
     origin: install.origin,
     headers: () => ({ origin: install.origin, 'sec-fetch-site': 'same-origin', cookie: Array.from(person.cookies, ([name, value]) => `${name}=${value}`).join('; ') }),
     media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(min-width: 1024px)' ? options.split === true : query === '(max-width: 600px)' ? !options.wide : false),
-    window: { indexedDB: idb, BroadcastChannel: tabs.Channel, sessionStorage: options.sessionStorage },
+    window: { indexedDB: idb, BroadcastChannel: tabs.Channel, sessionStorage: options.sessionStorage, navigator: { locks: options.locks } },
   });
   let failed: { error: unknown } | null = null;
   try {
@@ -609,6 +610,78 @@ test('a linked Brief matter is added to the conversation row after the device co
       held.release();
     }
   });
+});
+
+test('Brief opens the exact Mail reply and reopens the same saved draft in a fresh tab', async () => {
+  const thread = 'pt-work-timber';
+  const original = await person.call('thread_get', { account, thread });
+  assert.equal(original.result, 'thread');
+  const parent = (original.messages as { id: string; labels: string[]; from: string }[])
+    .find((item) => item.labels.includes('INBOX') && !item.labels.includes('DRAFT'))!;
+  assert.ok(parent);
+  const now = new Date();
+  const matter: Matter = { id: newMatterId(), version: 1, kind: 'reply', lane: 'jobs', title: 'Timber reply', next_action: 'Reply', owed_by: 'you', summary: 'Reply to the order.', latest_update: '', timing: '', state: 'open', snoozed_until: null, main_action: 'reply', notes: '', due: null, set_by_you: [] };
+  const message = { id: newMessageId(), kind: 'mail' as const, account, provider_id: parent.id, thread, happened_at: now.toISOString(), noticed_at: now.toISOString(), hints: [], reachable: 'yes' as const, outcome: null, reason: null, outcome_by: null, outcome_at: null, run: null };
+  const link: Link = { id: newLinkId(), kind: 'message', matter: matter.id, message: message.id, person: null, state: 'active', made_by: 'you', made_at: now.toISOString(), accepted_by: null, accepted_at: null, removed_by: null, removed_at: null, quote: '', sender: parent.from, sent_at: now.toISOString() };
+  const database = await install.database();
+  for (const write of [...newMatterWrites(matter, 'you', now), noticeWrite(message), linkWrite(link)]) {
+    await database.prepare(write.sql).bind(...write.values).run();
+  }
+  const selected = { matter: matter.id, version: matter.version, link: link.id, source: message.id };
+  const exact = await person.call('reply_context', selected);
+  assert.equal(exact.result, 'mail_parent');
+  assert.deepEqual([exact.account, exact.thread, exact.parent], [account, thread, parent.id]);
+  assert.equal((await person.call('reply_context', { ...selected, version: 2 })).result, 'changed_since');
+  assert.equal((await person.call('reply_context', { ...selected, source: newMessageId() })).result, 'not_linked');
+
+  const idb = standInIndexedDB();
+  const held = new Set<string>();
+  const locks: ReplyLocks = {
+    async request(name, options, work) {
+      assert.equal(options.ifAvailable, true);
+      if (held.has(name)) return work(null);
+      held.add(name);
+      try { await work({}); } finally { held.delete(name); }
+    },
+  };
+  const hash = `#/matter/${matter.id}`;
+  const replySelector = `[data-brief-mail-reply="${link.id}"]`;
+  const savedWords = 'I can confirm the fictional timber order.';
+  let savedId: string | null = null;
+  await withMail(hash, { wide: true, idb, locks }, async ({ page }) => {
+    const clock = composeClock();
+    try {
+      page.rewrite('draft_save', (answer) => {
+        if (answer.result === 'saved') savedId = String(answer.draft);
+        return answer;
+      });
+      await page.until(() => page.document.querySelector(replySelector) !== null, 'Brief reply action');
+      await q(page, replySelector).fire('click');
+      await page.until(() => page.document.querySelector('[data-mail-write-editor]') !== null, 'exact reply editor');
+      assert.equal(q(page, '[data-mail-back]').getAttribute('href'), hash);
+      await composeEdit(page, 'text', savedWords);
+      clock.fire(3000);
+      await page.until(() => composeStatus(page) === 'Saved', 'the exact reply saved');
+      assert.ok(savedId);
+      const input = page.requests.find(({ operation }) => operation === 'draft_save')?.input as Record<string, unknown>;
+      assert.deepEqual([input.account, input.thread, input.message], [account, thread, parent.id]);
+      page.go(hash);
+      await page.until(() => held.size === 0, 'the former tab released the reply');
+    } finally { clock.restore(); }
+  });
+  await withMail(hash, { wide: false, idb, locks }, async ({ page }) => {
+    await page.until(() => page.document.querySelector(replySelector) !== null, 'Brief reply action in the new tab');
+    await q(page, replySelector).fire('click');
+    await page.until(() => page.document.querySelector('[data-mail-write-editor]') !== null, 'saved reply in the new tab');
+    assert.equal(q(page, '[data-mail-write-editor] [name="text"]').value, savedWords);
+    const input = page.requests.find(({ operation }) => operation === 'draft_get')?.input as Record<string, unknown>;
+    assert.deepEqual([input.account, input.draft, input.thread, input.parent], [account, savedId, thread, parent.id]);
+    assert.equal(page.requests.filter(({ operation }) => operation === 'draft_save' || operation === 'mail_send').length, 0);
+    page.go(hash);
+    await page.until(() => held.size === 0, 'the fresh tab released the reply');
+  });
+  const wrongThread = await person.call('draft_get', { account, draft: savedId, thread: 'pt-work-fence', parent: parent.id });
+  assert.equal(wrongThread.result, 'draft_parent_changed');
 });
 
 // ----- Fix round one: each answer belongs to one view; a day at most;

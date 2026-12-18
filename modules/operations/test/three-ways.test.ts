@@ -210,6 +210,7 @@ test('every operation is offered as a tool on the agent connection, in either fo
     'project_edit',
     'project_get',
     'project_list',
+    'reply_context',
     'send_cancel',
     'send_status',
     'send_withdraw',
