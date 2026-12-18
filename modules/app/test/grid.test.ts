@@ -705,7 +705,7 @@ test("the page's rules do not loosen: _headers is as it was but for the frame th
   );
   const page = await readFile(path.join(publicFolder, 'index.html'), 'utf8');
   const loaded = Array.from(page.matchAll(/<(?:script|link)\s[^>]*(?:src|href)="([^"]+)"/g), ([, address]) => address);
-  assert.deepEqual(loaded, ['/icon-small.svg', '/favicon.ico', '/apple-touch-icon.png', '/manifest.webmanifest', '/grid/tabulator.min.css', '/grid/dilli-grid.css', '/app.css', '/calls.css', '/projects.css', '/calendar.css', '/grid/tabulator.min.js', '/grid/dilli-grid.browser.js', '/app.js']);
+  assert.deepEqual(loaded, ['/icon-small.svg', '/favicon.ico', '/apple-touch-icon.png', '/manifest.webmanifest', '/grid/tabulator.min.css', '/grid/dilli-grid.css', '/app.css', '/calls.css', '/sms-composer.css', '/projects.css', '/calendar.css', '/grid/tabulator.min.js', '/grid/dilli-grid.browser.js', '/app.js']);
   assert.equal(/<style|\sstyle=/.test(page), false);
   const mailSource = await readFile(path.join(publicFolder, 'mail.js'), 'utf8');
   const callsSource = await readFile(path.join(publicFolder, 'calls.js'), 'utf8');
