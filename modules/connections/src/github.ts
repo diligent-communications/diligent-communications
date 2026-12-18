@@ -23,6 +23,12 @@ export type GitHubCommentOutcome =
   | { kind: 'refused' }
   | { kind: 'unknown' };
 
+export type GitHubIssueIdentity = Pick<GitHubIssue, 'id' | 'number' | 'repository'>;
+
+export type GitHubIssueInventory =
+  | { kind: 'complete' | 'incomplete'; repository: GitHubRepository; issues: readonly GitHubIssueIdentity[] }
+  | { kind: 'unavailable' };
+
 export type GitHubIssues = {
   destination: Destination;
   canCreate: boolean;
@@ -41,6 +47,12 @@ export type GitHubIssues = {
   changeMember(repository: GitHubRepository, issue: string, collection: GitHubIssueMembers, action: 'add' | 'remove', node: string): Promise<'changed' | 'refused' | 'unverified' | 'unknown'>;
   edit(repository: GitHubRepository, request: GitHubIssueWrite): Promise<GitHubIssueEditOutcome>;
   comment(repository: GitHubRepository, issue: string, body: string): Promise<GitHubCommentOutcome>;
+  // A read-only inventory of every issue in the private repository, open and
+  // closed. Only stable identity (id, number, repository) is returned.
+  // Synthetic pages only: no live GitHub calls. Returns 'complete' only when a
+  // contiguous walk from the first page through a page that says it is the end
+  // succeeds for both states, with verified repository identity on every page.
+  inventory(repository: GitHubRepository): Promise<GitHubIssueInventory>;
 };
 
 export type GitHubIssueBindings = {
@@ -95,6 +107,14 @@ const MEMBER_CHOICES = {
       choices: labels(first: 25, query: $query) { pageInfo { hasNextPage } nodes { id name } } } }
   }`,
 } as const;
+
+// Inventory: list all issues (open and closed) in a private repository.
+// Reuses the private repository identity checks and paging pattern.
+const INVENTORY_ISSUE_FIELDS = `id number title url state stateReason repository { ${REPOSITORY_IDENTITY_FIELDS} }`;
+const INVENTORY_QUERY = `query Inventory($id: ID!, $states: [IssueState!], $after: String) {
+  node(id: $id) { ... on Repository { ${REPOSITORY_IDENTITY_FIELDS}
+    issues(first: 100, states: $states, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { ${INVENTORY_ISSUE_FIELDS} } } } }
+}`;
 
 const MEMBER_MUTATIONS = {
   assignees: { add: 'AddAssigneesToAssignable', remove: 'RemoveAssigneesFromAssignable', target: 'assignable', ids: 'assigneeIds' },
@@ -442,6 +462,128 @@ export function githubIssues(bindings: GitHubIssueBindings, send: (request: Requ
       } catch {
         return { kind: 'unknown' };
       }
+    },
+    async inventory(pinned) {
+      // Walk both OPEN and CLOSED states. A complete inventory requires both
+      // walks to be complete: contiguous from the first page through a page
+      // that says it is the end, with verified private repository identity on
+      // every page. Any failure, wrong-repo, or cursor anomaly makes the
+      // result incomplete or unavailable.
+      const states: Array<'OPEN' | 'CLOSED'> = ['OPEN', 'CLOSED'];
+      const allIssues: GitHubIssueIdentity[] = [];
+      let complete = true;
+
+      for (const state of states) {
+        const observation = observationId();
+        let requested: string | null = null;
+        let stateComplete = false;
+        let gotAnyPage = false;
+
+        for (let count = 0; count < PAGE_LIMIT; count += 1) {
+          const variables = { id: pinned.node, states: [state], after: requested };
+          let response: Response;
+          try {
+            response = await sendGraphQL(INVENTORY_QUERY, variables);
+          } catch {
+            if (gotAnyPage) {
+              complete = false;
+              break;
+            }
+            return { kind: 'unavailable' };
+          }
+          const data = await dataOf(response);
+          const node = data?.node;
+          if (!isRecord(node)) {
+            if (gotAnyPage) {
+              complete = false;
+              break;
+            }
+            return { kind: 'unavailable' };
+          }
+          // Verify repository identity on every page.
+          const named = namedRepository(node);
+          if (named === null || named.id !== pinned.id || named.node !== pinned.node || named.visibility !== 'PRIVATE') {
+            if (gotAnyPage) {
+              complete = false;
+              break;
+            }
+            return { kind: 'unavailable' };
+          }
+          const issuesConnection = node.issues;
+          if (!isRecord(issuesConnection) || !isRecord(issuesConnection.pageInfo)) {
+            if (gotAnyPage) {
+              complete = false;
+              break;
+            }
+            return { kind: 'unavailable' };
+          }
+          const { hasNextPage, endCursor } = issuesConnection.pageInfo;
+          if (typeof hasNextPage !== 'boolean' || (endCursor !== null && typeof endCursor !== 'string')) {
+            if (gotAnyPage) {
+              complete = false;
+              break;
+            }
+            return { kind: 'unavailable' };
+          }
+          if (!Array.isArray(issuesConnection.nodes)) {
+            if (gotAnyPage) {
+              complete = false;
+              break;
+            }
+            return { kind: 'unavailable' };
+          }
+          gotAnyPage = true;
+          for (const issueNode of issuesConnection.nodes) {
+            if (!isRecord(issueNode) || typeof issueNode.id !== 'string' || !issueNode.id ||
+                typeof issueNode.number !== 'number' || !Number.isInteger(issueNode.number) || issueNode.number < 1 ||
+                typeof issueNode.title !== 'string' || typeof issueNode.url !== 'string' ||
+                !isRecord(issueNode.repository)) {
+              if (gotAnyPage) {
+                complete = false;
+                break;
+              }
+              return { kind: 'unavailable' };
+            }
+            const issueRepo = privateRepository(issueNode.repository, pinned.id, pinned.node);
+            if (issueRepo === null) {
+              if (gotAnyPage) {
+                complete = false;
+                break;
+              }
+              return { kind: 'unavailable' };
+            }
+            const expectedUrl = `https://github.com/${issueRepo.repository}/issues/${issueNode.number}`;
+            if (issueNode.url !== expectedUrl) {
+              if (gotAnyPage) {
+                complete = false;
+                break;
+              }
+              return { kind: 'unavailable' };
+            }
+            allIssues.push({ id: issueNode.id, number: issueNode.number, repository: issueRepo });
+          }
+          if (!complete) break;
+          if (!hasNextPage) {
+            stateComplete = true;
+            break;
+          }
+          const next = endCursor;
+          if (typeof next !== 'string' || next === requested) {
+            complete = false;
+            break;
+          }
+          requested = next;
+        }
+        if (!stateComplete) {
+          complete = false;
+        }
+        if (!complete) break;
+      }
+
+      if (!complete) {
+        return { kind: 'incomplete', repository: pinned, issues: allIssues };
+      }
+      return { kind: 'complete', repository: pinned, issues: allIssues };
     },
   };
 }

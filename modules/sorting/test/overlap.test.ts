@@ -159,6 +159,7 @@ async function setUp(mails: readonly PretendMail[]): Promise<Setup> {
     memberPages: async () => [],
     changeMember: async () => 'refused',
     comment: async () => ({ kind: 'refused' }),
+    inventory: async () => ({ kind: 'complete' as const, repository: githubRepository, issues: [] }),
   });
   const now = () => clock.now;
   const doors = {
