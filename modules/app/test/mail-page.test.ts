@@ -976,7 +976,7 @@ test('shared Reply recovers first saves through Mail, Brief and reload', async (
     const staleDiscard = await person.call('draft_discard', {
       request_id: crypto.randomUUID(), account, draft: id, version: saved.version, thread, parent: parent.id,
     });
-    assert.equal(staleDiscard.result, 'draft_changed');
+    assert.equal(staleDiscard.result, 'invalid_input');
     await withMail(hash, { wide: true, ...tabs }, async ({ page }) => {
       await open(page, replySelector);
       await page.until(() => composeStatus(page).includes('Gmail may have saved'), 'the receipt version is stale');
@@ -1018,12 +1018,13 @@ test('shared Reply recovers first saves through Mail, Brief and reload', async (
     await discard(id);
   });
 
-  await t.test('an exact discard receipt settles recovery after reload and keeps unsent words', async () => {
+  await t.test('a matching reply can be adopted without enabling recovery discard', async (caseTest) => {
     const tabs = replyTabs();
     const before = await creates();
     const local = 'Latest local reply after the lost first save.';
     const text = 'Words in the original fictional draft.';
-    let discarded: Record<string, unknown> = {};
+    let id: unknown;
+    caseTest.after(async () => { if (id !== undefined) await discard(id); });
     await withMail(mail, { wide: true, ...tabs }, async ({ page }) => {
       const clock = composeClock();
       try {
@@ -1032,52 +1033,41 @@ test('shared Reply recovers first saves through Mail, Brief and reload', async (
         await next('late');
         clock.fire(3000);
         await page.until(() => composeStatus(page).includes('Gmail may have saved'), 'Gmail answered too late');
+        const attempt = saves(page)[0]!.request_id;
+        id = await currentDraft();
+        const original = await person.call('draft_get', { account, draft: id });
+        assert.equal(original.result, 'draft');
+        const proposedDiscard = { request_id: crypto.randomUUID(), account, draft: id, version: original.version,
+          thread, parent: parent.id, reply_attempt: attempt };
+        assert.equal((await person.call('draft_discard', proposedDiscard)).result, 'invalid_input');
+        const staleOrdinaryDiscard = await person.call('draft_discard', { account, draft: id, thread, parent: parent.id,
+          version: 'stale-version', ordinary_reply: 'confirm', request_id: crypto.randomUUID() });
+        assert.equal(staleOrdinaryDiscard.result, 'draft_changed');
+        assert.equal((await person.call('draft_get', { account, draft: id })).version, original.version);
         await composeEdit(page, 'text', local);
         await openDrafts(page);
         await page.until(() => tabs.held.size === 0, 'Drafts can claim the same reply');
         await chooseRow(page);
-        await page.until(() => page.document.querySelector('[data-mail-recovery-discard]') !== null, 'the exact original draft can be discarded');
+        await page.until(() => page.document.querySelector('[data-mail-recovery-use]') !== null, 'the exact original draft can be adopted');
+        assert.equal(q(page, '[aria-label="Gmail message"]').value, text);
         assert.equal(q(page, '[aria-label="Kept message"]').value, local);
-        page.rewrite('draft_discard', (answer) => { discarded = answer; return { result: 'unavailable' }; });
-        await q(page, '[data-mail-recovery-discard]').fire('click');
-        await page.until(() => q(page, '[data-mail-recovery] [role="status"]').textContent.includes('confirm the discard'), 'the browser lost the discard response');
-        assert.equal(discarded.result, 'discarded');
-        assert.equal((await person.call('draft_get', { account, draft: discarded.draft })).result, 'gone');
+        assert.equal(page.document.querySelector('[data-mail-recovery-discard]'), null);
+        await q(page, '[data-mail-recovery-use]').fire('click');
+        await page.until(() => tabs.held.size === 0, 'the verified draft is adopted');
         assert.equal(await creates(), before + 1);
-        page.go(hash);
-        await page.until(() => tabs.held.size === 0, 'navigation released the discard comparison');
+        assert.equal(page.requests.some(({ operation }) => operation === 'draft_discard'), false);
       } finally { clock.restore(); }
     });
     await withMail(hash, { wide: false, ...tabs }, async ({ page }) => {
-      page.rewrite('draft_discard', () => ({ result: 'draft_busy' }), { unsent: true });
       await open(page, replySelector);
-      await page.until(() => composeStatus(page).includes('Gmail may have saved'), 'a missing draft alone leaves the attempt held');
-      assert.equal(q(page, inline).value, local);
-      assert.equal((q(page, '[data-mail-write-send]') as unknown as { disabled: boolean }).disabled, true);
-      await close(page, tabs.held);
-    });
-    await withMail(mail, { wide: true, ...tabs }, async ({ page }) => {
-      await open(page, ordinary);
-      await page.until(() => composeStatus(page).includes('Gmail discarded the draft'), 'the exact kept receipt settles custody');
-      const check = page.requests.find(({ operation }) => operation === 'draft_discard')!.input as Record<string, unknown>;
-      assert.deepEqual([check.account, check.draft, check.thread, check.parent, check.version, check.inspect_reply],
-        [account, discarded.draft, thread, parent.id, discarded.version, 'check']);
-      assert.equal(q(page, inline).value, local);
-      assert.equal((q(page, '[data-mail-write-send]') as unknown as { disabled: boolean }).disabled, true);
-      assert.equal(q(page, '.mail-write-recover button').textContent, 'Save as new draft');
+      assert.equal(q(page, inline).value, text);
+      assert.equal(q(page, '[aria-label="Kept message"]').value, local);
+      assert.equal(q(page, '[data-mail-write-discard]').hidden, true);
       assert.deepEqual(saves(page), []);
-      assert.equal(await creates(), before + 1);
-      let fresh: unknown;
-      page.rewrite('draft_save', (answer) => { fresh = answer.draft; return answer; });
-      await q(page, '.mail-write-recover button').fire('click');
-      await page.until(() => composeStatus(page) === 'Saved', 'a deliberate save starts a new draft after the exact discard');
-      assert.notEqual(fresh, discarded.draft);
-      assert.equal(saves(page)[0]!.text, local);
-      assert.deepEqual([saves(page)[0]!.thread, saves(page)[0]!.message], [thread, parent.id]);
-      assert.equal(await creates(), before + 2, 'each explicit first save created one draft, with a verified discard between them');
       await close(page, tabs.held);
-      await discard(fresh);
     });
+    assert.equal(await currentDraft(), id);
+    assert.equal(await creates(), before + 1);
   });
 });
 

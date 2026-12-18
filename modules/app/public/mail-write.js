@@ -336,7 +336,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     draft.title.textContent = draft.values.subject.trim() || 'New mail';
     const queued = sendPress?.draft === draft;
     draft.state.textContent = queued ? 'Saving, then sending…' : draft.status;
-    draft.discard.hidden = draft.id === null;
+    draft.discard.hidden = draft.id === null || draft.sharedReply?.adopted === true;
     draft.discard.disabled = draft.pending !== null;
     const key = approvalKey(draft);
     draft.approval.hidden = key === null;
@@ -697,7 +697,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
   }
 
   function confirmDiscard(draft) {
-    if (draft.confirming || draft.pending !== null || draft.id === null) return;
+    if (draft.confirming || draft.pending !== null || draft.id === null || draft.sharedReply?.adopted === true) return;
     dropPress(draft);
     clearTimeout(draft.timer);
     draft.confirming = true;
@@ -711,21 +711,14 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       cancel.disabled = remove.disabled = true;
       draft.discardRequest ??= crypto.randomUUID();
       const shared = draft.sharedReply;
-      const exact = shared === undefined ? {} : { thread: shared.thread, parent: shared.message, version: draft.version };
+      const exact = shared === undefined ? {} : { ordinary_reply: 'confirm', thread: shared.thread, parent: shared.message, version: draft.version };
       const answer = await call('draft_discard', { account: draft.area.account, draft: draft.id, request_id: draft.discardRequest, ...exact });
       if (!isOpen(draft) || !draft.area.valid()) return;
       if (answer.result === 'discarded' || (answer.result === 'gone' && shared === undefined)) {
         draft.dirty = false;
         draft.attempt = null;
         await remember(draft, true);
-        if (shared !== undefined) {
-          if (shared.adopted) {
-            const entry = (await draft.area.cache.get('compose', draft.area.account, shared.key))?.data;
-            if (entry?.draft === draft.id) await draft.area.cache.put('compose', draft.area.account, shared.key, { attempt: entry.attempt, discarded: true });
-          } else {
-            await draft.area.cache.remove('compose', draft.area.account, shared.key);
-          }
-        }
+        if (shared !== undefined) await draft.area.cache.remove('compose', draft.area.account, shared.key);
         dismiss(draft);
         updated(draft.area, draft.thread);
       } else if (answer.result === 'needs_wider_permission') {
@@ -959,7 +952,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
         if (known !== undefined ? known !== id : input.guard_reply !== 'guard') return null;
         const proof = { account, draft: id, thread, parent: message,
           ...(known === undefined ? { reply_attempt: marker.attempt } : {}) };
-        return { marker, kept, input, proof };
+        return { marker, kept, proof };
       };
       const candidate = await load();
       if (!here()) return;
@@ -971,9 +964,6 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       }
       const gmail = valuesOf(found);
       const different = !sameFields(candidate.kept.values, gmail) || Boolean(found.bcc) || found.can_edit !== true;
-      const canDiscard = !found.bcc && found.can_edit === true &&
-        (candidate.marker.receipt === undefined || candidate.marker.receipt.version === found.version) &&
-        sameFields({ ...candidate.input, subject: candidate.kept.originalSubject }, gmail);
       const output = el('p', { role: 'status' });
       let pending = Promise.resolve();
       let working = false;
@@ -988,18 +978,16 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
         void pending.finally(release);
       } };
       const cancel = button('Cancel', view.close, { autofocus: true });
-      const use = button('Use Gmail draft', () => { pending = choose(false); }, { 'data-mail-recovery-use': '' });
-      const discard = button('Discard Gmail draft', () => { pending = choose(true); }, { 'data-mail-recovery-discard': '' });
+      const use = button('Use Gmail draft', () => { pending = choose(); }, { 'data-mail-recovery-use': '' });
       const dialog = el('dialog', { class: 'mail-write-discard-dialog', 'aria-labelledby': 'mail-recovery-title', 'data-mail-recovery': '' },
         el('h2', { id: 'mail-recovery-title', text: 'Use this reply draft?' }),
         recoveryFields('Gmail', { ...gmail, bcc: found.bcc }), different ? recoveryFields('Kept', candidate.kept.values) : null,
         different ? el('p', { text: 'Your kept edits will be available when you reopen this reply.' }) : null,
-        canDiscard ? el('p', { text: 'Discard permanently deletes this unsent Gmail draft. Your kept words stay here.' }) : null,
-        el('div', { class: 'mail-write-confirm-row' }, cancel, use, canDiscard ? discard : null), output);
-      async function choose(remove) {
+        el('div', { class: 'mail-write-confirm-row' }, cancel, use), output);
+      async function choose() {
         if (working || !here() || recoveryDialog !== view) return;
         working = true;
-        use.disabled = discard.disabled = true;
+        use.disabled = true;
         const still = () => here() && recoveryDialog === view && cache.shared;
         const current = await load();
         if (!still()) return;
@@ -1008,38 +996,16 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
           output.textContent = 'The kept reply changed. Close and review the draft again.';
           return;
         }
-        if (remove) {
-          // The Host checks this version and original again under its draft hold.
-          const request = { ...current.proof, version: found.version, request_id: crypto.randomUUID() };
-          const marker = { ...current.marker, discard: request };
-          await cache.put('compose', account, key, marker);
-          const saved = (await cache.get('compose', account, key))?.data;
-          if (saved?.discard?.request_id !== request.request_id) return;
-          if (!still()) {
-            if (area.valid()) await cache.put('compose', account, key, current.marker);
-            return;
-          }
-          const answer = await call('draft_discard', request);
-          if (!await recordDiscard(area, key, marker, answer)) {
-            if (area.valid() && ['draft_changed', 'draft_parent_changed', 'draft_attempt_unproven', 'draft_read_only', 'draft_busy', 'send_open', 'send_closed'].includes(answer.result)) {
-              await cache.put('compose', account, key, current.marker);
-              if (still()) output.textContent = 'The draft changed or is busy. Close and review the draft again.';
-            } else if (still()) output.textContent = 'Could not confirm the discard. Reopen Reply to check it.';
-            return;
-          }
-        } else {
-          const latest = await call('draft_get', current.proof);
-          if (!still()) return;
-          if (latest.result !== 'draft' || latest.draft !== id || latest.thread !== thread || latest.version !== found.version) {
-            output.textContent = 'The draft changed or could not be verified. Close and review the draft again.';
-            return;
-          }
-          await cache.put('compose', account, key, { attempt: current.marker.attempt, draft: id, version: found.version, adopted: true });
-          if (!still()) return;
+        const latest = await call('draft_get', current.proof);
+        if (!still()) return;
+        if (latest.result !== 'draft' || latest.draft !== id || latest.thread !== thread || latest.version !== found.version) {
+          output.textContent = 'The draft changed or could not be verified. Close and review the draft again.';
+          return;
         }
+        await cache.put('compose', account, key, { attempt: current.marker.attempt, draft: id, version: found.version, adopted: true });
         if (still()) {
           view.close();
-          notice(remove ? 'Draft discarded. Go back and open Reply to find your kept words.' : 'Draft recovered. Go back and open Reply to continue.');
+          notice('Draft recovered. Go back and open Reply to continue.');
           updated(area, thread);
         }
       }
@@ -1060,6 +1026,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       return replyRecovery(area, recovery, id, origin);
     }
     const { cache, account } = area;
+    if (sender.offerUndo(account, id)) return;
     const prefix = `brief-reply:${thread}:`;
     const keys = (await cache.entries('compose', account)).filter((key) => key.startsWith(prefix));
     const markers = await cache.getMany('compose', account, keys);

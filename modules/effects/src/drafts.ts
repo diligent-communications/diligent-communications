@@ -129,7 +129,8 @@ export const draftOperations: readonly Operation[] = [
     meaning: 'Permanently discard one unsent draft in Gmail.',
     input: {
       account, draft: { ...draft, required: true }, ...replyProofFields,
-      version: { kind: 'text', required: false, max: 200, meaning: 'The current verified version of the reply to discard.' },
+      version: { kind: 'text', required: false, max: 200, meaning: 'The verified ordinary reply version or the version in a prior discard receipt.' },
+      ordinary_reply: { kind: 'choice', required: false, choices: ['confirm'], meaning: 'Confirms discard from the ordinary reply editor.' },
       inspect_reply: inspectReply,
     },
     results: discardResults,
@@ -424,27 +425,27 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
     },
     draft_discard: Object.assign(async ({ input, run }: Call) => {
       if (input.inspect_reply !== undefined) return says('draft_busy');
+      const ordinaryReply = input.ordinary_reply === 'confirm';
+      if (input.reply_attempt !== undefined || (!ordinaryReply && [input.version, input.thread, input.parent].some((field) => field !== undefined))) {
+        return invalid('version', 'cannot be used to discard a draft in reply recovery');
+      }
       const before = run === undefined ? undefined : asked.get(run);
       if (before !== undefined) return before;
       const account = String(input.account);
       const id = String(input.draft);
       if (!ACCOUNT_ID.test(account)) return invalid('account', 'must be a mailbox ID');
       if (!MAIL_ID.test(id)) return invalid('draft', 'must be a draft ID');
-      const version = input.version === undefined ? undefined : String(input.version);
-      const thread = input.thread === undefined ? undefined : String(input.thread);
-      const parent = input.parent === undefined ? undefined : String(input.parent);
-      const attempt = input.reply_attempt === undefined ? undefined : String(input.reply_attempt);
-      if ([version, thread, parent, attempt].some((field) => field !== undefined) &&
-        (version === undefined || thread === undefined || parent === undefined || ![version, thread, parent].every((field) => MAIL_ID.test(field)) ||
-        (attempt !== undefined && !REPLY_REQUEST.test(attempt)))) {
+      const version = String(input.version ?? '');
+      const thread = String(input.thread ?? '');
+      const parent = String(input.parent ?? '');
+      if (ordinaryReply && ![version, thread, parent].every((field) => MAIL_ID.test(field))) {
         return invalid('version', 'needs the version, conversation and original email IDs of the reply');
       }
       // A draft whose send is open is withdrawn with `send_withdraw`, never
-      // discarded. A closed send leaves ordinary discard available. Recovery
-      // discard requires the same hold as a versioned save.
+      // discarded. A closed send leaves ordinary discard available.
       const row = await rowOf(store, account, id);
       if (row?.state === 'open') return says('send_open', { draft: id }, `account:${account}`);
-      if (version !== undefined && row !== undefined && row.state !== 'held') return says('send_closed', { draft: id }, `account:${account}`);
+      if (ordinaryReply && row !== undefined && row.state !== 'held') return says('send_closed', { draft: id }, `account:${account}`);
       const opened = await connections.openMailbox(account, 'change');
       if (opened.kind !== 'ready') return says(opened.kind);
       let holder: string | null = null;
@@ -456,17 +457,17 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
           // Another's hold, or a claim opened meanwhile, refuses. A claim
           // that has closed meanwhile lets an ordinary discard through.
           const met = await rowOf(store, account, id);
-          const refusal = met === undefined ? says('draft_busy', { draft: id }, `account:${account}`) : refusedBy(met, account, id, version !== undefined);
+          const refusal = met === undefined ? says('draft_busy', { draft: id }, `account:${account}`) : refusedBy(met, account, id, ordinaryReply);
           if (refusal !== null) return refusal;
         }
       }
       let keep = false;
       try {
-        if (version !== undefined && thread !== undefined && parent !== undefined) {
+        if (ordinaryReply) {
           const found = await opened.mailbox.ask({ call: 'draft_get', id, format: 'full', editableText: editableDraftText });
           if (found.kind !== 'draft_words') return gmailFailure(found);
           if (found.version !== version) return says('draft_changed', { draft: id }, `account:${account}`);
-          const failed = await verifyReply(opened.mailbox, found, thread, parent, attempt);
+          const failed = await verifyReply(opened.mailbox, found, thread, parent);
           if (failed !== null) return failed;
           if (!found.words.can_edit || found.has_bcc) return says('draft_read_only', { draft: id }, `account:${account}`);
         }
@@ -475,7 +476,7 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
         const discarded = await opened.mailbox.ask({ call: 'draft_delete', id });
         keep = unanswered(discarded);
         if (discarded.kind !== 'draft_deleted') return answeredAs(run, gmailFailure(discarded));
-        return answeredAs(run, says('discarded', { draft: id, ...(version === undefined ? {} : { version }) }, `account:${account}`));
+        return answeredAs(run, says('discarded', { draft: id, ...(ordinaryReply ? { version } : {}) }, `account:${account}`));
       } finally {
         if (holder !== null && !keep) await releaseHold(store, account, id, holder);
       }
