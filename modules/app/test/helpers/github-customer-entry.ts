@@ -1,6 +1,7 @@
 import { newMatterWrites } from '../../../brief/src/brief.ts';
 import { githubIssues } from '../../../connections/src/github.ts';
 import { fictionalGitHubBindings } from '../../../host/test/helpers/github-entry.ts';
+import { sendHere } from '../../../host/test/helpers/send-here.ts';
 import { program } from '../../../host/src/worker.ts';
 import { linkWrite } from '../../../links/src/links.ts';
 import { gmailReader } from '../../../sources/src/reader.ts';
@@ -8,7 +9,7 @@ import { gmailReader } from '../../../sources/src/reader.ts';
 let provider: URL | undefined;
 const worker = program(gmailReader, undefined, undefined, () => githubIssues(fictionalGitHubBindings, async (request) => {
   if (provider === undefined) throw new Error('The fictional provider has not started.');
-  return fetch(new Request(provider, request), { redirect: 'manual' });
+  return sendHere(new Request(provider, request));
 }));
 
 export default {

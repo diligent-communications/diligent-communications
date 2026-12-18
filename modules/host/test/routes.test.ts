@@ -214,10 +214,10 @@ test('the host reads a request body in one place only, the reader that stops at 
 
 // The test files that send a request with a fetch of their own, each with the
 // reason, which is also written beside the call. Every other test file sends
-// through `sendHere` in helpers/local-install.ts, which never follows a
+// through `sendHere` in helpers/send-here.ts, which never follows a
 // redirect, or through an install's own `fetch`, which uses it.
 const OWN_FETCH: Readonly<Record<string, string>> = {
-  'modules/host/test/helpers/local-install.ts': 'it is the helper, `sendHere` itself',
+  'modules/host/test/helpers/send-here.ts': 'it is the helper, `sendHere` itself',
   'modules/app/test/helpers/stand-in-page.ts': "while a page is open, its fetch stands in for the runtime's, so it keeps the runtime's own and sends with redirects not followed",
   'modules/app/test/stand-in-network.test.ts': "it calls the stand-in page's fetch, which is what it tests",
 };

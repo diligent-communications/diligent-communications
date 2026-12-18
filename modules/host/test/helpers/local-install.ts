@@ -13,6 +13,9 @@ import { Buffer } from 'node:buffer';
 import { lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { sendHere } from './send-here.ts';
+
+export { sendHere } from './send-here.ts';
 
 const PREFIX = 'diligent-test-';
 const SYSTEM_TEMP = realpathSync(os.tmpdir());
@@ -82,7 +85,7 @@ export type Install = {
   signInKey: string | null;
   // Sends a request to the install. A redirect is never followed: the answer
   // comes back as it is, for the test to read where it points.
-  fetch(path: string, init?: RequestInit): Promise<Response>;
+  fetch: (path: string, init?: RequestInit) => Promise<Response>;
   // Sends a request as if it had come in on another address, such as an
   // HTTPS one. It never leaves this PC.
   arriveAt(address: string, init?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<Response>;
@@ -113,11 +116,6 @@ const PRETEND_GOOGLE_ENTRY = 'modules/connections/test/helpers/pretend-entry.ts'
 // A key for sealing sign-ins, made for one test: 32 random bytes as base64url.
 export function madeUpKey(): string {
   return Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
-}
-
-// Sends a request with redirects not followed, whatever the caller asked.
-export function sendHere(target: string | URL | Request, init?: RequestInit): Promise<Response> {
-  return fetch(target, { ...init, redirect: 'manual' });
 }
 
 type Settings = { root: string; workers: [{ config: Record<string, unknown> }] };
