@@ -327,6 +327,26 @@ test('idle time ages approvals on the disposable Host clock without a scripted c
   const restarted = await owner.call('text_send_status', { intent: second.intent });
   assert.equal((restarted.status as { state: string }).state, 'confirmation_needed');
   assert.equal((restarted.approval_closure as { reason: string }).reason, 'time_unverified');
+
+  const third = { ...input, intent: 'jumpclockfixture', request_id: 'jumpclockfixtureapproval' };
+  assert.equal((await owner.call('text_send', third)).result, 'accepted');
+  const sameHost = await install.database();
+  const [{ epoch: beforeJump }] = (await sameHost.prepare('SELECT epoch FROM assembly_sms_runtime_clock').all<{ epoch: string }>()).results;
+  // Model a step relative to the measured wall-time anchor. Keep this Host
+  // and the monotonic clock running and let the real runtime sampler detect it.
+  await sameHost.prepare('UPDATE assembly_sms_runtime_clock SET wall = wall + 5000').bind().run();
+  const jumped = await owner.call('text_send_status', { intent: third.intent });
+  assert.equal((jumped.status as { state: string }).state, 'confirmation_needed');
+  assert.equal((jumped.approval_closure as { reason: string }).reason, 'time_unverified');
+  const [{ epoch: afterJump }] = (await sameHost.prepare('SELECT epoch FROM assembly_sms_runtime_clock').all<{ epoch: string }>()).results;
+  assert.notEqual(afterJump, beforeJump);
+
+  const fresh = { ...input, intent: 'freshclockfixture', request_id: 'freshclockfixtureapproval' };
+  assert.equal((await owner.call('text_send', fresh)).result, 'accepted');
+  const freshStatus = await owner.call('text_send_status', { intent: fresh.intent });
+  assert.equal((freshStatus.status as { state: string }).state, 'queued');
+  const oldStatus = await owner.call('text_send_status', { intent: third.intent });
+  assert.equal((oldStatus.status as { state: string }).state, 'confirmation_needed');
 });
 
 test('the joined host cannot attest a legacy pending original from a duplicate thread or its sending line', async (t) => {

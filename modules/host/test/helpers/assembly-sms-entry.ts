@@ -15,11 +15,20 @@ import { PART_TABLES } from '../../src/parts.ts';
 import { program } from '../../src/worker.ts';
 
 let key: Promise<CryptoKey> | undefined;
-let clockStart: { epoch: string; wall: number; monotonic: number } | undefined;
+let clockRuntime: string | undefined;
 const binding = 'assemblysimulator';
-const statement = (sql: string, ...values: (string | number)[]) => ({ sql, values });
+const statement = (sql: string, ...values: (string | number | null)[]) => ({ sql, values });
 const wallMilliseconds = "CAST(ROUND(unixepoch('subsec') * 1000) AS INTEGER)";
 const clockToleranceMs = 250;
+const fixtureClockTable = 'assembly_sms_runtime_clock';
+const runtimeClockSchema = `CREATE TABLE IF NOT EXISTS ${fixtureClockTable} (
+  slot INTEGER PRIMARY KEY CHECK (slot = 1),
+  runtime TEXT NOT NULL,
+  epoch TEXT NOT NULL,
+  wall INTEGER NOT NULL,
+  monotonic REAL NOT NULL
+) STRICT`;
+
 const pairsSql = `SELECT l.id AS line, l.label, l.number, d.id AS phone, d.fingerprint FROM sources_lines l
   JOIN access_devices d ON d.id = l.device
   WHERE d.kind = 'phone' AND d.is_on = 1 AND d.texts = 1 AND d.fingerprint IS NOT NULL`;
@@ -160,6 +169,8 @@ async function simulate(store: Store): Promise<LocalSms> {
   // The scripted clock is present only in the directed boundary tests. A
   // standalone fixture uses the runtime's own continuity epoch.
   const [scriptedClock] = await store.rows("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'assembly_sms_clock'");
+  if (!scriptedClock) await store.land([statement(runtimeClockSchema)]);
+  const runtime = clockRuntime ??= crypto.randomUUID().replaceAll('-', '');
   const [sample] = await store.rows<{ wall: string }>("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS wall");
   const wall = () => new Date(sample!.wall);
   return {
@@ -179,21 +190,34 @@ async function simulate(store: Store): Promise<LocalSms> {
             guards: [stillTrue('SELECT 1 FROM assembly_sms_clock WHERE epoch = ?', [row.epoch])],
           };
         }
-        const [reading] = await store.rows<{ wall: number }>(`SELECT ${wallMilliseconds} AS wall`);
-        if (!Number.isSafeInteger(reading?.wall)) return null;
+        const [reading] = await store.rows<{ wall: number; started: number | null; runtime: string | null;
+          epoch: string | null; monotonic: number | null }>(`SELECT ${wallMilliseconds} AS wall,
+          c.wall AS started, c.runtime, c.epoch, c.monotonic
+          FROM (SELECT 1 AS slot) AS anchor LEFT JOIN ${fixtureClockTable} c USING (slot)`);
+        if (!reading || !Number.isSafeInteger(reading.wall)) return null;
         const monotonic = performance.now();
-        clockStart ??= { epoch: crypto.randomUUID().replaceAll('-', ''), wall: reading!.wall, monotonic };
-        const elapsedMs = Math.floor(monotonic - clockStart.monotonic);
-        const wallAtCheck = reading!.wall;
-        if (elapsedMs < 0 || Math.abs(wallAtCheck - clockStart.wall - elapsedMs) > clockToleranceMs) return null;
-        // The landing must be close to the measured sample. A wall-clock
-        // jump or a stale sample cannot extend a pending pickup window.
-        const fresh = `SELECT 1 WHERE ${wallMilliseconds} BETWEEN ? AND ?`;
+        let epoch = reading.epoch;
+        let elapsedMs = Math.floor(monotonic - (reading.monotonic ?? monotonic));
+        const wallAtCheck = reading.wall;
+        if (epoch === null || reading.runtime !== runtime || elapsedMs < 0 ||
+            Math.abs(wallAtCheck - (reading.started ?? wallAtCheck) - elapsedMs) > clockToleranceMs) {
+          epoch = crypto.randomUUID().replaceAll('-', '');
+          const [rotated] = await store.landOne<{ epoch: string }>(statement(`INSERT INTO ${fixtureClockTable}
+            (slot, runtime, epoch, wall, monotonic) VALUES (1, ?, ?, ?, ?)
+            ON CONFLICT (slot) DO UPDATE SET runtime = excluded.runtime, epoch = excluded.epoch,
+              wall = excluded.wall, monotonic = excluded.monotonic
+            WHERE epoch = ? RETURNING epoch`, runtime, epoch, wallAtCheck, monotonic, reading.epoch));
+          if (rotated?.epoch !== epoch) return null;
+          elapsedMs = 0;
+        }
+        // A retired epoch or stale wall sample cannot land a late approval or pickup.
+        const fresh = `SELECT 1 FROM ${fixtureClockTable}
+          WHERE slot = 1 AND epoch = ? AND ${wallMilliseconds} BETWEEN ? AND ?`;
+        const bounds = [epoch, wallAtCheck, wallAtCheck + clockToleranceMs] as const;
         return {
-          epoch: clockStart.epoch, elapsedMs,
-          elapsedQuery: statement(`SELECT ? + ${wallMilliseconds} - ? WHERE EXISTS (${fresh})`,
-            elapsedMs, wallAtCheck, wallAtCheck, wallAtCheck + clockToleranceMs),
-          guards: [stillTrue(fresh, [wallAtCheck, wallAtCheck + clockToleranceMs])],
+          epoch, elapsedMs,
+          elapsedQuery: statement(`SELECT ? + ${wallMilliseconds} - ? WHERE EXISTS (${fresh})`, elapsedMs, wallAtCheck, ...bounds),
+          guards: [stillTrue(fresh, bounds)],
         };
       },
     },
