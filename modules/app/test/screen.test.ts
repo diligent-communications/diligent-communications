@@ -9,6 +9,7 @@ import { OPERATION_PATH, RETURN_PATH } from '../../host/src/addresses.ts';
 import { startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { PASSWORD_LENGTH } from '../../access/src/limits.ts';
+import { replyRecoveryOperations } from '../../effects/src/reply-recovery.ts';
 import { operationList } from '../../operations/src/list.ts';
 import { cssRules } from './helpers/css-rules.ts';
 
@@ -171,16 +172,29 @@ test('every operation for the screen has a caller, and each form takes inputs it
   for (const form of forms) {
     assert.ok(operationList.some((operation) => operation.name === form.operation), `${form.operation} is an operation`);
   }
+  // The Host installs these only for the authenticated same-origin screen.
+  assert.deepEqual(replyRecoveryOperations.map(({ name, level, changes, request_id }) => [name, level, changes, request_id]), [
+    ['brief_reply_recovery', 'you', false, false],
+    ['brief_reply_recovery_discard', 'you', true, true],
+  ]);
+  const ownerReplyCalls = new Set(replyRecoveryOperations.map(({ name }) => name));
+  for (const name of ownerReplyCalls) {
+    assert.ok(called.has(name), `${name} has a screen caller`);
+    assert.ok(!operationList.some((operation) => operation.name === name), `${name} stays outside the shared catalog`);
+  }
   for (const name of called) {
-    assert.ok(operationList.some((operation) => operation.name === name) ||
-      ['local_sms_inspect', 'local_sms_replace'].includes(name), `${name} is an ordinary or simulator-only operation`);
+    assert.ok(operationList.some((operation) => operation.name === name) || ownerReplyCalls.has(name) ||
+      ['local_sms_inspect', 'local_sms_replace'].includes(name), `${name} is a shared, owner-screen or simulator operation`);
   }
   // Settings keeps its prepared ID on the save attempt instead of using the
   // main script's operation table. Disposition sends also carry a prepared ID.
+  // The Reply writer uses the main call helper for the owner-only discard.
   assert.deepEqual(
     [...script.CHANGES].sort(),
-    operationList.filter((operation) => operation.request_id && mainCalls.has(operation.name) && operation.name !== 'settings_set')
-      .map((operation) => operation.name).sort(),
+    [
+      ...operationList.filter((operation) => operation.request_id && mainCalls.has(operation.name) && operation.name !== 'settings_set'),
+      ...replyRecoveryOperations.filter((operation) => operation.request_id),
+    ].map((operation) => operation.name).sort(),
   );
   // A new password's shortest length is the one access sets.
   const lengths = Array.from(page.matchAll(/autocomplete="new-password" minlength="(\d+)"/g), ([, length]) => Number(length));

@@ -133,6 +133,19 @@ const q = (page: StandInPage, selector: string): PageNode => {
   return found;
 };
 
+async function signBackIn(page: StandInPage, owner: Screen, password: string): Promise<void> {
+  const form = q(page, '[data-step="signin"] form[data-operation="sign_in"]');
+  // An old read can show the walk before the sign-out form has finished.
+  await page.until(() => form.closest('[hidden]') === null && form.getAttribute('aria-busy') === 'false',
+    'the visible sign-in form after the sign-out answer');
+  assert.equal(owner.cookies.has('diligent_session'), false, 'sign-out cleared the session cookie');
+  form.querySelector('input[name="password"]')!.value = password;
+  await form.fire('submit');
+  await page.until(() => !q(page, '[data-view="brief"]').hidden, 'the Brief after password sign-in');
+  assert.ok(owner.cookies.has('diligent_session'), 'sign-in set a fresh session cookie');
+  assert.equal((await owner.call('whoami')).result, 'you');
+}
+
 const subjects = (page: StandInPage): string[] => page.document.querySelectorAll('.mail-row .mail-subject-words').map((node) => node.textContent);
 const status = (page: StandInPage): string => q(page, '[data-mail-status-text]').textContent;
 const mailHash = (params: Record<string, string>, thread?: string) => `#/mail${thread === undefined ? '' : `/thread/${thread}`}?${new URLSearchParams({ account, ...params })}`;
@@ -842,17 +855,28 @@ test('Brief reopens only an exactly settled reply after sign-in and Host replace
       assert.equal((await foreignSession.call('reply_context', exact.selected)).result, 'not_signed_in');
 
       const oldSession = owner.cookies.get('diligent_session');
-      page.go('#/settings');
-      await page.until(() => !q(page, '[data-view="settings"]').hidden, 'Settings before sign-out');
-      await q(page, 'form[data-operation="sign_out"]').fire('submit');
-      await page.until(() => idb.deleted.includes('diligent-mail'), 'sign-out wiped the device cache');
-      assert.equal(idb.databases.has('diligent-mail'), false);
-      assert.equal((await owner.call('reply_context', exact.selected)).result, 'not_signed_in');
-      await page.until(() => browser.held.size === 0, 'the ended session released its Reply lock while the response was still held');
-      const signIn = q(page, '[data-view="settings"] form[data-operation="sign_in"]');
-      signIn.querySelector('input[name="password"]')!.value = password;
-      await signIn.fire('submit');
-      await page.until(() => signIn.querySelector('output')!.textContent.includes('signed_in'), 'normal same-owner password sign-in');
+      const settingsRead = page.hold('settings_get', 15_000, () => true, 'before send');
+      const signOut = page.hold('sign_out');
+      try {
+        page.go('#/settings');
+        await settingsRead.reached;
+        await q(page, 'form[data-operation="sign_out"]').fire('submit');
+        await signOut.reached;
+        // This read still carries the revoked session. Its refusal reaches the
+        // screen before the answer to the sign-out that revoked it.
+        settingsRead.release();
+        await page.until(() => idb.deleted.includes('diligent-mail'), 'sign-out wiped the device cache');
+        assert.equal(idb.databases.has('diligent-mail'), false);
+        const signIn = q(page, '[data-step="signin"] form[data-operation="sign_in"]');
+        assert.equal(signIn.closest('[hidden]'), null, 'the refused read opened the sign-in walk');
+        assert.equal(signIn.getAttribute('aria-busy'), 'true', 'session forms still wait for the sign-out answer');
+        assert.equal((await owner.call('reply_context', exact.selected)).result, 'not_signed_in');
+        await page.until(() => browser.held.size === 0, 'the ended session released its Reply lock while the response was still held');
+      } finally {
+        settingsRead.release();
+        signOut.release();
+      }
+      await signBackIn(page, owner, password);
       assert.notEqual(owner.cookies.get('diligent_session'), oldSession);
       page.go(exact.hash);
       await sentReopen(page);
@@ -1183,13 +1207,11 @@ test('owner-only Brief Reply recovery uses the mounted reply and expires before 
       await q(page, 'form[data-operation="sign_out"]').fire('submit');
       await page.until(() => idb.deleted.includes('diligent-mail'), 'normal sign-out wiped device storage');
       assert.equal(idb.databases.has('diligent-mail'), false);
-      const signIn = q(page, '[data-view="settings"] form[data-operation="sign_in"]');
-      signIn.querySelector('input[name="password"]')!.value = password;
-      await signIn.fire('submit');
-      await page.until(() => signIn.querySelector('output')!.textContent.includes('signed_in'), 'same-owner sign-in');
+      await signBackIn(page, owner, password);
       page.go(exact.hash);
       await openDone(page);
       assert.equal(q(page, inline).value, expected);
+      assert.deepEqual(page.requests.findLast(({ operation }) => operation === 'brief_reply_recovery')?.input, key);
       assert.equal(await count('create'), 1);
       assert.equal(await count('send'), 1);
       assert.ok(!JSON.stringify([...idb.databases.values()].map((rows) => [...rows.values()])).includes(words));

@@ -1293,7 +1293,8 @@ test('outside the door, a landing is made only at the points listed in the contr
   // same counting store first, then its own: the claim, letting a claim go
   // (twice), and the landing of one account's check. In effects, the fence:
   // taking a hold, saying it is still one's own, and letting it go. The
-  // draft operation reserves a guarded first Reply before Gmail can create it. For
+  // draft operation reserves a guarded first Reply and separately checks the
+  // mailbox and recovery reservation before creating a replacement. For
   // prepared replies, reserving a create and sweeping expired proposals. For
   // a calendar add or GitHub issue create, its claim, its close as created,
   // and letting a definitively refused claim go. The GitHub issue sync adds
@@ -1302,10 +1303,11 @@ test('outside the door, a landing is made only at the points listed in the contr
   // its confirmed result and its definite refusal, and for comments: an
   // adopted earlier reply, a reserved attempt, its confirmed result and its
   // refusal, and the mark that its answer was lost.
-  // Then the send: a close as sent, a close as not sent or withdrawn, the
-  // guarded agent claim, the owner claim, the
-  // mark that a withdrawal has started, and the mark that Gmail confirmed
-  // a withdrawal's delete.
+  // The recovery sweep erases expired copies. Send closes as sent or as not
+  // sent or withdrawn, takes the guarded agent claim, then takes the guarded
+  // owner claim with a recovery copy, after a failed copy landing, or without
+  // a copy. The original owner claim path stays separate. Send also marks the
+  // start of a withdrawal and Gmail's confirmation of its delete.
   assert.deepEqual(found, [
     'access/src/access.ts: landOne',
     'connections/src/connections.ts: landOne',
@@ -1315,6 +1317,7 @@ test('outside the door, a landing is made only at the points listed in the contr
     'effects/src/calendar.ts: land',
     'effects/src/calendar.ts: land',
     'effects/src/calendar.ts: land',
+    'effects/src/drafts.ts: land',
     'effects/src/drafts.ts: land',
     'effects/src/fence.ts: landOne',
     'effects/src/fence.ts: landOne',
@@ -1336,8 +1339,12 @@ test('outside the door, a landing is made only at the points listed in the contr
     'effects/src/github-issues.ts: land',
     'effects/src/prepared.ts: land',
     'effects/src/prepared.ts: land',
+    'effects/src/reply-recovery.ts: land',
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',
+    'effects/src/send.ts: land',
+    'effects/src/send.ts: land',
+    'effects/src/send.ts: land',
     'effects/src/send.ts: land',
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',
