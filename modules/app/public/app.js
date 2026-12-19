@@ -843,6 +843,7 @@ const view = { show: 'brief', lanes: [], picked: [], walkAgent: null, agents: nu
 let briefEntry = null;
 let pendingBriefBack = null;
 let matterLinkEntry = null;
+let matterCallEntry = null;
 let briefScrollIntent = 0;
 let briefFocusIntent = 0;
 let briefPhoneRefits = 0;
@@ -900,6 +901,7 @@ function forgetSession({ fromPeer = false, confirmedSignOut = false } = {}) {
   briefEntry = null;
   pendingBriefBack = null;
   matterLinkEntry = null;
+  matterCallEntry = null;
   document.querySelector('[data-brief-motion-status]').textContent = '';
   moreFor = null;
   agentTokenQueue.length = 0;
@@ -1087,6 +1089,19 @@ function restoreMatterLink(entry, link) {
   if (focus.changes !== briefFocusIntent || focus.scroll !== briefScrollIntent ||
       (document.activeElement && document.activeElement !== document.body)) return;
   link.focus();
+}
+
+function restoreMatterCallSource(box, route) {
+  const entry = matterCallEntry;
+  if (!entry?.returnFocus || entry.origin !== route || entry.session !== drawn.session) return false;
+  matterCallEntry = null;
+  const active = document.activeElement;
+  if (entry.returnFocus.changes !== briefFocusIntent || entry.returnFocus.scroll !== briefScrollIntent ||
+      (active !== document.body && active?.isConnected && visibleControl(active))) return true;
+  const source = box.querySelector(`[data-message-source="${entry.link}"] button`);
+  if (!visibleControl(source) || source.disabled) return false;
+  source.focus();
+  return true;
 }
 
 function overlapsRect(rect, other) {
@@ -5415,10 +5430,11 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
     }
   }
   if (atSummary) fitRecoveryRoom();
-  if (enterMessages) {
+  const restoredCallSource = restoreMatterCallSource(box, route);
+  if (!restoredCallSource && enterMessages) {
     box.querySelector('[id="messages-title"]').focus({ preventScroll: true });
     box.querySelector('[id="messages"]').scrollIntoView();
-  } else if (!focused || focused === document.body || (closingMore && focused === active)) {
+  } else if (!restoredCallSource && (!focused || focused === document.body || (closingMore && focused === active))) {
     let control = formKey ? box.querySelector(`[data-draft-key="${formKey}"]`)?.elements[controlIndex]
       : editKey ? box.querySelector(`[data-edit-key="${editKey}"]`) : null;
     if (actionFocus) {
@@ -5630,7 +5646,12 @@ function messageSource(message, matter) {
     return place;
   }
   if (state?.kind === 'open-call') {
-    place.append(el('a', { class: 'button button-quiet', href: state.address, text: 'Open in Calls' }));
+    const open = el('a', { class: 'button button-quiet', href: state.address, text: 'Open in Calls' });
+    open.addEventListener('click', (event) => {
+      if (event.defaultPrevented || event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      matterCallEntry = { href: state.address, origin: location.hash, link: message.link, session: drawn.session, returnFocus: null };
+    });
+    place.append(open);
     return place;
   }
   const checking = state?.kind === 'checking';
@@ -11972,6 +11993,11 @@ if (typeof document !== 'undefined') {
       matterLinkEntry.returnFocus = { changes: briefFocusIntent, scroll: briefScrollIntent };
     } else if (matterLinkEntry?.href !== location.hash) {
       matterLinkEntry = null;
+    }
+    if (matterCallEntry?.href === previousHash && matterCallEntry.origin === location.hash) {
+      matterCallEntry.returnFocus = { changes: briefFocusIntent, scroll: briefScrollIntent };
+    } else if (matterCallEntry && (matterCallEntry.origin !== previousHash || matterCallEntry.href !== location.hash)) {
+      matterCallEntry = null;
     }
     previousHash = location.hash;
     recoveryInspection = recoveryAction = null;

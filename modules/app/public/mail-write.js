@@ -1128,10 +1128,11 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
         return;
       }
       const values = initialWords(kind, area.address, parent, answer.settings?.mail_signature ?? '');
-      const options = { kind, values, origin, slot, pendingKey, sharedReply, dirty: message !== null && !sharedReply?.exact,
+      const dirty = message !== null && kind !== 'reply' && !sharedReply?.exact;
+      const options = { kind, values, origin, slot, pendingKey, sharedReply, dirty,
         parent: message === null ? null : { thread, message: message.id },
         originalSubject: kind === 'reply' || kind === 'reply_all' ? values.subject : undefined,
-        status: message === null || sharedReply?.exact ? '' : 'Saving…',
+        status: dirty ? 'Saving…' : '',
         note: kind === 'forward' && parent.attachments?.length ? 'Forwarding attachments comes in a later slice.' : '' };
       if (sharedReply?.discarded) {
         options.block = 'reply_discarded';

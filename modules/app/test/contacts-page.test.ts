@@ -232,6 +232,34 @@ test('Contacts rejects a wrong-line original and holds stale source replies outs
 });
 
 
+test('returning from a checked Brief voicemail focuses its exact source on both matter routes', async () => {
+  for (const at of ['', '?at=messages']) {
+    const hash = `#/matter/${workshop}${at}`;
+    await withPage(async (page) => {
+      const original = '[data-message-source="contactworkshopcall"]';
+      await page.until(() => page.document.querySelector(`${original} button`) !== null, 'voicemail source');
+      const source = q(page, `${original} button`);
+      source.focus();
+      await source.fire('click');
+      const href = `#/calls/${fixture.callId}?revision=1`;
+      await page.until(() => page.document.querySelector(`${original} a[href="${href}"]`) !== null, 'checked voicemail');
+      const open = q(page, `${original} a`);
+      open.focus();
+      await open.fire('click');
+      page.go(href);
+      await page.until(() => page.document.querySelector('.calls-transcript') !== null, 'exact voicemail transcript');
+      const newerNotes = 'Newer fixture notes while the voicemail was open.';
+      page.rewrite('matter_get', (answer) => ({
+        ...answer, matter: { ...answer.matter, version: answer.matter.version + 1, notes: newerNotes },
+      }), { when: ({ matter }) => matter === workshop, times: 1 });
+      page.go(hash);
+      await page.until(() => page.document.querySelector(`${original} button`) !== null, 'fresh matter and recheck control');
+      assert.ok(page.document.activeElement === q(page, `${original} button`), `Back restored the source on ${hash}`);
+      assert.ok(q(page, '[data-matter]').textContent.includes(newerNotes), 'Back draws the current matter with the restored focus');
+    }, { hash });
+  }
+});
+
 test('Contacts and Brief open the same checked voicemail and Calls requires a fresh check after replacement', async () => {
   await withPage(async (page) => {
     const href = `#/calls/${fixture.callId}?revision=1`;

@@ -2603,6 +2603,59 @@ test('native Gmail draft bodies open read only with a copy action and no send or
   });
 });
 
+test('an untouched ordinary Reply stays clean through idle and Close, then an edit saves the exact reply', async (t) => {
+  const { thread, parent, hash, replySelector } = await linkedTimberReply();
+  const { idb, locks, held } = replyTabs();
+  let savedId: string | undefined;
+  t.after(async () => {
+    if (savedId === undefined) return;
+    const discarded = await person.call('draft_discard', { account, draft: savedId, request_id: crypto.randomUUID() });
+    assert.equal(discarded.result, 'discarded');
+  });
+  await withMail(hash, { wide: false, idb, locks }, async ({ page }) => {
+    const clock = composeClock();
+    try {
+      const inline = '[data-mail-write-inline] textarea';
+      const opened = () => page.document.querySelector(inline) !== null;
+      const writes = () => page.requests.filter(({ operation }) => ['draft_save', 'draft_discard', 'mail_send'].includes(operation));
+      const close = () => q(page, '[data-mail-write-inline] [aria-label="Close"]').fire('click');
+      page.rewrite('draft_save', (answer) => {
+        if (answer.result === 'saved') savedId = String(answer.draft);
+        return answer;
+      });
+      await page.until(() => page.document.querySelector(replySelector) !== null, 'Brief reply action');
+      await q(page, replySelector).fire('click');
+      await page.until(opened, 'exact Brief reply opens');
+      const quote = q(page, inline).value;
+      assert.match(quote, /wrote:/);
+      await close();
+      await page.until(() => !opened(), 'untouched Brief reply closes');
+      await page.until(() => held.size === 0, 'the Brief reply releases the exact parent');
+      const ordinary = () => q(page, '[data-mail-write-reply="reply"]').fire('click');
+      await ordinary();
+      await page.until(opened, 'ordinary Reply opens');
+      assert.equal(q(page, inline).value, quote);
+      assert.equal(clock.count(3000), 0, 'ordinary Reply does not schedule a save of generated fields');
+      await page.idle();
+      assert.equal(writes().length, 0, 'ordinary Reply does not save generated fields');
+      await close();
+      await page.until(() => !opened(), 'untouched ordinary Reply closes');
+      await page.until(() => held.size === 0, 'ordinary Reply releases the exact parent');
+      assert.equal(writes().length, 0);
+      await ordinary();
+      await page.until(opened, 'ordinary Reply opens again');
+      await composeEdit(page, 'text', `Please hold the order.${quote}`);
+      clock.fire(3000);
+      await page.until(() => composeStatus(page) === 'Saved', 'the edit saves');
+      const [save] = writes();
+      assert.equal(writes().length, 1);
+      const input = save?.input as Record<string, unknown>;
+      assert.deepEqual([input.account, input.thread, input.message], [account, thread, parent.id]);
+      assert.match(String(input.text), /^Please hold the order\./);
+    } finally { clock.restore(); }
+  });
+});
+
 test('Reply all puts the signature above a plain quote and uses Reply-To; the editor reports a save refusal', async () => {
   await withMail(mailHash({ place: 'primary' }, 'pt-work-timber'), { wide: true }, async ({ page }) => {
     await page.until(() => page.document.querySelector('[data-mail-write-reply="reply_all"]') !== null, 'conversation actions');
@@ -3214,9 +3267,9 @@ test('a reply saved in a new conversation asks for a second Send press', async (
       page.rewrite('draft_save', (answer) => (saved = answer, answer));
       await q(page, '[data-mail-write-reply="reply"]').fire('click');
       await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') !== null, 'the reply editor');
-      clock.fire(3000);
-      await held.reached;
+      assert.equal(clock.count(3000), 0, 'the new reply is clean until Send');
       await composeSend(page).fire('click');
+      await held.reached;
       assert.equal(composeStatus(page), 'Saving, then sending…');
       held.release();
       await page.idle();
@@ -3453,6 +3506,7 @@ test('Reply and Forward leave the unsaved dock in place, and a reply copy keeps 
       const saves = () => page.requests.flatMap((one) => one.operation === 'draft_save' ? [one.input as Record<string, unknown>] : []);
       const prior = saves().filter((input) => input.kind === 'reply').length;
       const replySaved = () => q(page, '[data-mail-write-inline] [data-mail-write-status]').textContent === 'Saved';
+      await composeEdit(page, 'text', 'An answer to the original note.');
       await page.until(replySaved, 'reply saved');
       const original = saves().filter((input) => input.kind === 'reply').at(-1)!;
       assert.ok(original);
