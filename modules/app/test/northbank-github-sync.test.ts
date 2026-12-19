@@ -8,7 +8,7 @@ import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotoc
 import type { Matter } from '../../../contracts/matter.ts';
 import { isAnswer } from '../../../contracts/operation.ts';
 import type { Answer } from '../../../contracts/operation.ts';
-import { madeUp, madeUpKey, newFolder, REPOSITORY, startInstall, startInstallOnDisk } from '../../host/test/helpers/local-install.ts';
+import { madeUp, madeUpKey, newFolder, REPOSITORY, sendHere, startInstall, startInstallOnDisk } from '../../host/test/helpers/local-install.ts';
 import type { Database } from '../../host/test/helpers/local-install.ts';
 import { agentConnection, commandLine, screen } from '../../host/test/helpers/ways.ts';
 import type { Reachable, Screen } from '../../host/test/helpers/ways.ts';
@@ -202,11 +202,10 @@ test('mounted Northbank customer issue sync recovers one marked comment after a 
     try { await host?.close(); } finally { if (!providerClosed) await provider.close(); }
   });
   assert.equal(new URL(provider.origin).hostname, '127.0.0.1');
-  // The stand-in page only fetches from its Host. Provider controls use the
-  // original fetch directly against this separately started loopback origin.
-  const localFetch = globalThis.fetch;
-  const providerRequest = (suffix = '', init?: RequestInit) => localFetch(new URL(providerPath + suffix, provider.origin), {
-    ...init, redirect: 'manual', signal: AbortSignal.timeout(12_000),
+  // The stand-in page only reaches its Host. Use the provider's own harness
+  // for control requests while the page is mounted.
+  const providerRequest = (suffix = '', init?: RequestInit) => provider.arriveAt(new URL(providerPath + suffix, provider.origin).href, {
+    ...init, signal: AbortSignal.timeout(12_000),
   });
   type ProviderCall = { operation: string; variables: { input?: Record<string, unknown> } };
   const observed = async (suffix = '') => {
@@ -232,7 +231,7 @@ test('mounted Northbank customer issue sync recovers one marked comment after a 
     return host;
   }
   async function proveClosed(origin: string) {
-    await assert.rejects(localFetch(origin, { redirect: 'manual', signal: AbortSignal.timeout(2_000) }), (error: unknown) => {
+    await assert.rejects(sendHere(origin, { signal: AbortSignal.timeout(2_000) }), (error: unknown) => {
       assert.ok(error instanceof TypeError);
       assert.equal((error.cause as NodeJS.ErrnoException).code, 'ECONNREFUSED');
       return true;
