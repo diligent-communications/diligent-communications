@@ -62,7 +62,7 @@ export async function seedNorthbank(install: NorthbankInstall, password: string,
   const { text, voicemail } = northbank;
   const sms = await person.call('text_add', {
     line, provider_id: text.id, thread: text.id, via: 'sms', happened_at: arrived(text.minutesAgo), direction: 'in',
-    with: `${text.sender} ${text.number}`, sender: text.sender, words: text.body, attachments: 0,
+    with: text.number, sender: text.number, words: text.body, attachments: 0,
   });
   assert.equal(sms.result, 'added', sms.description);
   const call = await person.call('call_add', {

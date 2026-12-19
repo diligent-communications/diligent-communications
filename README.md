@@ -28,11 +28,11 @@ The downloaded file opens a preloaded fictional sample offline. It needs no acco
 
 ## Try the full app locally
 
-The full app runs as a disposable development sample. The Brief and its notes use the app's local database. The mailbox, captured texts and voicemail are fictional. The sample uses loopback and needs no account or API key. Use only made-up data.
+The full app runs as a disposable development sample. The Brief and its notes use the app's local database. Mail, captured texts, voicemail and the paired SMS phone are fictional. The sample uses loopback and needs no account or API key. Use only made-up data.
 
 Use Git, Node.js 24.12.0 or later, and the checkout's installed dependencies. From a PowerShell terminal in the repository, run the launcher below. For a new checkout, clone the repository and run `npm ci --ignore-scripts` once to prepare it. The clone and initial dependency install use the internet.
 
-```sh
+```powershell
 node modules/app/test/try-diligent.ts
 ```
 
@@ -46,9 +46,15 @@ Open **Save the Northbank slab pour** and find its three saved quotes under **Me
 
 On a phone, the Brief and Waiting totals may lag after a move even though Notes and status save. Open **Waiting** or **The Brief** to refresh the totals.
 
-Press **Enter** in the terminal to stop and close the sample tab. **Ctrl+C** also stops it. Run the same command again from the same checkout and revision before the displayed expiry, then open the URL it prints. Reopen **Save the Northbank slab pour** to see your saved note. Sign in with the printed password if prompted.
+Press **Enter** in the terminal to stop and close the sample tab. **Ctrl+C** also stops it. Run the same command again from the same checkout and revision before the displayed expiry, then open the URL it prints. Sign in with the printed password if prompted. Reopen **Save the Northbank slab pour** to see your saved note. Fictional messages you saved in **Drafts** or sent to **Sent** keep their identities and contents.
 
-The workspace expires one hour after it first starts. Reopening keeps that deadline. A running sample stops at expiry. The next launch after expiry or a revision change starts with the pour open and blank Notes. The simulated mailbox itself is rebuilt on startup. If your environment blocks the local Worker process, temporary files or the loopback listener, use the offline sample above.
+The workspace expires one hour after it first starts. Reopening keeps that deadline. A running sample stops at expiry. The next launch after expiry or a revision change starts fresh. If the launcher reports it cannot open the saved fictional state, keep the workspace for diagnosis. If your environment blocks the local Worker process, temporary files or the loopback listener, use the offline sample above.
+
+The startup banner gives the exact Git revision and the remaining limitation with Mail replacement recovery after an uncertain send. The [launcher check](modules/app/test/northbank-restart.test.ts) uses the Brief and Mail operations, starts the paired SMS simulator, and replays its receipt. The simulated radio receipt stays on this PC.
+
+```powershell
+node --test modules/app/test/northbank-restart.test.ts
+```
 
 ## What works on main
 

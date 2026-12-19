@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { madeUp, newFolder, REPOSITORY, sendHere } from '../../../host/test/helpers/local-install.ts';
@@ -9,7 +10,7 @@ import type { NorthbankInstall } from '../try-diligent.ts';
 import { northbankFolder, openNorthbankWorkspace } from './northbank-workspace.ts';
 import type { Sample } from './northbank-workspace.ts';
 
-async function startHost(data: string, cookieScope: string, sample: Sample) {
+async function startHost(data: string, cookieScope: string, sample: Sample, revision: string, reopen: boolean) {
   const { experimental_readRawConfig, getPlatformProxy, unstable_startWorker } = await import('wrangler');
   const { compatibility_date, compatibility_flags, assets } = experimental_readRawConfig({
     config: path.join(REPOSITORY, 'wrangler.jsonc'),
@@ -23,7 +24,10 @@ async function startHost(data: string, cookieScope: string, sample: Sample) {
     compatibility_date,
     compatibility_flags,
     assets: { ...assets, directory: path.join(REPOSITORY, assets!.directory!) },
-    d1_databases: [{ binding: 'DB', database_name: 'northbank', database_id: 'northbank-sample' }],
+    d1_databases: [
+      { binding: 'DB', database_name: 'northbank', database_id: 'northbank-sample' },
+      { binding: 'NORTHBANK_MAIL', database_name: 'northbank-mail', database_id: 'northbank-fictional-mail' },
+    ],
   }));
   const envFiles = [path.join(path.dirname(config), 'no-secrets.env')];
   const setupCode = madeUp('northbank-setup');
@@ -35,6 +39,9 @@ async function startHost(data: string, cookieScope: string, sample: Sample) {
       SIGN_IN_KEY: { type: 'secret_text', value: sample.signInKey },
       NORTHBANK_COOKIE_SCOPE: { type: 'plain_text', value: cookieScope },
       NORTHBANK_MORNING: { type: 'plain_text', value: String(sample.morning) },
+      NORTHBANK_MAIL_SAMPLE: { type: 'plain_text', value: createHash('sha256')
+        .update(JSON.stringify([cookieScope, revision, sample.signInKey, sample.morning, sample.expiresAt])).digest('hex') },
+      NORTHBANK_MAIL_MODE: { type: 'plain_text', value: reopen ? 'reopen' : 'fresh' },
     },
     dev: {
       persist: data, server: { hostname: '127.0.0.1', port: 0 },
@@ -102,14 +109,14 @@ export async function launchNorthbank(seed: (install: NorthbankInstall, password
     const saved = workspace.resume(now);
     const sample = saved ?? workspace.newSample(now);
     discard = saved === undefined;
-    host = await startHost(workspace.data, workspace.cookieScope, sample);
+    host = await startHost(workspace.data, workspace.cookieScope, sample, revision, saved !== undefined);
     if (saved === undefined) {
       await seed(host, sample.password, sample.morning);
       await host.closeSeedDatabase();
-      workspace.save(sample, Date.now());
+      workspace.save(sample);
     } else {
       const check = await screen(host).call('sign_in', { password: sample.password });
-      assert.equal(check.result, 'signed_in', 'The saved Northbank workspace could not sign in.');
+      assert.equal(check.result, 'signed_in', `The saved Northbank workspace could not sign in. ${check.description ?? ''}`);
     }
 
     const remaining = sample.expiresAt - Date.now();
@@ -123,7 +130,9 @@ export async function launchNorthbank(seed: (install: NorthbankInstall, password
       'Diligent Communications · Northbank Workshop development sample',
       `Revision ${revision}${dirty ? ' (with local changes)' : ''}`,
       'Fictional Brief, mail, texts and voicemail. Mail and capture are simulated. Use only made-up data.',
-      `${saved === undefined ? 'New workspace' : 'Reopened workspace'}. Expires ${new Date(sample.expiresAt).toLocaleString()}.`,
+      'SMS submissions stay in the local paired-phone simulator.',
+      'Mail replacement recovery after an uncertain send remains unresolved.',
+      `${saved === undefined ? 'New workspace' : 'Reopened workspace'}. Expires ${new Date(sample.expiresAt).toISOString()}.`,
       `Open ${host.origin}/`,
       'Choose Already set up and use this temporary sample password:',
       sample.password,

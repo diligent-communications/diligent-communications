@@ -71,6 +71,13 @@ export function openNorthbankWorkspace(root: string, revision: string) {
     resume(now: number): Sample | undefined {
       const saved = state.prepare('SELECT revision, password, signInKey, morning, expiresAt FROM sample WHERE id = 1')
         .get() as (Sample & { revision: string }) | undefined;
+      if (saved !== undefined && (typeof saved.revision !== 'string' || !saved.revision ||
+          typeof saved.password !== 'string' || !saved.password.startsWith('northbank-') ||
+          typeof saved.signInKey !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(saved.signInKey) ||
+          !Number.isSafeInteger(saved.morning) || saved.morning <= 0 ||
+          !Number.isSafeInteger(saved.expiresAt) || saved.expiresAt - NORTHBANK_LIFETIME < saved.morning)) {
+        throw new Error('The saved Northbank launcher metadata is malformed.');
+      }
       if (saved !== undefined && saved.revision === revision && saved.expiresAt > now) {
         if (realpathSync(data) !== data) throw new Error('The Northbank data folder must be a local directory.');
         return saved;
@@ -79,10 +86,12 @@ export function openNorthbankWorkspace(root: string, revision: string) {
       mkdirSync(data, { mode: 0o700 });
     },
     newSample(now: number): Sample {
-      return { password: madeUp('northbank'), signInKey: madeUpKey(), morning: northbankMorning(new Date(now)), expiresAt: 0 };
+      return {
+        password: madeUp('northbank'), signInKey: madeUpKey(), morning: northbankMorning(new Date(now)),
+        expiresAt: now + NORTHBANK_LIFETIME,
+      };
     },
-    save(sample: Sample, now: number) {
-      sample.expiresAt = now + NORTHBANK_LIFETIME;
+    save(sample: Sample) {
       state.prepare('INSERT INTO sample VALUES (1, ?, ?, ?, ?, ?)')
         .run(revision, sample.password, sample.signInKey, sample.morning, sample.expiresAt);
     },

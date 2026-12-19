@@ -20,7 +20,7 @@ test('the Northbank workspace has one writer and reopens before its original exp
   try {
     assert.equal(first.resume(now), undefined);
     writeFileSync(path.join(first.data, 'saved-note'), 'Fictional backup plan');
-    first.save(sample, now);
+    first.save(sample);
     assert.equal(openNorthbankWorkspace(folder, revision), null);
   } finally {
     first.close();
@@ -51,7 +51,7 @@ test('an expired workspace, an interrupted seed and a changed revision each star
     first.resume(now);
     writeFileSync(marker, 'Fictional backup plan');
     writeFileSync(other, 'Kept');
-    first.save(first.newSample(now), now);
+    first.save(first.newSample(now));
   } finally {
     first.close();
   }
@@ -70,7 +70,7 @@ test('an expired workspace, an interrupted seed and a changed revision each star
     assert.equal(recovered.resume(now), undefined);
     assert.equal(existsSync(marker), false);
     writeFileSync(marker, 'Fictional backup plan');
-    recovered.save(recovered.newSample(now), now);
+    recovered.save(recovered.newSample(now));
   } finally {
     recovered.close();
   }

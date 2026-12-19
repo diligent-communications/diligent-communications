@@ -154,6 +154,10 @@ export type PretendMailbox = {
 
 export type PretendLabel = { id: string; name: string; type: 'system' | 'user'; labelListVisibility: 'labelShow' | 'labelShowIfUnread' | 'labelHide' };
 
+type MailboxSnapshot = Pick<PretendMailbox, 'messages' | 'sent' | 'changes' | 'history' | 'kept_from' |
+  'labels' | 'changed' | 'ties' | 'replaceSentMessageId'> & { drafts: [string, PretendDraft][] };
+type GmailSnapshot = { nextDraft: number; nextVersion: number; mailbox: MailboxSnapshot };
+
 // Gmail's own labels, as the page on labels lists the common ones, and CHAT,
 // which it does not.
 const SYSTEM_LABELS = ['INBOX', 'SPAM', 'TRASH', 'UNREAD', 'STARRED', 'IMPORTANT', 'SENT', 'DRAFT', 'CHAT', 'CATEGORY_PERSONAL', 'CATEGORY_SOCIAL', 'CATEGORY_PROMOTIONS', 'CATEGORY_UPDATES', 'CATEGORY_FORUMS'];
@@ -185,6 +189,8 @@ export type PretendGmail = {
   acted: { request: SeenRequest; status: number }[];
   // The mailbox of one pretend Google account, by its lasting ID. Made empty on first use.
   mailbox(account: string): PretendMailbox;
+  snapshot(account: string): GmailSnapshot;
+  restore(account: string, state: GmailSnapshot): void;
 };
 
 // Which pretend account a short-lived sign-in is for. The pretend Google
@@ -1115,6 +1121,40 @@ export function pretendGmail(
     answered,
     acted,
     mailbox,
+    snapshot(account) {
+      const { messages, drafts, sent, changes, history, kept_from, labels, changed, ties, replaceSentMessageId } = mailbox(account);
+      return { nextDraft, nextVersion, mailbox: {
+        messages, drafts: [...drafts], sent, changes, history, kept_from, labels, changed, ties, replaceSentMessageId,
+      } };
+    },
+    restore(account, state) {
+      // A draft and the messages inventory must share the same object: a
+      // label change or deletion in the inventory also applies to the draft.
+      const { messages: inventory, drafts, sent, changes, history, kept_from, labels, changed, ties, replaceSentMessageId } = state.mailbox;
+      if (mailboxes.size !== 0 || !Number.isSafeInteger(state.nextDraft) || state.nextDraft < 0 ||
+          !Number.isSafeInteger(state.nextVersion) || state.nextVersion < state.nextDraft ||
+          ![inventory, drafts, sent, changes, labels, changed].every(Array.isArray) ||
+          !Number.isSafeInteger(history) || !Number.isSafeInteger(kept_from) || history < kept_from || kept_from < 0 ||
+          (ties !== 'one_way' && ties !== 'other_way') || typeof replaceSentMessageId !== 'boolean') {
+        throw new Error('The fictional provider snapshot is malformed.');
+      }
+      const messages = new Map(inventory.map((message) => [message.id, message]));
+      const loaded = new Map(drafts.map(([id, draft]) => {
+        const message = messages.get(draft.message.id);
+        if (message === undefined || JSON.stringify(message) !== JSON.stringify(draft.message)) {
+          throw new Error('The fictional provider draft does not match its message.');
+        }
+        return [id, { ...draft, message }];
+      }));
+      if (messages.size !== inventory.length || loaded.size !== drafts.length || sent.some(({ message }) => !messages.has(message))) {
+        throw new Error('The fictional provider snapshot has conflicting identities.');
+      }
+      nextDraft = state.nextDraft;
+      nextVersion = state.nextVersion;
+      Object.assign(mailbox(account), {
+        messages: inventory, drafts: loaded, sent, changes, history, kept_from, labels, changed, ties, replaceSentMessageId,
+      });
+    },
     async send(request) {
       const seen: SeenRequest = { method: request.method, url: request.url, authorization: request.headers.get('authorization'), redirect: request.redirect };
       requests.push(seen);
