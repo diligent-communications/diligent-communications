@@ -16,12 +16,15 @@ import { newMatterId, newMatterWrites } from '../../brief/src/brief.ts';
 import { connect } from '../../connections/test/helpers/connect.ts';
 import { NATIVE_DRAFT_SHAPES } from '../../connections/test/helpers/pretend-gmail.ts';
 import { PRETEND_ACCOUNTS, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
+import { effectsTables } from '../../effects/src/fence.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
+import { PART_TABLES } from '../../host/src/parts.ts';
 import { screen } from '../../host/test/helpers/ways.ts';
 import type { Screen } from '../../host/test/helpers/ways.ts';
 import { linkWrite, newLinkId } from '../../links/src/links.ts';
 import { newMessageId, noticeWrite } from '../../sources/src/sources.ts';
+import { openStore } from '../../store/src/store.ts';
 import { openPage } from './helpers/stand-in-page.ts';
 import type { PageNode, StandInPage } from './helpers/stand-in-page.ts';
 import { standInIndexedDB } from './helpers/stand-in-indexeddb.ts';
@@ -922,6 +925,225 @@ test('Brief reopens only an exactly settled reply after sign-in and Host replace
     assert.equal(page.document.querySelector(inline), null);
     assert.equal(await count('create'), 0);
   });
+});
+
+test('owner-only Brief Reply recovery uses the mounted reply and expires before the existing cleanup succeeds', async (t) => {
+  const host = await startInstall({ pretendGoogle: true, vars: { TEST_REPLY_RECOVERY_CLOCK: 'scripted' } });
+  t.after(() => host.close());
+  const owner = screen(host);
+  let db = await host.database();
+  const first = '2026-12-18T20:00:00.000Z';
+  const cutoff = '2026-12-19T20:00:00.000Z';
+  await db.prepare('CREATE TABLE fixture_clock (at TEXT NOT NULL) STRICT').run();
+  await db.prepare('INSERT INTO fixture_clock VALUES (?)').bind(first).run();
+  await openStore(db as unknown as D1Database,
+    PART_TABLES.map((part) => part === effectsTables ? { ...part, steps: part.steps.slice(0, -1) } : part));
+  assert.equal((await owner.call('password_set', { code: host.setupCode, password })).result, 'set');
+  assert.equal((await db.prepare('SELECT COUNT(*) AS copies FROM effects_reply_recovery').all<{ copies: number }>()).results[0]?.copies, 0);
+  await connect(host, owner, { label: 'Work', ...pretendSetup(madeUp('recovery-secret')) }, PRETEND_ACCOUNTS.work);
+  await connect(host, owner, { label: 'Home', ...pretendSetup(madeUp('recovery-secret')) }, PRETEND_ACCOUNTS.home);
+  const accounts = (await owner.call('account_list')).accounts as { id: string; label: string }[];
+  const account = accounts.find((box) => box.label === 'Work')!.id;
+  const otherAccount = accounts.find((box) => box.label === 'Home')!.id;
+  const seed = async (): Promise<{ thread: string }> => (await host.fetch('/__test/seed-reply-originals', { method: 'POST' })).json();
+  const { thread } = await seed();
+  const messages = (await owner.call('thread_get', { account, thread })).messages as { id: string; from: string }[];
+  const exact = await linkReply(host, owner, account, thread, messages.find(({ id }) => id === 'pw-exact-newer')!);
+  const nearby = await linkReply(host, owner, account, thread, messages.find(({ id }) => id === 'pw-exact-older')!);
+  const count = async (kind: 'create' | 'send'): Promise<number> => (await host.fetch(`/__test/gmail-${kind}-count`)).json();
+  const openReply = async (page: StandInPage, target = exact) => {
+    await page.until(() => page.document.querySelector(target.replySelector) !== null, 'the selected Brief Reply');
+    await q(page, target.replySelector).fire('click');
+    await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') !== null, 'the mounted reply editor');
+  };
+  const openDone = async (page: StandInPage, target = exact) => {
+    await openReply(page, target);
+    assert.match(composeStatus(page), /A reply was sent/);
+    assert.equal(composeSend(page).disabled, true);
+  };
+  const copies = async (receipt: string) => (await db.prepare('SELECT COUNT(*) AS copies FROM effects_reply_recovery WHERE receipt = ?')
+    .bind(receipt).all<{ copies: number }>()).results[0]!.copies;
+  const words = 'KEEP-770: Please use the fictional Wednesday delivery.';
+  const browser = { ...replyTabs(), wide: true, on: { install: host, person: owner } };
+  const inline = '[data-mail-write-inline] textarea';
+  const saveNew = '[data-mail-write-save-new]';
+  let expected = '';
+  let key = { account, thread, parent: exact.parent.id, receipt: '' };
+  await withMail(exact.hash, browser, async ({ page, idb }) => {
+    const clock = composeClock();
+    try {
+      await openReply(page);
+      const quote = q(page, inline).value;
+      const editedQuote = quote.replace('delivery message 2.', 'delivery message 2 (rescheduled).');
+      assert.notEqual(quote, editedQuote);
+      expected = `${words}${editedQuote}`;
+      // The first provider create succeeds, but its browser response is lost.
+      page.rewrite('draft_save', () => ({ result: 'unavailable' }));
+      // The existing draft has only the checked original quote.
+      await composeEdit(page, 'subject', 'Re: Fictional delivery (local)');
+      clock.fire(3000);
+      await page.until(() => composeStatus(page).includes('may have saved'), 'the first save outcome is unknown to the page');
+      await composeEdit(page, 'text', expected);
+      page.go(q(page, '.mail-write-recover a').getAttribute('href')!);
+      await page.until(() => browser.held.size === 0, 'Drafts can obtain the shared reply lock');
+      const selector = `[data-mail-row="${thread}"] .mail-row-link`;
+      await page.until(() => q(page, '[data-mail-place-title]').textContent === 'Drafts' &&
+        page.document.querySelector(selector)?.getAttribute('aria-label')?.endsWith('read only') === false, 'the writable provider draft in Drafts');
+      await page.idle();
+      const row = q(page, selector);
+      await row.fire('click', { currentTarget: row });
+      await page.until(() => page.document.querySelector('[data-mail-recovery-use]') !== null, 'the adoption comparison');
+      assert.equal(q(page, '[aria-label="Gmail message"]').value, quote);
+      assert.equal(q(page, '[aria-label="Kept message"]').value, expected);
+      await q(page, '[data-mail-recovery-use]').fire('click');
+      await page.until(() => browser.held.size === 0, 'the verified adoption landed');
+      await q(page, '[data-notice-undo]').fire('click');
+      await page.until(() => page.document.querySelector(inline) !== null && !composeSend(page).disabled, 'the adopted draft is sendable');
+      await composeSend(page).fire('click');
+      expireUndo(page, clock);
+      await page.until(() => browser.held.size === 0, 'the sent reply released its lock');
+      assert.equal(await count('send'), 1);
+      const sent = await owner.call('reply_context', exact.selected);
+      assert.equal(sent.reply_sent, true);
+      key = { ...key, receipt: sent.reply_receipt as string };
+      const [captured] = (await db.prepare('SELECT words, quote_patch, expires_at FROM effects_reply_recovery WHERE receipt = ?')
+        .bind(key.receipt).all<{ words: string; quote_patch: string; expires_at: string }>()).results;
+      assert.equal(captured?.words, words);
+      assert.equal(captured?.expires_at, cutoff);
+      assert.doesNotMatch(captured!.quote_patch, /Fictional delivery message/);
+      const privateAnswer = await db.prepare('SELECT answer FROM operations_requests WHERE request_id = ?')
+        .bind(key.receipt).all<{ answer: string }>();
+      assert.ok(privateAnswer.results.every(({ answer }) => !answer.includes(words)));
+      assert.equal((await owner.call('brief_reply_recovery', { ...key, parent: nearby.parent.id })).result, 'recovery_unavailable');
+      assert.equal((await owner.call('brief_reply_recovery', { ...key, account: otherAccount })).result, 'recovery_unavailable');
+      assert.equal((await owner.call('brief_reply_recovery', { ...key, thread: 'wrong-fictional-thread' })).result, 'recovery_unavailable');
+      assert.equal((await owner.call('brief_reply_recovery', { ...key, receipt: 'wrong-fictional-receipt' })).result, 'recovery_unavailable');
+      assert.equal((await screen(host).call('brief_reply_recovery', key)).result, 'not_signed_in');
+      const made = await owner.call('agent_create', { name: 'Fictional Act Agent', level: 'prepare' });
+      assert.equal(made.result, 'created');
+      const agent = await owner.call('agent_set', { agent: (made.agent as { id: string }).id, level: 'act' });
+      assert.equal(agent.result, 'act_granted');
+      const agentScreen = screen(host, String(agent.token));
+      assert.equal((await agentScreen.call('whoami')).result, 'agent');
+      assert.equal((await agentScreen.call('brief_reply_recovery', key)).result, 'not_allowed');
+      page.go('#/settings');
+      await page.until(() => !q(page, '[data-view="settings"]').hidden, 'Settings before sign-out');
+      await q(page, 'form[data-operation="sign_out"]').fire('submit');
+      await page.until(() => idb.deleted.includes('diligent-mail'), 'normal sign-out wiped device storage');
+      assert.equal(idb.databases.has('diligent-mail'), false);
+      const signIn = q(page, '[data-view="settings"] form[data-operation="sign_in"]');
+      signIn.querySelector('input[name="password"]')!.value = password;
+      await signIn.fire('submit');
+      await page.until(() => signIn.querySelector('output')!.textContent.includes('signed_in'), 'same-owner sign-in');
+      page.go(exact.hash);
+      await openDone(page);
+      assert.equal(q(page, inline).value, expected);
+      assert.equal(await count('create'), 1);
+      assert.equal(await count('send'), 1);
+      assert.ok(!JSON.stringify([...idb.databases.values()].map((rows) => [...rows.values()])).includes(words));
+      await host.fetch('/__test/next-reply-save?result=refused', { method: 'POST' });
+      await q(page, saveNew).fire('click');
+      await page.until(() => composeStatus(page).includes('You can try again'), 'a definite save refusal');
+      assert.equal(await copies(key.receipt), 1);
+      let freshDraft: unknown;
+      page.rewrite('draft_save', (answer) => { freshDraft = answer.draft; return { result: 'unavailable' }; });
+      await q(page, saveNew).fire('click');
+      await page.until(() => composeStatus(page).includes('may have saved'), 'the explicit save response was lost');
+      const beforeReplay = await count('create');
+      const resume = q(page, '.mail-write-recover').querySelectorAll('button').find(({ textContent }) => textContent === 'Resume save')!;
+      await resume.fire('click');
+      await page.until(() => composeStatus(page) === 'Saved', 'the exact replacement save replayed');
+      const attempts = page.requests.filter(({ operation }) => operation === 'draft_save').slice(-2).map(({ input }) => input);
+      assert.deepEqual(attempts[0], attempts[1]);
+      assert.equal(await count('create'), beforeReplay);
+      assert.equal(await copies(key.receipt), 0);
+      assert.equal((await owner.call('draft_get', { account, draft: freshDraft, thread, parent: exact.parent.id })).text, expected);
+      assert.equal(await count('send'), 1);
+    } finally { clock.restore(); }
+  });
+
+  const sendCopy = async (original = nearby) => {
+    const reply_attempt = crypto.randomUUID();
+    const saved = await owner.call('draft_save', { account, kind: 'reply', thread, message: original.parent.id,
+      to: 'orders@example.test', text: 'Fictional words sent to the supplier.', guard_reply: 'guard', request_id: reply_attempt });
+    assert.equal(saved.result, 'saved');
+    const receipt = crypto.randomUUID();
+    const pending = owner.call('mail_send', { account, draft: saved.draft, version: saved.version, reply_attempt,
+      request_id: receipt, recovery_words: words });
+    return { key: { account, thread, parent: original.parent.id, receipt }, pending };
+  };
+  const makeCopy = async () => {
+    const { key, pending } = await sendCopy();
+    const sent = await pending;
+    assert.equal(sent.result, 'sent');
+    assert.equal(await copies(key.receipt), 1);
+    return key;
+  };
+  const explicit = await makeCopy();
+  await withMail(nearby.hash, { ...browser, ...replyTabs() }, async ({ page }) => {
+    await openDone(page, nearby);
+    assert.match(q(page, inline).value, /KEEP-770/);
+    await q(page, '[data-brief-recovery-discard]').fire('click');
+    await page.until(() => composeStatus(page).includes('discarded'), 'explicit recovery discard');
+    assert.doesNotMatch(q(page, inline).value, /KEEP-770/);
+    assert.equal(await copies(explicit.receipt), 0);
+  });
+  assert.equal((await host.fetch('/__test/hold-copy?stage=send', { method: 'POST' })).status, 204);
+  const { key: disconnected, pending: delayed } = await sendCopy(exact);
+  try {
+    assert.equal(await (await host.fetch('/__test/held-copy')).json(), true);
+    assert.equal(await copies(disconnected.receipt), 1);
+    assert.equal((await owner.call('brief_reply_recovery', disconnected)).result, 'recovery_unavailable', 'an open send has no recovery access');
+    assert.equal((await owner.call('account_disconnect', { account })).result, 'disconnected');
+  } finally { await host.fetch('/__test/release-copy', { method: 'POST' }); }
+  assert.equal((await delayed).result, 'sent');
+  assert.equal(await copies(disconnected.receipt), 0);
+  await connect(host, owner, { label: 'Work', ...pretendSetup(madeUp('recovery-secret')) }, PRETEND_ACCOUNTS.work);
+  assert.equal((await owner.call('brief_reply_recovery', disconnected)).result, 'recovery_unavailable');
+  await db.prepare(`CREATE TRIGGER fixture_refuse_recovery_capture BEFORE INSERT ON effects_reply_recovery
+    BEGIN SELECT RAISE(ABORT, 'fictional capture failure'); END`).run();
+  try {
+    const { key: unkept, pending } = await sendCopy(exact);
+    assert.equal((await pending).result, 'sent');
+    assert.equal(await copies(unkept.receipt), 0);
+    assert.equal((await owner.call('sign_out')).result, 'signed_out');
+    assert.equal((await owner.call('sign_in', { password })).result, 'signed_in');
+  } finally { await db.prepare('DROP TRIGGER fixture_refuse_recovery_capture').run(); }
+  const expiring = await makeCopy();
+  const restartCode = madeUp('recovery-restart');
+  await host.changeSetupCode(restartCode);
+  db = await host.database();
+  assert.equal(await count('send'), 0, 'the old synthetic Host runtime was replaced');
+  await seed();
+  await withMail(nearby.hash, { ...browser, ...replyTabs() }, async ({ page, idb, tabs }) => {
+    await openDone(page, nearby);
+    assert.match(q(page, inline).value, /KEEP-770.*\n\nOn /);
+    assert.equal(await count('create'), 0);
+    assert.equal(await count('send'), 0);
+    // An actual peer request signs out this session before the channel delivers it.
+    assert.equal((await owner.call('sign_out')).result, 'signed_out');
+    tabs.say({ kind: 'signed-out', confirmed: true });
+    await page.until(() => idb.deleted.includes('diligent-mail') && page.document.querySelector(inline) === null, 'peer sign-out removed the editor and device storage');
+    assert.equal((await owner.call('brief_reply_recovery', expiring)).result, 'not_signed_in');
+  });
+  assert.equal((await owner.call('sign_in', { password })).result, 'signed_in');
+  await db.prepare('UPDATE fixture_clock SET at = ?').bind('2026-12-19T19:59:59.999Z').run();
+  assert.equal((await owner.call('brief_reply_recovery', expiring)).words, words);
+  await db.prepare('UPDATE fixture_clock SET at = ?').bind(cutoff).run();
+  assert.equal((await owner.call('brief_reply_recovery', expiring)).result, 'recovery_unavailable');
+  const blockedReplacement = { account, thread, message: expiring.parent, kind: 'reply', to: 'orders@example.test',
+    guard_reply: 'guard', recovery_receipt: expiring.receipt, text: `${words}\n\nFictional quote.`, request_id: crypto.randomUUID() };
+  assert.equal((await owner.call('draft_save', blockedReplacement)).result, 'recovery_unavailable');
+  assert.equal(await count('create'), 0);
+  assert.equal(await copies(expiring.receipt), 1);
+  await db.prepare(`CREATE TRIGGER fixture_refuse_recovery_sweep BEFORE DELETE ON effects_reply_recovery
+    BEGIN SELECT RAISE(ABORT, 'fictional sweep failure'); END`).run();
+  await host.scheduled(new Date(cutoff));
+  assert.equal(await copies(expiring.receipt), 1);
+  assert.equal((await owner.call('brief_reply_recovery', expiring)).result, 'recovery_unavailable');
+  await db.prepare('DROP TRIGGER fixture_refuse_recovery_sweep').run();
+  await host.scheduled(new Date('2026-12-19T20:05:00.000Z'));
+  assert.equal(await copies(expiring.receipt), 0);
 });
 
 test('shared Reply recovers first saves through Mail, Brief and reload', async (t) => {

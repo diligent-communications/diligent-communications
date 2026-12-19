@@ -16,12 +16,13 @@ import { operationList } from '../../operations/src/list.ts';
 import { scheduledMailCheck } from '../../sources/src/mail-check.ts';
 import { pruneCalls } from '../../sources/src/call-add.ts';
 import { prunePreparedReplies } from '../../effects/src/prepared.ts';
+import { eraseAllRecovery, eraseRecoveryForMailbox, RECOVERY_UNAVAILABLE, replyRecovery, replyRecoveryOperations } from '../../effects/src/reply-recovery.ts';
 import type { LocalSms } from '../../effects/src/sms-preview.ts';
 import { gmailReader } from '../../sources/src/reader.ts';
 import type { CallReader } from '../../sources/src/reader.ts';
 import { openStore } from '../../store/src/store.ts';
 import { FILE_FRAME_TYPE, fileFrameEnd, fileOf } from '../../../contracts/operation.ts';
-import type { Answer, FileLetters, Write } from '../../../contracts/operation.ts';
+import type { Answer, FileLetters, Operation, Write } from '../../../contracts/operation.ts';
 import { isRecord } from '../../../contracts/record-fields.ts';
 import type { Reader } from '../../../contracts/source-message.ts';
 import { OPERATION_PATH, RETURN_PATH, SESSION_COOKIE, THIS_PC } from './addresses.ts';
@@ -140,7 +141,27 @@ function returned(result: string): Response {
 type InstallEnv = Env & GitHubIssueBindings;
 type GitHubFor = (env: GitHubIssueBindings) => GitHubIssues | null;
 
-async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, readerFor: ReaderFor, google: Google, calendarFor: CalendarFor, githubFor: GitHubFor, smsFor: SmsFor, seeOperation: (name: string) => void, seeSentMessageId?: (agrees: boolean) => void): Promise<Response> {
+const recoveryInputs = {
+  mail_send: {
+    recovery_words: { kind: 'text', min: 0, max: 40_000, lines: 'many', keep_space: true, required: false, meaning: 'Newer unsent reply words.' },
+    recovery_patch: { kind: 'text', max: 40_000, required: false, meaning: 'Separable edits to the checked quote.' },
+    recovery_quote: { kind: 'choice', choices: ['omitted'], required: false, meaning: 'Edited quote could not be separated reliably.' },
+  },
+  draft_save: {
+    recovery_receipt: { kind: 'text', max: 100, required: false, meaning: 'The receipt of the sent reply with kept edits.' },
+  },
+} as const satisfies Record<string, Operation['input']>;
+
+function withReplyRecovery(operation: Operation): Operation {
+  if (operation.name !== 'mail_send' && operation.name !== 'draft_save') return operation;
+  return { ...operation, input: { ...operation.input, ...recoveryInputs[operation.name] },
+    ...(operation.name === 'draft_save' ? { results: { ...operation.results, recovery_unavailable: RECOVERY_UNAVAILABLE },
+      not_kept: [...(operation.not_kept ?? []), 'recovery_unavailable'] } : {}) };
+}
+
+const screenReplyOperations = [...operationList.map(withReplyRecovery), ...replyRecoveryOperations];
+
+async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, readerFor: ReaderFor, google: Google, calendarFor: CalendarFor, githubFor: GitHubFor, smsFor: SmsFor, recoveryClock: string | undefined, seeOperation: (name: string) => void, seeSentMessageId?: (agrees: boolean) => void): Promise<Response> {
   const url = new URL(request.url);
   const isAgentConnection = url.pathname === AGENT_CONNECTION_PATH;
   // Google's return is a page Google's own site sends the browser to, so it
@@ -163,15 +184,19 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
   }
 
   const store = await openStore(env.DB, PART_TABLES);
-  const access = openAccess({ store, setupCode: env.SETUP_CODE });
-  const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google, returnTo: `${url.origin}${RETURN_PATH}` });
+  const access = openAccess({ store, setupCode: env.SETUP_CODE, ownerReset: eraseAllRecovery });
+  const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google,
+    returnTo: `${url.origin}${RETURN_PATH}`, onDisconnect: eraseRecoveryForMailbox });
   const sms = THIS_PC.includes(url.hostname) ? await smsFor(store) : undefined;
   const viewSession = request.headers.get(VIEW_SESSION_HEADER);
-  const doorFor = (automaticDirectFeeder?: string, ownerViewGuard?: Write) => openDoor({
+  const doorFor = (automaticDirectFeeder?: string, ownerViewGuard?: Write, ownerBrowser = false) => openDoor({
     store,
-    ...(sms === undefined ? {} : { operations: [...operationList, ...localSmsOperations] }),
+    ...(ownerBrowser || sms !== undefined ? {
+      operations: sms === undefined ? screenReplyOperations : [...(ownerBrowser ? screenReplyOperations : operationList), ...localSmsOperations],
+    } : {}),
     work: {
-      ...partsWork(store, access, readerFor(connections), connections, seeSentMessageId, calendarFor(connections), githubFor(env), automaticDirectFeeder, sms),
+      ...partsWork(store, access, readerFor(connections), connections, seeSentMessageId, calendarFor(connections), githubFor(env), automaticDirectFeeder, sms, recoveryClock),
+      ...(ownerBrowser ? replyRecovery(store, recoveryClock).work : {}),
       ...(sms === undefined ? {} : localSmsWork(store, sms, viewSession)),
     },
     ownerViewGuard,
@@ -273,7 +298,14 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
     caller.kind === 'device' && deviceKind === 'feeder' && caller.on && caller.doors.calls &&
     request.headers.get('Diligent-Capture-Origin') === 'automatic-direct'
       ? caller.id : undefined;
-  const ran = await doorFor(automaticDirectFeeder, ownerViewGuard).run(caller, name, input, seen, standing);
+  const privateReply = replyRecoveryOperations.some((operation) => operation.name === name) ||
+    ((name === 'mail_send' || name === 'draft_save') && isRecord(input) &&
+      Object.keys(recoveryInputs[name]).some((field) => Object.hasOwn(input, field)));
+  if (privateReply && (caller.kind !== 'you' || request.headers.get('sec-fetch-site') !== 'same-origin')) {
+    return json(200, refusal(caller.kind === 'nobody' ? 'not_signed_in' : 'not_allowed'));
+  }
+  const privateReplyGuard = privateReply && caller.kind === 'you' ? access.captureHealth.sessionHolds(caller.session) : ownerViewGuard;
+  const ran = await doorFor(automaticDirectFeeder, privateReplyGuard, privateReply).run(caller, name, input, seen, standing);
   const file = fileOf(ran.answer);
   if (file !== undefined) {
     return fileFrame(ran.answer, file);
@@ -329,7 +361,7 @@ export type ReaderFor = (connections: Connections) => Reader | CallReader;
 // given: no setting, variable or header chooses them. An entry that names no
 // Google has none, and one that names no calendar has none: no account, so no
 // calendar write.
-export function program(readerFor: ReaderFor, google: Google = noGoogleYet, calendarFor: CalendarFor = noCalendarFor, githubFor: GitHubFor = () => null, smsFor: SmsFor = () => undefined): ExportedHandler<InstallEnv> {
+export function program(readerFor: ReaderFor, google: Google = noGoogleYet, calendarFor: CalendarFor = noCalendarFor, githubFor: GitHubFor = () => null, smsFor: SmsFor = () => undefined, recoveryClock?: string): ExportedHandler<InstallEnv> {
   return {
     async fetch(request, env, ctx): Promise<Response> {
       // Cloudflare attaches the full request address to custom log rows.
@@ -340,7 +372,7 @@ export function program(readerFor: ReaderFor, google: Google = noGoogleYet, cale
       };
       let streaming = false;
       try {
-        const response = await answer(request, env, ctx, readerFor, google.observe?.(tally.google) ?? google, calendarFor, githubFor, smsFor, tally.operation, log ? tally.sentMessageId : undefined);
+        const response = await answer(request, env, ctx, readerFor, google.observe?.(tally.google) ?? google, calendarFor, githubFor, smsFor, recoveryClock, tally.operation, log ? tally.sentMessageId : undefined);
         // The agent connection can send its headers before its tool finishes.
         if (log && response.body !== null && response.headers.get('content-type')?.includes('text/event-stream')) {
           const { writable, readable } = new TransformStream<Uint8Array, Uint8Array>();
@@ -371,6 +403,7 @@ export function program(readerFor: ReaderFor, google: Google = noGoogleYet, cale
         const store = await openStore(env.DB, PART_TABLES);
         await prunePreparedReplies(store, new Date(controller.scheduledTime));
         await pruneCalls(store, new Date(controller.scheduledTime));
+        await replyRecovery(store, recoveryClock).prune();
         const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google: google.observe?.(tally.google) ?? google, returnTo: null });
         await scheduledMailCheck(store, connections, new Date(controller.scheduledTime), tally.schedule);
       } catch {

@@ -26,6 +26,7 @@ import { agentMailGrant } from './agent-mail.ts';
 import { cancelFence, holderOf, releaseHold, rowOf, takeHold } from './fence.ts';
 import type { Reason, Row } from './fence.ts';
 import { editableDraftText, replyAttemptDigest, replyHeaders, savedReplyHeaders } from './message.ts';
+import { replyRecovery } from './reply-recovery.ts';
 
 // The most open claims one listing gives.
 export const LISTED_CLAIMS = 100;
@@ -195,14 +196,14 @@ function gmailFailure(reply: MailAnswer): Outcome {
 // to come, and more than one match, prove nothing.
 type Found = { failed: MailAnswer } | { proof: 'one'; mail: Listed } | { proof: 'none' } | { proof: 'nothing' };
 
-export async function hasSentReply(store: Store, { account, thread, parent }: { account: string; thread: string; parent: string }): Promise<boolean> {
-  const [sent] = await store.rows(`SELECT 1 FROM effects_send_claims
+export async function sentReplyReceipt(store: Store, { account, thread, parent }: { account: string; thread: string; parent: string }): Promise<string | undefined> {
+  const [sent] = await store.rows<{ request_id: string }>(`SELECT request_id FROM effects_send_claims
     WHERE account = ? AND reply_parent = ? AND sent_thread = ? AND state = 'sent'
-      AND sent_message IS NOT NULL LIMIT 1`, account, parent, thread);
-  return sent !== undefined;
+      AND sent_message IS NOT NULL ORDER BY closed_at DESC, request_id DESC LIMIT 1`, account, parent, thread);
+  return sent?.request_id;
 }
 
-export function sendWork(store: Store, connections: Connections, seeSentMessageId?: (agrees: boolean) => void): Readonly<Record<string, Work>> {
+export function sendWork(store: Store, connections: Connections, seeSentMessageId?: (agrees: boolean) => void, recoveryClock?: string): Readonly<Record<string, Work>> {
   // What the row says now, for a request whose own write of it did not land
   // because another wrote first.
   async function asItStands(accountId: string, draftId: string): Promise<Outcome> {
@@ -299,6 +300,10 @@ export function sendWork(store: Store, connections: Connections, seeSentMessageI
       const reference = await referenceRefusal(store, caller, accountId);
       if (reference !== undefined) return reference;
       const attempt = input.reply_attempt === undefined ? null : String(input.reply_attempt);
+      const recoveryWords = typeof input.recovery_words === 'string' ? input.recovery_words : undefined;
+      if (recoveryWords !== undefined && (caller.kind !== 'you' || attempt === null)) {
+        return invalid('recovery_words', 'requires the owner’s guarded reply');
+      }
       let origin: { parent: string; thread: string } | undefined;
       if (attempt !== null) {
         if (caller.kind !== 'you' || !/^[A-Za-z0-9._:-]{8,100}$/.test(attempt)) {
@@ -413,9 +418,23 @@ export function sendWork(store: Store, connections: Connections, seeSentMessageI
         ]);
         if (claimed !== 'landed') return refuse(says('agent_mail_changed', { draft: draftId }, on));
       } else if (origin !== undefined) {
-        const claimed = await store.land([
+        const writes = [
           box.stillConnected, stillTrue(`SELECT 1 FROM effects_send_claims ${ownHold}`, [accountId, draftId, holder]), claim,
-        ]);
+        ];
+        let claimed: 'landed' | 'clash';
+        if (caller.kind === 'you' && recoveryWords !== undefined) {
+          const stage = replyRecovery(store, recoveryClock).stage(caller.session,
+            { ...origin, receipt: requestId, account: accountId }, draftId, version, recoveryWords,
+            typeof input.recovery_patch === 'string' ? input.recovery_patch : null, input.recovery_quote === 'omitted');
+          try {
+            claimed = await store.land([...writes, stage]);
+          } catch {
+            claimed = 'clash';
+          }
+          // Optional storage may fail. The same hold guard prevents a
+          // second claim if the first landing's reply is missing.
+          if (claimed === 'clash') claimed = await store.land(writes);
+        } else claimed = await store.land(writes);
         if (claimed !== 'landed') return refuse(says('not_reachable', { draft: draftId }, on));
       } else if ((await store.landOne<{ draft: string }>({ ...claim, sql: `${claim.sql} RETURNING draft` })).length !== 1) {
         const met = await rowOf(store, accountId, draftId);

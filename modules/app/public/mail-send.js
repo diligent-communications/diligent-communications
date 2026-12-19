@@ -162,12 +162,13 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     return true;
   }
 
-  function start(draft, restore, hide, release) {
+  function start(draft, restore, hide, release, recovery) {
     if (!draft.area.valid() || !available(draft.area.account, draft.id)) return;
     const ticket = {
       area: draft.area, id: draft.id, context: replyContext(draft), words: { ...draft.values }, restore, release,
+      recoveryKey: recovery === undefined ? undefined : draft.sharedReply.key,
       input: { account: draft.area.account, draft: draft.id, version: draft.version, request_id: crypto.randomUUID(),
-        ...(draft.sharedReply?.bound ? { reply_attempt: draft.sharedReply.attempt } : {}) },
+        ...(draft.sharedReply?.bound ? { reply_attempt: draft.sharedReply.attempt, ...recovery } : {}) },
       ...now(), page,
     };
     cancellation = '';
@@ -226,6 +227,12 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     // Finish the device write before the network call. A reload can Check,
     // but lacks both the request ID and the input needed to replay a send.
     await entry.area.cache.put('send', entry.area.account, entry.id, { name: entry.name, context: entry.context });
+    if (ticket.recoveryKey !== undefined && current()) {
+      const marker = (await entry.area.cache.get('compose', entry.area.account, ticket.recoveryKey))?.data;
+      if (current() && marker?.draft === ticket.id && marker.attempt === ticket.input.reply_attempt) {
+        await entry.area.cache.put('compose', entry.area.account, ticket.recoveryKey, { ...marker, recoveryRequested: true });
+      }
+    }
     if (!current()) return;
     if (!onTime()) {
       void entry.area.cache.remove('send', entry.area.account, entry.id);

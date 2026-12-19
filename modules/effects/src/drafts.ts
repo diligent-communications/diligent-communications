@@ -1,7 +1,7 @@
 // Gmail holds every draft. Only IDs and fixed result information go back to
 // the door for a save, which keeps its answer and records the change.
 import { Buffer } from 'node:buffer';
-import type { Call, Operation, Outcome, Work } from '../../../contracts/operation.ts';
+import type { Call, Operation, Outcome, Work, Write } from '../../../contracts/operation.ts';
 import { REFERENCE_LEVEL_DESCRIPTION, referenceRefusal } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import type { MailAnswer } from '../../connections/src/google.ts';
@@ -12,6 +12,7 @@ import type { Row } from './fence.ts';
 import { DRAFT_LIMITS, draftAddress, draftAddresses, draftRaw, editableDraftText, isHeaderText, replyAttemptDigest, replyHeaders, savedReplyHeaders } from './message.ts';
 import { DRAFT_BUSY } from './send.ts';
 import { finishPreparedReply, preparedId, preparedReply, reservePreparedReply } from './prepared.ts';
+import { clearReplyRecovery, RECOVERY_UNAVAILABLE, replyRecovery } from './reply-recovery.ts';
 
 const ACCOUNT_ID = /^[0-9a-f]{16}$/;
 const MAIL_ID = /^[A-Za-z0-9_-]{1,200}$/;
@@ -196,7 +197,7 @@ async function verifyReply(mailbox: Mailbox, found: DraftWords, thread: string, 
   return null;
 }
 
-export function draftsWork(store: Store, connections: Connections): Readonly<Record<string, Work>> {
+export function draftsWork(store: Store, connections: Connections, recoveryClock?: string): Readonly<Record<string, Work>> {
   // What a draft's row refuses a save or a discard with, or null when it
   // refuses neither. Another's hold: Diligent is busy with the draft. An open
   // claim: nothing of Diligent's changes a draft under its own send. A closed
@@ -227,7 +228,7 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
   };
 
   return {
-    draft_save: Object.assign(async ({ input, now, run }: Call) => {
+    draft_save: Object.assign(async ({ caller, input, now, run }: Call) => {
       // A missing answer proves nothing about an older or in-flight save.
       // draft_busy is unkept, so inspection cannot take the original receipt's place.
       if (input.inspect_reply !== undefined) return says('draft_busy');
@@ -239,9 +240,15 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
       const prepared = input.prepared === undefined ? null : String(input.prepared);
       const guarded = input.guard_reply !== undefined;
       const request = String(input.request_id);
-      const finishGuard = (outcome: Outcome): Outcome => answeredAs(run, {
+      const receipt = typeof input.recovery_receipt === 'string' ? input.recovery_receipt : undefined;
+      const recovery = replyRecovery(store, recoveryClock);
+      const recoveryUnavailable = { answer: { result: 'recovery_unavailable', description: RECOVERY_UNAVAILABLE } };
+      const releaseRecovery = (remove: boolean): Write[] => receipt === undefined ? [] : [remove ? clearReplyRecovery(receipt) :
+        { sql: 'UPDATE effects_reply_recovery SET replacement = NULL WHERE receipt = ? AND replacement = ?', values: [receipt, request] }];
+      const finishGuard = (outcome: Outcome, releaseCopy = true): Outcome => answeredAs(run, {
         ...outcome, writes: [...(outcome.writes ?? []),
-          { sql: 'DELETE FROM effects_reply_saves WHERE request_id = ?', values: [request] }],
+          { sql: 'DELETE FROM effects_reply_saves WHERE request_id = ?', values: [request] },
+          ...(releaseCopy ? releaseRecovery(outcome.answer.result === 'saved') : [])],
       });
       if (guarded && (id !== null || prepared !== null || input.kind !== 'reply')) {
         return invalid('guard_reply', 'can be used only on the first save of an ordinary reply');
@@ -272,6 +279,10 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
       const needsParent = replying && !preserveReply;
       if (needsParent ? thread === null || !MAIL_ID.test(thread) : thread !== null) return invalid('thread', 'must be a conversation ID, given only with a reply parent');
       if (needsParent ? message === null || !MAIL_ID.test(message) : message !== null) return invalid('message', 'must be a message ID, given only for a reply');
+      const recoveryKey = receipt !== undefined && thread !== null && message !== null ? { receipt, account, thread, parent: message } : null;
+      if (receipt !== undefined && (!guarded || recoveryKey === null || caller.kind !== 'you' || !REPLY_REQUEST.test(receipt))) {
+        return invalid('recovery_receipt', 'requires the owner’s exact guarded reply');
+      }
 
       if (prepared !== null) {
         const waiting = await preparedReply(store, prepared, now);
@@ -282,12 +293,21 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
 
       const content = preserveReply ? null : draftContent(input);
       if (content !== null && 'answer' in content) return content;
+      const session = caller.kind === 'you' ? caller.session : '';
+      if (recoveryKey !== null) {
+        const copy = await recovery.read(session, recoveryKey);
+        if (copy === undefined) return recoveryUnavailable;
+        if (copy.replacement !== null) return says('draft_busy');
+        if (copy.words !== '' && !String(input.text).startsWith(`${copy.words}\n\n`)) return recoveryUnavailable;
+      }
       if (guarded) {
         // A reservation never lapses into permission to create again. A
         // crash after reservation can leave provider custody unresolved.
         const claimed = await store.land([
           stillTrue(`SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM effects_reply_saves WHERE request_id = ?)
             AND NOT EXISTS (SELECT 1 FROM operations_requests WHERE request_id = ?)`, [request, request]),
+          ...(recoveryKey === null ? [] : [recovery.check(session, recoveryKey, null),
+            { sql: 'UPDATE effects_reply_recovery SET replacement = ? WHERE receipt = ?', values: [request, receipt!] }]),
           { sql: 'INSERT INTO effects_reply_saves (request_id) VALUES (?)', values: [request] },
         ]);
         if (claimed !== 'landed') return says('draft_busy');
@@ -368,7 +388,10 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
           }
           return answeredAs(run, says('prepared_create_unknown'));
         }
-        if (!await mailbox.isStillConnected()) return preflightFailure(says('not_reachable'));
+        if (recoveryKey !== null) {
+          const allowed = await store.land([mailbox.stillConnected, recovery.check(session, recoveryKey, request)]);
+          if (allowed !== 'landed') return finishGuard(recoveryUnavailable);
+        } else if (!await mailbox.isStillConnected()) return preflightFailure(says('not_reachable'));
         // The hold is still this save's own, said just before Gmail is asked.
         if (id !== null && holder !== null && !await confirmHold(store, account, id, holder)) return says('draft_busy', { draft: id }, `account:${account}`);
         // Guarded creates use the same strict Gmail error proof as prepared
@@ -378,14 +401,14 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
         keep = unanswered(saved);
         if (saved.kind !== 'draft_saved') {
           const failure = gmailFailure(saved);
-          return guarded ? finishGuard(failure) : answeredAs(run, failure);
+          return guarded ? finishGuard(failure, !keep) : answeredAs(run, failure);
         }
         if (saved.version === version) return answeredAs(run, says('not_reachable'));
         const joined = thread !== null && saved.thread === thread;
         const reply_origin = guarded && joined ? { account, parent: message } : undefined;
         const result = says('saved', { draft: saved.id, version: saved.version, thread: saved.thread, joined,
           ...(reply_origin === undefined ? {} : { reply_origin }) }, `account:${account}`);
-        return guarded ? finishGuard(result) : answeredAs(run, result);
+        return guarded ? finishGuard(result, recoveryKey === null || joined) : answeredAs(run, result);
       } finally {
         if (id !== null && holder !== null && !keep) await releaseHold(store, account, id, holder);
       }

@@ -15,7 +15,7 @@ import { draftsWork } from '../../effects/src/drafts.ts';
 import { effectsTables } from '../../effects/src/fence.ts';
 import { githubIssueWork } from '../../effects/src/github-issues.ts';
 import { preparedWork } from '../../effects/src/prepared.ts';
-import { hasSentReply, sendWork } from '../../effects/src/send.ts';
+import { sentReplyReceipt, sendWork } from '../../effects/src/send.ts';
 import { smsWork } from '../../effects/src/sms.ts';
 import { previewSms } from '../../effects/src/sms-preview.ts';
 import type { LocalSms } from '../../effects/src/sms-preview.ts';
@@ -70,6 +70,7 @@ export function partsWork(
   github: GitHubIssues | null = null,
   automaticDirectFeeder?: string,
   sms?: LocalSms,
+  recoveryClock?: string,
 ): Readonly<Record<string, Work>> {
   const passOf = typeof reader === 'function' ? () => reader : () => reader.pass();
   const matters = briefMatterEnds(store);
@@ -82,7 +83,7 @@ export function partsWork(
     ...storeWork(store),
     ...briefWork(store, {
       projectHistory: projectLinkHistoryOf(store, projectEnds(store)),
-      hasSentReply: (original) => hasSentReply(store, original),
+      sentReplyReceipt: (original) => sentReplyReceipt(store, original),
     }),
     ...linksWork(store),
     ...peopleWork(store),
@@ -95,8 +96,8 @@ export function partsWork(
     ...callIntakeWork(store, transcriptChangedWrites, automaticDirectFeeder),
     ...callReadWork(store, (ids) => callMatters(store, ids)),
     ...captureHealthWork(store, access.captureHealth),
-    ...draftsWork(store, connections),
-    ...sendWork(store, connections, seeSentMessageId),
+    ...draftsWork(store, connections, recoveryClock),
+    ...sendWork(store, connections, seeSentMessageId, recoveryClock),
     ...smsWork(store, sms),
     text_send_preview: sms?.preview ?? previewSms,
     ...agentMailWork(store, connections, access.captureHealth.sessionHolds),

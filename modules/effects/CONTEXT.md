@@ -88,6 +88,12 @@ That replacement made four Google requests including renewal and eleven D1 queri
 - The [store](../store/CONTEXT.md) owns the install's signature setting and the [screen](../app/CONTEXT.md) inserts it.
 - Local elapsed processing varies with the PC's load and is not a hosted CPU measurement. The full-size probe averaged 4.43 ms after warm-up, with a 15 ms single-run maximum on the measured run. Hosting on the Free plan has not been tried.
 
+## Kept Brief Reply edits
+
+An owner can send an adopted Gmail draft while newer words are still unsent. The browser hands over the newer words and any separable changes to the quote. The unchanged quote comes from a live read of the original. The copy lands with the send claim and is bound to that workspace's owner, mailbox, conversation, original, exact draft version and send receipt. The Host releases it only after that claim settles as sent for the same conversation. The copy has its own table. Its text stays out of operation receipts, activity and logs, and its read and discard are available only through the authenticated owner screen.
+
+The Host fixes the cutoff at 24 hours from capture. A read and the admission of a replacement both require time strictly before the cutoff, even if the sweep has not run. The existing scheduled cleanup deletes expired rows. Discard, a confirmed replacement, mailbox disconnect, workspace deletion and a setup-code reset also erase the copy. A guarded replacement reserves the copy before creating a draft. A definitive refusal releases that reservation while the copy is eligible. An uncertain create keeps the reservation, and replay of the same request returns its retained disposition without another create. This path cannot add a copy to an earlier unbound receipt.
+
 ## Mail slice 3: prepared replies
 
 | Operation | Input | Level | Results |

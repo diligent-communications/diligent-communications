@@ -301,7 +301,7 @@ function invalid(about: string): Outcome {
   return answer('invalid_input', `The input is not what this operation takes. For \`account_connect_start\`, ${about}.`);
 }
 
-export function openConnections(options: { store: Store; key: CryptoKey | null; google: Google; returnTo: string | null }): Connections {
+export function openConnections(options: { store: Store; key: CryptoKey | null; google: Google; returnTo: string | null; onDisconnect?: (id: string) => Write }): Connections {
   const { store, key, google, returnTo } = options;
 
   async function accountRow(id: string, on: Store = store): Promise<AccountRow | undefined> {
@@ -671,6 +671,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
           ? stillTrue('SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM connections_calendar WHERE account = ?)', [row.id])
           : stillTrue('SELECT 1 FROM connections_calendar WHERE account = ? AND version = ?', [row.id, grant.version]);
       const eraseCalendar: Write = { sql: 'DELETE FROM connections_calendar WHERE account = ?', values: [row.id] };
+      const eraseRelated = options.onDisconnect === undefined ? [eraseCalendar] : [eraseCalendar, options.onDisconnect(row.id)];
       const calendarWords = grant === undefined ? '' : ' Its calendar permission was erased too.';
       // Every landing here rests on the row at the version read. If it changed
       // first, the landing clashes and the door makes the call again, so the
@@ -680,7 +681,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         return {
           answer: { result: 'disconnected', description: `The mailbox "${row.label}" was already disconnected.${calendarWords} ${kept}`, account: accountOf(row) },
           on: `account:${row.id}`,
-          writes: [asRead, calendarAsRead, eraseCalendar],
+          writes: [asRead, calendarAsRead, ...eraseRelated],
         };
       }
       const at = now.toISOString();
@@ -698,7 +699,7 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
             sql: "UPDATE connections_accounts SET state = 'disconnected', state_at = MAX(state_at, ?), sign_in = NULL, version = version + 1 WHERE id = ?",
             values: [at, row.id],
           },
-          eraseCalendar,
+          ...eraseRelated,
         ],
       };
     },

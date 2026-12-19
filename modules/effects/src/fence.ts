@@ -20,6 +20,7 @@ import { calendarStep } from './calendar.ts';
 import { smsClosureStep, smsContinuityStep, smsElapsedStep, smsRecoveryStep, smsStep } from './sms.ts';
 import { githubCommentRecoveryStep, githubExistingLinkStep, githubIssueStep, githubRecoveryStep, githubSyncStep } from './github-issues.ts';
 import { agentMailStep } from './agent-mail.ts';
+import { replyRecoveryStep } from './reply-recovery.ts';
 
 export const HOLD_LAPSE_MS = 60_000;
 
@@ -134,6 +135,7 @@ export const effectsTables: Tables = {
       (transport = 'draft' AND state NOT IN ('held', 'cancelled') AND length(reply_parent) BETWEEN 1 AND 200 AND reply_parent ${ID_FORM}))`,
     `CREATE INDEX effects_sent_reply ON effects_send_claims (account, reply_parent, sent_thread)
       WHERE state = 'sent' AND reply_parent IS NOT NULL`,
+    replyRecoveryStep,
   ],
 };
 

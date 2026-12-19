@@ -64,7 +64,7 @@ function before(now: Date, milliseconds: number): string {
   return new Date(now.getTime() - milliseconds).toISOString();
 }
 
-export function openAccess(options: { store: Store; setupCode: string | undefined }): Access {
+export function openAccess(options: { store: Store; setupCode: string | undefined; ownerReset?: Write }): Access {
   const { store, setupCode } = options;
 
   async function agentFor(tokenFingerprint: string): Promise<AgentRow | undefined> {
@@ -166,6 +166,7 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
               values: [hash, now.toISOString()],
             },
             { sql: 'INSERT INTO access_setup_codes (fingerprint, used_at) VALUES (?, ?)', values: [used, now.toISOString()] },
+            ...(options.ownerReset === undefined ? [] : [options.ownerReset]),
             { sql: 'DELETE FROM access_sessions', values: [] },
             begun.write,
             { sql: "DELETE FROM access_tries WHERE kind = 'password'", values: [] },

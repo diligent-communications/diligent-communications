@@ -111,6 +111,7 @@ export const CHANGES = [
   'held_release',
   'sort_stop',
   'account_disconnect',
+  'brief_reply_recovery_discard',
   'agent_mail_set',
   'agent_set',
   'view_save',
@@ -5589,8 +5590,12 @@ function mailReplyButton(message, matter) {
       const route = mailHref({ account: parent.account, place: 'primary' }, parent.thread);
       const verifySent = parent.reply_sent === true ? async () => {
         const checked = await call('reply_context', selection);
-        return checked.result === 'mail_parent' && checked.reply_sent === true && checked.account === parent.account &&
-          checked.thread === parent.thread && checked.parent === parent.parent;
+        if (checked.result !== 'mail_parent' || checked.reply_sent !== true || checked.account !== parent.account ||
+            checked.thread !== parent.thread || checked.parent !== parent.parent || checked.reply_receipt !== parent.reply_receipt) return null;
+        const key = { account: checked.account, thread: checked.thread, parent: checked.parent, receipt: checked.reply_receipt };
+        const started = performance.now();
+        const copy = await call('brief_reply_recovery', key);
+        return { key, copy, deadline: started + copy.remaining_ms };
       } : undefined;
       briefMailLaunch = { route, back, session, link: message.link, account: parent.account, thread: parent.thread, message: parent.parent, verifySent };
       location.hash = route;
@@ -7892,7 +7897,7 @@ export const MAIL_EXPIRE_MS = 15 * 60_000;
 const NO_CACHE = mailCache(null);
 
 const writer = mailWriter({ el, icon, call, notice: showNotice, scope: writeMailScope, readParent: writeMailParent,
-  readOnly: writeMailReadOnly, updated: writeMailUpdated,
+  readOnly: writeMailReadOnly, updated: writeMailUpdated, expiryChanged: awaitTooOld,
   draftsHref: (account, parent) => mailHref({ account, place: 'drafts',
     ...(parent === undefined ? {} : { reply_thread: parent.thread, reply_parent: parent.message }) }),
   returnToMail: (account, thread) => { location.hash = mailHref({ account, place: 'primary' }, thread); },
@@ -8796,6 +8801,7 @@ async function mailStart(session) {
 function dropTooOld() {
   const now = Date.now();
   clearTimeout(mail.ends);
+  writer.expireRecovery();
   let drawRowsAgain = false;
   for (const [thread, held] of mail.rows) {
     if (tooOld(held.read_at, now)) {
@@ -8825,7 +8831,7 @@ function dropTooOld() {
   awaitTooOld();
 }
 
-// Waits for the moment the oldest thing this page holds or shows turns a day old.
+// The existing Mail expiry wake-up also retires an open owner recovery copy.
 function awaitTooOld() {
   clearTimeout(mail.ends);
   const times = [...mail.rows.values()].map((held) => held.read_at);
@@ -8835,9 +8841,9 @@ function awaitTooOld() {
   if (mail.labels !== null) {
     times.push(mail.labelsAt);
   }
-  if (times.length === 0) {
-    return;
-  }
+  const mailDelay = Math.min(...times) + MAIL_KEEP_MS - Date.now() + 1_000;
+  const delay = Math.min(mailDelay, writer.recoveryDeadline() - performance.now());
+  if (!Number.isFinite(delay)) return;
   const session = drawn.session;
   const page = document;
   mail.ends = setTimeout(
@@ -8846,7 +8852,7 @@ function awaitTooOld() {
         dropTooOld();
       }
     },
-    Math.max(0, Math.min(...times) + MAIL_KEEP_MS - Date.now()) + 1_000,
+    Math.max(0, Math.ceil(delay)),
   );
 }
 

@@ -12,6 +12,7 @@
 // be given swaps one for the other.
 import { RETURN_PATH } from '../../../host/src/addresses.ts';
 import { program } from '../../../host/src/worker.ts';
+import { REPLY_CLOCK } from '../../../effects/src/reply-recovery.ts';
 import { gmailReader } from '../../../sources/src/reader.ts';
 import { HOME, MAILS, WORK, bodyOf, senderOf, subjectOf } from '../../../sources/test/helpers/pretend-mails.ts';
 import { GMAIL_BODY_LIMIT } from '../../src/google.ts';
@@ -47,7 +48,7 @@ const gmail = pretendGmail({
       return result === 'late' ? 'late' : { status: 400, body: { error: { code: 400 } } };
     }
     const reading = request.method === 'GET' && url.searchParams.get('format') === 'raw' && /\/drafts\/[^/]+$/.test(url.pathname);
-    const sending = request.method === 'POST' && url.pathname.endsWith('/messages/send');
+    const sending = request.method === 'POST' && /\/(?:messages|drafts)\/send$/.test(url.pathname);
     if (copyHold !== null && (copyHold.stage === 'read' ? reading : sending)) {
       const held = copyHold;
       held.reached = true;
@@ -123,6 +124,11 @@ function fill(): void {
 }
 
 const inner = program(gmailReader, pretendGoogle({ gmail }));
+// Use the synthetic Store clock that the Effects fixtures use for exact
+// cutoffs. The value stays with this test store across a Host restart.
+const timed = program(gmailReader, pretendGoogle({ gmail }), undefined, undefined, undefined,
+  `COALESCE((SELECT at FROM fixture_clock), ${REPLY_CLOCK})`);
+type PretendEnv = Env & { TEST_REPLY_RECOVERY_CLOCK?: 'scripted' };
 
 export default {
   async fetch(request, env, ctx): Promise<Response> {
@@ -189,10 +195,10 @@ export default {
     if (url.pathname === PRETEND_PAGE && request.method === 'GET') {
       return pretendPage(url, RETURN_PATH);
     }
-    return inner.fetch!(request, env, ctx);
+    return (env.TEST_REPLY_RECOVERY_CLOCK === 'scripted' ? timed : inner).fetch!(request, env, ctx);
   },
   async scheduled(controller, env, ctx): Promise<void> {
     fill();
-    await inner.scheduled!(controller, env, ctx);
+    await (env.TEST_REPLY_RECOVERY_CLOCK === 'scripted' ? timed : inner).scheduled!(controller, env, ctx);
   },
-} satisfies ExportedHandler<Env>;
+} satisfies ExportedHandler<PretendEnv>;
