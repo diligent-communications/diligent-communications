@@ -1,9 +1,9 @@
-import { isPerson } from '../../../contracts/person.ts';
+import { isPerson, PERSON_NAME_LIMIT } from '../../../contracts/person.ts';
 import type { Person } from '../../../contracts/person.ts';
 import { REACH_SHOWN_LIMIT, reachKey, reachKindOf } from '../../../contracts/reach.ts';
 import type { Reach, ReachKind } from '../../../contracts/reach.ts';
 import type { Operation, Outcome, Work, Write } from '../../../contracts/operation.ts';
-import { whoOf } from '../../../contracts/who.ts';
+import { isId, whoOf } from '../../../contracts/who.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 
@@ -23,6 +23,7 @@ export const FIND_LIMIT = 100;
 // waiting for the owner, and which ways to reach a person each accepted one
 // added, so that an accept can later be undone. It too makes and rewrites
 // nothing. A suggestion holds its values only while it waits.
+// Step 4 adds an empty directory projection. Existing names wait for explicit preparation.
 export const peopleTables: Tables = {
   part: 'people',
   steps: [
@@ -37,6 +38,27 @@ export const peopleTables: Tables = {
       `CREATE UNIQUE INDEX people_suggestions_one_pending ON people_suggestions (fingerprint) WHERE state = 'pending'`,
       `CREATE TABLE people_suggestion_reach (suggestion TEXT NOT NULL REFERENCES people_suggestions (id), reach TEXT NOT NULL, PRIMARY KEY (suggestion, reach)) STRICT`,
     ],
+    [
+      'CREATE TABLE people_directory (id TEXT PRIMARY KEY REFERENCES people (id) ON DELETE CASCADE, name_key TEXT) STRICT',
+      'CREATE INDEX people_directory_order ON people_directory (name_key, id) WHERE name_key IS NOT NULL',
+      'CREATE INDEX people_directory_pending ON people_directory (id) WHERE name_key IS NULL',
+      'CREATE TABLE people_directory_walk (one INTEGER PRIMARY KEY CHECK (one = 1), after_id TEXT NOT NULL, through_id TEXT) STRICT',
+      // MAX takes one seek on the existing people ID index; no legacy names are read.
+      "INSERT INTO people_directory_walk (one, after_id, through_id) SELECT 1, '', MAX(id) FROM people",
+      // A single personWrite works in the caller's existing landing. The view
+      // accepts a derived key without adding it to the saved person's record.
+      'CREATE VIEW people_with_directory_key AS SELECT id, name, confirmed, made_at, NULL AS name_key FROM people WHERE 0',
+      `CREATE TRIGGER people_write_with_directory_key INSTEAD OF INSERT ON people_with_directory_key BEGIN
+        INSERT INTO people (id, name, confirmed, made_at) VALUES (NEW.id, NEW.name, NEW.confirmed, NEW.made_at);
+        UPDATE people_directory SET name_key = NEW.name_key WHERE id = NEW.id;
+      END`,
+      `CREATE TRIGGER people_directory_added AFTER INSERT ON people BEGIN
+        INSERT INTO people_directory (id) VALUES (NEW.id);
+      END`,
+      `CREATE TRIGGER people_directory_name_changed AFTER UPDATE OF name ON people
+        WHEN OLD.name IS NOT NEW.name
+        BEGIN UPDATE people_directory SET name_key = NULL WHERE id = NEW.id; END`,
+    ],
   ],
 };
 
@@ -47,8 +69,8 @@ export function personWrite(person: Person, at: Date): Write {
     throw new TypeError('A person must be exactly: id, name, confirmed.');
   }
   return {
-    sql: 'INSERT INTO people (id, name, confirmed, made_at) VALUES (?, ?, ?, ?)',
-    values: [person.id, person.name, person.confirmed, at.toISOString()],
+    sql: 'INSERT INTO people_with_directory_key (id, name, confirmed, made_at, name_key) VALUES (?, ?, ?, ?, ?)',
+    values: [person.id, person.name, person.confirmed, at.toISOString(), directoryNameKey(person.name)],
   };
 }
 
@@ -115,9 +137,94 @@ async function reachOf(store: Store, person: string): Promise<Reach[]> {
 }
 
 const PERSON_INPUT = { kind: 'text', meaning: 'The ID of the person.', required: true, max: 64 } as const;
+const DIRECTORY_PAGE_SIZE = 30;
+const DIRECTORY_PAGE_LIMIT = 100;
+const DIRECTORY_PREPARE_LIMIT = 500;
+const DIRECTORY_NEEDS_PREPARATION = `EXISTS (SELECT 1 FROM people_directory_walk WHERE through_id IS NOT NULL)
+  OR EXISTS (SELECT 1 FROM people_directory INDEXED BY people_directory_pending WHERE name_key IS NULL)`;
+
+type DirectoryPosition = { nameKey: string; id: string };
+
+function directoryNameKey(name: string): string {
+  // The lowercase spelling of Greek sigma depends on its position in a word.
+  // Give both lowercase forms the same key, including inside a search string.
+  const folded = name.normalize('NFC').toLowerCase().replaceAll('ς', 'σ').normalize('NFC');
+  // ASCII hex sorts in UTF-16 code-unit order in SQLite. The separator keeps
+  // a substring from matching across the digits of adjacent code units.
+  let key = '';
+  for (let at = 0; at < folded.length; at += 1) {
+    key += `:${folded.charCodeAt(at).toString(16).padStart(4, '0')}`;
+  }
+  return key;
+}
+
+// Carry the boundary as read, so a renamed last row cannot move the boundary.
+// Percent encoding keeps the JSON in a single text field even for older names.
+function directoryBoundary(page: string, search: string): DirectoryPosition | null {
+  try {
+    const value: unknown = JSON.parse(decodeURIComponent(page));
+    if (Array.isArray(value) && value.length === 3) {
+      const [query, name, id]: unknown[] = value;
+      if (query === search && typeof name === 'string' && name.length > 0 && name.length <= PERSON_NAME_LIMIT && name.isWellFormed() && isId(id)) {
+        return { nameKey: directoryNameKey(name), id };
+      }
+    }
+  } catch {
+    // Bad encoding or JSON is the same invalid page input as a bad tuple.
+  }
+  return null;
+}
+
+// Check readiness and read the page in the same statement, even when empty.
+async function directoryPage(store: Store, search: string, boundary: DirectoryPosition | null, limit: number): Promise<Person[] | null> {
+  type Row = (Person & { pending: 0 }) | { pending: 0 | 1; id: null; name: null; confirmed: null };
+  const rows = await store.rows<Row>(
+    `WITH readiness AS (SELECT (${DIRECTORY_NEEDS_PREPARATION}) AS pending), page AS (
+       SELECT id, name_key FROM people_directory
+       WHERE name_key IS NOT NULL AND (SELECT pending FROM readiness) = 0
+       ${search === '' ? '' : 'AND instr(name_key, ?) > 0'}
+       ${boundary === null ? '' : 'AND (name_key, id) > (?, ?)'}
+       ORDER BY name_key, id LIMIT ?
+     ) SELECT readiness.pending, people.id, people.name, people.confirmed FROM readiness
+       LEFT JOIN page ON readiness.pending = 0 LEFT JOIN people ON people.id = page.id
+       ORDER BY page.name_key, page.id`,
+    ...(search === '' ? [] : [directoryNameKey(search)]),
+    ...(boundary === null ? [] : [boundary.nameKey, boundary.id]),
+    limit,
+  );
+  if (rows[0]?.pending === 1) return null;
+  return rows.flatMap(({ id, name, confirmed }) => id === null ? [] : [{ id, name, confirmed }]);
+}
 
 // The operations people offers, as the operations list shows them.
 export const peopleOperations: readonly Operation[] = [
+  {
+    name: 'person_list',
+    part: 'people',
+    meaning: 'List saved people by name, with their current confirmation. Search by part of a name.',
+    level: 'you',
+    changes: false,
+    request_id: false,
+    input: {
+      search: { kind: 'text', meaning: 'Literal text in a name. Omit it or give empty text to see all names.', required: false, min: 0, max: PERSON_NAME_LIMIT },
+      page: { kind: 'text', meaning: 'The next page cursor from the previous answer, with the same search.', required: false, max: 2048 },
+      size: { kind: 'count', meaning: `How many people to show, ${DIRECTORY_PAGE_SIZE} unless given.`, required: false, min: 1, max: DIRECTORY_PAGE_LIMIT },
+    },
+    results: {
+      listed: 'The people on this page, by name then ID, and the cursor for the next page, if any.',
+      preparation_needed: 'The directory has names to prepare before it can be listed.',
+    },
+  },
+  {
+    name: 'person_directory_prepare',
+    part: 'people',
+    meaning: 'Prepare one batch of saved names for the People directory. Repeat with a new request ID until it is ready.',
+    level: 'you',
+    changes: true,
+    request_id: true,
+    input: {},
+    results: { more: 'This batch was processed and more records remain to check.', ready: 'All names are prepared.' },
+  },
   {
     name: 'person_get',
     part: 'people',
@@ -209,6 +316,69 @@ function invalid(about: string): Outcome {
 
 export function peopleWork(store: Store): Readonly<Record<string, Work>> {
   return {
+    async person_list({ input }) {
+      const search = String(input.search ?? '');
+      const size = Number(input.size ?? DIRECTORY_PAGE_SIZE);
+      const boundary = input.page === undefined ? null : directoryBoundary(String(input.page), search);
+      if (input.page !== undefined && boundary === null) {
+        return invalid('Use the `next` cursor from `person_list` with the same search.');
+      }
+      const rows = await directoryPage(store, search, boundary, size + 1);
+      if (rows === null) {
+        return { answer: { result: 'preparation_needed', description: 'The People directory needs preparation. Its owner can run person_directory_prepare until it is ready.' } };
+      }
+      const people = rows.slice(0, size);
+      const last = people.at(-1);
+      const next = rows.length > size && last !== undefined ? encodeURIComponent(JSON.stringify([search, last.name, last.id])) : null;
+      return { answer: { result: 'listed', description: `${people.length} ${people.length === 1 ? 'person' : 'people'} on this page.`, people, next } };
+    },
+
+    async person_directory_prepare() {
+      type Name = Pick<Person, 'id' | 'name'> & { name_key: string | null };
+      const [walk] = await store.rows<{ after_id: string; through_id: string | null }>(
+        'SELECT after_id, through_id FROM people_directory_walk WHERE one = 1',
+      );
+      const { after_id: after, through_id: through } = walk!;
+      const pending = await store.rows<Name>(`SELECT d.id, p.name, d.name_key
+        FROM people_directory AS d INDEXED BY people_directory_pending CROSS JOIN people AS p ON p.id = d.id
+        WHERE d.name_key IS NULL ORDER BY d.id LIMIT ?`, DIRECTORY_PREPARE_LIMIT + 1);
+      const walking = pending.length === 0 && through !== null;
+      const found = walking ? await store.rows<Name>(`SELECT p.id, p.name, d.name_key FROM people AS p
+        LEFT JOIN people_directory AS d ON d.id = p.id
+        WHERE p.id > ? AND p.id <= ? ORDER BY p.id LIMIT ?`, after, through, DIRECTORY_PREPARE_LIMIT + 1) : pending;
+      const page = found.slice(0, DIRECTORY_PREPARE_LIMIT);
+      const batch = page.filter(({ name_key }) => name_key === null);
+      const hasNext = found.length > page.length;
+      const more = hasNext || (!walking && through !== null);
+      const writes: Write[] = [];
+      if (walking) {
+        // A concurrent owner batch cannot advance our boundary for us.
+        writes.push(
+          stillTrue('SELECT 1 FROM people_directory_walk WHERE one = 1 AND after_id = ? AND through_id = ?', [after, through]),
+          { sql: 'UPDATE people_directory_walk SET after_id = ?, through_id = ? WHERE one = 1', values: [page.at(-1)?.id ?? after, hasNext ? through : null] },
+        );
+      }
+      if (batch.length > 0) {
+        const keys = JSON.stringify(batch.map(({ id, name }) => [id, name, directoryNameKey(name)]));
+        // A rename or another batch taking any of these rows makes the door
+        // retry. The count in the answer reflects rows actually prepared.
+        writes.push(
+          stillTrue(`SELECT 1 WHERE ? = (SELECT COUNT(*) FROM json_each(?) AS entry
+            CROSS JOIN people AS p ON p.id = json_extract(entry.value, '$[0]')
+            LEFT JOIN people_directory AS d ON d.id = p.id
+            WHERE p.name = json_extract(entry.value, '$[1]') AND d.name_key IS NULL)`, [batch.length, keys]),
+          { sql: `INSERT INTO people_directory (id, name_key)
+            SELECT json_extract(value, '$[0]'), json_extract(value, '$[2]') FROM json_each(?) WHERE true
+            ON CONFLICT (id) DO UPDATE SET name_key = excluded.name_key`, values: [keys] },
+        );
+      }
+      return {
+        answer: { result: more ? 'more' : 'ready', description: more ? 'This batch was processed and more records remain to check.' : 'The People directory is ready.', prepared: batch.length },
+        writes,
+        finalCheck: stillTrue(`SELECT 1 WHERE (${DIRECTORY_NEEDS_PREPARATION}) = ?`, [Number(more)]),
+      };
+    },
+
     async person_get({ input }) {
       const [found] = await store.rows<Person>('SELECT id, name, confirmed FROM people WHERE id = ?', String(input.person));
       if (found === undefined) {

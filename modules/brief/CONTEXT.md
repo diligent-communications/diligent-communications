@@ -1,8 +1,8 @@
 ---
 build_step: 1
 status: draft
-consumes: ["../links/CONTEXT.md", "../people/CONTEXT.md", "../sources/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#field", "../../contracts/CONTEXT.md#history-line", "../../contracts/CONTEXT.md#matter", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#view", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["The Brief, a matter and a search", "A matter's changes: edit in place and its state", "Done and Undo for Act", "A message moved to another matter", "What a sort writes on a matter", "Saved views", "The person's own fields and their values", "The matter of a mail conversation"]
+consumes: ["../links/CONTEXT.md", "../people/CONTEXT.md", "../sources/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#field", "../../contracts/CONTEXT.md#history-line", "../../contracts/CONTEXT.md#matter", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#view", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work", "../connections/CONTEXT.md"]
+produces: ["The Brief, a matter and a search", "A matter's changes: edit in place and its state", "Done and Undo for Act", "A message moved to another matter", "What a sort writes on a matter", "Saved views", "The person's own fields and their values", "The matter of a mail conversation", "Linked history for a saved person"]
 ---
 # brief — The matters
 
@@ -198,6 +198,38 @@ The Mail tab shows, beside each conversation, the matter on the Brief it belongs
 ## Reply to a linked email
 
 `reply_context` is an owner read. It checks the displayed matter version, the active message link and the selected source ID. It returns the saved mailbox, conversation and original for Mail to verify. The Host supplies `reply_sent` and the exact `reply_receipt` when Effects has settled a send tied to that original in the selected mailbox and conversation. The operation reads the retained source and send records without contacting Gmail. Mail checks the original live and verifies the selection again before requesting any kept reply edits for that receipt.
+
+## Linked history for a saved person
+
+### Inputs
+
+- Working: `src/brief.ts`, `src/operations.ts`
+- Reference: [links](../links/CONTEXT.md)
+- Reference: [people](../people/CONTEXT.md)
+- Reference: [sources](../sources/CONTEXT.md)
+- Reference: [connections](../connections/CONTEXT.md)
+
+### Process
+
+| Operation | Input | Level | Named results |
+| --- | --- | --- | --- |
+| `person_history` | `person`, optional `page` and `size` (1 to 100, default 30) | Read | `listed` with `coverage: linked_history`, `person`, `history` and `next`; `unknown_person` |
+
+1. The operation confirms that the selected person is saved and returns that person's ID and stored `confirmed` value. A saved person with no linked history gets an empty page. Only the Links read decides which current assignments and active message links belong on it. An unconfirmed saved person can have an owner-confirmed assignment. It reads current links for each call, so a fresh read after a move or removal reflects the new assignment.
+2. The page keeps Links' order and cursor. Pass `next` back as `page` with the same person and size. Malformed cursors or cursors for a different person or size are `invalid_input`. Missing details do not change the order or the cursor. `next: null` ends the list.
+3. Each row has `at`, `shared`, `message` (the exact internal source ID, or `null`) and `matter` with `id`, `title` and `state`. The matter summary gives the saved title verbatim and includes done and dismissed states. A missing matter summary keeps its ID with `title` and `state` set to `null`. Open an existing matter by its ID with `matter_get`. Matter-only rows have `source: null`.
+4. Each message row's `source` gives the known `kind` and internal `account` ID, each `null` when missing. A call captured as a voicemail also gives `via: voicemail`, from Sources. `status` is `missing` when no source record was found, `partial` when one of the batched source reads has no result, `gone` when Sources records mail gone or has no returnable text or call detail, `reference_level` when the caller's mail action is restricted, `not_reachable` when the stored source status says it cannot be reached, or `check_on_demand` when the action can check the exact source. When `source.open` is `source_open`, use it on demand with the row's `message`. That operation checks access and availability at the time of the request. Every other row has `source.open: null`.
+5. Brief reads its own matter summaries once and batches source metadata for the page. Its reply excludes separate contact methods and source content such as message words and quotes. It also excludes provider IDs, direction claims and proposed identities. The history makes no provider request and leaves no activity line or kept answer.
+
+### Outputs
+
+- Linked history for a saved person
+
+`person_history` is listed in `briefOperations` and handled by `briefWork(store)`. The host and catalog already use those exports.
+
+### Check
+
+`test/person-history.test.ts` uses a disposable local install to check bounded history, stable cursors, resolved and shared matters, live moves and removals, the source restrictions, and parity and refusals through the existing door.
 
 ## Still to come in piece one (draft)
 

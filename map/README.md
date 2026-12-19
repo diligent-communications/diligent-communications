@@ -58,13 +58,17 @@ flowchart TD
     folder2 --> folder15
     folder2 --> folder16
     folder3 --> folder11
+    folder3 --> folder12
     folder3 --> folder13
+    folder3 --> folder15
+    folder3 --> folder4
     folder3 --> folder7
     folder3 --> folder8
     folder3 --> folder9
     folder4 --> folder12
     folder4 --> folder15
     folder4 --> folder16
+    folder4 --> folder6
     folder4 --> folder9
     folder5 --> folder10
     folder5 --> folder11
@@ -91,16 +95,16 @@ flowchart TD
 | --- | --- | --- | --- | --- |
 | [guides](../guides/CONTEXT.md) | — | Draft | The sorting guide, A recipe for each agent, The set-up guide | — |
 | [modules/access](../modules/access/CONTEXT.md) | 1 (draft) | Draft | The caller of a request, The person's sign-in and the agent sign-ins, The capture devices and their sign-ins | — |
-| [modules/app](../modules/app/CONTEXT.md) | 1 (draft) | Draft | The screen: the Brief, a matter, Mail, Texts, Projects & Goals, search, the held list, mailboxes, settings and the first-run walk | — |
-| [modules/brief](../modules/brief/CONTEXT.md) | 1 (draft) | Draft | The Brief, a matter and a search, A matter's changes: edit in place and its state, Done and Undo for Act, A message moved to another matter, What a sort writes on a matter, Saved views, The person's own fields and their values, The matter of a mail conversation | — |
+| [modules/app](../modules/app/CONTEXT.md) | 1 (draft) | Draft | The screen: the Brief, a matter, Mail, Texts, Calls, Contacts, Projects & Goals, search, the held list, mailboxes, settings and the first-run walk | — |
+| [modules/brief](../modules/brief/CONTEXT.md) | 1 (draft) | Draft | The Brief, a matter and a search, A matter's changes: edit in place and its state, Done and Undo for Act, A message moved to another matter, What a sort writes on a matter, Saved views, The person's own fields and their values, The matter of a mail conversation, Linked history for a saved person | — |
 | [modules/cli](../modules/cli/CONTEXT.md) | 1 (draft) | Draft | The `diligent` command: one operation per command, The local bridge, `diligent mcp`, which keeps an agent's own sign-in | — |
 | [modules/connections](../modules/connections/CONTEXT.md) | 1 (draft) | Draft | The accounts and their states, A usable Google sign-in for an account, for connections' own requests, A mailbox open for one call, for another part's requests to Gmail, One message's words, read through an open mailbox, Where to open one message in Gmail's own web mail, Requests for the Mail tab, through an open mailbox, alone or in a bundle, The permission to organise mail, and whether each mailbox has it, Three changes through an open mailbox, alone or in a bundle, Draft and parent-header requests through an open mailbox, The send of one draft by its ID, and the Sent search, through an open mailbox, One attachment of a message, read by its part through an open mailbox, The owner's calendar grants, for the calendar adapter alone | — |
 | [modules/effects](../modules/effects/CONTEXT.md) | 2 (draft) | Draft | Owner operations to create, replace, read and discard unsent Gmail drafts, Agent-prepared replies for the owner to edit or discard, The owner's send of one draft, once, the read of what came of it and the cancel of an unanswered send, Agent-proposed calendar events on a Brief matter, and the owner's one add of the version they saw, One confirmed GitHub issue per matter, with durable issue status, The shared state and comments of one linked issue, with the last agreed value and any pending owner choice | — |
 | [modules/host](../modules/host/CONTEXT.md) | 1 (draft) | Draft | The running program, The address of each operation, and the session cookie | — |
-| [modules/links](../modules/links/CONTEXT.md) | 1 (draft) | Draft | Every link, and its undo, A person accepted on a matter, or taken off it, The matter of a linked message, A matter on a project, read from either end | — |
+| [modules/links](../modules/links/CONTEXT.md) | 1 (draft) | Draft | Every link, and its undo, A person accepted on a matter, or taken off it, The matter of a linked message, The linked history of a person, A matter on a project, read from either end | — |
 | [modules/mcp](../modules/mcp/CONTEXT.md) | 1 (draft) | Draft | The agent connection: every operation as a tool | — |
 | [modules/operations](../modules/operations/CONTEXT.md) | 1 (draft) | Draft | The operations list, The door: one answer for one call | — |
-| [modules/people](../modules/people/CONTEXT.md) | 1 (draft) | Draft | A person's name, for a matter, Who holds a number or address | — |
+| [modules/people](../modules/people/CONTEXT.md) | 1 (draft) | Draft | A person's name, for a matter, Who holds a number or address, An owner-only searchable directory of saved people, Owner preparation of saved names for the directory | — |
 | [modules/plans](../modules/plans/CONTEXT.md) | 5 (draft) | Draft | Projects and goals, each with dated steps, A project's name and state by its ID, for a link | — |
 | [modules/sorting](../modules/sorting/CONTEXT.md) | 1 (draft) | Draft | One outcome for every source message, and its history, Sort runs and their receipts, The freshness numbers at the top of the Brief, The held list, and a held message sent back | — |
 | [modules/sources](../modules/sources/CONTEXT.md) | 1 (draft) | Draft | The list of source messages, The reader a running install has, Each account's mail check: its bookmark, its last complete check, its last try and its look back under way, `mail_check`, and the schedule's mail check, `source_open`, Whether each message can still be found at its source, Where each message came from, `mail_labels`, `mail_changes`, `mail_list` and `thread_get`, `attachment_get`, The mail of one account in a list of conversations, `mail_change`, Capture lines, `line_list` and `line_set`, Kept text words and per-device daily text counts, `text_add` and guarded text hand-overs, `capture_report`, `capture_status` and line freshness, `text_threads` and `text_thread`, `call_add`, `call_words_add` and guarded call hand-overs, `call_list` and `call_get` | — |

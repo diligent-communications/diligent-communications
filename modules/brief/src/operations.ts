@@ -8,6 +8,8 @@ export const SEARCH_LIMIT = 50;
 export const WORDS_LIMIT = 200;
 // How many conversations `matter_by_thread` takes at most.
 export const THREADS_LIMIT = 100;
+export const PERSON_HISTORY_SIZE = 30;
+export const PERSON_HISTORY_LIMIT = 100;
 
 const matterInput = { kind: 'text', meaning: 'The ID of the matter.', required: true, max: 64 } as const;
 const versionOf = (what: string, required: boolean, max = 2_147_483_647) => ({ kind: 'count', meaning: `The version of the ${what} that was shown.`, required, min: 1, max }) as const;
@@ -89,6 +91,20 @@ export const briefOperations: readonly Operation[] = [
       threads: { kind: 'text', meaning: `The conversations' IDs, as mail_list gives them, separated by commas, at most ${THREADS_LIMIT}.`, required: true, max: THREADS_LIMIT * 201 },
     },
     results: { found: 'Each conversation linked to a matter, with the matter.' },
+  },
+  {
+    name: 'person_history',
+    part: 'brief',
+    meaning: 'Read linked history for one saved person, newest first. Includes confirmed matter assignments and their active message links.',
+    level: 'read',
+    changes: false,
+    request_id: false,
+    input: {
+      person: { kind: 'text', meaning: 'The ID of the saved person.', required: true, max: 64 },
+      page: { kind: 'text', meaning: 'The next cursor from the previous answer for this person and size.', required: false, max: 200 },
+      size: { kind: 'count', meaning: `Rows per page, ${PERSON_HISTORY_SIZE} unless given.`, required: false, min: 1, max: PERSON_HISTORY_LIMIT },
+    },
+    results: { listed: 'The person’s linked history on this page.', unknown_person: 'No person has that ID.' },
   },
   {
     name: 'matter_edit',

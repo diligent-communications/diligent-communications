@@ -123,6 +123,7 @@ test('an agent at Prepare suggests a contact and nothing in People changes; only
   assert.equal(accepted.result, 'accepted');
   const jordan = accepted.person as Person;
   assert.deepEqual({ name: jordan.name, confirmed: jordan.confirmed }, { name: 'Made-up Jordan Fixture', confirmed: 'yes' });
+  assert.deepEqual((await onScreen.call('person_list', { search: 'jordan fixture' })).people, [jordan]);
   assert.equal((accepted.added as string[]).length, 2);
   assert.equal('reach' in (accepted.suggestion as object), false);
   assert.deepEqual(

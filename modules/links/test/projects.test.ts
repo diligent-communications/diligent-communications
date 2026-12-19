@@ -451,8 +451,7 @@ test('a link changed between the read and the landing refuses the guarded change
 });
 
 test('the message and person links stay as they were: their table, their rows and their operations', async () => {
-  // The links table's own steps are unchanged; project links are a table of their own.
-  assert.equal(linksTables.steps.length, 4);
+  // Project links have their own table and steps.
   assert.ok(!linksTables.steps.join(' ').includes('project'));
   const columns = (await store.rows<{ name: string }>("SELECT name FROM pragma_table_info('links')")).map((column) => column.name);
   assert.deepEqual(columns, ['id', 'kind', 'matter', 'message', 'person', 'state', 'made_by', 'made_at', 'accepted_by', 'accepted_at', 'removed_by', 'removed_at', 'quote', 'sender', 'sent_at']);

@@ -76,6 +76,16 @@ export async function seedNorthbank(install: NorthbankInstall, password: string,
   });
   assert.equal(checkIn.result, 'noted', checkIn.description);
 
+  const saved = await person.call('person_add', { name: northbank.contact.name });
+  const sameName = await person.call('person_add', { name: northbank.contact.name });
+  assert.equal(saved.result, 'added');
+  assert.equal(sameName.result, 'added');
+  const contact = (saved.person as { id: string }).id;
+  assert.equal((await person.call('person_reach_add', { person: contact, value: northbank.contact.email })).result, 'added');
+  assert.equal((await person.call('person_reach_add', {
+    person: (sameName.person as { id: string }).id, value: northbank.contact.sameNameEmail,
+  })).result, 'added');
+
   const agent = await person.call('agent_create', { name: 'Sample sorter', level: 'prepare' });
   assert.equal(agent.result, 'created');
   const sorter = await agentConnection(install, String(agent.token));
@@ -96,6 +106,7 @@ export async function seedNorthbank(install: NorthbankInstall, password: string,
       const recorded = await sorter.call('sort_record', {
         run, message: message.id, outcome: 'linked', sender: source.sender, quote: source.quote,
         ...(message.call === undefined ? {} : { call_revision: message.call.revision }),
+        ...(message.id === call.message ? { person: contact } : {}),
         ...(matter === undefined ? northbank.matters[source.matter] : { matter }),
       });
       assert.equal(recorded.result, 'recorded', recorded.description);
@@ -105,6 +116,10 @@ export async function seedNorthbank(install: NorthbankInstall, password: string,
   } finally {
     await sorter.close();
   }
+  const pour = await person.call('matter_get', { matter: matters.get('pour') });
+  const assignment = (pour.people as { person: string; link: string }[]).find(({ person }) => person === contact);
+  assert.ok(assignment, 'The sorter proposed the exact sample contact.');
+  assert.equal((await person.call('link_accept_person', { link: assignment.link })).result, 'accepted');
   return matters;
 }
 

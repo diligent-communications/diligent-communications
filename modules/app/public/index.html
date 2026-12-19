@@ -16,6 +16,7 @@
     <link rel="stylesheet" href="/app.css">
     <link rel="stylesheet" href="/calls.css">
     <link rel="stylesheet" href="/sms-composer.css">
+    <link rel="stylesheet" href="/contacts.css">
     <link rel="stylesheet" href="/projects.css">
     <link rel="stylesheet" href="/calendar.css">
     <!-- The grid component, a pinned copy, then the screen's script. They run in this order, after the page is read. -->
@@ -33,6 +34,7 @@
         <a class="nav-link" href="#/mail" data-nav="mail"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 9.5h3l1 1.5h3l1-1.5h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.5 9.5 4 3.5h8l1.5 6v3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="nav-name">Mail</span></a>
         <a class="nav-link" href="#/texts" data-nav="texts"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.25a1 1 0 0 1-1 1H6.25L3 14v-2.25h-.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="nav-name">Texts</span></a>
         <a class="nav-link" href="#/calls" data-nav="calls"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.1 2.5H2.8c-.5 0-.8.4-.8.8 0 5.9 4.8 10.7 10.7 10.7.5 0 .8-.4.8-.8v-1.5l-3.4-1.5-1.2 1.2a9.7 9.7 0 0 1-4.2-4.2L6 5.9 4.7 2.8a.6.6 0 0 0-.6-.3Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg><span class="nav-name">Calls</span></a>
+        <a class="nav-link nav-wide" href="#/contacts" data-nav="contacts"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="2" width="10" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="8.5" cy="6" r="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6 11c.5-2.4 4.5-2.4 5 0M2 5h2.5M2 11h2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span class="nav-name">Contacts</span></a>
         <a class="nav-link nav-wide" href="#/projects" data-nav="projects"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h7.5M2.5 12h4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="m10.5 11.75 1.25 1.25 2.25-2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="nav-name">Projects &amp; Goals</span></a>
         <a class="nav-link" href="#/search" data-nav="search"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.25 10.25 3.25 3.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span class="nav-name">Search</span></a>
         <a class="nav-link nav-wide" href="#/held" data-nav="held"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="3.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 6.5v5.5a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V6.5M6.5 9h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="nav-name">Held</span></a>
@@ -303,6 +305,41 @@
       <!-- Projects & Goals: projects.js draws its header strip and body. -->
       <section data-view="projects" aria-label="Projects and goals" hidden></section>
 
+      <section class="contacts" data-view="contacts" aria-labelledby="contacts-title" hidden>
+        <header class="view-head"><h1 id="contacts-title">Contacts</h1></header>
+        <div class="contacts-layout">
+          <div class="contacts-list" data-contacts-list data-scroll="contacts" tabindex="-1">
+            <form class="contacts-search" role="search" data-contacts-search data-operation="person_list">
+              <label class="filter"><span class="visually-hidden">Search contacts</span>
+                <input type="search" name="search" data-contacts-query maxlength="254" autocomplete="off" spellcheck="false" placeholder="Name, full phone or email">
+              </label>
+              <button class="button" type="submit">Search</button>
+              <button class="button button-quiet" type="button" data-contacts-clear hidden>Clear</button>
+            </form>
+            <p class="state-line" data-contacts-state role="status" hidden></p>
+            <button class="button" type="button" data-contacts-retry hidden>Try again</button>
+            <div data-contacts-grid hidden>
+              <div data-grid-host="contacts"></div>
+            </div>
+            <ul class="contacts-rows" data-contacts-rows aria-label="Saved contacts" hidden></ul>
+            <button class="button button-quiet" type="button" data-contacts-more hidden>Show more contacts</button>
+          </div>
+          <article class="contacts-detail" data-contact-detail data-scroll="contact-detail" tabindex="-1" aria-labelledby="contact-name" hidden>
+            <a class="back" href="#/contacts">
+              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Back to Contacts
+            </a>
+            <h2 id="contact-name" data-contact-name tabindex="-1">Contact</h2>
+            <div class="contacts-facts" data-contact-facts></div>
+            <h3 data-contact-history-title hidden>Linked history</h3>
+            <p class="state-line" data-contact-state role="status" hidden></p>
+            <button class="button" type="button" data-contact-retry hidden>Try again</button>
+            <ol class="contacts-history" data-contact-history aria-label="Linked history"></ol>
+            <button class="button button-quiet" type="button" data-contact-more hidden>Show more history</button>
+          </article>
+        </div>
+      </section>
+
       <!-- More: on a screen with no room for them in the navigation, the views it shows only on a wide screen. -->
       <section data-view="more" aria-label="More" hidden>
         <header class="view-head">
@@ -310,6 +347,7 @@
         </header>
         <div class="view-body" data-scroll="page" tabindex="-1">
           <ul class="plans-links">
+            <li><a class="plans-link" href="#/contacts">Contacts</a></li>
             <li><a class="plans-link" href="#/projects">Projects &amp; Goals</a></li>
             <li><a class="plans-link" href="#/held">Held</a></li>
             <li><a class="plans-link" href="#/accounts">Mailboxes</a></li>

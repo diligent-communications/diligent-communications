@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../store/CONTEXT.md", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#person", "../../contracts/CONTEXT.md#way-to-reach", "../../contracts/CONTEXT.md#work"]
-produces: ["A person's name, for a matter", "Who holds a number or address"]
+produces: ["A person's name, for a matter", "Who holds a number or address", "An owner-only searchable directory of saved people", "Owner preparation of saved names for the directory"]
 ---
 # people — A page per person
 
@@ -160,6 +160,40 @@ Operations, from the [operations table](../../map/target.md#operations):
 | The target is said, never guessed; dismissing over the door changes nothing | `test/suggestion-review.test.ts`: "dismissing changes no person" |
 | The four operations, their levels and results, a tool each, and the screen's callers | `../operations/test/door.test.ts`, `../operations/test/levels.test.ts`, `../operations/test/three-ways.test.ts`, `../app/test/screen.test.ts` |
 
+## People directory
+
+The directory lists saved person records with the confirmation each record holds. Only You can browse, search, page, or learn whether the directory needs preparation. Saved display names can contain a phone number or email address and are returned as saved. The existing exact lookups `person_get` and `person_find` still accept a known ID or method at their existing level.
+
+### Inputs
+
+- Working: `src/people.ts`
+- Reference: [Person](../../contracts/CONTEXT.md#person)
+- Reference: [Operation](../../contracts/CONTEXT.md#operation)
+
+### Process
+
+| Operation | Input | Level | Named results |
+| --- | --- | --- | --- |
+| `person_list` | Optional `search` (up to 100 characters), `page` (the previous answer's `next`) and `size` (1 to 100, default 30) | You | `listed` with `people` (each `id`, `name` and `confirmed`) and `next` (text or `null`), or `preparation_needed` |
+| `person_directory_prepare` | `request_id` | You | `more` or `ready`, each with `prepared`, the count of names prepared by that call |
+
+1. Search, ordering and the page boundary use the same comparison key. Each name or search text is normalized to Unicode NFC, lowercased with the runtime's default Unicode rules, with both lowercase Greek sigmas treated alike, then normalized to NFC again. Literal substring search compares those keys with accents and punctuation preserved. The keys sort in UTF-16 code-unit order, with ID breaking ties. Empty or omitted `search` lists all names. An empty directory or a search with no matches returns `people: []` and `next: null`.
+2. Step 4 creates a separate, initially empty table for derived keys and indexes that table. One seek on the existing ID index records the last legacy ID. Saved records stay as written. `personWrite` adds a person and the person's key in the same landing. A name change invalidates any key the person already has. The encoded key uses a separator and four hex digits per UTF-16 code unit so SQLite can order and seek by it and use literal substring matching. One statement checks readiness and returns at most `size + 1` people, or `preparation_needed` while legacy IDs or invalidated keys remain. Browsing seeks by the order index. A literal search may inspect remaining keys inside SQLite before finding the page.
+3. The directory returns each row's stored `confirmed` value. Finding a name never confirms it or changes a link, even if only one record matches. `person_find` remains the exact normalized lookup for a number or address already known. `person_reach_list` remains at You. The directory reads no ways to reach a person and leaves no activity line or kept answer for a successful read.
+4. Send `next` back as `page` with the same `search`. A malformed cursor, a cursor for a different search or a size outside its bounds returns `invalid_input`. The boundary uses the last name and ID as previously returned, even if that row's name has changed. Restart at the first page to see the updated order after edits.
+5. When preparation is needed, the owner runs `person_directory_prepare` through the operation door. Each call checks at most 500 records plus a lookahead. It takes pending keys from their index first, then walks legacy records by ID in later calls. The batch checks that its inputs still match and lands with its cursor, count, outcome and request ID. Concurrent renames or preparations cause a retry when they change the batch or whether work remains. Repeat with a fresh request ID after `more`. After `ready`, `person_list` returning `listed` confirms current readiness. A replay returns its recorded batch result. Interrupted work resumes from the last committed boundary and pending keys. The answer and activity carry no names or methods.
+
+### Outputs
+
+- An owner-only searchable directory of saved people
+- Owner preparation of saved names for the directory
+
+Both operations are exported in `peopleOperations`, and their handlers in `peopleWork(store)`. The [operation catalog](../operations/CONTEXT.md) already spreads `peopleOperations` and the [host](../host/CONTEXT.md) already spreads `peopleWork(store)`.
+
+### Check
+
+`test/directory.test.ts` checks Unicode case and canonical equivalents, literal searches, confirmation, indexed pages, edits, empty results, refusals and exact method lookup on local D1. `test/directory-prepare.test.ts` opens 25,000 saved people with links from the prior steps, traces the first refused request, and checks explicit CLI preparation, replay, interruption, races, preserved records and host query counts. `test/upgrade.test.ts` checks directory privacy with legacy phone and email display names before and after preparation over HTTP, CLI, and both MCP forms.
+
 ## Still to come (draft)
 
-Draft. The person's page, `person_list` and `person_edit` are later pieces. So are the rest of S9: undoing an accept and merging people. Reading the phone's own contacts is the phone app's (P6). Names on the Texts and Calls rows are a later pull request. The [target map](../../map/target.md#the-parts) is the plan.
+Draft. The person's page and `person_edit` are later pieces. So are the rest of S9: undoing an accept and merging people. Reading the phone's own contacts is the phone app's (P6). Names on the Texts and Calls rows are a later pull request. The [target map](../../map/target.md#the-parts) is the plan.

@@ -4,9 +4,15 @@ const DESKTOP = '(min-width: 1024px)';
 const callsHome = '#/calls';
 const isCallId = (value) => typeof value === 'string' && CALL_ID.test(value);
 
+const isRevision = (value) => /^(0|[1-9][0-9]{0,9})$/.test(value) && Number(value) <= 2_147_483_647;
+
+function checkedCallRevision(address, expected) {
+  const match = typeof address === 'string' ? /^\/#\/calls\/([a-z0-9]{1,64})\?revision=([0-9]+)$/.exec(address) : null;
+  return match !== null && match[1] === expected && isRevision(match[2]) ? Number(match[2]) : null;
+}
+
 export function callOriginal(address, expected) {
-  const match = typeof address === 'string' ? /^\/#\/calls\/([a-z0-9]{1,64})$/.exec(address) : null;
-  return match !== null && match[1] === expected ? `${callsHome}/${match[1]}` : null;
+  return checkedCallRevision(address, expected) === null ? null : address.slice(1);
 }
 
 export function callDirection(direction) {
@@ -197,10 +203,11 @@ export function makeCallsView({ root, el, call, whenName, rerender, sourceGlyph,
   }
 
   async function render(path) {
-    const changed = path !== current;
+    const route = location.hash;
+    const changed = route !== current;
     if (changed) {
       clear();
-      current = path;
+      current = route;
     }
     const turn = ++revision;
     const id = path === '/calls' ? null : path.slice('/calls/'.length);
@@ -215,18 +222,45 @@ export function makeCallsView({ root, el, call, whenName, rerender, sourceGlyph,
     }
     detail.replaceChildren(el('a', { class: 'back', href: callsHome, text: 'Back to Calls' }));
     setState('Loading call…');
-    const answer = isCallId(id) ? await call('call_get', { message: id }) : { result: 'unknown_call' };
-    if (turn !== revision) return;
+    const bound = route !== `#${path}`;
+    const stillHere = () => turn === revision && location.hash === route;
+    const checked = bound ? checkedCallRevision(`/${route}`, id) : undefined;
+    if (checked === null) {
+      setState('This checked call address is invalid.');
+      return;
+    }
+    const answer = isCallId(id) ? await call('call_get', { message: id, ...(bound ? { revision: checked } : {}) }) : { result: 'unknown_call' };
+    if (!stillHere()) return;
+    if (answer.result === 'revision_changed' && bound) {
+      setState('The checked transcript changed.');
+      const checkAgain = el('button', { class: 'button button-quiet', type: 'button', text: 'Check original again' });
+      detail.append(checkAgain);
+      checkAgain.addEventListener('click', async () => {
+        if (!stillHere() || checkAgain.disabled) return;
+        checkAgain.disabled = true;
+        const found = await call('source_open', { message: id });
+        if (!stillHere()) return;
+        const fresh = found.result === 'open_this' ? callOriginal(found.address, id) : null;
+        if (fresh !== null && fresh !== location.hash) {
+          location.replace(fresh);
+          return;
+        }
+        checkAgain.disabled = false;
+        setState(found.result === 'gone' ? 'This call is no longer available.' : 'The original could not be checked. Try again.');
+      });
+      if (changed) checkAgain.focus({ preventScroll: true });
+      return;
+    }
     if (answer.result === 'gone' || answer.result === 'unknown_call') {
       setState(answer.result === 'gone' ? 'This call is no longer available.' : 'No call has that ID.');
       return;
     }
-    if (answer.result !== 'call') {
+    if (answer.result !== 'call' || answer.call?.message !== id || (bound && answer.call.revision !== checked)) {
       setState('The call could not be opened.', true);
       return;
     }
     const row = answer.call;
-    if (!(await learnNames(turn, [row], true))) return;
+    if (!(await learnNames(turn, [row], true)) || !stillHere()) return;
     setState('');
     const heading = el('h2', { class: 'calls-party', tabindex: '-1', text: titleOf(row) });
     detail.append(heading,
@@ -249,7 +283,7 @@ export function makeCallsView({ root, el, call, whenName, rerender, sourceGlyph,
     void loadList(revision, cursor);
   });
   wide.addEventListener('change', () => {
-    if (current === '/calls') void drawRows(revision);
+    if (current === callsHome) void drawRows(revision);
   });
   importButton.addEventListener('click', () => {
     form.hidden = false;

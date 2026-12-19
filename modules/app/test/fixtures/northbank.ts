@@ -12,6 +12,7 @@ export const northbankMailboxAddress = 'office@northbank-workshop.example';
 export const northbank = {
   mailbox: 'Workshop office',
   line: 'Workshop site line',
+  contact: { name: 'Alex Nolan', email: 'alex.nolan@northbank-workshop.example', sameNameEmail: 'alex.nolan@workshop-archive.example' },
   issue: { repository_id: 994, number: 25, id: 'I_synthetic_25', title: 'Northbank Workshop slab pour' },
   mail: [
     {

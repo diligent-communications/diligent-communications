@@ -69,6 +69,7 @@ flowchart TB
   sorting --> people
   brief & people & plans --> links
   brief --> sources
+  brief -- mail handover rule --> connections
   sources --> connections
   effects --> connections
   connections --> google
@@ -189,7 +190,7 @@ Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **
 | connections | `account_list` | Connected accounts and their state, whether each may be organised, and whether its calendar is granted | Read | `listed` |
 | connections | `account_disconnect` | Erase the sign-in, and the calendar grant with it. The account row stays | You | `disconnected`, `unknown_account` |
 | sources | `mail_check` | Look for new mail in one account or all. `checked` has one entry for each account it looked at, each with its own result: `checked`, `needs_sign_in`, `setup_refused`, `unreadable`, `not_reachable`, `refused_address`, `rate_limited`, `domain_policy`, `already_checking`, `later` or `disconnected` | You | `checked`, `unknown_account` |
-| sources | `source_open` | Where to open the original. A text has an address inside Diligent while its words can be returned, and mail is checked live. A message found gone is marked so. Calls wait for their slice | Read | `open_this`, `gone`, `not_reachable`, `unknown_message`, `reference_level` |
+| sources | `source_open` | Where to open the original. A text has an address inside Diligent while its words can be returned. A call address names its checked revision. Mail is checked live. A message found gone is marked so | Read | `open_this`, `gone`, `not_reachable`, `unknown_message`, `reference_level` |
 | sources | `mail_labels`, `mail_changes` | The Mail tab's folders and labels with their counts, and what changed since a change number. Live from Gmail, nothing kept. An agent at `reference` is answered `reference_level`, and nothing is asked of Google | Read | `labels`, `start`, `changes`, `too_old`, `page_refused`, and what a mailbox that cannot be read answers |
 | sources | `mail_list`, `thread_get` | A page of a place, a label or a search, reading again only what moved; one conversation, the messages asked for read whole, HTML for the person only. Live from Gmail, nothing kept. At `reference` as above | Prepare | `listed`, `thread`, `gone`, `page_refused`, and what a mailbox that cannot be read answers |
 | sources | `mail_change` | Organise up to 50 whole conversations of one mailbox in Gmail: out of the Inbox or back, read or unread, starred or not, one of the person's labels on or off, to Trash or back, spam or not. No permanent deletion. The kept answer names the conversations by ID and what came of each. A mailbox signed in only to read is answered `needs_wider_permission`, and nothing is asked of Google | You | `changed`, `needs_wider_permission`, and what a mailbox that cannot be read answers |
@@ -201,7 +202,7 @@ Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **
 | sources | `line_list` | The lines, with ID, label and reported number | Read | `listed` |
 | sources | `line_set` | Change a line's label | You | `changed`, `unknown_line` |
 | sources | `text_threads`, `text_thread` | A page of the conversations of kept texts, newest first, each with the start of its newest text, optionally on one line or with a search of the kept words; and a page of one conversation, by its thread or a text in it, with its words. Texts past their year are left out, and a device reads neither | Prepare | `listed`, `thread`, `unknown_thread` |
-| sources | `call_list`, `call_get` | The calls, newest first, and one call with its words | Prepare | `listed`, `call`, `gone`, `unknown_call` |
+| sources | `call_list`, `call_get` | The calls, newest first, and one call with its words. A checked original binds the retained revision | Prepare | `listed`, `call`, `gone`, `revision_changed`, `unknown_call` |
 | sorting | `sort_status` | Per account: waiting, held, last complete sort, last attempt. And the open run. The last mail check, the last try and a look back under way join it with `mail_check`, and a separate `lines` list carries each capture line's last complete check-in and last try | Read | `status` |
 | sorting | `sort_start` | Open a sort run, or pick up the caller's own open run | Prepare | `started`, `resumed`, `run_open_elsewhere`, `nothing_waiting` |
 | sorting | `sort_next` | The oldest messages with no outcome, at most 10, for the run named, at `handover_level`. Available messages can be handed over again while they wait. The level applies to mail. `full` passes its words and `reference` makes no request to Google. A text or call comes whole while available. An expired text or call already offered can still be recorded in its open run. A read, as rule 5 means one | Prepare | `messages`, `none_left`, `run_ended` |
@@ -214,6 +215,7 @@ Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **
 | brief | `matter_get` | One matter with its messages, each saying whether its source still has it, its person links (the person's id and the link's state), its history, and its values in the person's fields. The caller asks people for the name | Read | `matter`, `unknown_matter` |
 | brief | `matter_search` | Find matters, including closed ones | Read | `found` |
 | brief | `matter_by_thread` | The matter each of a mailbox's mail conversations belongs to, through its linked messages. Asks Gmail nothing | Read | `found` |
+| brief | `person_history` | One page of a saved person's linked history through confirmed matter assignments and active message links. Includes resolved matters and uses stored source metadata | Read | `listed`, `unknown_person` |
 | brief | `matter_edit` | Change title, notes, due date, kind or lane, on the version the caller was shown | You | `changed`, `already_so`, `unknown_matter` |
 | brief | `matter_set_state` | Done, Waiting, snooze, dismiss or reopen. This stays the person's. Restore from Brief history supplies the displayed matter version | You | `changed`, `already_so`, `unknown_matter`, `changed_since` |
 | brief | `matter_done` | Mark the exact version of a matter Done and return its `done_version` after a change | Act | `changed`, `already_so`, `unknown_matter` |
@@ -227,7 +229,10 @@ Levels: **Read** (see everything), **Prepare** (Read, plus sort and prepare), **
 | links | `link_set_project`, `link_remove_project` | Put a matter on an open project, replacing the one it was on, or take it off. The link it replaces or takes off is marked removed and kept | You | `project_set`, `removed`, `already_so`, `unknown_matter`, `unknown_project`, `project_closed`, `unknown_link` |
 | links | `link_matter_project`, `link_project_matters` | A matter's project, and the matters on a project, each as it now is | Read | `project`, `no_project`, `matters`, `unknown_matter`, `unknown_project` |
 | people | `contact_suggest`, `contact_suggest_in` | Suggest a contact: a name with its numbers and mail addresses, one to a line. An agent suggests with `contact_suggest`; a paired phone suggests through its `contacts_in` door with `contact_suggest_in`, which no agent reaches. Neither takes a request ID, and the same caller's same suggestion while it waits is the waiting one. Nothing becomes a person by it | Prepare for `contact_suggest`; You, or a device, for `contact_suggest_in` | `suggested`, `already_suggested`, and `door_off` for `contact_suggest_in` |
-| people | `person_list`, `person_get`, `person_edit` | The people and one person's page. Piece 1 has `person_get` only, with a person's name and whether the record is confirmed. It says nothing of a person's numbers or addresses | Read, and You for the edit | `listed`, `person`, `unknown_person`, `changed` |
+| people | `person_list` | One page of saved people, searchable by name, with each person's ID, name and recorded confirmation. An upgraded directory may need [preparation](../modules/people/CONTEXT.md#people-directory). | You | `listed`, `preparation_needed` |
+| people | `person_directory_prepare` | Prepare one bounded batch of saved names for the directory. Send a request ID and repeat with a new ID when `more` is returned. | You | `more`, `ready` |
+| people | `person_get` | One person's ID, name and recorded confirmation | Read | `person`, `unknown_person` |
+| people | `person_edit` | Edit a person's record (planned) | You | `changed` |
 | people | `person_find` | Which people hold each of up to 100 numbers or addresses, one to a line, by their whole identity. Never by last digits, and never one picked from several | Read | `found` |
 | people | `person_add` | Add a confirmed person by name | Act | `added` |
 | people | `person_reach_add` | Add a number or address. One person can hold a phone number. Mail addresses may be shared. No request ID or kept answer | Act | `added`, `already_have`, `number_taken`, `unknown_person` |

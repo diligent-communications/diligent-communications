@@ -280,6 +280,21 @@ test('a text from the command line, a text from a paired phone in another thread
   // Each text kept its own conversation and its party as reported.
   const threads = await store.rows<{ thread: string }>("SELECT thread FROM sources_messages WHERE kind = 'text' AND thread IN ('fixture-thread-one', 'fixture-thread-two') ORDER BY thread");
   assert.deepEqual(threads.map((row) => row.thread), ['fixture-thread-one', 'fixture-thread-two']);
+
+  const unknown = await atCommandLine.call('text_add', text({ with: 'Fixture Åsa', thread: 'fixture-thread-three' }));
+  assert.equal(unknown.result, 'added');
+  const again = await sorter.call('sort_next', { run });
+  assert.ok((again.messages as Offered[]).some(({ id }) => id === unknown.message));
+  const recorded = await sorter.call('sort_record', {
+    run, message: unknown.message, outcome: 'linked', kind: 'reply', lane: 'work', title: 'Answer the new fixture', quote: 'Made-up quote',
+    sender: 'Fixture Åsa', person_name: 'Fixture Åsa',
+  });
+  assert.equal(recorded.result, 'recorded');
+  const indexed = await onScreen.call('person_list', { search: 'fixture åsa' });
+  assert.equal(indexed.result, 'listed');
+  const people = indexed.people as Person[];
+  assert.deepEqual(people.map(({ name, confirmed }) => ({ name, confirmed })), [{ name: 'Fixture Åsa', confirmed: 'no' }]);
+  assert.deepEqual((await reader.call('person_get', { person: people[0]!.id })).person, people[0]);
 });
 
 test('once a number is removed it is in no table, kept answer or activity line, and adding it left a line that names only the person', async () => {

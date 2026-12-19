@@ -141,7 +141,11 @@ test('the Northbank sample keeps three readable sources on one follow-up and sup
         const destination = new URL(open.getAttribute('href')!, install.origin);
         const message = messages.find((one) => one.sender === source.sender)!.message;
         assert.equal(destination.origin, install.origin);
-        assert.ok(destination.hash.startsWith(route) && destination.hash.endsWith(`/${message}`), 'the link opens this original on the local install');
+        if (source === voicemail) {
+          assert.equal(destination.hash, `${route}${message}?revision=1`, 'the link opens the checked voicemail revision');
+        } else {
+          assert.ok(destination.hash.startsWith(route) && destination.hash.endsWith(`/${message}`), 'the link opens this original on the local install');
+        }
         page.go(destination.hash);
         await page.until(() => page.document.textContent.includes(source.body), `the full source from ${source.sender}`);
         page.go(hash);

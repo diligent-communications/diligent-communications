@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import type { ActivityEntry } from '../../../contracts/activity.ts';
@@ -13,9 +14,12 @@ import { isAnswer } from '../../../contracts/operation.ts';
 import { newFolder, REPOSITORY, sendHere } from '../../host/test/helpers/local-install.ts';
 import { agentConnection, commandLine, post, screen } from '../../host/test/helpers/ways.ts';
 import type { Way } from '../../host/test/helpers/ways.ts';
+import { linkWrite } from '../../links/src/links.ts';
 import { northbank } from './fixtures/northbank.ts';
+import { openPage } from './helpers/stand-in-page.ts';
 
 const launcher = 'modules/app/test/try-diligent.ts';
+const missingSource = { message: 'northbankmissing', link: 'northbankmissinglink' };
 
 function launch(t: TestContext, folder: string) {
   const child = spawn(process.execPath, [launcher], {
@@ -116,6 +120,144 @@ function issueIdentity(issue: Awaited<ReturnType<Way['call']>>) {
   return { id: issue.issue_id, number: issue.number, state: issue.state, details: issue.details, comments: issue.comments };
 }
 
+function seedMissingSource(folder: string, matter: string) {
+  const db = new DatabaseSync(retainedFile(folder, 'links'));
+  try {
+    const at = new Date().toISOString();
+    const { sql, values } = linkWrite({
+      id: missingSource.link, message: missingSource.message, matter, person: null, kind: 'message', state: 'active',
+      made_by: 'you', made_at: at, accepted_by: null, accepted_at: null, removed_by: null, removed_at: null,
+      quote: 'Fictional link whose original record is missing.', sender: 'Workshop archive', sent_at: at,
+    });
+    assert.equal(db.prepare(sql).run(...values).changes, 1);
+  } finally {
+    db.close();
+  }
+}
+
+async function mountedCustomer(install: ReturnType<typeof at>, owner: ReturnType<typeof screen>, matter: string, notes: string) {
+  const publicFolder = path.join(REPOSITORY, 'modules/app/public');
+  const shell = await install.fetch('/');
+  assert.equal(shell.status, 200);
+  const html = await shell.text();
+  for (const asset of ['app.js', 'contacts.js']) {
+    const response = await install.fetch(`/${asset}`);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), readFileSync(path.join(publicFolder, asset), 'utf8'), `mounted ${asset}`);
+  }
+  const page = await openPage({
+    html, script: pathToFileURL(path.join(publicFolder, 'app.js')), hash: '#/contacts', origin: install.origin,
+    media: (query) => query.startsWith('(max-width:'),
+    headers: () => ({
+      origin: install.origin, 'sec-fetch-site': 'same-origin',
+      cookie: Array.from(owner.cookies, ([name, value]) => `${name}=${value}`).join('; '),
+    }),
+  });
+  const q = (selector: string) => {
+    const node = page.document.querySelector(selector);
+    assert.ok(node, selector);
+    return node;
+  };
+  const query = async (words: string) => {
+    q('[data-contacts-query]').value = words;
+    await q('[data-contacts-search]').fire('submit');
+  };
+  const rows = () => page.document.querySelectorAll('[data-contact-row]');
+  const history = () => page.document.querySelectorAll('[data-history-row]');
+  const findHistory = (words: string) => history().find((row) => row.textContent.includes(words));
+
+  try {
+    await page.until(() => rows().length === 2, 'the saved directory');
+    await query(northbank.contact.name.toUpperCase());
+    await page.until(() => rows().length === 2, 'two distinct results for the same name');
+    const contact = rows().find((row) => row.textContent.includes(northbank.contact.email));
+    const other = rows().find((row) => row.textContent.includes(northbank.contact.sameNameEmail));
+    assert.ok(contact && other);
+    const contactHref = contact.getAttribute('href')!;
+    const otherHref = other.getAttribute('href')!;
+    assert.notEqual(contactHref, otherHref);
+    page.go(otherHref);
+    await page.until(() => q('[data-contact-state]').textContent.includes('No currently linked history'), 'unlinked same-name contact');
+    page.go('#/contacts');
+    await page.until(() => !q('[data-contacts-list]').hidden, 'directory return');
+    await query(northbank.contact.email);
+    await page.until(() => rows().length === 1, 'exact saved email');
+    assert.equal(rows()[0]!.getAttribute('href'), contactHref);
+
+    const person = contactHref.split('/').at(-1)!;
+    let historyAnswer: Record<string, unknown> | undefined;
+    page.rewrite('person_history', (answer) => { historyAnswer = answer; return answer; }, { when: (input) => input.person === person });
+    page.go(contactHref);
+    await page.until(() => findHistory('Voicemail') !== undefined, 'the linked contact voicemail');
+    assert.equal(historyAnswer?.result, 'listed');
+    assert.ok(!JSON.stringify(historyAnswer).includes(notes));
+    assert.ok(!q('[data-contact-detail]').textContent.includes(notes));
+    const missing = findHistory('Original record could not be found.');
+    assert.ok(missing && missing.getAttribute('data-history-row')?.startsWith(`${matter}:${missingSource.message}:`));
+    assert.equal(missing.querySelector('button'), null);
+
+    const voicemail = findHistory('Voicemail')!;
+    assert.equal(voicemail.querySelector('.contacts-matter-link')?.getAttribute('href'), `#/matter/${matter}`);
+    await voicemail.querySelector('button')!.fire('click');
+    const originalLink = () => voicemail.querySelector('a[data-contact-focus="original"]');
+    await page.until(() => originalLink() !== null, 'checked Contacts original');
+    const href = originalLink()!.getAttribute('href')!;
+    const checked = /^#\/calls\/([a-z0-9]+)\?revision=1$/.exec(href);
+    assert.ok(checked);
+    const message = checked[1]!;
+    assert.ok(voicemail.getAttribute('data-history-row')?.startsWith(`${matter}:${message}:`));
+    page.go(href);
+    await page.until(() => q('[data-view="calls"]').querySelector('.calls-transcript')?.textContent === northbank.voicemail.body, 'the exact checked transcript');
+    assert.deepEqual(page.requests.findLast(({ operation }) => operation === 'call_get')?.input, { message, revision: 1 });
+
+    const readIssue = async (launchIssue: () => Promise<void>) => {
+      let found: ReturnType<typeof issueIdentity> | undefined;
+      page.rewrite('github_issue_read', (answer) => {
+        found = issueIdentity(answer as Awaited<ReturnType<Way['call']>>);
+        return answer;
+      }, { when: (input) => input.matter === matter });
+      await launchIssue();
+      await page.until(() => found !== undefined && q('[data-github-sync]').textContent.includes('Open on GitHub'), 'the exact linked issue');
+      assert.equal(q('[data-github-status] a').textContent, `GitHub issue #${northbank.issue.number}`);
+      assert.ok(!q('[id="github-issue"]').textContent.includes(notes));
+      await q('[data-github-close]').fire('click');
+      return found!;
+    };
+
+    page.go(contactHref);
+    await page.until(() => findHistory('Voicemail') !== undefined, 'back at the contact');
+    const toMatter = findHistory('Voicemail')!.querySelector('.contacts-matter-link')!;
+    await toMatter.fire('click');
+    page.go(toMatter.getAttribute('href')!);
+    await page.until(() => q('[data-matter]').getAttribute('data-shows') === matter &&
+      q('[data-matter]').querySelector('[data-more-anchor]') !== null, 'the linked matter in the Brief shell');
+    assert.equal(q('[data-matter-back]').getAttribute('href'), contactHref);
+    assert.ok(q('[data-matter]').textContent.includes(notes));
+    const detail = await owner.call('matter_get', { matter });
+    const source = (detail.messages as { link: string; message: string }[]).find((row) => row.message === message);
+    assert.ok(source);
+    const space = () => q(`[data-matter] [data-message-source="${source.link}"]`);
+    await space().querySelector('button')!.fire('click');
+    await page.until(() => space().querySelector(`a[href="${href}"]`) !== null, 'the same checked Brief original');
+    assert.deepEqual(page.requests.filter(({ operation }) => operation === 'source_open').map(({ input }) => input), [{ message }, { message }]);
+    const fromContact = await readIssue(async () => {
+      await q('[data-matter] [data-more-anchor]').fire('click');
+      await q('[id="more"]').fire('click', { target: q('[data-more="github"]') });
+    });
+    page.go('#/');
+    const issueRow = `[data-row-issue="${matter}"] .row-issue`;
+    await page.until(() => page.document.querySelector(issueRow) !== null, 'the saved issue on the Brief row');
+    const fromBrief = await readIssue(() => q(issueRow).fire('click'));
+    assert.deepEqual(fromContact, fromBrief);
+    await page.idle();
+    assert.deepEqual(page.failures, []);
+    return { person, sameNamePerson: otherHref.split('/').at(-1), matter, message, link: source.link, href,
+      issue: { fromContact: fromContact.id, fromBrief: fromBrief.id, number: fromBrief.number }, missingSource };
+  } finally {
+    await page.close();
+  }
+}
+
 async function decisionActivity(owner: Way, agent: string) {
   const activity = await owner.call('activity_list', { who: `agent:${agent}` });
   assert.equal(activity.result, 'listed');
@@ -131,6 +273,7 @@ async function agentDecision(install: ReturnType<typeof at>, owner: Way, matter:
   const prepare = await agentConnection(install, String(created.token));
   try {
     assert.deepEqual((await prepare.call('whoami')).agent, { id, name, level: 'prepare' });
+    assert.equal((await prepare.call('person_list')).result, 'not_allowed');
     assert.equal((await prepare.call('matter_done', refusalInput)).result, 'not_allowed');
     assert.deepEqual((await owner.call('matter_get', { matter: matter.id })).matter, matter);
   } finally {
@@ -158,6 +301,7 @@ async function agentDecision(install: ReturnType<typeof at>, owner: Way, matter:
       return response.structuredContent;
     };
     assert.deepEqual(await bridgeCall('whoami'), await direct.call('whoami'));
+    assert.equal((await direct.call('person_list')).result, 'not_allowed');
     const link = await direct.call('github_issue_link_status', { matter: matter.id });
     assert.equal(link.result, 'issue_link_status');
     assert.equal(link.state, 'open');
@@ -213,9 +357,11 @@ test('the Northbank command keeps its customer decision, Mail and one simulated 
     assert.ok(matter);
     const notes = 'Keep the fictional pump and crew available until noon.';
     const due = started.expiry.slice(0, 10);
+    seedMissingSource(folder, matter.id);
     assert.equal((await owner.call('matter_edit', { matter: matter.id, version: matter.version, notes, due })).result, 'changed');
     const original = await checkedOriginal(owner, matter);
     const issue = issueIdentity(await owner.call('github_issue_read', { matter: matter.id }));
+    const mounted = await mountedCustomer(install, owner, matter.id, notes);
     const githubFile = retainedFile(folder, 'northbank_github_requests');
     const beforeDecision = githubRequests(githubFile);
     assert.ok(beforeDecision.some(({ operation }) => operation === 'ReadIssue'));
@@ -302,6 +448,7 @@ test('the Northbank command keeps its customer decision, Mail and one simulated 
     const reopenedLink = await visitor.call('github_issue_link_status', { matter: matter.id });
     assert.deepEqual(reopenedLink, decision.link);
     assert.deepEqual(issueIdentity(await visitor.call('github_issue_read', { matter: matter.id })), issue);
+    assert.deepEqual(await mountedCustomer(freshHost, visitor, matter.id, notes), mounted);
     assert.deepEqual(await decisionActivity(visitor, decision.actor.id), decision.decisions);
     const drafts = await visitor.call('mail_list', { account, place: 'drafts' });
     const sentItems = await visitor.call('mail_list', { account, place: 'sent' });
@@ -357,6 +504,7 @@ test('the Northbank command keeps its customer decision, Mail and one simulated 
       command: `node ${launcher}`, revision: reopened.revision, launches: [first.pid, second.pid],
       origins: [started.origin, reopened.origin], expiry: reopened.expiry, matter: restored.id, notes, due,
       original, issue: { id: issue.id, number: issue.number, repositoryId: northbank.issue.repository_id, state: issue.state },
+      mounted: { ...mounted, phases: ['New', 'Reopened'], privateNotes: 'owner matter only in mounted views and absent from provider requests' },
       actor: decision.actor, receipts: { denied: decision.refusal, done: decision.done, undo: decision.undo, activity: decision.decisions },
       github: { beforeDecision: beforeDecision.length, afterDecision: beforeDecision.length, afterReopen: outbound.length,
         operations: outbound.map(({ operation }) => operation), mutations: 0, privateNoteMatches: 0 },

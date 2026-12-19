@@ -9,6 +9,7 @@ import { mailWriter } from './mail-write.js';
 import { mountSmsComposer, smsPreviewScope } from './sms-composer.js';
 import { smsDraftStore } from './sms-drafts.js';
 import { callDirection, callOriginal, makeCallsView } from './calls.js';
+import { makeContactsView } from './contacts.js';
 import { parseProjectsRoute, projectPicker, projectsView } from './projects.js';
 import { calendarOnMatter, calendarOpened, waitingByMatter } from './calendar.js';
 import { CAPTURE_DOOR_WORDS, CAPTURE_KIND_WORDS, CAPTURE_STATE_LABELS, TEXT_GRID_COLUMNS, TEXT_RETENTION_NOTE, TEXT_SEARCH_NOTE, TEXT_VIEWS, captureCodeLifetimeMs, captureDeviceSummary, captureHealthSummary, captureLineInfo, captureStatusItems, conversationKey, nameBatches, nameLookupValues, nameOf, parseTextsRoute, soleHolderNames, textBubbleGroups, textDefaultView, textGridValues, textNameValues, textOriginal, textRowWords, textsHref } from './texts.js';
@@ -17,6 +18,7 @@ export { TEXT_RETENTION_NOTE, captureCodeLifetimeMs, captureHealthSummary, captu
 
 export const OPERATION_PATH = '/api/';
 let callsPage;
+let contactsPage;
 
 // The request the screen sends for one operation. The session travels as a
 // cookie the browser keeps, which this script cannot read.
@@ -875,6 +877,7 @@ function forgetSession({ fromPeer = false, confirmedSignOut = false } = {}) {
   drawn.latest += 1;
   drawn.session += 1;
   callsPage?.clear();
+  contactsPage?.clear();
   Object.assign(view, { lanes: [], picked: [], walkAgent: null, agents: null, filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), mailboxAddresses: new Map(), lineLabels: new Map(), views: null, fields: [], from: null, calendar: new Map() });
   view.github.clear();
   view.drafts.clear();
@@ -5548,7 +5551,7 @@ function smsReplyControl(input) {
           if (!live()) return;
           const destination = target.kind === 'conversation'
             ? textsHref({ view: texts.mode, openLine: target.line, thread: target.thread, message: target.message })
-            : target.kind === 'call' ? callOriginal(`/#/calls/${target.call}`, target.call) : `#/matter/${target.matter}?at=messages`;
+            : target.kind === 'call' ? `#/calls/${target.call}` : `#/matter/${target.matter}?at=messages`;
           if (!destination) return;
           retireSmsMount();
           if (destination === location.hash) button.focus();
@@ -11152,6 +11155,7 @@ export function viewsFor(path, beside) {
     mail: path === '/mail' || path.startsWith('/mail/thread/'),
     texts: path === '/texts' || path.startsWith('/texts/'),
     calls: path === '/calls' || path.startsWith('/calls/'),
+    contacts: path === '/contacts' || path.startsWith('/contacts/'),
     search: path === '/search',
     held: path === '/held',
     accounts: path === '/accounts',
@@ -11189,6 +11193,7 @@ export function scrollResets(before, now, wide, beside = wide) {
     }
     return [...(same('line') && same('search') && same('view') ? [] : ['list']), ...(same('open_line') && same('thread') && same('message') && before.path === now.path ? [] : ['reading'])];
   }
+  if (from.contacts && to.contacts && wide) return ['contact-detail'];
   return 'all';
 }
 
@@ -11205,11 +11210,12 @@ export function scrollOwnerFor(views, reading) {
   if (views.mail || views.texts) {
     return reading ? 'reading' : 'list';
   }
+  if (views.contacts) return reading ? 'contact-detail' : 'contacts';
   return 'page';
 }
 
 // The views the navigation shows only on a wide screen, which More lists.
-const MORE_VIEWS = ['projects', 'held', 'accounts', 'start'];
+const MORE_VIEWS = ['contacts', 'projects', 'held', 'accounts', 'start'];
 
 // The navigation entry an address belongs to.
 function navFor(path, params) {
@@ -11224,6 +11230,7 @@ function navFor(path, params) {
     return 'texts';
   }
   if (path === '/calls' || path.startsWith('/calls/')) return 'calls';
+  if (path === '/contacts' || path.startsWith('/contacts/')) return 'contacts';
   if (path === '/projects' || path.startsWith('/projects/')) {
     return 'projects';
   }
@@ -11374,6 +11381,7 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
     mailLeft();
   }
   if (!views.calls) callsPage?.clear();
+  if (!views.contacts) contactsPage?.leave();
   const here = navFor(path, params);
   for (const link of document.querySelectorAll('[data-nav]')) {
     link.setAttribute('aria-current', link.getAttribute('data-nav') === here ? 'page' : 'false');
@@ -11464,11 +11472,21 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
     callsPage ??= makeCallsView({ root: document.querySelector('[data-view="calls"]'), el, call, whenName, rerender, personNames, sourceGlyph,
       smsReply: (row) => smsReplyControl({ origin: 'call', call: row.message, ...(row.matter ? { matter: row.matter.id } : {}) }) });
     await callsPage.render(path);
+  } else if (views.contacts) {
+    contactsPage ??= makeContactsView({
+      root: document.querySelector('[data-view="contacts"]'), el,
+      call: (operation, input, valid) => valid?.() === false ? SESSION_ENDED : call(operation, input),
+      gmailOriginal, sourceIcon: sourceGlyph, within, gridLimit: GRID_START_LIMIT,
+    });
+    await contactsPage.render(path);
   } else if (views.matter) {
     view.open = null;
     const show = briefListMode(params);
-    document.querySelector('[data-matter-back]').setAttribute('href', fromList('#/', show));
-    document.querySelector('[data-matter-back-label]').textContent = show === 'history' ? 'Brief history' : 'The Brief';
+    const origin = matterLinkEntry?.href === route ? matterLinkEntry.origin : contactsPage?.matterOrigin(route);
+    const back = document.querySelector('[data-matter-back]');
+    back.setAttribute('href', origin ?? fromList('#/', show));
+    back.querySelector('[data-matter-back-label]').textContent = origin?.startsWith('#/contacts/') ? 'Back to contact'
+      : origin?.startsWith('#/search') ? 'Back to Search' : show === 'history' ? 'Brief history' : 'The Brief';
     await renderMatter(open, params, boxes[1].box, boxes[1].state, token, stateRefresh, keepMatter, matterReply);
   } else if (views.search) {
     await renderSearch(params.get('words') ?? '', token);
@@ -11675,7 +11693,7 @@ if (typeof document !== 'undefined') {
   window.addEventListener('pageshow', (event) => { if (event.persisted && mailShown()) writer.enter(mail.place); });
   // Gmail's own letters, when focus is not in a field, and Escape in Texts.
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !event.defaultPrevented && escapeTexts()) {
+    if (event.key === 'Escape' && !event.defaultPrevented && (contactsPage?.escape() || escapeTexts())) {
       event.preventDefault?.();
       return;
     }
@@ -11690,7 +11708,9 @@ if (typeof document !== 'undefined') {
       return;
     }
     const views = viewsFor(readRoute().path, screenIs(MATTER_BESIDE));
-    const readingOpen = views.texts
+    const readingOpen = views.contacts
+      ? !document.querySelector('[data-contact-detail]').hidden
+      : views.texts
       ? !document.querySelector('[data-texts-reading]').hidden
       : !document.querySelector('[data-mail-reading]').hidden;
     const owner = scrollOwnerFor(views, readingOpen);
@@ -11958,6 +11978,7 @@ if (typeof document !== 'undefined') {
     grid.sourceFocus = grid.doneFocus = grid.issueFocus = null;
     if (githubIssueRoute !== null && githubIssueRoute !== location.hash) closeGitHubIssue();
     const now = readRoute();
+    contactsPage?.remember(now.path);
     const restore = briefEntry && now.path === '/' && (location.hash || '#/') === briefEntry.origin
       && shownBefore.path === briefEntry.href.split('?')[0].slice(1) ? briefEntry : null;
     if (pendingBriefBack && (location.hash || '#/') !== pendingBriefBack.origin) pendingBriefBack = null;

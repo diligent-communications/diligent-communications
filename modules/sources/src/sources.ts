@@ -236,8 +236,11 @@ export function stillReturnableCalls(calls: ReadonlyMap<string, Pick<CallHandove
   );
 }
 
-export function stillAvailableCall(id: string): Write {
-  return stillTrue(`SELECT 1 FROM sources_messages AS m WHERE m.id = ? AND ${HAS_CALL}`, [id]);
+export async function availableCallRevision(store: Store, id: string): Promise<number | undefined> {
+  const [call] = await store.rows<{ revision: number }>(
+    `SELECT c.revision FROM sources_messages AS m JOIN sources_calls AS c ON c.message = m.id WHERE m.id = ? AND ${HAS_CALL}`, id,
+  );
+  return call?.revision;
 }
 
 export function stillCallRevision(message: string, revision: number): Write {

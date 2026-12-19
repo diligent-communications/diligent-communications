@@ -8329,7 +8329,7 @@ test('the Brief Source icon keeps Waiting context and checks the chosen Text or 
     const database = await own.install.database();
     const messages = [
       { message: String(text.message), sent_at: earlier, href: `#/texts/${line}/${text.message}`, label: 'Open in Texts' },
-      { message: String(call.message), sent_at: later, href: `#/calls/${call.message}`, label: 'Open in Calls' },
+      { message: String(call.message), sent_at: later, href: `#/calls/${call.message}?revision=1`, label: 'Open in Calls' },
     ].map((item) => ({ ...item, link: newLinkId() }));
     for (const item of messages) {
       const write = linkWrite({ id: item.link, kind: 'message', matter: waiting.id, message: item.message, person: null, state: 'active', made_by: 'you', made_at: later, accepted_by: null, accepted_at: null, removed_by: null, removed_at: null, quote: 'Synthetic note.', sender: 'Cedar Roofing', sent_at: item.sent_at });

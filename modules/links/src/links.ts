@@ -118,6 +118,52 @@ export async function mattersOfMessages(store: Store, messages: readonly string[
   );
 }
 
+export type PersonHistoryLink = Pick<Link, 'matter' | 'message'> & { at: string; shared: boolean };
+export type PersonHistoryBoundary = { at: string; key: string };
+
+const CONFIRMED_PERSON_LINK = "kind = 'person' AND state = 'active' AND (made_by = 'you' OR accepted_by = 'you')";
+
+// A current page of active message links on the person's confirmed matters.
+// A matter with no active messages has its own row dated by the assignment.
+// The boundary uses the source ID, so moving a message keeps its place when
+// both matters are still linked to the person.
+export async function linkedHistoryOfPerson(
+  store: Store,
+  person: string,
+  { size = 30, before }: { size?: number; before?: PersonHistoryBoundary } = {},
+): Promise<{ rows: PersonHistoryLink[]; next: PersonHistoryBoundary | null }> {
+  if (!Number.isInteger(size) || size < 1 || size > 100) {
+    throw new RangeError('A linked history page takes 1 to 100 rows.');
+  }
+  const found = await store.rows<Omit<PersonHistoryLink, 'shared'> & { key: string; shared: 0 | 1 }>(
+    `WITH candidates AS (
+       SELECT assignment.matter, msg.message,
+              strftime('%Y-%m-%dT%H:%M:%fZ', COALESCE(msg.sent_at, assignment.accepted_at, assignment.made_at)) AS at,
+              CASE WHEN msg.message IS NULL THEN 'matter:' || assignment.matter ELSE 'message:' || msg.message END AS key
+       FROM (SELECT matter, accepted_at, made_at FROM links INDEXED BY links_person_in_force
+             WHERE person = ? AND state <> 'removed' AND ${CONFIRMED_PERSON_LINK}) AS assignment
+       LEFT JOIN links AS msg ON msg.matter = assignment.matter AND msg.kind = 'message' AND msg.state = 'active'
+     ), page AS (
+       SELECT matter, message, at, key FROM candidates
+       ${before === undefined ? '' : 'WHERE (at, key) < (?, ?)'}
+       ORDER BY at DESC, key DESC LIMIT ?
+     )
+     SELECT matter, message, at, key, EXISTS (
+       SELECT 1 FROM links WHERE links.matter = page.matter AND person <> ? AND state <> 'removed' AND ${CONFIRMED_PERSON_LINK}
+     ) AS shared FROM page ORDER BY at DESC, key DESC`,
+    person,
+    ...(before === undefined ? [] : [before.at, before.key]),
+    size + 1,
+    person,
+  );
+  const page = found.slice(0, size);
+  const last = page.at(-1);
+  return {
+    rows: page.map(({ matter, message, at, shared }) => ({ matter, message, at, shared: shared === 1 })),
+    next: found.length > size && last !== undefined ? { at: last.at, key: last.key } : null,
+  };
+}
+
 // A write that changes nothing, and makes the landing clash unless the matter
 // still has exactly `count` person links, removed ones included, and exactly
 // `inForce` of them not removed. A part adds it when what it writes rests on

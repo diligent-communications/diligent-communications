@@ -569,6 +569,7 @@ export async function openPage(options: {
   let hash = options.hash;
   const failures: unknown[] = [];
   const location = {
+    replace(next: string) { this.hash = next; },
     get hash() {
       return hash;
     },

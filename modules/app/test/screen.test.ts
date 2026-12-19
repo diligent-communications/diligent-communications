@@ -112,7 +112,7 @@ test('every operation for the screen has a caller, and each form takes inputs it
   const mainCalls = calledByScript(source);
   // Calls is drawn by calls.js, Projects & Goals and a matter's project by
   // projects.js, and a matter's event proposal by calendar.js.
-  const viewScripts = await Promise.all(['mail-write.js', 'mail-send.js', 'calls.js', 'projects.js', 'calendar.js', 'sms-composer.js', 'sms-drafts.js'].map((file) => readFile(path.join(publicFolder, file), 'utf8')));
+  const viewScripts = await Promise.all(['mail-write.js', 'mail-send.js', 'calls.js', 'contacts.js', 'projects.js', 'calendar.js', 'sms-composer.js', 'sms-drafts.js'].map((file) => readFile(path.join(publicFolder, file), 'utf8')));
   const called = new Set([...mainCalls, ...viewScripts.flatMap((file) => [...calledByScript(file)])]);
   // Google's return reaches account_connect_finish: the browser is sent back
   // to the return address, which the screen shows the person to give Google.
@@ -487,8 +487,8 @@ test("a message's Source opens only a validated Gmail, Texts or matching Calls a
 
 test('a Calls original must be the exact internal address of the current source', async () => {
   const { callOriginal } = await import(pathToFileURL(path.join(publicFolder, 'calls.js')).href);
-  assert.equal(callOriginal('/#/calls/currentcall', 'currentcall'), '#/calls/currentcall');
-  for (const address of ['/#/calls/othercall', '/#/calls/currentcall?x=1', 'https://example.test/#/calls/currentcall',
+  assert.equal(callOriginal('/#/calls/currentcall?revision=0', 'currentcall'), '#/calls/currentcall?revision=0');
+  for (const address of ['/#/calls/othercall?revision=1', '/#/calls/currentcall', '/#/calls/currentcall?revision=01', '/#/calls/currentcall?revision=%31', '/#/calls/currentcall?revision=1&revision=2', '/#/calls/currentcall?x=1', 'https://example.test/#/calls/currentcall',
     '/#/calls/currentcall/extra', '/#/texts/line/currentcall', '/#/calls/%63urrentcall', undefined]) {
     assert.equal(callOriginal(address, 'currentcall'), null);
   }
@@ -1248,8 +1248,7 @@ test("every entry of the navigation has a name a screen reader says, on a phone 
   // On a phone the Brief's long name is not shown, and its short one is.
   assert.ok(css.includes('.nav-link:has(.nav-short) .nav-name {\n    display: none;\n  }') || css.includes('.nav-link:has(.nav-short) .nav-name {\r\n    display: none;\r\n  }'));
   const links = Array.from(page.matchAll(/<a class="nav-link[^"]*"[^>]*>([\s\S]*?)<\/a>/g), ([, inner]) => inner!);
-  // The nine views, Calls, Projects & Goals, and More, which a phone shows in their stead.
-  assert.equal(links.length, 12);
+  assert.equal(links.length, 13);
   for (const inner of links) {
     // Each has a name as words, and no name is hidden from a screen reader.
     assert.match(inner, /<span class="nav-name">[^<]+<\/span>/);

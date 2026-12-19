@@ -2,12 +2,14 @@ import { MAIN_ACTIONS, MATTER_KINDS, isDate, isHistoryLine, isLane, isMatter } f
 import type { HistoryLine, MainAction, Matter, MatterKind, MatterState, PersonField } from '../../../contracts/matter.ts';
 import type { Answer, Outcome, Work, Write } from '../../../contracts/operation.ts';
 import { isUtcTime } from '../../../contracts/record-fields.ts';
-import { levelOf, levelReaches, whoOf } from '../../../contracts/who.ts';
+import { isId, levelOf, levelReaches, whoOf } from '../../../contracts/who.ts';
 import type { Who } from '../../../contracts/who.ts';
 import type { BriefLine, BriefLinePerson } from '../../../contracts/brief-line.ts';
 import type { Field } from '../../../contracts/field.ts';
 import type { Link } from '../../../contracts/link.ts';
-import { linkById, linkHistory, linksInForceOf, linksOfMatter, mattersOfMessages, moveWrites, newLinkId } from '../../links/src/links.ts';
+import { referenceRefusal } from '../../connections/src/connections.ts';
+import { linkById, linkedHistoryOfPerson, linkHistory, linksInForceOf, linksOfMatter, mattersOfMessages, moveWrites, newLinkId } from '../../links/src/links.ts';
+import type { PersonHistoryBoundary } from '../../links/src/links.ts';
 import { peopleByIds } from '../../people/src/people.ts';
 import { storedMailParent } from '../../sources/src/mail-read.ts';
 import { originOf } from '../../sources/src/origin.ts';
@@ -15,7 +17,7 @@ import { linkedSources, mailOfThreads, stillReturnableCalls } from '../../source
 import type { CallHandover } from '../../sources/src/sources.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
-import { REPLY_CONTEXT_RESULTS, SEARCH_LIMIT, THREADS_LIMIT } from './operations.ts';
+import { PERSON_HISTORY_SIZE, REPLY_CONTEXT_RESULTS, SEARCH_LIMIT, THREADS_LIMIT } from './operations.ts';
 import { FIELDS_COLUMN, VALUES_COLUMN, fieldsOf, valuesOf, viewsWork } from './views.ts';
 
 // The matters and their dated history. A matter's row is never deleted, and
@@ -114,6 +116,35 @@ const COLUMNS =
   'id, version, kind, lane, title, next_action, owed_by, summary, latest_update, timing, state, snoozed_until, main_action, notes, due, set_by_you';
 
 type MatterRow = Omit<Matter, 'set_by_you'> & { set_by_you: string };
+type MatterSummary = Pick<Matter, 'id' | 'title' | 'state'>;
+
+async function matterSummaries(store: Store, ids: readonly string[]): Promise<Map<string, MatterSummary>> {
+  if (ids.length === 0) return new Map();
+  const matters = await store.rows<MatterSummary>(
+    'SELECT id, title, state FROM brief_matters WHERE id IN (SELECT value FROM json_each(?))',
+    JSON.stringify([...new Set(ids)]),
+  );
+  return new Map(matters.map((matter) => [matter.id, matter]));
+}
+
+function historyCursor(person: string, size: number, { at, key }: PersonHistoryBoundary): string {
+  return JSON.stringify([person, size, at, key]);
+}
+
+function historyBoundary(page: string, person: string, size: number): PersonHistoryBoundary | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(page);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(value) || value.length !== 4) return undefined;
+  const [owner, count, at, key]: unknown[] = value;
+  if (owner !== person || count !== size || !isUtcTime(at) || new Date(at).toISOString() !== at || typeof key !== 'string') return undefined;
+  const [kind, id, ...extra] = key.split(':');
+  if ((kind !== 'matter' && kind !== 'message') || !isId(id) || extra.length !== 0) return undefined;
+  return historyCursor(person, size, { at, key }) === page ? { at, key } : undefined;
+}
 
 function matterOf(row: MatterRow): Matter {
   return { ...row, set_by_you: JSON.parse(row.set_by_you) as PersonField[] };
@@ -471,9 +502,7 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
       // links; and those matters' titles and states, here.
       const messages = await mailOfThreads(store, account, threads);
       const links = await mattersOfMessages(store, messages.map((message) => message.id));
-      const matterIds = [...new Set(links.map((link) => link.matter))];
-      const matters = matterIds.length === 0 ? [] : await store.rows<{ id: string; title: string; state: string }>('SELECT id, title, state FROM brief_matters WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(matterIds));
-      const byId = new Map(matters.map((matter) => [matter.id, matter]));
+      const byId = await matterSummaries(store, links.map((link) => link.matter));
       const threadOf = new Map(messages.map((message) => [message.id, message.thread]));
       const pairs = new Map<string, { thread: string; matter: string; title: string; state: string }>();
       for (const link of links) {
@@ -485,6 +514,51 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
       }
       const found = [...pairs.values()];
       return { answer: { result: 'found', description: `${new Set(found.map((one) => one.thread)).size} of these conversations of the mailbox ${account} belong to a matter.`, matters: found } };
+    },
+
+    async person_history({ caller, input }) {
+      const person = input.person;
+      if (!isId(person)) return { answer: { result: 'invalid_input', description: 'Give a saved person ID.' } };
+      const size = Number(input.size ?? PERSON_HISTORY_SIZE);
+      const before = input.page === undefined ? undefined : historyBoundary(String(input.page), person, size);
+      if (input.page !== undefined && before === undefined) {
+        return { answer: { result: 'invalid_input', description: 'Use the next cursor from person_history with the same person and size.' } };
+      }
+      const [saved] = await peopleByIds(store, [person]);
+      if (saved === undefined) return { answer: { result: 'unknown_person', description: 'No person has that ID.' } };
+
+      const { rows, next } = await linkedHistoryOfPerson(store, person, { size, before });
+      const ids = rows.flatMap(({ message }) => message === null ? [] : [message]);
+      const [matters, origins, availability] = await Promise.all([
+        matterSummaries(store, rows.map(({ matter }) => matter)), originOf(store, ids, { voicemail: true }), linkedSources(store, ids),
+      ]);
+      const mail = [...origins.values()].find(({ kind }) => kind === 'mail');
+      // The handover rule applies to the install, so check once for the page.
+      const mailRestricted = mail !== undefined && (await referenceRefusal(store, caller, mail.account)) !== undefined;
+      const history = rows.map(({ matter, message, at, shared }) => {
+        const details = matters.get(matter) ?? { id: matter, title: null, state: null };
+        if (message === null) return { matter: details, message, at, shared, source: null };
+
+        const origin = origins.get(message);
+        const reachable = availability.get(message)?.reachable;
+        const status = origin === undefined && reachable === undefined ? 'missing'
+          : origin === undefined || reachable === undefined ? 'partial'
+          : reachable === 'gone' ? 'gone'
+          : mailRestricted && origin.kind === 'mail' ? 'reference_level'
+          : reachable === 'not_reachable' ? 'not_reachable'
+          : 'check_on_demand';
+        const open = status === 'check_on_demand' || status === 'not_reachable' ? 'source_open' : null;
+        return {
+          matter: details, message, at, shared,
+          source: { kind: origin?.kind ?? null, account: origin?.account ?? null, ...(origin?.via === 'voicemail' ? { via: origin.via } : {}), status, open },
+        };
+      });
+      return {
+        answer: {
+          result: 'listed', description: history.length === 0 ? 'No linked history on this page.' : 'Linked history only.', coverage: 'linked_history',
+          person: { id: saved.id, confirmed: saved.confirmed }, history, next: next === null ? null : historyCursor(person, size, next),
+        },
+      };
     },
 
     async matter_edit({ caller, input, now }) {

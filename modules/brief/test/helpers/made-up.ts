@@ -250,12 +250,12 @@ function hoursBefore(now: Date, hours: number): Date {
 
 // The writes of the made-up Brief, as made by the agent `agent`. Each call
 // gives new IDs.
-export function madeUpBrief(agent: Who, now: Date): MadeUpBrief {
+export function madeUpBrief(agent: Who, now: Date, writePerson = personWrite): MadeUpBrief {
   const brief: MadeUpBrief = { writes: [], matters: {}, messages: {}, personLinks: {}, people: {} as Record<PersonLabel, string> };
   for (const [label, name] of Object.entries(PEOPLE) as [PersonLabel, string][]) {
     const id = newMatterId();
     brief.people[label] = id;
-    brief.writes.push(personWrite({ id, name, confirmed: 'no' }, hoursBefore(now, 400)));
+    brief.writes.push(writePerson({ id, name, confirmed: 'no' }, hoursBefore(now, 400)));
   }
   for (const made of MATTERS) {
     const id = newMatterId();
@@ -333,8 +333,8 @@ export function madeUpBrief(agent: Who, now: Date): MadeUpBrief {
 
 // Writes the made-up Brief into a test install's database. The install's
 // tables are made by its first request, so the caller makes one first.
-export async function loadMadeUpBrief(database: Database, agent: Who, now: Date = new Date()): Promise<MadeUpBrief> {
-  const brief = madeUpBrief(agent, now);
+export async function loadMadeUpBrief(database: Database, agent: Who, now: Date = new Date(), writePerson = personWrite): Promise<MadeUpBrief> {
+  const brief = madeUpBrief(agent, now, writePerson);
   for (const write of brief.writes) {
     await database.prepare(write.sql).bind(...write.values).run();
   }

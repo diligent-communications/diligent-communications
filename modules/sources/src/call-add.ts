@@ -13,7 +13,7 @@ const NEWEST = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes')";
 const PART_DEADLINE = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+7 days')";
 const MAX_WORDS = 20_000;
 const MAX_PARTS = 8;
-const MAX_REVISION = 2_147_483_647;
+export const MAX_REVISION = 2_147_483_647;
 const MANUAL_LINE = 'manualcalls';
 
 export const callSteps = [

@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../store/CONTEXT.md", "../../contracts/CONTEXT.md#history-line", "../../contracts/CONTEXT.md#link", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["Every link, and its undo", "A person accepted on a matter, or taken off it", "The matter of a linked message", "A matter on a project, read from either end"]
+produces: ["Every link, and its undo", "A person accepted on a matter, or taken off it", "The matter of a linked message", "The linked history of a person", "A matter on a project, read from either end"]
 ---
 # links — What belongs to what
 
@@ -82,6 +82,32 @@ Operations, from the [operations table](../../map/target.md#operations). `link_m
 ### Outputs
 
 - The matter of a linked message
+
+## Linked history of a person
+
+### Inputs
+
+- Working: `src/links.ts`
+- Reference: [Link](../../contracts/CONTEXT.md#link)
+- Reference: [store](../store/CONTEXT.md)
+
+### Process
+
+`linkedHistoryOfPerson(store, person, { size, before })` reads one page. Size defaults to 30 and accepts whole numbers from 1 to 100. Pass the returned `next` as `before` for the same person. The query reads current links in one statement and fetches one extra row to find the end of the page. It scans the existing unique index of in-force person assignments for the selected person and uses the existing by-matter index for active messages. This read uses Links' first four schema steps.
+
+Each row carries `matter`, `message`, `at` and `shared`. A matter qualifies when the selected person's assignment is active and was made or accepted by the owner. The page includes every qualifying matter regardless of its Brief state. A qualifying matter contributes one row per active message link, with the time recorded for that message. When it has no active message links, it contributes one matter row with `message: null` and the assignment's acceptance time or, for an assignment made directly, its creation time. `shared` is true when another person has a confirmed active assignment on the same matter. It describes the matter's assignments.
+
+Rows are newest first, using UTC time and then the source message ID or matter ID with its kind. A moved message keeps the same source ID and timestamp and follows its current matter. If a message or person link is removed, subsequent reads exclude that link. The cursor holds the last time and qualified ID, and `next` is `null` at the end. Pages reflect current links, so reload from the first page to see changes that fall before the cursor.
+
+### Outputs
+
+- The linked history of a person
+
+Brief can use the returned IDs to add current matter state and source information in batches. Links reads only the link table and returns dates and IDs without message content. A missing Sources record or absent original is for the caller to label from its own evidence.
+
+### Check
+
+`test/history.test.ts` checks the page on local D1, including explicit assignments and refusals by link state, shared and resolved matters, page boundaries, moved and removed links, and reuse of the existing schema and indexes.
 
 ## Piece 5, slice 1: a matter on a project (in review)
 

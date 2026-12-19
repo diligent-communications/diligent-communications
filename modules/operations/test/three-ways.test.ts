@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import type { ActivityEntry } from '../../../contracts/activity.ts';
 import type { Agent } from '../../../contracts/agent.ts';
-import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
+import { madeUp, sendHere, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
-import { agentConnection, commandLine, post, screen } from '../../host/test/helpers/ways.ts';
+import { agentClient, agentConnection, commandLine, NEWER_FORM, post, screen } from '../../host/test/helpers/ways.ts';
 import type { AgentConnection, CommandLine, Screen } from '../../host/test/helpers/ways.ts';
+import { AGENT_CONNECTION_PATH } from '../../mcp/src/address.ts';
 
 let install: Install;
 let onScreen: Screen;
@@ -202,8 +204,11 @@ test('every operation is offered as a tool on the agent connection, in either fo
     'matter_undo_done',
     'password_set',
     'person_add',
+    'person_directory_prepare',
     'person_find',
     'person_get',
+    'person_history',
+    'person_list',
     'person_reach_add',
     'person_reach_list',
     'person_reach_remove',
@@ -248,4 +253,52 @@ test('every operation is offered as a tool on the agent connection, in either fo
     'view_save',
     'whoami',
   ]);
+});
+
+test('the Contacts reads are described by CLI help and as read-only tools in both agent protocol forms', async () => {
+  const reads = [
+    {
+      name: 'person_list',
+      meaning: 'List saved people by name, with their current confirmation. Search by part of a name.',
+      access: "Needs the person's level, so an agent is answered not_allowed.",
+      results: 'listed, preparation_needed',
+      fields: ['page', 'search', 'size'],
+      required: [],
+    },
+    {
+      name: 'person_history',
+      meaning: 'Read linked history for one saved person, newest first. Includes confirmed matter assignments and their active message links.',
+      access: 'Needs the level read.',
+      results: 'listed, unknown_person',
+      fields: ['page', 'person', 'size'],
+      required: ['person'],
+    },
+  ];
+  assert.equal(await atCommandLine.run(['--help']), 0);
+  const help = atCommandLine.said.at(-1)?.split('\n') ?? [];
+  for (const { name, meaning } of reads) {
+    assert.ok(help.includes(`  ${name}  ${meaning}`), name);
+  }
+
+  for (const form of ['older', 'newer'] as const) {
+    const client = agentClient(form);
+    try {
+      await client.connect(new StreamableHTTPClientTransport(new URL(AGENT_CONNECTION_PATH, install.origin), {
+        authProvider: { token: async () => token }, fetch: sendHere, requestInit: { redirect: 'manual' },
+      }));
+      assert.equal(client.getNegotiatedProtocolVersion() === NEWER_FORM, form === 'newer');
+      const { tools } = await client.listTools();
+      for (const { name, meaning, access, results, fields, required } of reads) {
+        const tool = tools.find((one) => one.name === name);
+        assert.ok(tool, `${form} ${name}`);
+        assert.equal(tool.description, `${meaning} ${access} Results: ${results}.`);
+        assert.equal(tool.annotations?.readOnlyHint, true);
+        assert.deepEqual(Object.keys(tool.inputSchema.properties ?? {}).sort(), fields);
+        assert.deepEqual(tool.inputSchema.required, required);
+        assert.equal(tool.inputSchema.additionalProperties, false);
+      }
+    } finally {
+      await client.close();
+    }
+  }
 });
