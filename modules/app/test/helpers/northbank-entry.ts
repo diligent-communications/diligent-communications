@@ -6,6 +6,7 @@ import { pretendGoogle } from '../../../connections/test/helpers/pretend-google.
 import { simulate, simulatedPhone, SIMULATED_PHONE_PATH, SIMULATED_RADIO_SCHEMA } from '../../../host/test/helpers/assembly-sms.ts';
 import type { Answer } from '../../../../contracts/operation.ts';
 import { northbank, northbankMailboxAddress } from '../fixtures/northbank.ts';
+import { openNorthbankGitHub } from './northbank-github.ts';
 import { openNorthbankMail } from './northbank-mail.ts';
 
 type SampleEnv = Env & {
@@ -28,9 +29,10 @@ async function openSample(env: SampleEnv) {
     throw new Error('Incomplete Northbank launcher settings.');
   }
   const gmail = await openNorthbankMail(morning, { db, sample, reopen: mode === 'reopen' });
+  const github = await openNorthbankGitHub(db);
   if (mode === 'fresh') await env.DB.prepare(SIMULATED_RADIO_SCHEMA).run();
   else await env.DB.prepare('SELECT intent, attempt, phone, receipt FROM assembly_sms_radio LIMIT 0').all();
-  return { app: program(gmailReader, pretendGoogle({ gmail }), undefined, undefined, simulate), phone: true };
+  return { app: program(gmailReader, pretendGoogle({ gmail }), undefined, () => github, simulate), phone: true };
 }
 
 let opened: ReturnType<typeof openSample> | undefined;

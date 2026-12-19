@@ -6,6 +6,7 @@ import path from 'node:path';
 import { madeUp, newFolder, REPOSITORY, sendHere } from '../../../host/test/helpers/local-install.ts';
 import type { Database } from '../../../host/test/helpers/local-install.ts';
 import { screen } from '../../../host/test/helpers/ways.ts';
+import { northbank } from '../fixtures/northbank.ts';
 import type { NorthbankInstall } from '../try-diligent.ts';
 import { northbankFolder, openNorthbankWorkspace } from './northbank-workspace.ts';
 import type { Sample } from './northbank-workspace.ts';
@@ -86,7 +87,7 @@ async function startHost(data: string, cookieScope: string, sample: Sample, revi
 
 const signals = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const;
 
-export async function launchNorthbank(seed: (install: NorthbankInstall, password: string, morning: number) => Promise<unknown>) {
+export async function launchNorthbank(seed: (install: NorthbankInstall, password: string, morning: number) => Promise<Map<string, string>>) {
   const git = (args: string[]) => execFileSync('git', args, { cwd: REPOSITORY, encoding: 'utf8' }).trim();
   const revision = git(['rev-parse', 'HEAD']);
   const dirty = git(['status', '--porcelain']).length > 0;
@@ -111,8 +112,19 @@ export async function launchNorthbank(seed: (install: NorthbankInstall, password
     discard = saved === undefined;
     host = await startHost(workspace.data, workspace.cookieScope, sample, revision, saved !== undefined);
     if (saved === undefined) {
-      await seed(host, sample.password, sample.morning);
+      const matters = await seed(host, sample.password, sample.morning);
       await host.closeSeedDatabase();
+      const owner = screen(host);
+      assert.equal((await owner.call('sign_in', { password: sample.password })).result, 'signed_in');
+      const matter = matters.get('pour');
+      assert.ok(matter);
+      const { repository_id, number, id } = northbank.issue;
+      const target = { matter, repository_id, number };
+      const checked = await owner.call('github_issue_lookup', target);
+      assert.equal(checked.result, 'issue_found', checked.description);
+      assert.equal(checked.issue_id, id);
+      const linked = await owner.call('github_issue_attach', { ...target, issue_id: id, confirm: true });
+      assert.equal(linked.result, 'issue_attached', linked.description);
       workspace.save(sample);
     } else {
       const check = await screen(host).call('sign_in', { password: sample.password });

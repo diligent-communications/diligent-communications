@@ -5,9 +5,14 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
+import { Client } from '@modelcontextprotocol/client';
+import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import type { ActivityEntry } from '../../../contracts/activity.ts';
 import type { Matter } from '../../../contracts/matter.ts';
+import { isAnswer } from '../../../contracts/operation.ts';
 import { newFolder, REPOSITORY, sendHere } from '../../host/test/helpers/local-install.ts';
-import { post, screen } from '../../host/test/helpers/ways.ts';
+import { agentConnection, commandLine, post, screen } from '../../host/test/helpers/ways.ts';
+import type { Way } from '../../host/test/helpers/ways.ts';
 import { northbank } from './fixtures/northbank.ts';
 
 const launcher = 'modules/app/test/try-diligent.ts';
@@ -75,7 +80,120 @@ function radioReceipts(file: string) {
   }
 }
 
-test('the Northbank command keeps provider Drafts and Sent, the Brief and one simulated radio receipt across Hosts',
+function githubRequests(file: string) {
+  const provider = new DatabaseSync(file, { readOnly: true });
+  try {
+    return provider.prepare('SELECT operation, payload FROM northbank_github_requests ORDER BY id').all();
+  } finally {
+    provider.close();
+  }
+}
+
+async function checkedOriginal(owner: Way, matter: Matter) {
+  const [dispatch] = northbank.mail;
+  const detail = await owner.call('matter_get', { matter: matter.id });
+  assert.equal(detail.result, 'matter', detail.description);
+  const message = (detail.messages as { sender: string; link: string; message: string }[])
+    .find(({ sender }) => sender === dispatch.sender);
+  assert.ok(message);
+  const source = await owner.call('source_open', { message: message.message });
+  assert.equal(source.result, 'offline_copy');
+  assert.equal(source.description, `${dispatch.subject}. ${dispatch.body}`);
+  const context = await owner.call('reply_context', {
+    matter: matter.id, version: (detail.matter as Matter).version, link: message.link, source: message.message,
+  });
+  assert.deepEqual([context.result, context.thread, context.parent], ['mail_parent', dispatch.id, dispatch.id]);
+  const thread = await owner.call('thread_get', { account: context.account, thread: context.thread, open: context.parent });
+  assert.equal(thread.result, 'thread');
+  const original = (thread.messages as { id: string; text: string }[]).find(({ id }) => id === context.parent);
+  assert.equal(original?.text, dispatch.body);
+  return { link: message.link, message: message.message, account: context.account, thread: context.thread, original: context.parent };
+}
+
+function issueIdentity(issue: Awaited<ReturnType<Way['call']>>) {
+  assert.equal(issue.result, 'issue_read', issue.description);
+  assert.deepEqual([issue.issue_id, issue.number, issue.state], [northbank.issue.id, northbank.issue.number, 'open']);
+  return { id: issue.issue_id, number: issue.number, state: issue.state, details: issue.details, comments: issue.comments };
+}
+
+async function decisionActivity(owner: Way, agent: string) {
+  const activity = await owner.call('activity_list', { who: `agent:${agent}` });
+  assert.equal(activity.result, 'listed');
+  return (activity.entries as ActivityEntry[]).filter(({ operation }) => operation === 'matter_done' || operation === 'matter_undo_done');
+}
+
+async function agentDecision(install: ReturnType<typeof at>, owner: Way, matter: Matter, notes: string) {
+  const name = 'Northbank follow-up sample';
+  const created = await owner.call('agent_create', { name, level: 'prepare' });
+  assert.equal(created.result, 'created');
+  const { id } = created.agent as { id: string };
+  const refusalInput = { matter: matter.id, version: matter.version, request_id: crypto.randomUUID() };
+  const prepare = await agentConnection(install, String(created.token));
+  try {
+    assert.deepEqual((await prepare.call('whoami')).agent, { id, name, level: 'prepare' });
+    assert.equal((await prepare.call('matter_done', refusalInput)).result, 'not_allowed');
+    assert.deepEqual((await owner.call('matter_get', { matter: matter.id })).matter, matter);
+  } finally {
+    await prepare.close();
+  }
+
+  const grant = await owner.call('agent_set', { agent: id, level: 'act' });
+  assert.equal(grant.result, 'act_granted');
+  const token = String(grant.token);
+  const cli = commandLine(install);
+  assert.equal(await cli.run(['--install', install.origin, 'mcp', '--token'], [token]), 0);
+  const actor = { id, name, level: 'act' };
+  assert.deepEqual(JSON.parse(cli.printed.at(-1)!), { result: 'agent', agent: actor });
+  const bridge = new Client({ name: 'northbank-restart-test', version: '1' });
+  const transport = new StdioClientTransport({
+    command: process.execPath, args: [path.join(REPOSITORY, 'modules/cli/src/bin.ts'), 'mcp', '--agent', name],
+    env: { ...getDefaultEnvironment(), DILIGENT_HOME: cli.home },
+  });
+  const direct = await agentConnection(install, token);
+  try {
+    await bridge.connect(transport);
+    const bridgeCall = async (tool: string, args: Record<string, unknown> = {}) => {
+      const response = await bridge.callTool({ name: tool, arguments: args });
+      assert.ok(isAnswer(response.structuredContent));
+      return response.structuredContent;
+    };
+    assert.deepEqual(await bridgeCall('whoami'), await direct.call('whoami'));
+    const link = await direct.call('github_issue_link_status', { matter: matter.id });
+    assert.equal(link.result, 'issue_link_status');
+    assert.equal(link.state, 'open');
+    assert.deepEqual(await bridgeCall('github_issue_link_status', { matter: matter.id }), link);
+
+    const doneInput = { matter: matter.id, version: matter.version, request_id: crypto.randomUUID() };
+    const done = await direct.call('matter_done', doneInput);
+    assert.equal(done.result, 'changed');
+    assert.deepEqual(await bridgeCall('matter_done', doneInput), done);
+    const marked = (await owner.call('matter_get', { matter: matter.id })).matter as Matter;
+    assert.deepEqual([marked.state, marked.version, marked.notes], ['done', done.done_version, notes]);
+    assert.deepEqual(await direct.call('github_issue_link_status', { matter: matter.id }), link);
+
+    const undoInput = { matter: matter.id, done_version: done.done_version, request_id: crypto.randomUUID() };
+    const undone = await bridgeCall('matter_undo_done', undoInput);
+    assert.equal(undone.result, 'changed');
+    assert.deepEqual(await direct.call('matter_undo_done', undoInput), undone);
+    const restored = (await owner.call('matter_get', { matter: matter.id })).matter as Matter;
+    assert.deepEqual([restored.state, restored.version, restored.notes], [matter.state, marked.version + 1, notes]);
+    assert.deepEqual(await bridgeCall('github_issue_link_status', { matter: matter.id }), link);
+
+    const decisions = await decisionActivity(owner, id);
+    assert.deepEqual(decisions.map(({ operation, result }) => [operation, result]), [
+      ['matter_undo_done', 'changed'], ['matter_done', 'changed'], ['matter_done', 'not_allowed'],
+    ]);
+    assert.ok(decisions.filter(({ result }) => result === 'changed').every(({ on }) => on === `matter:${matter.id}`));
+    return { actor, link, decisions, restored, refusal: refusalInput.request_id, bridgePid: transport.pid,
+      done: { request: doneInput.request_id, result: done.result, version: done.done_version },
+      undo: { request: undoInput.request_id, result: undone.result, version: restored.version } };
+  } finally {
+    try { await bridge.close(); } finally { await direct.close(); }
+    assert.equal(await cli.run(['mcp', '--forget', name]), 0);
+  }
+}
+
+test('the Northbank command keeps its customer decision, Mail and one simulated radio receipt across Hosts',
   { timeout: 90_000 }, async (t) => {
     const folder = newFolder('northbank-command');
     const first = launch(t, folder);
@@ -96,6 +214,14 @@ test('the Northbank command keeps provider Drafts and Sent, the Brief and one si
     const notes = 'Keep the fictional pump and crew available until noon.';
     const due = started.expiry.slice(0, 10);
     assert.equal((await owner.call('matter_edit', { matter: matter.id, version: matter.version, notes, due })).result, 'changed');
+    const original = await checkedOriginal(owner, matter);
+    const issue = issueIdentity(await owner.call('github_issue_read', { matter: matter.id }));
+    const githubFile = retainedFile(folder, 'northbank_github_requests');
+    const beforeDecision = githubRequests(githubFile);
+    assert.ok(beforeDecision.some(({ operation }) => operation === 'ReadIssue'));
+    const open = (await owner.call('matter_get', { matter: matter.id })).matter as Matter;
+    const decision = await agentDecision(install, owner, open, notes);
+    assert.deepEqual(githubRequests(githubFile), beforeDecision);
 
     const accounts = (await owner.call('account_list')).accounts as { id: string; label: string }[];
     assert.equal(accounts.length, 1);
@@ -171,6 +297,12 @@ test('the Northbank command keeps provider Drafts and Sent, the Brief and one si
     assert.equal((await visitor.call('sign_in', { password: reopened.password })).result, 'signed_in');
     const restored = (await visitor.call('matter_get', { matter: matter.id })).matter as Matter;
     assert.deepEqual([restored.id, restored.title, restored.notes, restored.due], [matter.id, matter.title, notes, due]);
+    assert.deepEqual(restored, decision.restored);
+    assert.deepEqual(await checkedOriginal(visitor, restored), original);
+    const reopenedLink = await visitor.call('github_issue_link_status', { matter: matter.id });
+    assert.deepEqual(reopenedLink, decision.link);
+    assert.deepEqual(issueIdentity(await visitor.call('github_issue_read', { matter: matter.id })), issue);
+    assert.deepEqual(await decisionActivity(visitor, decision.actor.id), decision.decisions);
     const drafts = await visitor.call('mail_list', { account, place: 'drafts' });
     const sentItems = await visitor.call('mail_list', { account, place: 'sent' });
     assert.equal(drafts.result, 'listed', drafts.description);
@@ -193,6 +325,12 @@ test('the Northbank command keeps provider Drafts and Sent, the Brief and one si
     assert.deepEqual(replayedReceipts, firstReceipts);
     const providerFile = retainedFile(folder, 'northbank_provider');
     assert.notEqual(providerFile, radioFile);
+    assert.equal(githubFile, providerFile);
+    const outbound = githubRequests(githubFile);
+    assert.deepEqual(outbound.slice(0, beforeDecision.length), beforeDecision);
+    assert.ok(outbound.length > beforeDecision.length);
+    assert.ok(outbound.every(({ payload }) => (JSON.parse(String(payload)) as { query: string }).query.startsWith('query ')));
+    assert.ok(outbound.every(({ payload }) => !String(payload).includes(notes)));
     const refusedPids = [];
     for (const field of ['sample', 'snapshot'] as const) {
       const provider = new DatabaseSync(providerFile);
@@ -218,9 +356,14 @@ test('the Northbank command keeps provider Drafts and Sent, the Brief and one si
     t.diagnostic(JSON.stringify({
       command: `node ${launcher}`, revision: reopened.revision, launches: [first.pid, second.pid],
       origins: [started.origin, reopened.origin], expiry: reopened.expiry, matter: restored.id, notes, due,
+      original, issue: { id: issue.id, number: issue.number, repositoryId: northbank.issue.repository_id, state: issue.state },
+      actor: decision.actor, receipts: { denied: decision.refusal, done: decision.done, undo: decision.undo, activity: decision.decisions },
+      github: { beforeDecision: beforeDecision.length, afterDecision: beforeDecision.length, afterReopen: outbound.length,
+        operations: outbound.map(({ operation }) => operation), mutations: 0, privateNoteMatches: 0 },
       draft: { id: draft.draft, thread: draft.thread, version: draft.version }, sent: { id: sent.message, thread: sent.thread },
       sms: { phone, line, ...attempt, receiptReplays: 1, radioRowsBefore: firstReceipts.length, radioRowsAfter: replayedReceipts.length },
-      shutdown: { exited: [first.pid, second.pid, ...refusedPids], portsClosed: 2, retained: ['Brief and radio', 'fictional provider'] },
+      shutdown: { exited: [first.pid, second.pid, ...refusedPids], bridgePid: decision.bridgePid, portsClosed: 2,
+        retained: ['Brief and radio', 'fictional Mail and GitHub request record'] },
       invalidProviderStartup: ['mismatched sample refused', 'corrupt snapshot refused'],
     }));
   });

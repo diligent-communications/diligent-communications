@@ -87,7 +87,7 @@ function pageOf<T>(items: T[], requested: string | null, size: number) {
   return { values, requested, returned: end < items.length ? String(end) : null, has_next_page: end < items.length };
 }
 
-async function pretendGitHub(request: Request): Promise<Response> {
+export async function pretendGitHub(request: Request): Promise<Response> {
   const { query, variables } = await request.json<{ query: string; variables: Record<string, unknown> }>();
   const operation = /^(?:query|mutation) ([A-Za-z]+)/.exec(query)?.[1];
   requests.push({ operation, variables });
@@ -256,6 +256,14 @@ async function pretendGitHub(request: Request): Promise<Response> {
 
 const worker = program(gmailReader, undefined, undefined, (env) => githubIssues(env, pretendGitHub));
 
+export function seedFictionalIssue(which: number, title: string) {
+  if (issues.has(which)) return;
+  number = Math.max(number, which);
+  saved.set(which, title);
+  issues.set(which, { id: `I_synthetic_${which}`, number: which, title, body: '', state: 'OPEN', stateReason: null,
+    assignees: [], labels: [], comments: [] });
+}
+
 export default {
   fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -272,12 +280,8 @@ export default {
             if (control !== null) {
               const which = Number(control[2]);
               const issue = issues.get(which);
-              if (control[1] === 'issue' && issue === undefined) {
-                const title = control[3] ?? 'Existing fictional issue';
-                number = Math.max(number, which);
-                saved.set(which, title);
-                issues.set(which, { id: `I_synthetic_${which}`, number: which, title, body: '', state: 'OPEN', stateReason: null,
-                  assignees: [], labels: [], comments: [] });
+              if (control[1] === 'issue') {
+                seedFictionalIssue(which, control[3] ?? 'Existing fictional issue');
               } else if (control[1] === 'comment') {
                 if (issue !== undefined) {
                   commentNumber += 1;
