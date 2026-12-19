@@ -9,6 +9,11 @@ export function northbankMorning(now = new Date()): number {
 
 export const northbankMailboxAddress = 'office@northbank-workshop.example';
 
+export const northbankMissingSource = {
+  message: 'northbankmissing', link: 'northbankmissinglink',
+  quote: 'Fictional link whose original record is missing.', sender: 'Workshop archive',
+};
+
 export const northbank = {
   mailbox: 'Workshop office',
   line: 'Workshop site line',

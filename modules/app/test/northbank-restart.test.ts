@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -11,18 +12,21 @@ import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotoc
 import type { ActivityEntry } from '../../../contracts/activity.ts';
 import type { Matter } from '../../../contracts/matter.ts';
 import { isAnswer } from '../../../contracts/operation.ts';
+import { SMS_PICKUP_WINDOW_MS } from '../../../contracts/sms-send.ts';
+import type { SmsStatus } from '../../../contracts/sms-send.ts';
 import { REQUEST_WAIT_MS } from '../../connections/src/google.ts';
 import type { PretendGmail } from '../../connections/test/helpers/pretend-gmail.ts';
 import { newFolder, REPOSITORY, sendHere } from '../../host/test/helpers/local-install.ts';
 import { agentConnection, commandLine, post, screen } from '../../host/test/helpers/ways.ts';
 import type { Way } from '../../host/test/helpers/ways.ts';
-import { linkWrite } from '../../links/src/links.ts';
-import { northbank } from './fixtures/northbank.ts';
+import { SIMULATED_PHONE_PATH } from '../../host/test/helpers/assembly-sms.ts';
+import { northbank, northbankMissingSource } from './fixtures/northbank.ts';
 import { standInIndexedDB } from './helpers/stand-in-indexeddb.ts';
 import { openPage } from './helpers/stand-in-page.ts';
+import { standInWebLocks } from './helpers/stand-in-web-locks.ts';
 
 const launcher = 'modules/app/test/try-diligent.ts';
-const missingSource = { message: 'northbankmissing', link: 'northbankmissinglink' };
+const publicFolder = path.join(REPOSITORY, 'modules/app/public');
 
 function launch(t: TestContext, folder: string, ...args: string[]) {
   const child = spawn(process.execPath, [launcher, ...args], {
@@ -123,23 +127,8 @@ function issueIdentity(issue: Awaited<ReturnType<Way['call']>>) {
   return { id: issue.issue_id, number: issue.number, state: issue.state, details: issue.details, comments: issue.comments };
 }
 
-function seedMissingSource(folder: string, matter: string) {
-  const db = new DatabaseSync(retainedFile(folder, 'links'));
-  try {
-    const at = new Date().toISOString();
-    const { sql, values } = linkWrite({
-      id: missingSource.link, message: missingSource.message, matter, person: null, kind: 'message', state: 'active',
-      made_by: 'you', made_at: at, accepted_by: null, accepted_at: null, removed_by: null, removed_at: null,
-      quote: 'Fictional link whose original record is missing.', sender: 'Workshop archive', sent_at: at,
-    });
-    assert.equal(db.prepare(sql).run(...values).changes, 1);
-  } finally {
-    db.close();
-  }
-}
-
-async function mountedCustomer(install: ReturnType<typeof at>, owner: ReturnType<typeof screen>, matter: string, notes: string) {
-  const publicFolder = path.join(REPOSITORY, 'modules/app/public');
+async function mountedCustomer(install: ReturnType<typeof at>, owner: ReturnType<typeof screen>, matter: string, notes: string,
+  { missingOriginal = false, width = 390 } = {}) {
   const shell = await install.fetch('/');
   assert.equal(shell.status, 200);
   const html = await shell.text();
@@ -150,7 +139,7 @@ async function mountedCustomer(install: ReturnType<typeof at>, owner: ReturnType
   }
   const page = await openPage({
     html, script: pathToFileURL(path.join(publicFolder, 'app.js')), hash: '#/contacts', origin: install.origin,
-    media: (query) => query.startsWith('(max-width:'),
+    media: (query) => matchesWidth(query, width),
     headers: () => ({
       origin: install.origin, 'sec-fetch-site': 'same-origin',
       cookie: Array.from(owner.cookies, ([name, value]) => `${name}=${value}`).join('; '),
@@ -195,9 +184,14 @@ async function mountedCustomer(install: ReturnType<typeof at>, owner: ReturnType
     assert.equal(historyAnswer?.result, 'listed');
     assert.ok(!JSON.stringify(historyAnswer).includes(notes));
     assert.ok(!q('[data-contact-detail]').textContent.includes(notes));
-    const missing = findHistory('Original record could not be found.');
-    assert.ok(missing && missing.getAttribute('data-history-row')?.startsWith(`${matter}:${missingSource.message}:`));
-    assert.equal(missing.querySelector('button'), null);
+    const missing = history().filter((row) => row.getAttribute('data-history-row')?.startsWith(`${matter}:${northbankMissingSource.message}:`));
+    assert.equal(missing.length, Number(missingOriginal));
+    if (missingOriginal) {
+      assert.match(missing[0]!.textContent, /Original record could not be found\./);
+      assert.equal(missing[0]!.querySelector('button'), null);
+      assert.equal(missing[0]!.querySelector('a[data-contact-focus="original"]'), null);
+      assert.equal(missing[0]!.querySelector('.contacts-matter-link')?.getAttribute('href'), `#/matter/${matter}`);
+    }
 
     const voicemail = findHistory('Voicemail')!;
     assert.equal(voicemail.querySelector('.contacts-matter-link')?.getAttribute('href'), `#/matter/${matter}`);
@@ -232,21 +226,41 @@ async function mountedCustomer(install: ReturnType<typeof at>, owner: ReturnType
     const toMatter = findHistory('Voicemail')!.querySelector('.contacts-matter-link')!;
     await toMatter.fire('click');
     page.go(toMatter.getAttribute('href')!);
-    await page.until(() => q('[data-matter]').getAttribute('data-shows') === matter &&
-      q('[data-matter]').querySelector('[data-more-anchor]') !== null, 'the linked matter in the Brief shell');
-    assert.equal(q('[data-matter-back]').getAttribute('href'), contactHref);
-    assert.ok(q('[data-matter]').textContent.includes(notes));
+    const box = matchesWidth('(min-width: 1152px)', width) ? '[data-panel-matter]' : '[data-matter]';
+    await page.until(() => q(box).getAttribute('data-shows') === matter &&
+      q(box).querySelector('[data-more-anchor]') !== null, 'the linked matter in the Brief shell');
+    if (box === '[data-matter]') assert.equal(q('[data-matter-back]').getAttribute('href'), contactHref);
+    assert.ok(q(box).textContent.includes(notes));
     const detail = await owner.call('matter_get', { matter });
-    const source = (detail.messages as { link: string; message: string }[]).find((row) => row.message === message);
+    const messages = detail.messages as { link: string; message: string }[];
+    assert.equal(messages.length, missingOriginal ? 4 : 3);
+    const absent = messages.filter((row) => row.message === northbankMissingSource.message);
+    assert.equal(absent.length, Number(missingOriginal));
+    if (missingOriginal) {
+      assert.equal(absent[0]!.link, northbankMissingSource.link);
+      assert.ok(q(box).textContent.includes(northbankMissingSource.quote));
+      const unavailable = () => q(`${box} [data-message-source="${northbankMissingSource.link}"]`);
+      assert.equal(unavailable().querySelector('a'), null);
+      await unavailable().querySelector('button')!.fire('click');
+      await page.until(() => unavailable().textContent.includes('The record of where this message came from could not be found.'),
+        'Brief reports the missing source');
+      assert.equal(unavailable().querySelector('a'), null);
+    }
+    const source = messages.find((row) => row.message === message);
     assert.ok(source);
-    const space = () => q(`[data-matter] [data-message-source="${source.link}"]`);
+    const space = () => q(`${box} [data-message-source="${source.link}"]`);
     await space().querySelector('button')!.fire('click');
     await page.until(() => space().querySelector(`a[href="${href}"]`) !== null, 'the same checked Brief original');
-    assert.deepEqual(page.requests.filter(({ operation }) => operation === 'source_open').map(({ input }) => input), [{ message }, { message }]);
+    const openedSources = missingOriginal ? [{ message }, { message: northbankMissingSource.message }, { message }] : [{ message }, { message }];
+    assert.deepEqual(page.requests.filter(({ operation }) => operation === 'source_open').map(({ input }) => input), openedSources);
     const fromContact = await readIssue(async () => {
-      await q('[data-matter] [data-more-anchor]').fire('click');
+      await q(`${box} [data-more-anchor]`).fire('click');
       await q('[id="more"]').fire('click', { target: q('[data-more="github"]') });
     });
+    page.go(space().querySelector('a')!.getAttribute('href')!);
+    await page.until(() => q('[data-view="calls"]').querySelector('.calls-transcript')?.textContent === northbank.voicemail.body,
+      'the exact transcript opened from Brief');
+    assert.deepEqual(page.requests.findLast(({ operation }) => operation === 'call_get')?.input, { message, revision: 1 });
     page.go('#/');
     const issueRow = `[data-row-issue="${matter}"] .row-issue`;
     await page.until(() => page.document.querySelector(issueRow) !== null, 'the saved issue on the Brief row');
@@ -255,8 +269,180 @@ async function mountedCustomer(install: ReturnType<typeof at>, owner: ReturnType
     await page.idle();
     assert.deepEqual(page.failures, []);
     return { person, sameNamePerson: otherHref.split('/').at(-1), matter, message, link: source.link, href,
-      issue: { fromContact: fromContact.id, fromBrief: fromBrief.id, number: fromBrief.number }, missingSource };
+      issue: { fromContact: fromContact.id, fromBrief: fromBrief.id, number: fromBrief.number },
+      missingSource: missingOriginal ? northbankMissingSource : null };
   } finally {
+    await page.close();
+  }
+}
+
+function matchesWidth(query: string, width: number) {
+  const match = /\((min|max)-width:\s*(\d+)px\)/.exec(query);
+  return match !== null && (match[1] === 'min' ? width >= Number(match[2]) : width <= Number(match[2]));
+}
+
+async function servedAssets(install: ReturnType<typeof at>) {
+  const files = readdirSync(publicFolder, { recursive: true, withFileTypes: true })
+    .filter((file) => file.isFile() && file.name !== '_headers')
+    .map((file) => path.relative(publicFolder, path.join(file.parentPath, file.name)).split(path.sep).join('/')).sort();
+  const manifest = await Promise.all(files.map(async (file) => {
+    const route = file === 'index.html' ? '/' : `/${file.replace(/\.html$/, '')}`;
+    const response = await install.fetch(route);
+    assert.equal(response.status, 200, file);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    assert.ok(bytes.equals(readFileSync(path.join(publicFolder, file))), `served bytes for ${file}`);
+    return [file, createHash('sha256').update(bytes).digest('hex')];
+  }));
+  const headers = await install.fetch('/_headers');
+  assert.equal(headers.status, 404);
+  await headers.body?.cancel();
+  return { files: files.length, sha256: createHash('sha256').update(JSON.stringify(manifest)).digest('hex') };
+}
+
+type Approval = { origin: string; matter: string; call: string; to: string; line: string; phone: string;
+  text: string; confirm: boolean; intent: string; request_id: string; replaces?: string };
+
+async function mountedCallsRenewal(install: ReturnType<typeof at>, owner: ReturnType<typeof screen>,
+  customer: Awaited<ReturnType<typeof mountedCustomer>>, file: string, width: number) {
+  const { message, matter, href } = customer;
+  const devices = (await owner.call('capture_list')).devices as { id: string }[];
+  assert.equal(devices.length, 1);
+  const phone = devices[0]!.id;
+  const pair = await owner.call('capture_pair_start', { device: phone });
+  assert.equal(pair.result, 'pair_this');
+  const paired = (await post(install, 'capture_pair_finish', { code: pair.code })).answer;
+  assert.deepEqual([paired.result, paired.device, paired.line], ['paired', phone, pair.line]);
+  const line = String(pair.line);
+  const receiver = async (here: ReturnType<typeof at>, input: { intent: string; attempt?: string; replay?: boolean }) => {
+    const response = await here.fetch(SIMULATED_PHONE_PATH, {
+      method: 'POST', headers: { authorization: `Bearer ${String(paired.token)}`, 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    assert.equal(response.status, 200);
+    return await response.json() as { result: string; attempt?: string };
+  };
+  const shell = await install.fetch('/');
+  assert.equal(shell.status, 200);
+  const page = await openPage({
+    html: await shell.text(), script: pathToFileURL(path.join(publicFolder, 'app.js')), hash: href, origin: install.origin,
+    media: (query) => matchesWidth(query, width),
+    headers: () => ({ origin: install.origin, 'sec-fetch-site': 'same-origin', cookie: [...owner.cookies].map(([name, value]) => `${name}=${value}`).join('; ') }),
+    window: { indexedDB: standInIndexedDB(), navigator: { locks: standInWebLocks() } },
+  });
+  const q = (selector: string) => {
+    const node = page.document.querySelector(selector);
+    assert.ok(node, selector);
+    return node;
+  };
+  const press = async (label: string) => {
+    const button = () => page.document.querySelectorAll('.sms-composer button')
+      .find((node) => node.textContent === label && (!('disabled' in node) || !node.disabled));
+    await page.until(() => button() !== undefined, label);
+    await button()!.fire('click');
+  };
+  const status = async (intent: string) => {
+    const answer = await owner.call('text_send_status', { intent });
+    assert.equal(answer.result, 'found', answer.description);
+    return answer.status as SmsStatus;
+  };
+
+  const db = new DatabaseSync(file);
+  try {
+    // Enable the existing simulator's directed elapsed counter in this one disposable
+    // database. Leave both wall time and the editor's running origin alone.
+    const epoch = 'northbankelapsed';
+    db.exec('CREATE TABLE assembly_sms_clock (epoch TEXT NOT NULL, elapsed INTEGER NOT NULL) STRICT');
+    db.prepare('INSERT INTO assembly_sms_clock VALUES (?, 0)').run(epoch);
+    const approvals = () => db.prepare('SELECT intent, request_id FROM effects_sms_attempts ORDER BY rowid').all().map((row) => ({ ...row }));
+    const reply = '[data-view="calls"] .sms-reply button';
+    await page.until(() => page.document.querySelector(reply) !== null, 'the Calls reply control');
+    assert.equal(q('[data-view="calls"] .calls-transcript').textContent, northbank.voicemail.body);
+    await q(reply).fire('click');
+    const toPicker = '.sms-composer select[aria-label="To"]';
+    await page.until(() => page.document.querySelector(toPicker) !== null, 'the explicit Calls recipient');
+    const to = q(toPicker);
+    assert.equal(to.value, '');
+    const recipient = to.querySelectorAll('option').find((item) => item.textContent.includes(northbank.voicemail.number));
+    assert.ok(recipient);
+    to.value = recipient.value;
+    await to.fire('change');
+    const from = q('.sms-composer select[aria-label="From"]');
+    assert.equal(from.value, '');
+    assert.ok(from.querySelectorAll('option').some((item) => item.value === line && item.textContent.includes(northbank.line)));
+    from.value = line;
+    await from.fire('change');
+    const words = 'We will wait for the fictional inspection clearance.';
+    const draft = q('.sms-composer textarea');
+    draft.value = words;
+    await draft.fire('input');
+    const reviewed = () => {
+      assert.equal(q('.sms-composer h2').textContent, 'Review text');
+      assert.deepEqual(q('.sms-composer-details').querySelectorAll('dd').map((field) => field.textContent), [
+        `${northbank.voicemail.number} · ${northbank.voicemail.number} · Captured number`, `${northbank.line} · Paired phone`, 'Captured call',
+      ]);
+      assert.equal(q('.sms-composer-words').textContent, words);
+    };
+
+    await press('Review text');
+    reviewed();
+    assert.deepEqual(approvals(), []);
+    assert.deepEqual(radioReceipts(file), []);
+    await press('Send');
+    const originalCalls = () => page.requests.filter(({ operation }) => operation === 'text_send');
+    assert.equal(originalCalls().length, 1);
+    const original = originalCalls()[0]!.input as Approval;
+    assert.deepEqual([original.origin, original.matter, original.call, original.to, original.line, original.phone, original.text, original.confirm, original.replaces],
+      ['call', matter, message, northbank.voicemail.number, line, phone, words, true, undefined]);
+    const origin = await owner.call('text_send_origin', { intent: original.intent });
+    assert.deepEqual(origin.origin, { kind: 'call', call: message, matter });
+    const queued = await status(original.intent);
+    assert.deepEqual([queued.state, queued.pickup, queued.receipt], ['queued', null, null]);
+    assert.deepEqual(approvals(), [{ intent: original.intent, request_id: original.request_id }]);
+    assert.deepEqual(radioReceipts(file), []);
+
+    assert.equal(db.prepare('UPDATE assembly_sms_clock SET elapsed = ? WHERE epoch = ?').run(SMS_PICKUP_WINDOW_MS, epoch).changes, 1);
+    await press('Check status');
+    assert.match(q('.sms-composer-status').textContent, /expir|elapsed/i);
+    const closed = await status(original.intent);
+    assert.deepEqual([closed.state, closed.approval_closure?.reason, closed.pickup, closed.receipt], ['expired', 'elapsed', null, null]);
+    assert.deepEqual(await receiver(install, { intent: original.intent }), { result: 'not_found' });
+    const replaces = () => page.requests.filter(({ operation }) => operation === 'local_sms_replace');
+    await press('Review again');
+    reviewed();
+    assert.equal(originalCalls().length, 1);
+    assert.deepEqual(replaces(), []);
+    assert.deepEqual(approvals(), [{ intent: original.intent, request_id: original.request_id }]);
+    assert.deepEqual(radioReceipts(file), []);
+
+    await press('Send');
+    assert.equal(replaces().length, 1);
+    assert.equal(originalCalls().length, 1);
+    const { input: renewed } = JSON.parse((replaces()[0]!.input as { proof: string }).proof) as { input: Approval };
+    assert.notEqual(renewed.intent, original.intent);
+    assert.notEqual(renewed.request_id, original.request_id);
+    assert.deepEqual(renewed, { ...original, intent: renewed.intent, request_id: renewed.request_id, replaces: original.intent });
+    const approvalRows = [original, renewed].map(({ intent, request_id }) => ({ intent, request_id }));
+    assert.deepEqual(approvals(), approvalRows);
+    const replaced = await owner.call('text_send_status', { intent: original.intent });
+    assert.equal(replaced.replaced_by, renewed.intent);
+    assert.deepEqual(replaced.status, closed);
+    assert.equal((await status(renewed.intent)).state, 'queued');
+    assert.deepEqual(radioReceipts(file), []);
+
+    const submitted = await receiver(install, { intent: renewed.intent });
+    assert.equal(submitted.result, 'ok');
+    assert.ok(submitted.attempt);
+    const attempt = { intent: renewed.intent, attempt: submitted.attempt };
+    const receipt = await owner.call('text_send_attempt_status', attempt);
+    assert.equal((receipt.attempt_status as { state: string }).state, 'sent');
+    assert.deepEqual(await receiver(install, { ...attempt, replay: true }), submitted);
+    assert.deepEqual(await receiver(install, { intent: renewed.intent }), { result: 'not_found' });
+    assert.deepEqual(radioReceipts(file), [{ ...attempt, phone }]);
+    await page.idle();
+    assert.deepEqual(page.failures, []);
+    return { receiver, original, renewed, closed, attempt, receipt, submitted };
+  } finally {
+    db.close();
     await page.close();
   }
 }
@@ -360,7 +546,6 @@ test('the Northbank command keeps its customer decision, Mail and one simulated 
     assert.ok(matter);
     const notes = 'Keep the fictional pump and crew available until noon.';
     const due = started.expiry.slice(0, 10);
-    seedMissingSource(folder, matter.id);
     assert.equal((await owner.call('matter_edit', { matter: matter.id, version: matter.version, notes, due })).result, 'changed');
     const original = await checkedOriginal(owner, matter);
     const issue = issueIdentity(await owner.call('github_issue_read', { matter: matter.id }));
@@ -517,6 +702,68 @@ test('the Northbank command keeps its customer decision, Mail and one simulated 
         retained: ['Brief and radio', 'fictional Mail and GitHub request record'] },
       invalidProviderStartup: ['mismatched sample refused', 'corrupt snapshot refused'],
     }));
+  });
+
+test('Northbank seeds the missing original and renews the exact Calls approval in separate compact and wide samples',
+  { timeout: 180_000 }, async (t) => {
+    const previous = new Set<string>();
+    for (const width of [390, 1440]) {
+      await t.test(`${width}px mounted media queries`, async (sample) => {
+        const folder = newFolder(`northbank-proofs-${width}`);
+        const flag = '--missing-original';
+        const first = launch(sample, folder, flag);
+        const started = await first.ready;
+        assert.equal(started.phase, 'New');
+        const install = at(started.origin);
+        const assets = await servedAssets(install);
+        const owner = screen(install);
+        assert.equal((await owner.call('sign_in', { password: started.password })).result, 'signed_in');
+        const brief = await owner.call('brief_list');
+        const matter = (brief.groups as { matters: Matter[] }[]).flatMap((group) => group.matters)
+          .find(({ title }) => title === northbank.matters.pour.title);
+        assert.ok(matter);
+        const notes = 'Keep the fictional inspection decision with this matter.';
+        assert.equal((await owner.call('matter_edit', { matter: matter.id, version: matter.version, notes })).result, 'changed');
+        const customer = await mountedCustomer(install, owner, matter.id, notes, { missingOriginal: true, width });
+        const file = retainedFile(folder, 'assembly_sms_radio');
+        const sms = await mountedCallsRenewal(install, owner, customer, file, width);
+        for (const id of [matter.id, customer.person, customer.sameNamePerson, customer.message, sms.original.phone, sms.original.line]) {
+          assert.ok(id && !previous.has(id), 'Each size starts from independently seeded identities.');
+          previous.add(id);
+        }
+        assert.deepEqual(await first.stop(), { code: 0, signal: null });
+        assert.match(first.redacted(), /Northbank stopped/);
+        await assert.rejects(() => install.fetch('/'));
+
+        const next = launch(sample, folder, flag);
+        const reopened = await next.ready;
+        assert.equal(reopened.phase, 'Reopened');
+        assert.deepEqual([reopened.revision, reopened.expiry], [started.revision, started.expiry]);
+        assert.notEqual(next.pid, first.pid);
+        const host = at(reopened.origin);
+        assert.deepEqual(await servedAssets(host), assets);
+        const visitor = screen(host);
+        assert.equal((await visitor.call('sign_in', { password: reopened.password })).result, 'signed_in');
+        assert.deepEqual(await mountedCustomer(host, visitor, matter.id, notes, { missingOriginal: true, width }), customer);
+        const prior = await visitor.call('text_send_status', { intent: sms.original.intent });
+        assert.equal(prior.replaced_by, sms.renewed.intent);
+        assert.deepEqual(prior.status, sms.closed);
+        assert.deepEqual(await sms.receiver(host, { intent: sms.original.intent }), { result: 'not_found' });
+        assert.deepEqual(await sms.receiver(host, { ...sms.attempt, replay: true }), sms.submitted);
+        assert.deepEqual(await visitor.call('text_send_attempt_status', sms.attempt), sms.receipt);
+        assert.deepEqual(await next.stop(), { code: 0, signal: null });
+        assert.match(next.redacted(), /Northbank stopped/);
+        await assert.rejects(() => host.fetch('/'));
+        assert.deepEqual(radioReceipts(file), [{ ...sms.attempt, phone: sms.renewed.phone }]);
+        sample.diagnostic(JSON.stringify({
+          command: `node ${launcher} ${flag}`, revision: reopened.revision, width, phases: [started.phase, reopened.phase],
+          origins: [started.origin, reopened.origin], expiry: reopened.expiry, assets, customer,
+          sms: { editor: started.origin, original: sms.original, renewed: sms.renewed, closed: sms.closed,
+            receipt: sms.receipt.attempt_status, reviewOnlyNewApprovals: 0, radioRows: 1, receiptReplays: 2, elapsedMs: SMS_PICKUP_WINDOW_MS },
+          shutdown: { exited: [first.pid, next.pid], portsClosed: 2 },
+        }));
+      });
+    }
   });
 
 test('the Northbank launcher delays one exact replacement and Resume save keeps newer edits without writing',

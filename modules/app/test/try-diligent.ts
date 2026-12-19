@@ -7,7 +7,8 @@ import type { Install } from '../../host/test/helpers/local-install.ts';
 import { agentConnection, post, screen } from '../../host/test/helpers/ways.ts';
 import { PRETEND_ACCOUNTS, pretendAllow, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
 import { passReachEnds } from '../../sources/test/helpers/mail-install.ts';
-import { northbank, northbankMailboxAddress, northbankMorning } from './fixtures/northbank.ts';
+import { linkWrite } from '../../links/src/links.ts';
+import { northbank, northbankMailboxAddress, northbankMissingSource, northbankMorning } from './fixtures/northbank.ts';
 
 export async function startNorthbank() {
   const install = await startInstall({ pretendGoogle: true, testEntry: 'modules/app/test/helpers/northbank-entry.ts' });
@@ -22,7 +23,7 @@ export async function startNorthbank() {
 
 export type NorthbankInstall = Pick<Install, 'origin' | 'fetch' | 'setupCode' | 'database'>;
 
-export async function seedNorthbank(install: NorthbankInstall, password: string, morning = northbankMorning()) {
+export async function seedNorthbank(install: NorthbankInstall, password: string, morning = northbankMorning(), missingOriginal = false) {
   assert.ok(THIS_PC.includes(new URL(install.origin).hostname), 'The demo must listen on loopback.');
   const person = screen(install);
   assert.equal((await person.call('password_set', { code: install.setupCode, password })).result, 'set');
@@ -116,20 +117,36 @@ export async function seedNorthbank(install: NorthbankInstall, password: string,
   } finally {
     await sorter.close();
   }
-  const pour = await person.call('matter_get', { matter: matters.get('pour') });
+  const matter = matters.get('pour');
+  assert.ok(matter);
+  const pour = await person.call('matter_get', { matter });
   const assignment = (pour.people as { person: string; link: string }[]).find(({ person }) => person === contact);
   assert.ok(assignment, 'The sorter proposed the exact sample contact.');
   assert.equal((await person.call('link_accept_person', { link: assignment.link })).result, 'accepted');
+  if (missingOriginal) {
+    // A deliberately dangling history link on the customer's seeded matter.
+    const { link: id, message, quote, sender } = northbankMissingSource;
+    const at = arrived(10);
+    const { sql, values } = linkWrite({
+      id, message, matter, person: null, kind: 'message', state: 'active',
+      made_by: 'you', made_at: at, accepted_by: null, accepted_at: null, removed_by: null, removed_at: null,
+      quote, sender, sent_at: at,
+    });
+    await database.prepare(sql).bind(...values).run();
+  }
   return matters;
 }
 
 if (import.meta.main) {
   try {
     const args = process.argv.slice(2);
-    const lateReplacement = args.length === 1 && args[0] === '--late-replacement';
-    if (args.length !== 0 && !lateReplacement) throw new Error('Use --late-replacement to arm the fictional late save.');
+    if (new Set(args).size !== args.length || args.some((arg) => arg !== '--late-replacement' && arg !== '--missing-original')) {
+      throw new Error('Use --late-replacement for the fictional late save or --missing-original for the unavailable original.');
+    }
+    const lateReplacement = args.includes('--late-replacement');
+    const missingOriginal = args.includes('--missing-original');
     const { launchNorthbank } = await import('./helpers/northbank-launcher.ts');
-    await launchNorthbank(seedNorthbank, lateReplacement);
+    await launchNorthbank((install, password, morning) => seedNorthbank(install, password, morning, missingOriginal), lateReplacement);
   } catch (error) {
     console.error(`Northbank could not start or stop cleanly. ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;

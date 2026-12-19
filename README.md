@@ -68,6 +68,24 @@ Sign in to the fictional sample and open **Save the Northbank slab pour**. Reply
 
 The flag arms one guarded draft creation for the concrete dispatch reply after a send. Each launch starts with its own setting. To try again, stop with **Enter**, relaunch with the flag, and use the same fictional source. A plain launch answers draft requests normally, including when it reopens the same workspace. The launcher check reads the served assets and tests the real local timeout with the mounted Mail page.
 
+### Try an unavailable original and renew a Calls text
+
+Start a fresh Northbank workspace with `node modules/app/test/try-diligent.ts --missing-original`. The flag adds a **Workshop archive** history entry when the workspace is created. An existing workspace keeps the seed it started with. To run two independent samples before the hour expires, use a new temporary root for each. In a dedicated PowerShell terminal, run these commands once per sample:
+
+```powershell
+$northbankTemp = Join-Path $env:TEMP ('northbank-proof-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $northbankTemp | Out-Null
+$env:TEMP = $env:TMP = $env:TMPDIR = $northbankTemp
+node modules/app/test/try-diligent.ts --missing-original
+```
+
+To reopen that same sample, press **Enter** and rerun the launcher line alone from the same terminal and revision before the displayed expiry. Close the temporary terminal when finished. You can add `--late-replacement` to the launcher command to try the late draft save in the same sample.
+
+1. Open **Contacts** and search for **Alex Nolan**. Open the entry with `alex.nolan@northbank-workshop.example`. One history entry says **Original record could not be found**. Check and open the inspector’s voicemail and follow the linked matter. In the Brief, choose **Source** beside the **Workshop archive** quote to see that its record could not be found. The voicemail and issue #25 still open. The other Alex Nolan has a separate entry with no linked history.
+2. In **Calls**, open the inspector’s voicemail and choose **Reply by text**. Choose the captured number and the **Workshop site line**, enter fictional text, choose **Review text**, then **Send**. Leave the simulator idle for 15 minutes. On the same running page, choose **Check status** and then **Review again**. Verify the recipient, line, source and words before choosing **Send** again.
+
+The mounted launcher check uses separate fresh samples at compact and wide media settings. It advances only the local simulator’s test counter, checks that review alone creates no approval, and replays the renewed approval’s single simulator receipt before and after reopening the same workspace.
+
 ## What works on main
 
 **Early development.** The project is built for personal self-hosting. There is no public hosted release or production support. Using real accounts depends on [provider review](map/target.md#one-outside-rule).
