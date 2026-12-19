@@ -20,7 +20,7 @@ import { effectsTables } from '../../effects/src/fence.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { PART_TABLES } from '../../host/src/parts.ts';
-import { screen } from '../../host/test/helpers/ways.ts';
+import { agentConnection, commandLine, screen } from '../../host/test/helpers/ways.ts';
 import type { Screen } from '../../host/test/helpers/ways.ts';
 import { linkWrite, newLinkId } from '../../links/src/links.ts';
 import { newMessageId, noticeWrite } from '../../sources/src/sources.ts';
@@ -2229,6 +2229,208 @@ test('choosing another mailbox takes the one before off the screen, its rows and
   } finally {
     assert.equal((await person.call('account_disconnect', { account: home, request_id: crypto.randomUUID() })).result, 'disconnected');
   }
+});
+
+test('one mounted workspace keeps exact Work and Home originals, lists and the Home reply distinct', async (t) => {
+  const host = await startInstall({ pretendGoogle: true });
+  t.after(() => host.close());
+  const servedFiles = ['index.html', 'app.js', 'mail.js', 'mail-write.js', 'mail-send.js'];
+  for (const file of servedFiles) {
+    const served = await host.fetch(`/${file === 'index.html' ? '' : file}`);
+    assert.equal(served.status, 200);
+    assert.deepEqual(Buffer.from(await served.arrayBuffer()), await readFile(path.join(publicFolder, file)), file);
+  }
+  const owner = screen(host);
+  const password = madeUp('joined-mailbox-password');
+  assert.equal((await owner.call('password_set', { code: host.setupCode, password })).result, 'set');
+  await connect(host, owner, { label: 'Work', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.work);
+  await connect(host, owner, { label: 'Home', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.home);
+  assert.equal((await host.fetch('/__test/seed-reply-originals?sample=joined', { method: 'POST' })).status, 204);
+  const accounts = (await owner.call('account_list')).accounts as { id: string; label: string; address: string }[];
+  assert.deepEqual(accounts.map(({ label, address }) => [label, address]).sort(), [
+    ['Home', 'robin.ashdown@mailbox.example'], ['Work', 'office@harbour-joinery.example'],
+  ]);
+  const work = {
+    account: accounts.find(({ label }) => label === 'Work')!.id,
+    thread: 'pt-work-joined', id: 'p-work-joined-original', from: 'Cedar Workshop <workshop@example.test>',
+    subject: 'Workshop delivery', text: 'The fictional cedar order arrives Tuesday.',
+    rows: ['pt-work-fence', 'pt-work-joined', 'pt-work-stone', 'pt-work-timber', 'tpm-work-0004', 'tpw-old-0001'],
+    address: 'https://mail.google.com/mail/?authuser=office%40harbour-joinery.example#all/p-work-joined-original',
+  };
+  const home = {
+    account: accounts.find(({ label }) => label === 'Home')!.id,
+    thread: 'pt-home-joined', id: 'p-home-joined-original', from: 'Orchard Club <orchard@example.test>',
+    subject: 'Orchard volunteer shift', text: 'The fictional orchard shift starts Saturday.',
+    rows: ['pt-home-gala', 'pt-home-joined', 'tpm-home-0003'],
+    address: 'https://mail.google.com/mail/?authuser=robin.ashdown%40mailbox.example#all/p-home-joined-original',
+  };
+  assert.notEqual(work.account, home.account);
+  const settings = await owner.call('settings_get');
+  assert.equal(settings.result, 'settings');
+  assert.equal((settings.settings as { handover_level: string }).handover_level, 'full');
+  const workLink = await linkReply(host, owner, work.account, work.thread, work);
+  const homeLink = await linkReply(host, owner, home.account, home.thread, home);
+  const mount = { on: { install: host, person: owner }, wide: true };
+  const cli = commandLine(host);
+  assert.equal((await cli.call('sign_in', { password })).result, 'signed_in');
+  const trace = async (): Promise<{ path: string; format: string | null }[]> => {
+    const response = await host.fetch('/__test/joined-mailbox-reads');
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const prepare = await owner.call('agent_create', { name: 'joined-prepare', level: 'prepare' });
+  assert.equal(prepare.result, 'created');
+  const agent = await agentConnection(host, String(prepare.token));
+  try {
+    for (const [original, link] of [[work, workLink], [home, homeLink]] as const) {
+      const source = { message: link.selected.source };
+      const selected = { account: original.account, thread: original.thread, open: original.id, formatted: true };
+      await withMail(link.hash, mount, async ({ page }) => {
+        const selector = `[data-message-source="${link.selected.link}"]`;
+        await page.until(() => page.document.querySelector(`${selector} button`) !== null, 'the exact Brief Source action');
+        assert.equal(page.requests.some(({ operation }) => operation === 'source_open'), false);
+        await q(page, `${selector} button`).fire('click');
+        await page.until(() => page.document.querySelector(`${selector} a`) !== null, 'the checked original link');
+        const rendered = q(page, `${selector} a`);
+        t.diagnostic(JSON.stringify({ caller: 'mounted Brief', matter: link.selected.matter, link: link.selected.link, source, address: rendered.getAttribute('href') }));
+        assert.equal(rendered.textContent, 'Open in Gmail');
+        assert.equal(rendered.getAttribute('href'), original.address);
+        assert.deepEqual(page.requests.filter(({ operation }) => operation === 'source_open').map(({ input }) => input), [source]);
+      });
+      for (const [caller, way] of [['owner CLI', cli], ['Prepare MCP', agent]] as const) {
+        const opened = await way.call('source_open', source);
+        const answer = await way.call('thread_get', selected);
+        const found = (answer.messages as { id: string; from: string; subject: string; text?: string; read: string }[] | undefined)
+          ?.map(({ id, from, subject, text, read }) => ({ id, from, subject, text, read }));
+        t.diagnostic(JSON.stringify({ caller, source, opened, selected, result: answer.result, thread: answer.thread, found }));
+        assert.deepEqual([opened.result, opened.address], ['open_this', original.address]);
+        assert.deepEqual([answer.result, answer.thread], ['thread', original.thread]);
+        assert.deepEqual(found, [{ id: original.id, from: original.from, subject: original.subject, text: original.text, read: 'read' }]);
+        if (way === agent) assert.ok(!('html' in (answer.messages as object[])[0]!));
+      }
+    }
+
+    const read = await owner.call('agent_create', { name: 'joined-read', level: 'read' });
+    assert.equal(read.result, 'created');
+    const glancer = await agentConnection(host, String(read.token));
+    try {
+      // Close the source pages before measuring provider calls. Their Mail
+      // prefetch can otherwise add unrelated reads to the same trace.
+      for (const [current, other] of [[work, home], [home, work]] as const) {
+        const input = { account: current.account, thread: other.thread, open: other.id };
+        for (const [caller, way, expected] of [['owner CLI', cli, 'gone'], ['Prepare MCP', agent, 'gone'], ['Read MCP', glancer, 'not_allowed']] as const) {
+          const before = (await trace()).length;
+          const answer = await way.call('thread_get', input);
+          const calls = (await trace()).slice(before);
+          t.diagnostic(JSON.stringify({ caller, input, answer, providerReads: calls }));
+          assert.equal(answer.result, expected);
+          assert.equal(answer.messages, undefined);
+          assert.deepEqual(calls, expected === 'gone' ? [{ path: `/gmail/v1/users/me/threads/${input.thread}`, format: 'metadata' }] : []);
+        }
+      }
+      await withMail(mailHash({ account: work.account, place: 'primary' }, work.thread), mount, async ({ page, idb }) => {
+        const list = () => page.document.querySelectorAll('.mail-row').map((row) => row.getAttribute('data-mail-row')).sort();
+        const selected = () => q(page, '[data-mail-box] option[selected]').getAttribute('value');
+        const threadPane = q(page, '[data-mail-thread]');
+        const ready = () => page.until(() => status(page).startsWith('Up to date with Gmail'), 'the selected mailbox Primary list');
+        const opened = async (original: typeof work) => {
+          const message = `[data-message="${original.id}"]`;
+          await page.until(() => page.document.querySelector(`${message} .mail-text`) !== null, 'the exact Mail original');
+          await page.idle();
+          assert.equal(q(page, '.mail-thread-subject').textContent, original.subject);
+          assert.equal(q(page, `${message} .mail-text`).textContent, original.text);
+        };
+        const denied = async (current: typeof work, other: typeof work) => {
+          assert.equal(selected(), current.account);
+          const input = { account: current.account, thread: other.thread, open: other.id };
+          assert.equal((await agent.call('thread_get', input)).result, 'gone');
+          assert.equal(selected(), current.account);
+          assert.equal(q(page, '.mail-thread-subject').textContent, current.subject);
+          assert.deepEqual(list(), current.rows);
+        };
+        const switchTo = async (from: typeof work, to: typeof work) => {
+          const paused = idb.pause();
+          let cacheRead = false;
+          void paused.reached.then(() => { cacheRead = true; });
+          try {
+            const select = q(page, '[data-mail-box]');
+            select.value = to.account;
+            await select.fire('change');
+            await page.until(() => selected() === to.account && cacheRead, 'the new mailbox is selected with its cache read held');
+            assert.deepEqual(list(), []);
+            assert.equal(threadPane.children.length, 0);
+          } finally { paused.release(); }
+          await ready();
+          await page.idle();
+          t.diagnostic(JSON.stringify({ from: from.account, to: to.account, rows: list(), openThreadChildren: threadPane.children.length }));
+          assert.deepEqual(list(), to.rows);
+          assert.equal(threadPane.children.length, 0);
+        };
+        await ready();
+        await opened(work);
+        await denied(work, home);
+        await switchTo(work, home);
+        page.go(q(page, `.mail-row-link[data-mail-row-thread="${home.thread}"]`).getAttribute('href')!);
+        await opened(home);
+        await denied(home, work);
+        await switchTo(home, work);
+      });
+    } finally { await glancer.close(); }
+  } finally { await agent.close(); }
+
+  const counts = async () => ({
+    creates: await (await host.fetch('/__test/gmail-create-count')).json(),
+    sends: await (await host.fetch('/__test/gmail-send-count')).json(),
+  });
+  assert.deepEqual(await counts(), { creates: 0, sends: 0 });
+  const words = 'I can help with the fictional Saturday shift.';
+  await withMail(homeLink.hash, { ...mount, ...replyTabs() }, async ({ page }) => {
+    const clock = composeClock();
+    try {
+      let saved: Record<string, unknown> | undefined;
+      let sent: Record<string, unknown> | undefined;
+      page.rewrite('draft_save', (answer) => { saved = answer; return answer; });
+      page.rewrite('mail_send', (answer) => { sent = answer; return answer; });
+      await page.until(() => page.document.querySelector(homeLink.replySelector) !== null, 'the Home Brief Reply');
+      await q(page, homeLink.replySelector).fire('click');
+      await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') !== null, 'the Home reply editor');
+      await composeEdit(page, 'text', words);
+      clock.fire(3000);
+      await page.until(() => composeStatus(page) === 'Saved', 'the Home reply draft is saved');
+      const save = page.requests.find(({ operation }) => operation === 'draft_save')!.input as Record<string, unknown>;
+      t.diagnostic(JSON.stringify({ save, saved }));
+      assert.deepEqual([save.account, save.thread, save.message, save.to, save.text], [home.account, home.thread, home.id, 'orchard@example.test', words]);
+      assert.ok(saved);
+      assert.deepEqual([saved.result, saved.thread, saved.reply_origin], ['saved', home.thread, { account: home.account, parent: home.id }]);
+      const draftInput = { account: home.account, draft: saved.draft, thread: home.thread, parent: home.id, reply_attempt: save.request_id };
+      const draft = await owner.call('draft_get', draftInput);
+      t.diagnostic(JSON.stringify({ draftInput, result: draft.result, draft: draft.draft, version: draft.version, thread: draft.thread, text: draft.text }));
+      assert.deepEqual([draft.result, draft.draft, draft.version, draft.thread, draft.text], ['draft', saved.draft, saved.version, home.thread, words]);
+      assert.deepEqual(await counts(), { creates: 1, sends: 0 });
+      await composeSend(page).fire('click');
+      await expireUndo(page, clock);
+      const sends = page.requests.filter(({ operation }) => operation === 'mail_send');
+      assert.equal(sends.length, 1);
+      const send = sends[0]!.input as Record<string, unknown>;
+      assert.deepEqual([send.account, send.draft, send.version, send.reply_attempt], [home.account, saved.draft, saved.version, save.request_id]);
+      assert.ok(sent);
+      assert.deepEqual([sent.result, sent.draft, sent.thread], ['sent', saved.draft, home.thread]);
+      assert.equal(typeof sent.message, 'string');
+      const receipt = await owner.call('send_status', { account: home.account, draft: saved.draft });
+      const otherReceipt = await owner.call('send_status', { account: work.account, draft: saved.draft });
+      const reply = await owner.call('reply_context', homeLink.selected);
+      const replay = await owner.call('mail_send', send);
+      const providerCounts = await counts();
+      t.diagnostic(JSON.stringify({ send, sent, receipt, otherReceipt, reply, replay, providerCounts }));
+      assert.deepEqual([receipt.result, receipt.draft, receipt.thread, receipt.message], ['sent', saved.draft, home.thread, sent.message]);
+      assert.equal(otherReceipt.result, 'no_send');
+      assert.deepEqual([reply.result, reply.account, reply.thread, reply.parent, reply.reply_sent, reply.reply_receipt],
+        ['mail_parent', home.account, home.thread, home.id, true, send.request_id]);
+      assert.equal((await owner.call('reply_context', workLink.selected)).reply_sent, undefined);
+      assert.deepEqual([replay.result, replay.draft, replay.thread, replay.message], ['sent', saved.draft, home.thread, sent.message]);
+      assert.deepEqual(providerCounts, { creates: 1, sends: 1 });
+    } finally { clock.restore(); }
+  });
 });
 
 test('mail read a day ago is not put on screen or handed to the frame, and a conversation closed drops what it held for its frame', async () => {

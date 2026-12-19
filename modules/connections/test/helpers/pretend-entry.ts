@@ -23,6 +23,7 @@ import { PRETEND_ACCOUNTS, PRETEND_PAGE, pretendGoogle, pretendPage } from './pr
 let loseCopyReply = false;
 let copyHold: { stage: 'read' | 'send'; reached: boolean; released: boolean } | null = null;
 let nextReplySave: 'gone' | 'refused' | 'late' | null = null;
+let joinedReads: { path: string; format: string | null }[] | null = null;
 
 // Each fake request polls its own timer so no Worker request awaits another
 // request's IO objects.
@@ -38,6 +39,9 @@ const gmail = pretendGmail({
   minimal: 'everything',
   fields: 'ignored',
   async behave(request, url) {
+    if (joinedReads !== null && request.method === 'GET' && /\/(messages|threads)\/[^/]+$/.test(url.pathname)) {
+      joinedReads.push({ path: url.pathname, format: url.searchParams.get('format') });
+    }
     if (nextReplySave === 'gone' && request.method === 'GET' && url.searchParams.getAll('metadataHeaders').includes('References')) {
       nextReplySave = null;
       return { status: 404, body: { error: { code: 404 } } };
@@ -211,6 +215,20 @@ export default {
       return Response.json({ thread });
     }
     if (url.pathname === '/__test/seed-reply-originals' && request.method === 'POST') {
+      if (url.searchParams.get('sample') === 'joined') {
+        joinedReads = [];
+        for (const [mailbox, words] of Object.entries({
+          work: { sender: 'Cedar Workshop <workshop@example.test>', subject: 'Workshop delivery', body: 'The fictional cedar order arrives Tuesday.' },
+          home: { sender: 'Orchard Club <orchard@example.test>', subject: 'Orchard volunteer shift', body: 'The fictional orchard shift starts Saturday.' },
+        } as const)) {
+          const id = `p-${mailbox}-joined-original`;
+          gmail.mailbox(mailbox === 'work' ? PRETEND_ACCOUNTS.work : PRETEND_ACCOUNTS.home).add({
+            id, thread: `pt-${mailbox}-joined`, at: Date.now(), labels: ['INBOX'],
+            says: words.body, words, headers: [{ name: 'Message-ID', value: `<${id}@example.test>` }],
+          });
+        }
+        return new Response(null, { status: 204 });
+      }
       const thread = 'pt-exact-reply';
       const box = gmail.mailbox(PRETEND_ACCOUNTS.work);
       for (const [index, id] of ['pw-exact-older', 'pw-exact-newer'].entries()) {
@@ -220,6 +238,9 @@ export default {
           headers: [{ name: 'Message-ID', value: `<${id}@example.test>` }] });
       }
       return Response.json({ thread });
+    }
+    if (url.pathname === '/__test/joined-mailbox-reads' && request.method === 'GET' && joinedReads !== null) {
+      return Response.json(joinedReads);
     }
     if (url.pathname === PRETEND_PAGE && request.method === 'GET') {
       return pretendPage(url, RETURN_PATH);
