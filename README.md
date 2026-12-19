@@ -50,7 +50,7 @@ Press **Enter** in the terminal to stop and close the sample tab. **Ctrl+C** als
 
 The workspace expires one hour after it first starts. Reopening keeps that deadline. A running sample stops at expiry. The next launch after expiry or a revision change starts fresh. If the launcher reports it cannot open the saved fictional state, keep the workspace for diagnosis. If your environment blocks the local Worker process, temporary files or the loopback listener, use the offline sample above.
 
-The startup banner gives the exact Git revision and the remaining limitation with Mail replacement recovery after an uncertain send. The [launcher check](modules/app/test/northbank-restart.test.ts) uses the Brief and Mail operations, starts the paired SMS simulator, and replays its receipt. The simulated radio receipt stays on this PC.
+The startup banner gives the exact Git revision. After a replacement Mail save times out, **Resume save** checks for the exact Gmail draft and keeps any newer edits on this device. The [launcher check](modules/app/test/northbank-restart.test.ts) uses the Brief and Mail operations, starts the paired SMS simulator, and replays its receipt. The simulated radio receipt stays on this PC.
 
 ```powershell
 node --test modules/app/test/northbank-restart.test.ts

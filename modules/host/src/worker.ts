@@ -299,6 +299,7 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
     request.headers.get('Diligent-Capture-Origin') === 'automatic-direct'
       ? caller.id : undefined;
   const privateReply = replyRecoveryOperations.some((operation) => operation.name === name) ||
+    (name === 'draft_save' && isRecord(input) && input.inspect_reply === 'recover') ||
     ((name === 'mail_send' || name === 'draft_save') && isRecord(input) &&
       Object.keys(recoveryInputs[name]).some((field) => Object.hasOwn(input, field)));
   if (privateReply && (caller.kind !== 'you' || request.headers.get('sec-fetch-site') !== 'same-origin')) {

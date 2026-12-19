@@ -873,7 +873,7 @@ test('Brief reopens only an exactly settled reply after sign-in and Host replace
       await resume.fire('click');
       await page.until(() => composeStatus(page) === 'Saved', 'the exact fresh save replayed');
       const saves = page.requests.filter(({ operation }) => operation === 'draft_save').slice(-2).map(({ input }) => input);
-      assert.deepEqual(saves[0], saves[1]);
+      assert.deepEqual({ ...saves[0] as object, inspect_reply: 'recover' }, saves[1]);
       assert.notEqual(freshDraft, originalDraft);
       assert.equal((await owner.call('draft_get', { account, draft: freshDraft, thread, parent: exact.parent.id })).result, 'draft');
       assert.equal((await owner.call('draft_get', { account, draft: freshDraft, thread, parent: nearby.parent.id })).result, 'draft_parent_changed');
@@ -924,6 +924,158 @@ test('Brief reopens only an exactly settled reply after sign-in and Host replace
     await page.until(() => q(page, '[data-notice-text]').textContent.includes('Could not verify the sent reply'), 'a stale Brief selection is refused');
     assert.equal(page.document.querySelector(inline), null);
     assert.equal(await count('create'), 0);
+  });
+});
+
+test('Resume verifies the exact late replacement while keeping newer edits and Reply custody', async (t) => {
+  const host = await startInstall({ pretendGoogle: true });
+  t.after(() => host.close());
+  for (const file of ['app.js', 'mail-write.js', 'mail-send.js']) {
+    const served = await host.fetch(`/${file}`);
+    assert.equal(served.status, 200);
+    assert.equal(await served.text(), await readFile(path.join(publicFolder, file), 'utf8'), `${file} matches the mounted checkout`);
+  }
+  const owner = screen(host);
+  assert.equal((await owner.call('password_set', { code: host.setupCode, password: madeUp('resume-owner') })).result, 'set');
+  await connect(host, owner, { label: 'Work', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.work);
+  await connect(host, owner, { label: 'Home', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.home);
+  const accounts = (await owner.call('account_list')).accounts as { id: string; label: string }[];
+  const account = accounts.find(({ label }) => label === 'Work')!.id;
+  const otherAccount = accounts.find(({ label }) => label === 'Home')!.id;
+  const { thread } = await (await host.fetch('/__test/seed-reply-originals', { method: 'POST' })).json() as { thread: string };
+  const messages = (await owner.call('thread_get', { account, thread })).messages as { id: string; from: string }[];
+  const exact = await linkReply(host, owner, account, thread, messages.find(({ id }) => id === 'pw-exact-older')!);
+  const nearby = messages.find(({ id }) => id === 'pw-exact-newer')!;
+  const browser = { ...replyTabs(), on: { install: host, person: owner }, wide: true };
+  const inline = '[data-mail-write-inline] textarea';
+  const open = async (page: StandInPage) => {
+    await page.until(() => page.document.querySelector(exact.replySelector) !== null, 'the exact Brief reply');
+    await q(page, exact.replySelector).fire('click');
+    await page.until(() => page.document.querySelector(inline) !== null, 'the mounted reply editor');
+  };
+  const trace = async () => (await host.fetch('/__test/reply-resume')).json() as Promise<{
+    drafts: { id: string; version: string }[];
+    calls: { method: string; draft: string; format: string | null }[];
+  }>;
+  const writes = ({ calls }: Awaited<ReturnType<typeof trace>>) => ['POST', 'PUT', 'DELETE'].map((method) =>
+    calls.filter((call) => call.method === method).map((call) => call.draft));
+  const db = await host.database();
+  const receipt = async (input: Record<string, unknown>) => {
+    const { results: [row] } = await db.prepare('SELECT * FROM operations_requests WHERE request_id = ?').bind(input.request_id)
+      .all<{ answer: string; fingerprint: string; kept_at: string }>();
+    assert.ok(row);
+    return row;
+  };
+  const inspect = (input: Record<string, unknown>) => ({ ...input, inspect_reply: 'recover' });
+  const resume = (page: StandInPage) => q(page, '.mail-write-recover').querySelectorAll('button').find(({ textContent }) => textContent === 'Resume save')!;
+  let newer = '';
+  let replacement: { id: string; version: string };
+  await withMail(exact.hash, browser, async ({ page }) => {
+    const clock = composeClock();
+    try {
+      await open(page);
+      await composeEdit(page, 'text', 'Fictional original sent once.');
+      clock.fire(3000);
+      await page.until(() => composeStatus(page) === 'Saved', 'the original save');
+      await composeSend(page).fire('click');
+      clock.fire(10_000);
+      await page.until(() => page.document.querySelector(inline) === null, 'the settled send');
+      await page.idle();
+      const send = page.requests.find(({ operation }) => operation === 'mail_send')!.input as Record<string, unknown>;
+      assert.equal((await owner.call('mail_send', send)).result, 'sent');
+      page.go(exact.hash);
+      await open(page);
+      assert.match(composeStatus(page), /A reply was sent.*No unsent edits/);
+      const quote = q(page, inline).value;
+      assert.match(quote, /Fictional delivery message 1/);
+      assert.doesNotMatch(quote, /Fictional delivery message 2/);
+      const submitted = `Replacement words already applied.${quote}`;
+      newer = `Newer local edits.${quote}`;
+      await composeEdit(page, 'text', submitted);
+      assert.equal((await host.fetch('/__test/next-reply-save?result=late', { method: 'POST' })).status, 204);
+      await q(page, '[data-mail-write-save-new]').fire('click');
+      await page.until(() => composeStatus(page).includes('Gmail may have saved'), 'the real provider timeout');
+      const input = page.requests.findLast(({ operation }) => operation === 'draft_save')!.input as Record<string, unknown>;
+      const before = await receipt(input);
+      assert.equal(JSON.parse(before.answer).result, 'not_reachable');
+      assert.deepEqual([input.account, input.thread, input.message], [account, thread, exact.parent.id]);
+      const applied = await trace();
+      assert.equal(applied.drafts.length, 1);
+      replacement = applied.drafts[0]!;
+      assert.notEqual(replacement.id, send.draft);
+      assert.deepEqual(writes(applied), [['/drafts', '/drafts/send', '/drafts'], [], []]);
+      const changeFixture = async (result: string) => assert.equal((await host.fetch(
+        `/__test/reply-resume?draft=${replacement.id}&result=${result}`, { method: 'POST' })).status, 204);
+
+      // A replay with a different binding is refused before reading Gmail.
+      assert.equal((await owner.call('draft_save', inspect({ ...input, message: nearby.id }))).result, 'request_id_reused');
+      assert.equal((await owner.call('draft_save', inspect({ ...input, account: otherAccount }))).result, 'request_id_reused');
+      assert.equal((await owner.call('draft_save', inspect({ ...input, thread: 'pt-work-fence' }))).result, 'request_id_reused');
+      assert.equal((await screen(host).call('draft_save', inspect(input))).result, 'not_signed_in');
+      assert.deepEqual(await trace(), applied);
+
+      await composeEdit(page, 'text', newer);
+      for (const [fault, restore] of [['hide', 'show'], ['ambiguous', 'clear'], ['wrong-parent', 'restore-parent']] as const) {
+        await changeFixture(fault);
+        await resume(page).fire('click');
+        await page.idle();
+        assert.match(composeStatus(page), /Gmail may have saved/);
+        assert.equal(q(page, inline).value, newer);
+        assert.equal(composeSend(page).disabled, true);
+        assert.deepEqual(await receipt(input), before);
+        assert.deepEqual(writes(await trace()), writes(applied));
+        await changeFixture(restore);
+      }
+
+      const prove = page.hold('draft_get', 20_000, (proof) => proof.reply_attempt === input.request_id);
+      try {
+        await resume(page).fire('click');
+        await prove.reached;
+        const settled = await receipt(input);
+        assert.equal(settled.kept_at, before.kept_at);
+        assert.equal(settled.fingerprint, before.fingerprint);
+        assert.deepEqual(JSON.parse(settled.answer), { result: 'saved', draft: replacement.id, version: replacement.version, thread,
+          joined: true, reconciled: true, reply_origin: { account, parent: exact.parent.id }, description: JSON.parse(settled.answer).description });
+        assert.doesNotMatch(settled.answer, /Newer local edits|Replacement words/);
+        assert.equal((await owner.call('draft_save', input)).draft, replacement.id, 'the ordinary replay returns the exact settled receipt');
+        assert.equal((await owner.call('draft_save', inspect(input))).version, replacement.version, 'a repeated Resume returns the same receipt');
+        assert.deepEqual(await receipt(input), settled);
+
+        // Leaving while the verification is in flight keeps the lock until
+        // the stale response is drained. A second tab cannot take custody.
+        page.go(exact.hash);
+        await page.until(() => page.document.querySelector(inline) === null, 'the editor left during verification');
+        const lockKey = `${account}:brief-reply:${thread}:${exact.parent.id}`;
+        await browser.locks.request(lockKey, { ifAvailable: true }, async (lock) => assert.equal(lock, null));
+        assert.ok(browser.contended.includes(lockKey));
+        const key = `compose\u0000${account}\u0000brief-reply:${thread}:${exact.parent.id}`;
+        const marker = () => browser.idb.databases.get('diligent-mail')!.get(key) as { data: { draft?: string } };
+        prove.release();
+        await page.until(() => browser.held.size === 0, 'the stale verification released custody');
+        assert.equal(marker().data.draft, undefined, 'the closed editor did not move the draft pointer');
+      } finally { prove.release(); }
+      const verified = await trace();
+      assert.deepEqual(writes(verified), writes(applied));
+      assert.ok(verified.calls.slice(applied.calls.length).some((call) => call.method === 'GET' &&
+        call.draft === `/drafts/${replacement.id}` && call.format === 'full'));
+      assert.equal((await owner.call('draft_get', { account, draft: replacement.id, thread, parent: exact.parent.id,
+        reply_attempt: input.request_id })).text, submitted);
+      assert.equal((await owner.call('draft_get', { account, draft: replacement.id, thread, parent: nearby.id,
+        reply_attempt: input.request_id })).result, 'draft_parent_changed');
+      assert.equal((await owner.call('mail_send', send)).result, 'sent');
+      assert.deepEqual(writes(await trace()), writes(applied));
+      t.diagnostic(`Fictional ${account}/${thread}/${exact.parent.id} request ${input.request_id} recovered ${replacement.id}@${replacement.version}; writes stayed 2 creates, 0 updates, 1 send, 0 deletes`);
+    } finally { clock.restore(); }
+  });
+  await withMail(exact.hash, { ...browser, wide: false }, async ({ page }) => {
+    await open(page);
+    await page.until(() => composeStatus(page) === 'Draft saved in Gmail. Newer edits are kept here.', 'the exact saved reply with local edits');
+    assert.equal(q(page, inline).value, newer);
+    assert.ok(page.requests.some(({ operation, input }) => operation === 'draft_get' &&
+      (input as { draft?: string }).draft === replacement.id));
+    await q(page, '[data-mail-write-inline] [aria-label="Close"]').fire('click');
+    await page.until(() => browser.held.size === 0, 'the new tab released custody');
+    assert.deepEqual(writes(await trace()), [['/drafts', '/drafts/send', '/drafts'], [], []]);
   });
 });
 

@@ -503,15 +503,17 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     draft.recover.replaceChildren(...[
       draft.block === 'draft_changed' ? button('Load draft from Gmail', () => void openDraft(draft.id, draft.origin, true, draft.sharedReply)) : null,
       draft.block === 'unavailable' ? button('Retry save', () => void save(draft, true)) : null,
+      draft.block === 'reply_saved_edits' ? button('Save edits', () => void save(draft, true)) : null,
       firstReply(draft) && draft.block !== null && !STOP_SAVE.includes(draft.block) &&
         draft.block !== 'unavailable' && draft.block !== 'needs_sign_in' ? button('Retry save', () => void save(draft, true)) : null,
       draft.block === 'reply_save_unknown' && draft.attempt !== null
-        ? button(draft.attempt.input.guard_reply ? 'Resume save' : 'Check save', () => void resumeSharedReply(draft)) : null,
+        ? button(draft.attempt.input.guard_reply ? 'Resume save' : 'Check save', () => void resumeSharedReply(draft, true)) : null,
       ['reply_discarded', 'reply_retired', 'reply_sent'].includes(draft.block) ? button('Save as new draft', () => {
         if (draft.confirming) return;
+        const replacement = draft.block === 'reply_sent' && draft.recoveryCopy === undefined;
         draft.block = null;
         draft.dirty = true;
-        void save(draft, true);
+        void save(draft, true, replacement);
       }, { 'data-mail-write-save-new': '' }) : null,
       draft.block === 'reply_sent' && draft.recoveryCopy !== undefined ? button('Discard kept edits', () => void discardRecovery(draft),
         { 'data-brief-recovery-discard': '' }) : null,
@@ -584,7 +586,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     void remember(draft);
   }
 
-  function save(draft, explicit = false) {
+  function save(draft, explicit = false, replacement = false) {
     clearTimeout(draft.timer);
     if (lostSaveScope(draft) || draft.readOnly || draft.confirming) return;
     if (expireRecovery(draft)) return;
@@ -600,7 +602,8 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     const prepared = draft.prepared === null ? {} : { prepared: draft.prepared };
     const guard = firstReply(draft) ? { guard_reply: 'guard' } : {};
     const recovery = draft.recoveryCopy === undefined ? {} : { recovery_receipt: draft.recoveryCopy.key.receipt };
-    draft.attempt ??= { revision: draft.revision, input: { account, kind: draft.kind, ...input, ...prepared, ...guard, ...recovery, ...draft.values, request_id: crypto.randomUUID() } };
+    draft.attempt ??= { revision: draft.revision, ...(replacement ? { replacement } : {}),
+      input: { account, kind: draft.kind, ...input, ...prepared, ...guard, ...recovery, ...draft.values, request_id: crypto.randomUUID() } };
     draft.pending = saveAttempt(draft, draft.attempt);
     drawStatus(draft);
     return draft.pending;
@@ -619,14 +622,14 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     return true;
   }
 
-  async function saveAttempt(draft, attempt, recovering = false) {
+  async function saveAttempt(draft, attempt, recovering = false, explicitResume = false) {
     const recovery = draft.recoveryCopy;
     if (!recovering) draft.block = null;
     draft.status = 'Saving…';
     await remember(draft);
     if (lostSaveScope(draft) || recovery !== draft.recoveryCopy) return;
     const answer = firstReply(draft)
-      ? await saveFirstReply(draft, attempt.input, recovering)
+      ? await saveFirstReply(draft, attempt, recovering, explicitResume)
       : await call('draft_save', attempt.input);
     draft.pending = null;
     if (lostSaveScope(draft) || recovery !== draft.recoveryCopy || expireRecovery(draft)) return;
@@ -660,10 +663,13 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       if (draft.copyReply && draft.parent?.thread !== answer.thread) copyConversationNote(draft);
       draft.attempt = null;
       draft.dirty = attempt.revision !== draft.revision || editSubject;
-      draft.status = draft.dirty ? 'Saving…' : 'Saved';
+      const keptEdits = answer.reconciled === true && draft.dirty;
+      draft.block = keptEdits ? 'reply_saved_edits' : null;
+      draft.status = keptEdits ? 'Draft saved in Gmail. Newer edits are kept here.' : draft.dirty ? 'Saving…' : 'Saved';
       await remember(draft);
       if (lostSaveScope(draft)) return;
       updated(draft.area, changed ? oldThread : null);
+      if (keptEdits) return drawStatus(draft);
       if (sendPress?.draft === draft) {
         if (draft.copyReply && draft.parent?.thread !== answer.thread) dropPress(draft, 'changed');
         else if (finishPress(draft, attempt, answer)) return;
@@ -728,14 +734,15 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     drawStatus(draft);
   }
 
-  function resumeSharedReply(draft) {
+  function resumeSharedReply(draft, explicit = false) {
     if (!isOpen(draft) || draft.attempt === null || draft.pending !== null || lostSaveScope(draft) || expireRecovery(draft)) return;
-    draft.pending = saveAttempt(draft, draft.attempt, true);
+    draft.pending = saveAttempt(draft, draft.attempt, true, explicit);
     drawStatus(draft);
     return draft.pending;
   }
 
-  async function saveFirstReply(draft, input, recovering) {
+  async function saveFirstReply(draft, attempt, recovering, explicitResume) {
+    const { input } = attempt;
     const { cache, account } = draft.area;
     const { thread, message } = draft.parent;
     const shared = draft.sharedReply;
@@ -780,12 +787,23 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     }
     // Older clients had no durable create reservation. Read their exact
     // receipt with the original input, even when no receipt has landed yet.
-    const answer = await call('draft_save', inspect ? { ...input, inspect_reply: 'check' } : input);
+    const replacementResume = recovering && shared !== undefined && !inspect &&
+      (attempt.replacement === true || shared.verifySent !== undefined);
+    const answer = await call('draft_save', inspect || replacementResume
+      ? { ...input, inspect_reply: replacementResume && explicitResume ? 'recover' : 'check' } : input);
     if (!draft.area.valid()) return unknown;
     if (entry?.draft !== undefined && (answer.result !== 'saved' || entry.draft !== answer.draft)) return unknown;
     if (answer.result === 'saved' && answer.joined && answer.thread === thread) {
       const bound = answer.reply_origin?.account === account && answer.reply_origin.parent === message;
-      if (recovering) {
+      if (answer.reconciled === true) {
+        if (shared === undefined || !bound) return unknown;
+        const saved = await call('draft_get', { account, draft: answer.draft, thread, parent: message, reply_attempt: input.request_id });
+        const [marker, persisted] = await Promise.all([cache.get('compose', account, shared.key), cache.get('draft', account, draft.pendingKey)]);
+        if (!isOpen(draft) || !draft.area.valid() || !draft.area.sendHere(thread) || !cache.shared ||
+            marker?.data.attempt !== input.request_id || marker?.data.discard || marker?.data.discarded || marker?.data.adopted ||
+            persisted?.data.attempt?.input.request_id !== input.request_id || saved.result !== 'draft' || saved.draft !== answer.draft ||
+            saved.thread !== thread || saved.version !== answer.version || !saved.can_edit || saved.bcc) return unknown;
+      } else if (recovering) {
         if (shared !== undefined) {
           await cache.put('compose', account, shared.key, { attempt: input.request_id, receipt: { draft: answer.draft, version: answer.version, bound } });
         }

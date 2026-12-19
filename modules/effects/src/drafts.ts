@@ -1,7 +1,7 @@
 // Gmail holds every draft. Only IDs and fixed result information go back to
 // the door for a save, which keeps its answer and records the change.
 import { Buffer } from 'node:buffer';
-import type { Call, Operation, Outcome, Work, Write } from '../../../contracts/operation.ts';
+import type { Answer, Call, Operation, Outcome, Work, Write } from '../../../contracts/operation.ts';
 import { REFERENCE_LEVEL_DESCRIPTION, referenceRefusal } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import type { MailAnswer } from '../../connections/src/google.ts';
@@ -10,7 +10,7 @@ import type { Store } from '../../store/src/store.ts';
 import { confirmHold, holderOf, releaseHold, rowOf, takeHold } from './fence.ts';
 import type { Row } from './fence.ts';
 import { DRAFT_LIMITS, draftAddress, draftAddresses, draftRaw, editableDraftText, isHeaderText, replyAttemptDigest, replyHeaders, savedReplyHeaders } from './message.ts';
-import { DRAFT_BUSY } from './send.ts';
+import { DRAFT_BUSY, sentReplyReceipt } from './send.ts';
 import { finishPreparedReply, preparedId, preparedReply, reservePreparedReply } from './prepared.ts';
 import { clearReplyRecovery, RECOVERY_UNAVAILABLE, replyRecovery } from './reply-recovery.ts';
 
@@ -18,6 +18,8 @@ const ACCOUNT_ID = /^[0-9a-f]{16}$/;
 const MAIL_ID = /^[A-Za-z0-9_-]{1,200}$/;
 const REPLY_REQUEST = /^[A-Za-z0-9._:-]{8,100}$/;
 const KEPT_FINGERPRINT = Symbol.for('diligent.operations.keptFingerprint');
+const KEPT_REPLAY = Symbol.for('diligent.operations.keptReplay');
+const REPLY_DRAFT_SCAN_LIMIT = 20;
 const account = { kind: 'text', required: true, max: 64, meaning: 'The mailbox ID, as account_list gives it.' } as const;
 const draft = { kind: 'text', required: false, max: 200, meaning: 'The draft ID, as draft_save gives it.' } as const;
 const addressList = { kind: 'text', required: false, min: 0, max: 25_600, meaning: 'Bare mail addresses separated by commas.' } as const;
@@ -106,7 +108,7 @@ export const draftOperations: readonly Operation[] = [
       cc: addressList,
       bcc: { ...addressList, meaning: 'Reserved. Bcc is off.' },
       guard_reply: { kind: 'choice', required: false, choices: ['guard'], meaning: 'Reserve a first Reply request before asking Gmail to create it.' },
-      inspect_reply: inspectReply,
+      inspect_reply: { ...inspectReply, choices: ['check', 'recover'], meaning: 'Read the exact kept answer. The owner may recover an unanswered replacement reply with provider readback.' },
       subject: { kind: 'text', required: false, min: 0, max: DRAFT_LIMITS.subject, meaning: 'The subject to save. A new reply uses its parent subject. A replacement without a parent or subject keeps the draft’s subject.' },
       text: { kind: 'text', required: true, lines: 'many', keep_space: true, min: 0, max: 65_536, meaning: 'The draft text, up to 40,000 UTF-8 bytes.' },
     },
@@ -185,7 +187,7 @@ async function draftFingerprint(_request: string, canonical: string): Promise<st
 type Mailbox = Extract<Awaited<ReturnType<Connections['openMailbox']>>, { kind: 'ready' }>['mailbox'];
 type DraftWords = Extract<MailAnswer, { kind: 'draft_words' }>;
 
-async function verifyReply(mailbox: Mailbox, found: DraftWords, thread: string, parent: string, attempt?: string): Promise<Outcome | null> {
+async function verifyReply(mailbox: Mailbox, found: DraftWords, thread: string, parent: string, attempt?: string, checkSubject = false): Promise<Outcome | null> {
   if (found.thread !== thread) return says('draft_parent_changed');
   if (attempt !== undefined && found.reply_attempt !== await replyAttemptDigest(attempt)) return says('draft_attempt_unproven');
   const original = await mailbox.ask({ call: 'reply_parent', id: parent });
@@ -194,10 +196,56 @@ async function verifyReply(mailbox: Mailbox, found: DraftWords, thread: string, 
   if (headers === null || original.thread !== thread || headers.message !== savedReplyHeaders(found.in_reply_to, found.references)?.message) {
     return says('draft_parent_changed');
   }
+  if (checkSubject && found.words.subject !== headers.subject) return says('draft_attempt_unproven');
   return null;
 }
 
 export function draftsWork(store: Store, connections: Connections, recoveryClock?: string): Readonly<Record<string, Work>> {
+  async function recoverReply({ caller, input, authority }: Call, answer: Answer): Promise<'ok' | { answer: Answer; checks: Write[] }> {
+    // The door has already matched the complete save fingerprint. Only an
+    // ambiguous create after a settled send of this exact reply can advance.
+    if (input.inspect_reply !== 'recover' || answer.result !== 'not_reachable' || caller.kind !== 'you' ||
+        authority === undefined || input.guard_reply !== 'guard' || input.kind !== 'reply' || input.draft !== undefined ||
+        input.version !== undefined || input.prepared !== undefined || input.recovery_receipt !== undefined) return 'ok';
+    const account = String(input.account);
+    const thread = String(input.thread);
+    const parent = String(input.message);
+    const request = String(input.request_id);
+    if (!ACCOUNT_ID.test(account) || !MAIL_ID.test(thread) || !MAIL_ID.test(parent) || !REPLY_REQUEST.test(request)) return 'ok';
+    if (await sentReplyReceipt(store, { account, thread, parent }) === undefined) return 'ok';
+    const opened = await connections.openMailbox(account, 'change');
+    if (opened.kind !== 'ready') return 'ok';
+    const { mailbox } = opened;
+    const list = await mailbox.ask({ call: 'drafts', checkComplete: true });
+    if (list.kind !== 'drafts' || !list.complete) return 'ok';
+    const candidates = list.drafts.filter((draft) => draft.thread === thread);
+    if (candidates.length === 0 || candidates.length > REPLY_DRAFT_SCAN_LIMIT) return 'ok';
+    const digest = await replyAttemptDigest(request);
+    const heads = await Promise.all(candidates.map(({ id }) => mailbox.ask({ call: 'draft_get', id, format: 'metadata', reply_proof: true })));
+    const matches = heads.flatMap((head, index) => {
+      const candidate = candidates[index]!;
+      return head.kind === 'draft_headers' && head.version === candidate.version && head.thread === thread && head.reply_proof !== undefined
+        ? [head] : [];
+    });
+    if (matches.length !== candidates.length) return 'ok';
+    const matched = matches.filter((head) => head.reply_proof?.attempt === digest);
+    if (matched.length !== 1) return 'ok';
+    const head = matched[0]!;
+    const found = await mailbox.ask({ call: 'draft_get', id: head.id, format: 'full', editableText: editableDraftText });
+    const content = draftContent(input);
+    if ('answer' in content || found.kind !== 'draft_words' || found.version !== head.version || !found.words.can_edit || found.has_bcc ||
+        found.words.text !== content.text || draftAddresses(found.words.to)?.join(',') !== content.to.join(',') ||
+        draftAddresses(found.words.cc)?.join(',') !== content.cc.join(',') ||
+        await verifyReply(mailbox, found, thread, parent, request, true) !== null) return 'ok';
+
+    return {
+      answer: says('saved', { draft: found.id, version: found.version, thread, joined: true,
+        reply_origin: { account, parent }, reconciled: true }).answer,
+      checks: [mailbox.stillConnected, stillTrue(
+        'SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM effects_send_claims WHERE account = ? AND draft = ?)', [account, found.id])],
+    };
+  }
+
   // What a draft's row refuses a save or a discard with, or null when it
   // refuses neither. Another's hold: Diligent is busy with the draft. An open
   // claim: nothing of Diligent's changes a draft under its own send. A closed
@@ -412,7 +460,7 @@ export function draftsWork(store: Store, connections: Connections, recoveryClock
       } finally {
         if (id !== null && holder !== null && !keep) await releaseHold(store, account, id, holder);
       }
-    }, { [KEPT_FINGERPRINT]: draftFingerprint }),
+    }, { [KEPT_FINGERPRINT]: draftFingerprint, [KEPT_REPLAY]: recoverReply }),
     // A read: no row of a draft refuses it, whatever its state.
     async draft_get({ caller, input }) {
       const account = String(input.account);

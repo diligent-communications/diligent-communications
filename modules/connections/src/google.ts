@@ -133,7 +133,7 @@ export type MailCall =
 // versioned MIME copy without naming or modifying a draft.
 // `sent_find` looks in Sent for the Message-ID held in a claim.
 export type DraftCall = { call: 'reply_parent'; id: string }
-  | { call: 'drafts' }
+  | { call: 'drafts'; checkComplete?: true }
   | { call: 'draft_create'; raw: string; thread: string | null; prepared?: true }
   | { call: 'draft_update'; id: string; raw: string; thread: string | null }
   | { call: 'draft_get'; id: string; format: 'minimal' }
@@ -284,7 +284,7 @@ const LISTING_LABELS = new Set(['SPAM', 'TRASH']);
 // page can be asked for.
 export type MailAnswer =
   | { kind: 'reply_parent'; thread: string; message_id: string; references: string; subject: string }
-  | { kind: 'drafts'; drafts: DraftIdentity[] }
+  | { kind: 'drafts'; drafts: DraftIdentity[]; complete: boolean }
   | ({ kind: 'draft_saved' | 'draft_version' } & DraftIdentity)
   | ({ kind: 'draft_raw'; raw: string } & DraftIdentity)
   | ({ kind: 'draft_words'; words: DraftWords; from: string; has_bcc: boolean; reply_attempt: string; in_reply_to: string; references: string } & DraftIdentity)
@@ -520,7 +520,7 @@ export function gmailAddress(request: GmailCall): URL | null {
     path = 'drafts';
     query.set('maxResults', String(DRAFT_PAGE_SIZE));
     query.set('includeSpamTrash', 'false');
-    query.set('fields', 'drafts(id,message(id,threadId))');
+    query.set('fields', `${request.checkComplete ? 'nextPageToken,' : ''}drafts(id,message(id,threadId))`);
   } else if (request.call === 'draft_delete') {
     if (!MESSAGE_ID.test(request.id)) return null;
     path = `drafts/${encodeURIComponent(request.id)}`;
@@ -882,7 +882,8 @@ function goodMailAnswer(request: Exclude<GmailCall, { call: 'draft_send' | 'mess
       const message = listedOf(entry.message);
       if (message !== null && message.thread !== null) drafts.push({ id: entry.id, version: message.id, thread: message.thread });
     }
-    return { kind: 'drafts', drafts };
+    return { kind: 'drafts', drafts, complete: request.checkComplete === true && fields.nextPageToken === undefined && drafts.length === entries.length &&
+      new Set(drafts.map(({ id }) => id)).size === drafts.length };
   }
   if (request.call === 'draft_create' || request.call === 'draft_update' || request.call === 'draft_get') {
     const { id, message } = fields;

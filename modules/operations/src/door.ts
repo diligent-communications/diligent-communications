@@ -92,7 +92,7 @@ export const KEPT_REPLAY = Symbol.for('diligent.operations.keptReplay');
 export const KEPT_FINGERPRINT = Symbol.for('diligent.operations.keptFingerprint');
 const CONDITIONAL_OUTCOME = Symbol.for('diligent.operations.conditionalOutcome');
 type ConditionalFallback = { when: Write; otherwise: { answer: Answer; on?: string } };
-type KeptReplayHook = (call: Call, answer: Answer) => Promise<'ok' | 'clash'>;
+type KeptReplayHook = (call: Call, answer: Answer) => Promise<'ok' | 'clash' | { answer: Answer; checks: readonly Write[] }>;
 type KeptFingerprint = (request: string, checked: string) => Promise<string | null>;
 type WorkWithKeptHooks = Work & { [KEPT_REPLAY]?: KeptReplayHook; [KEPT_FINGERPRINT]?: KeptFingerprint };
 
@@ -684,7 +684,21 @@ export function openDoor(options: {
           if (!requiresStanding) {
             if (ownerViewGuard !== undefined && (await store.land([ownerViewGuard])) !== 'landed') continue;
             const answer = JSON.parse(kept.answer) as Answer;
-            if (await hooks[KEPT_REPLAY]?.({ caller: reader, input: check.input, now: at, run }, answer) === 'clash') continue;
+            const checked = await hooks[KEPT_REPLAY]?.({ caller: reader, input: check.input, now: at, run, authority: ownerViewGuard }, answer);
+            if (checked === 'clash') continue;
+            if (typeof checked === 'object') {
+              if (ownerViewGuard === undefined) continue;
+              if (!Object.hasOwn(operation.results, checked.answer.result)) {
+                throw new Error(`${name} reconciled to ${checked.answer.result}, which is not one of its named results.`);
+              }
+              const sameAnswer = stillTrue('SELECT 1 FROM operations_requests WHERE request_id = ? AND fingerprint = ? AND answer = ?',
+                [requestKey, kept.fingerprint, kept.answer]);
+              // Keep the original request, fingerprint and retention time.
+              if ((await store.land([ownerViewGuard, sameAnswer, ...checked.checks, {
+                sql: 'UPDATE operations_requests SET answer = ? WHERE request_id = ?', values: [JSON.stringify(checked.answer), requestKey],
+              }])) !== 'landed') continue;
+              return { answer: checked.answer };
+            }
             return { answer };
           }
           const checked = await keptChecks?.[name]?.({ caller: reader, input: check.input, now: at, run });

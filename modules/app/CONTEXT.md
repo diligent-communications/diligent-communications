@@ -429,6 +429,8 @@ After sign-out and renewed sign-in, Reply uses the Host's settled receipt for th
 
 Brief and the thread's Reply action share the first-save attempt and acknowledged draft ID for the same original across tabs in one signed-in browser profile. A second tab can reopen that draft after the first editor closes. A definite refusal keeps the words for another save. A guarded attempt can resume with the same request after reload. A pending Reply kept under the earlier compose key opens with its original words and request. The editor checks that request's receipt without resending it. An uncertain first save keeps its words available within the device's existing retention limits and links to Drafts. Send still requires the normal Mail action. On a phone, Tab and Shift+Tab stay within the full-screen editor.
 
+When a replacement save after a sent reply has timed out, **Resume save** asks Effects to verify the existing draft under that request. The editor checks the returned version and original while it still holds the shared Reply lock. When Gmail holds the attempted version and the editor has newer edits, it keeps those edits on this device and offers **Save edits**. If it cannot prove the exact draft, the editor keeps the words and the pending attempt.
+
 ### Recover an existing reply draft
 
 The signed-in browser's shared Reply marker owns the attempt for one mailbox, conversation and original. Gmail owns the saved draft and its current version. The device's pending editor record owns the latest unsent local words. A kept Host save receipt identifies the draft and the version the Host saw. The current exact-parent read identifies the version the person can choose now.

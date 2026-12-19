@@ -140,7 +140,7 @@ async function mountedCustomer(install: ReturnType<typeof at>, owner: ReturnType
   const shell = await install.fetch('/');
   assert.equal(shell.status, 200);
   const html = await shell.text();
-  for (const asset of ['app.js', 'contacts.js']) {
+  for (const asset of ['app.js', 'contacts.js', 'mail-write.js']) {
     const response = await install.fetch(`/${asset}`);
     assert.equal(response.status, 200);
     assert.equal(await response.text(), readFileSync(path.join(publicFolder, asset), 'utf8'), `mounted ${asset}`);
@@ -344,7 +344,7 @@ test('the Northbank command keeps its customer decision, Mail and one simulated 
     const started = await first.ready;
     assert.equal(started.phase, 'New');
     assert.match(first.redacted(), /local paired-phone simulator/);
-    assert.match(first.redacted(), /Mail replacement recovery after an uncertain send remains unresolved/);
+    assert.match(first.redacted(), /Resume save checks for the exact Gmail draft after a replacement save times out/);
     const install = at(started.origin);
     const page = await install.fetch('/');
     assert.equal(page.status, 200);

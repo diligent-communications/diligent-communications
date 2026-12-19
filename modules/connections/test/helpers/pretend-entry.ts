@@ -140,6 +140,35 @@ export default {
     if (url.pathname === '/__test/gmail-create-count' && request.method === 'GET') {
       return Response.json(gmail.requests.filter(({ method, url }) => method === 'POST' && new URL(url).pathname.endsWith('/drafts')).length);
     }
+    if (url.pathname === '/__test/reply-resume') {
+      const box = gmail.mailbox(PRETEND_ACCOUNTS.work);
+      if (request.method === 'GET') {
+        return Response.json({
+          drafts: [...box.drafts].filter(([, draft]) => !draft.message.deleted).map(([id, draft]) => ({ id, version: draft.message.id })),
+          calls: gmail.requests.flatMap(({ method, url }) => {
+            const { pathname, searchParams } = new URL(url);
+            const draft = /\/drafts(?:\/[^/]+)?$/.exec(pathname)?.[0];
+            return draft === undefined ? [] : [{ method, draft, format: searchParams.get('format') }];
+          }),
+        });
+      }
+      const draft = box.drafts.get(url.searchParams.get('draft') ?? '');
+      if (request.method === 'POST' && draft !== undefined) {
+        const result = url.searchParams.get('result');
+        if (result === 'ambiguous') {
+          box.drafts.set('resume-twin', { ...draft, message: { ...draft.message, id: 'resume-twin-version' } });
+        } else if (result === 'clear') box.drafts.delete('resume-twin');
+        else if (result === 'hide' || result === 'show') draft.message.deleted = result === 'hide';
+        else if (result === 'wrong-parent' || result === 'restore-parent') {
+          const header = draft.payload.headers.find(({ name }) => name.toLowerCase() === 'in-reply-to');
+          if (header === undefined) return new Response(null, { status: 400 });
+          header.value = result === 'wrong-parent' ? '<pw-exact-newer@example.test>' : '<pw-exact-older@example.test>';
+        }
+        else return new Response(null, { status: 400 });
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 400 });
+    }
     if (url.pathname === '/__test/next-reply-save' && request.method === 'POST') {
       const result = url.searchParams.get('result');
       if (result !== 'gone' && result !== 'refused' && result !== 'late') return new Response(null, { status: 400 });

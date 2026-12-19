@@ -371,7 +371,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
     agent_mail_approval: ['you', true, 'mail_account_unavailable mail_approval_revoked mail_approval_unavailable mail_approved mail_draft_changed mail_policy_changed'],
     agent_mail_get: ['you', false, 'mail_account_unavailable mail_policy'],
     agent_mail_set: ['you', true, 'mail_account_unavailable mail_policy_changed mail_policy_saved'],
-    mail_send: ['act', true, draftResults('agent_mail_approval_required', 'agent_mail_changed', 'agent_mail_disabled', 'agent_mail_draft_unusable', 'agent_mail_signature_required', 'cancelled', 'draft_busy', 'draft_changed', 'draft_gone', 'has_bcc', 'no_recipient', 'not_own_draft', 'not_sent', 'outcome_unknown', 'reference_level', 'sent', 'withdrawn')],
+    mail_send: ['act', true, draftResults('agent_mail_approval_required', 'agent_mail_changed', 'agent_mail_disabled', 'agent_mail_draft_unusable', 'agent_mail_signature_required', 'cancelled', 'draft_busy', 'draft_changed', 'draft_gone', 'draft_parent_changed', 'has_bcc', 'no_recipient', 'not_own_draft', 'not_sent', 'outcome_unknown', 'reference_level', 'sent', 'withdrawn')],
     send_status: ['read', false, draftResults('cancelled', 'draft_gone', 'listed', 'no_send', 'not_sent', 'outcome_unknown', 'reference_level', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
     send_withdraw: ['you', true, draftResults('cancelled', 'copy_cannot_withdraw', 'draft_gone', 'no_send', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
     send_cancel: ['you', true, 'cancelled draft_busy not_sent outcome_unknown sent withdrawn'],

@@ -143,7 +143,7 @@ export async function launchNorthbank(seed: (install: NorthbankInstall, password
       `Revision ${revision}${dirty ? ' (with local changes)' : ''}`,
       'Fictional Brief, mail, texts and voicemail. Mail and capture are simulated. Use only made-up data.',
       'SMS submissions stay in the local paired-phone simulator.',
-      'Mail replacement recovery after an uncertain send remains unresolved.',
+      'Resume save checks for the exact Gmail draft after a replacement save times out.',
       `${saved === undefined ? 'New workspace' : 'Reopened workspace'}. Expires ${new Date(sample.expiresAt).toISOString()}.`,
       `Open ${host.origin}/`,
       'Choose Already set up and use this temporary sample password:',
