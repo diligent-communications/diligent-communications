@@ -224,7 +224,8 @@ export async function startInstall(
 // for tests, `createTestHarness`, keeps the database in memory only. When a
 // later wrangler drops the older call, this helper starts the local runtime
 // as a child process with its data folder set, and stops it the same way.
-export async function startInstallOnDisk(folder: string, setupCode: string, testEntry?: string): Promise<Pick<Install, 'origin' | 'setupCode' | 'fetch' | 'close'>> {
+export async function startInstallOnDisk(folder: string, setupCode: string, testEntry?: string,
+  signInKey?: string): Promise<Pick<Install, 'origin' | 'setupCode' | 'fetch' | 'close'>> {
   if (!path.resolve(folder).startsWith(testFolder + path.sep)) {
     throw new Error('The database file must be kept inside the test folder.');
   }
@@ -236,7 +237,9 @@ export async function startInstallOnDisk(folder: string, setupCode: string, test
     // one file in the test folder that does not exist, so the checkout's own
     // secrets file is not read.
     envFiles: [path.join(newFolder('no-secrets'), '.env')],
-    bindings: { SETUP_CODE: { type: 'secret_text', value: setupCode } },
+    bindings: { SETUP_CODE: { type: 'secret_text', value: setupCode },
+      ...(signInKey === undefined ? {} : { SIGN_IN_KEY: { type: 'secret_text', value: signInKey } }),
+    },
     dev: { persist: folder, server: { hostname: '127.0.0.1', port: 0 }, logLevel: 'none', watch: false, inspector: false },
   });
   try {
