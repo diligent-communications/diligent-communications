@@ -197,7 +197,7 @@ The Mail tab shows, beside each conversation, the matter on the Brief it belongs
 
 ## Reply to a linked email
 
-`reply_context` is an owner read. It checks the displayed matter version, the active message link and the selected source ID. It returns the saved mailbox, conversation and original for Mail to verify. The operation reads the retained source record without contacting Gmail.
+`reply_context` is an owner read. It checks the displayed matter version, the active message link and the selected source ID. It returns the saved mailbox, conversation and original for Mail to verify. The Host supplies `reply_sent` only when Effects has settled a send tied to that exact original in the selected mailbox and conversation. The operation reads the retained source and send records without contacting Gmail. Mail checks the original live and verifies the selection again before showing that a reply was sent.
 
 ## Still to come in piece one (draft)
 

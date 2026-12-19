@@ -80,15 +80,25 @@ const HOUR = 3_600_000;
 type TabStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 type ReplyLocks = { request(name: string, options: { ifAvailable: boolean }, work: (lease: object | null) => Promise<void>): Promise<void> };
 
-async function withMail(hash: string, options: { wide: boolean; split?: boolean; idb?: ReturnType<typeof standInIndexedDB>; sessionStorage?: TabStorage; locks?: ReplyLocks }, body: (opened: Opened) => Promise<void>): Promise<void> {
+async function withMail(hash: string, options: { wide: boolean; split?: boolean; idb?: ReturnType<typeof standInIndexedDB>;
+  sessionStorage?: TabStorage; locks?: ReplyLocks; on?: { install: Install; person: Screen } }, body: (opened: Opened) => Promise<void>): Promise<void> {
   const idb = options.idb ?? standInIndexedDB();
   const tabs = otherTabs();
+  const fixture = options.on ?? { install, person };
   const page = await openPage({
     html,
     script,
     hash,
-    origin: install.origin,
-    headers: () => ({ origin: install.origin, 'sec-fetch-site': 'same-origin', cookie: Array.from(person.cookies, ([name, value]) => `${name}=${value}`).join('; ') }),
+    origin: fixture.install.origin,
+    headers: () => ({ origin: fixture.install.origin, 'sec-fetch-site': 'same-origin', cookie: Array.from(fixture.person.cookies, ([name, value]) => `${name}=${value}`).join('; ') }),
+    ...(options.on === undefined ? {} : { cookies: (headers: string[]) => {
+      for (const header of headers) {
+        const [pair, ...attributes] = header.split(';').map((part) => part.trim());
+        const [name, ...value] = pair!.split('=');
+        if (attributes.some((attribute) => attribute.toLowerCase() === 'max-age=0')) fixture.person.cookies.delete(name!);
+        else fixture.person.cookies.set(name!, value.join('='));
+      }
+    } }),
     media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(min-width: 1024px)' ? options.split === true : query === '(max-width: 600px)' ? !options.wide : false),
     window: { indexedDB: idb, BroadcastChannel: tabs.Channel, sessionStorage: options.sessionStorage, navigator: { locks: options.locks } },
   });
@@ -622,22 +632,26 @@ async function linkTimberReply() {
   const parent = (original.messages as { id: string; labels: string[]; from: string }[])
     .find((item) => item.labels.includes('INBOX') && !item.labels.includes('DRAFT'))!;
   assert.ok(parent);
+  return linkReply(install, person, account, thread, parent);
+}
+
+async function linkReply(host: Install, owner: Screen, mailbox: string, thread: string, parent: { id: string; from: string }) {
   const now = new Date();
-  const database = await install.database();
+  const database = await host.database();
   const matter: Matter = { id: newMatterId(), version: 1, kind: 'reply', lane: 'jobs', title: 'Timber reply', next_action: 'Reply', owed_by: 'you', summary: 'Reply to the order.', latest_update: '', timing: '', state: 'open', snoozed_until: null, main_action: 'reply', notes: '', due: null, set_by_you: [] };
-  const message = { id: newMessageId(), kind: 'mail' as const, account, provider_id: parent.id, thread, happened_at: now.toISOString(), noticed_at: now.toISOString(), hints: [], reachable: 'yes' as const, outcome: null, reason: null, outcome_by: null, outcome_at: null, run: null };
+  const message = { id: newMessageId(), kind: 'mail' as const, account: mailbox, provider_id: parent.id, thread, happened_at: now.toISOString(), noticed_at: now.toISOString(), hints: [], reachable: 'yes' as const, outcome: null, reason: null, outcome_by: null, outcome_at: null, run: null };
   const link: Link = { id: newLinkId(), kind: 'message', matter: matter.id, message: message.id, person: null, state: 'active', made_by: 'you', made_at: now.toISOString(), accepted_by: null, accepted_at: null, removed_by: null, removed_at: null, quote: '', sender: parent.from, sent_at: now.toISOString() };
   for (const write of [...newMatterWrites(matter, 'you', now), noticeWrite(message), linkWrite(link)]) {
     await database.prepare(write.sql).bind(...write.values).run();
   }
   const selected = { matter: matter.id, version: matter.version, link: link.id, source: message.id };
-  const exact = await person.call('reply_context', selected);
+  const exact = await owner.call('reply_context', selected);
   assert.equal(exact.result, 'mail_parent');
-  assert.deepEqual([exact.account, exact.thread, exact.parent], [account, thread, parent.id]);
-  assert.equal((await person.call('reply_context', { ...selected, version: 2 })).result, 'changed_since');
-  assert.equal((await person.call('reply_context', { ...selected, source: newMessageId() })).result, 'not_linked');
+  assert.deepEqual([exact.account, exact.thread, exact.parent], [mailbox, thread, parent.id]);
+  assert.equal((await owner.call('reply_context', { ...selected, version: 2 })).result, 'changed_since');
+  assert.equal((await owner.call('reply_context', { ...selected, source: newMessageId() })).result, 'not_linked');
 
-  return { thread, parent, hash: `#/matter/${matter.id}`, replySelector: `[data-brief-mail-reply="${link.id}"]` };
+  return { thread, parent, selected, hash: `#/matter/${matter.id}`, replySelector: `[data-brief-mail-reply="${link.id}"]` };
 }
 
 function replyTabs() {
@@ -709,6 +723,205 @@ test('Brief opens the exact Mail reply and reopens the same saved draft in a fre
   });
   const wrongThread = await person.call('draft_get', { account, draft: savedId, thread: 'pt-work-fence', parent: parent.id });
   assert.equal(wrongThread.result, 'draft_parent_changed');
+});
+
+test('Brief reopens only an exactly settled reply after sign-in and Host replacement', async (t) => {
+  const host = await startInstall({ pretendGoogle: true });
+  t.after(() => host.close());
+  for (const file of ['app.js', 'mail-write.js', 'mail-send.js']) {
+    const served = await host.fetch(`/${file}`);
+    assert.equal(served.status, 200);
+    assert.equal(await served.text(), await readFile(path.join(publicFolder, file), 'utf8'), `${file} matches the mounted checkout`);
+  }
+  const owner = screen(host);
+  const password = madeUp('exact-reply-password');
+  assert.equal((await owner.call('password_set', { code: host.setupCode, password })).result, 'set');
+  await connect(host, owner, { label: 'Work', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.work);
+  await connect(host, owner, { label: 'Home', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.home);
+  const accounts = (await owner.call('account_list')).accounts as { id: string; label: string }[];
+  const account = accounts.find(({ label }) => label === 'Work')!.id;
+  const otherAccount = accounts.find(({ label }) => label === 'Home')!.id;
+  const seed = async () => (await host.fetch('/__test/seed-reply-originals', { method: 'POST' })).json() as Promise<{ thread: string }>;
+  const { thread } = await seed();
+  const messages = (await owner.call('thread_get', { account, thread })).messages as { id: string; from: string }[];
+  const exact = await linkReply(host, owner, account, thread, messages.find(({ id }) => id === 'pw-exact-newer')!);
+  const nearby = await linkReply(host, owner, account, thread, messages.find(({ id }) => id === 'pw-exact-older')!);
+  const elsewhere = await linkReply(host, owner, otherAccount, thread, exact.parent);
+  const foreignSession = screen(host);
+  const foreignHost = await startInstall();
+  try {
+    const foreignOwner = screen(foreignHost);
+    assert.equal((await foreignOwner.call('password_set', { code: foreignHost.setupCode, password: madeUp('foreign-owner') })).result, 'set');
+    foreignSession.cookies.set('diligent_session', foreignOwner.cookies.get('diligent_session')!);
+  } finally { await foreignHost.close(); }
+  const inline = '[data-mail-write-inline] textarea';
+  const saveNew = '[data-mail-write-save-new]';
+  const browser = { ...replyTabs(), on: { install: host, person: owner }, wide: true };
+  const count = async (kind: 'create' | 'send'): Promise<number> => (await host.fetch(`/__test/gmail-${kind}-count`)).json();
+  const openReply = async (page: StandInPage, target = exact) => {
+    await page.until(() => page.document.querySelector(target.replySelector) !== null, 'the selected Brief original');
+    await q(page, target.replySelector).fire('click');
+    await page.until(() => page.document.querySelector(inline) !== null, 'the mounted reply for that original');
+  };
+  const sentReopen = async (page: StandInPage) => {
+    await openReply(page);
+    assert.match(composeStatus(page), /A reply was sent.*No unsent edits are available/);
+    assert.equal(composeSend(page).disabled, true);
+    assert.equal(q(page, saveNew).textContent, 'Save as new draft');
+  };
+  const nearbyAttempt = crypto.randomUUID();
+  const nearbyDraft = await owner.call('draft_save', { account, kind: 'reply', thread, message: nearby.parent.id,
+    guard_reply: 'guard', to: 'orders@example.test', text: 'Old fictional reply custody.', request_id: nearbyAttempt });
+  assert.equal(nearbyDraft.result, 'saved');
+  const neverKeep = 'Fictional private follow-up words.';
+  let originalDraft: unknown;
+  let firstAttempt: unknown;
+  await withMail(exact.hash, browser, async ({ page, idb }) => {
+    const clock = composeClock();
+    const late = page.hold('mail_send', 20_000);
+    try {
+      await openReply(page);
+      await composeEdit(page, 'text', 'Fictional delivery response.');
+      page.rewrite('draft_save', (answer) => { originalDraft = answer.draft; return answer; });
+      clock.fire(3000);
+      await page.until(() => composeStatus(page) === 'Saved', 'the guarded Brief draft');
+      const originalSave = page.requests.find(({ operation }) => operation === 'draft_save')!.input as Record<string, unknown>;
+      firstAttempt = originalSave.request_id;
+      const first = await owner.call('draft_get', { account, draft: originalDraft, thread, parent: exact.parent.id });
+      assert.equal(first.result, 'draft');
+      await q(page, '[data-mail-write-inline] [aria-label="Close"]').fire('click');
+      await page.until(() => browser.held.size === 0, 'the Brief editor released custody');
+      const ordinary = q(page, '[data-mail-write-reply="reply"]');
+      assert.equal(ordinary.getAttribute('data-mail-write-reply-parent'), exact.parent.id);
+      await ordinary.fire('click');
+      await page.until(() => page.document.querySelector(inline) !== null, 'ordinary Reply reacquired the same draft');
+      assert.equal(q(page, inline).value, 'Fictional delivery response.');
+      await composeEdit(page, 'text', neverKeep);
+      clock.fire(3000);
+      await page.until(() => composeStatus(page) === 'Saved', 'the guarded reply’s replacement saved');
+      const latest = await owner.call('draft_get', { account, draft: originalDraft, thread, parent: exact.parent.id });
+      assert.equal(latest.result, 'draft');
+      assert.notEqual(first.version, latest.version);
+      const selection = { account, draft: originalDraft, version: latest.version, reply_attempt: firstAttempt };
+      assert.equal((await owner.call('mail_send', { ...selection, version: first.version })).result, 'draft_changed');
+      assert.equal((await owner.call('mail_send', { ...selection, reply_attempt: nearbyAttempt })).result, 'draft_parent_changed');
+      assert.equal((await owner.call('mail_send', { ...selection, account: otherAccount })).result, 'draft_parent_changed');
+      assert.equal(await count('send'), 0);
+      await composeSend(page).fire('click');
+      assert.equal(clock.count(10_000), 1, 'ordinary Reply goes through Undo');
+      clock.fire(10_000);
+      await late.reached;
+      const send = page.requests.find(({ operation }) => operation === 'mail_send')!.input as Record<string, unknown>;
+      assert.deepEqual([send.account, send.draft, send.version, send.reply_attempt], [account, originalDraft, latest.version, firstAttempt]);
+      assert.equal((await owner.call('mail_send', send)).result, 'sent', 'exact replay reads the settled send');
+      assert.equal(await count('send'), 1);
+      const database = await host.database();
+      const { results: [receipt] } = await database.prepare('SELECT * FROM effects_send_claims WHERE account = ? AND draft = ?')
+        .bind(account, originalDraft).all<Record<string, unknown>>();
+      assert.equal(receipt?.reply_parent, exact.parent.id);
+      assert.equal(receipt?.version, latest.version);
+      assert.equal(receipt?.state, 'sent');
+      assert.ok(!JSON.stringify(receipt).includes(neverKeep));
+      const { results: keptAnswers } = await database.prepare("SELECT answer FROM operations_requests WHERE json_extract(answer, '$.draft') = ?")
+        .bind(originalDraft).all<{ answer: string }>();
+      assert.ok(keptAnswers.length > 0);
+      assert.ok(keptAnswers.every(({ answer }) => !answer.includes(neverKeep)));
+
+      // Simulate a pre-binding receipt for the other original in the same thread.
+      assert.equal((await owner.call('mail_send', { account, draft: nearbyDraft.draft, version: nearbyDraft.version })).result, 'sent');
+      assert.equal((await owner.call('reply_context', nearby.selected)).reply_sent, undefined);
+      assert.equal((await owner.call('reply_context', elsewhere.selected)).reply_sent, undefined);
+      assert.equal((await owner.call('reply_context', { ...exact.selected, link: nearby.selected.link })).result, 'not_linked');
+      assert.equal((await owner.call('mail_send', { account, draft: nearbyDraft.draft, version: nearbyDraft.version,
+        reply_attempt: nearbyAttempt })).result, 'draft_parent_changed', 'an older claim cannot be bound by replay');
+      assert.equal((await owner.call('send_status', { account, draft: nearbyDraft.draft })).result, 'sent');
+      assert.equal((await owner.call('reply_context', exact.selected)).reply_sent, true);
+      assert.equal((await foreignSession.call('reply_context', exact.selected)).result, 'not_signed_in');
+
+      const oldSession = owner.cookies.get('diligent_session');
+      page.go('#/settings');
+      await page.until(() => !q(page, '[data-view="settings"]').hidden, 'Settings before sign-out');
+      await q(page, 'form[data-operation="sign_out"]').fire('submit');
+      await page.until(() => idb.deleted.includes('diligent-mail'), 'sign-out wiped the device cache');
+      assert.equal(idb.databases.has('diligent-mail'), false);
+      assert.equal((await owner.call('reply_context', exact.selected)).result, 'not_signed_in');
+      await page.until(() => browser.held.size === 0, 'the ended session released its Reply lock while the response was still held');
+      const signIn = q(page, '[data-view="settings"] form[data-operation="sign_in"]');
+      signIn.querySelector('input[name="password"]')!.value = password;
+      await signIn.fire('submit');
+      await page.until(() => signIn.querySelector('output')!.textContent.includes('signed_in'), 'normal same-owner password sign-in');
+      assert.notEqual(owner.cookies.get('diligent_session'), oldSession);
+      page.go(exact.hash);
+      await sentReopen(page);
+      assert.equal(clock.count(3000), 0);
+      assert.ok(!q(page, inline).value.includes(neverKeep));
+      late.release();
+      await page.idle();
+      assert.equal(await count('create'), 2);
+      assert.equal(await count('send'), 2);
+      assert.equal(q(page, saveNew).textContent, 'Save as new draft');
+
+      // An explicit fresh save survives a lost response and exact replay.
+      let freshDraft: unknown;
+      page.rewrite('draft_save', (answer) => { freshDraft = answer.draft; return { result: 'unavailable' }; });
+      await q(page, saveNew).fire('click');
+      await page.until(() => composeStatus(page).includes('may have saved'), 'the first save answer was lost');
+      const resume = q(page, '.mail-write-recover').querySelectorAll('button').find(({ textContent }) => textContent === 'Resume save')!;
+      await resume.fire('click');
+      await page.until(() => composeStatus(page) === 'Saved', 'the exact fresh save replayed');
+      const saves = page.requests.filter(({ operation }) => operation === 'draft_save').slice(-2).map(({ input }) => input);
+      assert.deepEqual(saves[0], saves[1]);
+      assert.notEqual(freshDraft, originalDraft);
+      assert.equal((await owner.call('draft_get', { account, draft: freshDraft, thread, parent: exact.parent.id })).result, 'draft');
+      assert.equal((await owner.call('draft_get', { account, draft: freshDraft, thread, parent: nearby.parent.id })).result, 'draft_parent_changed');
+      assert.equal(await count('create'), 3);
+      assert.equal(await count('send'), 2);
+      await q(page, '[data-mail-write-inline] [aria-label="Close"]').fire('click');
+      page.go(nearby.hash);
+      await openReply(page, nearby);
+      assert.equal(page.document.querySelector(saveNew), null, 'an unbound nearby receipt cannot look terminal');
+      assert.doesNotMatch(composeStatus(page), /reply was sent/);
+      assert.match(q(page, inline).value, /Fictional delivery message 1/);
+      assert.equal(clock.count(3000), 0, 'no implicit provider write for an unproven old receipt');
+      page.go(exact.hash);
+      await openReply(page);
+      assert.equal(composeStatus(page), 'Saved');
+      const reopened = page.requests.findLast(({ operation }) => operation === 'draft_get')?.input as Record<string, unknown>;
+      assert.equal(reopened.draft, freshDraft);
+      assert.equal(await count('create'), 3);
+    } finally {
+      late.release();
+      clock.restore();
+    }
+  });
+
+  // Wrangler replaces the running Host and preserves its disposable D1 store.
+  // The new pretend provider is empty of sends and must reseed the originals.
+  await host.changeSetupCode(madeUp('reply-host-replacement'));
+  assert.equal(await count('send'), 0, 'the old Host’s in-memory fixture was replaced');
+  assert.deepEqual(await seed(), { thread });
+  assert.equal((await owner.call('reply_context', exact.selected)).reply_sent, true);
+  assert.equal((await owner.call('reply_context', nearby.selected)).reply_sent, undefined);
+  assert.equal((await owner.call('send_status', { account, draft: originalDraft })).result, 'sent');
+  await withMail(exact.hash, { ...browser, ...replyTabs() }, async ({ page }) => {
+    await sentReopen(page);
+    await page.idle();
+    assert.equal(await count('create'), 0);
+    assert.equal(await count('send'), 0);
+  });
+  await withMail(exact.hash, { ...browser, ...replyTabs() }, async ({ page }) => {
+    await page.until(() => page.document.querySelector(exact.replySelector) !== null, 'the original’s Reply control before its link changes');
+    const parent = page.hold('thread_get', 15_000, (input) => input.open === exact.parent.id);
+    try {
+      await q(page, exact.replySelector).fire('click');
+      await parent.reached;
+      const database = await host.database();
+      await database.prepare('UPDATE brief_matters SET version = version + 1 WHERE id = ?').bind(exact.selected.matter).run();
+    } finally { parent.release(); }
+    await page.until(() => q(page, '[data-notice-text]').textContent.includes('Could not verify the sent reply'), 'a stale Brief selection is refused');
+    assert.equal(page.document.querySelector(inline), null);
+    assert.equal(await count('create'), 0);
+  });
 });
 
 test('shared Reply recovers first saves through Mail, Brief and reload', async (t) => {
@@ -2756,7 +2969,7 @@ test('ordinary Drafts shares Brief reply custody and retires only a confirmed te
     await page.until(() => page.document.querySelector(replySelector) !== null, 'the Brief offers the exact reply');
     await q(page, replySelector).fire('click');
   };
-  for (const action of ['send', 'discard'] as const) {
+  for (const action of ['discard', 'send'] as const) {
     await t.test(action, async () => {
       const tabs = replyTabs();
       const [creates, sends] = await Promise.all([count('create'), count('send')]);

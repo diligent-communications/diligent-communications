@@ -422,6 +422,8 @@ It never talks to the database or to Google, and it never calls a model. It neve
 
 The Reply action reads the selected matter version and message link through `reply_context`. Mail opens the returned mailbox and conversation and reads the exact original before using its normal Reply editor. The conversation’s Back control returns to the matter.
 
+After sign-out and renewed sign-in, the Reply action uses the Host's settled receipt for the selected original. Mail reads the original live and rechecks the Brief selection before showing that a reply was sent. With no current shared draft, the editor shows whether unsent edits are available on the device and waits for **Save as new draft**. Opening or closing it makes no Gmail draft and starts no send. When the Host has no exact receipt and the device has no reply marker, the editor opens normally and waits for an edit or Send before saving. Sign-out still clears the device cache.
+
 Brief and the thread's Reply action share the first-save attempt and acknowledged draft ID for the same original across tabs in one signed-in browser profile. A second tab can reopen that draft after the first editor closes. A definite refusal keeps the words for another save. A guarded attempt can resume with the same request after reload. A pending Reply kept under the earlier compose key opens with its original words and request. The editor checks that request's receipt without resending it. An uncertain first save keeps its words available within the device's existing retention limits and links to Drafts. Send still requires the normal Mail action. On a phone, Tab and Shift+Tab stay within the full-screen editor.
 
 ### Recover an existing reply draft

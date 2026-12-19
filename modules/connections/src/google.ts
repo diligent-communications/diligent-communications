@@ -137,7 +137,7 @@ export type DraftCall = { call: 'reply_parent'; id: string }
   | { call: 'draft_create'; raw: string; thread: string | null; prepared?: true }
   | { call: 'draft_update'; id: string; raw: string; thread: string | null }
   | { call: 'draft_get'; id: string; format: 'minimal' }
-  | { call: 'draft_get'; id: string; format: 'metadata' }
+  | { call: 'draft_get'; id: string; format: 'metadata'; reply_proof?: boolean }
   | { call: 'draft_get'; id: string; format: 'raw' }
   | { call: 'draft_get'; id: string; format: 'full'; bcc?: 'presence'; editableText?: (payload: Record<string, unknown>) => string | null }
   | { call: 'draft_delete'; id: string }
@@ -290,7 +290,8 @@ export type MailAnswer =
   | ({ kind: 'draft_words'; words: DraftWords; from: string; has_bcc: boolean; reply_attempt: string; in_reply_to: string; references: string } & DraftIdentity)
   // A draft by its headers: whether its To, Cc and Bcc hold anything, never
   // what they hold, and its Message-ID when that is of Gmail's form.
-  | ({ kind: 'draft_headers'; has_to: boolean; has_cc: boolean; has_bcc: boolean; message_id: string | null } & DraftIdentity)
+  | ({ kind: 'draft_headers'; has_to: boolean; has_cc: boolean; has_bcc: boolean; message_id: string | null;
+      reply_proof?: { attempt: string; in_reply_to: string; references: string } } & DraftIdentity)
   | { kind: 'draft_refused' }
   | { kind: 'draft_deleted' }
   // What a send came to. `draft_sent` is a 200 that reads as the message:
@@ -901,9 +902,13 @@ function goodMailAnswer(request: Exclude<GmailCall, { call: 'draft_send' | 'mess
     const { headers } = message.payload;
     if (request.format === 'metadata') {
       if (!Array.isArray(headers)) return null;
-      // Of the headers, only these four facts are handed on. No address and
-      // no other header value leaves the client.
-      return { kind: 'draft_headers', ...identity, has_to: anyHeader(headers, 'to'), has_cc: anyHeader(headers, 'cc'), has_bcc: anyHeader(headers, 'bcc'), message_id: draftMessageId(headers) };
+      // A guarded reply send also needs the attempt and exact parent headers.
+      const reply_proof = request.reply_proof ? {
+        attempt: headerOf(headers, 'x-diligent-reply-attempt'),
+        in_reply_to: headerOf(headers, 'in-reply-to'), references: headerOf(headers, 'references'),
+      } : undefined;
+      return { kind: 'draft_headers', ...identity, has_to: anyHeader(headers, 'to'), has_cc: anyHeader(headers, 'cc'), has_bcc: anyHeader(headers, 'bcc'), message_id: draftMessageId(headers),
+        ...(reply_proof === undefined ? {} : { reply_proof }) };
     }
     const editable = request.editableText?.(message.payload) ?? null;
     return {

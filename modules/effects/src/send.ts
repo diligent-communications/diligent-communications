@@ -25,7 +25,7 @@ import { stillTrue } from '../../store/src/store.ts';
 import { agentMailGrant } from './agent-mail.ts';
 import { cancelFence, holderOf, releaseHold, rowOf, takeHold } from './fence.ts';
 import type { Reason, Row } from './fence.ts';
-import { editableDraftText } from './message.ts';
+import { editableDraftText, replyAttemptDigest, replyHeaders, savedReplyHeaders } from './message.ts';
 
 // The most open claims one listing gives.
 export const LISTED_CLAIMS = 100;
@@ -67,6 +67,7 @@ const sendResults = {
   ...outcomes,
   draft_busy: DRAFT_BUSY,
   draft_changed: 'The draft in Gmail has a different version. Gmail was not asked to send.',
+  draft_parent_changed: 'The draft could not be matched to its saved original. Gmail was not asked to send.',
   gone: 'Gmail no longer has the draft, and no send of it is recorded. Gmail was not asked to send.',
   no_recipient: 'The draft has no address in To or Cc. Gmail was not asked to send.',
   has_bcc: 'The draft names a Bcc address, and Bcc is off. Gmail was not asked to send.',
@@ -108,7 +109,8 @@ export const sendOperations: readonly Operation[] = [
   {
     name: 'mail_send', part: 'effects', level: 'act', changes: true, request_id: true,
     meaning: 'Send the exact version of a Gmail draft once. An authorized agent sends a copy under the mailbox policy and keeps the Gmail draft.',
-    input: { account, draft, version: { kind: 'text', required: true, max: 200, meaning: 'The version of the draft the owner saw, as draft_save or draft_get gave it.' } },
+    input: { account, draft, version: { kind: 'text', required: true, max: 200, meaning: 'The version of the draft the owner saw, as draft_save or draft_get gave it.' },
+      reply_attempt: { kind: 'text', required: false, max: 100, meaning: 'The exact guarded first save of this owner reply.' } },
     results: sendResults,
     // An advisory wait is for this response. The kept answer holds the
     // result, the reason and Gmail's IDs.
@@ -192,6 +194,13 @@ function gmailFailure(reply: MailAnswer): Outcome {
 // result is evidence: exactly one mail, or none. A page Gmail says has more
 // to come, and more than one match, prove nothing.
 type Found = { failed: MailAnswer } | { proof: 'one'; mail: Listed } | { proof: 'none' } | { proof: 'nothing' };
+
+export async function hasSentReply(store: Store, { account, thread, parent }: { account: string; thread: string; parent: string }): Promise<boolean> {
+  const [sent] = await store.rows(`SELECT 1 FROM effects_send_claims
+    WHERE account = ? AND reply_parent = ? AND sent_thread = ? AND state = 'sent'
+      AND sent_message IS NOT NULL LIMIT 1`, account, parent, thread);
+  return sent !== undefined;
+}
 
 export function sendWork(store: Store, connections: Connections, seeSentMessageId?: (agrees: boolean) => void): Readonly<Record<string, Work>> {
   // What the row says now, for a request whose own write of it did not land
@@ -289,12 +298,33 @@ export function sendWork(store: Store, connections: Connections, seeSentMessageI
       const on = onAccount(accountId);
       const reference = await referenceRefusal(store, caller, accountId);
       if (reference !== undefined) return reference;
+      const attempt = input.reply_attempt === undefined ? null : String(input.reply_attempt);
+      let origin: { parent: string; thread: string } | undefined;
+      if (attempt !== null) {
+        if (caller.kind !== 'you' || !/^[A-Za-z0-9._:-]{8,100}$/.test(attempt)) {
+          return invalid('reply_attempt', 'must be the owner’s guarded reply request ID');
+        }
+        [origin] = await store.rows<{ parent: string; thread: string }>(`SELECT
+            json_extract(answer, '$.reply_origin.parent') AS parent, json_extract(answer, '$.thread') AS thread
+          FROM operations_requests WHERE request_id = ? AND json_extract(answer, '$.result') = 'saved'
+            AND json_extract(answer, '$.reply_origin.account') = ? AND json_extract(answer, '$.draft') = ?`,
+          attempt, accountId, draftId);
+        if (origin === undefined || typeof origin.parent !== 'string' || typeof origin.thread !== 'string' ||
+            !MAIL_ID.test(origin.parent) || !MAIL_ID.test(origin.thread)) {
+          return says('draft_parent_changed', { draft: draftId }, on);
+        }
+      }
+      const existing = (row: Row): Outcome => {
+        if (origin === undefined || row.state === 'cancelled') return fromRow(row);
+        if (row.version !== version) return says('draft_changed', { draft: draftId }, on);
+        return row.reply_parent === origin.parent ? fromRow(row) : says('draft_parent_changed', { draft: draftId }, on);
+      };
 
       // 1. The row. A claim, open or closed, answers from the row alone: this
       // asks Gmail nothing and writes nothing, whoever made the claim, this
       // same request included.
       const found = await rowOf(store, accountId, draftId);
-      if (found !== undefined && found.state !== 'held') return fromRow(found);
+      if (found !== undefined && found.state !== 'held') return existing(found);
       const grant = caller.kind === 'agent' ? await agentMailGrant(store, accountId, draftId, version) : null;
       if (grant !== null && grant.result !== 'granted') return says(grant.result, { draft: draftId }, on);
       if (grant !== null && authority === undefined) return says('agent_mail_changed', { draft: draftId }, on);
@@ -310,27 +340,42 @@ export function sendWork(store: Store, connections: Connections, seeSentMessageI
       const holder = await holderOf('send', run);
       if (!await takeHold(store, accountId, draftId, 'send', holder)) {
         const met = await rowOf(store, accountId, draftId);
-        return met === undefined || met.state === 'held' ? says('draft_busy', { draft: draftId }, on) : fromRow(met);
+        return met === undefined || met.state === 'held' ? says('draft_busy', { draft: draftId }, on) : existing(met);
       }
       // A refusal lets the hold go. A holder whose hold was taken over
       // meanwhile answers from the claim that followed, when there is one.
       const refuse = async (outcome: Outcome): Promise<Outcome> => {
         if (await releaseHold(store, accountId, draftId, holder)) return outcome;
         const met = await rowOf(store, accountId, draftId);
-        return met === undefined || met.state === 'held' ? outcome : fromRow(met);
+        return met === undefined || met.state === 'held' ? outcome : existing(met);
       };
 
       // 3. The draft, from Gmail, inside the hold: the hold refuses every other
       // save and discard of Diligent's (Open names the lapsed and unanswered
       // cases). The read changes nothing, so a refusal found here leaves no
       // claim, and lets the hold go.
-      const head = await box.ask({ call: 'draft_get', id: draftId, format: 'metadata' });
+      let expectedReply: { attempt: string; thread: string; header: string } | undefined;
+      if (origin !== undefined && attempt !== null) {
+        const parent = await box.ask({ call: 'reply_parent', id: origin.parent });
+        if (parent.kind !== 'reply_parent' && parent.kind !== 'gone') return refuse(gmailFailure(parent));
+        const headers = parent.kind === 'reply_parent' && parent.thread === origin.thread ? replyHeaders(parent) : null;
+        if (headers?.message === undefined) return refuse(says('draft_parent_changed', { draft: draftId }, on));
+        expectedReply = { attempt: await replyAttemptDigest(attempt), thread: origin.thread, header: headers.message };
+      }
+      const head = await box.ask({ call: 'draft_get', id: draftId, format: 'metadata', ...(expectedReply === undefined ? {} : { reply_proof: true }) });
       if (head.kind === 'gone') return refuse(says('gone', { draft: draftId }, on));
       if (head.kind !== 'draft_headers') return refuse(gmailFailure(head));
       if (head.version !== version) return refuse(says('draft_changed', { draft: draftId }, on));
       if (head.has_bcc) return refuse(says('has_bcc', { draft: draftId }, on));
       if (!head.has_to && !head.has_cc) return refuse(says('no_recipient', { draft: draftId }, on));
       if (head.message_id === null) return refuse(says('not_own_draft', { draft: draftId }, on));
+      if (expectedReply !== undefined) {
+        const proof = head.reply_proof;
+        if (head.thread !== expectedReply.thread || proof === undefined || proof.attempt !== expectedReply.attempt ||
+            expectedReply.header !== savedReplyHeaders(proof.in_reply_to, proof.references)?.message) {
+          return refuse(says('draft_parent_changed', { draft: draftId }, on));
+        }
+      }
       let copy: { raw: string; thread: string | null } | null = null;
       if (grant !== null) {
         const full = await box.ask({ call: 'draft_get', id: draftId, format: 'full', bcc: 'presence', editableText: editableDraftText });
@@ -347,7 +392,7 @@ export function sendWork(store: Store, connections: Connections, seeSentMessageI
         if (raw.kind !== 'draft_raw') return refuse(says('agent_mail_draft_unusable', { draft: draftId }, on));
         if (raw.version !== version || raw.thread !== full.thread) return refuse(says('draft_changed', { draft: draftId }, on));
         copy = { raw: raw.raw, thread };
-      } else if (!await box.isStillConnected()) return refuse(says('not_reachable'));
+      } else if (origin === undefined && !await box.isStillConnected()) return refuse(says('not_reachable'));
 
       // 4. The claim: this run's own hold becomes the open claim, in one
       // statement in a landing of its own. A holder that lost its hold takes
@@ -355,8 +400,8 @@ export function sendWork(store: Store, connections: Connections, seeSentMessageI
       const transport = copy === null ? 'draft' : 'copy';
       const ownHold = "WHERE account = ? AND draft = ? AND state = 'held' AND holder = ?";
       const claim: Write = {
-        sql: `UPDATE effects_send_claims SET state = 'open', kind = NULL, holder = NULL, held_at = NULL, request_id = ?, version = ?, message_id = ?, claimed_at = ?, transport = ? ${ownHold}`,
-        values: [requestId, version, head.message_id, new Date().toISOString(), transport, accountId, draftId, holder],
+        sql: `UPDATE effects_send_claims SET state = 'open', kind = NULL, holder = NULL, held_at = NULL, request_id = ?, version = ?, message_id = ?, claimed_at = ?, transport = ?, reply_parent = ? ${ownHold}`,
+        values: [requestId, version, head.message_id, new Date().toISOString(), transport, origin?.parent ?? null, accountId, draftId, holder],
       };
       if (grant !== null && caller.kind === 'agent' && authority !== undefined) {
         const claimed = await store.land([
@@ -367,11 +412,16 @@ export function sendWork(store: Store, connections: Connections, seeSentMessageI
           activityWrite({ at: now.toISOString(), who: `agent:${caller.id}`, operation: 'mail_send', on, result: 'copy_claimed' }),
         ]);
         if (claimed !== 'landed') return refuse(says('agent_mail_changed', { draft: draftId }, on));
+      } else if (origin !== undefined) {
+        const claimed = await store.land([
+          box.stillConnected, stillTrue(`SELECT 1 FROM effects_send_claims ${ownHold}`, [accountId, draftId, holder]), claim,
+        ]);
+        if (claimed !== 'landed') return refuse(says('not_reachable', { draft: draftId }, on));
       } else if ((await store.landOne<{ draft: string }>({ ...claim, sql: `${claim.sql} RETURNING draft` })).length !== 1) {
         const met = await rowOf(store, accountId, draftId);
         return met === undefined || met.state === 'held' ? says('draft_busy', { draft: draftId }, on) : fromRow(met);
       }
-      const mine: Row = { account: accountId, draft: draftId, state: 'open', holder: null, request_id: requestId, message_id: head.message_id, reason: null, claimed_at: null, deleted_at: null, sent_message: null, sent_thread: null, transport };
+      const mine: Row = { account: accountId, draft: draftId, state: 'open', holder: null, request_id: requestId, version, reply_parent: origin?.parent ?? null, message_id: head.message_id, reason: null, claimed_at: null, deleted_at: null, sent_message: null, sent_thread: null, transport };
 
       // 5. The one request, at once.
       const reply = copy === null ? await box.ask({ call: 'draft_send', id: draftId }) : await box.ask({ call: 'message_send', ...copy });

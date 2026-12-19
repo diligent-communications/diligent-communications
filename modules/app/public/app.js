@@ -5579,14 +5579,20 @@ function mailReplyButton(message, matter) {
       matterBoxes(matter.id).some((box) => box.querySelector(`[data-brief-mail-reply="${message.link}"]`) === button);
     button.disabled = true;
     try {
-      const parent = await call('reply_context', { matter: matter.id, version: matter.version, link: message.link, source: message.message });
+      const selection = { matter: matter.id, version: matter.version, link: message.link, source: message.message };
+      const parent = await call('reply_context', selection);
       if (!current()) return;
       if (parent.result !== 'mail_parent') {
         showAnswer(parent);
         return;
       }
       const route = mailHref({ account: parent.account, place: 'primary' }, parent.thread);
-      briefMailLaunch = { route, back, session, link: message.link, account: parent.account, thread: parent.thread, message: parent.parent };
+      const verifySent = parent.reply_sent === true ? async () => {
+        const checked = await call('reply_context', selection);
+        return checked.result === 'mail_parent' && checked.reply_sent === true && checked.account === parent.account &&
+          checked.thread === parent.thread && checked.parent === parent.parent;
+      } : undefined;
+      briefMailLaunch = { route, back, session, link: message.link, account: parent.account, thread: parent.thread, message: parent.parent, verifySent };
       location.hash = route;
     } finally {
       button.disabled = false;
@@ -8567,7 +8573,8 @@ async function renderMail(path, params) {
           launch.opening = false;
           return;
         }
-        return writer.beginBriefReply(launch.thread, launch.message, back, launch.adoption);
+        if (threadFence.account !== launch.account) return;
+        return writer.beginBriefReply(launch.thread, launch.message, back, launch.adoption, launch.verifySent);
       });
     }
   }

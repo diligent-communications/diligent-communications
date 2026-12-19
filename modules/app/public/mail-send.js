@@ -24,6 +24,7 @@ const CLAIM_WORDS = {
 const BEFORE_CLAIM = {
   draft_busy: 'Diligent is saving, discarding or sending this draft right now.',
   draft_changed: 'The draft changed since it was saved.',
+  draft_parent_changed: 'The draft could not be matched to its saved original.',
   gone: 'Gmail no longer has this draft.',
   no_recipient: 'Add at least one address in To or Cc.',
   has_bcc: 'This draft has a Bcc address.',
@@ -43,9 +44,9 @@ const BEFORE_CLAIM = {
   request_id_reused: 'Diligent could not identify this send.',
 };
 const SIGN_IN = new Set(['disconnected', 'needs_sign_in', 'needs_wider_permission']);
-const REOPEN = new Set(['draft_busy', 'draft_changed', 'no_recipient', 'has_bcc', 'not_own_draft', 'not_reachable', 'rate_limited']);
+const REOPEN = new Set(['draft_busy', 'draft_changed', 'draft_parent_changed', 'no_recipient', 'has_bcc', 'not_own_draft', 'not_reachable', 'rate_limited']);
 // Only kept refusals fixed by this draft can settle an unanswered request.
-const DRAFT_REFUSALS = new Set(['draft_changed', 'gone', 'no_recipient', 'has_bcc', 'not_own_draft']);
+const DRAFT_REFUSALS = new Set(['draft_changed', 'draft_parent_changed', 'gone', 'no_recipient', 'has_bcc', 'not_own_draft']);
 const CANCELED = 'The send was canceled. Nothing was sent.';
 const KEY = (account, id) => `${account}:${id}`;
 const replyContext = ({ kind, parent, originalSubject, thread }) => ({ kind, parent, originalSubject, thread });
@@ -165,12 +166,17 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     if (!draft.area.valid() || !available(draft.area.account, draft.id)) return;
     const ticket = {
       area: draft.area, id: draft.id, context: replyContext(draft), words: { ...draft.values }, restore, release,
-      input: { account: draft.area.account, draft: draft.id, version: draft.version, request_id: crypto.randomUUID() },
+      input: { account: draft.area.account, draft: draft.id, version: draft.version, request_id: crypto.randomUUID(),
+        ...(draft.sharedReply?.bound ? { reply_attempt: draft.sharedReply.attempt } : {}) },
       ...now(), page,
     };
     cancellation = '';
     wait = ticket;
-    ticket.timer = clock.set(() => void finishSend(ticket).finally(release), UNDO_MS);
+    ticket.timer = clock.set(() => void finishSend(ticket).finally(() => {
+      const entry = records.get(KEY(ticket.area.account, ticket.id));
+      if (entry !== undefined && entry.releaseReply === release) entry.releaseReply = undefined;
+      release?.();
+    }), UNDO_MS);
     hide();
     draw();
   }
@@ -213,7 +219,8 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     const { subject, to, cc } = ticket.words;
     Object.assign(entry, { busy: true, blocked: true, dismissed: false, quiet: false, locallyCancelled: false, check: false, withdraw: false, reopen: false, copy: false, signIn: false,
       line: 'Sending…', detail: '', words: ticket.words, name: { subject, to, cc }, raw: null,
-      localAttempt: true, recovering: false, replaying: false, replayStopped: '', claimKnown: false, noClaim: false });
+      localAttempt: true, recovering: false, replaying: false, replayStopped: '', claimKnown: false, noClaim: false,
+      releaseReply: ticket.release });
     const current = () => live(entry) && ticket.page === page;
     draw();
     // Finish the device write before the network call. A reload can Check,
@@ -471,6 +478,8 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
       if (account !== undefined && entry.area.account !== account) continue;
       stopReplays(entry);
       records.delete(key);
+      // The cleared record fences off the result even if its response is still on the way.
+      entry.releaseReply?.();
     }
   }
 

@@ -9,7 +9,7 @@ import { stillTrue } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
 import { confirmHold, holderOf, releaseHold, rowOf, takeHold } from './fence.ts';
 import type { Row } from './fence.ts';
-import { DRAFT_LIMITS, draftAddress, draftAddresses, draftRaw, editableDraftText, isHeaderText, replyHeaders, savedReplyHeaders } from './message.ts';
+import { DRAFT_LIMITS, draftAddress, draftAddresses, draftRaw, editableDraftText, isHeaderText, replyAttemptDigest, replyHeaders, savedReplyHeaders } from './message.ts';
 import { DRAFT_BUSY } from './send.ts';
 import { finishPreparedReply, preparedId, preparedReply, reservePreparedReply } from './prepared.ts';
 
@@ -178,12 +178,7 @@ function gmailFailure(reply: MailAnswer): Outcome {
 async function draftFingerprint(_request: string, canonical: string): Promise<string> {
   const [name, who, fields] = JSON.parse(canonical) as [string, string, [string, unknown][]];
   const writeFields = fields.filter(([key]) => key !== 'inspect_reply');
-  return hash(writeFields.length === fields.length ? canonical : JSON.stringify([name, who, writeFields]));
-}
-
-async function hash(value: string): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
-  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return replyAttemptDigest(writeFields.length === fields.length ? canonical : JSON.stringify([name, who, writeFields]));
 }
 
 type Mailbox = Extract<Awaited<ReturnType<Connections['openMailbox']>>, { kind: 'ready' }>['mailbox'];
@@ -191,7 +186,7 @@ type DraftWords = Extract<MailAnswer, { kind: 'draft_words' }>;
 
 async function verifyReply(mailbox: Mailbox, found: DraftWords, thread: string, parent: string, attempt?: string): Promise<Outcome | null> {
   if (found.thread !== thread) return says('draft_parent_changed');
-  if (attempt !== undefined && found.reply_attempt !== await hash(attempt)) return says('draft_attempt_unproven');
+  if (attempt !== undefined && found.reply_attempt !== await replyAttemptDigest(attempt)) return says('draft_attempt_unproven');
   const original = await mailbox.ask({ call: 'reply_parent', id: parent });
   if (original.kind !== 'reply_parent') return gmailFailure(original);
   const headers = replyHeaders(original);
@@ -321,7 +316,7 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
         } else if (input.kind === 'forward' && !/^fwd:/i.test(subject)) {
           subject = `Fwd: ${subject}`;
         }
-        const replyAttempt = guarded ? await hash(request) : undefined;
+        const replyAttempt = guarded ? await replyAttemptDigest(request) : undefined;
         raw = await draftRaw({ ...content, from: mailbox.address, subject, reply, replyAttempt }, now);
         if (raw === null) return preflightFailure(says('refused'));
       }
@@ -349,7 +344,8 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
             thread = current.thread;
             const reply = savedReplyHeaders(current.in_reply_to, current.references);
             if (reply === null || (thread === null && (reply.message !== undefined || reply.references !== undefined))) return says('refused');
-            raw = await draftRaw({ ...replacement, from: mailbox.address, subject: replacement.subject ?? current.words.subject, reply }, now);
+            const replyAttempt = reply.message && /^[a-f0-9]{64}$/.test(current.reply_attempt) ? current.reply_attempt : undefined;
+            raw = await draftRaw({ ...replacement, from: mailbox.address, subject: replacement.subject ?? current.words.subject, reply, replyAttempt }, now);
           }
         }
         if (raw === null) return says('refused');
@@ -385,7 +381,10 @@ export function draftsWork(store: Store, connections: Connections): Readonly<Rec
           return guarded ? finishGuard(failure) : answeredAs(run, failure);
         }
         if (saved.version === version) return answeredAs(run, says('not_reachable'));
-        const result = says('saved', { draft: saved.id, version: saved.version, thread: saved.thread, joined: thread !== null && saved.thread === thread }, `account:${account}`);
+        const joined = thread !== null && saved.thread === thread;
+        const reply_origin = guarded && joined ? { account, parent: message } : undefined;
+        const result = says('saved', { draft: saved.id, version: saved.version, thread: saved.thread, joined,
+          ...(reply_origin === undefined ? {} : { reply_origin }) }, `account:${account}`);
         return guarded ? finishGuard(result) : answeredAs(run, result);
       } finally {
         if (id !== null && holder !== null && !keep) await releaseHold(store, account, id, holder);

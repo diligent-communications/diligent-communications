@@ -15,7 +15,7 @@ import { draftsWork } from '../../effects/src/drafts.ts';
 import { effectsTables } from '../../effects/src/fence.ts';
 import { githubIssueWork } from '../../effects/src/github-issues.ts';
 import { preparedWork } from '../../effects/src/prepared.ts';
-import { sendWork } from '../../effects/src/send.ts';
+import { hasSentReply, sendWork } from '../../effects/src/send.ts';
 import { smsWork } from '../../effects/src/sms.ts';
 import { previewSms } from '../../effects/src/sms-preview.ts';
 import type { LocalSms } from '../../effects/src/sms-preview.ts';
@@ -80,7 +80,10 @@ export function partsWork(
     ...access.work,
     ...access.capture(captureLines(store)),
     ...storeWork(store),
-    ...briefWork(store, { projectHistory: projectLinkHistoryOf(store, projectEnds(store)) }),
+    ...briefWork(store, {
+      projectHistory: projectLinkHistoryOf(store, projectEnds(store)),
+      hasSentReply: (original) => hasSentReply(store, original),
+    }),
     ...linksWork(store),
     ...peopleWork(store),
     ...suggestionWork(store),

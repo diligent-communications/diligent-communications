@@ -130,6 +130,10 @@ export const effectsTables: Tables = {
     smsClosureStep,
     // A guarded first Reply keeps only the request ID until its disposition is known.
     'CREATE TABLE effects_reply_saves (request_id TEXT PRIMARY KEY) STRICT',
+    `ALTER TABLE effects_send_claims ADD COLUMN reply_parent TEXT CHECK (reply_parent IS NULL OR
+      (transport = 'draft' AND state NOT IN ('held', 'cancelled') AND length(reply_parent) BETWEEN 1 AND 200 AND reply_parent ${ID_FORM}))`,
+    `CREATE INDEX effects_sent_reply ON effects_send_claims (account, reply_parent, sent_thread)
+      WHERE state = 'sent' AND reply_parent IS NOT NULL`,
   ],
 };
 
@@ -139,6 +143,8 @@ export type Row = {
   state: 'held' | 'open' | 'sent' | 'not_sent' | 'withdrawn' | 'cancelled';
   holder: string | null;
   request_id: string | null;
+  version: string | null;
+  reply_parent: string | null;
   message_id: string | null;
   reason: Reason | null;
   claimed_at: string | null;
@@ -147,7 +153,7 @@ export type Row = {
   sent_thread: string | null;
   transport: 'draft' | 'copy';
 };
-const COLUMNS = 'account, draft, state, holder, request_id, message_id, reason, claimed_at, deleted_at, sent_message, sent_thread, transport';
+const COLUMNS = 'account, draft, state, holder, request_id, version, reply_parent, message_id, reason, claimed_at, deleted_at, sent_message, sent_thread, transport';
 
 export async function rowOf(store: Store, account: string, draft: string): Promise<Row | undefined> {
   return (await store.rows<Row>(`SELECT ${COLUMNS} FROM effects_send_claims WHERE account = ? AND draft = ?`, account, draft))[0];

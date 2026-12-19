@@ -175,6 +175,17 @@ export default {
         headers: [{ name: 'Message-ID', value: '<shelf-note@example.test>' }] });
       return Response.json({ thread });
     }
+    if (url.pathname === '/__test/seed-reply-originals' && request.method === 'POST') {
+      const thread = 'pt-exact-reply';
+      const box = gmail.mailbox(PRETEND_ACCOUNTS.work);
+      for (const [index, id] of ['pw-exact-older', 'pw-exact-newer'].entries()) {
+        const body = `Fictional delivery message ${index + 1}.`;
+        box.add({ id, thread, labels: ['INBOX'], at: Date.now() - (1 - index) * 3600_000, says: body,
+          words: { sender: 'Timber Yard <orders@example.test>', subject: 'Fictional delivery', body },
+          headers: [{ name: 'Message-ID', value: `<${id}@example.test>` }] });
+      }
+      return Response.json({ thread });
+    }
     if (url.pathname === PRETEND_PAGE && request.method === 'GET') {
       return pretendPage(url, RETURN_PATH);
     }

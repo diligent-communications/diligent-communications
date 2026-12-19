@@ -2522,7 +2522,7 @@ test('nothing on the server sends by itself: the schedule, a start-up, a mail ch
   assert.doesNotMatch(await readFile(path.join(REPOSITORY, 'wrangler.jsonc'), 'utf8'), /"queues"|"durable_objects"|"workflows"/);
   const send = await code('modules/effects/src/send.ts');
   assert.doesNotMatch(send, /setTimeout|setInterval|waitUntil|\bretry|\bfor\s*\(|\bwhile\s*\(|\.forEach\(/i);
-  assert.equal(send.split('.ask({ call:').length - 1, 10, 'the Sent search, five draft reads, two send transports, one trial header read and one withdrawal delete');
+  assert.equal(send.split('.ask({ call:').length - 1, 11, 'the Sent search, five draft reads, one guarded original read, two send transports, one trial header read and one withdrawal delete');
   // No clock decides anything about a claim: the send's own file compares no time.
   assert.doesNotMatch(send, /Date\.now\(\)|getTime\(\)|Date\.parse|HOLD_LAPSE_MS|_at\s*[<>]/);
   // Once the claim is written, mail_send can never return any result it names
@@ -2711,7 +2711,7 @@ test('the Gmail ID upgrade preserves rows from before and after cancellation, ro
     await openStore(db, [effectsTables]);
     await openStore(db, [effectsTables]);
     assert.deepEqual(await steps(), effectsTables.steps.map((_, index) => ({ step: index + 1 })));
-    assert.deepEqual(await read(), before.map((row) => ({ ...row, transport: 'draft' })));
+    assert.deepEqual(await read(), before.map((row) => ({ ...row, transport: 'draft', reply_parent: null })));
     await insertClaim('r-new', 'open', gmailId);
     await insertClaim('r-at-bound', 'open', gmailMessageIdOfLength(200));
     await assert.rejects(insertClaim('r-past-bound', 'open', gmailMessageIdOfLength(201)), /SQLITE_CONSTRAINT/);

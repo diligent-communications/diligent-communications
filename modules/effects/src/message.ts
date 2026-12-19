@@ -16,6 +16,11 @@ export function isHeaderText(value: string): boolean {
   return !HEADER_CONTROL.test(value);
 }
 
+export async function replyAttemptDigest(request: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(request)));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 export function draftAddress(value: string): boolean {
   return value.length <= ACCOUNT_ADDRESS_LIMIT && !HEADER_CONTROL.test(value) && ADDRESS.test(value);
 }

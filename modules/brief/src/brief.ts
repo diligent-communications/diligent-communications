@@ -306,7 +306,10 @@ export async function callMatters(store: Store, messages: readonly string[]): Pr
 // What the program may hand Brief to read for a matter's history beyond its
 // own rows and its message and person links: the dated lines of the matter's
 // project links. Without it a matter's history has none.
-export type BriefReads = { projectHistory?: (matter: string) => Promise<HistoryLine[]> };
+export type BriefReads = {
+  projectHistory?: (matter: string) => Promise<HistoryLine[]>;
+  hasSentReply?: (original: { account: string; thread: string; parent: string }) => Promise<boolean>;
+};
 
 export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record<string, Work>> {
   return {
@@ -434,7 +437,8 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
       }
       const saved = await storedMailParent(store, source);
       if (saved.result !== 'mail_parent') return reply(saved.result);
-      return { answer: { ...saved, description: REPLY_CONTEXT_RESULTS.mail_parent } };
+      const reply_sent = await reads.hasSentReply?.(saved);
+      return { answer: { ...saved, description: REPLY_CONTEXT_RESULTS.mail_parent, ...(reply_sent ? { reply_sent } : {}) } };
     },
 
     async matter_search({ input }) {
