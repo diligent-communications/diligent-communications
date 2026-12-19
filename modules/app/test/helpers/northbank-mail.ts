@@ -1,9 +1,22 @@
-import { pretendGmail } from '../../../connections/test/helpers/pretend-gmail.ts';
+import { draftMime, pretendGmail } from '../../../connections/test/helpers/pretend-gmail.ts';
+import type { GmailBehaviour, PretendMailbox } from '../../../connections/test/helpers/pretend-gmail.ts';
 import { PRETEND_ACCOUNTS } from '../../../connections/test/helpers/pretend-google.ts';
 import { northbank, northbankMorning } from '../fixtures/northbank.ts';
 
-type ProviderState = { db: D1Database; sample: string; reopen: boolean };
+type ProviderState = { db: D1Database; sample: string; reopen: boolean; lateReplacement: boolean };
 const account = PRETEND_ACCOUNTS.work;
+const draftsPath = '/gmail/v1/users/me/drafts';
+const parent = northbank.mail[0].id;
+
+function isDispatchReplacement(body: string, mailbox: PretendMailbox): boolean {
+  const request = JSON.parse(body) as { message?: { threadId?: string; raw?: string } } | null;
+  const message = request?.message;
+  if (message?.threadId !== parent || typeof message.raw !== 'string') return false;
+  const headers = draftMime(message.raw)?.payload.headers;
+  return headers?.some(({ name, value }) => name.toLowerCase() === 'in-reply-to' && value === `<${parent}@northbank-workshop.example>`) === true &&
+    headers.some(({ name, value }) => name.toLowerCase() === 'x-diligent-reply-attempt' && /^[a-f0-9]{64}$/.test(value)) &&
+    mailbox.sent.some(({ draft, message }) => draft !== null && mailbox.messages.some(({ id, thread }) => id === message && thread === parent));
+}
 
 async function fingerprint(sample: string, state: string) {
   const bytes = new TextEncoder().encode(JSON.stringify([1, account, sample, state]));
@@ -13,7 +26,15 @@ async function fingerprint(sample: string, state: string) {
 
 export async function openNorthbankMail(morning = northbankMorning(), state?: ProviderState) {
   if (!Number.isSafeInteger(morning) || morning <= 0) throw new Error('Invalid Northbank morning.');
-  const gmail = pretendGmail({ minimal: 'everything', fields: 'ignored' });
+  let armed = state?.lateReplacement === true;
+  const gmail = pretendGmail({
+    minimal: 'everything', fields: 'ignored',
+    behave({ method }, url, body): GmailBehaviour {
+      if (!armed || method !== 'POST' || url.pathname !== draftsPath || !isDispatchReplacement(body, gmail.mailbox(account))) return 'answer';
+      armed = false;
+      return 'late';
+    },
+  });
 
   function seed() {
     const mailbox = gmail.mailbox(account);
@@ -28,7 +49,7 @@ export async function openNorthbankMail(morning = northbankMorning(), state?: Pr
 
   if (state === undefined) {
     seed();
-    return gmail;
+    return { ...gmail, mailWrites: undefined };
   }
 
   const { db, sample, reopen } = state;
@@ -60,30 +81,50 @@ export async function openNorthbankMail(morning = northbankMorning(), state?: Pr
   // closes this runtime's mailbox, including reads of its unkept state.
   let ready = Promise.resolve();
   let failed = false;
+  async function keep() {
+    const snapshot = JSON.stringify(gmail.snapshot(account));
+    if (snapshot === last) return;
+    const digest = await fingerprint(sample, snapshot);
+    const saved = await db.prepare('UPDATE northbank_provider SET digest = ?, snapshot = ? WHERE slot = 1 AND sample = ?')
+      .bind(digest, snapshot, sample).run();
+    if (saved.meta.changes !== 1) throw new Error('The fictional provider state could not be kept.');
+    last = snapshot;
+  }
   return {
     ...gmail,
+    mailWrites: state.lateReplacement ? () => {
+      const writes = { create: 0, update: 0, send: 0, delete: 0 };
+      for (const { method, url } of gmail.calls) {
+        const pathname = new URL(url).pathname;
+        if (method === 'POST' && pathname === draftsPath) writes.create++;
+        else if (method === 'PUT' && pathname.startsWith(`${draftsPath}/`)) writes.update++;
+        else if (method === 'POST' && pathname.endsWith('/send')) writes.send++;
+        else if (method === 'DELETE' && pathname.startsWith(`${draftsPath}/`)) writes.delete++;
+      }
+      return { armed, ...writes };
+    } : undefined,
     send(request: Request) {
       const identity = /^Bearer pretend-short\.(\d{1,30})\./.exec(request.headers.get('authorization') ?? '')?.[1];
       if (identity !== account) return Promise.resolve(new Response(null, { status: 401 }));
+      const turn = Promise.withResolvers<void>();
       const answer = ready.then(async () => {
         if (failed) throw new Error('The fictional provider could not keep its state.');
+        let keptLate = false;
         try {
-          const response = await gmail.send(request);
-          const snapshot = JSON.stringify(gmail.snapshot(account));
-          if (snapshot !== last) {
-            const digest = await fingerprint(sample, snapshot);
-            const saved = await db.prepare('UPDATE northbank_provider SET digest = ?, snapshot = ? WHERE slot = 1 AND sample = ?')
-              .bind(digest, snapshot, sample).run();
-            if (saved.meta.changes !== 1) throw new Error('The fictional provider state could not be kept.');
-            last = snapshot;
-          }
+          const response = await gmail.send(request, async () => {
+            await keep();
+            keptLate = true;
+            // Other requests can see the kept draft while this answer waits.
+            turn.resolve();
+          });
+          await keep();
           return response;
         } catch (error) {
-          failed = true;
+          if (!keptLate) failed = true;
           throw error;
         }
-      });
-      ready = answer.then(() => undefined, () => undefined);
+      }).finally(turn.resolve);
+      ready = turn.promise;
       return answer;
     },
   };

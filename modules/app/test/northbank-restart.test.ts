@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -11,18 +11,21 @@ import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotoc
 import type { ActivityEntry } from '../../../contracts/activity.ts';
 import type { Matter } from '../../../contracts/matter.ts';
 import { isAnswer } from '../../../contracts/operation.ts';
+import { REQUEST_WAIT_MS } from '../../connections/src/google.ts';
+import type { PretendGmail } from '../../connections/test/helpers/pretend-gmail.ts';
 import { newFolder, REPOSITORY, sendHere } from '../../host/test/helpers/local-install.ts';
 import { agentConnection, commandLine, post, screen } from '../../host/test/helpers/ways.ts';
 import type { Way } from '../../host/test/helpers/ways.ts';
 import { linkWrite } from '../../links/src/links.ts';
 import { northbank } from './fixtures/northbank.ts';
+import { standInIndexedDB } from './helpers/stand-in-indexeddb.ts';
 import { openPage } from './helpers/stand-in-page.ts';
 
 const launcher = 'modules/app/test/try-diligent.ts';
 const missingSource = { message: 'northbankmissing', link: 'northbankmissinglink' };
 
-function launch(t: TestContext, folder: string) {
-  const child = spawn(process.execPath, [launcher], {
+function launch(t: TestContext, folder: string, ...args: string[]) {
+  const child = spawn(process.execPath, [launcher, ...args], {
     cwd: REPOSITORY, env: { ...process.env, TEMP: folder, TMP: folder, TMPDIR: folder },
     stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
   });
@@ -338,7 +341,7 @@ async function agentDecision(install: ReturnType<typeof at>, owner: Way, matter:
 }
 
 test('the Northbank command keeps its customer decision, Mail and one simulated radio receipt across Hosts',
-  { timeout: 90_000 }, async (t) => {
+  { timeout: 150_000 }, async (t) => {
     const folder = newFolder('northbank-command');
     const first = launch(t, folder);
     const started = await first.ready;
@@ -514,4 +517,181 @@ test('the Northbank command keeps its customer decision, Mail and one simulated 
         retained: ['Brief and radio', 'fictional Mail and GitHub request record'] },
       invalidProviderStartup: ['mismatched sample refused', 'corrupt snapshot refused'],
     }));
+  });
+
+test('the Northbank launcher delays one exact replacement and Resume save keeps newer edits without writing',
+  { timeout: 90_000 }, async (t) => {
+    const folder = newFolder('northbank-late-replacement');
+    const flag = '--late-replacement';
+    const first = launch(t, folder, flag);
+    const started = await first.ready;
+    const { origin, revision, password, expiry } = started;
+    assert.equal(started.phase, 'New');
+    assert.match(first.redacted(), /Late replacement armed once/);
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPOSITORY, encoding: 'utf8' }).trim();
+    assert.equal(revision.replace(/ \(with local changes\)$/, ''), head);
+    const install = at(origin);
+    const owner = screen(install);
+    assert.equal((await owner.call('sign_in', { password })).result, 'signed_in');
+    const brief = await owner.call('brief_list');
+    const groups = brief.groups as { matters: Matter[] }[];
+    const matter = groups.flatMap(({ matters }) => matters).find(({ title }) => title === northbank.matters.pour.title);
+    assert.ok(matter);
+    const { account, thread, original: parent, link, message } = await checkedOriginal(owner, matter);
+    const selection = { matter: matter.id, version: matter.version, link, source: message };
+    const reply = { account, kind: 'reply', thread, message: parent, to: northbank.mail[0].address, guard_reply: 'guard' };
+    const writesPath = '/_northbank_mail_writes';
+    const writes = async () => {
+      const response = await install.fetch(writesPath);
+      assert.equal(response.status, 200);
+      return await response.json();
+    };
+    assert.deepEqual(await writes(), { armed: true, create: 0, update: 0, send: 0, delete: 0 });
+    const attempt = crypto.randomUUID();
+    const initial = await owner.call('draft_save', { ...reply, text: 'The first fictional dispatch reply.', request_id: attempt });
+    assert.equal(initial.result, 'saved', initial.description);
+    const send = await owner.call('mail_send', { account, draft: initial.draft, version: initial.version,
+      reply_attempt: attempt, request_id: crypto.randomUUID() });
+    assert.equal(send.result, 'sent', send.description);
+    assert.equal((await owner.call('reply_context', selection)).reply_sent, true);
+    assert.deepEqual(await writes(), { armed: true, create: 1, update: 0, send: 1, delete: 0 });
+
+    const publicFolder = path.join(REPOSITORY, 'modules/app/public');
+    const assets = ['index.html', 'app.js', 'mail-write.js', 'mail-send.js'];
+    for (const asset of assets) {
+      const response = await install.fetch(`/${asset === 'index.html' ? '' : asset}`);
+      assert.equal(response.status, 200);
+      assert.equal(await response.text(), readFileSync(path.join(publicFolder, asset), 'utf8'), `served ${asset}`);
+    }
+    const providerDb = new DatabaseSync(retainedFile(folder, 'northbank_provider'), { readOnly: true });
+    const snapshot = (): ReturnType<PretendGmail['snapshot']> =>
+      JSON.parse(String(providerDb.prepare('SELECT snapshot FROM northbank_provider WHERE slot = 1').get()!.snapshot));
+    const hostDb = new DatabaseSync(retainedFile(folder, 'operations_requests'), { readOnly: true });
+    const receipt = (request: string) => hostDb.prepare('SELECT answer, fingerprint, kept_at FROM operations_requests WHERE request_id = ?').get(request);
+    const page = await openPage({
+      html: readFileSync(path.join(publicFolder, 'index.html'), 'utf8'),
+      script: pathToFileURL(path.join(publicFolder, 'app.js')), hash: `#/matter/${matter.id}`, origin,
+      headers: () => ({ origin, 'sec-fetch-site': 'same-origin', cookie: [...owner.cookies].map(([name, value]) => `${name}=${value}`).join('; ') }),
+      media: (query) => query === '(min-width: 1000px)',
+      window: { indexedDB: standInIndexedDB(), navigator: { locks: {
+        request: async (_name: string, options: { ifAvailable: boolean }, use: (lock: object) => Promise<void>) => {
+          assert.equal(options.ifAvailable, true);
+          await use({});
+        },
+      } } },
+    });
+    const q = (selector: string) => {
+      const node = page.document.querySelector(selector);
+      assert.ok(node, selector);
+      return node;
+    };
+    const status = () => q('[data-mail-write-status]').textContent;
+    const inline = '[data-mail-write-inline] textarea';
+    const firstReply = `[data-brief-mail-reply="${link}"]`;
+    let replacement: { id: string; version: string; request: string; text: string };
+    let elapsed: number;
+    let beforeResume: Awaited<ReturnType<typeof writes>>;
+    let afterResume: Awaited<ReturnType<typeof writes>>;
+    let interactionFailed = false;
+    try {
+      await page.until(() => page.document.querySelector(firstReply) !== null, 'the checked dispatch reply');
+      await q(firstReply).fire('click');
+      await page.until(() => page.document.querySelector('[data-mail-write-save-new]') !== null, 'the settled reply opens passively');
+      assert.match(status(), /A reply was sent.*No unsent edits/);
+      assert.equal(page.requests.filter(({ operation }) => operation === 'draft_save').length, 0);
+      const quote = q(inline).value;
+      assert.match(quote, /The first truck for the Northbank Workshop slab/);
+      const text = `Please hold the fictional 10:00 slot.${quote}`;
+      q(inline).value = text;
+      await q(inline).fire('input');
+      const start = performance.now();
+      await q('[data-mail-write-save-new]').fire('click');
+      await page.until(() => snapshot().mailbox.drafts.length === 1, 'the fictional provider keeps the replacement before it answers');
+      const [id, draft] = snapshot().mailbox.drafts[0]!;
+      const input = page.requests.find(({ operation }) => operation === 'draft_save')!.input as Record<string, unknown>;
+      const request = String(input.request_id);
+      assert.deepEqual([input.account, input.thread, input.message], [account, thread, parent]);
+      assert.equal(receipt(request), undefined, 'the app still waits after the provider has kept the draft');
+      assert.notEqual(id, initial.draft);
+      assert.equal(draft.message.words?.body.replaceAll('\r\n', '\n'), text);
+      assert.equal(draft.payload.headers.find(({ name }) => name.toLowerCase() === 'in-reply-to')?.value, `<${parent}@northbank-workshop.example>`);
+      replacement = { id, version: draft.message.id, request, text };
+      assert.deepEqual(await writes(), { armed: false, create: 2, update: 0, send: 1, delete: 0 });
+      const unrelated = await owner.call('draft_save', { account, kind: 'new', to: northbank.mail[1].address,
+        subject: 'A separate fictional draft', text: 'Use the north gate.' });
+      assert.equal(unrelated.result, 'saved', unrelated.description);
+      assert.equal(receipt(request), undefined, 'the separate draft answered while the replacement response was withheld');
+
+      await page.until(() => status().includes('Gmail may have saved'), 'the real Gmail timeout');
+      elapsed = Math.round(performance.now() - start);
+      assert.ok(elapsed >= REQUEST_WAIT_MS, `the UI waited ${elapsed}ms for a ${REQUEST_WAIT_MS}ms provider timeout`);
+      const pending = receipt(request);
+      assert.ok(pending);
+      assert.equal(JSON.parse(String(pending.answer)).result, 'not_reachable');
+      const newer = `Also confirm the pump after inspection.${quote}`;
+      q(inline).value = newer;
+      await q(inline).fire('input');
+      beforeResume = await writes();
+      assert.deepEqual(beforeResume, { armed: false, create: 3, update: 0, send: 1, delete: 0 });
+      const kept = snapshot();
+      const resume = q('.mail-write-recover').querySelectorAll('button').find(({ textContent }) => textContent === 'Resume save');
+      assert.ok(resume);
+      await resume.fire('click');
+      await page.until(() => status() === 'Draft saved in Gmail. Newer edits are kept here.', 'the exact replacement is reconciled');
+      assert.equal(q(inline).value, newer);
+      await page.idle();
+      const saves = page.requests.filter(({ operation }) => operation === 'draft_save').map(({ input }) => input);
+      assert.deepEqual(saves, [input, { ...input, inspect_reply: 'recover' }]);
+      const settled = receipt(request);
+      assert.ok(settled);
+      assert.deepEqual([settled.fingerprint, settled.kept_at], [pending.fingerprint, pending.kept_at]);
+      const answer = JSON.parse(String(settled.answer));
+      assert.deepEqual([answer.result, answer.draft, answer.version, answer.thread, answer.reply_origin, answer.reconciled],
+        ['saved', id, replacement.version, thread, { account, parent }, true]);
+      afterResume = await writes();
+      assert.deepEqual(afterResume, beforeResume);
+      assert.deepEqual(snapshot(), kept);
+      assert.deepEqual(page.failures, []);
+    } catch (error) {
+      interactionFailed = true;
+      throw error;
+    } finally {
+      try {
+        await page.close(REQUEST_WAIT_MS * 2);
+      } catch (error) {
+        if (!interactionFailed) throw error;
+        t.diagnostic(String(error));
+      } finally {
+        hostDb.close();
+        providerDb.close();
+      }
+    }
+
+    const next = await owner.call('draft_save', { ...reply, text: 'A later independent fictional reply.', request_id: crypto.randomUUID() });
+    assert.equal(next.result, 'saved', next.description);
+    assert.deepEqual(await writes(), { ...beforeResume, create: 4 });
+    assert.deepEqual(await first.stop(), { code: 0, signal: null });
+    assert.match(first.redacted(), /Northbank stopped/);
+    await assert.rejects(() => install.fetch('/'));
+
+    const second = launch(t, folder);
+    const reopened = await second.ready;
+    assert.deepEqual([reopened.phase, reopened.expiry, reopened.revision], ['Reopened', expiry, revision]);
+    assert.doesNotMatch(second.redacted(), /Late replacement armed/);
+    const restored = at(reopened.origin);
+    const visitor = screen(restored);
+    assert.equal((await visitor.call('sign_in', { password: reopened.password })).result, 'signed_in');
+    assert.notEqual((await restored.fetch(writesPath)).status, 200);
+    const retained = await visitor.call('draft_get', { account, draft: replacement.id, thread, parent, reply_attempt: replacement.request });
+    assert.deepEqual([retained.result, retained.draft, retained.version, retained.text],
+      ['draft', replacement.id, replacement.version, replacement.text]);
+    const ordinary = await visitor.call('draft_save', { ...reply, text: 'An ordinary reply after restart.', request_id: crypto.randomUUID() });
+    assert.equal(ordinary.result, 'saved', ordinary.description);
+    assert.deepEqual(await second.stop(), { code: 0, signal: null });
+    assert.match(second.redacted(), /Northbank stopped/);
+    await assert.rejects(() => restored.fetch('/'));
+    t.diagnostic(JSON.stringify({ command: `node ${launcher} ${flag}`, revision, assets, parent, thread,
+      draft: replacement.id, version: replacement.version, request: replacement.request, timeoutMs: elapsed,
+      beforeResume, afterResume, reopenedDraft: retained.draft, origins: [origin, reopened.origin], launches: [first.pid, second.pid],
+      shutdown: 'both exited 0 and closed their loopback ports' }));
   });

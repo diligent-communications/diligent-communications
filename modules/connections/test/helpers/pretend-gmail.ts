@@ -19,7 +19,6 @@
 //
 // This file is test code: no program code imports it. It imports nothing that
 // needs Node.js, because the test-only entry file runs it inside the runtime.
-import type { Send } from '../../src/google.ts';
 
 // The markers each kind of a pretend mail's words carries.
 export const WORDS = {
@@ -175,7 +174,8 @@ export type GmailBehaviour = 'answer' | 'no_answer' | 'late' | { status: number;
 export type SeenRequest = { method: string; url: string; authorization: string | null; redirect: string };
 
 export type PretendGmail = {
-  send: Send;
+  // A persistent fixture may keep a late mutation before its caller times out.
+  send(request: Request, keepLate?: () => Promise<void>): Promise<Response>;
   // Every request it was sent, in order: a bundle is one request.
   requests: SeenRequest[];
   // Every request to the mailbox it answered, in order, each request inside a
@@ -285,7 +285,7 @@ export function addNativeDraft(box: PretendMailbox, shape: (typeof NATIVE_DRAFT_
   return { id, subject, version: message.id };
 }
 
-function draftMime(raw: string): { payload: PretendDraft['payload']; text: string } | null {
+export function draftMime(raw: string): { payload: PretendDraft['payload']; text: string } | null {
   try {
     const mime = new TextDecoder().decode(Uint8Array.from(atob(raw.replaceAll('-', '+').replaceAll('_', '/')), (byte) => byte.charCodeAt(0)));
     const split = mime.indexOf('\r\n\r\n');
@@ -600,8 +600,8 @@ function cut(value: unknown, fields: Fields | null): unknown {
   return kept;
 }
 
-// The pretend Gmail. `behave` decides each answer: by default every request is
-// answered as Gmail would. `minimal` is what one message's `minimal` format
+// `behave` decides each answer and can see an individual request's body.
+// By default every request is answered as Gmail would. `minimal` is what one message's `minimal` format
 // gives: 'seen', the default, the ID, labels, thread, date and a snippet, as
 // Gmail is seen to; 'documented', the ID and labels only, which is all
 // Google's page promises; or 'everything', the whole message, its subject,
@@ -610,7 +610,7 @@ function cut(value: unknown, fields: Fields | null): unknown {
 // test that has Gmail send more than was asked for.
 export function pretendGmail(
   options: {
-    behave?: (request: SeenRequest, url: URL) => GmailBehaviour | Promise<GmailBehaviour>;
+    behave?: (request: SeenRequest, url: URL, body: string) => GmailBehaviour | Promise<GmailBehaviour>;
     minimal?: 'seen' | 'documented' | 'everything';
     fields?: 'honoured' | 'ignored';
     // Whether a change in the history names its message's thread, as Gmail's
@@ -1018,11 +1018,11 @@ export function pretendGmail(
 
   // One request to the mailbox, as Gmail answers it, whether it came alone or
   // inside a bundle.
-  async function answerOne(seen: SeenRequest, url: URL, signal: AbortSignal, sent = ''): Promise<Response> {
+  async function answerOne(seen: SeenRequest, url: URL, signal: AbortSignal, sent = '', keepLate?: () => Promise<void>): Promise<Response> {
     calls.push(seen);
     const sendingDraft = seen.method === 'POST' && url.pathname === `${MAILBOX_PATH}drafts/send`;
     const sendingCopy = seen.method === 'POST' && url.pathname === `${MAILBOX_PATH}messages/send`;
-    const behaviour = await behave(seen, url);
+    const behaviour = await behave(seen, url, sent);
     if (behaviour === 'no_answer') {
       return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
     }
@@ -1055,7 +1055,7 @@ export function pretendGmail(
       // The delete is done. An answer that comes too late is the same as any
       // other late answer: nothing is heard of it inside the wait.
       if (behaviour === 'late') {
-        return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
+        return withhold(signal, keepLate);
       }
       return new Response(null, { status: 204 });
     }
@@ -1066,7 +1066,7 @@ export function pretendGmail(
     // An answer that comes too late: what was asked is done, and nothing is
     // heard of it inside the wait.
     if (behaviour === 'late') {
-      return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
+      return withhold(signal, keepLate);
     }
     if (answer instanceof Response) {
       return answer;
@@ -1155,13 +1155,13 @@ export function pretendGmail(
         messages: inventory, drafts: loaded, sent, changes, history, kept_from, labels, changed, ties, replaceSentMessageId,
       });
     },
-    async send(request) {
+    async send(request, keepLate) {
       const seen: SeenRequest = { method: request.method, url: request.url, authorization: request.headers.get('authorization'), redirect: request.redirect };
       requests.push(seen);
       const url = new URL(request.url);
       if (url.origin === GMAIL_ORIGIN && url.pathname === BUNDLE_PATH && request.method === 'POST') {
         // The bundle as a whole can be answered otherwise, as one request can.
-        const behaviour = await behave(seen, url);
+        const behaviour = await behave(seen, url, '');
         if (behaviour === 'no_answer') {
           return new Promise<Response>((_, reject) => request.signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
         }
@@ -1181,9 +1181,16 @@ export function pretendGmail(
       if (url.origin !== GMAIL_ORIGIN || !url.pathname.startsWith(MAILBOX_PATH) || !['GET', 'POST', 'PUT', 'DELETE'].includes(request.method)) {
         throw new Error(`The pretend Gmail answers only Gmail's own mailbox address and its bundle address, and was sent ${request.method} ${url.origin}${url.pathname}.`);
       }
-      return answerOne(seen, url, request.signal, request.method === 'GET' ? '' : await request.text());
+      return answerOne(seen, url, request.signal, request.method === 'GET' ? '' : await request.text(), keepLate);
     },
   };
+}
+
+async function withhold(signal: AbortSignal, keepLate?: () => Promise<void>): Promise<Response> {
+  if (keepLate !== undefined) await keepLate();
+  const error = new Error('The wait ran out.');
+  if (signal.aborted) throw error;
+  return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(error), { once: true }));
 }
 
 // The history ID of a conversation: the newest record that changed any of its messages.

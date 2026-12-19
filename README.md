@@ -56,6 +56,18 @@ The startup banner gives the exact Git revision. After a replacement Mail save t
 node --test modules/app/test/northbank-restart.test.ts
 ```
 
+### Try a late fictional draft save
+
+Stop any running Northbank sample, then launch it from the same Windows checkout with:
+
+```powershell
+node modules/app/test/try-diligent.ts --late-replacement
+```
+
+Sign in to the fictional sample and open **Save the Northbank slab pour**. Reply to the concrete dispatch email and send that first fictional reply. After the send settles, open **Reply** on the same Brief source again. Enter some replacement text and choose **Save as new draft**. The sample keeps that draft in fictional Gmail while withholding the answer for the normal 10-second timeout. When Mail says Gmail may have saved it, make another edit and choose **Resume save**. Mail should find the same draft and tell you that your newer edits are kept here.
+
+The flag arms one guarded draft creation for the concrete dispatch reply after a send. Each launch starts with its own setting. To try again, stop with **Enter**, relaunch with the flag, and use the same fictional source. A plain launch answers draft requests normally, including when it reopens the same workspace. The launcher check reads the served assets and tests the real local timeout with the mounted Mail page.
+
 ## What works on main
 
 **Early development.** The project is built for personal self-hosting. There is no public hosted release or production support. Using real accounts depends on [provider review](map/target.md#one-outside-rule).

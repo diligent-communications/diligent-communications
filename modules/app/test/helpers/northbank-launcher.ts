@@ -11,7 +11,7 @@ import type { NorthbankInstall } from '../try-diligent.ts';
 import { northbankFolder, openNorthbankWorkspace } from './northbank-workspace.ts';
 import type { Sample } from './northbank-workspace.ts';
 
-async function startHost(data: string, cookieScope: string, sample: Sample, revision: string, reopen: boolean) {
+async function startHost(data: string, cookieScope: string, sample: Sample, revision: string, reopen: boolean, lateReplacement: boolean) {
   const { experimental_readRawConfig, getPlatformProxy, unstable_startWorker } = await import('wrangler');
   const { compatibility_date, compatibility_flags, assets } = experimental_readRawConfig({
     config: path.join(REPOSITORY, 'wrangler.jsonc'),
@@ -43,6 +43,7 @@ async function startHost(data: string, cookieScope: string, sample: Sample, revi
       NORTHBANK_MAIL_SAMPLE: { type: 'plain_text', value: createHash('sha256')
         .update(JSON.stringify([cookieScope, revision, sample.signInKey, sample.morning, sample.expiresAt])).digest('hex') },
       NORTHBANK_MAIL_MODE: { type: 'plain_text', value: reopen ? 'reopen' : 'fresh' },
+      ...(lateReplacement ? { NORTHBANK_LATE_REPLACEMENT: { type: 'plain_text', value: 'armed' } } : {}),
     },
     dev: {
       persist: data, server: { hostname: '127.0.0.1', port: 0 },
@@ -87,7 +88,9 @@ async function startHost(data: string, cookieScope: string, sample: Sample, revi
 
 const signals = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const;
 
-export async function launchNorthbank(seed: (install: NorthbankInstall, password: string, morning: number) => Promise<Map<string, string>>) {
+export async function launchNorthbank(
+  seed: (install: NorthbankInstall, password: string, morning: number) => Promise<Map<string, string>>, lateReplacement = false,
+) {
   const git = (args: string[]) => execFileSync('git', args, { cwd: REPOSITORY, encoding: 'utf8' }).trim();
   const revision = git(['rev-parse', 'HEAD']);
   const dirty = git(['status', '--porcelain']).length > 0;
@@ -110,7 +113,7 @@ export async function launchNorthbank(seed: (install: NorthbankInstall, password
     const saved = workspace.resume(now);
     const sample = saved ?? workspace.newSample(now);
     discard = saved === undefined;
-    host = await startHost(workspace.data, workspace.cookieScope, sample, revision, saved !== undefined);
+    host = await startHost(workspace.data, workspace.cookieScope, sample, revision, saved !== undefined, lateReplacement);
     if (saved === undefined) {
       const matters = await seed(host, sample.password, sample.morning);
       await host.closeSeedDatabase();
@@ -144,6 +147,7 @@ export async function launchNorthbank(seed: (install: NorthbankInstall, password
       'Fictional Brief, mail, texts and voicemail. Mail and capture are simulated. Use only made-up data.',
       'SMS submissions stay in the local paired-phone simulator.',
       'Resume save checks for the exact Gmail draft after a replacement save times out.',
+      ...(lateReplacement ? ['Late replacement armed once for the fictional concrete dispatch reply.'] : []),
       `${saved === undefined ? 'New workspace' : 'Reopened workspace'}. Expires ${new Date(sample.expiresAt).toISOString()}.`,
       `Open ${host.origin}/`,
       'Choose Already set up and use this temporary sample password:',

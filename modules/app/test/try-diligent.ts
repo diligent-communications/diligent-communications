@@ -125,8 +125,11 @@ export async function seedNorthbank(install: NorthbankInstall, password: string,
 
 if (import.meta.main) {
   try {
+    const args = process.argv.slice(2);
+    const lateReplacement = args.length === 1 && args[0] === '--late-replacement';
+    if (args.length !== 0 && !lateReplacement) throw new Error('Use --late-replacement to arm the fictional late save.');
     const { launchNorthbank } = await import('./helpers/northbank-launcher.ts');
-    await launchNorthbank(seedNorthbank);
+    await launchNorthbank(seedNorthbank, lateReplacement);
   } catch (error) {
     console.error(`Northbank could not start or stop cleanly. ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;
