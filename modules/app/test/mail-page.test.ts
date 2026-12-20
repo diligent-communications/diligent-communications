@@ -1123,7 +1123,9 @@ test('owner-only Brief Reply recovery uses the mounted reply and expires before 
   await db.prepare('CREATE TABLE fixture_clock (at TEXT NOT NULL) STRICT').run();
   await db.prepare('INSERT INTO fixture_clock VALUES (?)').bind(first).run();
   await openStore(db as unknown as D1Database,
-    PART_TABLES.map((part) => part === effectsTables ? { ...part, steps: part.steps.slice(0, part.steps.indexOf(replyRecoveryStep)) } : part));
+    PART_TABLES.map((part) => part.part === effectsTables.part
+      ? { ...part, steps: part.steps.slice(0, part.steps.indexOf(replyRecoveryStep)) }
+      : part));
   assert.equal((await owner.call('password_set', { code: host.setupCode, password })).result, 'set');
   assert.equal((await db.prepare('SELECT COUNT(*) AS copies FROM effects_reply_recovery').all<{ copies: number }>()).results[0]?.copies, 0);
   await connect(host, owner, { label: 'Work', ...pretendSetup(madeUp('recovery-secret')) }, PRETEND_ACCOUNTS.work);

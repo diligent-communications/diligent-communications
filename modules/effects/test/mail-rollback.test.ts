@@ -3,10 +3,12 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { connect } from '../../connections/test/helpers/connect.ts';
 import { PRETEND_ACCOUNTS, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
 import { madeUp, newFolder, REPOSITORY, startInstall } from '../../host/test/helpers/local-install.ts';
 import { screen } from '../../host/test/helpers/ways.ts';
+import { PART_TABLES } from '../../host/src/parts.ts';
 
 const deployed = { commit: '41e51425ef6f4f07e1a8e9010c5cc1c35afc2e36', tree: '85602d88341ae76ed83548a114e062b3deb3be18' };
 const candidate = { commit: '606574b6fcd1d61d6e241d31e4a9a87cfe59706f', tree: '7287513c6e4a8333b2e99bd4a5f09af1f36c6008' };
@@ -145,7 +147,23 @@ for (const original of [true, false]) {
     assert.deepEqual(captured, [{ receipt: expiring.key.receipt, words: expiring.request.recovery_words,
       quote_patch: expiring.request.recovery_patch, expires_at: cutoff.toISOString() }]);
     if (!original) {
+      const installed = PART_TABLES.find(({ part }) => part === 'effects')!;
+      for (const archive of [old, prior]) {
+        const fence = pathToFileURL(path.join(path.dirname(archive), 'modules/effects/src/fence.ts'));
+        const { effectsTables } = await import(fence.href) as { effectsTables: typeof installed };
+        assert.equal(JSON.stringify(installed.steps.slice(0, effectsTables.steps.length)), JSON.stringify(effectsTables.steps),
+          'every existing Effects ledger step has exactly the same SQL');
+      }
       await swap(successor);
+      assert.equal((await owner.call('whoami')).result, 'you');
+      assert.deepEqual(await read("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'effects_%' ORDER BY name"), [
+        { name: 'effects_copy_cannot_withdraw' },
+        { name: 'effects_reply_recovery_arm_expiry' },
+        { name: 'effects_reply_recovery_disarm_expiry' },
+        { name: 'effects_reply_recovery_disconnect' },
+        { name: 'effects_reply_recovery_expire' },
+        { name: 'effects_reply_recovery_reset' },
+      ]);
       assert.equal((await owner.call('brief_reply_recovery', expiring.key)).expires_at, cutoff.toISOString());
       assert.deepEqual(await copies(), captured);
       assert.deepEqual(await markers(), [{ words: 'Expiry marker', expires_at: cutoff.toISOString() }]);

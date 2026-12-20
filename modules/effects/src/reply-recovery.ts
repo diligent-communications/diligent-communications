@@ -32,14 +32,17 @@ export const replyRecoveryRollbackStep = [
     BEGIN DELETE FROM effects_reply_recovery WHERE receipt = substr(OLD.id, length(${expiryPrefix}) + 1); END`,
   `CREATE TRIGGER effects_reply_recovery_disarm_expiry AFTER DELETE ON effects_reply_recovery
     BEGIN DELETE FROM effects_prepared_replies WHERE id = ${expiryPrefix} || OLD.receipt AND account = ${expiryAccount}; END`,
-  // These exact writes also happen under the previous Worker's door. Attach
-  // the erasure to them so restoring the mailbox or signing in cannot revive it.
-  `CREATE TRIGGER effects_reply_recovery_disconnect AFTER UPDATE OF state ON connections_accounts
+  `${expiryMarker} SELECT ${expiryFields('recovery')} FROM effects_reply_recovery AS recovery`,
+] as const;
+
+// The Host only installs these after assembling Connections, Access and
+// Effects. The previous Worker's door makes the same custody changes.
+export const replyRecoveryPrivacyStep = [
+  `CREATE TRIGGER IF NOT EXISTS effects_reply_recovery_disconnect AFTER UPDATE OF state ON connections_accounts
     WHEN NEW.state = 'disconnected'
     BEGIN DELETE FROM effects_reply_recovery WHERE account = NEW.id; END`,
-  `CREATE TRIGGER effects_reply_recovery_reset AFTER INSERT ON access_setup_codes
+  `CREATE TRIGGER IF NOT EXISTS effects_reply_recovery_reset AFTER INSERT ON access_setup_codes
     BEGIN DELETE FROM effects_reply_recovery; END`,
-  `${expiryMarker} SELECT ${expiryFields('recovery')} FROM effects_reply_recovery AS recovery`,
 ] as const;
 
 export const REPLY_CLOCK = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";

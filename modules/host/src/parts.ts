@@ -17,6 +17,7 @@ import { draftsWork } from '../../effects/src/drafts.ts';
 import { effectsTables } from '../../effects/src/fence.ts';
 import { githubIssueWork } from '../../effects/src/github-issues.ts';
 import { preparedWork } from '../../effects/src/prepared.ts';
+import { replyRecoveryPrivacyStep } from '../../effects/src/reply-recovery.ts';
 import { sentReplyReceipt, sendWork } from '../../effects/src/send.ts';
 import { smsWork } from '../../effects/src/sms.ts';
 import { previewSms } from '../../effects/src/sms-preview.ts';
@@ -43,7 +44,12 @@ import type { Store, Tables } from '../../store/src/store.ts';
 import type { KeptAnswerCheck, Work } from '../../../contracts/operation.ts';
 import type { Reader } from '../../../contracts/source-message.ts';
 
-export const PART_TABLES: readonly Tables[] = [storeTables, operationsTables, accessTables, briefTables, linksTables, peopleTables, sourcesTables, sortingTables, connectionsTables, effectsTables, plansTables, projectLinksTables];
+const assembledEffectsTables: Tables = {
+  ...effectsTables,
+  steps: [...effectsTables.steps, replyRecoveryPrivacyStep],
+};
+
+export const PART_TABLES: readonly Tables[] = [storeTables, operationsTables, accessTables, briefTables, linksTables, peopleTables, sourcesTables, sortingTables, connectionsTables, assembledEffectsTables, plansTables, projectLinksTables];
 
 // What gives one request its calendar, from that request's connections. An
 // entry that names none has `noCalendarYet`: no account, so no proposal and
