@@ -15,6 +15,7 @@ export const fictionalGitHubBindings = {
   GITHUB_ISSUE_CREATION_ENABLED: 'true',
 };
 let mode = '';
+let holdNextRead = false;
 let release: (() => void) | undefined;
 let arrived: (() => void) | undefined;
 let number = 0;
@@ -170,11 +171,17 @@ export async function pretendGitHub(request: Request): Promise<Response> {
     if (variables.id !== repoNode) return Response.json({ data: { node: null } });
     const issue = issues.get(Number(variables.number));
     const repo = repositoryInfo(operation);
-    return Response.json({ data: { node: { ...repo, issue: issue === undefined ? null : {
+    const answer = Response.json({ data: { node: { ...repo, issue: issue === undefined ? null : {
       id: issue.id, number: issue.number, title: issue.title, body: issue.body,
       url: `https://github.com/${repo.nameWithOwner}/issues/${issue.number}`,
       state: issue.state, stateReason: issue.stateReason,
     } } } });
+    // The provider answered; a slow one can still deliver that answer late.
+    if (holdNextRead) {
+      holdNextRead = false;
+      await hold();
+    }
+    return answer;
   }
   if (operation === 'ReadAssignees' || operation === 'ReadLabels') {
     if (variables.id !== repoNode) return Response.json({ data: { node: null } });
@@ -304,6 +311,7 @@ export default {
               }
             } else {
               mode = text;
+              if (text === 'hold_read') holdNextRead = true;
             }
           }
           return new Response(null, { status: 204 });

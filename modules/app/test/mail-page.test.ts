@@ -17,6 +17,7 @@ import { connect } from '../../connections/test/helpers/connect.ts';
 import { NATIVE_DRAFT_SHAPES } from '../../connections/test/helpers/pretend-gmail.ts';
 import { PRETEND_ACCOUNTS, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
 import { effectsTables } from '../../effects/src/fence.ts';
+import { replyRecoveryStep } from '../../effects/src/reply-recovery.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { PART_TABLES } from '../../host/src/parts.ts';
@@ -1122,7 +1123,7 @@ test('owner-only Brief Reply recovery uses the mounted reply and expires before 
   await db.prepare('CREATE TABLE fixture_clock (at TEXT NOT NULL) STRICT').run();
   await db.prepare('INSERT INTO fixture_clock VALUES (?)').bind(first).run();
   await openStore(db as unknown as D1Database,
-    PART_TABLES.map((part) => part === effectsTables ? { ...part, steps: part.steps.slice(0, -1) } : part));
+    PART_TABLES.map((part) => part === effectsTables ? { ...part, steps: part.steps.slice(0, part.steps.indexOf(replyRecoveryStep)) } : part));
   assert.equal((await owner.call('password_set', { code: host.setupCode, password })).result, 'set');
   assert.equal((await db.prepare('SELECT COUNT(*) AS copies FROM effects_reply_recovery').all<{ copies: number }>()).results[0]?.copies, 0);
   await connect(host, owner, { label: 'Work', ...pretendSetup(madeUp('recovery-secret')) }, PRETEND_ACCOUNTS.work);

@@ -25,7 +25,7 @@ import { standInIndexedDB } from './helpers/stand-in-indexeddb.ts';
 import { openPage } from './helpers/stand-in-page.ts';
 import { standInWebLocks } from './helpers/stand-in-web-locks.ts';
 
-const launcher = 'modules/app/test/try-diligent.ts';
+const launcher = 'modules/app/test/helpers/northbank-engineering-entry.ts';
 const publicFolder = path.join(REPOSITORY, 'modules/app/public');
 
 function launch(t: TestContext, folder: string, ...args: string[]) {

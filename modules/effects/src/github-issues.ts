@@ -500,6 +500,25 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
     };
   }
 
+  const SYNC_COLUMNS = ['agreed_state', 'agreed_reason', 'seen_state', 'seen_reason', 'seen_at',
+    'pending_state', 'pending_reason', 'sync_state', 'synced_at'] as const;
+
+  // A provider read can finish after a newer owner choice was reserved. Its
+  // landing holds only while the row still has the sync values it read, so the
+  // newer choice is never written over.
+  function syncGuard(row: IssueRow, observed: SyncValues): Write {
+    return stillTrue(
+      `SELECT 1 FROM effects_github_issues WHERE matter = ? AND issue_node = ? AND ${SYNC_COLUMNS.map((column) => `${column} IS ?`).join(' AND ')}`,
+      [row.matter, row.issue_node, ...SYNC_COLUMNS.map((column) => observed[column])],
+    );
+  }
+
+  // Land a read's answer over the row it read, with anything else it saved.
+  // False means a newer choice or sync landed first and nothing was written.
+  async function landRead(row: IssueRow, next: SyncValues, observed: SyncValues, extra: readonly Write[] = []): Promise<boolean> {
+    return (await store.land([syncGuard(row, observed), syncWrite(row, next), ...extra])) === 'landed';
+  }
+
   function summary(row: IssueRow, values: SyncValues) {
     return {
       matter: row.matter, repository: row.repository, repository_id: row.repository_id, number: row.number,
@@ -563,10 +582,12 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
   }
 
   async function markStale(row: IssueRow): Promise<Outcome> {
-    const next = syncValues(row);
-    next.sync_state = 'stale';
-    next.synced_at = new Date().toISOString();
-    await store.land([syncWrite(row, next)]);
+    const observed = syncValues(row);
+    const next = { ...observed, sync_state: 'stale', synced_at: new Date().toISOString() };
+    if (!(await landRead(row, next, observed))) {
+      const fresh = (await find(row.matter)) ?? row;
+      return says('issue_stale', summary(fresh, syncValues(fresh)), row.matter);
+    }
     return says('issue_stale', summary(row, next), row.matter);
   }
 
@@ -770,13 +791,21 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
         return markStale(row);
       }
       const at = new Date().toISOString();
-      const next = afterObservation(syncValues(row), { state: remote.issue.state, close_reason: remote.issue.close_reason }, at);
+      const remoteState = { state: remote.issue.state, close_reason: remote.issue.close_reason };
+      const observed = syncValues(row);
+      const next = afterObservation(observed, remoteState, at);
       const assembly = await commentAssembly(pin, remote.issue.id);
-      const writes = [syncWrite(row, next)];
+      const alsoSaved: Write[] = [];
       if (assembly !== null) {
-        for (const comment of assembly.comments) writes.push(commentWrite(id, comment, 'in', at));
+        for (const comment of assembly.comments) alsoSaved.push(commentWrite(id, comment, 'in', at));
       }
-      await store.land(writes);
+      if (!(await landRead(row, next, observed, alsoSaved))) {
+        // A newer choice or sync landed while GitHub was read. Keep it: this
+        // older observation is not applied to the fresher row. Say what is
+        // saved, and that a refresh is needed to reconcile it.
+        const fresh = (await find(id)) ?? row;
+        return says('issue_stale', summary(fresh, syncValues(fresh)), id);
+      }
       // Read attempts before receipts so a comment settling between these
       // reads still has a known marker.
       const attempts = await store.rows<Pick<AttemptRow, 'matter' | 'body' | 'recovery_marker'>>(

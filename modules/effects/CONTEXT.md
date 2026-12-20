@@ -96,6 +96,8 @@ An owner can send an adopted Gmail draft while newer words are still unsent. The
 
 The Host fixes the cutoff at 24 hours from capture. A read and the admission of a replacement both require time strictly before the cutoff, even if the sweep has not run. The existing scheduled cleanup deletes expired rows. Discard, a confirmed replacement, mailbox disconnect, workspace deletion and a setup-code reset also erase the copy. A guarded replacement reserves the copy before creating a draft. A definitive refusal releases that reservation while the copy is eligible. An uncertain create keeps the reservation, and replay of the same request returns its retained disposition without another create. This path cannot add a copy to an earlier unbound receipt.
 
+During rollback to Worker `41e51425`, the scheduler still prunes a marker at the copy’s expiry. The marker uses the prepared-reply expiry sweep with an internal account and ID that the prepared-reply operations cannot use. It holds no mail text. A database trigger removes the recovery row when the sweep removes its marker. Clearing a recovery row also removes its marker. Database triggers keep disconnect and setup-code reset erasure effective under the same fallback Worker.
+
 ## Mail slice 3: prepared replies
 
 | Operation | Input | Level | Results |
@@ -389,6 +391,8 @@ Each connected mailbox can carry one owner policy, with its own revision. An unc
 Approval reads the current Gmail draft version before recording it. Revocation affects only the named version, across any session the owner signs in to. The owner session and policy revision are checked with the landing. Approval also checks the connection used for its draft read. The kept receipt stores IDs, revision and its named result. It holds no recipients, subject, signature name or message words.
 
 The signed-in owner can use these operations through the CLI, Mailboxes and the saved draft's Agent mail approval control. `mail_send` is the only operation that asks Gmail to send. The owner and agent share the same mailbox-and-draft claim. For the agent copy, the claim transaction checks the current token and Act grant, connection, handover level, policy revision and exact approval. After an uncertain copy send, Check looks in Sent for the claim’s Message-ID even while the draft remains. Withdrawal leaves the draft in place.
+
+During rollback to Worker `41e51425`, the database declines the withdrawal mark for a copy claim. That Worker requires a returned row before it calls Gmail to delete a draft. The copy claim stays open until the successor checks Sent. The old Worker can still withdraw an uncertain send of the draft itself. `test/mail-rollback.test.ts` checks both versions with the same synthetic mailbox and database, then reopens the successor and verifies the claim, draft, approval and receipts.
 
 ## Calendar proposals: first app (local, synthetic)
 

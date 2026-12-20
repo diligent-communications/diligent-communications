@@ -14,7 +14,7 @@ export async function startNorthbank() {
   const install = await startInstall({ pretendGoogle: true, testEntry: 'modules/app/test/helpers/northbank-entry.ts' });
   const password = madeUp('northbank');
   try {
-    return { install, password, matters: await seedNorthbank(install, password) };
+    return { install, password, matters: await seedNorthbank(install, password, { customer: false }) };
   } catch (error) {
     await install.close();
     throw error;
@@ -23,7 +23,9 @@ export async function startNorthbank() {
 
 export type NorthbankInstall = Pick<Install, 'origin' | 'fetch' | 'setupCode' | 'database'>;
 
-export async function seedNorthbank(install: NorthbankInstall, password: string, morning = northbankMorning(), missingOriginal = false) {
+export async function seedNorthbank(install: NorthbankInstall, password: string, {
+  morning = northbankMorning(), missingOriginal = false, customer = true,
+}: { morning?: number; missingOriginal?: boolean; customer?: boolean } = {}) {
   assert.ok(THIS_PC.includes(new URL(install.origin).hostname), 'The demo must listen on loopback.');
   const person = screen(install);
   assert.equal((await person.call('password_set', { code: install.setupCode, password })).result, 'set');
@@ -63,7 +65,8 @@ export async function seedNorthbank(install: NorthbankInstall, password: string,
   const { text, voicemail } = northbank;
   const sms = await person.call('text_add', {
     line, provider_id: text.id, thread: text.id, via: 'sms', happened_at: arrived(text.minutesAgo), direction: 'in',
-    with: text.number, sender: text.number, words: text.body, attachments: 0,
+    with: customer ? text.number : `${text.sender} ${text.number}`,
+    sender: customer ? text.number : text.sender, words: text.body, attachments: 0,
   });
   assert.equal(sms.result, 'added', sms.description);
   const call = await person.call('call_add', {
@@ -77,15 +80,18 @@ export async function seedNorthbank(install: NorthbankInstall, password: string,
   });
   assert.equal(checkIn.result, 'noted', checkIn.description);
 
-  const saved = await person.call('person_add', { name: northbank.contact.name });
-  const sameName = await person.call('person_add', { name: northbank.contact.name });
-  assert.equal(saved.result, 'added');
-  assert.equal(sameName.result, 'added');
-  const contact = (saved.person as { id: string }).id;
-  assert.equal((await person.call('person_reach_add', { person: contact, value: northbank.contact.email })).result, 'added');
-  assert.equal((await person.call('person_reach_add', {
-    person: (sameName.person as { id: string }).id, value: northbank.contact.sameNameEmail,
-  })).result, 'added');
+  let contact: string | undefined;
+  if (customer) {
+    const saved = await person.call('person_add', { name: northbank.contact.name });
+    const sameName = await person.call('person_add', { name: northbank.contact.name });
+    assert.equal(saved.result, 'added');
+    assert.equal(sameName.result, 'added');
+    contact = (saved.person as { id: string }).id;
+    assert.equal((await person.call('person_reach_add', { person: contact, value: northbank.contact.email })).result, 'added');
+    assert.equal((await person.call('person_reach_add', {
+      person: (sameName.person as { id: string }).id, value: northbank.contact.sameNameEmail,
+    })).result, 'added');
+  }
 
   const agent = await person.call('agent_create', { name: 'Sample sorter', level: 'prepare' });
   assert.equal(agent.result, 'created');
@@ -107,7 +113,7 @@ export async function seedNorthbank(install: NorthbankInstall, password: string,
       const recorded = await sorter.call('sort_record', {
         run, message: message.id, outcome: 'linked', sender: source.sender, quote: source.quote,
         ...(message.call === undefined ? {} : { call_revision: message.call.revision }),
-        ...(message.id === call.message ? { person: contact } : {}),
+        ...(contact !== undefined && message.id === call.message ? { person: contact } : {}),
         ...(matter === undefined ? northbank.matters[source.matter] : { matter }),
       });
       assert.equal(recorded.result, 'recorded', recorded.description);
@@ -119,10 +125,12 @@ export async function seedNorthbank(install: NorthbankInstall, password: string,
   }
   const matter = matters.get('pour');
   assert.ok(matter);
-  const pour = await person.call('matter_get', { matter });
-  const assignment = (pour.people as { person: string; link: string }[]).find(({ person }) => person === contact);
-  assert.ok(assignment, 'The sorter proposed the exact sample contact.');
-  assert.equal((await person.call('link_accept_person', { link: assignment.link })).result, 'accepted');
+  if (contact !== undefined) {
+    const pour = await person.call('matter_get', { matter });
+    const assignment = (pour.people as { person: string; link: string }[]).find(({ person }) => person === contact);
+    assert.ok(assignment, 'The sorter proposed the exact sample contact.');
+    assert.equal((await person.call('link_accept_person', { link: assignment.link })).result, 'accepted');
+  }
   if (missingOriginal) {
     // A deliberately dangling history link on the customer's seeded matter.
     const { link: id, message, quote, sender } = northbankMissingSource;
@@ -138,17 +146,25 @@ export async function seedNorthbank(install: NorthbankInstall, password: string,
 }
 
 if (import.meta.main) {
-  try {
-    const args = process.argv.slice(2);
-    if (new Set(args).size !== args.length || args.some((arg) => arg !== '--late-replacement' && arg !== '--missing-original')) {
-      throw new Error('Use --late-replacement for the fictional late save or --missing-original for the unavailable original.');
-    }
-    const lateReplacement = args.includes('--late-replacement');
-    const missingOriginal = args.includes('--missing-original');
-    const { launchNorthbank } = await import('./helpers/northbank-launcher.ts');
-    await launchNorthbank((install, password, morning) => seedNorthbank(install, password, morning, missingOriginal), lateReplacement);
-  } catch (error) {
-    console.error(`Northbank could not start or stop cleanly. ${error instanceof Error ? error.message : String(error)}`);
-    process.exitCode = 1;
+  if (process.argv.length > 2) throw new Error('Run the disposable sample without arguments.');
+  const { install, password } = await startNorthbank();
+  let stopping = false;
+  async function stop() {
+    if (stopping) return;
+    stopping = true;
+    await install.close();
   }
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const) {
+    process.once(signal, () => void stop().catch(() => { process.exitCode = 1; }));
+  }
+  setTimeout(() => void stop().catch(() => { process.exitCode = 1; }), 60 * 60_000).unref();
+  process.stdout.write([
+    'Open this disposable sample only in a separate, clean browser profile. Keep the profile signed out of personal accounts.',
+    'Browsers share sign-in cookies across ports on 127.0.0.1, so the sample can replace another local Diligent session in the same profile.',
+    `Try Diligent at ${install.origin}/`,
+    'Temporary sample password:',
+    password,
+    'Stop with Ctrl+C or wait for the server to stop after one hour, then close the sample tab.',
+    'To start fresh, run the same command again and use its new URL and password in the separate sample profile.',
+  ].join('\n') + '\n');
 }

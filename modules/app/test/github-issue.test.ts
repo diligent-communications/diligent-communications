@@ -445,6 +445,72 @@ test('a state conflict keeps both sides and writes nothing until the owner choos
   assert.equal((await observed()).requests.filter(({ operation }) => operation === 'EditIssue').length, 1);
 });
 
+test('an ordinary read that lands after a choice was reserved keeps the reservation and reports it', async (t) => {
+  const { install, person, store, matters, mode } = await fixture(t);
+  const matter = matters.deposit!;
+  assert.equal((await person.call('github_issue_create', { ...confirmation, matter, request_id: 'reserve-create' })).result, 'issue_created');
+  assert.equal((await person.call('github_issue_read', { matter })).state, 'open');
+
+  // Park the next provider read, then reserve an owner choice while it is out.
+  await mode('hold_read');
+  const arrived = install.fetch(path + '?wait', { signal: AbortSignal.timeout(12_000) });
+  const olderRead = person.call('github_issue_read', { matter });
+  await arrived;
+  // The owner's reserved choice, still unresolved: its edit answer was lost.
+  await mode('lost_edit');
+  const reserved = await person.call('github_issue_update', { matter, state: 'closed', reason: 'completed', confirm: true, request_id: 'reserve-one' });
+  assert.equal(reserved.result, 'issue_unknown');
+  assert.equal(reserved.recoverable, true);
+  const saved = async () => (await store.rows<{ pending_state: string | null; pending_reason: string | null; sync_state: string | null }>(
+    'SELECT pending_state, pending_reason, sync_state FROM effects_github_issues WHERE matter = ?', matter))[0];
+  assert.deepEqual(await saved(), { pending_state: 'closed', pending_reason: 'completed', sync_state: 'unknown' });
+  // GitHub does not have the choice: the edit's answer was lost, not its state.
+  assert.equal((await install.fetch(path, { method: 'POST', body: 'remote open 1' })).status, 204);
+
+  // The older read finishes after the reservation: it keeps it, saves
+  // nothing, and says the saved state needs a refresh.
+  await mode('normal');
+  assert.equal((await install.fetch(path + '?release', { method: 'POST' })).status, 204);
+  const after = await olderRead;
+  assert.equal(after.result, 'issue_stale');
+  assert.equal(after.state, 'open');
+  assert.deepEqual(after.pending, { state: 'closed', close_reason: 'completed' });
+  assert.equal(after.sync, 'unknown');
+  assert.deepEqual(await saved(), { pending_state: 'closed', pending_reason: 'completed', sync_state: 'unknown' });
+
+  // The reserved choice is still recoverable: its retry reaches GitHub once.
+  await mode('normal');
+  const recovered = await person.call('github_issue_update', { matter, state: 'closed', reason: 'completed', confirm: true, request_id: 'reserve-two' });
+  assert.equal(recovered.result, 'issue_updated');
+  assert.equal((await saved()).pending_state, null);
+});
+
+test('an ordinary read does not reapply its older observation over a newer confirmed choice', async (t) => {
+  const { install, person, store, matters, mode } = await fixture(t);
+  const matter = matters.deposit!;
+  assert.equal((await person.call('github_issue_create', { ...confirmation, matter, request_id: 'apply-create' })).result, 'issue_created');
+  assert.equal((await person.call('github_issue_read', { matter })).state, 'open');
+
+  // The provider answers open, and that answer waits while the owner's close
+  // is confirmed and saved.
+  await mode('hold_read');
+  const arrived = install.fetch(path + '?wait', { signal: AbortSignal.timeout(12_000) });
+  const olderRead = person.call('github_issue_read', { matter });
+  await arrived;
+  assert.equal((await person.call('github_issue_update', { matter, state: 'closed', reason: 'completed', confirm: true, request_id: 'apply-one' })).result, 'issue_updated');
+
+  await mode('normal');
+  assert.equal((await install.fetch(path + '?release', { method: 'POST' })).status, 204);
+  const after = await olderRead;
+  assert.equal(after.result, 'issue_stale');
+  assert.equal(after.state, 'closed');
+  assert.equal(after.pending, null);
+  assert.equal(after.sync, 'agreed');
+  const [row] = await store.rows<{ agreed_state: string; seen_state: string; pending_state: string | null; sync_state: string }>(
+    'SELECT agreed_state, seen_state, pending_state, sync_state FROM effects_github_issues WHERE matter = ?', matter);
+  assert.deepEqual(row, { agreed_state: 'closed', seen_state: 'closed', pending_state: null, sync_state: 'agreed' });
+});
+
 test('editing verified issue details preserves disjoint changes, refuses conflicts and recovers a lost edit', async (t) => {
   const { person, matters, observed, mode, reloaded } = await fixture(t);
   const matter = matters.deposit!;

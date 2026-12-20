@@ -153,7 +153,7 @@ export async function launchNorthbank(
       'Choose Already set up and use this temporary sample password:',
       sample.password,
       'Press Enter to stop, or Ctrl+C. Close the sample tab.',
-      'Reopen from this checkout with node modules/app/test/try-diligent.ts and use the URL it prints.',
+      'Reopen from this checkout using the same regression runner options.',
     ].join('\n'));
     process.stdin.once('data', stop);
     process.stdin.resume();

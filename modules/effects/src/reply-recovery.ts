@@ -14,6 +14,34 @@ export const replyRecoveryStep = [
   'CREATE INDEX effects_reply_recovery_expiry ON effects_reply_recovery (expires_at)',
 ] as const;
 
+// The previous Worker's schedule prunes prepared replies even when there is
+// no other work. Give each kept edit a text-free expiry marker in that sweep.
+// Neither the account nor the action ID is in the prepared-reply ID space.
+const expiryAccount = "'!reply-recovery'";
+const expiryPrefix = "'!reply-recovery:'";
+const expiryMarker = `INSERT INTO effects_prepared_replies
+  (id, account, thread, message, kind, who, words, made_at, expires_at)`;
+const expiryFields = (row: string) => `${expiryPrefix} || ${row}.receipt, ${expiryAccount}, ${row}.receipt,
+  '', 'reply', '', 'Expiry marker', ${row}.expires_at, ${row}.expires_at`;
+
+export const replyRecoveryRollbackStep = [
+  `CREATE TRIGGER effects_reply_recovery_arm_expiry AFTER INSERT ON effects_reply_recovery
+    BEGIN ${expiryMarker} VALUES (${expiryFields('NEW')}); END`,
+  `CREATE TRIGGER effects_reply_recovery_expire AFTER DELETE ON effects_prepared_replies
+    WHEN OLD.account = ${expiryAccount} AND substr(OLD.id, 1, length(${expiryPrefix})) = ${expiryPrefix}
+    BEGIN DELETE FROM effects_reply_recovery WHERE receipt = substr(OLD.id, length(${expiryPrefix}) + 1); END`,
+  `CREATE TRIGGER effects_reply_recovery_disarm_expiry AFTER DELETE ON effects_reply_recovery
+    BEGIN DELETE FROM effects_prepared_replies WHERE id = ${expiryPrefix} || OLD.receipt AND account = ${expiryAccount}; END`,
+  // These exact writes also happen under the previous Worker's door. Attach
+  // the erasure to them so restoring the mailbox or signing in cannot revive it.
+  `CREATE TRIGGER effects_reply_recovery_disconnect AFTER UPDATE OF state ON connections_accounts
+    WHEN NEW.state = 'disconnected'
+    BEGIN DELETE FROM effects_reply_recovery WHERE account = NEW.id; END`,
+  `CREATE TRIGGER effects_reply_recovery_reset AFTER INSERT ON access_setup_codes
+    BEGIN DELETE FROM effects_reply_recovery; END`,
+  `${expiryMarker} SELECT ${expiryFields('recovery')} FROM effects_reply_recovery AS recovery`,
+] as const;
+
 export const REPLY_CLOCK = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const LIFETIME = 24 * 60 * 60_000;
 const VALID = `FROM effects_reply_recovery AS recovery

@@ -28,15 +28,18 @@ The downloaded file opens a preloaded fictional sample offline. It needs no acco
 
 ## Try the full app locally
 
-The full app runs as a disposable development sample. The Brief and its notes use the app's local database. Mail, captured texts, voicemail and the paired SMS phone are fictional. The sample uses loopback and needs no account or API key. Use only made-up data.
+The full app runs here as a disposable development sample with the same fictional data. Use Git, Node.js 24.12.0 or later, and npm for the commands below. The clone and initial dependency install use the internet. The running sample needs no account or API key. Startup can fail if your environment blocks the local Worker process, its temporary files, or listening on a loopback port. Use the offline file above if startup is blocked.
 
-Use Git, Node.js 24.12.0 or later, and the checkout's installed dependencies. From a PowerShell terminal in the repository, run the launcher below. For a new checkout, clone the repository and run `npm ci --ignore-scripts` once to prepare it. The clone and initial dependency install use the internet.
+Before running the sample, create a separate, clean browser profile and keep it signed out of personal accounts. Use it only for the sample. Browsers share sign-in cookies across ports on `127.0.0.1`, so the sample can replace another local Diligent session in the same profile.
 
-```powershell
+```sh
+git clone https://github.com/diligent-communications/diligent-communications.git
+cd diligent-communications
+npm ci --ignore-scripts
 node modules/app/test/try-diligent.ts
 ```
 
-The terminal shows the Git revision and a clickable `http://127.0.0.1:<port>/` link. Open it and choose **Already set up**, then use the temporary sample password printed in the terminal. The sample has its own sign-in cookie. If the launcher says a sample is already running, use the link in the original terminal.
+In the separate sample profile, open the local URL printed in the terminal (`http://127.0.0.1:<port>/`). Under **Already set up**, sign in with the temporary password printed below it.
 
 ![The Brief shows the pour alongside the steel delivery and change order, with quotes from the inspector, site lead and dispatch open beside the list.](.github/brief-demo.png)
 
@@ -46,45 +49,7 @@ Open **Save the Northbank slab pour** and find its three saved quotes under **Me
 
 On a phone, the Brief and Waiting totals may lag after a move even though Notes and status save. Open **Waiting** or **The Brief** to refresh the totals.
 
-Press **Enter** in the terminal to stop and close the sample tab. **Ctrl+C** also stops it. Run the same command again from the same checkout and revision before the displayed expiry, then open the URL it prints. Sign in with the printed password if prompted. Reopen **Save the Northbank slab pour** to see your saved note. Fictional messages you saved in **Drafts** or sent to **Sent** keep their identities and contents.
-
-The workspace expires one hour after it first starts. Reopening keeps that deadline. A running sample stops at expiry. The next launch after expiry or a revision change starts fresh. If the launcher reports it cannot open the saved fictional state, keep the workspace for diagnosis. If your environment blocks the local Worker process, temporary files or the loopback listener, use the offline sample above.
-
-The startup banner gives the exact Git revision. After a replacement Mail save times out, **Resume save** checks for the exact Gmail draft and keeps any newer edits on this device. The [launcher check](modules/app/test/northbank-restart.test.ts) uses the Brief and Mail operations, starts the paired SMS simulator, and replays its receipt. The simulated radio receipt stays on this PC.
-
-```powershell
-node --test modules/app/test/northbank-restart.test.ts
-```
-
-### Try a late fictional draft save
-
-Stop any running Northbank sample, then launch it from the same Windows checkout with:
-
-```powershell
-node modules/app/test/try-diligent.ts --late-replacement
-```
-
-Sign in to the fictional sample and open **Save the Northbank slab pour**. Reply to the concrete dispatch email and send that first fictional reply. After the send settles, open **Reply** on the same Brief source again. Enter some replacement text and choose **Save as new draft**. The sample keeps that draft in fictional Gmail while withholding the answer for the normal 10-second timeout. When Mail says Gmail may have saved it, make another edit and choose **Resume save**. Mail should find the same draft and tell you that your newer edits are kept here.
-
-The flag arms one guarded draft creation for the concrete dispatch reply after a send. Each launch starts with its own setting. To try again, stop with **Enter**, relaunch with the flag, and use the same fictional source. A plain launch answers draft requests normally, including when it reopens the same workspace. The launcher check reads the served assets and tests the real local timeout with the mounted Mail page.
-
-### Try an unavailable original and renew a Calls text
-
-Start a fresh Northbank workspace with `node modules/app/test/try-diligent.ts --missing-original`. The flag adds a **Workshop archive** history entry when the workspace is created. An existing workspace keeps the seed it started with. To run two independent samples before the hour expires, use a new temporary root for each. In a dedicated PowerShell terminal, run these commands once per sample:
-
-```powershell
-$northbankTemp = Join-Path $env:TEMP ('northbank-proof-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $northbankTemp | Out-Null
-$env:TEMP = $env:TMP = $env:TMPDIR = $northbankTemp
-node modules/app/test/try-diligent.ts --missing-original
-```
-
-To reopen that same sample, press **Enter** and rerun the launcher line alone from the same terminal and revision before the displayed expiry. Close the temporary terminal when finished. You can add `--late-replacement` to the launcher command to try the late draft save in the same sample.
-
-1. Open **Contacts** and search for **Alex Nolan**. Open the entry with `alex.nolan@northbank-workshop.example`. One history entry says **Original record could not be found**. Check and open the inspector’s voicemail and follow the linked matter. In the Brief, choose **Source** beside the **Workshop archive** quote to see that its record could not be found. The voicemail and issue #25 still open. The other Alex Nolan has a separate entry with no linked history.
-2. In **Calls**, open the inspector’s voicemail and choose **Reply by text**. Choose the captured number and the **Workshop site line**, enter fictional text, choose **Review text**, then **Send**. Leave the simulator idle for 15 minutes. On the same running page, choose **Check status** and then **Review again**. Verify the recipient, line, source and words before choosing **Send** again.
-
-The mounted launcher check uses separate fresh samples at compact and wide media settings. It advances only the local simulator’s test counter, checks that review alone creates no approval, and replays the renewed approval’s single simulator receipt before and after reopening the same workspace.
+Press **Ctrl+C** to stop, or let the server stop on its own one hour after the sample is ready. Close the sample tab. To start fresh, run `node modules/app/test/try-diligent.ts` again and use the new URL and password in the separate sample profile. The sample starts with the pour back on the Brief and empty Notes.
 
 ## What works on main
 

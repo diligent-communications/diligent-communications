@@ -20,7 +20,7 @@ import { calendarStep } from './calendar.ts';
 import { smsClosureStep, smsContinuityStep, smsElapsedStep, smsRecoveryStep, smsStep } from './sms.ts';
 import { githubCommentRecoveryStep, githubExistingLinkStep, githubIssueStep, githubRecoveryStep, githubSyncStep } from './github-issues.ts';
 import { agentMailStep } from './agent-mail.ts';
-import { replyRecoveryStep } from './reply-recovery.ts';
+import { replyRecoveryRollbackStep, replyRecoveryStep } from './reply-recovery.ts';
 
 export const HOLD_LAPSE_MS = 60_000;
 
@@ -136,6 +136,13 @@ export const effectsTables: Tables = {
     `CREATE INDEX effects_sent_reply ON effects_send_claims (account, reply_parent, sent_thread)
       WHERE state = 'sent' AND reply_parent IS NOT NULL`,
     replyRecoveryStep,
+    // The previous Worker deletes a draft only after this UPDATE returns its
+    // row. Decline the mark for a copy while keeping its open claim intact.
+    `CREATE TRIGGER effects_copy_cannot_withdraw
+      BEFORE UPDATE OF withdrawing_at ON effects_send_claims
+      WHEN OLD.transport = 'copy' AND NEW.withdrawing_at IS NOT NULL
+      BEGIN SELECT RAISE(IGNORE); END`,
+    replyRecoveryRollbackStep,
   ],
 };
 
