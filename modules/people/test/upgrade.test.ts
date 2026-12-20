@@ -25,8 +25,8 @@ const tablesAt = (steps: number): Tables[] => PART_TABLES.map((tables) => (table
 const tablesBefore = tablesAt(1);
 
 // The people part's tables, and the people steps applied, as they now stand.
-const ALL_PEOPLE_TABLES = ['people', 'people_directory', 'people_directory_walk', 'people_reach', 'people_suggestion_reach', 'people_suggestions'];
-const ALL_PEOPLE_STEPS = [{ step: 1 }, { step: 2 }, { step: 3 }, { step: 4 }];
+const ALL_PEOPLE_TABLES = ['people', 'people_directory', 'people_directory_walk', 'people_google_contact_revisions', 'people_reach', 'people_suggestion_reach', 'people_suggestions'];
+const ALL_PEOPLE_STEPS = [1, 2, 3, 4, 5, 6].map((step) => ({ step }));
 const originalPeople = 'SELECT id, name, confirmed, made_at FROM people ORDER BY id';
 
 test('a database at people step 1 gains empty reach tables and reads every person, person link and Brief line as before', async (t) => {

@@ -12,6 +12,7 @@ import { smsPreviewOperation } from '../../effects/src/sms-preview.ts';
 import { linksOperations } from '../../links/src/links.ts';
 import { projectLinkOperations } from '../../links/src/projects.ts';
 import { suggestionOperations } from '../../people/src/contact-suggestions.ts';
+import { googleContactsOperations } from '../../people/src/google-contacts.ts';
 import { peopleOperations } from '../../people/src/people.ts';
 import { plansOperations } from '../../plans/src/operations.ts';
 import { sortingOperations } from '../../sorting/src/operations.ts';
@@ -30,6 +31,7 @@ export const operationList: readonly Operation[] = [
   ...projectLinkOperations,
   ...peopleOperations,
   ...suggestionOperations,
+  ...googleContactsOperations,
   ...plansOperations,
   ...sortingOperations,
   ...connectionsOperations,

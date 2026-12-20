@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import type { OwnerSession } from '../../access/src/access.ts';
 import { isAccountAddress, isAccountState } from '../../../contracts/account.ts';
 import type { Account, AccountState } from '../../../contracts/account.ts';
 import type { Outcome, Work, Write } from '../../../contracts/operation.ts';
@@ -8,6 +9,8 @@ import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 import { CALENDAR_EVENTS_OWNED } from './calendar.ts';
 import type { CalendarGrants, CalendarSignIn } from './calendar.ts';
+import { CONTACTS_SCOPES, hasContactsScope } from './google-contacts.ts';
+import type { ContactsSignIn } from './google-contacts.ts';
 import { originalAddress } from './google.ts';
 import type { AttachmentCall, DraftCall, Google, MailAnswer, MailCall } from './google.ts';
 import { randomValue, seal, sha256, unseal } from './seal.ts';
@@ -37,6 +40,7 @@ export const SCOPES = ['openid', 'email', GMAIL_MODIFY] as const;
 // is, to check it is the account already connected, and the one calendar
 // permission. It never asks for Gmail, and a Gmail sign-in never asks for it.
 export const CALENDAR_SCOPES = ['openid', 'email', CALENDAR_EVENTS_OWNED] as const;
+const CONTACTS_PENDING = 'google-contacts';
 
 // How long a one-time value works, in minutes (a proposal).
 export const ONE_TIME_MINUTES = 10;
@@ -98,6 +102,12 @@ export const connectionsTables: Tables = {
       version INTEGER NOT NULL CHECK (version >= 1),
       granted_at TEXT NOT NULL
     ) STRICT`,
+    `CREATE TABLE connections_contacts (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      source TEXT NOT NULL CHECK (length(source) = 64),
+      generation TEXT NOT NULL,
+      sign_in TEXT NOT NULL CHECK (sign_in GLOB 'v1.*.*')
+    ) STRICT`,
   ],
 };
 
@@ -126,7 +136,8 @@ type CalendarRow = { account: string; sign_in: string; scope: string; version: n
 // What a one-time value was made for: a mailbox's sign-in, or the owner's
 // calendar grant for an account already connected. A value made before the
 // calendar grant existed carries no purpose, and is a mailbox's.
-type Purpose = 'mail' | 'calendar';
+type Purpose = 'mail' | 'calendar' | 'contacts';
+type ContactsRow = { source: string; generation: string; sign_in: string };
 
 // An account whose calendar the owner granted: the grant is there and the
 // account is not disconnected. The mailbox's own sign-in and state are not
@@ -181,6 +192,7 @@ export type Connections = {
   // alone: an account with none, a Gmail-only one included, is not listed and
   // has no sign-in. See the contract, step 7.
   calendarGrants(): CalendarGrants;
+  contactsSignIn(expected?: string): Promise<ContactsSignIn>;
   // A usable short-lived sign-in for one account, renewed from the lasting one
   // each time it is asked for, and kept by nobody. See the contract, step 7.
   signIn(account: string, now?: Date): Promise<SignIn>;
@@ -297,12 +309,21 @@ function grantedIn(scope: unknown): string[] | null | 'unreadable' {
   return scope.split(' ').filter((one) => one !== '');
 }
 
+// Only a complete, live Bearer renewal can be used at a resource endpoint.
+function renewedBearer(fields: Record<string, unknown>): string | null {
+  const { access_token: bearer, token_type: kind, expires_in: lifetime } = fields;
+  if (typeof bearer !== 'string' || !GOOGLE_VALUE.test(bearer) || typeof kind !== 'string' || kind.toLowerCase() !== 'bearer') return null;
+  return typeof lifetime === 'number' && Number.isFinite(lifetime) && lifetime > 0 ? bearer : null;
+}
+
 function invalid(about: string): Outcome {
   return answer('invalid_input', `The input is not what this operation takes. For \`account_connect_start\`, ${about}.`);
 }
 
-export function openConnections(options: { store: Store; key: CryptoKey | null; google: Google; returnTo: string | null; onDisconnect?: (id: string) => Write }): Connections {
-  const { store, key, google, returnTo } = options;
+export function openConnections(options: {
+  store: Store; key: CryptoKey | null; google: Google; returnTo: string | null; sessionStanding?: OwnerSession; contactsReturn?: boolean; onDisconnect?: (id: string) => Write;
+}): Connections {
+  const { store, key, google, returnTo, sessionStanding, contactsReturn } = options;
 
   async function accountRow(id: string, on: Store = store): Promise<AccountRow | undefined> {
     return (await on.rows<AccountRow>(`SELECT ${ACCOUNT_COLUMNS} FROM connections_accounts WHERE id = ?`, id))[0];
@@ -318,6 +339,51 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
 
   function refused(why: string): Outcome {
     return answer('refused', `The return was refused, and nothing was kept from it: ${why}.`);
+  }
+
+  async function contactsRow(): Promise<ContactsRow | undefined> {
+    return (await store.rows<ContactsRow>('SELECT source, generation, sign_in FROM connections_contacts WHERE id = 1'))[0];
+  }
+
+  function contactsAsRead(generation: string | null): Write {
+    return stillTrue('SELECT 1 WHERE (SELECT generation FROM connections_contacts WHERE id = 1) IS ?', [generation]);
+  }
+
+  function openedContacts(row: ContactsRow) {
+    return openedJson(row.sign_in, where('connections_contacts', row.generation, 'sign_in'));
+  }
+
+  async function contactsFinish(
+    pending: PendingRow, setup: Setup, lasting: unknown, idToken: unknown, scope: unknown,
+    ownerCheck: Write, priorGeneration: string | null,
+  ): Promise<Outcome> {
+    const granted = grantedIn(scope);
+    if (!Array.isArray(granted) || !hasContactsScope(granted)) {
+      return refused('Google did not grant the separate read-only Contacts permission');
+    }
+    if (typeof lasting !== 'string' || !GOOGLE_VALUE.test(lasting)) {
+      return refused('Google gave no lasting Contacts sign-in');
+    }
+    const named = accountInToken(idToken, setup.client_id, new Date());
+    if (named === null || !isAccountAddress(named.email) || typeof named.nonce !== 'string' ||
+        (await sha256(named.nonce)).toString('hex') !== pending.nonce) {
+      return refused('Google did not verify the account for this Contacts sign-in');
+    }
+    const source = (await sha256(named.sub)).toString('hex');
+    const generation = randomValue(16);
+    const sealed = await sealedJson({ ...setup, lasting, address: named.email }, where('connections_contacts', generation, 'sign_in'));
+    return {
+      answer: { result: 'contacts_connected', description: 'Google Contacts is connected for read-only previews.' },
+      as: 'you',
+      writes: [
+        ownerCheck,
+        contactsAsRead(priorGeneration),
+        stillTrue('SELECT 1 FROM connections_pending WHERE fingerprint = ? AND account = ?', [pending.fingerprint, CONTACTS_PENDING]),
+        { sql: 'DELETE FROM connections_pending WHERE fingerprint = ?', values: [pending.fingerprint] },
+        { sql: 'INSERT INTO connections_contacts (id, source, generation, sign_in) VALUES (1, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET source = excluded.source, generation = excluded.generation, sign_in = excluded.sign_in',
+          values: [source, generation, sealed] },
+      ],
+    };
   }
 
   // The return of the owner's calendar grant. It keeps only the calendar's own
@@ -395,12 +461,15 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
   }
 
   const work: Record<string, Work> = {
-    async account_connect_start({ input, now }) {
+    async account_connect_start({ caller, input, now }) {
       const label = input.label as string | undefined;
       const accountId = input.account as string | undefined;
       const clientId = input.client_id as string | undefined;
       const clientSecret = input.client_secret as string | undefined;
-      const purpose: Purpose = input.grant === 'calendar' ? 'calendar' : 'mail';
+      const purpose: Purpose = input.grant === 'calendar' || input.grant === 'contacts' ? input.grant : 'mail';
+      if (purpose === 'contacts' && (accountId !== undefined || label !== undefined || clientId === undefined || clientSecret === undefined)) {
+        return invalid('`grant` contacts takes only its own `client_id` and `client_secret`');
+      }
       if (purpose === 'calendar' && accountId === undefined) {
         return invalid('`grant` calendar needs `account`, the connected account whose calendar it is');
       }
@@ -416,10 +485,11 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       if (clientSecret !== undefined && !CLIENT_SECRET.test(clientSecret)) {
         return invalid('`client_secret` must be letters, digits, dashes or underscores');
       }
-      if (accountId === undefined && label === undefined) {
+      if (purpose === 'mail' && accountId === undefined && label === undefined) {
         return invalid('`label` is missing: a new mailbox needs one');
       }
       if (key === null) {
+        if (purpose === 'contacts') return answer('no_key', 'This install has no key to keep a Contacts sign-in.');
         return answer('no_key', 'This install has no key to keep a sign-in or a Google set-up with, so no mailbox can be connected.');
       }
       if (returnTo === null) {
@@ -451,11 +521,12 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       // fingerprint is kept, beside the one-time value's.
       const nonce = randomValue();
       const fingerprint = (await sha256(state)).toString('hex');
+      const redirect = purpose === 'contacts' ? `${returnTo}/contacts` : returnTo;
       const values = new URLSearchParams({
         client_id: setup.client_id,
-        redirect_uri: returnTo,
+        redirect_uri: redirect,
         response_type: 'code',
-        scope: (purpose === 'calendar' ? CALENDAR_SCOPES : SCOPES).join(' '),
+        scope: (purpose === 'contacts' ? CONTACTS_SCOPES : purpose === 'calendar' ? CALENDAR_SCOPES : SCOPES).join(' '),
         access_type: 'offline',
         prompt: 'consent',
         state,
@@ -463,12 +534,31 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         code_challenge_method: 'S256',
         nonce,
       });
+      if (purpose === 'contacts') values.set('include_granted_scopes', 'false');
       const address = google.signInPage(values);
       if (address === null) {
         return answer('no_google_setup', 'This program has no way to reach Google.');
       }
+      if (purpose === 'contacts') {
+        const owner = caller.kind === 'you' ? sessionStanding?.(caller.session) : undefined;
+        if (caller.kind !== 'you' || owner === undefined || !(await owner.holds())) {
+          return answer('not_signed_in', 'Sign in again to connect Google Contacts.');
+        }
+        const priorGeneration = (await contactsRow())?.generation ?? null;
+        const sealed = await sealedJson({ verifier, ...setup, grant: purpose, owner: caller.session, priorGeneration }, where('connections_pending', fingerprint, 'sealed'));
+        return {
+          answer: { result: 'open_this', description: 'Open Google to allow Diligent to read the names, phone numbers and email addresses in your Google Contacts.', address },
+          writes: [
+            owner.check,
+            contactsAsRead(priorGeneration),
+            { sql: 'DELETE FROM connections_pending WHERE account = ? OR made_at <= ?', values: [CONTACTS_PENDING, new Date(now.getTime() - ONE_TIME_MINUTES * 60_000).toISOString()] },
+            { sql: 'INSERT INTO connections_pending (fingerprint, made_at, account, label, return_to, nonce, sealed) VALUES (?, ?, ?, NULL, ?, ?, ?)',
+              values: [fingerprint, now.toISOString(), CONTACTS_PENDING, redirect, (await sha256(nonce)).toString('hex'), sealed] },
+          ],
+        };
+      }
       // The purpose is sealed with the verifier, so a return cannot change it.
-      const sealed = await sealedJson({ verifier, ...setup, ...(purpose === 'calendar' ? { grant: 'calendar' } : {}) }, where('connections_pending', fingerprint, 'sealed'));
+      const sealed = await sealedJson({ verifier, ...setup, ...(purpose === 'mail' ? {} : { grant: purpose }) }, where('connections_pending', fingerprint, 'sealed'));
       if (purpose === 'calendar') {
         return {
           answer: {
@@ -523,7 +613,20 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         return refused("what this sign-in was started with does not open with this install's key");
       }
       const setup: Setup = { client_id: kept.client_id, client_secret: kept.client_secret };
-      const purpose: Purpose = (kept as { grant?: unknown }).grant === 'calendar' ? 'calendar' : 'mail';
+      const grant = (kept as { grant?: unknown }).grant;
+      const purpose: Purpose = grant === 'calendar' || grant === 'contacts' ? grant : 'mail';
+      let contacts: { ownerCheck: Write; priorGeneration: string | null } | undefined;
+      if (purpose === 'contacts') {
+        if (!contactsReturn || pending.return_to !== `${returnTo}/contacts` || pending.account !== CONTACTS_PENDING) {
+          return refused('this is not the Contacts return address');
+        }
+        const { owner, priorGeneration } = kept as Setup & { owner?: unknown; priorGeneration?: unknown };
+        const initiating = typeof owner === 'string' ? sessionStanding?.(owner) : undefined;
+        if (initiating === undefined || !(await initiating.holds())) return refused('the owner session ended. Sign in and start again');
+        if ((priorGeneration !== null && typeof priorGeneration !== 'string') ||
+            ((await contactsRow())?.generation ?? null) !== priorGeneration) return refused('the Contacts connection changed. Start again');
+        contacts = { ownerCheck: initiating.check, priorGeneration };
+      }
       if (typeof input.code !== 'string') {
         return refused('Google returned no code, so the permission was not given');
       }
@@ -545,6 +648,9 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
         return refused("Google's answer asked to be sent somewhere else");
       }
       const { refresh_token: lasting, id_token: idToken, scope } = reply.fields;
+      if (contacts !== undefined) {
+        return contactsFinish(pending, setup, lasting, idToken, scope, contacts.ownerCheck, contacts.priorGeneration);
+      }
       if (purpose === 'calendar') {
         return calendarFinish({ pending, fingerprint, setup, lasting, idToken, scope, now });
       }
@@ -767,13 +873,8 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
     }
     // A renewal is usable only whole: a token, of the Bearer kind, with a
     // lifetime still to run. Anything else is not reachable and changes nothing.
-    const { access_token: bearer, token_type: kind, expires_in: lifetime } = reply.fields;
-    if (typeof bearer !== 'string' || !GOOGLE_VALUE.test(bearer) || typeof kind !== 'string' || kind.toLowerCase() !== 'bearer') {
-      return now({ kind: 'not_reachable' });
-    }
-    if (typeof lifetime !== 'number' || !Number.isFinite(lifetime) || lifetime <= 0) {
-      return now({ kind: 'not_reachable' });
-    }
+    const bearer = renewedBearer(reply.fields);
+    if (bearer === null) return now({ kind: 'not_reachable' });
     // A sign-in is handed over only while the account is still as it was
     // read: a disconnect or a new sign-in that landed meanwhile wins.
     const still = await on.rows('SELECT 1 FROM connections_accounts WHERE id = ? AND version = ? AND state = ?', row.id, row.version, 'connected');
@@ -870,13 +971,8 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
       // elsewhere: nothing is sent and nothing changes.
       return notReachable;
     }
-    const { access_token: bearer, token_type: kind, expires_in: lifetime } = reply.fields;
-    if (typeof bearer !== 'string' || !GOOGLE_VALUE.test(bearer) || typeof kind !== 'string' || kind.toLowerCase() !== 'bearer') {
-      return notReachable;
-    }
-    if (typeof lifetime !== 'number' || !Number.isFinite(lifetime) || lifetime <= 0) {
-      return notReachable;
-    }
+    const bearer = renewedBearer(reply.fields);
+    if (bearer === null) return notReachable;
     const said = grantedIn(reply.fields.scope);
     if (said === 'unreadable') {
       return notReachable;
@@ -910,5 +1006,47 @@ export function openConnections(options: { store: Store; key: CryptoKey | null; 
     };
   }
 
-  return { work, signIn, openMailbox, accountStates, readOnly, draftAccounts, calendarGrants };
+  async function contactsSignIn(expected?: string): Promise<ContactsSignIn> {
+    const row = await contactsRow();
+    if (row === undefined) return { kind: 'not_granted' };
+    if (expected !== undefined && expected !== row.generation) return { kind: 'not_granted' };
+    const held = await openedContacts(row);
+    const lasting = (held as { lasting?: unknown } | null)?.lasting;
+    if (!isSetup(held) || typeof lasting !== 'string' || !GOOGLE_VALUE.test(lasting)) return { kind: 'not_reachable' };
+    const current = 'SELECT 1 FROM connections_contacts WHERE id = 1 AND generation = ?';
+    const stillGranted = async () => (await store.rows(current, row.generation)).length === 1;
+    const reply = await google.token({ grant_type: 'refresh_token', refresh_token: lasting, client_id: held.client_id, client_secret: held.client_secret });
+    const revoked: ContactsSignIn = {
+      kind: 'not_granted',
+      writes: [{ sql: 'DELETE FROM connections_contacts WHERE id = 1 AND generation = ?', values: [row.generation] }],
+    };
+    if (reply.kind === 'rejected') return revoked;
+    if (reply.kind !== 'answered') return { kind: 'not_reachable' };
+    const bearer = renewedBearer(reply.fields);
+    if (bearer === null) return { kind: 'not_reachable' };
+    const granted = grantedIn(reply.fields.scope);
+    if (granted === 'unreadable') return { kind: 'not_reachable' };
+    if (granted !== null && !hasContactsScope(granted)) return revoked;
+    if (!(await stillGranted())) return { kind: 'not_granted' };
+    return { kind: 'ready', source: row.source, generation: row.generation, bearer, stillGranted, check: stillTrue(current, [row.generation]) };
+  }
+
+  work.contacts_status = async () => {
+    const row = await contactsRow();
+    if (row === undefined) return answer('not_granted', 'Google Contacts is disconnected.');
+    const held = await openedContacts(row);
+    const address = (held as { address?: unknown } | null)?.address;
+    return isAccountAddress(address)
+      ? answer('contacts_ready', 'Google Contacts is connected for read-only previews.', { address })
+      : answer('not_reachable', 'The saved Contacts sign-in could not be opened. Connect again to use it.');
+  };
+  work.contacts_disconnect = async () => ({
+    answer: { result: 'contacts_disconnected', description: 'Diligent erased its Google Contacts sign-in.' },
+    writes: [
+      { sql: 'DELETE FROM connections_pending WHERE account = ?', values: [CONTACTS_PENDING] },
+      { sql: 'DELETE FROM connections_contacts WHERE id = 1', values: [] },
+    ],
+  });
+
+  return { work, signIn, openMailbox, accountStates, readOnly, draftAccounts, calendarGrants, contactsSignIn };
 }

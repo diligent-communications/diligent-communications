@@ -35,6 +35,8 @@ export const accessTables: Tables = {
 // `Bearer`. Either may be missing.
 export type Credentials = { session: string | null; token: string | null };
 
+export type OwnerSession = (id: string) => { holds(): Promise<boolean>; check: Write };
+
 export type Access = {
   // Says who is calling. `seen` are the writes that note the caller was seen.
   // The door checks standing when landing a capture-device call or a call
@@ -42,6 +44,7 @@ export type Access = {
   // from the same authenticated row.
   identify(credentials: Credentials, now?: Date): Promise<{ caller: Caller; seen: Write[]; standing?: Standing; deviceKind?: CaptureKind }>;
   work: Readonly<Record<string, Work>>;
+  sessionStanding: OwnerSession;
   capture(lines: CaptureLines): Readonly<Record<string, Work>>;
   captureHealth: ReturnType<typeof captureHealthAccess> & { sessionHolds(session: string): Write };
 };
@@ -55,6 +58,7 @@ type Tried = { right: true; hash: string; writes: Write[] } | { right: false; ou
 const AGENT_COLUMNS = 'id, name, level, is_on, made_at, last_used_at';
 const NOBODY: Caller = { kind: 'nobody' };
 const SESSION_STANDS = 'SELECT 1 FROM access_sessions WHERE id = ?';
+const SESSION_CURRENT = `${SESSION_STANDS} AND used_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)`;
 
 function agentOf(row: AgentRow): Agent {
   return { id: row.id, name: row.name, level: row.level, on: row.is_on === 1, made_at: row.made_at, last_used_at: row.last_used_at };
@@ -385,6 +389,13 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
 
   return {
     work,
+    sessionStanding(id) {
+      const values = [id, `-${SESSION_IDLE_DAYS} days`];
+      return {
+        holds: async () => (await store.rows(SESSION_CURRENT, ...values)).length === 1,
+        check: stillTrue(SESSION_CURRENT, values),
+      };
+    },
     capture: (lines) => captureWork(store, lines),
     captureHealth: {
       ...captureHealthAccess(store),

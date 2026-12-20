@@ -1,8 +1,8 @@
 ---
 build_step: 1
 status: draft
-consumes: ["../store/CONTEXT.md", "../../contracts/CONTEXT.md#account", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#work"]
-produces: ["The accounts and their states", "A usable Google sign-in for an account, for connections' own requests", "A mailbox open for one call, for another part's requests to Gmail", "One message's words, read through an open mailbox", "Where to open one message in Gmail's own web mail", "Requests for the Mail tab, through an open mailbox, alone or in a bundle", "The permission to organise mail, and whether each mailbox has it", "Three changes through an open mailbox, alone or in a bundle", "Draft and parent-header requests through an open mailbox", "The send of one draft by its ID, and the Sent search, through an open mailbox", "One attachment of a message, read by its part through an open mailbox", "The owner's calendar grants, for the calendar adapter alone"]
+consumes: ["../access/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#account", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#work"]
+produces: ["The accounts and their states", "A usable Google sign-in for an account, for connections' own requests", "A mailbox open for one call, for another part's requests to Gmail", "One message's words, read through an open mailbox", "Where to open one message in Gmail's own web mail", "Requests for the Mail tab, through an open mailbox, alone or in a bundle", "The permission to organise mail, and whether each mailbox has it", "Three changes through an open mailbox, alone or in a bundle", "Draft and parent-header requests through an open mailbox", "The send of one draft by its ID, and the Sent search, through an open mailbox", "One attachment of a message, read by its part through an open mailbox", "The owner's calendar grants, for the calendar adapter alone", "One bounded read-only Google Contacts page"]
 ---
 # connections — Sign-ins to outside accounts
 
@@ -512,9 +512,30 @@ The issue read for sync walks the issue's assignees, labels and comments by thei
 
 The same deployment opt-in covers the issue edit and the comment. The edit sends `updateIssue` addressed by the verified issue node, with only the fields the shared check selected. The comment sends `addComment` to that node. Every answer is checked against the pinned repository identity, and no provider error body or token reaches the caller.
 
+## Read-only Google Contacts
+
+### Inputs
+
+- Working: `src/connections.ts`, `src/google-contacts.ts`
+- Reference: [Access](../access/CONTEXT.md)
+
+### Process
+
+1. The owner starts `account_connect_start` with `grant: contacts` and its dedicated Google setup. The request uses the existing read-only Contacts scope and a dedicated return path. The initiating owner session and the starting grant generation must still hold when the return lands.
+2. Connections step 5 keeps the one separate, sealed grant. `contacts_status` reads its local state. `contacts_disconnect` removes the grant and its pending consent. People suggestions and decisions remain.
+3. The reader accepts a bounded page with names and reach values and gives People a page ticket tied to the owner session, grant and expiry. The grant is checked again at landing. A revoked or narrowed grant is erased only while its generation still matches.
+
+### Outputs
+
+- One bounded read-only Google Contacts page
+
+### Check
+
+`../people/test/google-contacts.test.ts` checks the separate grant, access, bounded pages, and revocation with pretend Google. The rollback fixture verifies the grant across a local upgrade and reopen.
+
 ## Still to come in piece one (draft)
 
-Draft. Calendar and Contacts come with piece six. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
+Draft. The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan for later work.
 
 ### Open
 

@@ -111,7 +111,7 @@ test('a 25,000-name legacy directory prepares through the owner door and all six
   assert.equal(refusal.answer.result, 'not_signed_in');
   assert.deepEqual(Object.keys(refusal.answer).sort(), ['description', 'result']);
   assert.deepEqual(await schema(), linksSchema);
-  const firstIndexes = refusal.statements.filter(({ sql }) => sql.startsWith('CREATE INDEX'));
+  const firstIndexes = refusal.statements.filter(({ sql }) => sql.startsWith('CREATE INDEX IF NOT EXISTS'));
   assert.equal(firstIndexes.length, 2);
   assert.ok(firstIndexes.every(({ sql, read }) => sql.includes(' ON people_directory (') && read <= 2), JSON.stringify(firstIndexes));
   const frontier = refusal.statements.find(({ sql }) => sql.includes('MAX(id) FROM people'))!;
@@ -119,7 +119,7 @@ test('a 25,000-name legacy directory prepares through the owner door and all six
   assert.ok(!refusal.statements.some(({ sql }) => sql.includes('WITH readiness') || sql.includes('WHERE p.id > ?')));
   assert.ok(refusal.queries <= 4);
   assert.deepEqual(await old.rows(`${applied} AND step < 4 ORDER BY step`), oldSteps);
-  assert.deepEqual(await old.rows("SELECT step FROM store_upgrades WHERE part = 'people' AND step >= 4 ORDER BY step"), [{ step: 4 }]);
+  assert.deepEqual(await old.rows("SELECT step FROM store_upgrades WHERE part = 'people' AND step >= 4 ORDER BY step"), [4, 5, 6].map((step) => ({ step })));
   assert.deepEqual(await old.rows("SELECT step FROM store_upgrades WHERE part = 'links' ORDER BY step"), [1, 2, 3, 4].map((step) => ({ step })));
   assert.deepEqual(await old.rows('SELECT after_id, through_id FROM people_directory_walk'), [{ after_id: '', through_id: 'budget25000' }]);
   assert.deepEqual(await old.rows('SELECT * FROM people_directory'), []);

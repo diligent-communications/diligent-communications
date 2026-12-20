@@ -1601,6 +1601,15 @@ const PLAN_PROBES: readonly Probe[] = [
   },
 ];
 
+async function signedInOwner({ setup, made }: Parameters<Exclude<Probe['caller'], Caller | undefined>>[0]): Promise<Caller> {
+  const { answer, session } = await setup.door.run(nobody, 'sign_in', { password: made.password });
+  assert.equal(answer.result, 'signed_in');
+  assert.ok(session !== undefined && 'begin' in session);
+  const { caller } = await setup.access.identify({ session: session.begin, token: null }, setup.clock.now);
+  assert.equal(caller.kind, 'you');
+  return caller;
+}
+
 const PROBES: readonly Probe[] = [
   // What is not sorting's, one after another on one standing sort.
   { operation: 'whoami', result: 'you', changes: false },
@@ -1793,14 +1802,7 @@ const PROBES: readonly Probe[] = [
   {
     operation: 'agent_set',
     why: 'with the person signed in',
-    caller: async ({ setup, made }) => {
-      const { answer, session } = await setup.door.run(nobody, 'sign_in', { password: made.password });
-      assert.equal(answer.result, 'signed_in');
-      assert.ok(session !== undefined && 'begin' in session);
-      const { caller } = await setup.access.identify({ session: session.begin, token: null }, setup.clock.now);
-      assert.equal(caller.kind, 'you');
-      return caller;
-    },
+    caller: signedInOwner,
     input: agentSwitchOff,
     result: 'changed',
     changes: false,
@@ -1872,6 +1874,10 @@ const PROBES: readonly Probe[] = [
   { operation: 'account_connect_finish', input: () => ({ state: 'a'.repeat(43), code: 'made-up-code' }), result: 'refused', changes: false },
   { operation: 'account_list', result: 'listed', changes: false },
   { operation: 'account_disconnect', input: () => ({ account: 'ffffffffffffffff' }), result: 'unknown_account', changes: false },
+  { operation: 'contacts_status', caller: signedInOwner, result: 'not_granted', changes: false },
+  { operation: 'contacts_preview', caller: signedInOwner, result: 'not_granted', changes: false },
+  { operation: 'contacts_stage', caller: signedInOwner, input: () => ({ preview: 'made-up-ticket' }), result: 'not_granted', changes: false },
+  { operation: 'contacts_disconnect', caller: signedInOwner, result: 'contacts_disconnected', changes: false },
   // No mailbox is connected here, so a check looks at none. That a check
   // notices mail and changes no run is sources' test of a check racing a sort.
   { operation: 'mail_check', result: 'checked', changes: false, why: 'with no mailbox connected' },

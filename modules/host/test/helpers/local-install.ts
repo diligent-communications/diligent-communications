@@ -92,6 +92,8 @@ export type Install = {
   // Puts a different set-up code in the install, as the person who controls
   // the hosting account would. The database stays as it is.
   changeSetupCode(setupCode: string): Promise<void>;
+  // Swap the local Worker entry while keeping the test database and address.
+  changeWorker(entry: string, options?: { useTestSignIn?: boolean }): Promise<void>;
   // The database itself, for a test to read every row or to move a stored
   // time into the past. Nothing but a test reaches it this way.
   database(): Promise<Database>;
@@ -133,7 +135,7 @@ export function installSettings(entry: string, secrets: Readonly<Record<string, 
       {
         config: {
           ...settings,
-          main: path.join(REPOSITORY, entry),
+          main: path.resolve(REPOSITORY, entry),
           assets: { directory: path.join(REPOSITORY, settings.assets.directory) },
           vars: { ...secrets },
         },
@@ -177,11 +179,12 @@ export async function startInstall(
   raw ??= experimental_readRawConfig({ config: path.join(REPOSITORY, 'wrangler.jsonc') }).rawConfig as Record<string, unknown>;
   const setupCode = options.setupCode ?? madeUp('setup-code');
   const signInKey = options.pretendGoogle === true ? (options.signInKey ?? madeUpKey()) : null;
-  const entry = options.testEntry ?? (options.pretendGoogle === true ? PRETEND_GOOGLE_ENTRY : options.pretendMailbox === true ? PRETEND_ENTRY : String(rawSettings().main));
+  let entry = options.testEntry ?? (options.pretendGoogle === true ? PRETEND_GOOGLE_ENTRY : options.pretendMailbox === true ? PRETEND_ENTRY : String(rawSettings().main));
+  let useTestSignIn = signInKey !== null;
   // Extra bindings come only from the test. Only the pretend Google gets a
   // sign-in key, so a real entry has nothing to send to Google.
-  const settings = (code: string) => installSettings(entry, {
-    ...options.vars, SETUP_CODE: code, ...(signInKey === null ? {} : { SIGN_IN_KEY: signInKey }),
+  const settings = (code: string, main = entry, useKey = useTestSignIn) => installSettings(main, {
+    ...options.vars, SETUP_CODE: code, ...(signInKey !== null && useKey ? { SIGN_IN_KEY: signInKey } : {}),
   });
   const server = createTestHarness(settings(setupCode) as never);
   // The tooling reads the setting when the install starts.
@@ -201,6 +204,11 @@ export async function startInstall(
     async changeSetupCode(code) {
       await server.update(settings(code) as never);
       install.setupCode = code;
+    },
+    async changeWorker(main, { useTestSignIn: useKey = false } = {}) {
+      await server.update(settings(install.setupCode, main, useKey) as never);
+      entry = main;
+      useTestSignIn = useKey;
     },
     async database() {
       const env = await server.getWorker<{ DB: Database }>().getEnv();

@@ -4,6 +4,8 @@ import { openConnections } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import { githubIssues } from '../../connections/src/github.ts';
 import type { GitHubIssueBindings, GitHubIssues } from '../../connections/src/github.ts';
+import { googleContacts, noContactsPage } from '../../connections/src/google-contacts.ts';
+import type { ContactsPage } from '../../connections/src/google-contacts.ts';
 import { googleSignIn, noGoogleYet } from '../../connections/src/google.ts';
 import type { Google } from '../../connections/src/google.ts';
 import { readKey } from '../../connections/src/seal.ts';
@@ -120,18 +122,23 @@ async function readInput(request: Request): Promise<unknown> {
 const RETURNS = new Set(['connected', 'refused', 'invalid_input']);
 
 // Whether a request is Google's return: this path, by GET.
+const CONTACTS_RETURN = `${RETURN_PATH}/contacts`;
+
 function isGoogleReturn(request: Request, url: URL): boolean {
-  return url.pathname === RETURN_PATH && request.method === 'GET';
+  return (url.pathname === RETURN_PATH || url.pathname === CONTACTS_RETURN) && request.method === 'GET';
 }
 
 // How every return ends, whatever it came to: the browser is sent on to the
 // screen's list of accounts with a name from a fixed set, which takes the
 // code out of the address bar.
-function returned(result: string): Response {
+function returned(result: string, contacts: boolean): Response {
+  const location = contacts
+    ? `/#/settings?part=people&contacts=${result === 'contacts_connected' ? 'connected' : result === 'refused' ? 'refused' : 'unavailable'}`
+    : `/#/accounts?returned=${RETURNS.has(result) ? result : 'unavailable'}`;
   return new Response(null, {
     status: 303,
     headers: {
-      location: `/#/accounts?returned=${RETURNS.has(result) ? result : 'unavailable'}`,
+      location,
       'cache-control': 'no-store',
       'referrer-policy': 'no-referrer',
     },
@@ -140,6 +147,7 @@ function returned(result: string): Response {
 
 type InstallEnv = Env & GitHubIssueBindings;
 type GitHubFor = (env: GitHubIssueBindings) => GitHubIssues | null;
+type ContactsFor = (connections: Connections, key: CryptoKey | null) => ContactsPage;
 
 const recoveryInputs = {
   mail_send: {
@@ -161,13 +169,14 @@ function withReplyRecovery(operation: Operation): Operation {
 
 const screenReplyOperations = [...operationList.map(withReplyRecovery), ...replyRecoveryOperations];
 
-async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, readerFor: ReaderFor, google: Google, calendarFor: CalendarFor, githubFor: GitHubFor, smsFor: SmsFor, recoveryClock: string | undefined, seeOperation: (name: string) => void, seeSentMessageId?: (agrees: boolean) => void): Promise<Response> {
+async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, readerFor: ReaderFor, google: Google, calendarFor: CalendarFor, githubFor: GitHubFor, smsFor: SmsFor, recoveryClock: string | undefined, contactsFor: ContactsFor, seeOperation: (name: string) => void, seeSentMessageId?: (agrees: boolean) => void): Promise<Response> {
   const url = new URL(request.url);
   const isAgentConnection = url.pathname === AGENT_CONNECTION_PATH;
   // Google's return is a page Google's own site sends the browser to, so it
   // is the one address another site may start a request to: this path, by
   // GET, and nothing else. What proves it is the one-time value it carries.
   const isReturn = isGoogleReturn(request, url);
+  const contactsReturn = isReturn && url.pathname === CONTACTS_RETURN;
   if (!isAgentConnection && !isReturn && !url.pathname.startsWith(OPERATION_PATH)) {
     return new Response('Not found.\n', { status: 404 });
   }
@@ -180,13 +189,14 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
   // A return that carries Google's `error` is refused before storage is
   // opened and before anything is sent to Google, whatever else it carries.
   if (isReturn && url.searchParams.has('error')) {
-    return returned('refused');
+    return returned('refused', contactsReturn);
   }
 
   const store = await openStore(env.DB, PART_TABLES);
   const access = openAccess({ store, setupCode: env.SETUP_CODE, ownerReset: eraseAllRecovery });
-  const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google,
-    returnTo: `${url.origin}${RETURN_PATH}`, onDisconnect: eraseRecoveryForMailbox });
+  const key = await readKey(env.SIGN_IN_KEY);
+  const connections = openConnections({ store, key, google, returnTo: `${url.origin}${RETURN_PATH}`,
+    onDisconnect: eraseRecoveryForMailbox, sessionStanding: access.sessionStanding, contactsReturn });
   const sms = THIS_PC.includes(url.hostname) ? await smsFor(store) : undefined;
   const viewSession = request.headers.get(VIEW_SESSION_HEADER);
   const doorFor = (automaticDirectFeeder?: string, ownerViewGuard?: Write, ownerBrowser = false) => openDoor({
@@ -195,7 +205,7 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
       operations: sms === undefined ? screenReplyOperations : [...(ownerBrowser ? screenReplyOperations : operationList), ...localSmsOperations],
     } : {}),
     work: {
-      ...partsWork(store, access, readerFor(connections), connections, seeSentMessageId, calendarFor(connections), githubFor(env), automaticDirectFeeder, sms, recoveryClock),
+      ...partsWork(store, access, readerFor(connections), connections, seeSentMessageId, calendarFor(connections), githubFor(env), automaticDirectFeeder, sms, recoveryClock, contactsFor(connections, key)),
       ...(ownerBrowser ? replyRecovery(store, recoveryClock).work : {}),
       ...(sms === undefined ? {} : localSmsWork(store, sms, viewSession)),
     },
@@ -213,7 +223,7 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
         input[name] = value;
       }
     }
-    return returned((await doorFor().run({ kind: 'nobody' }, 'account_connect_finish', input)).answer.result);
+    return returned((await doorFor().run({ kind: 'nobody' }, 'account_connect_finish', input)).answer.result, contactsReturn);
   }
 
   if (isAgentConnection) {
@@ -362,7 +372,7 @@ export type ReaderFor = (connections: Connections) => Reader | CallReader;
 // given: no setting, variable or header chooses them. An entry that names no
 // Google has none, and one that names no calendar has none: no account, so no
 // calendar write.
-export function program(readerFor: ReaderFor, google: Google = noGoogleYet, calendarFor: CalendarFor = noCalendarFor, githubFor: GitHubFor = () => null, smsFor: SmsFor = () => undefined, recoveryClock?: string): ExportedHandler<InstallEnv> {
+export function program(readerFor: ReaderFor, google: Google = noGoogleYet, calendarFor: CalendarFor = noCalendarFor, githubFor: GitHubFor = () => null, smsFor: SmsFor = () => undefined, recoveryClock?: string, contactsFor: ContactsFor = () => noContactsPage): ExportedHandler<InstallEnv> {
   return {
     async fetch(request, env, ctx): Promise<Response> {
       // Cloudflare attaches the full request address to custom log rows.
@@ -373,7 +383,7 @@ export function program(readerFor: ReaderFor, google: Google = noGoogleYet, cale
       };
       let streaming = false;
       try {
-        const response = await answer(request, env, ctx, readerFor, google.observe?.(tally.google) ?? google, calendarFor, githubFor, smsFor, recoveryClock, tally.operation, log ? tally.sentMessageId : undefined);
+        const response = await answer(request, env, ctx, readerFor, google.observe?.(tally.google) ?? google, calendarFor, githubFor, smsFor, recoveryClock, contactsFor, tally.operation, log ? tally.sentMessageId : undefined);
         // The agent connection can send its headers before its tool finishes.
         if (log && response.body !== null && response.headers.get('content-type')?.includes('text/event-stream')) {
           const { writable, readable } = new TransformStream<Uint8Array, Uint8Array>();
@@ -386,8 +396,9 @@ export function program(readerFor: ReaderFor, google: Google = noGoogleYet, cale
       } catch {
         // The failure's details could hold what was sent.
         // Google's return that fails still ends the way every return does.
-        if (isGoogleReturn(request, new URL(request.url))) {
-          return returned('unavailable');
+        const url = new URL(request.url);
+        if (isGoogleReturn(request, url)) {
+          return returned('unavailable', url.pathname === CONTACTS_RETURN);
         }
         return json(503, refusal('unavailable'));
       } finally {
@@ -426,4 +437,6 @@ export function program(readerFor: ReaderFor, google: Google = noGoogleYet, cale
 export default program(gmailReader, googleSignIn((request) => fetch(request)),
   (connections) => googleCalendar(connections.calendarGrants(), googleCalendarClient((request) => fetch(request))),
   (env) => githubIssues(env, (request) => fetch(request)),
+  undefined, undefined,
+  (connections, key) => googleContacts(connections.contactsSignIn, (request) => fetch(request), key),
 );

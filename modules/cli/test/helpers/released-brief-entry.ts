@@ -22,7 +22,11 @@ export default {
     if (request.method !== 'POST' || new URL(request.url).pathname !== '/_test_seed_brief') return new Response(null, { status: 404 });
     const now = new Date();
     await openStore(DB, releasedTables, now);
-    const brief = await loadMadeUpBrief(DB, 'you', now);
+    // People step 3 had only the base table write, without the directory view.
+    const brief = await loadMadeUpBrief(DB, 'you', now, (person, at) => ({
+      sql: 'INSERT INTO people (id, name, confirmed, made_at) VALUES (?, ?, ?, ?)',
+      values: [person.id, person.name, person.confirmed, at.toISOString()],
+    }));
     return Response.json({ matter: brief.matters.registration });
   },
 } satisfies ExportedHandler<{ DB: D1Database }>;

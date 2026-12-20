@@ -10,6 +10,14 @@ import type { Store, Tables } from '../../store/src/store.ts';
 // The most values one `person_find` takes, one to a line.
 export const FIND_LIMIT = 100;
 
+const GOOGLE_CONTACT_REVISIONS = `people_google_contact_revisions (
+  source TEXT NOT NULL,
+  row_key TEXT NOT NULL,
+  revision TEXT NOT NULL,
+  suggestion TEXT NOT NULL REFERENCES people_suggestions (id),
+  PRIMARY KEY (source, row_key, revision)
+) STRICT`;
+
 // A person's row holds as much as a matter needs to show a name. The name's
 // limit is written out in the step, so a shipped step never changes.
 //
@@ -23,7 +31,9 @@ export const FIND_LIMIT = 100;
 // waiting for the owner, and which ways to reach a person each accepted one
 // added, so that an accept can later be undone. It too makes and rewrites
 // nothing. A suggestion holds its values only while it waits.
-// Step 4 adds an empty directory projection. Existing names wait for explicit preparation.
+// Steps 4 and 5 were shipped for Google Contacts. One candidate instead
+// recorded step 4 for the directory. Step 6 supplies whichever schema that
+// ledger entry did not create, without replacing the entry or resetting a walk.
 export const peopleTables: Tables = {
   part: 'people',
   steps: [
@@ -38,24 +48,32 @@ export const peopleTables: Tables = {
       `CREATE UNIQUE INDEX people_suggestions_one_pending ON people_suggestions (fingerprint) WHERE state = 'pending'`,
       `CREATE TABLE people_suggestion_reach (suggestion TEXT NOT NULL REFERENCES people_suggestions (id), reach TEXT NOT NULL, PRIMARY KEY (suggestion, reach)) STRICT`,
     ],
+    `CREATE TABLE ${GOOGLE_CONTACT_REVISIONS}`,
+    // An older writer must leave a Google suggestion pending unless it clears
+    // the provider's name and reach before closing the suggestion.
+    `CREATE TRIGGER people_google_contact_close_guard BEFORE UPDATE OF state ON people_suggestions
+      WHEN OLD.made_by = 'diligent' AND OLD.state = 'pending' AND NEW.state != 'pending'
+        AND (OLD.name != 'Google Contacts' OR OLD.reach != '[]' OR NEW.name != 'Google Contacts' OR NEW.reach != '[]')
+      BEGIN SELECT RAISE(ABORT, 'Google Contacts decisions require retention-aware People code'); END`,
     [
-      'CREATE TABLE people_directory (id TEXT PRIMARY KEY REFERENCES people (id) ON DELETE CASCADE, name_key TEXT) STRICT',
-      'CREATE INDEX people_directory_order ON people_directory (name_key, id) WHERE name_key IS NOT NULL',
-      'CREATE INDEX people_directory_pending ON people_directory (id) WHERE name_key IS NULL',
-      'CREATE TABLE people_directory_walk (one INTEGER PRIMARY KEY CHECK (one = 1), after_id TEXT NOT NULL, through_id TEXT) STRICT',
+      `CREATE TABLE IF NOT EXISTS ${GOOGLE_CONTACT_REVISIONS}`,
+      'CREATE TABLE IF NOT EXISTS people_directory (id TEXT PRIMARY KEY REFERENCES people (id) ON DELETE CASCADE, name_key TEXT) STRICT',
+      'CREATE INDEX IF NOT EXISTS people_directory_order ON people_directory (name_key, id) WHERE name_key IS NOT NULL',
+      'CREATE INDEX IF NOT EXISTS people_directory_pending ON people_directory (id) WHERE name_key IS NULL',
+      'CREATE TABLE IF NOT EXISTS people_directory_walk (one INTEGER PRIMARY KEY CHECK (one = 1), after_id TEXT NOT NULL, through_id TEXT) STRICT',
       // MAX takes one seek on the existing people ID index; no legacy names are read.
-      "INSERT INTO people_directory_walk (one, after_id, through_id) SELECT 1, '', MAX(id) FROM people",
+      "INSERT OR IGNORE INTO people_directory_walk (one, after_id, through_id) SELECT 1, '', MAX(id) FROM people",
       // A single personWrite works in the caller's existing landing. The view
       // accepts a derived key without adding it to the saved person's record.
-      'CREATE VIEW people_with_directory_key AS SELECT id, name, confirmed, made_at, NULL AS name_key FROM people WHERE 0',
-      `CREATE TRIGGER people_write_with_directory_key INSTEAD OF INSERT ON people_with_directory_key BEGIN
+      'CREATE VIEW IF NOT EXISTS people_with_directory_key AS SELECT id, name, confirmed, made_at, NULL AS name_key FROM people WHERE 0',
+      `CREATE TRIGGER IF NOT EXISTS people_write_with_directory_key INSTEAD OF INSERT ON people_with_directory_key BEGIN
         INSERT INTO people (id, name, confirmed, made_at) VALUES (NEW.id, NEW.name, NEW.confirmed, NEW.made_at);
         UPDATE people_directory SET name_key = NEW.name_key WHERE id = NEW.id;
       END`,
-      `CREATE TRIGGER people_directory_added AFTER INSERT ON people BEGIN
+      `CREATE TRIGGER IF NOT EXISTS people_directory_added AFTER INSERT ON people BEGIN
         INSERT INTO people_directory (id) VALUES (NEW.id);
       END`,
-      `CREATE TRIGGER people_directory_name_changed AFTER UPDATE OF name ON people
+      `CREATE TRIGGER IF NOT EXISTS people_directory_name_changed AFTER UPDATE OF name ON people
         WHEN OLD.name IS NOT NEW.name
         BEGIN UPDATE people_directory SET name_key = NULL WHERE id = NEW.id; END`,
     ],

@@ -91,6 +91,8 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'connections.account_connect_start',
     'connections.account_disconnect',
     'connections.account_list',
+    'connections.contacts_disconnect',
+    'connections.contacts_status',
     'effects.action_discard',
     'effects.action_get',
     'effects.action_list',
@@ -140,6 +142,8 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'people.contact_suggestion_accept',
     'people.contact_suggestion_dismiss',
     'people.contact_suggestion_list',
+    'people.contacts_preview',
+    'people.contacts_stage',
     'people.person_add',
     'people.person_directory_prepare',
     'people.person_find',
@@ -268,6 +272,8 @@ test('the levels, request IDs and named results are the ones the operations tabl
     contact_suggestion_list: ['you', false, 'listed'],
     contact_suggestion_accept: ['you', true, 'accepted already_decided number_taken unknown_person unknown_suggestion'],
     contact_suggestion_dismiss: ['you', true, 'already_decided dismissed unknown_suggestion'],
+    contacts_preview: ['you', false, 'access_refused contacts_preview malformed_page not_granted not_reachable page_expired'],
+    contacts_stage: ['you', false, 'access_refused contacts_staged malformed_page not_granted not_reachable page_changed page_expired'],
     link_set_project: ['you', true, 'already_so project_closed project_set unknown_matter unknown_project'],
     link_remove_project: ['you', true, 'already_so removed unknown_link'],
     link_matter_project: ['read', false, 'no_project project unknown_matter'],
@@ -378,19 +384,21 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // Neither takes a request ID: start's answer carries the one-time value,
     // and finish is Google's return.
     account_connect_start: ['you', false, 'no_google_setup no_key open_this'],
-    account_connect_finish: ['none', false, 'connected refused'],
+    account_connect_finish: ['none', false, 'connected contacts_connected refused'],
     account_list: ['read', false, 'listed'],
     account_disconnect: ['you', true, 'disconnected unknown_account'],
+    contacts_status: ['you', false, 'contacts_ready not_granted not_reachable'],
+    contacts_disconnect: ['you', false, 'contacts_disconnected'],
   });
   // `sort_next` hands over a message's words and is listed as a read, so the
   // door keeps no answer of it and writes no line for it.
   const next = operationList.find((operation) => operation.name === 'sort_next')!;
   assert.deepEqual([next.changes, next.request_id], [false, false]);
-  // The reads that say they may cause bookkeeping to be written are sorting's
-  // four, source_open, capture_report, draft_get, send_status and event_status.
+  // Every read that may cause bookkeeping writes, in operation list order.
   assert.deepEqual(
     operationList.filter((operation) => operation.bookkeeping === true).map((operation) => [operation.part, operation.name, operation.changes]),
     [
+      ['people', 'contacts_preview', false],
       ['sorting', 'sort_status', false],
       ['sorting', 'sort_next', false],
       ['sorting', 'sort_receipt', false],
@@ -422,15 +430,15 @@ test("the door's contract names every read that may write bookkeeping, as the op
   const marked = operationList.filter((operation) => operation.bookkeeping === true);
   const sorting = marked.filter((operation) => operation.part === 'sorting');
   const others = marked.filter((operation) => operation.part !== 'sorting');
-  assert.deepEqual(others.map((operation) => operation.name), ['source_open', 'capture_report', 'draft_get', 'send_status', 'text_send_status', 'event_status', 'github_issue_read']);
-  const words = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven'];
+  assert.deepEqual(others.map((operation) => operation.name), ['contacts_preview', 'source_open', 'capture_report', 'draft_get', 'send_status', 'text_send_status', 'event_status', 'github_issue_read']);
+  const words = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
   // The sentence that says which reads they are, and its count, from the list.
   assert.ok(
-    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [sources](../sources/CONTEXT.md)' \`source_open\` and \`capture_report\`, and [effects](../effects/CONTEXT.md)' \`draft_get\`, \`send_status\`, \`text_send_status\`, \`event_status\` and \`github_issue_read\``),
+    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [people](../people/CONTEXT.md)'s \`contacts_preview\`, [sources](../sources/CONTEXT.md)' \`source_open\` and \`capture_report\`, and [effects](../effects/CONTEXT.md)' \`draft_get\`, \`send_status\`, \`text_send_status\`, \`event_status\` and \`github_issue_read\``),
     'the sentence on reads that write bookkeeping',
   );
   // And the check row that names them.
-  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`source_open\`, \`capture_report\`, \`draft_get\`, \`send_status\`, \`text_send_status\`, \`event_status\` and \`github_issue_read\` |`), 'the check row');
+  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`contacts_preview\`, \`source_open\`, \`capture_report\`, \`draft_get\`, \`send_status\`, \`text_send_status\`, \`event_status\` and \`github_issue_read\` |`), 'the check row');
   // No other count of them is left behind.
   assert.equal(/The (four|five|six|seven|eight) that say so are|are sorting's four \|/.test(contract), false);
 });

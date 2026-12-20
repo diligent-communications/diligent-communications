@@ -47,6 +47,13 @@ export const operationsTables: Tables = {
       seen INTEGER NOT NULL CHECK (seen >= 0),
       PRIMARY KEY (actor, day)
     ) STRICT`,
+    // Old decision code can try to keep a refusal with the provider's
+    // proposed name without touching the pending suggestion row.
+    `CREATE TRIGGER operations_google_contact_reply_guard BEFORE INSERT ON operations_requests
+      WHEN json_extract(NEW.answer, '$.suggestion.made_by') = 'diligent'
+        AND (COALESCE(json_extract(NEW.answer, '$.suggestion.name'), '') != 'Google Contacts'
+          OR json_type(NEW.answer, '$.suggestion.reach') IS NOT NULL)
+      BEGIN SELECT RAISE(ABORT, 'Google Contacts replies require retention-aware People code'); END`,
   ],
 };
 
