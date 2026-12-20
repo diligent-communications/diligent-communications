@@ -181,7 +181,8 @@ async function changeAgents<T>(home: string, change: (agents: KeptAgent[]) => { 
       // On Windows, making the lock file can fail for a moment with EPERM
       // while another program closes or scans it. It is waited for as an
       // existing lock is, and a permission denial that stays is a failure.
-      if (code !== 'EEXIST' && code !== 'EPERM') {
+      // Elsewhere EPERM is a real denial, so only EEXIST is waited for.
+      if (code !== 'EEXIST' && !(code === 'EPERM' && process.platform === 'win32')) {
         throw error;
       }
       const held = await stat(lock).catch(() => null);
