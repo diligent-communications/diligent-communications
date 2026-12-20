@@ -1000,6 +1000,7 @@ function forgetSession({ fromPeer = false, confirmedSignOut = false } = {}) {
   forgetMail({ fromPeer, confirmedSignOut });
   forgetTexts();
   forgetSuggestions();
+  clearGoogleContacts();
   // Projects & Goals and the project picker: what each held open, and what
   // the view showed.
   projects.forget();
@@ -6075,9 +6076,9 @@ export function googlePage(address, here) {
 
 // Starts a connection and opens Google's page. The scope and full notice
 // are available above the mailbox controls.
-async function startConnect(input, output) {
+async function startConnect(input, output, current = () => true) {
   const answer = await call('account_connect_start', input);
-  if (endedAnswer(answer)) {
+  if (endedAnswer(answer) || !current()) {
     return;
   }
   const page = answer.result === 'open_this' ? googlePage(answer.address, location.origin) : null;
@@ -6387,14 +6388,16 @@ function scrollToSettingsPart(part) {
 }
 
 async function renderSettings(token, params = new URLSearchParams()) {
+  clearGoogleContacts();
   const sortingVersion = ++sortingCurrentVersion;
-  const [settings, agents, devices, capture, linesList, suggestions] = await Promise.all([
+  const [settings, agents, devices, capture, linesList, suggestions, contacts] = await Promise.all([
     call('settings_get'),
     call('agent_list'),
     call('capture_list'),
     call('capture_status'),
     call('line_list'),
     call('contact_suggestion_list'),
+    call('contacts_status'),
   ]);
   if (!latest(token)) {
     return;
@@ -6406,10 +6409,161 @@ async function renderSettings(token, params = new URLSearchParams()) {
   drawAgents(agents);
   drawCapture(devices, capture, linesList);
   drawSuggestions(suggestions, agents);
+  drawGoogleContacts(contacts, token, params.get('contacts'));
   const part = params.get('part');
   if (part && ['set-up', 'mailboxes', 'capture', 'agents', 'sorting', 'views-fields', 'people', 'activity'].includes(part)) {
     scrollToSettingsPart(part);
   }
+}
+
+function clearGoogleContacts() {
+  document.querySelector('[data-google-contacts]').replaceChildren();
+}
+
+function drawGoogleContacts(status, token, returned, reconnecting = false) {
+  const box = document.querySelector('[data-google-contacts]');
+  const state = el('p', { class: 'settings-description', role: 'status', text: status.description });
+  const notices = {
+    refused: 'The Contacts connection was refused. If your session ended, sign in and start again.',
+    unavailable: 'The Contacts connection could not be completed. Try again from here.',
+  };
+  const notice = Object.hasOwn(notices, returned) ? notices[returned] : '';
+  if (notice) state.textContent = `${notice} ${state.textContent}`;
+  box.replaceChildren(state);
+  const current = () => latest(token) && state.isConnected;
+  if (status.result !== 'contacts_ready' || reconnecting) {
+    if (!reconnecting && !['not_granted', 'not_reachable'].includes(status.result)) return;
+    const clientId = el('input', { id: 'contacts-client', required: true, autocomplete: 'off', maxlength: 200 });
+    const secret = el('input', { id: 'contacts-secret', type: 'password', required: true, autocomplete: 'off', maxlength: 200 });
+    const output = el('output');
+    const submit = el('button', { type: 'submit', class: 'button button-main', text: 'Continue to Google' });
+    const cancel = reconnecting ? el('button', {
+      type: 'button', class: 'button', text: 'Cancel reconnect', onclick: () => drawGoogleContacts(status, token, null),
+    }) : null;
+    const form = el('form', {},
+      settingsField('contacts-client', 'Client ID', 'Use a Web application OAuth client with the Contacts redirect URI and the People API enabled.', clientId),
+      settingsField('contacts-secret', 'Client secret', 'Use the secret from that Contacts client.', secret),
+      el('div', { class: 'settings-actions' }, submit),
+      output,
+    );
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!current() || submit.disabled) return;
+      submit.disabled = true;
+      if (cancel !== null) cancel.disabled = true;
+      const start = startConnect({ grant: 'contacts', client_id: clientId.value.trim(), client_secret: secret.value }, output, current);
+      secret.value = '';
+      await start;
+      if (current()) {
+        submit.disabled = false;
+        if (cancel !== null) cancel.disabled = false;
+      }
+    });
+    box.append(
+      el('p', { class: 'settings-description', text: 'Google lets Diligent read contact names, numbers and email addresses. You decide which suggestions to accept in People.' }),
+      el('p', { class: 'settings-description', text: `Authorized redirect URI: ${returnAddress()}/contacts` }),
+      el('details', { class: 'settings-more', open: reconnecting }, el('summary', { class: 'button', text: reconnecting ? 'Reconnect Google Contacts' : 'Connect Google Contacts' }), form),
+    );
+    if (cancel !== null) box.append(cancel);
+    return;
+  }
+  state.textContent += ` Signed in as ${status.address}.`;
+  const feedback = el('p', { class: 'state-line', role: 'status', hidden: true });
+  const results = el('div', { 'data-contacts-preview': '' });
+  const first = el('button', { type: 'button', class: 'button button-main', text: 'Preview contacts' });
+  const disconnect = el('button', { type: 'button', class: 'button', text: 'Disconnect' });
+  const reconnect = el('button', {
+    type: 'button', class: 'button', text: 'Reconnect Google Contacts',
+    hidden: !notice, onclick: () => drawGoogleContacts(status, token, null, true),
+  });
+  const say = (text) => {
+    feedback.textContent = text;
+    feedback.hidden = text === '';
+  };
+  const refreshConnection = async () => {
+    results.replaceChildren();
+    const fresh = await call('contacts_status');
+    if (current()) drawGoogleContacts(fresh, token, null);
+  };
+  const showRefusal = (result) => {
+    if (result === 'access_refused') reconnect.hidden = false;
+    if (result === 'access_refused' || result === 'page_expired') results.replaceChildren();
+  };
+  let busy = false;
+  const run = async (work) => {
+    if (!current() || busy) return;
+    busy = true;
+    for (const button of box.querySelectorAll('button')) button.disabled = true;
+    say(WAITING_LINE);
+    try {
+      await work();
+    } finally {
+      busy = false;
+      if (current()) for (const button of box.querySelectorAll('button')) button.disabled = false;
+    }
+  };
+  const preview = (next) => run(async () => {
+    const answer = await call('contacts_preview', next === undefined ? {} : { next });
+    if (!current() || endedAnswer(answer)) return;
+    say(answer.description);
+    showRefusal(answer.result);
+    if (answer.result === 'not_granted') await refreshConnection();
+    if (answer.result !== 'contacts_preview') return;
+    results.replaceChildren();
+    const disposition = {
+      available: 'Ready to stage', pending: 'Pending review', accepted: 'Accepted',
+      dismissed: 'Dismissed', earlier_pending: 'An earlier version is pending review',
+    };
+    const list = el('ul', { class: 'contacts-preview-list' }, ...answer.contacts.map((contact) => {
+      const names = contact.holders.map((person) => person.name).join(', ');
+      const match = contact.match === 'unmatched' ? 'No exact match' : `${contact.match === 'ambiguous' ? 'Multiple matches' : 'Exact match'} · ${names}`;
+      return el('li', {},
+        el('strong', { text: contact.name }),
+        ...contact.values.map((value) => el('span', { class: 'settings-current', text: value })),
+        el('span', { class: 'settings-description', text: `${match} · ${disposition[contact.disposition]}` }),
+      );
+    }));
+    const actions = el('div', { class: 'settings-actions' });
+    if (answer.preview !== null) {
+      const stage = el('button', { type: 'button', class: 'button button-main', text: 'Stage this page for review' });
+      stage.onclick = () => void run(async () => {
+        const staged = await call('contacts_stage', { preview: answer.preview });
+        if (!current() || endedAnswer(staged)) return;
+        say(staged.description);
+        showRefusal(staged.result);
+        if (staged.result === 'contacts_staged') {
+          list.remove();
+          stage.remove();
+          const [listed, agents] = await Promise.all([call('contact_suggestion_list'), call('agent_list')]);
+          if (current()) drawSuggestions(listed, agents);
+        } else if (staged.result === 'page_changed') {
+          results.replaceChildren(el('button', { type: 'button', class: 'button', text: 'Preview this page again', onclick: () => void preview(next) }));
+        } else if (staged.result === 'not_granted') {
+          await refreshConnection();
+        }
+      });
+      actions.append(stage);
+    }
+    if (answer.next !== null) {
+      actions.append(el('button', { type: 'button', class: 'button', text: 'Next page', onclick: () => void preview(answer.next) }));
+    }
+    results.append(
+      answer.skipped > 0 ? el('p', { class: 'settings-description', text: answer.skipped === 1
+        ? 'Skipped 1 contact with incomplete, invalid or duplicate data.'
+        : `Skipped ${answer.skipped} contacts with incomplete, invalid or duplicate data.` }) : '',
+      answer.partial ? el('p', { class: 'settings-description', text: 'Google did not provide a usable next page. This preview is incomplete.' }) : '',
+      list,
+      actions,
+    );
+  });
+  first.onclick = () => void preview();
+  disconnect.onclick = () => void run(async () => {
+    const answer = await call('contacts_disconnect');
+    if (!current() || endedAnswer(answer)) return;
+    say(answer.description);
+    if (answer.result === 'contacts_disconnected') drawGoogleContacts({ ...answer, result: 'not_granted' }, token, null);
+  });
+  box.append(el('div', { class: 'settings-actions' }, first, reconnect, disconnect), feedback, results);
 }
 
 // ---------------------------------------------------------------------------
@@ -11403,6 +11557,7 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
   }
   if (!views.calls) callsPage?.clear();
   if (!views.contacts) contactsPage?.leave();
+  if (!views.settings) clearGoogleContacts();
   const here = navFor(path, params);
   for (const link of document.querySelectorAll('[data-nav]')) {
     link.setAttribute('aria-current', link.getAttribute('data-nav') === here ? 'page' : 'false');

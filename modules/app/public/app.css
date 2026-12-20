@@ -1190,6 +1190,25 @@ body:has(> .status-bar:not([hidden])) > .notice-stack {
   grid-column: 1 / -1;
 }
 
+[data-google-contacts] {
+  overflow-wrap: anywhere;
+}
+
+.contacts-preview-list {
+  list-style: none;
+  padding: 0;
+  margin-block: var(--base-size-8);
+}
+
+.contacts-preview-list li {
+  padding-block: var(--base-size-8);
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
+}
+
+.contacts-preview-list .settings-description {
+  display: block;
+}
+
 details.op > summary,
 .settings-more > summary,
 details.setup-again > summary {

@@ -546,6 +546,8 @@ export async function openPage(options: {
   headers(): Record<string, string>;
   media?: (query: string) => boolean;
   window?: Record<string, unknown>;
+  // Observe a full navigation without following it.
+  navigate?: (address: string) => void;
   // Given, it is handed the cookies each answer to the script's own request
   // sets, as a browser keeps them for the page.
   cookies?: (setCookies: string[]) => void;
@@ -569,6 +571,7 @@ export async function openPage(options: {
   let hash = options.hash;
   const failures: unknown[] = [];
   const location = {
+    ...(options.navigate === undefined ? {} : { origin: options.origin, assign: options.navigate }),
     replace(next: string) { this.hash = next; },
     get hash() {
       return hash;
