@@ -953,9 +953,16 @@ test('keeping and forgetting at once lose nothing, a file that cannot be read is
   const codes = await Promise.all(names.map((name) => watched(home, tokens[name]!).run(['--install', it.install.origin, 'mcp', '--token'])));
   assert.deepEqual(codes, names.map(() => 0));
   assert.deepEqual(await keptNames(home), names);
-  // Forgetting half while keeping the other half again, at once.
-  await Promise.all(names.map((name, index) => (index % 2 === 0 ? watched(home, '').run(['mcp', '--forget', name]) : watched(home, tokens[name]!).run(['--install', it.install.origin, 'mcp', '--token']))));
-  assert.deepEqual(await keptNames(home), names.filter((_, index) => index % 2 === 1));
+  // Forgetting half while keeping the other half again, at once. Every
+  // command's exit is held, and the records the wave keeps stay whole.
+  const secondWave = await Promise.all(names.map((name, index) => (index % 2 === 0 ? watched(home, '').run(['mcp', '--forget', name]) : watched(home, tokens[name]!).run(['--install', it.install.origin, 'mcp', '--token']))));
+  assert.deepEqual(secondWave, names.map(() => 0));
+  const keptAfter = (await keptAgents(home)).agents;
+  assert.deepEqual(keptAfter.map((one) => one.name).sort(), names.filter((_, index) => index % 2 === 1));
+  for (const one of keptAfter) {
+    assert.equal(one.install, it.install.origin);
+    assert.equal(one.token, tokens[one.name]);
+  }
 
   // An agent named as a property of every object is kept like any other.
   const odd = String((await it.onScreen.call('agent_create', { name: '__proto__', level: 'read' })).token);
