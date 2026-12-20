@@ -9580,6 +9580,61 @@ test("an answer to the walk's form that comes back after signing out writes noth
   }
 });
 
+test('a sign-in opens the Brief when a read from the session already signed out is answered while it is on its way', async () => {
+  const install = await startInstall();
+  const onScreen = screen(install);
+  const password = madeUp('password');
+  try {
+    assert.equal((await onScreen.call('password_set', { code: install.setupCode, password })).result, 'set');
+    assert.equal((await onScreen.call('sign_in', { password })).result, 'signed_in');
+    await withPage('#/settings', { wide: true, on: { install, onScreen }, keepCookies: true }, async (page) => {
+      await page.idle();
+      const out = q(page, 'form[data-operation="sign_out"]');
+      await out.fire('submit');
+      await page.until(() => out.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out');
+
+      // Mail, opened in the session sign-out just cleared, starts by asking who
+      // is signed in. That read carries no session, and it waits here while the
+      // person signs in from the walk.
+      const old = page.hold('whoami');
+      page.go('#/mail');
+      await old.reached;
+
+      page.go(SIGN_IN_STEP);
+      const form = q(page, '[data-step="signin"] form[data-operation="sign_in"]');
+      const field = form.querySelector('input[name="password"]')!;
+      // A password tried and refused begins no session, so it must not revive
+      // the session sign-out ended either.
+      field.value = 'wrong-synthetic-password';
+      await form.fire('submit');
+      await page.until(() => form.querySelector('output')!.textContent.includes('wrong_password'), 'the refused password');
+
+      field.value = password;
+      const begun = page.hold('sign_in');
+      await form.fire('submit');
+      await begun.reached;
+
+      // The old read is answered that no one is signed in. That is the session
+      // already ended, not a second ending: it must not take away the session
+      // this sign-in is beginning, or its answer.
+      old.release();
+      // The refusal is handled in the script's own turn, with no request left to
+      // wait for: one turn of the event loop lets it in.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      assert.equal(field.value, password, 'the old answer did not reset the sign-in form');
+
+      begun.release();
+      // A form's submit listener starts its work and returns: the form says it
+      // is ready again once the answer has been read.
+      await page.until(() => form.getAttribute('aria-busy') === 'false', 'the sign-in answer');
+      assert.equal(q(page, '[data-view="brief"]').hidden, false, 'the Brief opened after signing in');
+      assert.ok(onScreen.cookies.has('diligent_session'), 'the sign-in set a session cookie');
+    });
+  } finally {
+    await install.close();
+  }
+});
+
 test('a refused sign-in restores submit focus only when the browser dropped it', async () => {
   await withPage(SIGN_IN_STEP, { wide: false }, async (page) => {
     await page.until(() => inWalk(page, 'signin'), 'the sign-in step');

@@ -604,15 +604,23 @@ test('every request goes through one place, and that one place ends the session 
   assert.ok(/async function startConnect\(input, output, current = \(\) => true\) \{\s+const answer = await call\('account_connect_start', input\);\s+if \(endedAnswer\(answer\) \|\| !current\(\)\) \{\s+return;\s+\}/.test(source));
   // A refusal and an acknowledged sign-out both return to sign-in. Only
   // the acknowledgement is broadcast as confirmed. A successful sign-in
-  // retires the previous session without redirecting to sign-in.
-  assert.match(send, /if \(answer\?\.result === 'not_signed_in'\) \{\s*signInFirst\(\);/);
+  // retires the previous session without redirecting to sign-in. A refusal in
+  // a session already ended only shows sign-in: it must not end the session a
+  // sign-in is beginning.
+  assert.match(send, /if \(answer\?\.result === 'not_signed_in'\) \{/);
+  assert.match(send, /if \(drawn\.ended === session && beginning > 0\) \{\s*refusedWhileBeginning = true;\s*location\.hash = SIGN_IN_FIRST;\s*\} else \{\s*signInFirst\(\);/);
   assert.match(send, /else if \(answer\?\.result === 'signed_out'\) \{\s*signInFirst\(\{ confirmedSignOut: true \}\);/);
-  assert.match(send, /else if \(beginsSession\(operation, input, answer\)\) \{\s*forgetSession\(\);/);
+  assert.match(send, /else if \(beginsSession\(operation, input, answer\)\) \{\s*forgetSession\(\{ began: true \}\);/);
+  // A refused sign-in or password form proves no session, and does not revive
+  // the one the screen already ended.
+  assert.match(send, /if \(!SESSION_OPERATIONS\.includes\(operation\)\) drawn\.ended = -1;/);
   const signIn = source.slice(source.indexOf('function signInFirst('), source.indexOf('export const SIGN_IN_FIRST'));
   assert.match(signIn, /forgetSession\(options\);\s*location\.hash = SIGN_IN_FIRST;/);
   // What forgetting takes away includes the list of lanes made from an answer.
   const forget = source.slice(source.indexOf('function forgetSession('), source.indexOf('function signInFirst('));
   assert.ok(forget.includes("document.getElementById('lanes-in-use')?.remove();"));
+  // The session it took away is kept, except when a new session began.
+  assert.match(forget, /drawn\.ended = began \? -1 : drawn\.session;/);
 });
 
 test('nothing an operation returns is written into the page as HTML', async () => {

@@ -608,14 +608,28 @@ async function send(operation, input, signal, smsView) {
     drawn.heard += 1;
   }
   if (answer?.result === 'not_signed_in') {
-    signInFirst();
+    // A refusal for a session the screen has already ended is what a read sent
+    // after a sign-out hears. It is no second ending, and it must not take away
+    // the session a sign-in on its way is beginning, or its answer. While one
+    // is deciding, it is kept for after that answer; otherwise the person is
+    // sent to sign in as usual, which also wipes what this device kept.
+    if (drawn.ended === session && beginning > 0) {
+      refusedWhileBeginning = true;
+      location.hash = SIGN_IN_FIRST;
+    } else {
+      signInFirst();
+    }
   } else if (answer?.result === 'signed_out') {
     signInFirst({ confirmedSignOut: true });
   } else if (beginsSession(operation, input, answer)) {
-    forgetSession();
+    forgetSession({ began: true });
   } else if (answer !== NO_ANSWER) {
     // The install answered this session as one signed in.
     drawn.answered = drawn.session;
+    // A form that changes the session can refuse without one: signing in with
+    // a wrong password begins nothing. That must not revive the session the
+    // screen already ended.
+    if (!SESSION_OPERATIONS.includes(operation)) drawn.ended = -1;
   }
   return answer;
 }
@@ -858,7 +872,18 @@ let fitNotesEditor = () => {};
 // put on the screen only while its number is still the latest: an answer that
 // comes back after another row was selected, another view was opened, or the
 // person signed out, is let go.
-const drawn = { latest: 0, session: 0, answered: -1, view: null, heard: 0, unanswered: 0 };
+// `ended` is the session the screen has already taken away, by signing out or
+// by an answer that no one is signed in. A refusal in that same session says
+// nothing new, and must not take away the session a sign-in is beginning. An
+// answer that proves a signed-in session, or one that begins a new session,
+// clears it.
+const drawn = { latest: 0, session: 0, answered: -1, ended: -1, view: null, heard: 0, unanswered: 0 };
+
+// How many requests that can begin this device's session are on their way, and
+// whether a refusal was heard while one was. That refusal waits for the
+// answer, and is acted on only if it began no session.
+let beginning = 0;
+let refusedWhileBeginning = false;
 
 function latest(token) {
   return token === drawn.latest;
@@ -871,13 +896,16 @@ function latest(token) {
 // of Settings and Mailboxes, with any request ID a form kept. Any answer
 // still on its way is let go. This is done when the person
 // signs out, and when the install answers that no one is signed in here.
-function forgetSession({ fromPeer = false, confirmedSignOut = false } = {}) {
+function forgetSession({ fromPeer = false, confirmedSignOut = false, began = false } = {}) {
   retireSmsMount();
   smsDrafts?.store.retire();
   smsDrafts = null;
   simulatedSms = false;
   drawn.latest += 1;
   drawn.session += 1;
+  // What was taken away is this session, unless a new one began: then there is
+  // nothing ended for a later refusal to be measured against.
+  drawn.ended = began ? -1 : drawn.session;
   callsPage?.clear();
   contactsPage?.clear();
   Object.assign(view, { lanes: [], picked: [], walkAgent: null, agents: null, filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), mailboxAddresses: new Map(), lineLabels: new Map(), views: null, fields: [], from: null, calendar: new Map() });
@@ -7745,7 +7773,21 @@ async function submit(form) {
   setBusy(together, true);
   output.replaceChildren(el('p', { class: 'muted', text: WAITING_LINE }));
   if (form.dataset.operation === 'sign_out') writer.cancelWait();
+  // A sign-in, or the first password, decides the session: a refusal heard
+  // meanwhile is kept until its answer (see `send`).
+  const decides = form.dataset.operation === 'sign_in' ||
+    (form.dataset.operation === 'password_set' && form.querySelector('[name="code"]') !== null);
+  if (decides) beginning += 1;
   const answer = await send(form.dataset.operation, input);
+  if (decides) {
+    beginning -= 1;
+    const began = !endedAnswer(answer) && beginsSession(form.dataset.operation, input, answer);
+    const refusal = refusedWhileBeginning;
+    refusedWhileBeginning = false;
+    // The kept refusal is acted on only when this attempt began no session:
+    // one that began has already taken away and wiped what it was for.
+    if (refusal && !began && !endedAnswer(answer)) signInFirst();
+  }
   setBusy(together, false);
   if (endedAnswer(answer)) {
     return;
