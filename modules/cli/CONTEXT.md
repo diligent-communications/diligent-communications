@@ -115,6 +115,32 @@ The bridge, `diligent mcp`, is for an agent that starts a command rather than ho
 | The bridge commands each recipe gives, run with the same words, keep, start and forget that recipe's own agent. How the outside tool itself starts the command is not tested | "the bridge commands each recipe gives, run with the same words" |
 | Trying it from empty prints commands that use a command-line folder of its own, name the trial's install on every command, register the bridge in agent-tool folders of its own under names of its own, and leave the person's own command-line folder as it was | "trying it from empty uses its own command-line folder" |
 
+## Slice 5b: a named agent in ordinary commands
+
+### Process
+
+`--agent <name>` calls an ordinary operation as the agent the bridge keeps under that name, with the token kept for it, instead of as the person's session. It is the same kept identity the bridge serves: the same `agents.json`, the same operation list and input handling, and the same Host authorization at the install.
+
+1. The name is read from `agents.json` as the bridge reads it. A name it does not keep, a file it cannot read, or more than one agent of that name, is refused, and nothing is sent. There is no fallback to the person's session: a named command does not read, write or send `session.json`.
+2. The token goes only to the address kept with it, checked as an operation's address is. A `--install` that names another address is refused, and a redirect is an error, never followed.
+3. The operation is the ordinary one, with the same inputs. A secret is still asked for, never taken from an argument. For an operation at the person's level (`you` or `none`) no secret is asked. An operation that needs no sign-in is answered only after the agent is checked, as the bridge checks it, so a token the install does not know runs nothing; the install refuses the rest. A file operation is the person's, and a named agent never saves its file.
+4. It prints the install's answer and adds nothing of its own. A switched-off agent, a token the install no longer knows, and a level too low are the install's own explicit refusals, unchanged.
+5. `--agent` remains `agent_set`'s own input: for an operation that takes an `agent` input, the option is that input, as before. `diligent mcp --agent <name>` still serves as that agent.
+
+### Check
+
+`npm test` passes, and each hard rule below has a test in `test/named-cli.test.ts` that fails when the rule is broken.
+
+| Hard rule | Test |
+| --- | --- |
+| A named command is the same kept identity, operation and answer through the ordinary command line and the bridge, and a repeat with the same request ID is the kept answer, recorded once under the agent | "a named agent reads and acts through the ordinary command line exactly as through the bridge" |
+| Read and Prepare agents are refused an Act operation, and the matter is unchanged | "Read and Prepare agents are refused an Act operation through the named command line" |
+| The person's own operations are refused, no secret is asked for them, and no file is saved | "the person's own operations are refused to a named agent, and no file is saved" |
+| A named command never falls back to the person's session; a missing, unreadable, rotated or switched-off credential is refused explicitly | "a named command never falls back to the person's session, and a missing, unreadable, rotated or switched-off credential is refused" |
+| The token goes only to the address it was kept with; a mismatched `--install`, an address not fit for a token, or two agents of one name is refused | "a named agent sends its token only to the install it was kept with, and one name means one agent" |
+| A redirect is never followed, and no token reaches the terminal, even from an answer that holds it | "a named call follows no redirect, and no token reaches its output" |
+| Existing forms stay: `agent_set --agent` is still its own input | "the existing forms are kept: --agent is still agent_set's own input" |
+
 ## Still to come in piece one (draft)
 
 Draft. Nothing more is planned for the command line in piece one. The [target map](../../map/target.md#the-parts) is the plan.

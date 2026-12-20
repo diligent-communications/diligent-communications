@@ -213,7 +213,7 @@ type Called = { answer: Answer; ok: boolean } | undefined;
 // redirect is an error, never followed, so the token goes to no other
 // address. No answer, one that is not Diligent's, or one that holds the
 // token itself, is `undefined`: the bridge never passes its own token on.
-async function callInstall(surroundings: Pick<BridgeSurroundings, 'fetch'>, agent: Pick<KeptAgent, 'install' | 'token'>, name: string, input: unknown): Promise<Called> {
+export async function callInstall(surroundings: Pick<BridgeSurroundings, 'fetch'>, agent: Pick<KeptAgent, 'install' | 'token'>, name: string, input: unknown): Promise<Called> {
   try {
     const response = await surroundings.fetch(`${agent.install}${OPERATION_PATH}${name}`, {
       method: 'POST',
@@ -334,7 +334,11 @@ export async function chosenAgent(surroundings: BridgeSurroundings, name: string
     return error instanceof Refused ? error.message : "The bridge's file could not be read.";
   }
   if (name !== undefined) {
-    return agents.find((one) => one.name === name) ?? 'The bridge keeps no agent of that name. Keep one first with: diligent --install <address> mcp --token';
+    const matching = agents.filter((one) => one.name === name);
+    if (matching.length > 1) {
+      return 'The bridge keeps more than one agent of that name. Forget all but one, then try again.';
+    }
+    return matching[0] ?? 'The bridge keeps no agent of that name. Keep one first with: diligent --install <address> mcp --token';
   }
   if (agents.length === 1) {
     return agents[0]!;

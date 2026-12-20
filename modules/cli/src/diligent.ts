@@ -4,7 +4,7 @@ import { FILE_FRAME_TYPE, REQUEST_ID_FIELD, bytesOfLetters, isAnswer, readFileFr
 import type { InputField, Operation } from '../../../contracts/operation.ts';
 import { OPERATION_PATH, SESSION_COOKIE, THIS_PC } from '../../host/src/addresses.ts';
 import { findOperation, operationList } from '../../operations/src/list.ts';
-import { chosenAgent, forgetToken, keepToken, serve } from './bridge.ts';
+import { answerCall, callInstall, chosenAgent, forgetToken, keepToken, serve } from './bridge.ts';
 import type { BridgeSurroundings } from './bridge.ts';
 
 const SESSION_FILE = 'session.json';
@@ -61,9 +61,10 @@ async function writeKept(home: string, kept: Kept): Promise<void> {
 
 function usage(): string {
   const lines = [
-    'Usage: diligent [--install <address>] <operation> [--<input> <value> ...]',
+    'Usage: diligent [--install <address>] [--agent <name>] <operation> [--<input> <value> ...]',
     '',
     'A secret is never typed as an argument. Name it without a value, such as --code, and it is asked for.',
+    '--agent <name> calls as the agent the bridge keeps under that name. Its token goes only to the install it was kept with.',
     'For call_add, --words-file <path> reads a local UTF-8 transcript instead of --words.',
     '',
     'An operation that hands over a file, such as attachment_get, saves it with --save <file>, a file not there yet. It is saved only when it came whole.',
@@ -89,7 +90,11 @@ function valueOf(field: InputField, text: string): unknown {
   return text;
 }
 
-type Parsed = { install?: string; save?: string | null; operation?: string; given: Map<string, string | null> };
+// `agentNames` holds every `--agent` value as it was typed, in order. It is
+// the named-agent option only for an operation that takes no `agent` input of
+// its own: `agent_set --agent <ID>` keeps its meaning, and so does
+// `mcp --agent <name>`.
+type Parsed = { install?: string; save?: string | null; operation?: string; given: Map<string, string | null>; agentNames: (string | null)[] };
 
 // The longest file frame read: a 25 MB file's letters and its answer, with room.
 const FILE_FRAME_LIMIT = 36 * 1024 * 1024;
@@ -117,7 +122,7 @@ function addressOf(text: string): { address: string } | { refused: string } {
 }
 
 function parse(args: readonly string[]): Parsed | string {
-  const parsed: Parsed = { given: new Map() };
+  const parsed: Parsed = { given: new Map(), agentNames: [] };
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
     if (!arg.startsWith('--')) {
@@ -131,7 +136,7 @@ function parse(args: readonly string[]): Parsed | string {
     const [name, ...rest] = arg.slice(2).split('=');
     let value: string | null = rest.length > 0 ? rest.join('=') : null;
     const next = args[index + 1];
-    if (value === null && next !== undefined && !next.startsWith('--') && (parsed.operation !== undefined || name === 'install')) {
+    if (value === null && next !== undefined && !next.startsWith('--') && (parsed.operation !== undefined || name === 'install' || name === 'agent')) {
       value = next;
       index += 1;
     }
@@ -145,6 +150,9 @@ function parse(args: readonly string[]): Parsed | string {
       // line's own, so it is taken only after an operation that hands one over.
       parsed.save = value;
     } else {
+      if (name === 'agent') {
+        parsed.agentNames.push(value);
+      }
       parsed.given.set(name!, value);
     }
   }
@@ -245,6 +253,22 @@ export async function run(surroundings: Surroundings): Promise<number> {
   if (operation === undefined) {
     surroundings.say('There is no operation with that name. Run diligent --help for the list.');
     return 1;
+  }
+  // A named agent, when one is named and the operation takes no `agent` input
+  // of its own. It is resolved before the session file is read, so a named
+  // command can never fall back to the person's session.
+  if (parsed.agentNames.length > 0 && operation.input.agent === undefined) {
+    if (parsed.agentNames.length > 1) {
+      surroundings.say('Name one agent with --agent.');
+      return 1;
+    }
+    const name = parsed.agentNames[0];
+    if (name === null || name === '') {
+      surroundings.say('`--agent` needs the name of an agent the bridge keeps.');
+      return 1;
+    }
+    parsed.given.delete('agent');
+    return namedCall(name, parsed, surroundings, operation);
   }
   let kept = await readKept(surroundings.home);
   const where = parsed.install ?? kept.install;
@@ -393,6 +417,73 @@ async function readAtMost(response: Response, limit: number): Promise<Uint8Array
     at += chunk.byteLength;
   }
   return whole;
+}
+
+// One operation called as a named agent the bridge keeps: the same kept
+// identity, the same operation inputs and the same Host authorization as the
+// bridge. Its token is sent only to the address it was kept with, and the
+// person's session is never read, written or sent.
+async function namedCall(name: string, parsed: Parsed, surroundings: Surroundings, operation: Operation): Promise<number> {
+  const around: BridgeSurroundings = surroundings;
+  if (operation.file === true && parsed.save !== undefined) {
+    surroundings.say(`\`${operation.name}\` hands a file to the person only. A named agent does not save one.`);
+    return 1;
+  }
+  const agent = await chosenAgent(around, name);
+  if (typeof agent === 'string') {
+    surroundings.say(agent);
+    return 1;
+  }
+  // The address kept with the agent is the only one its token goes to.
+  const checked = addressOf(agent.install);
+  if ('refused' in checked || checked.address !== agent.install) {
+    surroundings.say('The address kept with that agent is not one the command line sends a token to. Keep it again with --token.');
+    return 1;
+  }
+  if (parsed.install !== undefined) {
+    const given = addressOf(parsed.install);
+    if ('refused' in given) {
+      surroundings.say(given.refused);
+      return 1;
+    }
+    if (given.address !== agent.install) {
+      surroundings.say('The agent named was kept for another install. Its token is sent only to the address it was kept with.');
+      return 1;
+    }
+  }
+  // An operation at the person's level is refused by the install itself, so a
+  // secret is never asked for it. A secret typed as an argument is still
+  // refused first, as for any operation, and is never sent.
+  const personOnly = operation.level === 'none' || operation.level === 'you';
+  if (personOnly) {
+    for (const [field, value] of parsed.given) {
+      const spec = operation.input[field];
+      if (spec?.kind === 'text' && spec.secret === true && value !== null) {
+        surroundings.say(`\`${field}\` is a secret. Name it without a value and it is asked for.`);
+        return 1;
+      }
+    }
+  }
+  if (operation.level === 'none') {
+    // An operation that needs no sign-in would run for a token the install
+    // does not know. The bridge checks the agent first; this does the same.
+    const answer = await answerCall(around, agent, operation.name, {});
+    surroundings.print(JSON.stringify(answer, null, 2));
+    // `unavailable` is no answer from the install, so it ends as one.
+    return answer.result === 'unavailable' ? 1 : 0;
+  }
+  const input = operation.level === 'you' ? {} : await inputFor(operation, parsed.given, surroundings);
+  if (typeof input === 'string') {
+    surroundings.say(input);
+    return 1;
+  }
+  const called = await callInstall(around, agent, operation.name, input);
+  if (called === undefined) {
+    surroundings.say(`The install at ${agent.install} did not answer as Diligent does.`);
+    return 1;
+  }
+  surroundings.print(JSON.stringify(called.answer, null, 2));
+  return 0;
 }
 
 // `diligent mcp`, with `--token`, `--forget <name>`, or `--agent <name>`.
