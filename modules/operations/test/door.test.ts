@@ -1306,7 +1306,7 @@ test('outside the door, a landing is made only at the points listed in the contr
   // prepared replies, reserving a create and sweeping expired proposals. For
   // a calendar add or GitHub issue create, its claim, its close as created,
   // and letting a definitively refused claim go. The GitHub issue sync adds
-  // a mark that a read is stale, the saved read with its comments, a conflict
+  // one guarded landing for a stale mark or a read with comments, a conflict
   // kept beside the owner's choice, an already-settled state, a reserved edit,
   // its confirmed result and its definite refusal, and for comments: an
   // adopted earlier reply, a reserved attempt, its confirmed result and its
@@ -1330,7 +1330,6 @@ test('outside the door, a landing is made only at the points listed in the contr
     'effects/src/fence.ts: landOne',
     'effects/src/fence.ts: landOne',
     'effects/src/fence.ts: landOne',
-    'effects/src/github-issues.ts: land',
     'effects/src/github-issues.ts: land',
     'effects/src/github-issues.ts: land',
     'effects/src/github-issues.ts: land',
