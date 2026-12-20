@@ -204,7 +204,7 @@ test('mounted Northbank customer issue sync recovers one marked comment after a 
   assert.equal(new URL(provider.origin).hostname, '127.0.0.1');
   // The stand-in page only reaches its Host. Use the provider's own harness
   // for control requests while the page is mounted.
-  const providerRequest = (suffix = '', init?: RequestInit) => provider.arriveAt(new URL(providerPath + suffix, provider.origin).href, {
+  const providerRequest = (suffix = '', init?: { method?: string; body?: string }) => provider.arriveAt(new URL(providerPath + suffix, provider.origin).href, {
     ...init, signal: AbortSignal.timeout(12_000),
   });
   type ProviderCall = { operation: string; variables: { input?: Record<string, unknown> } };

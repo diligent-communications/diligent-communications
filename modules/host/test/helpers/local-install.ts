@@ -88,7 +88,7 @@ export type Install = {
   fetch: (path: string, init?: RequestInit) => Promise<Response>;
   // Sends a request as if it had come in on another address, such as an
   // HTTPS one. It never leaves this PC.
-  arriveAt(address: string, init?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<Response>;
+  arriveAt(address: string, init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal }): Promise<Response>;
   // Puts a different set-up code in the install, as the person who controls
   // the hosting account would. The database stays as it is.
   changeSetupCode(setupCode: string): Promise<void>;
