@@ -247,13 +247,29 @@ test('the Google scope and all five notice topics precede connection controls in
   assert.match(says.keeps!, /Signing out removes these copies from this device\. Disconnecting removes that mailbox's copy\./);
   assert.match(says.agent!, /handed a mail's words when the handover level is full/);
   assert.match(says.disconnect!, /Disconnect/);
-  // Only this view starts a connection: no Settings form does, and the script
-  // calls it in one place, which the controls below the notice use.
+  // Only this view starts the Mail connection: no Settings form does, and the
+  // script calls it in one place, which the controls below the notice use.
   assert.equal(formsOf(page).filter((form) => form.operation === 'account_connect_start').length, 1);
   assert.equal(view.includes('data-operation="account_connect_start"'), true);
   const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
   assert.equal(source.match(/call\('account_connect_start'/g)?.length, 1);
-  assert.equal(source.match(/startConnect\(/g)?.length, 5);
+  // The Mail controls start through that one helper, each with only its input
+  // and output: the calendar grant, a sign-in again, a mailbox's set-up again,
+  // and the connect form.
+  assert.deepEqual(
+    Array.from(source.matchAll(/startConnect\((\{[^}]*\}|inputOf\(fields\)), output\)/g), ([, input]) => input),
+    [
+      "{ grant: 'calendar', account: account.id }",
+      '{ account: account.id }',
+      '{ account: accountId, client_id: clientId.value, client_secret: secret.value }',
+      'inputOf(fields)',
+    ],
+  );
+  // Settings' Contacts connection is the one started from a view that can be
+  // retired while its answer is on the way: it uses the same helper, and gives
+  // it the guard that stops a retired view drawing the answer.
+  assert.equal(source.match(/startConnect\(\{ grant: 'contacts', client_id: clientId\.value\.trim\(\), client_secret: secret\.value \}, output, current\)/g)?.length, 1);
+  assert.ok(source.includes('const current = () => latest(token) && state.isConnected;'));
   // Grant calendar is one of those controls: it names the calendar grant and
   // the mailbox, and nothing else.
   assert.equal(source.match(/startConnect\(\{ grant: 'calendar', account: account\.id \}, output\)/g)?.length, 1);
@@ -584,7 +600,8 @@ test('every request goes through one place, and that one place ends the session 
   assert.ok(source.includes('  return send(operation, sent);\n}'));
   assert.ok(source.includes('const attempt = () => send(operation, sent, timeout === undefined ? undefined : AbortSignal.timeout(timeout));'));
   assert.ok(source.includes('const answer = await send(form.dataset.operation, input);'));
-  assert.ok(/async function startConnect\(input, output\) \{\s+const answer = await call\('account_connect_start', input\);/.test(source));
+  // One shared start, and an answer for a view that has been left is not drawn.
+  assert.ok(/async function startConnect\(input, output, current = \(\) => true\) \{\s+const answer = await call\('account_connect_start', input\);\s+if \(endedAnswer\(answer\) \|\| !current\(\)\) \{\s+return;\s+\}/.test(source));
   // A refusal and an acknowledged sign-out both return to sign-in. Only
   // the acknowledgement is broadcast as confirmed. A successful sign-in
   // retires the previous session without redirecting to sign-in.

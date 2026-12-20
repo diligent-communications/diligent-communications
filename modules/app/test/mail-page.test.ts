@@ -281,8 +281,17 @@ test("Mail shows a mailbox's tabs, folders and labels with their counts, and the
 });
 
 test('switching shows the device copy at once, then asks what changed, and reads again only what moved', async () => {
-  await withMail(mailHash({ place: 'primary' }), { wide: true }, async ({ page }) => {
+  await withMail(mailHash({ place: 'primary' }), { wide: true }, async ({ page, idb }) => {
     await page.until(() => status(page).startsWith('Up to date with Gmail'), 'Primary read from Gmail');
+    // The label was read ahead and kept, as the test above waits for. Waiting
+    // for that exact list and its place record means the hold below catches
+    // the switch's own revalidation, not a read ahead still on its way.
+    await page.until(
+      () =>
+        page.requests.some((request) => request.operation === 'mail_list' && (request.input as { label?: string } | null)?.label === 'Label_billing') &&
+        kept(idb, 'place').some((record) => record.key === 'label:Label_billing'),
+      'the label read ahead',
+    );
     await page.idle();
     // The label, read ahead, is drawn from this device while Gmail is still being asked what changed.
     const changes = page.hold('mail_changes');
